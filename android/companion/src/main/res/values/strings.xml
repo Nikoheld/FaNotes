@@ -1246,6 +1246,7 @@
     <string name="connection_switched">Showing %1$s.</string>
     <string name="could_not_remove_connection">Could not remove the connection. Please try again.</string>
     <string name="text_file_unsaved_kept">Could not save “%1$s”. Your text was kept in the app and is not lost.</string>
+    <string name="text_file_unsaved_lost">Could not save “%1$s”. The last changes could not be kept.</string>
     <string name="connection_removed">Connection removed.</string>
     <string name="connection_add_body">Each connection signs in on its own and keeps its own data, notifications and settings.</string>
     <string name="connection_row_shown">%1$s · shown</string>
