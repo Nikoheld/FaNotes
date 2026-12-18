@@ -67,7 +67,6 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   toolbarPosition: 'top',
   showOutline: true,
   defaultFolder: 'Eingang',
-  dailyNotesFolder: 'Tagesnotizen',
   dateFormat: 'YYYY-MM-DD',
   paperStyle: 'dots',
   paperSquareMm: 0,

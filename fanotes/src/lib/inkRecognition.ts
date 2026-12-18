@@ -24,6 +24,8 @@ import {
   setInkPersonalWords,
 } from './recogWasm/fanotes_recog_wasm.js'
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
+import { createRecognitionGate, type RecognitionGate } from './recognitionGate'
+import { recognitionBands } from './recognitionBands'
 import { withWordGapSpaces } from './inkWordGaps'
 import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
 import { personalCandidates, replaceCharacterSpan } from './inkPersonalSnap'
@@ -248,7 +250,7 @@ export type InkRecognitionResult = {
   knownWordRatio: number
   /** Typical line height of the page in source pixels; reused when lines become training data. */
   referenceHeight: number
-  timings: { totalMs: number; inferenceMs: number; decodeMs: number }
+  timings: { totalMs: number; inferenceMs: number; decodeMs: number; inferCalls?: number; cachedLines?: number }
 }
 
 export type InkRecognitionOptions = {
@@ -257,6 +259,14 @@ export type InkRecognitionOptions = {
   /** Also try the other language's model on lines with few dictionary words. */
   mixedLanguages?: boolean
   debug?: boolean
+  /** Polled between the pieces of work; once true the run throws RecognitionCancelled. */
+  isCancelled?: () => boolean
+  /** Called after each line with the number of lines done and the number of lines on the page. */
+  onProgress?: (done: number, total: number) => void
+  /** Threads the native model may use (default: half of the cores, at most 4). A page conversion passes fewer. */
+  threads?: number
+  /** Work in slices and give the event loop back between them (the page conversion). Off: one uninterrupted run. */
+  cooperative?: boolean
 }
 
 type DecodedChar = {
@@ -317,8 +327,11 @@ const wordIsKnown = (language: InkLanguage, word: string) => {
 
 const MAX_MANIFEST_BYTES = 64 * 1024
 const MAX_LM_BYTES = 24 * 1024 * 1024
-const MAX_STROKES = 6_000
-const MAX_POINTS = 400_000
+/** Per page. A page is read in bands (see recognitionBands), so these only bound memory, not the length of one task. */
+const MAX_STROKES = 24_000
+const MAX_POINTS = 2_000_000
+/** Strokes grouped in one call of the grouping code (about 90 ms). Its text-size estimate is per call, so a page that fits is grouped exactly as before. */
+const GROUP_BAND_STROKES = 2_000
 const SHA256 = /^[a-f0-9]{64}$/u
 const FILE_NAME = /^[a-z0-9][a-z0-9._-]*$/u
 
@@ -328,6 +341,29 @@ let personalStyle: InkStyle | null = null
 let personalModelInstalled = false
 /** Class index of the space in the loaded model (alphabet index + 1); 0 until a manifest is read. */
 let spaceClass = 0
+/** Counts native model runs; recognizeInk reports the difference as `inferCalls`. */
+let inferCallCount = 0
+/** Changes whenever the personal vocabulary, style or model changes: a cached line is only valid within one epoch. */
+let personalEpoch = 0
+
+type CachedInkLine = Omit<InkLine, 'strokeIndexes'>
+const LINE_CACHE_LIMIT = 4_000
+/** Lines read before, by their ink and every setting that shapes the reading. The same ink is never read twice. */
+const lineCache = new Map<string, CachedInkLine>()
+
+const fnv = (bytes: Uint8Array, seed: number) => {
+  let hash = seed >>> 0
+  for (let index = 0; index < bytes.length; index += 1) {
+    hash ^= bytes[index]
+    hash = Math.imul(hash, 16777619) >>> 0
+  }
+  return hash
+}
+/** A 64-bit fingerprint of a packed line (page-pixel coordinates), as hex. */
+export const inkLineFingerprint = (packed: Float64Array) => {
+  const bytes = new Uint8Array(packed.buffer, packed.byteOffset, packed.byteLength)
+  return `${fnv(bytes, 2166136261).toString(16)}${fnv(bytes, 3323198485).toString(16)}${packed.length.toString(16)}`
+}
 
 /** True when the native sidecar is reachable, i.e. the desktop app. */
 export const inkRecognitionAvailable = () => typeof window.fanotes?.recognizeInkLine === 'function'
@@ -420,7 +456,7 @@ const loadEngine = () => {
   return enginePromise
 }
 
-const ensureLanguage = (engine: Engine, language: InkLanguage) => {
+const ensureLanguage = (engine: Engine, language: InkLanguage, gate?: RecognitionGate) => {
   let loading = engine.languages.get(language)
   if (!loading) {
     loading = (async () => {
@@ -435,7 +471,13 @@ const ensureLanguage = (engine: Engine, language: InkLanguage) => {
       if (candidates?.bytes?.byteLength) {
         const text = new TextDecoder().decode(candidates.bytes)
         const words = text.split('\n').filter((word) => word.length > 0)
-        exactWords[language] = new Set(words.map((word) => foldInkWord(word)))
+        // Folding a hundred thousand words in one go is a long task of its own: do it in slices.
+        const folded = new Set<string>()
+        for (let from = 0; from < words.length; from += 15_000) {
+          for (let index = from; index < Math.min(words.length, from + 15_000); index += 1) folded.add(foldInkWord(words[index]))
+          await gate?.()
+        }
+        exactWords[language] = folded
         setInkExactWords(language, words)
       }
       setInkPersonalWords(language, personalWords[language] ?? [])
@@ -455,6 +497,7 @@ export const setInkPersonalVocabulary = (language: InkLanguage, words: readonly 
     .filter((word) => /^\p{L}[\p{L}'-]{0,47}$/u.test(word)))]
     .slice(0, 20_000)
   personalWords = { ...personalWords, [language]: cleaned }
+  personalEpoch += 1
   if (enginePromise) void enginePromise.then((engine) => {
     if (engine.languages.has(language)) {
       ensureRecogWasm()
@@ -466,11 +509,13 @@ export const setInkPersonalVocabulary = (language: InkLanguage, words: readonly 
 /** Writer style used for every line while personalization is on; `null` restores the default. */
 export const setInkPersonalStyle = (style: InkStyle | null) => {
   personalStyle = style
+  personalEpoch += 1
 }
 
 /** Records whether a fine-tuned personal model is installed natively (toggles personal inference). */
 export const setInkPersonalModelInstalled = (installed: boolean) => {
   personalModelInstalled = installed
+  personalEpoch += 1
 }
 
 export const inkPersonalState = () => ({ style: personalStyle, model: personalModelInstalled })
@@ -531,6 +576,22 @@ export const groupInkLines = (strokes: Stroke[], sourceWidth: number, sourceHeig
   return grouped.map((line) => ({ ...line, strokes: line.strokes.map((index) => usable[index]) }))
 }
 
+/**
+ * `groupInkLines` for a big page: the strokes are grouped one band of the page at a time (see recognitionBands), so no single
+ * call runs long and the cost grows with the page, not with its square. A page of at most GROUP_BAND_STROKES strokes is one band.
+ */
+const groupInkLinesInBands = async (strokes: Stroke[], sourceWidth: number, sourceHeight: number, gate: RecognitionGate) => {
+  ensureRecogWasm()
+  const usable = usableStrokeIndexes(strokes)
+  const grouped: GroupedLine[] = []
+  for (const band of recognitionBands(strokes, usable, sourceHeight, GROUP_BAND_STROKES)) {
+    await gate()
+    const found = JSON.parse(inkGroupLines(packStrokes(strokes, band, sourceWidth, sourceHeight))) as GroupedLine[]
+    for (const line of found) grouped.push({ ...line, strokes: line.strokes.map((index) => band[index]) })
+  }
+  return grouped
+}
+
 type LineImage = { image: Float32Array; width: number; packed: Float64Array; stretchX: number }
 
 /** Factor that maps boxes measured on a rendered line image back to page space. Taken from the image itself so a later variant cannot leave a stale stretch behind. */
@@ -545,7 +606,9 @@ const renderLine = (packed: Float64Array, reference: number, style: InkStyle): L
 const HEIGHT = 64
 
 /** Runs the line model. `gaps` adds word-gap evidence (see inkWordGaps); training losses keep the raw output. */
-const infer = async (image: LineImage, threads: number, personal: boolean, gaps = true) => {
+const infer = async (image: LineImage, threads: number, personal: boolean, gaps = true, gate?: RecognitionGate) => {
+  await gate?.()
+  inferCallCount += 1
   const result = await requireNative()({
     input: image.image,
     width: image.width,
@@ -553,6 +616,7 @@ const infer = async (image: LineImage, threads: number, personal: boolean, gaps 
     threads,
     model: personal ? 'personal' : 'base',
   })
+  await gate?.()
   const logits = result.logits
   const dims = result.dims
   if (
@@ -742,25 +806,57 @@ export async function recognizeInk(
 ): Promise<InkRecognitionResult> {
   const started = performance.now()
   const engine = await loadEngine()
+  const gate = createRecognitionGate({ isCancelled: options.isCancelled, sliceMs: options.cooperative ? 8 : Infinity })
   const other: InkLanguage = language === 'de' ? 'en' : 'de'
-  await ensureLanguage(engine, language)
+  // Loading a language is shared by every run and finishes even when this run is cancelled (it only yields, never throws).
+  const loadGate = createRecognitionGate({ sliceMs: options.cooperative ? 8 : Infinity })
+  await ensureLanguage(engine, language, loadGate)
   const mixedLanguages = options.mixedLanguages !== false
-  if (mixedLanguages) await ensureLanguage(engine, other).catch(() => undefined)
+  if (mixedLanguages) await ensureLanguage(engine, other, loadGate).catch(() => undefined)
+  await gate()
   const personal = (options.personal ?? true) && (personalModelInstalled || Boolean(personalStyle))
   const style = (options.personal ?? true) && personalStyle ? personalStyle : DEFAULT_INK_STYLE
   const usePersonalModel = (options.personal ?? true) && personalModelInstalled
-  const threads = effectiveOcrThreadCount(4)
-  const grouped = groupInkLines(strokes, sourceWidth, sourceHeight)
+  const threads = options.threads ? Math.max(1, Math.min(4, Math.floor(options.threads))) : effectiveOcrThreadCount(4)
+  const inferCallsBefore = inferCallCount
+  const grouped = await groupInkLinesInBands(strokes, sourceWidth, sourceHeight, gate)
   const reference = median(grouped.filter((line) => line.strokes.length >= 2).map((line) => line.maxY - line.minY))
   const lines: InkLine[] = []
   let inferenceMs = 0
   let decodeMs = 0
+  let cachedLines = 0
+  const settingsKey = [engine.manifest.version, language, mixedLanguages ? 'm' : 's', usePersonalModel ? 'p' : 'b', personalEpoch, exactWords.de.size, exactWords.en.size, Math.round(reference * 100), JSON.stringify(style)].join('|')
+  let open: { key: string; before: number } | null = null
+  // The reading of a line is final once the loop moved on: keep it for the next conversion of the same ink.
+  const remember = () => {
+    if (!open || options.debug) { open = null; return }
+    if (lines.length === open.before + 1) {
+      const { strokeIndexes: _indexes, ...kept } = lines[open.before]
+      void _indexes
+      if (lineCache.size >= LINE_CACHE_LIMIT) lineCache.delete(lineCache.keys().next().value as string)
+      lineCache.set(open.key, kept)
+    }
+    open = null
+  }
+  let doneLines = 0
   for (const line of grouped) {
+    remember()
+    await gate()
+    options.onProgress?.(doneLines, grouped.length)
+    doneLines += 1
     const packed = packStrokes(strokes, line.strokes, sourceWidth, sourceHeight)
+    const cacheKey = options.debug ? '' : `${settingsKey}|${inkLineFingerprint(packed)}`
+    const cached = cacheKey ? lineCache.get(cacheKey) : undefined
+    if (cached) {
+      lines.push({ ...cached, strokeIndexes: line.strokes })
+      cachedLines += 1
+      continue
+    }
+    if (cacheKey) open = { key: cacheKey, before: lines.length }
     const image = renderLine(packed, reference, style)
     if (!image) continue
     const inferenceStarted = performance.now()
-    const run = await infer(image, threads, usePersonalModel)
+    const run = await infer(image, threads, usePersonalModel, true, gate)
     const lineInference = performance.now() - inferenceStarted
     inferenceMs += lineInference
     if (run.classes !== engine.classes) throw new Error('Das Handschriftmodell passt nicht zu seinem Manifest.')
@@ -853,7 +949,7 @@ export async function recognizeInk(
       const variantImage = renderLine(source, reference, variantStyle)
       if (!variantImage) return null
       const inferenceStarted = performance.now()
-      const variantRun = await infer(variantImage, threads, usePersonalModel)
+      const variantRun = await infer(variantImage, threads, usePersonalModel, true, gate)
       inferenceMs += performance.now() - inferenceStarted
       if (variantRun.classes !== engine.classes) return null
       const decodeStarted = performance.now()
@@ -892,7 +988,7 @@ export async function recognizeInk(
         const retryImage = renderLine(packed, reference, { ...style, penWidth: variant.penWidth, scale: variant.scale })
         if (!retryImage) continue
         const retryInferenceStarted = performance.now()
-        const retryRun = await infer(retryImage, threads, usePersonalModel)
+        const retryRun = await infer(retryImage, threads, usePersonalModel, true, gate)
         inferenceMs += performance.now() - retryInferenceStarted
         if (retryRun.classes !== engine.classes) continue
         const retryDecodeStarted = performance.now()
@@ -1215,7 +1311,7 @@ export async function recognizeInk(
           const cropImage = renderLine(cropped, reference, { ...DEFAULT_INK_STYLE })
           if (!cropImage) continue
           const cropInferenceStarted = performance.now()
-          const cropRun = await infer(cropImage, threads, usePersonalModel)
+          const cropRun = await infer(cropImage, threads, usePersonalModel, true, gate)
           inferenceMs += performance.now() - cropInferenceStarted
           if (cropRun.classes !== engine.classes) continue
           const cropDecodeStarted = performance.now()
@@ -1349,7 +1445,7 @@ export async function recognizeInk(
         })
         if (!compoundImage) continue
         const compoundInferenceStarted = performance.now()
-        const compoundRun = await infer(compoundImage, threads, usePersonalModel)
+        const compoundRun = await infer(compoundImage, threads, usePersonalModel, true, gate)
         inferenceMs += performance.now() - compoundInferenceStarted
         if (compoundRun.classes !== engine.classes) continue
         const compoundDecodeStarted = performance.now()
@@ -1490,6 +1586,8 @@ export async function recognizeInk(
     if (!decoded.text.trim()) continue
     pushLine(decoded, activeImage, activePenWidth, activeShear, activeScale, stitched)
   }
+  remember()
+  options.onProgress?.(grouped.length, grouped.length)
   const words = lines.reduce((sum, line) => sum + line.words, 0)
   const knownWords = lines.reduce((sum, line) => sum + line.knownWords, 0)
   const characterCount = lines.reduce((sum, line) => sum + line.characters.length, 0)
@@ -1505,7 +1603,7 @@ export async function recognizeInk(
     wordCount: words,
     knownWordRatio: knownWords / Math.max(1, words),
     referenceHeight: reference,
-    timings: { totalMs: performance.now() - started, inferenceMs, decodeMs },
+    timings: { totalMs: performance.now() - started, inferenceMs, decodeMs, inferCalls: inferCallCount - inferCallsBefore, cachedLines },
   }
 }
 

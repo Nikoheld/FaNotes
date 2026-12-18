@@ -264,8 +264,6 @@ try {
   assert.deepEqual(nav.pinsAfterExternalRemoval(pins, ['a.md'], new Set(['dir/b.md', 'open.md']), new Set(['a.md'])), pins, 'an open tab keeps its pin')
   assert.deepEqual(nav.pinsAfterExternalRemoval(pins, [], new Set(['a.md']), none, true), ['a.md'], 'a truncated list checks every pin')
   assert.equal(nav.pinsAfterExternalRemoval(pins, [], new Set(), none), pins, 'nothing removed keeps the array')
-  assert.match(app, /const run = dailyNoteQueueRef\.current\.then\(\(\) => createDailyNoteNow\(when\)\)/, 'daily notes are created one after the other')
-  assert.match(app, /filePaths\(treeRef\.current\)\.has\(expectedPath\)/, 'the daily note check reads the newest tree')
   assert.match(app, /inboxOpen \? noteContentFlushed\(inboxPath\)/, 'quick capture flushes an open Inbox first')
   assert.match(app, /setTagIndex\(\(current\) => remapPathKeys\(current, from, to\)\)/, 'a rename remaps the tag index')
   assert.match(app, /setTagIndex\(\(current\) => dropPathKeys\(current, path\)\)/, 'a delete drops the tag index')

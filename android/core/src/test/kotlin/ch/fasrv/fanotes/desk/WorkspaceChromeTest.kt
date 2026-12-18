@@ -259,7 +259,7 @@ class WorkspaceChromeTest {
         assertTrue(noteTabShowsClose(selected = false, pinned = false, hovered = true))
         assertFalse(noteTabShowsClose(selected = true, pinned = true))
         assertFalse(noteTabShowsClose(selected = false, pinned = true, hovered = true))
-        assertEquals(listOf("daily", "overview", "cards", "books", "history", "study", "ai", "commands", "focus"), RIBBON_TOOLS.map { it.id })
+        assertEquals(listOf("overview", "cards", "books", "history", "study", "ai", "commands", "focus"), RIBBON_TOOLS.map { it.id })
         assertEquals("Werkzeuge", ribbonToolLabel(false))
         assertEquals("Weniger", ribbonToolLabel(true))
         assertTrue(ribbonItemActive("pen", "notes", penOpen = true))
