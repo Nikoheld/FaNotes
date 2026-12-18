@@ -32,6 +32,7 @@ class AiActionsControllerTest {
     private val boxes = ArrayList<NoteTextField>()
     @Volatile private var answer: () -> String = { "Die Lösung ist \$x = 2\$." }
     @Volatile private var vision: Boolean? = true
+    @Volatile private var checking: () -> Unit = {}
     private var document = "Löse 2x + 3 = 7.\n\nEnde."
 
     private val controller = AiActionsController(
@@ -42,7 +43,7 @@ class AiActionsControllerTest {
         title = { "Titel" },
         saveCustoms = {}, loadCustoms = { null },
         bridge = { AiEditorBridge({ Triple(document, 0, 16) }, { next, _ -> document = next; true }, { true }) },
-        readsPictures = { _, _, _ -> vision },
+        readsPictures = { _, _, _ -> checking(); vision },
         stop = {},
         placeBox = { boxes += it; true },
         removeBox = { id -> boxes.removeAll { it.id == id } },
@@ -111,6 +112,20 @@ class AiActionsControllerTest {
         waitFor<AiActPhase.Answer>()
         assertTrue("Was ist x?" in sent.last().prompt)
         assertSame(picture, sent.last().picture)
+    }
+
+    @Test fun cancellingWhileTheModelIsCheckedSendsNothing() {
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val answered = java.util.concurrent.CountDownLatch(1)
+        checking = { asked.countDown(); answered.await() }
+        controller.openArea(area())
+        controller.run(aiActById("solve")!!)
+        asked.await()
+        controller.cancelRequest()
+        answered.countDown()
+        Thread.sleep(300)
+        assertTrue("the picture is not sent after the cancel", sent.isEmpty())
+        assertTrue((controller.ui.value!!.phase as AiActPhase.Failed).stopped)
     }
 
     @Test fun aFollowUpCarriesTheConversationAndTheAnswerBecomesATextBox() {

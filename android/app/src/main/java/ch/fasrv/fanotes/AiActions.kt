@@ -55,6 +55,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -244,7 +245,7 @@ class AiActionsController(
         cancelRun()
         ui.value = current.copy(phase = AiActPhase.Running(def), notice = "")
         job = scope.launch {
-            val outcome = withContext(Dispatchers.IO) { runCatching { request(prepared, picture) } }
+            val outcome = withContext(Dispatchers.IO) { runCatching { request(prepared, picture) { isActive } } }
             val now = ui.value ?: return@launch
             outcome.onSuccess { raw ->
                 last = Triple(def, instruction, raw)
@@ -278,7 +279,7 @@ class AiActionsController(
         else -> "Das Modell hat keine brauchbare Antwort geliefert."
     }
 
-    private fun request(prepared: AiActPrepared, picture: ch.fasrv.fanotes.desk.AiPicture?): String {
+    private fun request(prepared: AiActPrepared, picture: ch.fasrv.fanotes.desk.AiPicture?, active: () -> Boolean): String {
         val s = settings()
         val provider = s["ai-provider"].orEmpty().ifBlank { "lmstudio" }
         fun field(name: String) = s["ai-$provider-$name"].orEmpty()
@@ -289,6 +290,8 @@ class AiActionsController(
         if (picture != null && readsPictures(job, field("key"), field("user")) == false) {
             throw ch.fasrv.fanotes.desk.AiProviderException(ch.fasrv.fanotes.desk.AiFailure.NotVision, provider)
         }
+        // Cancelled while the provider was asked: the picture must not go out any more.
+        if (!active()) throw kotlinx.coroutines.CancellationException("cancelled")
         return runJob(job, field("key"), field("user"))
     }
 
