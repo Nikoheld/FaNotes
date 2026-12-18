@@ -149,7 +149,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         }
         armed = enabled
         if (!enabled) clearSelection()
-        if (enabled) onNotice(ARMED_NOTICE)
+        if (enabled) onNotice(ch.fasrv.fanotes.ink.PDF_SELECT_NOTICE_TEXT)
         host.redraw()
     }
 
@@ -446,12 +446,17 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         val from = anchorFrom ?: return
         val to = anchorTo ?: return
         pages.pick(page, Point(from.x.toInt(), from.y.toInt()), Point(to.x.toInt(), to.y.toInt())) { found ->
-            if (found != null && documentKey != null) acceptPick(found)
+            // Cleared or marked in the meantime: an answer that comes late must not bring the selection back.
+            if (found == null || documentKey == null || anchorFrom == null) return@pick
+            acceptPick(found)
+            // A short stroke (one letter) is over before its text is found: the actions come with the answer.
+            if (dragPointer == MotionEvent.INVALID_POINTER_ID) showActions()
         }
     }
 
     private fun acceptPick(found: PdfTextPick) {
         pick = found
+        choosingColor = false
         host.redraw()
         actionMode?.invalidate()
         actionMode?.invalidateContentRect()
@@ -465,7 +470,11 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
     // ---- actions ---------------------------------------------------------------------------
 
+    /** "Farbe" was tapped: the bar at the selection offers the colours instead of the actions. */
+    private var choosingColor = false
+
     private fun showActions() {
+        choosingColor = false
         if (actionMode != null) {
             actionMode?.invalidate()
             return
@@ -488,6 +497,10 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
         private fun fill(menu: Menu): Boolean {
             val current = pick ?: return false
+            if (choosingColor) {
+                addColors(menu)
+                return true
+            }
             menu.add(Menu.NONE, ACTION_MARK, 0, ch.fasrv.fanotes.desk.ChromeText.ui("Markieren"))
             menu.add(Menu.NONE, ACTION_COLOR, 1, ch.fasrv.fanotes.desk.ChromeText.ui("Farbe"))
             menu.add(Menu.NONE, ACTION_UNDERLINE, 2, ch.fasrv.fanotes.desk.ChromeText.ui("Unterstreichen"))
@@ -498,11 +511,20 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
         override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
             val current = pick ?: return false
+            if (item.itemId >= ACTION_PICK_COLOR) {
+                val hex = ch.fasrv.fanotes.desk.PDF_MARK_COLORS.getOrNull(item.itemId - ACTION_PICK_COLOR) ?: return false
+                markColor = hex
+                onColorChosen(hex)
+                markSelection(current, "highlight", hex)
+                mode.finish()
+                return true
+            }
             when (item.itemId) {
                 ACTION_MARK, ACTION_UNDERLINE -> markSelection(current, if (item.itemId == ACTION_UNDERLINE) "underline" else "highlight", markColor)
                 ACTION_COLOR -> {
-                    chooseColor(current)
-                    // The menu stays until a colour is picked: the colour list is its own popup.
+                    // The same bar, at the selection: the system keeps it whole on the screen at any zoom and window size.
+                    choosingColor = true
+                    mode.invalidate()
                     return true
                 }
                 ACTION_UNMARK -> {
@@ -518,6 +540,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
         override fun onDestroyActionMode(mode: ActionMode) {
             if (actionMode === mode) {
+                choosingColor = false
                 actionMode = null
                 if (dragPointer == MotionEvent.INVALID_POINTER_ID) {
                     pick = null
@@ -556,24 +579,17 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         onMark(current.page, anchor, kind, color)
     }
 
-    /** The five colours of the desktop's highlighter in a small popup; the pick marks the selection and is remembered. */
-    private fun chooseColor(current: PdfTextPick) {
-        val menu = android.widget.PopupMenu(host.selectionView().context, host.selectionView())
+    /** The desktop's five highlighter colours as dots, the one in use with a ring; the names are read aloud. */
+    private fun addColors(menu: Menu) {
         ch.fasrv.fanotes.desk.PDF_MARK_COLORS.forEachIndexed { index, hex ->
+            val dot = android.text.SpannableString(if (hex == markColor) "\u25C9" else "\u25CF")
+            val all = android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+            dot.setSpan(android.text.style.ForegroundColorSpan(Color.parseColor(hex)), 0, 1, all)
+            dot.setSpan(android.text.style.RelativeSizeSpan(1.6f), 0, 1, all)
+            val item = menu.add(Menu.NONE, ACTION_PICK_COLOR + index, index, dot)
             val name = ch.fasrv.fanotes.desk.ChromeText.ui(COLOR_NAMES.getOrElse(index) { "Farbe" })
-            val label = android.text.SpannableString("\u25CF  $name")
-            label.setSpan(android.text.style.ForegroundColorSpan(Color.parseColor(hex)), 0, 1, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-            menu.menu.add(Menu.NONE, index, index, label)
+            androidx.core.view.MenuItemCompat.setContentDescription(item, name)
         }
-        menu.setOnMenuItemClickListener { item ->
-            val hex = ch.fasrv.fanotes.desk.PDF_MARK_COLORS.getOrNull(item.itemId) ?: return@setOnMenuItemClickListener false
-            markColor = hex
-            onColorChosen(hex)
-            markSelection(current, "highlight", hex)
-            actionMode?.finish()
-            true
-        }
-        menu.show()
     }
 
     // ---- eraser ----------------------------------------------------------------------------
@@ -616,12 +632,12 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         private const val ACTION_UNMARK = 3
         private const val ACTION_COPY = 4
         private const val ACTION_COLOR = 5
-        private val COLOR_NAMES = listOf("Farbe Gelb", "Farbe Orange", "Farbe Hellgrün", "Farbe Hellblau", "Farbe Pink")
+        private const val ACTION_PICK_COLOR = 100
+        private val COLOR_NAMES = listOf("Gelb", "Orange", "Hellgrün", "Hellblau", "Pink")
         private const val HANDLE_DP = 9f
         private const val HANDLE_HIT_DP = 28f
         private const val WORD_BOX_LIMIT = 600
         const val FULL_NOTICE = "In einer Notiz sind höchstens 300 Markierungen möglich. Entferne zuerst einige."
-        const val ARMED_NOTICE = "Mit dem Stift über den PDF-Text ziehen. Mit dem Finger: lange auf den Text drücken."
         const val NO_TEXT_NOTICE = "Auf diesem Gerät fehlt die PDF-Textfunktion (Android 15 oder das Systemupdate mit der PDF-Erweiterung). Markiere mit dem Textmarker."
     }
 }

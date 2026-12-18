@@ -2308,6 +2308,24 @@ class NotePageView(context: Context) : FrameLayout(context) {
             handle.translationX = x.toFloat()
             handle.translationY = y.toFloat()
         }
+        reportNoticeSpot(bar)
+    }
+
+    /** Told where a notice covers neither the top row nor the tools, in px of this page. */
+    var onNoticeSpot: (ch.fasrv.fanotes.desk.NoticeSpot) -> Unit = {}
+    private var noticeSpot: ch.fasrv.fanotes.desk.NoticeSpot? = null
+
+    private fun reportNoticeSpot(bar: View) {
+        val shown = listOf(bar, handle).firstOrNull { it.visibility == VISIBLE && it.width > 0 && it.height > 0 }
+        val box = shown?.let {
+            val (x, y) = it.translationX.toInt() to it.translationY.toInt()
+            ch.fasrv.fanotes.desk.BarBox(x, y, x + it.width, y + it.height)
+        }
+        val row = if (underTopRow()) slotRowPx else 0
+        val spot = ch.fasrv.fanotes.desk.noticeSpot(width, row, box, barPosition.vertical && shown !== handle, dp(64))
+        if (spot == noticeSpot) return
+        noticeSpot = spot
+        onNoticeSpot(spot)
     }
 
     /** Origin of a bar of [w] x [h] px: in the host's top row for a top dock, else clear of that row. */

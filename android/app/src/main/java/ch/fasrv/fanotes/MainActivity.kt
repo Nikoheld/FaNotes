@@ -3675,6 +3675,9 @@ private fun PageSurface(
     val spellPaper = MaterialTheme.colorScheme.surface.toArgb()
     var bound by remember { mutableStateOf("") }
     var inkNotice by remember { mutableStateOf<ch.fasrv.fanotes.ink.InkNotice?>(null) }
+    var noticeSpot by remember { mutableStateOf(ch.fasrv.fanotes.desk.NoticeSpot(0, 0, 0)) }
+    // A notice belongs to the note it was shown on.
+    androidx.compose.runtime.LaunchedEffect(path) { inkNotice = null }
     val links by model.noteLinks.collectAsStateWithLifecycle()
     val paperImages by model.paperImages.collectAsStateWithLifecycle()
     val boxes by model.worksheetBoxes.collectAsStateWithLifecycle()
@@ -3758,6 +3761,7 @@ private fun PageSurface(
                 ink.onErased = { model.recordErasedStrokes(it) }
                 ink.onInkNotice = { inkNotice = it }
                 ink.onDismissInkNotice = { inkNotice = null }
+                onNoticeSpot = { noticeSpot = it }
                 ink.onPageGrew = { prevWidth, prevHeight, nextWidth, nextHeight, padX, padY ->
                     model.pageGrew(prevWidth, prevHeight, nextWidth, nextHeight, padX, padY)
                 }
@@ -4088,7 +4092,8 @@ private fun PageSurface(
             model.takeReveal(current)?.let { page.ink.revealY(it) }
         },
     )
-    InkNoticeBanner(inkNotice, { inkNotice = null }, Modifier.align(Alignment.TopCenter).fillMaxWidth())
+    val clear = with(LocalDensity.current) { Modifier.padding(start = noticeSpot.left.toDp(), top = noticeSpot.top.toDp(), end = noticeSpot.right.toDp()) }
+    InkNoticeBanner(inkNotice, { inkNotice = null }, clear.align(Alignment.TopCenter).widthIn(max = 720.dp))
     }
 }
 
@@ -4103,8 +4108,10 @@ private fun InkNoticeBanner(notice: ch.fasrv.fanotes.ink.InkNotice?, onClose: ()
         delay(wait)
         onClose()
     }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)
     Row(
-        modifier.padding(12.dp).background(MaterialTheme.colorScheme.surface, androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).padding(start = 12.dp),
+        modifier.padding(8.dp).background(MaterialTheme.colorScheme.surface, shape).border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .clip(shape).clickable(onClick = onClose).padding(start = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(ui(current.text), modifier = Modifier.weight(1f), fontSize = 13.sp)

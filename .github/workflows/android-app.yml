@@ -137,6 +137,8 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: npm ci --no-audit --no-fund
+      - name: PDF marks of the tablet land at the same place on the desktop
+        run: node fanotes/scripts/check-pdf-marks-tablet.mjs
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
