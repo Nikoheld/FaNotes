@@ -8,6 +8,7 @@
 
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
+const { assertPublicUrl, guardedFetch } = require('./remote-url-guard.cjs')
 
 const REMOTE_LIMITS = Object.freeze({ maxItems: 64, maxBytes: 8 * 1024 * 1024, totalBytes: 48 * 1024 * 1024, timeoutMs: 15_000 })
 const REMOTE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon'])
@@ -56,10 +57,10 @@ async function readBodyCapped(response, maxBytes, controller) {
 
 /**
  * Fetches the remote pictures (`kind: 'image'`) and stylesheets (`kind: 'css'`) of a page once, for "Einmal laden".
- * `fetch` is Electron's net.fetch in the app (no cookies, no referrer). Results come back as data: URLs and CSS text.
+ * `fetch` is Electron's net.fetch in the app (no cookies, no referrer). Only public http(s) hosts are fetched, redirects included (remote-url-guard.cjs; `checkUrl` replaces the check in tests). Results come back as data: URLs and CSS text.
  * `decodeText` turns stylesheet bytes into text.
  */
-async function fetchHtmlRemote(rawItems, { fetch, decodeText = (bytes) => bytes.toString('utf8'), limits = REMOTE_LIMITS } = {}) {
+async function fetchHtmlRemote(rawItems, { fetch, decodeText = (bytes) => bytes.toString('utf8'), limits = REMOTE_LIMITS, checkUrl = assertPublicUrl } = {}) {
   const items = Array.isArray(rawItems) ? rawItems.slice(0, limits.maxItems) : []
   const results = []
   let total = 0
@@ -70,7 +71,7 @@ async function fetchHtmlRemote(rawItems, { fetch, decodeText = (bytes) => bytes.
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), limits.timeoutMs)
     try {
-      const response = await fetch(url, { method: 'GET', signal: controller.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' })
+      const response = await guardedFetch(url, fetch, { method: 'GET', signal: controller.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' }, { check: checkUrl })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const type = String(response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
       if (kind === 'css' ? (type && type !== 'text/css' && type !== 'text/plain') : !REMOTE_IMAGE_TYPES.has(type)) {
