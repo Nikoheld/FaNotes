@@ -458,6 +458,12 @@ test('a delayed phone upload older than the stored grade read changes nothing; a
     assert.deepEqual(body.grades.map((item) => item.id), ['g1', 'g2'])
     assert.equal(body.gradesFetchedAt, '2026-11-10T10:00:00.000Z')
     assert.equal(body.gradeHistory.some((track) => track.removedAt), false)
+    // The app itself sends only fetchedAt, the time of its read: an older one is just as stale.
+    const { gradesFetchedAt: _unused, ...appStyle } = snapshotWith([algebra], { fetchedAt: '2026-11-10T09:30:00.000Z' })
+    assert.equal((await app.call('PUT', '/snapshot', appStyle)).status, 200)
+    body = await read()
+    assert.deepEqual(body.grades.map((item) => item.id), ['g1', 'g2'])
+    assert.equal(body.gradeHistory.some((track) => track.removedAt), false)
     // A newer upload is taken as before.
     await app.call('PUT', '/snapshot', stamped([algebra], '2026-11-10T11:00:00.000Z'))
     body = await read()

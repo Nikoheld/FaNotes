@@ -600,8 +600,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     if (!snapshotShapeKnown(snapshot)) fail(400, 'Der Schnappschuss ist ungültig.')
     const uploadedGrades = snapshot.grades
     // A delayed upload older than the server's own grade read must not replace it (the newer grade would
-    // read as removed). Only when both stamps are valid; a missing or unreadable stamp behaves as before.
-    const uploadStamp = Date.parse(String(body.gradesFetchedAt || ''))
+    // read as removed). The app sends only fetchedAt, the time of its read: its grades are no newer than that.
+    // Only when both stamps are valid; a missing or unreadable stamp behaves as before.
+    const uploadStamp = Date.parse(String(body.gradesFetchedAt || body.fetchedAt || ''))
     const storedStamp = Date.parse(String(previous?.gradesFetchedAt || ''))
     const gradesOlder = Number.isFinite(uploadStamp) && Number.isFinite(storedStamp) && uploadStamp < storedStamp
     if (gradesOlder) snapshot.gradesFetchedAt = previous.gradesFetchedAt
