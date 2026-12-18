@@ -112,8 +112,9 @@ export const combineNoteTextFields = (base, local, remote, stamp = stampOf) => {
  * was changed on both sides to different values (a move here and typing there both survive). A real same-part
  * conflict returns null, so the caller keeps both versions (the conflict copy). Nothing is guessed.
  * Android's `mergeNoteTextFieldParts` (sync/NoteTextFieldParts.kt) gives the same answers (merge-golden.json).
- * A field this version does not know is not merged on purpose: `parseFamd` and `serializeFamd` sanitise every box
- * (on Android as well), so such a field never reaches the merge and never reaches the written file.
+ * A field this version does not know never reaches this merge on the desktop: `parseFamd` and `serializeFamd`
+ * sanitise every box. Android merges the raw JSON, so its port refuses a box whose unknown fields differ between the
+ * two sides (the conflict copy), and keeps them when they are the same.
  */
 export const mergeNoteTextFieldParts = (base, local, remote) => {
   for (const part of NOTE_TEXT_FIELD_PARTS) {

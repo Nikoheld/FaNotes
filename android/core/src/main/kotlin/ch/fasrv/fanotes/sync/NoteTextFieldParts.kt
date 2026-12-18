@@ -98,5 +98,12 @@ fun mergeNoteTextFieldParts(base: JsonValue.Obj, local: JsonValue.Obj, remote: J
     for (part in PARTS) {
         if (!part.same(local, base) && !part.same(remote, base) && !part.same(local, remote)) return null
     }
+    // A field this version does not know (a newer app wrote it) is no part we can merge: unless both sides have it
+    // the same, keep both versions. The same field on both sides stays in the result.
+    val known = PARTS.flatMap { it.keys }.toSet() + setOf("id", "updatedAt")
+    val keys = LinkedHashSet<String>().apply { addAll(local.fields.keys); addAll(remote.fields.keys) }
+    for (key in keys) {
+        if (key !in known && stable(local.fields[key]) != stable(remote.fields[key])) return null
+    }
     return combineParts(base, local, remote)
 }
