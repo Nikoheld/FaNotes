@@ -1213,6 +1213,7 @@
     <string name="upload_state_signed_out">Non caricato: sessione terminata</string>
     <string name="upload_state_too_large">Non caricato: troppo grande per il server</string>
     <string name="upload_state_account_full">Non caricato: spazio dell’account esaurito</string>
+    <string name="upload_state_server_full">Non ancora caricato: il server è temporaneamente pieno. La nota è al sicuro su questo dispositivo e verrà caricata più tardi.</string>
     <string name="upload_state_failed">Non caricato</string>
     <string name="upload_state_paused">Non ancora caricato: sincronizzazione in pausa</string>
     <string name="upload_state_waiting_other">In attesa di sincronizzazione</string>

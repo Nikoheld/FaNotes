@@ -55,6 +55,9 @@ enum class FileSyncProblem {
     /** The account's storage is full. */
     QUOTA,
 
+    /** The server's disk is short, not the account's storage. The note is safe here and goes up in a later cycle. */
+    SERVER_FULL,
+
     /** Another file whose name differs only in the spelling of umlauts or accents is synced already. */
     DUPLICATE_NAME,
 

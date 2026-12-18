@@ -394,7 +394,7 @@ private fun indexById(list: List<JsonValue>): LinkedHashMap<String, JsonValue.Ob
 }
 
 /** Text boxes and annotations: each item is decided on its own against the base (see the desktop's mergeItemsById). */
-private fun mergeItemsById(base: JsonValue?, local: JsonValue?, remote: JsonValue?, ignore: Set<String> = emptySet()): List<JsonValue>? {
+private fun mergeItemsById(base: JsonValue?, local: JsonValue?, remote: JsonValue?, ignore: Set<String> = emptySet(), both: ((JsonValue.Obj, JsonValue.Obj, JsonValue.Obj) -> JsonValue.Obj?)? = null): List<JsonValue>? {
     val bm = indexById(asList(base) ?: return null) ?: return null
     val lm = indexById(asList(local) ?: return null) ?: return null
     val rm = indexById(asList(remote) ?: return null) ?: return null
@@ -413,6 +413,8 @@ private fun mergeItemsById(base: JsonValue?, local: JsonValue?, remote: JsonValu
             lc == rc -> if (stamp(ri) > stamp(li)) ri else li
             lc == bc -> ri
             rc == bc -> li
+            // Both sides changed an item that is on all three sides: the caller may keep both edits part by part.
+            both != null && bi != null && li != null && ri != null -> both(bi, li, ri) ?: return null
             else -> return null
         }
         if (item != null) out.add(item)
@@ -470,7 +472,7 @@ private fun mergePayload(base: JsonValue.Obj, local: JsonValue.Obj, remote: Json
         }
         if (value === NO_MERGE) {
             value = when (key) {
-                "textFields" -> mergeItemsById(b, l, r, setOf("updatedAt"))?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
+                "textFields" -> mergeItemsById(b, l, r, setOf("updatedAt"), ::mergeNoteTextFieldParts)?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
                 "textFieldTombstones" -> mergeTombstones(l, r)?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
                 "annotations" -> mergeAnnotations(b, l, r)
                 else -> NO_MERGE
