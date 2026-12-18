@@ -24,6 +24,21 @@ enum class SchoolProvider(val wire: String) {
     }
 }
 
+/**
+ * The schools the onboarding offers by name; any other school is entered by its address. [AKSA] is the
+ * default (the first entry). [baseUrl] is what [ConnectionRegistry.add] stores for it.
+ */
+enum class KnownSchool(val code: String, val fullName: String, val provider: SchoolProvider, val baseUrl: String) {
+    AKSA("AKSA", "Alte Kantonsschule Aarau", SchoolProvider.SCHULNETZ, AKSA_SCHULNETZ_BASE),
+    BMZ("BMZ", "Berufsmaturitätsschule Zürich", SchoolProvider.TAM, "https://$TAM_HOST/bmz"),
+    TBZ("TBZ", "Technische Berufsschule Zürich", SchoolProvider.TAM, "https://$TAM_HOST/tbz");
+
+    companion object {
+        val DEFAULT: KnownSchool get() = AKSA
+        fun of(code: String?): KnownSchool? = entries.firstOrNull { it.code.equals(code?.trim(), ignoreCase = true) }
+    }
+}
+
 /** The original storage: preference keys, files and vault paths without any namespace. */
 const val PRIMARY_SLOT = ""
 

@@ -761,7 +761,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         if (pending.remove(session.slot) == null) return
         if (connections.value.bySlot(session.slot) != null) return
         session.wipeStorage()
-        if (session.slot != PRIMARY_SLOT) sessions.remove(session.slot)
+        // The original slot goes back to its Schulnetz placeholder, so the next sign-in is not for the cancelled school.
+        if (session.slot != PRIMARY_SLOT) sessions.remove(session.slot) else session.connection = placeholderConnection(PRIMARY_SLOT)
     }
 
     /**
