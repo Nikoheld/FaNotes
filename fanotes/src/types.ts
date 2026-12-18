@@ -1265,6 +1265,8 @@ export type FaNotesApi = {
   onNoteOpen?: (callback: (paths: string[] | string) => void) => () => void
   takePendingNoteOpen?: () => Promise<string[]>
   /** Desktop only: asks for one or several .fanote files; each opens in its own tab. Resolves to the number chosen. */
+  /** "Notiz einfügen": another note's content into the open one (desktop). */
+  noteInsert?: import('./lib/noteInsert/api').NoteInsertApi
   pickFanoteFiles?: () => Promise<number>
   /** Desktop only: opens dropped .fanote files (File objects of a drop), each in its own tab. */
   openFanoteFiles?: (files: File[]) => Promise<number>
