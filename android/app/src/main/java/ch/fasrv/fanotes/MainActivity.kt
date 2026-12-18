@@ -988,6 +988,11 @@ fun FaNotesScreen(
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (event.key == Key.Escape && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+                    // The area frame for the AI lies over everything on the page: Escape ends it first.
+                    if (model.aiAreaSelecting.value) {
+                        model.cancelAiArea()
+                        return@onPreviewKeyEvent true
+                    }
                     val target = ch.fasrv.fanotes.desk.escapeDismisses(currentEscapeLayer()) ?: return@onPreviewKeyEvent false
                     dismissLayer(target)
                     return@onPreviewKeyEvent true

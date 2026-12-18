@@ -120,7 +120,7 @@ internal fun aiProviderName(settings: Map<String, String>): String {
 @Composable
 internal fun AiFrontBody(model: FaNotesViewModel, current: AiActUi, provider: String) {
     val controller = model.aiActions
-    current.area?.let { AiAreaPreview(it, ui("Nur dieses Bild und deine Frage gehen an {provider}, sobald du eine Aktion wählst.").replace("{provider}", provider)) }
+    current.area?.let { AiAreaPreview(it, ui("Nur dieses Bild und deine Frage gehen an {p1}, sobald du eine Aktion wählst.").replace("{p1}", provider)) }
     AiQuestionField(current.question, "Deine Frage …", controller::setQuestion, controller::ask)
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FrontAction("circle-help", "Fragen", Modifier.weight(1f), enabled = current.question.isNotBlank()) { controller.ask() }
@@ -144,7 +144,7 @@ internal fun AiFrontBody(model: FaNotesViewModel, current: AiActUi, provider: St
 @Composable
 internal fun AiNoPicturesBody(model: FaNotesViewModel, phase: AiActPhase.NoPictures, provider: String) {
     val scheme = MaterialTheme.colorScheme
-    Text(ui("{provider} kann mit dem gewählten Modell keine Bilder lesen.").replace("{provider}", provider), fontSize = 14.sp)
+    Text(ui("{p1} kann mit dem gewählten Modell keine Bilder lesen.").replace("{p1}", provider), fontSize = 14.sp)
     val text = phase.text
     if (text == null) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
     else if (text.isNotBlank()) {

@@ -83,6 +83,13 @@ internal class AiAnswerView(context: Context) : LinearLayout(context) {
         }
     }
 
+    /** "• ", "3. " or a task's box in front of a list line. */
+    private fun itemMark(item: NoteTextBlock.Item): String = when {
+        item.task != null -> if (item.task == true) "☑ " else "☐ "
+        item.number != null -> "${item.number}. "
+        else -> "• "
+    }
+
     private fun spanned(inline: NoteTextInline, formulas: List<String>, color: Int): SpannableStringBuilder {
         val text = SpannableStringBuilder(inline.text)
         for (span in inline.spans) {

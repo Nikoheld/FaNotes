@@ -15,13 +15,13 @@ class AiPictureTest {
 
     @Test fun everyProviderGetsThePictureOnceAndTheQuestionWithIt() {
         for (provider in listOf("lmstudio", "ollama", "openai", "gemini", "anthropic")) {
-            val body = aiTransformCall(job(provider, true), "", "").body
+            val body = aiTransformCall(job(provider, true), "key", "").body
             assertEquals(1, Regex("QUJD").findAll(body).count(), provider)
             assertTrue(body.contains("FRAGE"), provider)
-            assertTrue(!aiTransformCall(job(provider, false), "", "").body.contains("image"), "$provider without a picture is plain text")
+            assertTrue(!aiTransformCall(job(provider, false), "key", "").body.contains("image"), "$provider without a picture is plain text")
         }
         assertTrue(openCodeMessageBody("a/b", "FRAGE", "S", picture).contains("data:image/png;base64,QUJD"))
-        val ollama = parseJson(aiTransformCall(job("ollama", true), "", "").body) as JsonValue.Obj
+        val ollama = parseJson(aiTransformCall(job("ollama", true), "key", "").body) as JsonValue.Obj
         val user = ollama.array("messages")!!.items.last() as JsonValue.Obj
         assertEquals("QUJD", (user.array("images")!!.items.single() as JsonValue.Str).value, "Ollama wants base64 without the data: prefix")
     }
