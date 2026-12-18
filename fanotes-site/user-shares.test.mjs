@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -446,4 +446,91 @@ test('a burst of changes becomes a few events, and the last revision is among th
   await sleepMs(300)
   assert.equal(vaultEventsOf(stream).length, settled)
   stream.close()
+})
+
+// A failed (or crashed) table save must leave the old row and the old body together. The table file is replaced by a
+// directory so the save's final rename fails, which is the disk state a crash before the save would leave too.
+const sharedPair = async (name) => {
+  const owner = await register(`${name}_owner`)
+  const friend = await register(`${name}_friend`)
+  const created = await call('POST', '/api/v1/sync/shares', { session: owner.session, body: shareBody(`${name}_friend`.toUpperCase(), { permission: 'edit' }) })
+  const shareId = created.json.share.id
+  await call('POST', `/api/v1/sync/shares/${shareId}/respond`, { session: friend.session, body: { accept: true } })
+  return { owner, friend, shareId }
+}
+const breakTable = (shareId) => {
+  const path = join(dataDirectory, 'user-shares', shareId, 'files.json')
+  const saved = readFileSync(path, 'utf8')
+  rmSync(path)
+  mkdirSync(path)
+  return { saved, restore: () => { rmSync(path, { recursive: true }) } }
+}
+const blobsOf = (shareId) => readdirSync(join(dataDirectory, 'user-shares', shareId, 'blobs')).filter((name) => !name.endsWith('.upload'))
+
+test('a shared-file PUT whose table save fails keeps the old body and row, and the table never names a missing body', async () => {
+  const { owner, friend, shareId } = await sharedPair('durput')
+  const id = fileId()
+  const first = randomBytes(300)
+  assert.equal((await putFile(owner.session, shareId, id, 0, first)).status, 200)
+  const broken = breakTable(shareId)
+  const failed = await putFile(friend.session, shareId, id, 1, randomBytes(400))
+  assert.ok(failed.status >= 500, `status ${failed.status}`)
+  // The row on disk (what a restart would load) names a body that is still there and still the old one.
+  const row = JSON.parse(broken.saved).entries[id]
+  assert.equal(row.revision, 1)
+  assert.deepEqual(readFileSync(join(dataDirectory, 'user-shares', shareId, 'blobs', row.blob ?? id)), first)
+  assert.equal(blobsOf(shareId).length, 1, 'no orphan of the failed upload')
+  // And the running server still serves the old revision with its own body.
+  const read = await call('GET', `/api/v1/sync/shares/${shareId}/files/${id}`, { session: friend.session })
+  assert.equal(read.headers['x-fanotes-revision'], '1')
+  assert.deepEqual(read.body, first)
+  broken.restore()
+  // The same base can be retried and wins.
+  const second = randomBytes(400)
+  assert.equal((await putFile(friend.session, shareId, id, 1, second)).status, 200)
+  const again = await call('GET', `/api/v1/sync/shares/${shareId}/files/${id}`, { session: owner.session })
+  assert.equal(again.headers['x-fanotes-revision'], '2')
+  assert.equal(again.headers['x-fanotes-sha256'], sha(second))
+  assert.deepEqual(again.body, second)
+  assert.equal(blobsOf(shareId).length, 1, 'the replaced body is gone after the table is durable')
+})
+
+test('a shared-file DELETE whose table save fails keeps the live body', async () => {
+  const { owner, friend, shareId } = await sharedPair('durdel')
+  const id = fileId()
+  const body = randomBytes(300)
+  assert.equal((await putFile(owner.session, shareId, id, 0, body)).status, 200)
+  const broken = breakTable(shareId)
+  const failed = await call('DELETE', `/api/v1/sync/shares/${shareId}/files/${id}`, { session: friend.session, headers: { 'If-Match': '1' } })
+  assert.ok(failed.status >= 500, `status ${failed.status}`)
+  const read = await call('GET', `/api/v1/sync/shares/${shareId}/files/${id}`, { session: owner.session })
+  assert.equal(read.status, 200)
+  assert.deepEqual(read.body, body)
+  broken.restore()
+  const done = await call('DELETE', `/api/v1/sync/shares/${shareId}/files/${id}`, { session: friend.session, headers: { 'If-Match': '1' } })
+  assert.equal(done.status, 200)
+  assert.equal((await call('GET', `/api/v1/sync/shares/${shareId}/files/${id}`, { session: owner.session })).status, 204)
+  assert.equal(blobsOf(shareId).length, 0)
+})
+
+test('a download always carries the body its headers name, even while another device replaces the file', async () => {
+  const { owner, friend, shareId } = await sharedPair('durget')
+  const id = fileId()
+  let body = randomBytes(2000)
+  assert.equal((await putFile(owner.session, shareId, id, 0, body)).status, 200)
+  const bodies = new Map([[1, body]])
+  const writer = (async () => {
+    for (let revision = 1; revision < 12; revision += 1) {
+      const next = randomBytes(2000 + revision)
+      bodies.set(revision + 1, next)
+      assert.equal((await putFile(friend.session, shareId, id, revision, next)).status, 200)
+    }
+  })()
+  const reads = []
+  for (let index = 0; index < 40; index += 1) reads.push(call('GET', `/api/v1/sync/shares/${shareId}/files/${id}`, { session: owner.session }))
+  for (const read of await Promise.all(reads)) {
+    assert.equal(read.status, 200)
+    assert.equal(sha(read.body), read.headers['x-fanotes-sha256'])
+  }
+  await writer
 })
