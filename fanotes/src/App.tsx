@@ -100,6 +100,7 @@ import { toolbarProfilesAvailable, useToolbarProfiles } from './lib/toolbar/stor
 import { FormattingToolbar } from './components/FormattingToolbar'
 import { NoteLinkLayer } from './components/NoteLinkLayer'
 import { NoteTextFieldLayer, NoteTextFieldToolbar } from './components/NoteTextFieldLayer'
+import { flushNoteTextFieldEditors, focusedNoteTextFieldEditor } from './lib/noteTextFieldEditors'
 import { StudyAnnotationLayer } from './components/StudyAnnotationLayer'
 import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
@@ -4455,7 +4456,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Wechsle zur Tastatur, um das Datum in den Text zu setzen.', 'info')
       return
     }
-    const editor = commandEditor()
+    const editor = focusedNoteTextFieldEditor() ?? commandEditor()
     const stamp = formatNoteStamp(settingsRef.current.dateFormat || 'YYYY-MM-DD', new Date(), withTime)
     const text = editor?.getText()
     const selection = editor?.getSelection()
@@ -4498,7 +4499,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
       return
     }
-    if (!commandEditor()?.toggleTasks()) toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
+    if (!(focusedNoteTextFieldEditor() ?? commandEditor())?.toggleTasks()) toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
   }, [toast])
 
   /**
@@ -4674,6 +4675,8 @@ export default function App({ startupBootstrap }: AppProps) {
    */
   /** `closing`: the page is going away, so the save must not wait behind a queued re-read. */
   const flushNoteTextFields = useCallback((closing = false): Promise<boolean> => {
+    // The box being edited holds keys the app has not seen yet (its editor reports a moment after typing).
+    flushNoteTextFieldEditors()
     if (textFieldTimerRef.current !== null) {
       window.clearTimeout(textFieldTimerRef.current)
       textFieldTimerRef.current = null
@@ -7354,6 +7357,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!isWeb) return
     // Keeps a synchronous copy of unsaved boxes; the async save may not outlive the page.
     const rescueBoxes = () => {
+      flushNoteTextFieldEditors()
       const path = textFieldSavePathRef.current
       const unsaved = textFieldDirtyRef.current || textFieldTimerRef.current !== null || textFieldQueueRef.current.writes() > 0
       if (path && unsaved) writeNoteTextFieldRescue(path, noteTextFieldsRef.current, textFieldBasesRef.current.get(path) ?? [])
@@ -8846,7 +8850,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'search', label: 'Im Vault suchen', shortcut: 'Ctrl ⇧ F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
     { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Ctrl D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
     { id: 'note-link', label: 'Verlinkung setzen', detail: 'Irgendwo auf der Seite eine neue Notiz verlinken', group: 'Werkzeuge', keywords: 'verlinkung link notiz pdf symbol text', icon: <Link2 size={15} />, run: startNoteLinkPlacement },
-    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <Type size={15} />, run: startTextFieldPlacement },
+    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt ⇧ T', run: startTextFieldPlacement },
     { id: 'subject-book', label: bookOpen ? 'Buch ausblenden' : 'Buch einblenden', detail: currentBook ? 'PDF-Buch des Fachs neben der Notiz' : 'Zuerst über das Fachmenü ein Buch hinzufügen', group: 'Werkzeuge', keywords: 'buch pdf fach links rechts oben unten auspoppen', icon: <BookOpen size={15} />, run: () => {
       if (!currentBook) {
         const subject = activePath ? parentPath(activePath) : ''
@@ -9500,6 +9504,13 @@ export default function App({ startupBootstrap }: AppProps) {
         insertStamp(false)
         return
       }
+      if (event.altKey && event.shiftKey && !mod && event.code === 'KeyT') {
+        const target = event.target as HTMLElement | null
+        if (target?.closest('input, textarea, select')) return
+        event.preventDefault()
+        startTextFieldPlacement()
+        return
+      }
       if (event.altKey && event.shiftKey && !mod && event.code === 'KeyD') {
         const target = event.target as HTMLElement | null
         if (target?.closest('input, textarea, select')) return
@@ -9550,7 +9561,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -10231,7 +10242,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 const closeMenu = () => setEditorMenuOpen(false)
                 const actions: Record<string, ToolbarAction | null> = {
                   linkPlace: { icon: Link2, title: 'Verlinkung setzen', short: 'Verlinkung', hint: 'Einen Bereich mit einer anderen Notiz verbinden', pressed: noteLinkPlacing, disabled: !activeTab, onClick: startNoteLinkPlacement },
-                  textField: { icon: Type, title: 'Textfeld einfügen', short: 'Textfeld', hint: 'Ein Textfeld auf die Seite setzen', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
+                  textField: { icon: TextCursorInput, title: textFieldPlacing ? 'Textfeld einfügen beenden (Esc)' : 'Textfeld einfügen (Alt+Umschalt+T)', aria: 'Textfeld einfügen', short: 'Textfeld', hint: 'Klicken zum Setzen, Ziehen für die Breite', kbd: '⌥⇧T', className: 'tool-text-field', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
                   importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
                   ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
                   fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
@@ -10549,6 +10560,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     inkPage={marksWaitForInkPage}
                     noteKey={activeTab.path}
                     focusId={textFieldFocusId}
+                    settings={settings}
                     onPlace={placeTextFieldAt}
                     onText={changeTextFieldText}
                     onGeometry={changeTextFieldGeometry}

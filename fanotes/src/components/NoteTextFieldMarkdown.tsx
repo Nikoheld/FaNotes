@@ -116,6 +116,29 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, vaultLinks 
         </li>
       )
     },
+    // The same frame as the table of a note (the editor's table widget), so a table does not change when the box opens.
+    table: ({ children }) => (
+      <div className="cm-table-shell">
+        <div className="cm-table-body">
+          <div className="cm-table-scroll"><table className="cm-table">{children}</table></div>
+          <div className="cm-table-add cm-table-add-column" aria-hidden="true" />
+        </div>
+        <div className="cm-table-add cm-table-add-row" aria-hidden="true" />
+      </div>
+    ),
+    // A code block shows its fence lines like the editor does (muted), and its lines as plain text.
+    pre: ({ node, children }) => {
+      const code = node?.children.find((child): child is HastElement => isElement(child) && child.tagName === 'code')
+      const classes = code?.properties?.className
+      const language = Array.isArray(classes) ? String(classes.find((name) => String(name).startsWith('language-')) ?? '').slice(9) : ''
+      return (
+        <div className="note-text-md-code">
+          <div className="note-text-md-fence" aria-hidden="true">{`\`\`\`${language}`}</div>
+          <pre>{children}</pre>
+          <div className="note-text-md-fence" aria-hidden="true">{'```'}</div>
+        </div>
+      )
+    },
     // Text boxes never load pictures: a remote image would also blank the canvas export.
     img: ({ node, alt }) => (
       <span className="note-text-md-image" data-md-from={node?.position?.start.offset} data-md-to={node?.position?.end.offset}>{alt || ''}</span>

@@ -1,0 +1,58 @@
+/* The editor of a text box being edited: the note editor (components/MarkdownEditor.tsx, `embedded`) sized and dressed like the
+   box, not like a page. The frame, background and font come from the box; the live preview classes come from the note. */
+.note-text-field-editor {
+  --text: var(--tf-ink, #20222b);
+  --text-primary: var(--tf-ink, #20222b);
+  box-sizing: border-box;
+  width: 100%;
+  padding: .22em .4em;
+  border: 1px solid var(--tf-line);
+  border-radius: 6px;
+  color: var(--tf-ink, #20222b);
+  background: rgba(255, 255, 255, .72);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 14%, transparent);
+  font-family: var(--ui-font);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  font-synthesis: style;
+}
+.note-text-field-editor.is-empty { border-style: solid; }
+.unified-paper .note-text-field-editor .markdown-editor,
+.unified-paper .note-text-field-editor .markdown-editor .cm-editor {
+  height: auto !important;
+  min-height: 0;
+  overflow: visible;
+  font-family: inherit;
+  font-size: inherit !important;
+  line-height: inherit;
+  color: inherit;
+}
+.unified-paper .note-text-field-editor .markdown-editor .cm-scroller {
+  min-height: 0;
+  overflow: visible !important;
+  font-family: inherit;
+  line-height: inherit;
+}
+.unified-paper .note-text-field-editor .markdown-editor .cm-content {
+  min-height: 0 !important;
+  padding: 0 !important;
+  font-family: inherit;
+  font-size: inherit;
+  caret-color: var(--tf-ink, #20222b);
+}
+.unified-paper .note-text-field-editor .markdown-editor .cm-line { padding: 0; }
+.unified-paper .note-text-field-editor .cm-placeholder { color: #747887; }
+/* Pen mode hides the note's caret and blocks its pointer events; a box being edited stays usable. */
+.unified-note-view.is-inking .note-text-field-editor .markdown-editor,
+.unified-note-view.is-inking .note-text-field-editor .markdown-editor .cm-editor,
+.unified-note-view.is-inking .note-text-field-editor .markdown-editor .cm-scroller,
+.unified-note-view.is-inking .note-text-field-editor .markdown-editor .cm-content,
+.unified-note-view.is-inking .note-text-field-editor .markdown-editor .cm-line {
+  pointer-events: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.unified-note-view.is-inking .note-text-field-editor .markdown-editor :is(.cm-cursorLayer, .cm-selectionLayer, .cm-cursor) { visibility: visible !important; }
+.unified-note-view.is-inking .note-text-field-editor .markdown-editor .cm-content ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent) !important; }
+/* Printing and the picture of the sheet show the rendering of a box, never its editor. */
+html.is-printing .note-text-field-editor[data-snapshot="hide"] { display: none !important; }
