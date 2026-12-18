@@ -200,6 +200,27 @@ const sheetBox = (page, selector, [x0, y0, x1, y1]) => page.locator(selector).fi
   const rect = element.getBoundingClientRect()
   return { x: rect.left + rect.width * a, y: rect.top + rect.height * b, width: rect.width * (c - a), height: rect.height * (d - b) }
 }, [x0, y0, x1, y1])
+/** The rectangle around everything drawn in one of the colours, as the window shows it. */
+const inkBox = async (page, colours, pad = 14) => {
+  const pane = await page.locator('.paper-view').first().boundingBox()
+  const clip = { x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width) - 16, height: Math.floor(pane.height) - 16 }
+  const url = `data:image/png;base64,${(await page.screenshot({ clip })).toString('base64')}`
+  const found = await page.evaluate(async ([source, names]) => {
+    const image = new Image(); image.src = source; await image.decode()
+    const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height
+    const context = canvas.getContext('2d'); context.drawImage(image, 0, 0)
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+    const is = { red: (r, g, b) => r > 190 && g < 80 && b < 80, blue: (r, g, b) => r < 70 && g < 120 && b > 180, magenta: (r, g, b) => r > 200 && g < 90 && b > 200 }
+    const box = [Infinity, Infinity, -1, -1]
+    for (let i = 0; i < data.length; i += 4) if (names.some((name) => is[name](data[i], data[i + 1], data[i + 2]))) {
+      const x = (i / 4) % canvas.width; const y = Math.floor(i / 4 / canvas.width)
+      box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y)
+    }
+    return box
+  }, [url, colours])
+  if (found[2] < 0) throw new Error(`no ${colours} ink on screen`)
+  return { x: clip.x + found[0] - pad, y: clip.y + found[1] - pad, width: found[2] - found[0] + pad * 2, height: found[3] - found[1] + pad * 2 }
+}
 const boxAround = async (page, selector, pad = 8) => { const box = await page.locator(selector).first().boundingBox(); return { x: box.x - pad, y: box.y - pad, width: box.width + pad * 2, height: box.height + pad * 2 } }
 const zoomIn = async (page) => { await page.locator('button[aria-label="Hineinzoomen"]').first().dispatchEvent('click'); await sleep(900) }
 const scrollTo = (page, selector, fraction) => page.locator(selector).first().evaluate((element, y) => {
@@ -208,6 +229,7 @@ const scrollTo = (page, selector, fraction) => page.locator(selector).first().ev
   pane.scrollTop += rect.top + rect.height * y - box.top - box.height / 2
 }, fraction)
 
+const LINE = '.cm-line:has-text("Löse die")'
 const READY = () => { const canvas = document.querySelector('.paper-view .unified-paper canvas'); return canvas && canvas.width > 0 }
 const openNote = async (page) => {
   await openFile(page, 'Aufgabe')
@@ -225,7 +247,6 @@ await run('light', {}, async (page, { profile, note }) => {
   const inkBefore = JSON.stringify(parseFamd(fs.readFileSync(note, 'utf8')).payload.ink.strokes)
   const textBefore = await page.locator('.cm-content').innerText()
   const SHEET = '.unified-paper'
-  const inkArea = [0.12, 0.49, 0.48, 0.575]
 
   // The front panel and the "More" list.
   await page.locator('button[aria-label="AI-Aktionen öffnen"]').first().click()
@@ -252,27 +273,29 @@ await run('light', {}, async (page, { profile, note }) => {
   ok('Escape cancels in the middle of a drag', (await page.locator('.ai-area-overlay').count()) === 0 && (await page.locator('.ai-actions-menu').count()) === 0 && requests.length === 0, requests.length)
 
   // Typed text and a picture.
+  await scrollTo(page, LINE, 0.5); await sleep(700)
   const textLine = await boxAround(page, '.cm-line:has-text("Löse die")', 4)
   const typed = await sendArea(page, 'typed text', { ...textLine, width: Math.min(textLine.width, 420) }, { shot: 'light-text' })
   ok('typed text: the picture is sharper than the screen', typed.detail > 1 && typed.width > typed.box.width * 1.9, `detail ${typed.detail.toFixed(2)}, ${typed.width}px for ${typed.box.width}px`)
   ok('typed text: no text of the note goes along with the picture', !typed.request.text.includes('Löse die Gleichung') && !typed.request.text.includes('Aufgabe'), typed.request.text.slice(0, 400))
+  await scrollTo(page, '.cm-content img:not(.cm-widgetBuffer)', 0.5); await sleep(700)
   const picture = await sendArea(page, 'picture', await boxAround(page, '.cm-content img:not(.cm-widgetBuffer)', 10))
   ok('picture: its colours are in the picture', picture.sent.green > 0.02 && picture.sent.orange > 0.02, JSON.stringify(picture.sent))
 
   // Ink, and a mix of everything.
   await scrollTo(page, SHEET, 0.53); await sleep(900)
-  const drawn = await sendArea(page, 'ink', await sheetBox(page, SHEET, inkArea), { shot: 'light-ink' })
+  const drawn = await sendArea(page, 'ink', await inkBox(page, ['red', 'blue']), { shot: 'light-ink' })
   ok('ink: pen strokes and the marker are in the picture', drawn.sent.red > 0.002 && drawn.sent.blue > 0.002 && drawn.sent.yellow > 0.01, JSON.stringify(drawn.sent))
   ok('ink: the picture is sharper than the screen', drawn.detail > 0.5 && drawn.width > drawn.box.width * 1.9, `detail ${drawn.detail.toFixed(2)}, ${drawn.width}px for ${drawn.box.width}px`)
   ok('ink: nothing outside the rectangle is in the picture', drawn.sent.magenta === 0, drawn.sent.magenta)
-  const beside = await sendArea(page, 'ink beside', await sheetBox(page, SHEET, [0.5, 0.49, 0.8, 0.59]))
+  const beside = await sendArea(page, 'ink beside', await inkBox(page, ['magenta']))
   ok('the stroke beside it is found when it is selected', beside.sent.magenta > 0.001 && beside.sent.red === 0, JSON.stringify(beside.sent))
 
   // Zoomed, then turned.
   await zoomIn(page); await zoomIn(page); await zoomIn(page)
   const zoom = Number(await page.locator('.paper-view').first().getAttribute('data-paper-zoom'))
   await scrollTo(page, SHEET, 0.53); await sleep(1500)
-  const zoomed = await sendArea(page, 'ink zoomed', await sheetBox(page, SHEET, [0.2, 0.5, 0.45, 0.57]))
+  const zoomed = await sendArea(page, 'ink zoomed', await inkBox(page, ['red', 'blue']))
   ok('zoomed: the sheet really was zoomed and the strokes are there', zoom > 1.05 && zoomed.sent.red > 0.002 && zoomed.sent.magenta === 0, `zoom ${zoom} ${JSON.stringify(zoomed.sent)}`)
   await page.locator('.paper-view-hud-reset').first().dispatchEvent('click'); await sleep(900)
   await page.locator('button[aria-label="Blatt im Uhrzeigersinn drehen"]').first().dispatchEvent('click'); await sleep(900)
@@ -283,7 +306,7 @@ await run('light', {}, async (page, { profile, note }) => {
 
   // Provider error: the question stays, and trying again works.
   await scrollTo(page, SHEET, 0.53); await sleep(900)
-  const area = await sheetBox(page, SHEET, inkArea)
+  const area = await inkBox(page, ['red', 'blue'])
   const ask = async (question) => {
     await openOverlay(page); await drag(page, area); await page.waitForSelector(PREVIEW, { timeout: 20_000 })
     await page.locator('.ai-front-ask input').fill(question)
@@ -293,6 +316,8 @@ await run('light', {}, async (page, { profile, note }) => {
   await ask('Was ist x?')
   await page.waitForSelector('.ai-actions-card .ai-actions-error', { timeout: 20_000 })
   await page.screenshot({ path: path.join(shots, 'light-error.png') })
+  const shownError = await page.locator('.ai-actions-card .ai-actions-error').innerText()
+  ok('the error is a plain sentence', shownError.trim() === 'Der Anbieter hat die Anfrage abgelehnt.', shownError)
   ok('a provider error keeps the question', (await page.locator('.ai-actions-card .ai-actions-input input').inputValue()) === 'Was ist x?')
   fake.mode = 'slow'
   let before = requests.length
@@ -325,21 +350,6 @@ await run('light', {}, async (page, { profile, note }) => {
   await until(() => fields().length === 0, 'undo removes the text box', 20_000)
   ok('undo removes it again', true)
 
-  // A model without pictures.
-  fake.vision = false
-  before = requests.length
-  await openOverlay(page); await drag(page, textLine.x ? await (async () => { await scrollTo(page, '.cm-line:has-text("Löse die")', 0.5); await sleep(700); return boxAround(page, '.cm-line:has-text("Löse die")', 4) })() : area)
-  await page.waitForSelector(PREVIEW, { timeout: 20_000 })
-  await page.locator('[data-ai-front="solve"]').click()
-  await page.waitForSelector('.ai-no-picture', { timeout: 20_000 })
-  await page.screenshot({ path: path.join(shots, 'light-no-pictures.png') })
-  ok('a model without pictures: nothing was sent and the card says so', requests.length === before && (await page.locator('.ai-no-picture p').first().innerText()).includes('keine Bilder'), await page.locator('.ai-no-picture').innerText())
-  await page.locator('.ai-no-picture-choices button', { hasText: 'Nur diesen Text senden' }).click()
-  await until(() => requests.length > before, 'the text was sent')
-  ok('only after the click the recognised text is sent, without a picture', requests.at(-1).images.length === 0 && requests.at(-1).text.includes('2x + 3 = 7'))
-  await page.waitForSelector('.ai-actions-answer'); await page.keyboard.press('Escape')
-  fake.vision = true
-
   // Nothing changed in the note.
   await sleep(1500)
   ok('the handwriting is unchanged', JSON.stringify(parseFamd(fs.readFileSync(note, 'utf8')).payload.ink.strokes) === inkBefore)
@@ -365,7 +375,32 @@ await run('light', {}, async (page, { profile, note }) => {
   ok('selecting an area in pen mode leaves no ink', strokes().length === 1, strokes().length)
 })
 
-// ---- 2. French, dark, smallest window ----------------------------------------
+// ---- 2. a model that reads text only ------------------------------------------
+fake.vision = false
+await run('text-only', {}, async (page) => {
+  await openNote(page)
+  const send = async (box, action) => {
+    await openOverlay(page); await drag(page, box); await page.waitForSelector(PREVIEW, { timeout: 20_000 })
+    await page.locator(`[data-ai-front="${action}"]`).click()
+    await page.waitForSelector('.ai-no-picture', { timeout: 20_000 })
+  }
+  await scrollTo(page, LINE, 0.5); await sleep(700)
+  const before = requests.length
+  await send(await boxAround(page, LINE, 4), 'solve')
+  await page.screenshot({ path: path.join(shots, 'light-no-pictures.png') })
+  ok('a model without pictures: nothing was sent and the card says so', requests.length === before && (await page.locator('.ai-no-picture p').first().innerText()).includes('keine Bilder'), await page.locator('.ai-no-picture').innerText())
+  await page.locator('.ai-no-picture-choices button', { hasText: 'Nur diesen Text senden' }).click()
+  await until(() => requests.length > before, 'the text was sent')
+  ok('only after the click the recognised text is sent, without a picture', requests.at(-1).images.length === 0 && requests.at(-1).text.includes('2x + 3 = 7'), requests.at(-1).text.slice(-200))
+  await page.waitForSelector('.ai-actions-answer'); await page.keyboard.press('Escape')
+  await scrollTo(page, '.unified-paper', 0.53); await sleep(900)
+  await send(await inkBox(page, ['magenta']), 'explain')
+  ok('an area without text offers no text, only another provider or model', (await page.locator('.ai-no-picture-choices button', { hasText: 'Text' }).count()) === 0 && requests.length === before + 1)
+  await page.keyboard.press('Escape')
+})
+fake.vision = true
+
+// ---- 3. French, dark, smallest window ----------------------------------------
 await run('dark', { theme: 'dark', uiLanguage: 'fr' }, async (page) => {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 940, height: 640, deviceScaleFactor: 1, mobile: false })
@@ -375,6 +410,7 @@ await run('dark', { theme: 'dark', uiLanguage: 'fr' }, async (page) => {
     const cut = [...element.querySelectorAll('button')].filter((button) => button.scrollWidth > button.clientWidth + 1).map((button) => button.textContent)
     return { ok: rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight && !cut.length, cut, rect: [rect.left, rect.top, rect.right, rect.bottom].map(Math.round) }
   })
+  await scrollTo(page, LINE, 0.5); await sleep(900)
   const dark = await sendArea(page, 'dark mode', await boxAround(page, '.cm-line:has-text("Löse die")', 4), { shot: 'dark-text', ends: false })
   ok('dark: the picture has the paper colour of the window', dark.paper.every((value, index) => Math.abs(value - dark.screenPaper[index]) < 12), `${dark.paper} vs ${dark.screenPaper}`)
   await page.waitForSelector('.ai-actions-answer', { timeout: 15_000 })
@@ -383,7 +419,7 @@ await run('dark', { theme: 'dark', uiLanguage: 'fr' }, async (page) => {
   ok('dark, smallest window: the answer card fits', box.ok, JSON.stringify(box))
   await page.keyboard.press('Escape')
   await scrollTo(page, '.unified-paper', 0.53); await sleep(900)
-  const drawn = await sendArea(page, 'dark mode ink', await sheetBox(page, '.unified-paper', [0.12, 0.49, 0.48, 0.575]), { shot: 'dark-ink' })
+  const drawn = await sendArea(page, 'dark mode ink', await inkBox(page, ['red', 'blue']), { shot: 'dark-ink' })
   ok('dark: ink is in the picture, nothing from outside', drawn.sent.red + drawn.sent.blue > 0.002 && drawn.sent.magenta === 0, JSON.stringify(drawn.sent))
   await page.keyboard.press('Control+Shift+A')
   await page.waitForSelector('.ai-front')

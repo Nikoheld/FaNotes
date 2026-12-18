@@ -62,7 +62,7 @@ export const startAiRun = (request: AiRunRequest, onText: (text: string) => void
 
 export const readableError = (error: unknown): string => {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '') || uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.')
+  return message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/u, '') || uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.')
 }
 
 /** The connected provider, with a fresh Grok Build token when that login is used. */

@@ -233,7 +233,7 @@ export function useAiProvider({ settings, onSettingsChange, running, onError, on
     } catch (loadError) {
       if (testAttemptRef.current !== attempt) return
       setModels([])
-      setStatus({ state: 'error', message: loadError instanceof Error ? loadError.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '') : `${definition.title} konnte nicht erreicht werden.`, notice: '' })
+      setStatus({ state: 'error', message: loadError instanceof Error ? loadError.message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/u, '') : `${definition.title} konnte nicht erreicht werden.`, notice: '' })
     } finally { if (testAttemptRef.current === attempt) setModelsLoading(false) }
   }
 
