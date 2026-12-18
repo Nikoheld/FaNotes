@@ -24,7 +24,7 @@ const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().sp
 
 const fake = (name, body) => {
   const file = path.join(bin, name)
-  fs.writeFileSync(file, `#!/usr/bin/env node\nconst fs = require('node:fs'), path = require('node:path')\nconst state = ${JSON.stringify(state)}\nconst argv = process.argv.slice(2)\nconst record = (stdin) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: ${JSON.stringify(name)}, argv, stdin, cwd: process.cwd(), env: { key: process.env.OPENAI_API_KEY ?? null, anthropic: process.env.ANTHROPIC_API_KEY ?? null } }) + '\\n')\nconst mode = () => { try { return fs.readFileSync(path.join(state, ${JSON.stringify(name)} + '.mode'), 'utf8').trim() } catch { return 'ok' } }\nconst loggedIn = () => fs.existsSync(path.join(state, ${JSON.stringify(name)} + '.login'))\n${body}\n`, { mode: 0o755 })
+  fs.writeFileSync(file, `#!/usr/bin/env node\nconst fs = require('node:fs'), path = require('node:path')\nconst state = ${JSON.stringify(state)}\nconst argv = process.argv.slice(2)\nconst record = (stdin) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: ${JSON.stringify(name)}, argv, stdin, cwd: process.cwd(), files: Object.fromEntries(fs.readdirSync('.').filter((file) => file.startsWith('picture-')).map((file) => [file, fs.readFileSync(file).toString('base64')])), env: { key: process.env.OPENAI_API_KEY ?? null, anthropic: process.env.ANTHROPIC_API_KEY ?? null } }) + '\\n')\nconst mode = () => { try { return fs.readFileSync(path.join(state, ${JSON.stringify(name)} + '.mode'), 'utf8').trim() } catch { return 'ok' } }\nconst loggedIn = () => fs.existsSync(path.join(state, ${JSON.stringify(name)} + '.login'))\n${body}\n`, { mode: 0o755 })
 }
 const setMode = (name, mode) => fs.writeFileSync(path.join(state, `${name}.mode`), mode)
 const setLogin = (name, on) => { const file = path.join(state, `${name}.login`); if (on) fs.writeFileSync(file, '1'); else fs.rmSync(file, { force: true }) }
@@ -38,6 +38,11 @@ function run() {
   if (mode() === 'hang') return setTimeout(() => {}, 60000)
   if (mode() === 'loggedout') { process.stdout.write(JSON.stringify({ type: 'result', is_error: true, result: 'Not logged in · Please run /login' })); process.exit(1) }
   if (mode() === 'ratelimit') { process.stderr.write('Claude usage limit reached'); process.exit(1) }
+  if (argv.includes('--input-format')) {
+    const message = JSON.parse(input).message
+    process.stdout.write([{ type: 'system', subtype: 'init' }, { type: 'assistant', message: { content: [] } }, { type: 'result', is_error: false, result: 'CLAUDE-PICTURE:' + message.content.map((block) => block.type).join('+') }].map((event) => JSON.stringify(event)).join('\\n') + '\\n')
+    return
+  }
   process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'CLAUDE:' + input.slice(0, 40), usage: { input_tokens: 3, output_tokens: 4 } }))
 }`)
 fake('codex', `
@@ -132,6 +137,28 @@ const json = (response, status, value) => { response.writeHead(status, { 'Conten
     assert.deepEqual(call.argv.slice(0, 1), ['-p'])
     assert.ok(!call.argv.join(' ').includes('touch') && call.stdin.includes(evil))
   })
+  await t('pictures reach every CLI exactly; nothing is dropped, the file is gone afterwards', async () => {
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const withPicture = { messages: [{ role: 'system', content: 'SYSTEM-RULES' }, { role: 'user', content: evil, images: [`data:image/png;base64,${PNG}`] }] }
+    const ask = (provider) => cli.chatWithCli({ provider, model: 'default' }, withPicture, {}, { env: withPath(bin), home: root })
+    setLogin('claude', true); setLogin('codex', true)
+    fresh()
+    assert.equal((await ask('claudecli')).text, 'CLAUDE-PICTURE:image+text')
+    let [call] = calls()
+    const blocks = JSON.parse(call.stdin).message.content
+    assert.deepEqual(blocks[0].source, { type: 'base64', media_type: 'image/png', data: PNG })
+    assert.ok(blocks[1].text.includes(evil) && blocks[1].text.includes('SYSTEM-RULES') && !call.argv.join(' ').includes('touch'))
+    for (const provider of ['codexcli', 'geminicli']) {
+      fresh()
+      await ask(provider)
+      ;[call] = calls()
+      assert.deepEqual(call.files, { 'picture-1.png': PNG }, `${provider}: the exact picture lies in the run's own folder`)
+      assert.ok(!fs.existsSync(call.cwd), 'temp working directory removed')
+      if (provider === 'codexcli') assert.equal(call.argv[call.argv.indexOf('-i') + 1], 'picture-1.png')
+      else assert.match(call.argv[1], / @picture-1\.png$/u)
+    }
+    await rejects(cli.chatWithCli({ provider: 'codexcli', model: 'default' }, { messages: [{ role: 'user', content: 'x', images: ['data:image/svg+xml;base64,AA=='] }] }, {}, { env: withPath(bin), home: root }), 'badImage')
+  })
   await t('a model id is passed only when it is valid', async () => {
     fresh(); setLogin('claude', true)
     await cli.chatWithCli({ provider: 'claudecli', model: 'sonnet' }, messages('x'), {}, { env: withPath(bin), home: root })
@@ -221,6 +248,16 @@ const json = (response, status, value) => { response.writeHead(status, { 'Conten
     await assert.rejects(chat({ provider: 'lmstudio', baseUrl: closedUrl, model: 'm', apiKey: '' }, [{ provider: 'ollama', baseUrl: closedUrl, model: 'm', apiKey: '' }]), (error) => error.code === 'unreachable' && error.provider === 'lmstudio')
     for (const code of ['unreachable', 'unauthorized', 'rateLimit', 'serverError', 'timeout', 'cliLoggedOut']) assert.ok(ai.shouldFallBack(new AiError(code, 'x'), {}), code)
     for (const code of ['cancelled', 'contextTooLong', 'notVision', 'empty', 'truncated', 'badResponse', 'reasoningOnly']) assert.ok(!ai.shouldFallBack(new AiError(code, 'x'), {}), code)
+  })
+  await t('fallback: a picture never goes to a model that cannot read it, and is never left out', async () => {
+    const picture = { role: 'user', content: 'Was steht da?', images: [`data:image/png;base64,${Buffer.from('89504e470d0a1a0a', 'hex').toString('base64')}`] }
+    const send = (primary, fallbacks) => ai.chatAi({ connection: primary, fallbacks, messages: [picture] })
+    // the first provider is off, the second one reads text only: the third one answers
+    setLogin('claude', true); setMode('claude', 'ok')
+    const answer = await send({ provider: 'lmstudio', baseUrl: closedUrl, model: 'm', apiKey: '' }, [lmConn(good), { provider: 'claudecli', model: 'default' }])
+    assert.equal(answer.provider, 'claudecli')
+    // the chosen provider reads text only: the user is asked, nobody else gets the picture on its own
+    await assert.rejects(send(lmConn(good), [{ provider: 'claudecli', model: 'default' }]), (error) => error.code === 'notVision')
   })
   await t('subscription providers list a single model and test their own state', async () => {
     setLogin('claude', false)
