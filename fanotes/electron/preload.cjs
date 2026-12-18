@@ -92,6 +92,18 @@ const CHANNELS = Object.freeze({
   cancelOneNoteImport: 'fanotes:cancel-onenote-import',
   closeOneNote: 'fanotes:close-onenote',
   oneNoteProgress: 'fanotes:onenote-progress',
+  noteInsertPick: 'fanotes:note-insert-pick',
+  noteInsertOpen: 'fanotes:note-insert-open',
+  noteInsertSourcePdf: 'fanotes:note-insert-source-pdf',
+  noteInsertBlankPages: 'fanotes:note-insert-blank-pages',
+  noteInsertSourcePictures: 'fanotes:note-insert-source-pictures',
+  noteInsertApply: 'fanotes:note-insert-apply',
+  noteInsertAdjust: 'fanotes:note-insert-adjust',
+  noteInsertUndo: 'fanotes:note-insert-undo',
+  noteInsertRedo: 'fanotes:note-insert-redo',
+  noteInsertClose: 'fanotes:note-insert-close',
+  noteInsertForget: 'fanotes:note-insert-forget',
+  noteInsertProgress: 'fanotes:note-insert-progress',
   readWorksheet: 'fanotes:read-worksheet',
   readWorksheetHtml: 'fanotes:read-worksheet-html',
   saveWorksheet: 'fanotes:save-worksheet',
@@ -323,6 +335,27 @@ const api = Object.freeze({
     const listener = (_event, progress) => callback(progress)
     ipcRenderer.on(CHANNELS.oneNoteProgress, listener)
     return () => ipcRenderer.removeListener(CHANNELS.oneNoteProgress, listener)
+  },
+  // "Notiz einfügen" (electron/note-insert/host.cjs). Every answer is { ok, value } or { ok, code, detail }.
+  noteInsert: {
+    pick: () => invoke(CHANNELS.noteInsertPick),
+    pathOf: (file) => { try { return webUtils.getPathForFile(file) || null } catch { return null } },
+    open: (request) => invoke(CHANNELS.noteInsertOpen, request),
+    sourcePdf: (sessionId) => invoke(CHANNELS.noteInsertSourcePdf, sessionId),
+    blankPages: (sessionId, options) => invoke(CHANNELS.noteInsertBlankPages, sessionId, options),
+    sourcePictures: (sessionId) => invoke(CHANNELS.noteInsertSourcePictures, sessionId),
+    apply: (request) => invoke(CHANNELS.noteInsertApply, request),
+    adjust: (stepId, dy) => invoke(CHANNELS.noteInsertAdjust, stepId, dy),
+    undo: (stepId) => invoke(CHANNELS.noteInsertUndo, stepId),
+    redo: (stepId) => invoke(CHANNELS.noteInsertRedo, stepId),
+    close: (sessionId) => invoke(CHANNELS.noteInsertClose, sessionId),
+    forget: (stepIds) => invoke(CHANNELS.noteInsertForget, stepIds),
+    onProgress: (callback) => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, progress) => callback(progress)
+      ipcRenderer.on(CHANNELS.noteInsertProgress, listener)
+      return () => ipcRenderer.removeListener(CHANNELS.noteInsertProgress, listener)
+    },
   },
   readWorksheet: (id) => invoke(CHANNELS.readWorksheet, id),
   readWorksheetHtml: (id) => invoke(CHANNELS.readWorksheetHtml, id),

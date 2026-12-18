@@ -8773,6 +8773,65 @@ function registerIpcHandlers() {
       },
     },
   })
+  // "Notiz einfügen": another note's content into the open one (electron/note-insert/).
+  require('./note-insert/host.cjs').registerNoteInsertIpc({
+    handle,
+    host: {
+      ready: () => ensureBootstrap(),
+      internalDirectory: INTERNAL_VAULT_DIRECTORY,
+      worksheetFormats: WORKSHEET_FORMATS,
+      pickFile: async () => {
+        // Test harness only, like pickFanoteFiles.
+        const scripted = process.env.FANOTES_TEST_PICK_FILES
+        if (scripted) return scripted.split(path.delimiter)[0] || null
+        const picked = await dialog.showOpenDialog(mainWindow, localizedDialog({
+          title: 'Notiz einfügen',
+          buttonLabel: 'Einfügen',
+          properties: ['openFile'],
+          filters: [{ name: 'FaNotes-Notizen', extensions: ['fanote'] }],
+        }))
+        return picked.canceled ? null : picked.filePaths[0] || null
+      },
+      vaultNoteFor: async (file) => {
+        if (!currentVaultPath || !/\.fanote$/iu.test(file)) return null
+        const identity = await fanoteOpen().relativeInside(currentVaultPath, file) ?? folderLocations.identityPath(currentVaultPath, file, folderLocationMap(currentVaultPath))
+        if (!identity || identity.startsWith('.fanotes/')) return null
+        const summary = await require('./fanote-store.cjs').peekFanote(file)
+        return summary.error || summary.readOnly || summary.kind === 'story' ? null : fanoteLayout.logicalPathFor(identity, summary.kind, summary.legacyExtension)
+      },
+      vaultRoot: () => assertCurrentVaultRoot(),
+      assertNotePath: (value) => {
+        const notePath = normalizeRelativePath(value).split(path.sep).join('/')
+        assertNotePath(notePath)
+        return notePath
+      },
+      queueLogicalFileWrite: (notePath, operation) => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, notePath, operation),
+      readRegularFile: (target, maxBytes = MAX_FAMD_BYTES) => readRegularFileNoFollow(target, maxBytes),
+      snapshotNoteHistory: (notePath, options) => snapshotNoteHistory(notePath, options),
+      emptyCompanion: (text) => serializeFamd(text, emptyFamdPayload(), 'v1'),
+      composeMarkdownSave: require('./markdown-save.cjs').composeMarkdownSave,
+      writeNewWorksheet: async ({ document, extension, source, htmlSha256 }) => {
+        const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
+        const file = path.join(worksheetsDirectory, `${document.id}${extension}`)
+        const data = path.join(worksheetsDirectory, `${document.id}.json`)
+        const now = new Date().toISOString()
+        const format = WORKSHEET_FORMATS.get(extension)
+        const checked = validateWorksheetDocument({
+          ...document, schemaVersion: 1, kind: format.kind, mimeType: format.mimeType, htmlSha256, createdAt: now, updatedAt: now,
+          sourceRelativePath: toRelativePosix(root, file), dataRelativePath: toRelativePosix(root, data),
+        }, document.id)
+        await queueFileWrite(file, () => atomicWrite(file, source, { mode: 0o600 }))
+        await queueFileWrite(data, () => atomicWrite(data, `${JSON.stringify(checked, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 }))
+      },
+      journalWorksheet: (op, id, notePath) => mutateWorksheetJournal((entries) => {
+        const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
+        return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest
+      }),
+      atomicWrite, companionNotePath, deleteWorksheetFiles, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
+      queueFileWrite, rememberNoteWrite, resolveVaultPath, stripBom, stripFamdPayload, toLf, validateWorksheetBytes, validateWorksheetDocument,
+      worksheetIdsFromMarkdown, worksheetsDirectoryFor,
+    },
+  })
   handle(IPC.tabletDetect, async () => ({ names: await require('./tablet-detect.cjs').detectTabletNames() }))
   // Settings > Anzeigesystem: X11 or native Wayland (electron/display-mode.cjs). The choice applies at the next start.
   const displayModeSnapshot = () => {

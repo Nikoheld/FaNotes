@@ -12,7 +12,9 @@ import {
   history,
   historyKeymap,
   redo,
+  redoDepth,
   undo,
+  undoDepth,
 } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
 import { desktopThemeUsable, useDesktopTheme } from '../lib/desktopTheme'
@@ -234,6 +236,8 @@ export type MarkdownEditorProps = {
   notePath?: string
   /** Follows a clicked link (web address or note link). Read once on mount; without it links stay inert. */
   onOpenLink?: (href: string) => void
+  /** Asked before the editor's own undo or redo; true when the step was one of the whole note (an inserted note). */
+  onHistoryStep?: (direction: 'undo' | 'redo') => boolean
 }
 
 export type MarkdownFormatAction =
@@ -291,6 +295,8 @@ export type MarkdownEditorHandle = {
   applyChanges: (changes: ReadonlyArray<{ from: number; to: number; insert: string }>, expected?: string) => boolean
   /** Undoes the last editor transaction (the editor's own undo step). */
   undo: () => boolean
+  /** How many steps the editor can take back and bring back. */
+  historyDepth: () => { undo: number; redo: number } | null
   /** Inserts at the document position under a screen point (a note dragged from the tree); false when the point is outside this editor. */
   insertTextAtPoint: (text: string, x: number, y: number) => boolean
   /** Inserts at a document offset without moving the caret away from the user's text (a marker line for an inserted PDF). */
@@ -546,6 +552,9 @@ const readVaultImageUrl = async (source: string, notePath: string) => {
   }
   throw new Error('Bild nicht gefunden')
 }
+
+/** A picture that is not a file yet (inside a note file about to be inserted), shown under `source` for `notePath`. */
+export const primeNoteImage = (notePath: string, source: string, url: string) => rememberImageUrl(imageCacheKey(notePath, source), url)
 
 /**
  * Reads the pictures of a note that is about to open (the open waits for
@@ -1990,6 +1999,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   liveNote = null,
   notePath = '',
   onOpenLink,
+  onHistoryStep,
 }: MarkdownEditorProps, forwardedRef) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -2002,6 +2012,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const onEditActivityRef = useRef(onEditActivity)
   const onOpenLinkRef = useRef(onOpenLink)
   onOpenLinkRef.current = onOpenLink
+  const onHistoryStepRef = useRef(onHistoryStep)
+  onHistoryStepRef.current = onHistoryStep
   const changeSchedulerRef = useRef<TrailingValueScheduler<() => string> | null>(null)
   /** The text the app has of this note: what this editor last reported, or last took over from it. */
   const appTextRef = useRef(content)
@@ -2168,6 +2180,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       view.focus()
       return true
     },
+    historyDepth: () => (viewRef.current ? { undo: undoDepth(viewRef.current.state), redo: redoDepth(viewRef.current.state) } : null),
     undo: () => {
       const view = viewRef.current
       if (!view || readOnly) return false
@@ -2296,6 +2309,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         bulkInsert,
         EditorView.lineWrapping,
         saveKeymap,
+        // A step of the whole note (an inserted note) that is next in line goes before the editor's own.
+        // Read from the event: with Caps Lock on, Shift+Z arrives as a small z, which a key table takes for an undo.
+        Prec.highest(EditorView.domEventHandlers({ keydown: (event) => {
+          if (!(event.ctrlKey || event.metaKey) || event.altKey) return false
+          const key = event.key.toLowerCase()
+          return key === 'z' || (key === 'y' && !event.shiftKey) ? onHistoryStepRef.current?.(key === 'y' || event.shiftKey ? 'redo' : 'undo') ?? false : false
+        } })),
         keymap.of([
           { key: 'Mod-Shift-z', preventDefault: true, run: redo },
           { key: 'Mod-b', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'bold') },

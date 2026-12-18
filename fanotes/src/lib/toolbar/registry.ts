@@ -97,6 +97,7 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
       more('insertDate', 'Datum einfügen', { section: 'write' }),
       more('insertDateTime', 'Datum und Uhrzeit einfügen', { section: 'write' }),
       more('insertPdf', 'PDF einfügen', { section: 'write' }),
+      more('insertNote', 'Notiz einfügen', { section: 'write' }),
       more('toggleTask', 'Aufgabe umschalten', { section: 'write' }),
       more('duplicate', 'Notiz duplizieren', { section: 'file' }),
       more('wikiLink', 'Wiki-Link kopieren', { section: 'file' }),

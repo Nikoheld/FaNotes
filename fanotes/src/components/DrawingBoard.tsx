@@ -1131,6 +1131,8 @@ export type DrawingBoardHandle = {
   finishCanvasExport: () => void
   /** Lowest written stroke, in paper widths from the top of the sheet; 0 when there is no ink. */
   inkBottom: () => number
+  /** How many steps the board can take back and bring back; null while its page is still loading. */
+  historyDepth: () => { undo: number; redo: number } | null
 }
 
 /** See `DrawingBoardProps.foreignErase`. Points and radius are client pixels. */
@@ -1204,6 +1206,8 @@ export type DrawingBoardProps = {
    * eraser takes them off too, and one undo step brings back both.
    */
   foreignErase?: ForeignEraseHost
+  /** Asked before the board's own undo or redo; true when the step was one of the whole note (an inserted note). */
+  onHistoryStep?: (direction: 'undo' | 'redo') => boolean
   onOpenGlyphenWerk?: () => void
   onClose?: () => void
   pagePaperStyle?: PaperStyle
@@ -1819,6 +1823,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onInkActivity,
   onTrainingChanged,
   foreignErase,
+  onHistoryStep,
   onOpenGlyphenWerk,
   onClose,
   pagePaperStyle,
@@ -2120,6 +2125,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const redoRef = useRef<InkStroke[][]>([])
   const foreignEraseRef = useRef(foreignErase)
   foreignEraseRef.current = foreignErase
+  const onHistoryStepRef = useRef(onHistoryStep)
+  onHistoryStepRef.current = onHistoryStep
   /** Foreign erase step of an undo or redo entry (see ForeignEraseHost). */
   const foreignStepsRef = useRef(new WeakMap<InkStroke[], number>())
   const drawFrameRef = useRef<number | null>(null)
@@ -9221,6 +9228,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       scheduleRedraw()
       return
     }
+    if (onHistoryStepRef.current?.('undo')) return
     const previous = undoRef.current.pop()
     if (!previous) {
       setNotice({ kind: 'info', text: 'Nichts rückgängig zu machen.' })
@@ -9268,6 +9276,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const redo = useCallback(() => {
     keepBoardFocus()
+    if (onHistoryStepRef.current?.('redo')) return
     const next = redoRef.current.pop()
     if (!next) {
       setNotice({ kind: 'info', text: 'Nichts wiederherzustellen.' })
@@ -10023,6 +10032,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     exportInkDocument,
     exportPdfNoteMarks,
     finishCanvasExport,
+    historyDepth: () => (inkHydratingRef.current || inkLoadPendingRef.current ? null : { undo: undoRef.current.length, redo: redoRef.current.length }),
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
   }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
 
