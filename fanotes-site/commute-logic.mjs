@@ -452,7 +452,7 @@ export const evaluateTrip = ({ legs }) => {
   for (const leg of rides) {
     if (leg.cancelled) issues.push({ kind: 'cancelled', text: `${leg.line} ${clockOf(leg.from.planned)} ab ${leg.from.name} fällt aus` })
     if (leg.from.platformChanged) issues.push({ kind: 'platformChange', text: `${leg.line} ab ${leg.from.name}: neu Gleis ${leg.from.platform}` })
-    for (const note of leg.notes) if (!issues.some((issue) => issue.text === note)) issues.push({ kind: 'disruption', text: note })
+    for (const note of leg.notes || []) if (!issues.some((issue) => issue.text === note)) issues.push({ kind: 'disruption', text: note })
   }
   for (const change of changes) if (change.broken) issues.push({ kind: 'missedTransfer', text: `Anschluss in ${change.at} nicht mehr erreichbar` })
   const depDelay = first?.from.delay ?? null
@@ -460,7 +460,7 @@ export const evaluateTrip = ({ legs }) => {
   const delayed = Math.max(depDelay || 0, arrDelay || 0)
   if (delayed > 0) issues.push({ kind: 'delay', text: `+${delayed} min` })
   const status = rides.some((leg) => leg.cancelled) ? 'cancelled' : changes.some((change) => change.broken) ? 'broken' : delayed >= 1 ? 'delayed' : 'ok'
-  const occupancy = rides.reduce((acc, leg) => ({ first: worse(acc.first, leg.occupancy.first), second: worse(acc.second, leg.occupancy.second) }), { first: null, second: null })
+  const occupancy = rides.reduce((acc, leg) => ({ first: worse(acc.first, leg.occupancy?.first ?? null), second: worse(acc.second, leg.occupancy?.second ?? null) }), { first: null, second: null })
   // A walk to another stop before the first ride (or after the last) is part of the trip.
   const start = legs[0]
   const end = legs[legs.length - 1]
@@ -873,8 +873,13 @@ export const mergeLegDetail = (leg, other) => {
   }
   const theirs = other.stops || []
   const stops = (leg.stops || []).map((stop) => merge(stop, theirs.find((item) => (stop.stopId && item.stopId && digits(stop.stopId) === digits(item.stopId)) || sameName(item.name, stop.name))))
+  // The boarding and exit stop get transport.opendata.ch's real time too when search.ch has none, but
+  // only from the same stop at the same planned time (the matched leg may end elsewhere).
+  const sameEnd = (mine, them) => Boolean(them) && Math.abs(parseLocal(them.planned) - parseLocal(mine.planned)) < MINUTE &&
+    ((mine.stopId && them.stopId && digits(mine.stopId) === digits(them.stopId)) || sameName(mine.name, them.name))
   const end = (mine, them) => ({
     ...mine,
+    ...(mine.delay == null && sameEnd(mine, them) && them.delay != null && Number.isFinite(parseLocal(them.time)) ? { time: them.time, delay: them.delay } : {}),
     platform: mine.platform || them?.platform || '',
     platformChanged: mine.platformChanged || Boolean(them?.platformChanged),
   })

@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto'
 import {
   CHAIN_TRANSFER_MIN, CHECK_IMMINENT_MS, LEGACY_MODES, MAX_PINS, SCHEDULE_MODES, nextDepartures, reverseRoute, MAX_TIMES, MAX_VIAS, chainSegments, hasViaLoop, passesVias, sameViaStop, matchTransportLeg, mergeLegDetail, slimTrip, tripPosition, WINDOW_BEFORE_MS, inWindow, isoZurich, lessonChangeAlert, markQuietest, matchPin, nextCheckAt,
   parseCompletion, parseLocal, parseSearchChRoute, parseTransportRoute, pinMissingAlert, rankTrips, routeTarget, sanitizePins, sanitizeRoutes, sanitizeSchedule, sanitizeVias,
-  sanitizeSettings, sanitizeStop, tripAlerts, usable, zurichWall,
+  sanitizeSettings, sanitizeStop, tripAlerts, usable, zurichWall, evaluateTrip,
 } from './commute-logic.mjs'
 import { createServiceLog, routeOf } from './service-log.mjs'
 
@@ -898,7 +898,9 @@ export const createCommute = (options = {}) => {
       if (other) platforms = true
       legs.push(mergeLegDetail(leg, other))
     }
-    const trip = { ...found, legs }
+    // Re-evaluated: real times merged into the boarding/exit stops change the trip's times, delay and status.
+    // Its identity (id, pin) stays exactly what the board sent, so the app finds it again.
+    const trip = { ...found, ...evaluateTrip({ legs }), id: found.id, pin: found.pin, quietest: found.quietest }
     return {
       trip,
       position: tripPosition(trip, at),

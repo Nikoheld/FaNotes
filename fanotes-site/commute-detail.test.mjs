@@ -92,6 +92,64 @@ test('transport.opendata.ch adds platforms and arrival forecasts per stop to the
   assert.equal(mergeLegDetail(train, null), train)
 })
 
+/** The S 29 as search.ch sometimes sends it: no delay at the boarding and exit stop, only per intermediate stop. */
+const searchNoEndDelays = () => {
+  const answer = searchAnswer()
+  const train = answer.connections[0].legs[2]
+  delete train.dep_delay
+  delete train.exit.arr_delay
+  return answer
+}
+/** transport.opendata.ch with the S 29 running 2 minutes late at Knoten and 3 at Schulstadt. */
+const transportLate = () => {
+  const answer = transportAnswer()
+  const section = answer.connections[0].sections[0]
+  section.departure = { ...section.departure, delay: 2, prognosis: { departure: `${day}T07:32:00+0100` } }
+  section.arrival = { ...section.arrival, prognosis: { arrival: `${day}T07:50:00+0100` } }
+  return answer
+}
+
+test('the boarding and exit stop get the real time from transport.opendata.ch when search.ch has none there', () => {
+  const [trip] = parseSearchChRoute(searchNoEndDelays())
+  const train = trip.legs[2]
+  assert.deepEqual([train.from.delay, train.to.delay], [null, null])
+  const match = matchTransportLeg(train, parseTransportRoute(transportLate()))
+  const merged = mergeLegDetail(train, match)
+  assert.deepEqual([merged.from.delay, merged.from.time, merged.from.planned], [2, `${day}T07:32:00+01:00`, `${day}T07:30:00+01:00`])
+  assert.deepEqual([merged.to.delay, merged.to.time, merged.to.planned], [3, `${day}T07:50:00+01:00`, `${day}T07:47:00+01:00`])
+  // search.ch's own end delays (here +0) are kept: transport.opendata.ch only fills what is missing.
+  const [own] = parseSearchChRoute(searchAnswer())
+  const kept = mergeLegDetail(own.legs[2], matchTransportLeg(own.legs[2], parseTransportRoute(transportLate())))
+  assert.deepEqual([kept.from.delay, kept.to.delay], [0, 0])
+  // The matched leg ends somewhere else (or at another planned time): its exit delay is not used.
+  const elsewhere = { ...match, to: { ...match.to, name: 'Endstation', stopId: '9000099' } }
+  assert.equal(mergeLegDetail(train, elsewhere).to.delay, null)
+  const later = { ...match, to: { ...match.to, planned: `${day}T07:52:00+01:00` } }
+  assert.equal(mergeLegDetail(train, later).to.delay, null)
+  assert.equal(mergeLegDetail(train, elsewhere).from.delay, 2)
+})
+
+test('the detail trip is re-evaluated after the merge: times, delay and status follow the boarding and exit stops', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'commute-detail-'))
+  const calls = []
+  const commute = createCommute({ root, fetch: fakeFetch(calls, { transport: transportLate, search: searchNoEndDelays }), now: () => new Date(parseLocal(`${day} 07:00:00`)) })
+  const accountId = 'f'.repeat(32)
+  try {
+    await commute.save(accountId, { routes: [{ id: 'abcdef012345', from: { id: '9000001', name: 'Testdorf, Dorfplatz' }, to: { id: '9000004', name: 'Schulstadt' } }], settings: {} })
+    const [trip] = parseSearchChRoute(searchNoEndDelays())
+    const detail = await commute.tripDetail(accountId, 'abcdef012345', trip.id, trip.plannedDeparture)
+    assert.equal(detail.trip.id, trip.id)
+    const train = detail.trip.legs[2]
+    assert.deepEqual([train.from.delay, train.to.delay], [2, 3])
+    assert.equal(detail.trip.arrDelay, 3)
+    assert.equal(detail.trip.arrival, `${day}T07:50:00+01:00`)
+    assert.equal(detail.trip.plannedArrival, `${day}T07:47:00+01:00`)
+    assert.equal(detail.trip.status, 'delayed')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('the vehicle position follows the real times stop by stop', () => {
   const [trip] = parseSearchChRoute(searchAnswer())
   const at = (clock) => tripPosition(trip, parseLocal(`${day} ${clock}:00`))
