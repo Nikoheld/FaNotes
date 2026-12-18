@@ -2,7 +2,7 @@
 
 import {
   addPdfMark, markColorsInRange, readPdfMarks, recolorPdfMark, removePdfMark, unmarkPdfRange, writePdfMarks,
-  PDF_MARK_DEFAULT_COLOR, cleanMarkColor, type PdfMarkInput, type PdfTextMark,
+  PDF_MARK_DEFAULT_COLOR, cleanMarkColor, pdfMarksHaveRoom, type PdfMarkInput, type PdfTextMark,
 } from './pdfTextMarks'
 import type { PageSelection } from './pdfSelectionMarks'
 
@@ -14,6 +14,8 @@ const store = (content: string, after: readonly PdfTextMark[]) => {
 /** Marks `inputs` in `color`. A passage that is marked already takes the new colour. */
 export const markPdfNote = (content: string, inputs: readonly PdfMarkInput[], color: string): string | null => {
   const before = readPdfMarks(content)
+  // All or nothing: a selection is never marked in part because the note is full.
+  if (!pdfMarksHaveRoom(before, inputs)) return null
   let marks: readonly PdfTextMark[] = before
   for (const input of inputs) marks = addPdfMark(marks, { ...input, color })
   return store(content, marks)

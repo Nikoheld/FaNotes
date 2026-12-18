@@ -53,8 +53,16 @@ const cleanContext = (value: unknown, side: 'pre' | 'post'): string | undefined 
 export const effectiveMarkColor = (color: string | undefined) => cleanMarkColor(color) ?? PDF_MARK_DEFAULT_COLOR
 
 const QUOTE_MAX = 400
-/** Marks kept in a file. Above the 200 a user can add, so erasing part of a highlight (one mark becomes two) never pushes the last one out on read. */
-export const PDF_MARKS_STORED_MAX = 400
+/**
+ * Safety cap against a damaged or hostile file, far above anything a person marks: reading and writing never drop a
+ * mark below it, so a note with many marks (older apps, other devices, erased pieces) keeps all of them when saved.
+ */
+export const PDF_MARKS_STORED_MAX = 20_000
+/**
+ * Marks a person can add to one note. Older apps read at most 400 marks of a file and write back only those, so the
+ * limit leaves room below that for the pieces erasing makes. A new mark beyond it is refused, never a mark deleted.
+ */
+export const PDF_MARKS_ADD_MAX = 300
 
 /** A new id; the serial keeps marks added in the same millisecond apart (the AI highlighter adds many at once). */
 let pieceSerial = 0
@@ -142,9 +150,6 @@ export type PdfMarkInput = {
   post?: string
 }
 
-/** Marks kept at most when adding (the AI highlighter adds many at once). */
-const ADDED_MARKS_MAX = 200
-
 export const addPdfMark = (
   marks: readonly PdfTextMark[],
   input: PdfMarkInput,
@@ -165,6 +170,8 @@ export const addPdfMark = (
     if (known.color === color && known.kind === kind) return [...marks]
     return marks.map((mark) => (mark === known ? { ...mark, kind, ...(pre ? { pre } : {}), ...(post ? { post } : {}), color } : mark)).map(dropUndefinedColor)
   }
+  // Never drop an existing mark to make room: the new one is refused.
+  if (marks.length >= PDF_MARKS_ADD_MAX) return [...marks]
   return [...marks, {
     id: pieceId(),
     page: input.page,
@@ -174,7 +181,18 @@ export const addPdfMark = (
     ...(color ? { color } : {}),
     ...(pre ? { pre } : {}),
     ...(post ? { post } : {}),
-  }].slice(-ADDED_MARKS_MAX)
+  }]
+}
+
+/** True when `inputs` fit in the note: the passages that are marked already take no room. */
+export const pdfMarksHaveRoom = (marks: readonly PdfTextMark[], inputs: ReadonlyArray<Pick<PdfMarkInput, 'page' | 'quote' | 'nth'>>) => {
+  const fresh = new Set<string>()
+  for (const input of inputs) {
+    const quote = cleanQuote(input.quote)
+    if (!quote || marks.some((mark) => mark.page === input.page && mark.quote === quote && mark.nth === input.nth)) continue
+    fresh.add(`${input.page}\u0000${input.nth ?? ''}\u0000${quote}`)
+  }
+  return marks.length + fresh.size <= PDF_MARKS_ADD_MAX
 }
 
 const dropUndefinedColor = (mark: PdfTextMark): PdfTextMark => {
