@@ -52,6 +52,19 @@ function createCoalescedWriter({ minIntervalMs, write, now = Date.now, setTimerF
       }
       await Promise.allSettled([...states.values()].map((state) => state.running))
     },
+    /** Forgets what is waiting for one key and what was written last, so the next request writes again (the file was removed). */
+    discard(key) {
+      const state = states.get(key)
+      if (!state) return
+      if (state.timer !== null) clearTimerFn(state.timer)
+      state.timer = null
+      state.produce = null
+      state.lastBody = null
+    },
+    /** Writes everything that is waiting now (quit). */
+    async flushAll() {
+      await Promise.allSettled([...states.keys()].map((key) => this.flush(key)))
+    },
     /** Writes what is waiting now (tests, quit). */
     async flush(key) {
       const state = states.get(key)
