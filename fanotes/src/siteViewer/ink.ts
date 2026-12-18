@@ -3,6 +3,7 @@
 import { readConstructionLayers } from '../lib/constructionLayers'
 import { getConstructionView, setConstructionView } from '../lib/inkConstruction'
 import { readSavedInkStrokes } from '../lib/inkDocument'
+import { noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, type NoteTextField } from '../lib/noteTextField'
 import { deserializeSections, expandSection, sectionPoint, strokeTop, type InkSection } from '../lib/inkSections'
 import { createMarkerCoverage, drawInkStroke, inkStrokeNeedsMarkerCoverage, FILL_BRUSH, type InkPaintStroke } from '../lib/inkStrokePaint'
 import { isMathFigureId, mathFigurePaths } from '../lib/mathFigures'
@@ -41,6 +42,8 @@ export type ViewInk = {
   pointCount: number
   /** Where each placed picture sits on the open sheet (top edge in page widths): moved with the ink, folded ones restored. */
   pictureTops: Record<string, number>
+  /** The note's text boxes after the sections opened: each moved with the ink, one folded away at its stored place. */
+  textFields: readonly NoteTextField[]
 }
 
 /** A placed picture of the note: `top` and `bottom` edges in page widths, like a worksheet placement. */
@@ -84,14 +87,27 @@ export const openSections = (
   width: number,
   height: number,
   pictures: readonly ViewPictureSpan[] = [],
+  fields: readonly NoteTextField[] = [],
 ) => {
   const standIn = (id: string, top: number, bottom: number) => ({
     sheetPictureId: id,
     points: [sectionPoint(0.5, top), sectionPoint(0.5, Math.max(top, bottom))],
   }) as unknown as ViewStroke
+  const fieldStandIn = (id: string, top: number) => ({
+    sheetTextFieldId: id,
+    points: [sectionPoint(0.5, top), sectionPoint(0.5, top)],
+  }) as unknown as ViewStroke
   const idOf = (stroke: ViewStroke) => (stroke as { sheetPictureId?: string }).sheetPictureId
+  const fieldIdOf = (stroke: ViewStroke) => (stroke as { sheetTextFieldId?: string }).sheetTextFieldId
   const known = new Set(pictures.map((picture) => picture.id))
-  let live = [...strokes, ...pictures.map((picture) => standIn(picture.id, picture.top * width / height, picture.bottom * width / height))]
+  // Text boxes on the handwriting sheet stand in by their top edge, the desktop's rule (noteTextFieldTopPx); a box on a PDF page (side, form) never moves.
+  const onSheet = fields.filter((field) => !field.side && !field.form)
+  const knownFields = new Set(onSheet.map((field) => field.id))
+  let live = [
+    ...strokes,
+    ...pictures.map((picture) => standIn(picture.id, picture.top * width / height, picture.bottom * width / height)),
+    ...onSheet.map((field) => fieldStandIn(field.id, noteTextFieldTopPx(field, { width, height }) / height)),
+  ]
   let sheetHeight = height
   for (let guard = 0; guard < 400; guard += 1) {
     const next = sections.find((section) => section.collapsed && section.hidden)
@@ -108,14 +124,23 @@ export const openSections = (
       hidden.strokes = [...hidden.strokes, ...hidden.pictures.filter((picture) => known.has(picture.id)).map((picture) => standIn(picture.id, picture.y, picture.y))]
       delete hidden.pictures
     }
+    if (hidden.textFields?.length) {
+      hidden.strokes = [...hidden.strokes, ...hidden.textFields.filter((field) => knownFields.has(field.id)).map((field) => fieldStandIn(field.id, field.y))]
+      delete hidden.textFields
+    }
     live = expandSection(live, sections, next, { width, height: sheetHeight }, (visit) => live.forEach(visit), (stroke, points) => ({ ...stroke, points }))
   }
   const pictureTops: Record<string, number> = {}
+  const fieldTops: Record<string, number> = {}
   for (const stroke of live) {
     const id = idOf(stroke)
     if (id) pictureTops[id] = strokeTop(stroke) * sheetHeight / width
+    const fieldId = fieldIdOf(stroke)
+    if (fieldId) fieldTops[fieldId] = strokeTop(stroke) * sheetHeight
   }
-  return { strokes: live.filter((stroke) => !idOf(stroke)), height: sheetHeight, pictureTops }
+  // Tops are sheet px (the rule's 0.5 px tolerance needs real px, unlike the picture tops in page widths).
+  const textFields = noteTextFieldsAfterSectionMoves(fields, fieldTops, { width, height: sheetHeight })
+  return { strokes: live.filter((stroke) => !idOf(stroke) && !fieldIdOf(stroke)), height: sheetHeight, pictureTops, textFields }
 }
 
 /**
@@ -134,7 +159,12 @@ export const adoptConstructionLayers = (raw: unknown) => {
 }
 
 /** The page's drawing document -> strokes ready to paint. Never throws: a bad document gives null. */
-export const buildViewInk = (raw: unknown, paperStyle?: unknown, pictures: readonly ViewPictureSpan[] = []): ViewInk | null => {
+export const buildViewInk = (
+  raw: unknown,
+  paperStyle?: unknown,
+  pictures: readonly ViewPictureSpan[] = [],
+  fields: readonly NoteTextField[] = [],
+): ViewInk | null => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const doc = raw as Record<string, unknown>
   if (!Array.isArray(doc.strokes)) return null
@@ -150,11 +180,13 @@ export const buildViewInk = (raw: unknown, paperStyle?: unknown, pictures: reado
     sections = []
   }
   let pictureTops: Record<string, number> = {}
+  let textFields = fields
   if (sections.length) {
-    const opened = openSections(strokes, sections, width, height, pictures)
+    const opened = openSections(strokes, sections, width, height, pictures, fields)
     strokes = opened.strokes
     height = opened.height
     pictureTops = opened.pictureTops
+    textFields = opened.textFields
   }
   let pointCount = 0
   for (const stroke of strokes) pointCount += stroke.points.length
@@ -169,7 +201,7 @@ export const buildViewInk = (raw: unknown, paperStyle?: unknown, pictures: reado
     depth: section.parentId ? 1 : 0,
   }))
   width = Math.max(1, width)
-  return { width, height, strokes, sections: bands, paperStyle: style, pointCount, pictureTops }
+  return { width, height, strokes, sections: bands, paperStyle: style, pointCount, pictureTops, textFields }
 }
 
 /** Bitmap size for a canvas shown at `cssWidth` x `cssHeight`, kept inside what browsers can allocate. */

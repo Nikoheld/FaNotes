@@ -45,7 +45,28 @@ try {
   // No sections and no pictures: nothing changes.
   const plain = buildViewInk({ sourceWidth: W, sourceHeight: H, strokes: [pen(0.1)] })
   assert.deepEqual(plain.pictureTops, {})
-  console.log('site viewer pictures follow sections: ok')
+  // Text boxes follow sections the same way (desktop #2055): hidden.textFields come back at their stored place, boxes
+  // below the fold move down, and a box above stays. The fixture folds a section that holds a text box.
+  const box = (id, y, extra = {}) => ({ id, page: 1, x: 0.1, y, width: 0.4, text: id, fontSize: 16, color: '#20222b', bold: false, aspect: H / W, ...extra })
+  const fields = [box('above', 0.05), box('below', 0.7), box('inside', 0.22), box('side', 0.7, { side: true })]
+  const foldedDoc = (textFields) => ({
+    ...doc(null),
+    sections: [{ id: 's1', top: 0.2, bodyTop: 0.25, collapsed: true, hidden: { widthPx: W, heightPx: 400, strokes: [pen(0.5)], ...(textFields ? { textFields } : {}) } }],
+  })
+  const opened = buildViewInk(foldedDoc([{ id: 'inside', y: 0.25 }]), undefined, [], fields)
+  const place = (list, id) => {
+    const field = list.find((candidate) => candidate.id === id)
+    return field.y * field.aspect * W
+  }
+  assert.ok(Math.abs(place(opened.textFields, 'above') - 50) < 0.5, 'a box above the fold stays')
+  assert.ok(Math.abs(place(opened.textFields, 'below') - (700 + 400)) < 0.5, 'a box below the fold moves down with the ink')
+  assert.ok(Math.abs(place(opened.textFields, 'inside') - (250 + 0.25 * 400)) < 0.5, 'a folded box returns to its stored place in the body')
+  assert.equal(opened.textFields.find((field) => field.id === 'side').y, 0.7, 'a box on a side page is never moved')
+  assert.equal(opened.textFields.find((field) => field.id === 'inside').text, 'inside', 'the text is untouched')
+  const oldFields = buildViewInk(foldedDoc(null), undefined, [], fields)
+  assert.ok(Math.abs(place(oldFields.textFields, 'inside') - 220) < 0.5, 'without hidden.textFields a box keeps its place')
+  assert.equal(buildViewInk({ sourceWidth: W, sourceHeight: H, strokes: [pen(0.1)] }, undefined, [], fields).textFields, fields, 'no sections: the boxes are the note\'s own')
+  console.log('site viewer pictures and text boxes follow sections: ok')
 } finally {
   await server.close()
 }
