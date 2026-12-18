@@ -121,8 +121,24 @@ fun readPdfMarks(markdown: String): List<PdfTextMark> {
     }
 }
 
-/** Marks kept in a file. Above the 200 a user can add, so erasing part of a highlight (one mark becomes two) never pushes the last one out on read. */
-const val PDF_MARKS_STORED_MAX = 400
+/**
+ * Safety cap against a damaged or hostile file, far above anything a person marks: reading and writing never drop a
+ * mark below it, so a note with many marks keeps all of them when saved.
+ */
+const val PDF_MARKS_STORED_MAX = 20_000
+
+/**
+ * Marks a person can add to one note. Older apps read at most 400 marks of a file and write back only those, so the
+ * limit leaves room below that for the pieces erasing makes. A new mark beyond it is refused, never a mark deleted.
+ */
+const val PDF_MARKS_ADD_MAX = 300
+
+/** True when a mark for this passage fits in the note: a passage that is marked already takes no room. */
+fun pdfMarksHaveRoom(marks: List<PdfTextMark>, page: Int, quote: String, nth: Int?): Boolean {
+    val cleaned = cleanQuote(quote)
+    if (cleaned.isEmpty() || marks.any { it.page == page && it.quote == cleaned && it.nth == nth }) return true
+    return marks.size < PDF_MARKS_ADD_MAX
+}
 
 fun writePdfMarks(markdown: String, marks: List<PdfTextMark>): String {
     val block = locateEmbeddedJsonComment(markdown, PDF_MARKS_START)
@@ -184,6 +200,8 @@ fun addPdfMark(
             )
         }
     }
+    // Never drop an existing mark to make room: the new one is refused.
+    if (marks.size >= PDF_MARKS_ADD_MAX) return marks.toList()
     return (marks + PdfTextMark(
         id = nextPdfMarkId(),
         page = page,
@@ -193,7 +211,7 @@ fun addPdfMark(
         color = stored,
         pre = cleanContext(pre, pre = true),
         post = cleanContext(post, pre = false),
-    )).takeLast(200)
+    ))
 }
 
 /** One mark in a new colour (null or the default yellow: back to "no colour"). */

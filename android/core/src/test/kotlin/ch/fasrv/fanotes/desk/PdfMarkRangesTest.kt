@@ -150,4 +150,19 @@ class PdfMarkRangesTest {
         val desktop = "Notiz\n<!-- fanotes-pdf-marks-v1\n{\"marks\":[{\"id\":\"mark-x\",\"page\":4,\"quote\":\"Satz\",\"kind\":\"highlight\",\"nth\":0},{\"id\":\"mark-y\",\"page\":4,\"quote\":\"Satz\",\"kind\":\"highlight\",\"nth\":-1}]}\n-->\n"
         assertEquals(listOf(0, null), readPdfMarks(desktop).map { it.nth })
     }
+
+    @Test
+    fun aFullNoteRefusesTheNewMarkAndNeverDropsAnOldOne() {
+        val full = (0 until PDF_MARKS_ADD_MAX).map { PdfTextMark("f$it", 1, "Wort$it", "highlight", nth = 0) }
+        val refused = addPdfMark(full, 1, "neu", nth = 0)
+        assertEquals(full.map { it.id }, refused.map { it.id }, "the oldest mark is still there")
+        assertEquals(full.size, addPdfMark(full.drop(1), 1, "neu", nth = 0).size)
+        assertTrue(pdfMarksHaveRoom(full, 1, "Wort3", 0), "a passage that is marked already takes no room")
+        assertFalse(pdfMarksHaveRoom(full, 1, "neu", 0))
+        // A file with far more marks than anyone can add keeps all of them through read, write, read.
+        val many = (0 until 1500).map { PdfTextMark("g$it", 1 + it % 7, "Zitat $it", "highlight") }
+        val text = writePdfMarks("x\n", many)
+        assertEquals(1500, readPdfMarks(text).size)
+        assertEquals(1500, readPdfMarks(writePdfMarks(text, readPdfMarks(text))).size)
+    }
 }

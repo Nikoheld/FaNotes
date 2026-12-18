@@ -526,6 +526,11 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
     /** Marks exactly the selected characters in [color]; the selection stays what the user chose, letter for letter. */
     private fun markSelection(current: PdfTextPick, kind: String, color: String?) {
         val anchor = ch.fasrv.fanotes.desk.pdfSelectionAnchor(current.pageText, current.start, current.end) ?: return
+        if (!ch.fasrv.fanotes.desk.pdfMarksHaveRoom(marks, current.page, anchor.quote, anchor.nth)) {
+            // A full note refuses the new mark; no mark is ever deleted to make room.
+            onNotice(ch.fasrv.fanotes.desk.ChromeText.ui(FULL_NOTICE))
+            return
+        }
         onMark(current.page, anchor, kind, color)
     }
 
@@ -593,6 +598,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         private const val HANDLE_DP = 9f
         private const val HANDLE_HIT_DP = 28f
         private const val WORD_BOX_LIMIT = 600
+        const val FULL_NOTICE = "In einer Notiz sind höchstens 300 Markierungen möglich. Entferne zuerst einige."
         const val ARMED_NOTICE = "Mit dem Stift über den PDF-Text ziehen. Mit dem Finger: lange auf den Text drücken."
         const val NO_TEXT_NOTICE = "Auf diesem Gerät fehlt die PDF-Textfunktion (Android 15 oder das Systemupdate mit der PDF-Erweiterung). Markiere mit dem Textmarker."
     }
