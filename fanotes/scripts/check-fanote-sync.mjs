@@ -107,7 +107,7 @@ const createMemoryHost = (id) => {
 // ── The server side of the format, around the real server ──
 /** One wrapper per device: the request log, the 426 gate, the account patch and a hook before the next upload. */
 const createWire = () => {
-  const wire = { log: [], reject426: false, accountMaxFileBytes: undefined, beforeUpload: null, proxyMaxBody: null, json413Above: null, maxSingleRequestBytes: undefined, chunkedUpload: undefined }
+  const wire = { log: [], reject426: false, accountMaxFileBytes: undefined, beforeUpload: null, proxyMaxBody: null, json413Above: null, failAbove: null, maxSingleRequestBytes: undefined, chunkedUpload: undefined }
   wire.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === 'string' ? input : input.url)
     const method = init.method ?? 'GET'
@@ -122,6 +122,11 @@ const createWire = () => {
     const declared = method === 'POST' && /\/uploads$/u.test(tail) ? Number(JSON.parse(String(init.body ?? '{}')).size) : size
     if (wire.json413Above !== null && (method === 'PUT' || (method === 'POST' && /\/uploads$/u.test(tail))) && declared > wire.json413Above) {
       return new Response(JSON.stringify({ error: 'Die Datei ist zu groß.' }), { status: 413, headers: { 'Content-Type': 'application/json' } })
+    }
+    // `{ bytes, status }`: a full server disk (507), or no connection at all (0), for the big uploads only.
+    if (wire.failAbove && method === 'PUT' && size > wire.failAbove.bytes) {
+      if (!wire.failAbove.status) throw new TypeError('fetch failed')
+      return new Response(JSON.stringify({ error: 'Der Server ist voll.' }), { status: wire.failAbove.status, headers: { 'Content-Type': 'application/json' } })
     }
     if (wire.reject426 && /^\/(changes|files)/u.test(tail)) {
       return new Response(JSON.stringify({ error: 'Dieses Konto verwendet das neue Notizformat.', reason: 'format', required: 'fanote1' }), { status: 426, headers: { 'Content-Type': 'application/json', 'X-FaNotes-Rejected': 'format' } })
@@ -375,6 +380,92 @@ try {
     assert.equal(B.host.bytes('Buch.pdf'), null)
     assert.equal(B.host.bytes('Buch.md'), null)
     C.engine.dispose()
+  }
+
+  // ── The pictures and PDF side pages of a converted note go only once every archive that holds them is on the server ──
+  {
+    let clock = Date.parse('2026-12-18T08:00:00.000Z')
+    const P = createDevice('Bilder-Laptop', { now: () => clock })
+    const Q = createDevice('Bilder-Tablet')
+    for (const device of [P, Q]) {
+      await device.engine.start()
+      await device.engine.login('fanote-sync@example.com', PASSWORD)
+      await syncOk(device, `${device.name} starts`)
+    }
+    const shown = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
+    const single = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb'
+    const orphan = 'cccccccc-3333-4333-8333-cccccccccccc'
+    const sheet = (id, extension = 'png') => `.fanotes/worksheets/${id}.${extension}`
+    const marker = (id) => `<!-- fanotes-worksheet:${id} -->\n`
+    const side = '.fanotes/pdf-side/Bilder/Skript.pdf.famd'
+    const loose = {
+      'Bilder/Gross.md': encoder.encode(`${marker(shown)}Gross\n`), 'Bilder/Klein.md': encoder.encode(`${marker(shown)}${marker(single)}Klein\n`),
+      'Bilder/Skript.pdf': pdfBytes('Skript'), [side]: encoder.encode('# Seite daneben\n'),
+      [sheet(shown)]: randomBytes(900), [sheet(shown, 'json')]: encoder.encode(`{"id":"${shown}"}`), [sheet(single)]: randomBytes(700), [sheet(orphan)]: randomBytes(500),
+    }
+    for (const [name, bytes] of Object.entries(loose)) P.host.put(name, bytes)
+    await syncOk(P, 'P uploads the old notes')
+    await syncOk(Q, 'Q pulls them')
+    for (const name of Object.keys(loose)) assert.deepEqual(Q.host.bytes(name), loose[name], name)
+    // The conversion on P. `Gross` and `Skript` are bigger than what goes through, `Klein` is not; `Gross` and `Klein` show the same picture.
+    const pictures = (...ids) => Object.fromEntries(ids.flatMap((id) => ['png', 'json'].filter((extension) => loose[sheet(id, extension)]).map((extension) => [`pictures/${id}.${extension}`, loose[sheet(id, extension)]])))
+    const big = new Uint8Array(90 * 1024) // random: it must not compress
+    for (let at = 0; at < big.length; at += 30 * 1024) crypto.getRandomValues(big.subarray(at, at + 30 * 1024))
+    const archives = {
+      'Bilder/Gross.fanote': (await makeNote({ md: `${marker(shown)}Gross\n`, title: 'Gross', extra: { ...pictures(shown), 'files/anhang.bin': big } })).bytes,
+      'Bilder/Klein.fanote': (await makeNote({ md: `${marker(shown)}${marker(single)}Klein\n`, title: 'Klein', extra: pictures(shown, single) })).bytes,
+      'Bilder/Skript.fanote': (await core.writeFanote({ kind: 'pdf', title: 'Skript', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: GENERATOR, entries: { 'document.pdf': pdfBytes('Skript'), 'side-pages.famd': loose[side], 'files/anhang.bin': big } })).bytes,
+    }
+    assert.ok(archives['Bilder/Gross.fanote'].byteLength > 80 * 1024 && archives['Bilder/Skript.fanote'].byteLength > 80 * 1024 && archives['Bilder/Klein.fanote'].byteLength < 20 * 1024)
+    for (const [name, bytes] of Object.entries(archives)) P.host.put(name, bytes)
+    for (const name of Object.keys(loose)) { P.host.files.delete(name); P.engine.markDeleted(name) }
+    const deletes = () => P.wire.count((request) => request.method === 'DELETE')
+    const still = [`Bilder/Gross.md`, 'Bilder/Skript.pdf', side, sheet(shown), sheet(shown, 'json')]
+    for (const [label, refuse, allow] of [
+      ['the server disk is full (507)', () => { P.wire.failAbove = { bytes: 60 * 1024, status: 507 } }, () => { P.wire.failAbove = null }],
+      ['no connection', () => { P.wire.failAbove = { bytes: 60 * 1024, status: 0 } }, () => { P.wire.failAbove = null }],
+      ['413', () => { P.wire.proxyMaxBody = 60 * 1024 }, () => {}],
+    ]) {
+      refuse()
+      for (let cycle = 0; cycle < 2; cycle += 1) await P.engine.syncNow('manual')
+      allow()
+      await syncOk(Q, `${label}: Q pulls`)
+      for (const name of still) assert.deepEqual(Q.host.bytes(name), loose[name], `${label}: ${name} is still on the other device, like the note that shows it`)
+      for (const name of Object.keys(loose)) assert.equal(P.host.bytes(name), null, `${label}: ${name} does not come back on P`)
+    }
+    // What does not depend on a refused archive is gone: the picture only `Klein` shows, and one that nothing shows.
+    assert.deepEqual(Q.host.bytes('Bilder/Klein.fanote'), archives['Bilder/Klein.fanote'])
+    for (const name of ['Bilder/Klein.md', sheet(single), sheet(orphan)]) assert.equal(Q.host.bytes(name), null, `${name} waits for nothing`)
+    assert.equal(P.engine.getState().formatHeld, 2, 'the status counts notes, not their pictures')
+    assert.match(logText(P), /Bilder und Zusatzseiten werden erst gelöscht/u)
+    // Once the archives go through, the rest follows in the same cycle.
+    clock += 7 * 60 * 60 * 1000
+    P.wire.proxyMaxBody = null
+    await syncOk(P, 'P after the limit is gone')
+    await syncOk(Q, 'Q pulls the conversion')
+    for (const [name, bytes] of Object.entries(archives)) assert.deepEqual(Q.host.bytes(name), bytes, name)
+    for (const name of Object.keys(loose)) assert.equal(Q.host.bytes(name), null, `${name} is gone on Q`)
+
+    // An archive that cannot be read may hold any picture: pictures wait for it, but for a day at most.
+    const late = 'dddddddd-4444-4444-8444-dddddddddddd'
+    P.host.put(sheet(late), randomBytes(400))
+    await syncOk(P, 'P uploads one more picture')
+    await syncOk(Q, 'Q pulls it')
+    P.host.files.set('Bilder/Defekt.fanote', { bytes: encoder.encode('kein Archiv'), mtimeMs: clock })
+    P.host.files.delete(sheet(late))
+    P.engine.markDeleted(sheet(late))
+    let before = deletes()
+    await P.engine.syncNow('manual')
+    assert.equal(deletes(), before, 'waits: the unreadable archive is new')
+    clock += 25 * 60 * 60 * 1000
+    before = deletes()
+    await P.engine.syncNow('manual')
+    assert.equal(deletes(), before + 1, 'not for ever')
+    await syncOk(Q, 'Q pulls the delete')
+    assert.equal(Q.host.bytes(sheet(late)), null)
+    P.host.files.delete('Bilder/Defekt.fanote')
+    P.engine.dispose()
+    Q.engine.dispose()
   }
 
   // ── An edit on A reaches B ──
