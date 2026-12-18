@@ -2,7 +2,9 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import hostModule from '../../electron/sync.cjs'
 import { FolderTrouble, isShareError } from './errors.mjs'
+import { OPEN_ELSEWHERE } from './readiness.mjs'
 import { listFolder } from './scan.mjs'
+import { strictSecrets } from './secrets.mjs'
 
 const { createSyncHost, resolveInside } = hostModule
 /** So many files in a row that cannot be written: that is the share (its rights, its state), not the files. */
@@ -18,14 +20,17 @@ const stale = (relative) => new Error(`SYNC_STALE: ${relative} changed since it 
  * every call on the folder this adds the guard (is this still the folder that was set up?), deadlines, and the memory of
  * what the last looks saw, so a file that is still being copied is neither read, replaced nor taken for missing.
  */
-export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, safeStorage, state, counters }) => {
+export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, readiness, safeStorage, state, counters }) => {
   /** Files the engine must leave alone now: waiting for the conversion, or for room in the account. */
   const withheld = new Map()
   const removing = new Set()
   const before = new Map()
   let refused = 0
 
-  const inner = createSyncHost({
+  /** Synced files that cannot be reached because a folder above them was replaced by a link or a file. */
+  const blocked = new Set()
+
+  const inner = strictSecrets(createSyncHost({
     vaultRoot: async () => config.folder,
     userDataDirectory: config.stateDir,
     safeStorage,
@@ -45,7 +50,7 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, sa
       const now = await statOf(relative)
       if (then === null ? now !== null : !now || now.size !== then.size || now.mtimeMs !== then.mtimeMs || now.ctimeMs !== then.ctimeMs) throw stale(relative)
     },
-  })
+  }), config, safeStorage)
 
   const absolute = (relative) => path.join(config.folder, ...relative.split('/'))
   const statOf = async (relative) => {
@@ -69,9 +74,11 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, sa
       return ignore.file(segments.at(-1)) || segments.slice(0, -1).some((segment) => ignore.folder(segment))
     }
     const started = performance.now()
-    const result = await listFolder({ folder: config.folder, io, ignore, keep: Object.keys(tracked).filter(ignored), isTracked: (relative) => relative in tracked })
+    const result = await listFolder({ folder: config.folder, io, ignore, keep: Object.keys(tracked).filter(ignored) })
     await guard.check()
     tracker.record(result)
+    blocked.clear()
+    readiness.looked(tracker.entry)
     counters.lookMs = Math.round(performance.now() - started)
     counters.files = result.files.size
     return result
@@ -91,7 +98,8 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, sa
       if (error instanceof FolderTrouble || String(error?.message).startsWith('SYNC_STALE')) throw error
       if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
       await guard.check()
-      refused += 1
+      // No error of the file system: the path leads through a link, or the name is not allowed. That says nothing about the share.
+      if (typeof error?.code === 'string') refused += 1
       if (refused >= MAX_REFUSED_WRITES) throw new FolderTrouble('not-writable', error.code ?? '')
       // Open in another program: the version from the other device waits, as for an open note in the app.
       if (['EACCES', 'EPERM', 'EBUSY', 'ETXTBSY'].includes(error.code)) throw stale(relative)
@@ -127,6 +135,7 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, sa
       if (!known || !tracker.isSettled(known) || known.size !== first.size || known.mtimeMs !== first.mtimeMs) throw Object.assign(new Error('The file is still being written.'), { code: 'EBUSY' })
       let bytes
       try { bytes = await io.transfer(first.size, () => inner.read(relative, vault)) } catch (error) {
+        if (OPEN_ELSEWHERE.has(error?.code)) { readiness.open(relative, known); withheld.set(relative, 'not-ready') }
         if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
         await guard.check()
         throw error
@@ -135,6 +144,13 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, sa
       if (!last || last.size !== first.size || last.mtimeMs !== first.mtimeMs || bytes.byteLength !== first.size) {
         await guard.check()
         throw Object.assign(new Error('The file changed while it was read.'), { code: 'EBUSY' })
+      }
+      // What the sync wrote or recorded is whole. Anything else has to look whole before it leaves.
+      const base = state.tracked()[relative]
+      const isKnown = tracker.isOwn(known) || (base && base.size === known.size && base.mtimeMs === known.mtimeMs)
+      if (!isKnown && !readiness.check(relative, { size: known.size, mtimeMs: known.mtimeMs, ctimeMs: known.ctimeMs }, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))) {
+        withheld.set(relative, 'not-ready')
+        throw Object.assign(new Error('The file is not complete yet.'), { code: 'EBUSY' })
       }
       return bytes
     },
@@ -179,14 +195,20 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, sa
     host,
     look,
     withheld,
+    blocked,
     statOf,
-    isBusy: (relative) => withheld.has(relative) || tracker.listing()?.unclear.has(relative) || (tracker.entry(relative) !== null && !tracker.isSettled(tracker.entry(relative))),
+    isBusy: (relative) => withheld.has(relative) || tracker.underLink(relative) || tracker.listing()?.unclear.has(relative) || (tracker.entry(relative) !== null && !tracker.isSettled(tracker.entry(relative))),
     /** Fails unless the file is really not there: the last look before a delete leaves for the other devices. */
     async assertGone(relative) {
       await guard.check()
       if (await statOf(relative)) return false
       // A path through a folder that cannot be opened would look the same.
-      await resolveInside(config.folder, relative, { allowMissing: true })
+      try { await resolveInside(config.folder, relative, { allowMissing: true }) } catch (error) {
+        if (isShareError(error)) throw new FolderTrouble('io-error', error.code)
+        // A link or a file where a folder was: the note may still exist. Not gone, and no reason to stop the rest.
+        blocked.add(relative)
+        return false
+      }
       return true
     },
     async removeStaleTemporary() {

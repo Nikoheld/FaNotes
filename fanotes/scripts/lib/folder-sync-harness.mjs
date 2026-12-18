@@ -168,9 +168,9 @@ export const signIn = async (folder, stateDir, username) => {
  * The service on a folder of its own. `mounted` plays the mount table. `restart()` is a new process on the same folder
  * and state. Its `turns(n)` are looks far enough apart for a file to count as settled.
  */
-export const makeFolder = async (account, { config: extra = {}, importer = null, signIn: withSignIn = true, unprotected = null } = {}) => {
+export const makeFolder = async (account, { config: extra = {}, importer = null, signIn: withSignIn = true, unprotected = null, folder: givenFolder = null, adopt = false, longWaitMs = 100 } = {}) => {
   const root = path.join(scratch, `nas-${counter += 1}`)
-  const folder = path.join(root, 'notes')
+  const folder = givenFolder ?? path.join(root, 'notes')
   fs.mkdirSync(folder, { recursive: true })
   const mounts = { type: 'cifs', mounted: true }
   const readMounts = async () => `1 0 8:1 / / rw - ext4 /dev/root rw\n${mounts.mounted ? `2 1 0:50 / ${folder} rw shared:1 - ${mounts.type} //server/share rw\n` : ''}`
@@ -180,19 +180,21 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
     ...(['limit', 'all'].includes(unprotected) ? { maxDeletes: Infinity, maxDeletePercent: Infinity } : {}),
   }
   sync.makeStateDir(config.stateDir)
-  await sync.setUpFolder({ config, readMounts, writeState: (name, value) => sync.writeJson(config.stateDir, name, value) })
+  await sync.setUpFolder({ config, adopt, readMounts, writeState: (name, value) => sync.writeJson(config.stateDir, name, value) })
   if (withSignIn) await signIn(folder, config.stateDir, account.username)
   const logs = []
   const bench = {
     ...files(folder), root, folder, config, mounts, logs,
     current: null, context: null,
+    /** How far the service's clock is ahead. */
+    clockAhead: 0,
     async restart({ fault, fetchImpl, folderIo } = {}) {
       if (bench.context) bench.context.dead = true
       const context = { dead: false, fault: fault ?? null, fetch: fetchImpl ?? null }
       bench.context = context
       const service = sync.createService({
         config, anchor: sync.readAnchor(config.stateDir), appVersion: '2026.12.1', safeStorage: { isEncryptionAvailable: () => false },
-        importer, importerSettleMs: 30, readMounts, folderIo,
+        importer, importerSettleMs: 30, readMounts, folderIo, longWaitMs, wallClock: () => Date.now() + bench.clockAhead,
         log: (level, event, details) => logs.push(JSON.stringify({ level, event, ...details })),
         ...(['guard', 'all'].includes(unprotected) ? { guard: { check: async () => undefined } } : {}),
         fetchImpl: async (...args) => {

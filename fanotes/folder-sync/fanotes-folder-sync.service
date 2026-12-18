@@ -16,6 +16,8 @@ RestartSec=30
 # Wrong settings, wrong rights or a missing setup do not get better by trying again.
 RestartPreventExitStatus=2
 TimeoutStopSec=20
+# No memory dump: it would hold the session and the keys.
+LimitCORE=0
 StateDirectory=fanotes-folder-sync
 StateDirectoryMode=0700
 UMask=0077

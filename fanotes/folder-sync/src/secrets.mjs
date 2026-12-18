@@ -33,3 +33,34 @@ export const createSafeStorage = (config, env = process.env) => {
     },
   }
 }
+
+const isSealed = (stateDir) => {
+  let start
+  try { start = fs.readFileSync(path.join(stateDir, 'sync', 'account.secret'), 'utf8').slice(0, 6) } catch (error) { if (error.code === 'ENOENT') return null; throw error }
+  return start === 'safe1:'
+}
+
+/** With a credential configured, a sign-in that is stored with the key beside it is refused, not read. */
+export const requireSealed = (config) => {
+  if (config.secretKeyCredential && isSealed(config.stateDir) === false) throw new UserError('The sign-in is stored without the key of "secretKeyCredential" (the setting was added later). Run "logout" without that setting, then "login" with it.')
+}
+
+/**
+ * The host of the desktop falls back to a key file when sealing fails. With a credential configured that would undo the
+ * setting in silence: here it is an error, and nothing is stored.
+ */
+export const strictSecrets = (host, config, safeStorage) => {
+  if (!config.secretKeyCredential) return host
+  const fail = () => { throw new UserError('The sign-in cannot be sealed with the key of "secretKeyCredential". Nothing was stored.') }
+  return {
+    ...host,
+    async readSecrets(slot) { requireSealed(config); return host.readSecrets(slot) },
+    async writeSecrets(json, slot) {
+      if (json !== null) {
+        try { if (safeStorage.decryptString(safeStorage.encryptString(json)) !== json) fail() } catch { fail() }
+      }
+      await host.writeSecrets(json, slot)
+      if (json !== null && isSealed(config.stateDir) === false) { await host.writeSecrets(null, slot); fail() }
+    },
+  }
+}

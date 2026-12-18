@@ -1,13 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { SyncEngine } from '../../src/lib/sync/engine.ts'
+import { isSyncablePath, isWindowsUnsafeSyncName, SyncEngine } from '../../src/lib/sync/engine.ts'
+import { pathIsSyncExcluded } from '../../src/lib/sync/folderSync.ts'
 import { createFolderApi } from './api.mjs'
-import { createConverter, isOldNote } from './converter.mjs'
+import { createClock } from './clock.mjs'
+import { createConverter, familyOf, isOldNote } from './converter.mjs'
 import { createDeletions } from './deletions.mjs'
 import { errorWord, FolderTrouble, isShareError } from './errors.mjs'
 import { createGuard, createLatch } from './guard.mjs'
 import { createFolderHost, createStateView } from './host.mjs'
 import { createFolderIo } from './io.mjs'
+import { createReadiness } from './readiness.mjs'
 import { createIgnore, createTracker } from './scan.mjs'
 import { sharedRoots } from './shares.mjs'
 import { readJson, takeRequests, writeJson } from './state-dir.mjs'
@@ -34,38 +37,55 @@ const tally = (words) => words.reduce((sum, word) => ({ ...sum, [word]: (sum[wor
 /**
  * One folder in two-way sync: looks at the folder, lets the engine run a cycle when something changed or the account
  * has to be asked, and stays out of the way while the folder, the server or the sign-in is not right.
- * `importer`, `importerSettleMs`, `fetchImpl`, `readMounts`, `folderIo` and `guard` are for the checks.
+ * `importer`, `importerSettleMs`, `fetchImpl`, `readMounts`, `folderIo`, `guard`,
+ * `longWaitMs` and `wallClock` are for the checks. `isOwner` answers whether this process still holds the lock.
  */
-export const createService = ({ config, anchor, appVersion, safeStorage, log = () => undefined, importer, fetchImpl, importerSettleMs, readMounts, folderIo, guard: givenGuard }) => {
+export const createService = ({ config, anchor, appVersion, safeStorage, log = () => undefined, importer, fetchImpl, importerSettleMs, readMounts, folderIo, guard: givenGuard, longWaitMs, wallClock = () => Date.now(), isOwner = () => true }) => {
   const counters = { lookMs: 0, files: 0, uploads: 0, uploadedBytes: 0, downloads: 0, downloadedBytes: 0, deletes: 0, written: 0, removed: 0, converted: 0 }
   const io = folderIo ?? createFolderIo()
   const guard = createLatch(givenGuard ?? createGuard({ config, anchor, io, ...(readMounts ? { readMounts } : {}) }))
   const state = createStateView()
   const ignore = createIgnore(config.ignore)
   const tracker = createTracker({ settleMs: config.settleSeconds * 1000, tracked: state.tracked })
-  const trash = createTrash({ folder: config.folder, io, days: config.trashDays })
-  const { host, look, withheld, isBusy, assertGone, removeStaleTemporary } = createFolderHost({ config, guard, io, tracker, trash, ignore, safeStorage, state, counters })
+  const trash = createTrash({ folder: config.folder, io, days: config.trashDays, now: wallClock })
+  const readiness = createReadiness({ folder: config.folder, io, settleMs: config.settleSeconds * 1000, ...(longWaitMs === undefined ? {} : { longWaitMs }) })
+  const stateFiles = { readJson: (name) => readJson(config.stateDir, name), writeJson: (name, value) => writeJson(config.stateDir, name, value) }
+  const clock = createClock({ ...stateFiles, now: wallClock })
+  const { host, look, withheld, blocked, isBusy, assertGone, removeStaleTemporary } = createFolderHost({ config, guard, io, tracker, trash, ignore, readiness, safeStorage, state, counters })
   const converter = config.convert ? createConverter({
     ...(importer === undefined ? {} : { module: importer }),
     folder: config.folder, deviceName: config.deviceName, appVersion,
     ...(importerSettleMs === undefined ? {} : { settleMs: importerSettleMs }),
     // Offline, signed out or any error: not known, so not ready.
     accountReady: async () => { try { return (await engine.fanoteFormatState()).state === 'converted' } catch { return false } },
-    isOpen: (relative) => {
+    mayConvert: (relative) => {
       if (stopping) throw Object.assign(new Error('Stopping.'), { code: 'stopping' })
+      const checked = (entry) => mayLeave(entry.path) && tracker.isSettled(entry) && readiness.isVetted(entry)
       const entry = tracker.entry(relative)
-      return !entry || !tracker.isSettled(entry)
+      if (entry) return checked(entry)
+      const inside = [...tracker.listing()?.files.values() ?? []].filter(({ path: file }) => file.startsWith(`${relative}/`))
+      return inside.length > 0 && inside.every(checked)
     },
     checkFolder: () => guard.check(),
   }) : null
   const deletions = createDeletions({
     config, tracker, assertGone,
-    readJson: (name) => readJson(config.stateDir, name),
-    writeJson: (name, value) => writeJson(config.stateDir, name, value),
+    ...stateFiles,
+    now: wallClock,
     converted: async (missing) => (converter && missing.some(isOldNote) ? converter.removed(missing) : []),
   })
-  const server = createFolderApi({ server: config.server, guard, assertGone, pathOf: state.pathOf, onDeleted: deletions.deleted, counters, ...(fetchImpl ? { fetchImpl } : {}) })
+  const server = createFolderApi({ server: config.server, guard, assertGone, pathOf: state.pathOf, counters, ...(fetchImpl ? { fetchImpl } : {}) })
   const engine = new SyncEngine(server.api)
+
+  /** A name the sync cannot bring to the account. The engine passes over these without a word. */
+  const hasBadName = (relative) => config.windowsNames && relative.split('/').some(isWindowsUnsafeSyncName)
+  const isLocal = (relative) => pathIsSyncExcluded(relative, config.localFolders, config.windowsNames)
+  /** Whether the importer may take this file away: it syncs, and it is not in a folder or under a name that stays out. */
+  const mayLeave = (relative) => {
+    const segments = relative.split('/')
+    return !isLocal(relative) && !ignore.file(segments.at(-1)) && !segments.slice(0, -1).some((segment) => ignore.folder(segment))
+      && isSyncablePath(relative, { windowsNames: config.windowsNames, foldCase: config.windowsNames, includeAttachments: config.attachments })
+  }
 
   /** The engine's own timers find this closed: a cycle runs only when this service starts it. */
   let open = false
@@ -79,6 +99,10 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   const status = { state: 'starting', reason: null, since: new Date().toISOString(), lastSyncAt: null }
   /** Old notes copied in: path -> when they were first kept back, and how the importer left them. */
   const oldNotes = new Map()
+  /** Old notes are on their way to the importer, and the next look should come soon. */
+  let converting = false
+  /** Once something is converted here, the old notes that had synced before go with it. */
+  let alsoSynced = false
   /** Files the account has no room for: not read again before this time, unless they change. */
   const noRoom = new Map()
 
@@ -107,6 +131,15 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     const snapshot = engine.getState()
     const held = deletions.summary()
     const { progress } = snapshot
+    const listing = tracker.listing()
+    const listed = new Set(snapshot.failed.map(({ path: relative }) => relative))
+    const problems = snapshot.failed.filter(({ path: relative }) => !readiness.kindOf(relative)).map(({ reason }) => failureKind(reason))
+    problems.push(...readiness.kinds().map((kind) => (kind === 'open' ? 'open-elsewhere' : 'incomplete')))
+    if (listing) {
+      for (const relative of listing.files.keys()) if (!listed.has(relative) && !isLocal(relative) && hasBadName(relative)) problems.push('name')
+      for (let index = 0; index < listing.unsupported; index += 1) problems.push('name')
+      for (let index = 0; index < listing.links.size + [...blocked].filter((relative) => !tracker.underLink(relative)).length; index += 1) problems.push('link')
+    }
     const value = {
       // A first sync can take hours; `ok` is only said when a round is through.
       state: cycle && progress && ['ok', 'starting'].includes(status.state) ? 'syncing' : status.state,
@@ -120,8 +153,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       stillBeingWritten: tracker.unsettled().length,
       waitingForConversion: [...withheld.values()].filter((why) => why === 'convert').length,
       heldDeletions: { count: held.held, since: held.heldSince, token: held.token },
-      notSynced: tally(snapshot.failed.map(({ reason }) => failureKind(reason))),
-      unsupportedNames: tracker.listing()?.unsupported ?? 0,
+      notSynced: tally(problems),
       waitingChangesFromOtherDevices: snapshot.heldRemote,
       conflictCopies: snapshot.openConflicts,
       progress: progress ? { phase: progress.phase, done: progress.done, total: progress.total } : null,
@@ -204,6 +236,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   /** Decides which files the engine does not see in the coming cycle. Returns whether old notes wait for the importer. */
   const holdBack = async () => {
     withheld.clear()
+    for (const relative of readiness.held()) withheld.set(relative, 'not-ready')
     const now = Date.now()
     for (const [relative, wait] of noRoom) {
       const entry = tracker.entry(relative)
@@ -211,9 +244,12 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       else withheld.set(relative, 'no-room')
     }
     const tracked = state.tracked()
-    const found = [...tracker.listing().files.values()].filter((entry) => !(entry.path in tracked) && isOldNote(entry.path))
+    converting = false
+    const all = converter ? [...tracker.listing().files.values()].filter((entry) => isOldNote(entry.path) && mayLeave(entry.path)) : []
+    alsoSynced ||= all.some((entry) => !(entry.path in tracked))
+    const found = alsoSynced ? all : []
     for (const relative of oldNotes.keys()) if (!tracker.entry(relative)) oldNotes.delete(relative)
-    if (!converter || !found.length) return false
+    if (!found.length) return false
     const converted = await accountConverted()
     if (converted === false) return false
     let due = false
@@ -221,9 +257,13 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       let note = oldNotes.get(entry.path)
       if (!note || note.size !== entry.size || note.mtimeMs !== entry.mtimeMs) oldNotes.set(entry.path, note = { since: now, size: entry.size, mtimeMs: entry.mtimeMs, done: false })
       if (note.done || now - note.since > CONVERT_WAIT_MS) continue
-      withheld.set(entry.path, 'convert')
-      due ||= converted === true && tracker.isSettled(entry)
+      if (withheld.has(entry.path)) { note.since = now; continue }
+      if (!(entry.path in tracked)) withheld.set(entry.path, 'convert')
+      converting = true
+      if (converted === true && tracker.isSettled(entry) && !stopping && await readiness.vet(entry)) due = true
+      if (readiness.kindOf(entry.path)) withheld.set(entry.path, 'not-ready')
     }
+    if (!converting) alsoSynced = false
     return due
   }
 
@@ -233,6 +273,15 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     if (!exclude) return
     const missing = engine.getState().failed.map(({ path: relative }) => relative)
     const maxArchiveBytes = await engine.uploadLimitBytes()
+    const { files, skipped } = tracker.listing()
+    const local = [...files.keys()].filter(isLocal).map((relative) => relative.split('/'))
+    const localFolders = new Set(config.localFolders)
+    for (const setting of config.localFolders) for (const segments of local) {
+      // The same folder in the spelling it has here.
+      const prefix = segments.slice(0, setting.split('/').length).join('/')
+      if (pathIsSyncExcluded(prefix, [setting], config.windowsNames)) localFolders.add(prefix)
+    }
+    const unchecked = [...files.keys()].filter((relative) => isOldNote(relative) && !isLocal(relative) && !mayLeave(relative))
     const onRemoved = (paths) => {
       const tracked = state.tracked()
       for (const relative of paths) {
@@ -243,7 +292,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     }
     let result
     try {
-      result = await converter.run({ exclude: [...exclude, ...missing], maxArchiveBytes, onRemoved, stopped: () => stopping })
+      result = await converter.run({ exclude: [...exclude, ...localFolders, ...skipped, ...unchecked, ...missing], maxArchiveBytes, onRemoved, stopped: () => stopping })
     } catch (error) {
       if (error instanceof FolderTrouble) throw guard.trip(error)
       // No free space, a copy that did not compare equal: the originals are where they were, and it is tried again.
@@ -254,9 +303,9 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     if (result.converted || result.waiting) log('info', 'converted', { notes: result.converted, left: result.left.size, ...(result.waiting ? { waiting: result.waiting } : {}) })
     if (result.waiting) return
     for (const [relative, note] of oldNotes) {
-      const left = result.left.get(relative)
+      const left = result.left.get(familyOf(relative))
       // Cannot be converted (damaged, shared, too large): it syncs as it is. Passing reasons are tried again.
-      if (withheld.get(relative) === 'convert' && (!left || !left.passing) && tracker.isSettled(tracker.entry(relative) ?? { path: relative })) note.done = true
+      if ((!left || !left.passing) && tracker.isSettled(tracker.entry(relative) ?? { path: relative })) note.done = true
     }
   }
 
@@ -274,6 +323,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   /** Looks, and syncs when there is a reason to. Returns how long to rest, in milliseconds. */
   const turn = async (force = false) => {
     const poll = config.pollSeconds * 1000
+    clock.tick()
     if (engine.getState().status === 'signed-out') {
       // Signed in again by the `login` command in another process?
       if (!fs.existsSync(path.join(config.stateDir, 'sync', 'account.secret'))) { settle(engine.getState()); return Math.min(poll, 10_000) }
@@ -296,10 +346,10 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
           await convert()
           await look()
         }
-        if (status.state === 'ok' && Date.now() - lastTidy > DAY_MS) {
-          lastTidy = Date.now()
+        if (status.state === 'ok' && clock.isTrusted() && wallClock() - lastTidy > DAY_MS) {
+          lastTidy = wallClock()
           await trash.empty(() => guard.check())
-          await emptyKept(config.stateDir, config.trashDays)
+          await emptyKept(config.stateDir, config.trashDays, wallClock())
         }
       }
     } catch (error) {
@@ -310,7 +360,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     }
     publish()
     // Files that still move, or that just went missing, get their second look soon. A slow share gets more rest.
-    const soon = tracker.listing() && (tracker.unsettled().length > 0 || deletions.pending() || tracker.missingCount() > deletions.summary().held)
+    const soon = tracker.listing() && (tracker.unsettled().length > 0 || converting || deletions.pending() || tracker.missingCount() > deletions.summary().held)
     return Math.max(soon ? Math.min(poll, config.settleSeconds * 1000 + 50) : poll, counters.lookMs * 5)
   }
 
@@ -337,15 +387,15 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   const syncOnce = async () => {
     server.retryUploads()
     noRoom.clear()
-    const conversionsBefore = counters.converted
+    readiness.retry()
+    let conversionsBefore = counters.converted
     await turn(true)
-    if (!stopping && (tracker.unsettled().length || deletions.pending())) {
+    for (let again = 0; again < 5 && !stopping; again += 1) {
+      const waits = tracker.unsettled().length || deletions.pending() || converting
+      if (!waits && counters.converted === conversionsBefore) break
+      conversionsBefore = counters.converted
       await sleep(config.settleSeconds * 1000 + 50)
       await turn(true)
-      if (counters.converted > conversionsBefore && !stopping) {
-        await sleep(config.settleSeconds * 1000 + 50)
-        await turn(true)
-      }
     }
     return summary()
   }
@@ -376,6 +426,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       const progress = setInterval(() => { if (cycle) publish() }, 5000)
       try {
         while (!stopping) {
+          if (!isOwner()) { log('error', 'lock-lost'); return 70 }
           let rest
           if (asked.length) {
             const now = asked

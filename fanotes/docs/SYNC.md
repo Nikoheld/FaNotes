@@ -369,7 +369,9 @@ What differs from the app, all of it outside the engine except the options named
 - Every folder access and every upload or delete request passes a guard (file system, marker file). Its failure is an
   "offline" error, so the cycle ends with the state unchanged. The host's `beforeRename` asks once more right before a
   downloaded version takes the place of a file.
-- `isPathBusy` covers files that are still being copied: they are neither read nor replaced nor counted as missing.
+- `isPathBusy` covers files that are still being copied: they are neither read nor replaced nor counted as missing. A
+  file whose contents are not complete yet (no end of the PDF, a run of zeros) is hidden from the scan in the same way.
+- Deletes are written to the state directory before the first request goes out, so a crash does not reset the limit.
 - `windowsVolume` applies the name rules of Windows on Linux, since the share is used from Windows and macOS too.
 - It is a device of its own with the normal client header, it never claims the account's `.fanote` conversion, and it
   converts copied-in old notes only once the account is converted.

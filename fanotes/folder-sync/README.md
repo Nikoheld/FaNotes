@@ -21,7 +21,7 @@ node fanotes-folder-sync.mjs run       # or the example unit fanotes-folder-sync
 
 | Command | |
 | --- | --- |
-| `setup` | Writes a marker with a random id into `.fanotes/` of the folder and creates the state directory. `--adopt`: the folder has a marker already (new state directory, moved folder). |
+| `setup` | Writes a marker with a random id into `.fanotes/` of the folder and creates the state directory. `--adopt`: the folder has a marker already (new state directory, moved folder). The service that used the folder before then pauses for good. |
 | `login` | Only in a terminal. The password is never an argument or an environment variable, and is not shown or stored. |
 | `run` | Until SIGTERM or SIGINT. Log lines are JSON on standard output. |
 | `status` | Exit code 0: all is well, 1: look at the text, 3: not running. `--json` for programs. |
@@ -43,9 +43,27 @@ Logs and status hold counts, sizes and kinds of errors, never names or contents.
   is reached quickly.
 - **Deletes and new versions from other devices.** The file here moves to `.fanotes/trash/folder-sync/<date>/deleted`.
   The version before the day's first change goes to `.../replaced`. Both are removed after `trashDays`.
+- **A wrong clock.** After a jump of more than a day nothing is removed from the trash until the new time has held for a
+  day.
 - **Files that are still being copied.** A file is left alone until its size and times were the same in two looks
-  `settleSeconds` apart. Temporary and system files (`~$*`, `*.part`, `*.tmp`, `.DS_Store`, `Thumbs.db`, recycle
+  `settleSeconds` apart, and while another program has it open for itself. Since a share can show the final size and
+  times early, the contents count too: a PDF must have its end mark and a `.fanote` its directory, and a file that is
+  empty, has a long run of zeros, or is an Office file without its end goes up only after ten minutes without a change.
+  Before an old note is converted, which moves the original, two full reads must also be equal. A file that is never
+  complete is not read again and again; `status` counts it, and it is never changed or deleted. Temporary and system files (`~$*`, `*.part`, `*.tmp`, `.DS_Store`, `Thumbs.db`, recycle
   folders and others) stay out.
+
+- **A second service.** One state directory belongs to one computer and one process. One folder belongs to one state
+  directory: `setup` refuses a folder that another one uses.
+
+`status` counts what is not synced by kind:
+
+| Kind | |
+| --- | --- |
+| `name` | Windows cannot hold the name (`what?.pdf`, `CON.pdf`, a dot at the end). Rename the file. |
+| `link` | A link, or a folder that a link or a file has replaced. Links are never followed, and what was behind one is not deleted from the account. |
+| `incomplete` | The end of the file is missing. Copy it again, or use `sync-now` to have it looked at once more. |
+| `open-elsewhere` | Another program has it open, or the service may not read it. |
 
 This is a sync, not a backup. Keep backups of the share. After restoring an older state of the share, stop the service
 first: old contents look like new edits.
@@ -66,9 +84,9 @@ first: old contents look like new edits.
 | `attachments` | `true` | Sync pictures, Office files and other files too. |
 | `windowsNames` | `true` | Names that Windows cannot hold, or that differ only in case, are not written to the folder. |
 | `ignore` | `[]` | More names to leave out, with `*` and `?`. |
-| `localFolders` | `[]` | Folders that stay out of the sync. |
+| `localFolders` | `[]` | Folders that stay out of the sync. Nothing in them is converted either. |
 | `mergeBases` | `false` | Keep the last synced versions in the state directory. Both sides edited: fewer conflict copies, more disk space. |
-| `secretKeyCredential` | `null` | Name of a systemd credential (32 random bytes or more) that seals the stored sign-in. |
+| `secretKeyCredential` | `null` | Name of a systemd credential (32 random bytes or more) that seals the stored sign-in. If sealing fails, nothing is stored. |
 | `exitAfterPausedMinutes` | 0 (never) | End with code 75 after such a long pause, so that systemd starts the service with fresh mounts. |
 
 ## With systemd

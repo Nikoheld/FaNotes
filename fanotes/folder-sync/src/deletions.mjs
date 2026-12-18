@@ -2,6 +2,8 @@ import crypto from 'node:crypto'
 
 const WINDOW_MS = 10 * 60_000
 const FILE = 'deletions.json'
+/** A write that the share lost is done again so many times; then the owner decides. */
+const MAX_LOST = 3
 
 /**
  * Decides about synced files that are no longer in the folder.
@@ -18,25 +20,24 @@ export const createDeletions = ({ config, tracker, readJson, writeJson, assertGo
     held: new Map(Object.entries(stored.held ?? {})),
     confirmed: new Set(stored.confirmed ?? []),
     restoring: new Set(stored.restoring ?? []),
-    recent: (stored.recent ?? []).filter((at) => Number.isFinite(at)),
+    /** Deletes let through without a question: path -> when. Written down before the first request leaves. */
+    recent: new Map(Object.entries(stored.recent ?? {}).filter(([, at]) => Number.isFinite(at))),
   }
   let waiting = 0
-  /** Deletes that `review` let through without a question. Only these count for the limit: not what the importer replaced, and not the old names of moved files. */
-  const approved = new Set()
   let saved = JSON.stringify(stored)
   const save = () => {
-    const value = { held: Object.fromEntries(state.held), confirmed: [...state.confirmed], restoring: [...state.restoring], recent: state.recent }
+    const value = { held: Object.fromEntries(state.held), confirmed: [...state.confirmed], restoring: [...state.restoring], recent: Object.fromEntries(state.recent) }
     const text = JSON.stringify(value)
     if (text === saved) return
     writeJson(FILE, value)
     saved = text
   }
   const token = () => (state.held.size ? crypto.createHash('sha256').update([...state.held.keys()].sort().join('\n')).digest('hex').slice(0, 16) : null)
-  const recent = () => {
+  /** Deletes of the last ten minutes, without the ones asked about now. Not what the importer replaced, nor old names of moved files. */
+  const recent = (open) => {
     const at = now()
-    // A clock that was set back does not keep old entries forever.
-    state.recent = state.recent.filter((time) => time <= at && at - time < WINDOW_MS)
-    return state.recent.length
+    for (const [relative, time] of state.recent) if (Math.abs(at - time) >= WINDOW_MS) state.recent.delete(relative)
+    return [...state.recent.keys()].filter((relative) => !open.has(relative)).length
   }
 
   const prune = (isMissing) => {
@@ -60,12 +61,15 @@ export const createDeletions = ({ config, tracker, readJson, writeJson, assertGo
       waiting = 0
       for (const relative of missing) {
         if (imported.has(relative)) continue
-        if (state.restoring.has(relative)) restore.push(relative)
+        const lost = tracker.lostTimes(relative)
+        if (state.restoring.has(relative) || (lost && lost <= MAX_LOST)) restore.push(relative)
+        // Nobody ever saw the file here, so nobody deleted it.
+        else if (lost) { if (!state.held.has(relative)) state.held.set(relative, now()) }
         else if (!tracker.isGone(relative)) { waiting += 1; open.push(relative) }
         else if (state.confirmed.has(relative)) remove.push(relative)
         else open.push(relative)
       }
-      const before = recent()
+      const before = recent(new Set(open))
       const count = open.length + before
       const tooMany = count > config.maxDeletes || count * 100 > config.maxDeletePercent * (trackedFiles + before)
       if (open.length && (state.held.size || tooMany)) {
@@ -74,7 +78,9 @@ export const createDeletions = ({ config, tracker, readJson, writeJson, assertGo
       } else {
         for (const relative of open) {
           if (!tracker.isGone(relative)) continue
-          approved.add(relative)
+          // Counted from now on, whatever becomes of the request: a process that is killed right after it does not
+          // start counting anew. One that failed is asked about again, and not counted twice.
+          state.recent.set(relative, now())
           remove.push(relative)
         }
       }
@@ -82,11 +88,6 @@ export const createDeletions = ({ config, tracker, readJson, writeJson, assertGo
       for (const relative of remove) if (await assertGone(relative)) really.push(relative)
       save()
       return { delete: really, restore }
-    },
-    /** One delete reached the server. */
-    deleted(relative) {
-      if (state.confirmed.delete(relative)) return
-      if (approved.delete(relative)) state.recent.push(now())
     },
     save,
     /** `action`: 'delete' on all devices, or 'restore' from the account. Only for exactly the files the caller was told about. */

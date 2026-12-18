@@ -35,14 +35,14 @@ const mountProblem = (mount, config, anchor) => {
 const parseMarker = (text) => {
   try {
     const value = JSON.parse(text)
-    return typeof value?.id === 'string' && value.id.length >= 32 ? value.id : null
+    return typeof value?.id === 'string' && value.id.length >= 32 ? { id: value.id, owner: typeof value.owner === 'string' ? value.owner : null } : null
   } catch { return null }
 }
 
 /**
  * Answers one question, before every cycle and again right before anything is written, removed, uploaded or deleted:
  * is this still the folder that was set up? It has to lie on the expected file system and hold the marker with the id
- * recorded at setup. An empty mount point, another share or an empty new folder fails. Nothing is ever created here.
+ * recorded at setup, and name this state directory as the one that syncs it. An empty mount point, another share or an empty new folder fails. Nothing is ever created here.
  */
 export const createGuard = ({ config, anchor, io, readMounts = () => fsp.readFile('/proc/self/mountinfo', 'utf8') }) => {
   const marker = path.join(config.folder, MARKER_PATH)
@@ -62,7 +62,9 @@ export const createGuard = ({ config, anchor, io, readMounts = () => fsp.readFil
     const problem = mountProblem(mountOf(config.folder, await readMounts()), config, anchor)
     if (problem) throw new FolderTrouble(problem)
     if (text === null) throw new FolderTrouble('marker-missing')
-    if (parseMarker(text) !== anchor.markerId) throw new FolderTrouble('marker-mismatch')
+    const found = parseMarker(text)
+    if (found?.id !== anchor.markerId) throw new FolderTrouble('marker-mismatch')
+    if (found.owner !== anchor.ownerId) throw new FolderTrouble('folder-taken-over')
   }
   let running = null
   let next = null
@@ -90,11 +92,20 @@ export const readAnchor = (stateDir) => {
     throw error
   }
   const value = JSON.parse(text)
-  if (typeof value?.markerId !== 'string' || typeof value.folder !== 'string' || typeof value.fsType !== 'string') throw new UserError('The record of the setup is damaged. Run "setup --adopt" again.')
+  if (typeof value?.markerId !== 'string' || typeof value.folder !== 'string' || typeof value.fsType !== 'string' || typeof value.ownerId !== 'string') throw new UserError('The record of the setup is damaged. Run "setup --adopt" again.')
+  if (value.machine && machineId() && value.machine !== machineId()) throw new UserError('This state directory was set up on another computer. Two services on one folder would work against each other. If the other one is gone, run "setup --adopt" here.')
   return value
 }
 
-/** The only place that writes the marker. `adopt`: the folder has one already (a new state directory for the same folder). */
+/** Tells a state directory that was copied to another computer. Only a hash is kept. */
+const machineId = () => {
+  try { return crypto.createHash('sha256').update(`fanotes-folder-sync\0${fs.readFileSync('/etc/machine-id', 'utf8').trim()}`).digest('hex').slice(0, 32) } catch { return null }
+}
+
+/**
+ * The only place that writes the marker. The marker names the state directory that syncs the folder, so there is one at
+ * a time: `adopt` hands the folder over to this one, and a service with another state directory pauses from then on.
+ */
 export const setUpFolder = async ({ config, adopt = false, writeState, readMounts = () => fsp.readFile('/proc/self/mountinfo', 'utf8') }) => {
   const info = await fsp.lstat(config.folder).catch((error) => { throw new UserError(`The folder cannot be opened (${error.code}). It has to exist and be mounted before the setup.`) })
   if (!info.isDirectory()) throw new UserError('The folder setting does not name a directory.')
@@ -106,20 +117,23 @@ export const setUpFolder = async ({ config, adopt = false, writeState, readMount
   if (problem) throw new UserError(`The folder is not on the expected file system (${problem}${mount ? `, found ${mount.type}` : ''}). Mount the share first, or change "mount" in the config file.`)
   const marker = path.join(config.folder, MARKER_PATH)
   const existing = await fsp.readFile(marker, 'utf8').catch((error) => { if (error.code === 'ENOENT') return null; throw error })
-  let markerId = existing === null ? null : parseMarker(existing)
+  let markerId = existing === null ? null : parseMarker(existing)?.id ?? null
   if (existing !== null && !adopt) throw new UserError('This folder was set up before. If no other service syncs it, run "setup --adopt" to take it over.')
   if (existing === null && adopt) throw new UserError('This folder holds no marker to take over. Is the right share mounted? For a new folder run "setup" without --adopt.')
   if (existing !== null && !markerId) throw new UserError('The marker in the folder is damaged. Nothing was changed.')
-  if (!markerId) {
-    markerId = crypto.randomBytes(32).toString('hex')
-    await fsp.mkdir(path.dirname(marker), { mode: 0o700 }).catch((error) => { if (error.code !== 'EEXIST') throw error })
-    const handle = await fsp.open(marker, 'wx', 0o600)
-    try {
-      await handle.writeFile(`${JSON.stringify({ v: 1, id: markerId, note: 'Marks this folder for the FaNotes folder sync. Do not delete or copy.' })}\n`)
-      await handle.sync()
-    } finally { await handle.close() }
-  }
-  writeState(ANCHOR_FILE, { v: 1, folder: config.folder, markerId, fsType: mount.type, mountPoint: mount.point })
+  const isNew = !markerId
+  markerId ??= crypto.randomBytes(32).toString('hex')
+  const ownerId = crypto.randomBytes(16).toString('hex')
+  const text = `${JSON.stringify({ v: 1, id: markerId, owner: ownerId, note: 'Marks this folder for the FaNotes folder sync. Do not delete or copy.' })}\n`
+  await fsp.mkdir(path.dirname(marker), { mode: 0o700 }).catch((error) => { if (error.code !== 'EEXIST') throw error })
+  const temporary = isNew ? marker : `${marker}.${ownerId}.tmp`
+  const handle = await fsp.open(temporary, 'wx', 0o600)
+  try {
+    await handle.writeFile(text)
+    await handle.sync()
+  } finally { await handle.close() }
+  if (!isNew) await fsp.rename(temporary, marker)
+  writeState(ANCHOR_FILE, { v: 1, folder: config.folder, markerId, ownerId, machine: machineId(), fsType: mount.type, mountPoint: mount.point })
   return { fsType: mount.type }
 }
 

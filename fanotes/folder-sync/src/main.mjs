@@ -5,9 +5,9 @@ import hostModule from '../../electron/sync.cjs'
 import { DEFAULT_CONFIG_FILE, readConfig } from './config.mjs'
 import { errorWord, UserError } from './errors.mjs'
 import { readAnchor, setUpFolder } from './guard.mjs'
-import { createSafeStorage } from './secrets.mjs'
+import { createSafeStorage, requireSealed, strictSecrets } from './secrets.mjs'
 import { createService } from './service.mjs'
-import { checkStateDir, makeStateDir, readJson, sendRequest, takeLock, writeJson } from './state-dir.mjs'
+import { checkStateDir, isLocked, makeStateDir, readJson, sendRequest, takeLock, writeJson } from './state-dir.mjs'
 import { ask, requireTerminal } from './terminal.mjs'
 
 /* global __APP_VERSION__ */
@@ -54,13 +54,7 @@ const checkAnchor = (config) => {
   if (anchor.folder !== config.folder) throw new UserError('The config file names another folder than the one that was set up. Use a new state directory for a new folder, or run "setup --adopt" if the folder moved.')
   return anchor
 }
-const lockService = (config, anchor) => takeLock(`state:${config.stateDir}`, `folder:${anchor.markerId}`)
-/** Whether a service holds the lock now. */
-const isRunning = async (config) => {
-  const release = await takeLock(`state:${config.stateDir}`)
-  release?.()
-  return !release
-}
+const isRunning = async (config) => isLocked(config.stateDir)
 
 const setup = async (config, flags) => {
   makeStateDir(config.stateDir)
@@ -80,7 +74,8 @@ const loginError = (error) => {
 
 /** Signs in with the engine itself. It never touches the folder: the cycle gate stays shut and the host lists nothing. */
 const signIn = async (config, who, password) => {
-  const inner = hostModule.createSyncHost({ vaultRoot: async () => config.folder, userDataDirectory: config.stateDir, safeStorage: createSafeStorage(config) })
+  const safeStorage = createSafeStorage(config)
+  const inner = strictSecrets(hostModule.createSyncHost({ vaultRoot: async () => config.folder, userDataDirectory: config.stateDir, safeStorage }), config, safeStorage)
   const closed = async () => { throw new Error('not during sign-in') }
   const engine = new SyncEngine(new SyncApi(config.server))
   engine.attach({ ...inner, scan: closed, read: closed, write: closed, remove: closed, stat: closed, unavailable: async () => [] }, {
@@ -112,14 +107,19 @@ const login = async (config) => {
   print('Signed in. A running service goes on by itself; otherwise start it now.')
 }
 
-const makeService = (config, logTo) => createService({ config, anchor: checkAnchor(config), appVersion: VERSION, safeStorage: createSafeStorage(config), log: logTo })
+const makeService = (config, logTo, isOwner) => {
+  const safeStorage = createSafeStorage(config)
+  requireSealed(config)
+  return createService({ config, anchor: checkAnchor(config), appVersion: VERSION, safeStorage, log: logTo, isOwner })
+}
 
 const run = async (config) => {
   checkStateDir(config.stateDir)
-  const anchor = checkAnchor(config)
-  const release = await lockService(config, anchor)
-  if (!release) throw new UserError('Another folder sync is running for this folder or this state directory.')
-  const service = makeService(config, log)
+  checkAnchor(config)
+  const release = await takeLock(config.stateDir)
+  if (!release) throw new UserError('Another folder sync is running with this state directory.')
+  process.once('exit', release)
+  const service = makeService(config, log, release.held)
   const stop = () => {
     log('info', 'stopping')
     void service.stop()
@@ -138,12 +138,17 @@ const size = (bytes) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)}
 
 const EXPLAIN = {
   'folder-missing': 'the folder cannot be opened', 'not-mounted': 'the share is not mounted', 'wrong-file-system': 'the folder lies on another file system than at setup',
-  'marker-missing': 'the marker of the setup is missing: this may be the wrong folder or an empty one', 'marker-mismatch': 'the marker belongs to another setup',
+  'marker-missing': 'the marker of the setup is missing: this may be the wrong folder or an empty one', 'marker-mismatch': 'the marker belongs to another setup', 'folder-taken-over': 'another state directory or computer took this folder over with "setup --adopt"',
   'io-error': 'the share reports input/output errors', 'not-answering': 'the share does not answer', 'listing-incomplete': 'the folder cannot be listed completely',
   'not-writable': 'the folder cannot be written', 'too-many-files': 'more than 100000 files', 'too-deep': 'folders nested too deeply',
   'session-ended': 'the sign-in expired or was ended on another device: run "login"', 'not-signed-in': 'run "login"', 'folder-of-another-account': 'the folder was synced with another account',
   'update-required': 'the server asks for a newer version of this service', 'server-busy': 'the server asked for a pause', offline: 'the server cannot be reached',
   'deletions-need-confirmation': 'many files are missing: run "confirm-deletions"', 'no-room-in-account': 'the account is full', 'server-full': 'the server has no room at the moment; uploads are tried again', 'sync-failed': 'the last round failed and is repeated',
+}
+
+const NOT_SYNCED = {
+  name: 'the name is not possible on Windows, or differs only in case from another', incomplete: 'the end of the file is missing', 'open-elsewhere': 'open in another program',
+  link: 'a link, or behind one', 'no-room': 'no room in the account', 'too-large': 'too large', damaged: 'damaged', unreadable: 'cannot be read', refused: 'refused by the server',
 }
 
 const status = async (config, flags) => {
@@ -163,8 +168,7 @@ const status = async (config, flags) => {
     if (value.waitingForConversion) print(`Conversion:    ${value.waitingForConversion} waiting`)
     if (value.waitingChangesFromOtherDevices) print(`From others:   ${value.waitingChangesFromOtherDevices} changes wait for a file that is in use here`)
     if (value.conflictCopies) print(`Conflicts:     ${value.conflictCopies} notes with a conflict copy`)
-    for (const [kind, count] of Object.entries(value.notSynced)) print(`Not synced:    ${count} (${kind})`)
-    if (value.unsupportedNames) print(`Not synced:    ${value.unsupportedNames} (unsupported characters in the name)`)
+    for (const [kind, count] of Object.entries(value.notSynced)) print(`Not synced:    ${count} (${NOT_SYNCED[kind] ?? kind})`)
     if (value.serverPauseUntil) print(`Server pause:  until ${value.serverPauseUntil}`)
     const { uploads, uploadedBytes, downloads, downloadedBytes, deletes, converted } = value.sinceStart
     print(`Since start:   ${uploads} uploads (${size(uploadedBytes)}), ${downloads} downloads (${size(downloadedBytes)}), ${deletes} deletes sent, ${converted} notes converted`)
@@ -186,7 +190,8 @@ const outcome = (result) => {
 
 const syncNow = async (config) => {
   checkStateDir(config.stateDir)
-  const release = await lockService(config, checkAnchor(config))
+  checkAnchor(config)
+  const release = await takeLock(config.stateDir)
   if (!release) return outcome(await request(config, 'sync-now'))
   const service = makeService(config, () => undefined)
   const stop = () => { void service.stop() }
@@ -201,7 +206,7 @@ const syncNow = async (config) => {
 
 const confirmDeletions = async (config, flags) => {
   checkStateDir(config.stateDir)
-  const anchor = checkAnchor(config)
+  checkAnchor(config)
   const restore = flags.has('--restore')
   const held = readJson(config.stateDir, 'status.json')?.heldDeletions
   if (!held?.count) { print('No deletions wait for a confirmation.'); return 0 }
@@ -210,7 +215,7 @@ const confirmDeletions = async (config, flags) => {
   const answer = await ask(restore ? 'Bring them back into the folder? Type yes: ' : 'Delete them in the account and on ALL devices? Type yes: ')
   if (answer.trim().toLowerCase() !== 'yes') { print('Nothing was changed.'); return 1 }
   const data = { token: held.token, action: restore ? 'restore' : 'delete' }
-  const release = await lockService(config, anchor)
+  const release = await takeLock(config.stateDir)
   let result
   if (release) {
     const service = makeService(config, () => undefined)
@@ -224,7 +229,8 @@ const confirmDeletions = async (config, flags) => {
 
 const logout = async (config) => {
   checkStateDir(config.stateDir)
-  const release = await lockService(config, checkAnchor(config))
+  checkAnchor(config)
+  const release = await takeLock(config.stateDir)
   if (!release) await request(config, 'logout')
   else {
     const service = makeService(config, () => undefined)

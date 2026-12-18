@@ -28,12 +28,14 @@ export const createIgnore = (extra = []) => {
  * Lists the folder: names, sizes and times, never contents. All or nothing: a directory that cannot be listed, for
  * whatever reason, ends the look with a FolderTrouble. A file that is listed but cannot be looked at (removed or
  * replaced at this very moment) is reported in `unclear`: present, but not settled. `keep`: synced files whose names are
- * on the ignore list.
+ * on the ignore list. `links`: symbolic links, which are never followed; `skipped`: what the ignore list left out.
  */
-export const listFolder = async ({ folder, io, ignore, keep = [], isTracked = () => false }) => {
+export const listFolder = async ({ folder, io, ignore, keep = [] }) => {
   const files = new Map()
   const unclear = new Set()
   const temporary = []
+  const links = new Set()
+  const skipped = []
   let unsupported = 0
   let sawInternal = false
   const queue = [{ absolute: folder, logical: '', depth: 0 }]
@@ -63,17 +65,18 @@ export const listFolder = async ({ folder, io, ignore, keep = [], isTracked = ()
       const relative = logical ? `${logical}/${name}` : name
       // A backslash is a separator for the sync; control characters cannot be shown. Such a file stays local.
       if (/[\\\0-\x1f]/u.test(name)) { unsupported += 1; continue }
-      if (entry.isSymbolicLink()) { if (isTracked(relative)) unclear.add(relative); continue }
+      if (entry.isSymbolicLink()) { if (!name.startsWith('.') && !ignore.file(name) && !ignore.folder(name)) links.add(relative); continue }
       if (entry.isDirectory()) {
         if (name.startsWith('.') && !(depth === 0 && name === INTERNAL)) continue
         if (logical === INTERNAL && LOCAL_INTERNAL.has(name)) continue
         if (depth === 0 && name === INTERNAL) sawInternal = true
-        if (ignore.folder(name)) continue
+        if (ignore.folder(name)) { skipped.push(relative); continue }
         queue.push({ absolute: path.join(absolute, name), logical: relative, depth: depth + 1 })
         continue
       }
       if (OWN_TEMP.test(name)) { temporary.push(path.join(absolute, name)); continue }
-      if (name.startsWith('.') || ignore.file(name)) continue
+      if (name.startsWith('.')) continue
+      if (ignore.file(name)) { skipped.push(relative); continue }
       if (!entry.isFile() && (entry.isFIFO() || entry.isSocket() || entry.isCharacterDevice() || entry.isBlockDevice())) continue
       queue.push({ absolute: path.join(absolute, name), logical: relative, depth: -1 })
     }
@@ -102,7 +105,7 @@ export const listFolder = async ({ folder, io, ignore, keep = [], isTracked = ()
     // A missing one ends up in `unclear`, never as gone.
     await visitFile(path.join(folder, ...segments), relative)
   }
-  return { files, unclear, temporary, unsupported }
+  return { files, unclear, temporary, unsupported, links, skipped }
 }
 
 /**
@@ -112,9 +115,17 @@ export const listFolder = async ({ folder, io, ignore, keep = [], isTracked = ()
 export const createTracker = ({ settleMs, now = () => performance.now(), tracked }) => {
   let seen = new Map()
   let missing = new Map()
+  /** Written by the sync and missing at the very next look: path -> how often in a row. A share can lose a write. */
+  const lost = new Map()
   let listing = null
   const temporarySince = new Map()
   const same = (left, right) => left.size === right.size && left.mtimeMs === right.mtimeMs && (left.ctimeMs === right.ctimeMs || !left.ctimeMs || !right.ctimeMs)
+  /** Behind a symbolic link: the file may well exist, but this service does not look there. */
+  const underLink = (relative, links = listing?.links) => {
+    if (!links?.size) return false
+    const segments = relative.split('/')
+    return segments.some((_segment, index) => links.has(segments.slice(0, index + 1).join('/')))
+  }
   const isSettled = (entry) => {
     const base = tracked()[entry.path]
     if (base && base.mtimeMs && base.size === entry.size && base.mtimeMs === entry.mtimeMs) return true
@@ -127,12 +138,16 @@ export const createTracker = ({ settleMs, now = () => performance.now(), tracked
       const next = new Map()
       for (const [relative, entry] of result.files) {
         const last = seen.get(relative)
-        next.set(relative, last && same(last, entry) ? { ...last, looks: last.looks + 1 } : { size: entry.size, mtimeMs: entry.mtimeMs, ctimeMs: entry.ctimeMs, since: at, looks: 1, known: false })
+        next.set(relative, last && same(last, entry) ? { ...last, looks: last.looks + 1, unseen: false } : { size: entry.size, mtimeMs: entry.mtimeMs, ctimeMs: entry.ctimeMs, since: at, looks: 1, known: false })
+      }
+      for (const relative of lost.keys()) if (result.files.has(relative) || !(relative in tracked())) lost.delete(relative)
+      for (const [relative, look] of seen) {
+        if (look.unseen && !result.files.has(relative) && !result.unclear.has(relative) && !underLink(relative, result.links)) lost.set(relative, (lost.get(relative) ?? 0) + 1)
       }
       seen = next
       const gone = new Map()
       for (const relative of Object.keys(tracked())) {
-        if (result.files.has(relative) || result.unclear.has(relative)) continue
+        if (result.files.has(relative) || result.unclear.has(relative) || underLink(relative, result.links)) continue
         const last = missing.get(relative)
         gone.set(relative, last ? { since: last.since, looks: last.looks + 1 } : { since: at, looks: 1 })
       }
@@ -140,6 +155,9 @@ export const createTracker = ({ settleMs, now = () => performance.now(), tracked
       listing = { ...result, at }
     },
     listing: () => listing,
+    underLink: (relative) => underLink(relative),
+    /** Written by the sync itself and not changed since. */
+    isOwn: (entry) => { const look = seen.get(entry.path); return Boolean(look?.known) && same(look, entry) },
     forget() { listing = null },
     entry: (relative) => listing?.files.get(relative) ?? null,
     isSettled,
@@ -149,7 +167,7 @@ export const createTracker = ({ settleMs, now = () => performance.now(), tracked
     },
     /** The sync wrote this file itself: it is known, whatever the next look says about its times. */
     wrote(entry) {
-      seen.set(entry.path, { size: entry.size, mtimeMs: entry.mtimeMs, ctimeMs: entry.ctimeMs, since: now(), looks: 1, known: true })
+      seen.set(entry.path, { size: entry.size, mtimeMs: entry.mtimeMs, ctimeMs: entry.ctimeMs, since: now(), looks: 1, known: true, unseen: true })
       missing.delete(entry.path)
       listing?.files.set(entry.path, entry)
       listing?.unclear.delete(entry.path)
@@ -163,6 +181,7 @@ export const createTracker = ({ settleMs, now = () => performance.now(), tracked
       const look = missing.get(relative)
       return Boolean(look) && look.looks >= 2 && now() - look.since >= settleMs
     },
+    lostTimes: (relative) => lost.get(relative) ?? 0,
     isMissing: (relative) => missing.has(relative),
     missingCount: () => missing.size,
     /** Temporary files of a write that a crash cut off: the same name seen for an hour. */

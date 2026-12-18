@@ -9,14 +9,18 @@ const PASSING = new Set(['busy', 'changed', 'locked', 'offline'])
 const BATCH = 50
 const SHARED_INBOX = 'Mit mir geteilt/'
 
+/** The importer names a story by its folder, the folder listing by its files. */
+export const familyOf = (relative) => /^(.*?[^/]\.story)\//iu.exec(relative)?.[1] ?? relative
+
 export const isOldNote = (relative) => OLD_NOTE.test(relative) && !relative.startsWith('.fanotes/') && !relative.startsWith(SHARED_INBOX)
 
 /**
- * The one place that knows the importer: old-format notes in the folder become `.fanote` archives. `isOpen(path)` says
- * whether a file is still being written; it is asked right before a note is touched, and may throw to end the run.
+ * The one place that knows the importer: old-format notes in the folder become `.fanote` archives. The importer looks
+ * through the folder by itself, so `mayConvert(path)` has the last word: it is asked right before a note (or a story
+ * folder) is touched, answers true only for what this service has checked, and may throw to end the run.
  * `accountReady()` is asked at the start of every run and only answers true when the server just said so.
  */
-export const createConverter = ({ module = bundledImporter, folder, deviceName, appVersion, accountReady, isOpen, checkFolder, settleMs = 10_000 }) => {
+export const createConverter = ({ module = bundledImporter, folder, deviceName, appVersion, accountReady, mayConvert, checkFolder, settleMs = 10_000 }) => {
   if (!module) return null
   const importer = module.createImporter({
     appVersion,
@@ -24,7 +28,7 @@ export const createConverter = ({ module = bundledImporter, folder, deviceName, 
     accountReady: async () => await accountReady() === true,
     // Its own second look, right before it reads. Times on a share are coarse and arrive late.
     settleMs,
-    isBusy: async (relative) => { await checkFolder(); return isOpen(relative) },
+    isBusy: async (relative) => { await checkFolder(); return !mayConvert(relative) },
   })
   const trouble = (error) => (isShareError(error) ? new FolderTrouble('io-error', error.code) : error)
   return {

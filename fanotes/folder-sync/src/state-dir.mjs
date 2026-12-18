@@ -1,6 +1,5 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
 import { UserError } from './errors.mjs'
 
@@ -55,6 +54,8 @@ export const writeJson = (stateDir, name, value) => {
     fs.fsyncSync(handle)
   } finally { fs.closeSync(handle) }
   fs.renameSync(temporary, target)
+  const directory = fs.openSync(path.dirname(target), 'r')
+  try { fs.fsyncSync(directory) } finally { fs.closeSync(directory) }
 }
 
 export const readJson = (stateDir, name) => {
@@ -64,25 +65,64 @@ export const readJson = (stateDir, name) => {
   }
 }
 
+const LOCK = 'service.lock'
+const LOCK_ALIVE_MS = 5 * 60_000
+
+/** Start time of a process since boot, so a number that was given out again is not taken for the same process. */
+const startedAt = (pid) => {
+  try { return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ')[19] } catch { return null }
+}
+const linkOf = (target) => { try { return fs.readlinkSync(target) } catch { return null } }
+const bootOf = () => { try { return fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() } catch { return null } }
+
+const readLock = (file) => {
+  try { return { text: fs.readFileSync(file, 'utf8'), mtimeMs: fs.statSync(file).mtimeMs } } catch (error) { if (error.code === 'ENOENT') return null; throw error }
+}
+const isAlive = ({ text, mtimeMs }) => {
+  let holder
+  try { holder = JSON.parse(text) } catch { return false }
+  if (holder.boot !== bootOf()) return false
+  // Another container: its process cannot be seen from here. A running service touches the file every minute.
+  if (holder.space !== linkOf('/proc/self/ns/pid')) return Math.abs(Date.now() - mtimeMs) < LOCK_ALIVE_MS
+  return startedAt(holder.pid) !== null && startedAt(holder.pid) === holder.started
+}
+
+/** Whether a process holds the lock now. Looks only. */
+export const isLocked = (stateDir) => { const found = readLock(path.join(stateDir, LOCK)); return found !== null && isAlive(found) }
+
 /**
- * One process per state directory and per synced folder. The lock is an abstract Unix socket: the kernel gives the
- * name to one process and takes it back when that process ends, however it ends, so there is no stale lock file.
- * Nobody can talk to it; connections are closed at once. Resolves to null when another process holds it.
+ * One process per state directory (one state directory per folder: see the marker in guard.mjs). A file in the private
+ * directory, where nobody else can put one first. It names its process; one whose process is gone is taken over.
+ * Resolves to null while another process holds it, else to `release`, with `release.held()`: false when the file is
+ * no longer ours (two takers of a stale file at the same moment: the loser sees it at its next look and stops).
  */
-export const takeLock = async (...names) => {
-  const servers = []
-  const release = () => { for (const server of servers) server.close() }
-  for (const name of names) {
-    const id = crypto.createHash('sha256').update(`fanotes-folder-sync\0${process.geteuid()}\0${name}`).digest('hex')
-    const server = net.createServer((socket) => socket.destroy())
-    const taken = await new Promise((resolve, reject) => {
-      server.once('error', (error) => (error.code === 'EADDRINUSE' ? resolve(false) : reject(error)))
-      server.listen({ path: `\0fanotes-folder-sync-${id}` }, () => resolve(true))
-    })
-    if (!taken) { release(); return null }
-    server.unref()
-    servers.push(server)
-  }
+export const takeLock = async (stateDir) => {
+  const target = path.join(stateDir, LOCK)
+  const mine = { pid: process.pid, started: startedAt(process.pid), boot: bootOf(), space: linkOf('/proc/self/ns/pid'), id: crypto.randomBytes(16).toString('hex') }
+  const temporary = `${target}.${mine.id}.tmp`
+  fs.writeFileSync(temporary, JSON.stringify(mine), { flag: 'wx', mode: 0o600 })
+  try {
+    for (let turn = 0; ; turn += 1) {
+      try { fs.linkSync(temporary, target); break } catch (error) { if (error.code !== 'EEXIST') throw error }
+      const found = readLock(target)
+      if (!found) continue
+      if (turn > 5 || isAlive(found)) return null
+      // Set aside under a name of its own first: only the file that was judged is removed.
+      const aside = `${target}.${mine.id}.old`
+      try { fs.renameSync(target, aside) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
+      if (readLock(aside)?.text !== found.text) {
+        try { fs.linkSync(aside, target) } catch (error) { if (error.code !== 'EEXIST') throw error }
+        fs.rmSync(aside, { force: true })
+        return null
+      }
+      fs.rmSync(aside, { force: true })
+    }
+  } finally { fs.rmSync(temporary, { force: true }) }
+  const held = () => { const now = readLock(target); return now !== null && now.text.includes(mine.id) }
+  const beat = setInterval(() => { try { if (held()) fs.utimesSync(target, new Date(), new Date()) } catch { /* the next one */ } }, 60_000)
+  beat.unref()
+  const release = () => { clearInterval(beat); if (held()) fs.rmSync(target, { force: true }) }
+  release.held = held
   return release
 }
 

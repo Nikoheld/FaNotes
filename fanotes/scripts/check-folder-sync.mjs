@@ -4,6 +4,8 @@
 //   --unprotected   takes one protection out, to show that the checks for it fail without it
 //   --large         only the big folder: 20100 files, 1 GB, memory and the cost of a look (takes minutes, not in CI)
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:net'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -48,6 +50,8 @@ const check = async (name, body) => {
 const folderOf = (account, options = {}) => makeFolder(account, { unprotected, ...options })
 /** Names in the account, as the desktop has them after a sync. */
 const inAccount = async (account) => { await account.desktop.sync(); return account.desktop.list() }
+/** Turns until `test` holds. Files that were not ready are only looked at again after a pause. */
+const until = async (nas, test, what) => { for (let turn = 0; turn < 60; turn += 1) { if (await test()) return; await nas.turns(1) } assert.fail(what) }
 const fill = (place, count, prefix = 'notes') => { for (let index = 0; index < count; index += 1) place.write(`${prefix}/n${index}.md`, `# Note ${index}\n\nText ${index}\n`) }
 const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 
@@ -170,10 +174,10 @@ await check('a file another program has open', async () => {
   nas.write('open.md', '# open\n')
   nas.context.fault = ({ op, target }) => { if (op === 'open' && target.endsWith('open.md')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }) }
   assert.equal(await nas.turns(3), 'ok')
-  assert.equal(nas.statusFile().notSynced.unreadable, 1)
+  assert.equal(nas.statusFile().notSynced['open-elsewhere'], 1)
   assert.deepEqual(await inAccount(shared), [])
   nas.context.fault = null
-  await nas.turns(1)
+  await until(nas, async () => (await inAccount(shared)).length === 1, 'it arrives once it is closed')
   assert.deepEqual(await inAccount(shared), ['open.md'])
   // And the version from another device waits while the file cannot be replaced.
   shared.desktop.write('open.md', '# newer\n')
@@ -674,18 +678,20 @@ await check('507, 429 and 426 with Retry-After', async () => {
 
 // ── Conversion ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** Stands in for electron/fanote-import.cjs: looks through the whole folder by itself, as that one does. */
 const stubImporter = (calls) => ({
   createImporter: (options) => ({
     async run(root, { exclude, maxArchiveBytes }) {
       if (!await options.accountReady(root)) return { waiting: 'account-not-ready' }
       calls.push({ exclude, maxArchiveBytes })
       const result = { imported: 0, duplicates: 0, left: [], more: false, removedPaths: [] }
-      for (const name of fs.readdirSync(root)) {
-        if (!/\.(?:md|pdf)$/u.test(name)) continue
+      const names = fs.readdirSync(root, { recursive: true }).filter((name) => !name.startsWith('.fanotes') && fs.statSync(path.join(root, name)).isFile())
+      for (const name of names) {
+        if (!/\.(?:md|pdf)$/u.test(name) || exclude.some((prefix) => name === prefix || name.startsWith(`${prefix}/`))) continue
         if (name.startsWith('damaged')) { result.left.push({ path: name, reason: 'damaged' }); continue }
         if (await options.isBusy(name)) { result.left.push({ path: name, reason: 'busy' }); continue }
         const created = '2026-12-01T08:00:00.000Z'
-        const { bytes: archive } = await sync.writeFanote({ kind: 'markdown', title: name, created, modified: created, generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': fs.readFileSync(path.join(root, name)) } })
+        const { bytes: archive } = await sync.writeFanote({ kind: 'markdown', title: path.basename(name), created, modified: created, generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': fs.readFileSync(path.join(root, name)) } })
         fs.writeFileSync(path.join(root, name.replace(/\.\w+$/u, '.fanote')), archive)
         fs.rmSync(path.join(root, name))
         result.imported += 1
@@ -696,6 +702,7 @@ const stubImporter = (calls) => ({
     removedByImport: async () => [],
   }),
 })
+const anyImporter = () => sync.bundledImporter ?? stubImporter([])
 
 const converted = await makeAccount()
 await check('old notes are converted when the account allows it', async () => {
@@ -728,7 +735,7 @@ await check('old notes are converted when the account allows it', async () => {
 
 await check('the importer does not use up the limit for deletes, and does not lift it', async () => {
   const account = await makeAccount()
-  const nas = await folderOf(account, { importer: sync.bundledImporter ?? stubImporter([]) })
+  const nas = await folderOf(account, { importer: anyImporter() })
   // 60 old notes that have synced, and 60 other files.
   const old = (place, name) => place.write(name, `# ${name}\n`, Date.now() - 60_000)
   for (let index = 0; index < 60; index += 1) { old(nas, `synced ${index}.md`); nas.write(`files/f${index}.bin`, `file ${index}`) }
@@ -834,6 +841,7 @@ await check('setup, private files, one process', async () => {
   await assert.rejects(set(cifs), /set up before/u)
   await set({ ...cifs, adopt: true })
   assert.equal(written[1][1].markerId, written[0][1].markerId)
+  assert.notEqual(written[1][1].ownerId, written[0][1].ownerId)
   assert.deepEqual(sync.mountOf('/a b/c', '1 0 8:1 / / rw - ext4 x rw\n2 1 0:5 / /a\\040b rw - cifs x rw\n3 1 0:6 / /a rw - nfs x rw\n'), { point: '/a b', type: 'cifs' })
   // Looser rights than 0700 and 0600 are refused.
   const state = config.stateDir
@@ -847,13 +855,6 @@ await check('setup, private files, one process', async () => {
     fs.chmodSync(target, right)
   }
   sync.checkStateDir(state)
-  const first = await sync.takeLock('a', 'b')
-  assert.equal(await sync.takeLock('c', 'b'), null)
-  first()
-  await sleep(10)
-  const second = await sync.takeLock('c', 'b')
-  assert.ok(second)
-  second()
   // The sign-in sealed with a key from the systemd credentials directory.
   const credentials = path.join(root, 'credentials')
   fs.mkdirSync(credentials)
@@ -863,6 +864,305 @@ await check('setup, private files, one process', async () => {
   assert.equal(storage.decryptString(storage.encryptString('secret text')), 'secret text')
   assert.ok(!storage.encryptString('secret text').includes('secret text'))
   assert.throws(() => sync.createSafeStorage(sealed, {}), /systemd/u)
+})
+
+// ── What the review of the first version found ─────────────────────────────────────────────────────────────────────
+
+await check('a kill right after a delete does not reset the limit', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account)
+  fill(nas, 300)
+  assert.equal(await nas.turns(), 'ok')
+  for (let index = 0; index < 20; index += 1) nas.remove(`notes/n${index}.md`)
+  let deletes = 0
+  let killed = () => undefined
+  const kill = new Promise((resolve) => { killed = resolve })
+  nas.context.fetch = async (url, init) => {
+    const response = await fetch(url, init)
+    if (init?.method === 'DELETE' && response.ok && (deletes += 1) === 20) { nas.context.dead = true; killed(); return new Promise(() => undefined) }
+    return response
+  }
+  void nas.turns(3)
+  await kill
+  await nas.restart()
+  for (let index = 20; index < 40; index += 1) nas.remove(`notes/n${index}.md`)
+  await nas.turns(4)
+  assert.equal((await inAccount(account)).length, 280)
+  assert.equal(nas.state(), 'attention:deletions-need-confirmation')
+  assert.equal(nas.statusFile().heldDeletions.count, 20)
+  assert.ok(nas.current.deletions.confirm(nas.statusFile().heldDeletions.token, 'restore').ok)
+  assert.equal(await nas.turns(2), 'ok')
+  // Deletes that failed are tried again and do not add up; after the ten minutes they count no more.
+  nas.clockAhead += 11 * 60_000
+  for (let index = 100; index < 115; index += 1) nas.remove(`notes/n${index}.md`)
+  nas.context.fetch = async (url, init) => (init?.method === 'DELETE' ? json(403, { error: 'nein' }) : fetch(url, init))
+  await nas.turns(4)
+  assert.equal(nas.statusFile().heldDeletions.count, 0)
+  assert.equal((await inAccount(account)).length, 280)
+  nas.context.fetch = null
+  await nas.turns(2)
+  assert.equal((await inAccount(account)).length, 265)
+  nas.clockAhead += 11 * 60_000
+  for (let index = 120; index < 135; index += 1) nas.remove(`notes/n${index}.md`)
+  assert.equal(await nas.turns(3), 'ok')
+  assert.equal((await inAccount(account)).length, 250)
+})
+
+await check('a write that the share lost is not a delete', async () => {
+  const nas = await filled()
+  shared.desktop.write('new.md', '# new\n')
+  shared.desktop.write('notes/n1.md', '# edited\n')
+  await shared.desktop.sync()
+  await nas.turns(1)
+  // Gone before anybody looked: the server's copy comes again.
+  nas.remove('new.md')
+  nas.remove('notes/n1.md')
+  assert.equal(await nas.turns(4), 'ok')
+  assert.equal(nas.read('new.md'), '# new\n')
+  assert.equal(nas.read('notes/n1.md'), '# edited\n')
+  assert.equal((await inAccount(shared)).length, 16)
+  // Deleted after it was seen: a delete.
+  nas.remove('new.md')
+  await nas.turns(3)
+  assert.ok(!(await inAccount(shared)).includes('new.md'))
+  // A share that loses every write: not for ever, and still nothing is deleted.
+  const { written } = nas.current.counters
+  shared.desktop.write('never.md', '# never\n')
+  await shared.desktop.sync()
+  for (let round = 0; round < 8; round += 1) { await nas.turns(1); nas.remove('never.md') }
+  await nas.turns(3)
+  assert.ok((await inAccount(shared)).includes('never.md'))
+  assert.equal(nas.state(), 'attention:deletions-need-confirmation')
+  assert.ok(nas.current.counters.written - written <= 4, `${nas.current.counters.written - written} writes`)
+})
+
+await check('names that cannot sync are counted', async () => {
+  await convertAccount(converted)
+  const nas = await folderOf(converted, { importer: anyImporter() })
+  const pdf = `%PDF-1.4\n${'x'.repeat(3000)}\n%%EOF\n`
+  const names = ['Scan 12:30.pdf', 'x.pdf.', 'CON.pdf', 'what?.pdf', 'dir:1/note.md', 'a\\b.pdf']
+  for (const name of [...names, 'good.bin']) nas.write(name, pdf, Date.now() - 60_000)
+  await nas.turns(6)
+  assert.deepEqual(nas.statusFile().notSynced, { name: names.length })
+  assert.equal(nas.state(), 'ok')
+  for (const name of names) assert.equal(nas.read(name), pdf, `${name} is as it was`)
+  const there = await inAccount(converted)
+  assert.ok(there.includes('good.bin') && !there.some((name) => /Scan|CON|what/u.test(name)))
+})
+
+await check('a folder that became a link stops nothing else', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account, { config: { maxDeletePercent: 100 } })
+  fill(nas, 5, 'Docs')
+  fill(nas, 5, 'Plan')
+  nas.write('other.md', '# other\n')
+  assert.equal(await nas.turns(), 'ok')
+  const away = path.join(nas.root, 'elsewhere')
+  fs.renameSync(nas.at('Docs'), away)
+  fs.symlinkSync(away, nas.at('Docs'))
+  fs.renameSync(nas.at('Plan'), `${away}-2`)
+  nas.write('Plan', 'a file now')
+  await account.desktop.sync()
+  nas.write('other.md', '# other, edited\n')
+  account.desktop.write('Docs/n1.md', '# from the laptop\n')
+  account.desktop.write('new.md', '# new\n')
+  await account.desktop.sync()
+  assert.equal(await nas.turns(5), 'ok')
+  const names = await inAccount(account)
+  assert.equal(names.filter((name) => /^(?:Docs|Plan)\//u.test(name)).length, 10, 'nothing is deleted')
+  assert.equal(account.desktop.read('other.md'), '# other, edited\n')
+  assert.equal(nas.read('new.md'), '# new\n')
+  assert.equal(fs.readFileSync(path.join(away, 'n1.md'), 'utf8'), '# Note 1\n\nText 1\n', 'nothing is written through the link')
+  assert.ok(nas.statusFile().notSynced.link >= 1)
+  // The folder is back: everything goes on.
+  fs.rmSync(nas.at('Docs'))
+  fs.renameSync(away, nas.at('Docs'))
+  nas.remove('Plan')
+  fs.renameSync(`${away}-2`, nas.at('Plan'))
+  assert.equal(await nas.turns(3), 'ok')
+  assert.equal(nas.read('Docs/n1.md'), '# from the laptop\n')
+  assert.equal(nas.statusFile().notSynced.link, undefined)
+})
+
+await check('folders and names that stay out are not converted', async () => {
+  await convertAccount(converted)
+  const nas = await folderOf(converted, { importer: anyImporter(), config: { localFolders: ['Private', 'deep/er'], ignore: ['draft*', 'Attic'] } })
+  const stay = ['Private/a.md', 'Private/sub/b.md', 'private/c.md', 'deep/er/d.md', 'draft one.md', 'Attic/e.md', 'x/Attic/f.md', '#recycle/g.md', 'x/#recycle/h.md', '$RECYCLE.BIN/i.md', '@eaDir/j.md', 'System Volume Information/k.md', '.hidden/l.md']
+  for (const name of stay) nas.write(name, `# ${name}\n`, Date.now() - 60_000)
+  nas.write('deep/go.md', '# go\n', Date.now() - 60_000)
+  await until(nas, async () => nas.has('deep/go.fanote'), 'the other note is converted')
+  await nas.turns(3)
+  for (const name of stay) assert.equal(nas.read(name), `# ${name}\n`, name)
+  assert.ok(!nas.list({ all: true }).some((name) => /legacy-backup\/.*\/(?:[a-f]|[h-l]|draft one)\.md$/u.test(name)))
+  assert.ok(!(await inAccount(converted)).some((name) => /Private|private|draft|Attic|recycle/iu.test(name)))
+})
+
+await check('a story that is copied in is converted as a whole', async () => {
+  if (!sync.bundledImporter) { console.log('       the importer is not in this tree: skipped'); return }
+  await convertAccount(converted)
+  const nas = await folderOf(converted, { importer: sync.bundledImporter })
+  const at = Date.now() - 60_000
+  nas.write('My story.story/story.json', JSON.stringify({ version: 1, title: 'My story', items: [{ id: 'a', type: 'scene', title: 'One', file: 'one.md' }] }), at)
+  nas.write('My story.story/one.md', '# One\n\ntext\n', at)
+  await until(nas, async () => nas.has('My story.fanote'), 'converted')
+  assert.ok(!nas.has('My story.story/one.md'))
+})
+
+/** Size and times as they were first seen, whatever happens to the file: what SMB can show while a copy runs. */
+const freeze = (nas, ...names) => {
+  const seen = new Map()
+  nas.context.fault = ({ op, target }) => {
+    if (op !== 'lstat' || !names.some((name) => target === nas.at(name))) return undefined
+    return (info) => {
+      if (!seen.has(target)) seen.set(target, { mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs })
+      return Object.assign(info, seen.get(target))
+    }
+  }
+}
+
+await check('half copied files neither leave nor get converted', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account, { importer: anyImporter(), longWaitMs: 600 })
+  const at = Date.now() - 60_000
+  const whole = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(200_000, 'x'), Buffer.from('\n%%EOF\n')])
+  const half = Buffer.alloc(whole.length)
+  whole.copy(half, 0, 0, 90_000)
+  const { bytes: archive } = await sync.writeFanote({ kind: 'markdown', title: 'a', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': Buffer.from('# a\n'.repeat(50)) } })
+  const cut = Buffer.alloc(archive.length)
+  Buffer.from(archive).copy(cut, 0, 0, archive.length >> 1)
+  const other = Buffer.alloc(50_000)
+  Buffer.alloc(20_000, 'y').copy(other)
+  nas.write('half.pdf', half, at)
+  nas.write('end missing.pdf', whole.subarray(0, 100_000), at)
+  nas.write('other.bin', other, at)
+  nas.write('good.bin', 'good', at)
+  freeze(nas, 'half.pdf', 'end missing.pdf', 'other.bin')
+  await nas.turns(5)
+  assert.deepEqual(await inAccount(account), ['good.bin'])
+  assert.equal(nas.statusFile().notSynced.incomplete, 3)
+  assert.equal(nas.state(), 'ok')
+  // The rest of one arrives; size and times still look the same.
+  fs.writeFileSync(nas.at('half.pdf'), whole)
+  await until(nas, async () => (await inAccount(account)).includes('half.pdf'), 'it goes up when it is whole')
+  assert.ok(fs.readFileSync(account.desktop.at('half.pdf')).equals(whole))
+  // Zeros at the end exist in good files too: after a long rest it goes up as it is. A PDF without its end never does.
+  await until(nas, async () => (await inAccount(account)).includes('other.bin'), 'zeros at the end only wait')
+  assert.ok(!account.desktop.has('end missing.pdf'))
+  // It is not read again and again: the pauses grow.
+  let reads = 0
+  const frozen = nas.context.fault
+  nas.context.fault = (call) => { if (call.op === 'open' && call.target.endsWith('end missing.pdf')) reads += 1; return frozen(call) }
+  await nas.turns(25)
+  assert.ok(reads <= 3, `${reads} reads in 25 looks`)
+  assert.equal(nas.statusFile().notSynced.incomplete, 1)
+  assert.ok(fs.readFileSync(nas.at('end missing.pdf')).equals(whole.subarray(0, 100_000)), 'and never changed')
+
+  // Converting takes the original away: stricter still.
+  await convertAccount(account)
+  await nas.restart()
+  for (const name of ['note.md', 'open.md', 'zeros.md']) nas.write(name, '# begin\n', at)
+  fs.writeFileSync(nas.at('zeros.md'), Buffer.concat([Buffer.from('# begin\n'), Buffer.alloc(100)]))
+  nas.write('broken.fanote', cut, at)
+  freeze(nas, 'note.md', 'zeros.md', 'end missing.pdf')
+  const frozenNotes = nas.context.fault
+  nas.context.fault = (call) => {
+    if (call.op === 'open' && call.target.endsWith('open.md')) throw Object.assign(new Error('sharing violation'), { code: 'ETXTBSY' })
+    return frozenNotes(call)
+  }
+  // The text grows under the same size and times as far as the share tells.
+  for (let round = 0; round < 6; round += 1) { nas.write('note.md', `# begi${round}\n`, at); await nas.turns(1) }
+  assert.ok(nas.has('note.md') && nas.has('open.md') && nas.has('zeros.md') && nas.has('end missing.pdf'))
+  assert.ok(!nas.list().some((name) => /^(?:note|open|zeros|end missing)\.fanote$/u.test(name)))
+  assert.equal(nas.statusFile().notSynced['open-elsewhere'], 1)
+  await until(nas, async () => nas.has('note.fanote'), 'converted once two reads agree')
+  nas.context.fault = frozenNotes
+  await until(nas, async () => nas.has('open.fanote'), 'converted once it is closed')
+  assert.ok(nas.has('zeros.md') && nas.has('end missing.pdf'))
+  const names = await inAccount(account)
+  assert.ok(!names.includes('broken.fanote') && !names.includes('end missing.pdf'))
+  assert.ok(nas.statusFile().notSynced.incomplete >= 2)
+})
+
+await check('a clock that jumps does not empty the trash', async () => {
+  const nas = await filled()
+  await shared.desktop.removeNote('notes/n2.md')
+  await shared.desktop.sync()
+  await nas.turns()
+  const kept = () => nas.trashed('deleted').length
+  assert.equal(kept(), 1)
+  const HOUR = 60 * 60_000
+  // Half a day at a time, the clock is believed.
+  for (let step = 0; step < 4; step += 1) { nas.clockAhead += 12 * HOUR; await nas.turns(1) }
+  nas.clockAhead += 31 * 24 * HOUR
+  await nas.turns(3)
+  assert.equal(kept(), 1, 'a jump of 31 days')
+  await nas.restart()
+  await nas.turns(2)
+  assert.equal(kept(), 1, 'and a restart')
+  // The wrong time is put right: nothing happened.
+  nas.clockAhead -= 31 * 24 * HOUR
+  for (let step = 0; step < 3; step += 1) { nas.clockAhead += 12 * HOUR; await nas.turns(1) }
+  assert.equal(kept(), 1)
+  // Time that passes as usual does empty it.
+  for (let step = 0; step < 62; step += 1) { nas.clockAhead += 12 * HOUR; await nas.turn() }
+  assert.equal(kept(), 0)
+})
+
+await check('one state directory per folder, one process per state directory', async () => {
+  const account = await makeAccount()
+  const first = await folderOf(account)
+  fill(first, 5)
+  assert.equal(await first.turns(), 'ok')
+  await assert.rejects(folderOf(account, { folder: first.folder }), /set up before/u)
+  const second = await folderOf(account, { folder: first.folder, adopt: true })
+  assert.equal(await second.turns(), 'ok')
+  first.remove('notes/n1.md')
+  const { deletes } = first.current.counters
+  assert.equal(await first.turns(3), 'paused:folder-taken-over')
+  assert.equal(first.current.counters.deletes, deletes)
+  // A state directory that was copied to another computer.
+  const anchorFile = path.join(second.config.stateDir, 'folder.json')
+  const anchor = JSON.parse(fs.readFileSync(anchorFile, 'utf8'))
+  if (anchor.machine) {
+    sync.writeJson(second.config.stateDir, 'folder.json', { ...anchor, machine: '0'.repeat(32) })
+    assert.throws(() => sync.readAnchor(second.config.stateDir), /another computer/u)
+  }
+  // The lock: a name that any local user could take first does not matter, and a stale file does not block.
+  const { stateDir } = first.config
+  const name = createHash('sha256').update(`fanotes-folder-sync\0${process.geteuid()}\0state:${stateDir}`).digest('hex')
+  const squatter = createServer()
+  await new Promise((resolve) => { squatter.listen({ path: `\0fanotes-folder-sync-${name}` }, resolve) })
+  const lock = await sync.takeLock(stateDir)
+  squatter.close()
+  assert.ok(lock, 'a socket of somebody else does not keep the service from starting')
+  assert.ok(lock.held() && sync.isLocked(stateDir))
+  assert.equal(await sync.takeLock(stateDir), null)
+  const file = path.join(stateDir, 'service.lock')
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  const held = JSON.parse(fs.readFileSync(file, 'utf8'))
+  fs.writeFileSync(file, JSON.stringify({ ...held, id: 'other', started: '1' }))
+  assert.ok(!lock.held() && !sync.isLocked(stateDir), 'the number of the process was given out again')
+  const next = await sync.takeLock(stateDir)
+  assert.ok(next.held())
+  lock()
+  assert.ok(next.held(), 'the old holder does not remove the new lock')
+  next()
+  assert.ok(!fs.existsSync(file))
+  assert.deepEqual(fs.readdirSync(stateDir).filter((entry) => entry.startsWith('service.lock')), [])
+})
+
+await check('a sign-in that cannot be sealed is not stored', async () => {
+  const stateDir = path.join(scratch, 'sealed')
+  fs.mkdirSync(stateDir, { mode: 0o700 })
+  const config = { stateDir, secretKeyCredential: 'key' }
+  const storage = { isEncryptionAvailable: () => true, encryptString: () => { throw new Error('no') }, decryptString: () => '' }
+  const host = (safeStorage) => sync.strictSecrets(sync.createSyncHost({ vaultRoot: async () => stateDir, userDataDirectory: stateDir, safeStorage }), config, safeStorage)
+  await assert.rejects(host(storage).writeSecrets('{"token":"t"}'), /cannot be sealed/u)
+  assert.deepEqual(fs.readdirSync(stateDir), [], 'no key file, no sign-in')
+  // Stored before the setting was added.
+  await sync.createSyncHost({ vaultRoot: async () => stateDir, userDataDirectory: stateDir, safeStorage: { isEncryptionAvailable: () => false } }).writeSecrets('{"token":"t"}')
+  await assert.rejects(host(storage).readSecrets(), /without the key/u)
+  assert.match(fs.readFileSync(new URL('../folder-sync/fanotes-folder-sync.service', import.meta.url), 'utf8'), /^LimitCORE=0$/mu)
 })
 
 // ── The hooks in the engine and the host ──────────────────────────────────────────────────────────────────────────
