@@ -525,6 +525,118 @@
   "expected": "n\n\n<!-- fanotes-famd:v1 chars=246 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.1,\"width\":0.32,\"fontSize\":16,\"text\":\"A\",\"updatedAt\":1}],\"textFieldTombstones\":[{\"id\":\"q\",\"deletedAt\":2}]}\n"
  },
  {
+  "name": "boxes/part: move vs type",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.5,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.5,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300}]}\n"
+ },
+ {
+  "name": "boxes/part: type vs move",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.5,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":200}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.5,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300}]}\n"
+ },
+ {
+  "name": "boxes/part: move newer than type",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.5,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":400}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.5,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":400}]}\n"
+ },
+ {
+  "name": "boxes/part: restyle vs type",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=233 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":24,\"text\":\"hello\",\"color\":\"#c62f4a\",\"bold\":true,\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=239 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":24,\"text\":\"hello world\",\"color\":\"#c62f4a\",\"bold\":true,\"updatedAt\":300}]}\n"
+ },
+ {
+  "name": "boxes/part: same part changed differently refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.6,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":300}]}\n",
+  "expected": null
+ },
+ {
+  "name": "boxes/part: same text typed on both plus a move on one side",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=204 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.5,\"width\":0.32,\"fontSize\":16,\"text\":\"hello!\",\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=204 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello!\",\"updatedAt\":300}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=204 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.5,\"width\":0.32,\"fontSize\":16,\"text\":\"hello!\",\"updatedAt\":300}]}\n"
+ },
+ {
+  "name": "boxes/part: same move on both, typing on one",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello there\",\"updatedAt\":300}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello there\",\"updatedAt\":300}]}\n"
+ },
+ {
+  "name": "boxes/part: size changed on one, text on the other, other box untouched",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=293 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=293 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":32,\"text\":\"hello\",\"updatedAt\":200},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":100}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=290 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hi\",\"updatedAt\":300},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":100}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=290 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":32,\"text\":\"hi\",\"updatedAt\":300},{\"id\":\"b\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"B\",\"updatedAt\":100}]}\n"
+ },
+ {
+  "name": "boxes/part: form fit moved vs typed",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=284 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100,\"form\":{\"kind\":\"line\",\"x\":0.1,\"y\":0.2,\"w\":0.3,\"h\":0.05,\"size\":12,\"baseline\":0.8}}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=284 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":200,\"form\":{\"kind\":\"line\",\"x\":0.1,\"y\":0.6,\"w\":0.3,\"h\":0.05,\"size\":12,\"baseline\":0.8}}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=290 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300,\"form\":{\"kind\":\"line\",\"x\":0.1,\"y\":0.2,\"w\":0.3,\"h\":0.05,\"size\":12,\"baseline\":0.8}}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=290 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300,\"form\":{\"kind\":\"line\",\"x\":0.1,\"y\":0.6,\"w\":0.3,\"h\":0.05,\"size\":12,\"baseline\":0.8}}]}\n"
+ },
+ {
+  "name": "boxes/part: delete vs move refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":300}]}\n",
+  "expected": null
+ },
+ {
+  "name": "boxes/part: delete vs type refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=209 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":300}]}\n",
+  "expected": null
+ },
+ {
+  "name": "boxes/part: move vs delete refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=203 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.4,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":300}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "expected": null
+ },
+ {
+  "name": "boxes/part: add vs add of one id refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=202 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"mine\",\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=204 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"theirs\",\"updatedAt\":300}]}\n",
+  "expected": null
+ },
+ {
+  "name": "boxes/part: add vs add of the same box",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=202 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"same\",\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=202 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"same\",\"updatedAt\":300}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=202 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"same\",\"updatedAt\":300}]}\n"
+ },
+ {
+  "name": "boxes/part: no base for the box refuses",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=197 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"z\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"Z\",\"updatedAt\":1}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=290 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"z\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"Z\",\"updatedAt\":1},{\"id\":\"a\",\"page\":1,\"x\":0.3,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"mine\",\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=290 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"z\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"Z\",\"updatedAt\":1},{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.2,\"width\":0.32,\"fontSize\":16,\"text\":\"mine\",\"updatedAt\":300}]}\n",
+  "expected": null
+ },
+ {
+  "name": "boxes/part: fractional numbers keep their form",
+  "base": "n\n\n<!-- fanotes-famd:v1 chars=219 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.30000000000000004,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":100}]}\n",
+  "local": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.25,\"y\":0.30000000000000004,\"width\":0.32,\"fontSize\":16,\"text\":\"hello\",\"updatedAt\":200}]}\n",
+  "remote": "n\n\n<!-- fanotes-famd:v1 chars=235 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.1,\"y\":0.30000000000000004,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":1700000000123}]}\n",
+  "expected": "n\n\n<!-- fanotes-famd:v1 chars=236 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"textFields\":[{\"id\":\"a\",\"page\":1,\"x\":0.25,\"y\":0.30000000000000004,\"width\":0.32,\"fontSize\":16,\"text\":\"hello world\",\"updatedAt\":1700000000123}]}\n"
+ },
+ {
   "name": "annotations/each adds",
   "base": "n\n\n<!-- fanotes-famd:v1 chars=220 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1}]}\n",
   "local": "n\n\n<!-- fanotes-famd:v1 chars=330 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\",\"ink\":null,\"worksheets\":[],\"annotations\":[{\"kind\":\"callout\",\"id\":\"a\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.1,\"text\":\"a\",\"color\":\"#1d4ed8\",\"num\":1},{\"kind\":\"callout\",\"id\":\"b\",\"page\":1,\"ax\":0.5,\"ay\":0.5,\"lx\":0.1,\"ly\":0.5,\"text\":\"b\",\"color\":\"#1d4ed8\",\"num\":2}]}\n",
