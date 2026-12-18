@@ -2533,7 +2533,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             signedOut = false
             freshSignIn = true
             saveSilentState(afterSilentAttempt(state, SilentOutcome.SIGNED_IN, now))
-            schulnetzLog.info("discarded previous session previousId=$previousId newId=${ids.id} source=${ids.source} caller=$caller")
+            schulnetzLog.info("discarded previous session ${sessionChange(previousId, ids.id)} source=${ids.source} caller=$caller")
             return SilentAttempt(SilentOutcome.SIGNED_IN, fresh)
         }
 
@@ -2721,7 +2721,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             prefs.edit().putString(FORBIDDEN_PAGES_PREF, ch.fasrv.fanotes.schulnetz.forbiddenPagesText(paused)).remove(PAGE_REFUSALS_PREF).apply()
             // The user's sign-in starts the silent history over.
             saveSilentState(SilentSignInState(lastAttemptAt = prefs.getLong(SILENT_AT, 0L)))
-            schulnetzLog.info("visible login finished caller=activity lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} previousId=$previousId newId=${session.id}")
+            schulnetzLog.info("visible login finished caller=activity lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()} ${sessionChange(previousId, session.id)}")
             loginResult?.complete(true)
         }
 
@@ -3399,6 +3399,10 @@ internal fun diagnosticEntryAllowed(name: String, includeCaptures: Boolean): Boo
     if (!includeCaptures) return false
     return name == "last-page.html" || name.startsWith("captures/")
 }
+
+/** How a sign-in changed the Schulnetz session, for the log: never the session ids themselves (they reach shared diagnostics). */
+internal fun sessionChange(previous: String, next: String): String =
+    "previous=${if (previous.isBlank()) "none" else "set"} changed=${previous != next}"
 
 private fun fingerprint(value: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
