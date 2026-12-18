@@ -2592,6 +2592,11 @@ class SyncEngine(
                 if (recreating) log("info", "“$path” had been deleted on the server. The copy on this device was uploaded again.")
                 return "uploaded"
             } catch (error: SyncApiError) {
+                if (error.serverFull) {
+                    log("warn", "“$path” was not uploaded, the server is full: ${error.message}")
+                    uploadProblem(entry, FileSyncProblem.SERVER_FULL, error.message.orEmpty())
+                    return "skipped"
+                }
                 if (error.status == 507) {
                     log("error", "“$path” does not fit in the account: ${error.message}")
                     uploadProblem(entry, FileSyncProblem.QUOTA, error.message.orEmpty())
@@ -2949,6 +2954,11 @@ class SyncEngine(
             } catch (_: PlainChanged) {
                 return "skipped"
             } catch (error: SyncApiError) {
+                if (error.serverFull) {
+                    log("warn", "“${entry.path}” was not uploaded, the server is full: ${error.message}")
+                    uploadProblem(entry, FileSyncProblem.SERVER_FULL, error.message.orEmpty())
+                    return "skipped"
+                }
                 if (error.status == 507) {
                     log("error", "“${entry.path}” does not fit in the account: ${error.message}")
                     uploadProblem(entry, FileSyncProblem.QUOTA, error.message.orEmpty())

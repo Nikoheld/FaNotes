@@ -143,7 +143,7 @@ const CONFLICTS_PER_DAY = 20
 const MAX_CONFLICT_ENTRIES = 60
 const MAX_DAYS = 14
 const SYNC_COUNTS = ['cycles', 'conflicts', 'merged', 'copies', 'resolved', 'omitted']
-const SYNC_ERROR_WORDS = ['offline', 'timeout', 'unauthorized', 'throttled', 'format', 'too-large', 'quota', 'conflict', 'server', 'request', 'files-left', 'other']
+const SYNC_ERROR_WORDS = ['offline', 'timeout', 'unauthorized', 'throttled', 'format', 'too-large', 'quota', 'server-full', 'conflict', 'server', 'request', 'files-left', 'other']
 const UPDATE_COUNTS = ['downloaded', 'installed']
 const UPDATE_FAILURE_WORDS = [
   'disk-full', 'redirect', 'http-filter', 'rate-limit', 'captive-portal', 'http', 'tls-intercept', 'offline', 'dns-hijack', 'dns', 'connection', 'timeout', 'unknown',
