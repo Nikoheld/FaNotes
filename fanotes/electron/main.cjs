@@ -3917,6 +3917,13 @@ const treeCacheWriter = createCoalescedWriter({
   onError: (error) => console.warn('FaNotes-Dateibaum-Cache konnte nicht gespeichert werden:', error?.message ?? error),
 })
 
+/** After a change the cache cannot name (trash, undo): a stale file would list entries that are gone at the next start. */
+function discardTreeCache(root) {
+  const cachePath = treeCachePath(root)
+  treeCacheWriter.discard(cachePath)
+  try { fs.rmSync(cachePath, { force: true }) } catch { /* the cache is only a first-paint hint */ }
+}
+
 function writeTreeCache(root, entries) {
   const cachePath = treeCachePath(root)
   treeCacheWriter.request(cachePath, () => {
@@ -6438,6 +6445,7 @@ function registerIpcHandlers() {
         ...undoItems,
       ], undoMeta)
       await shell.trashItem(target)
+      discardTreeCache(root)
       if (trashedInfo.isDirectory()) {
         const map = folderLocationMap(root)
         const forgotten = folderLocations.forgetMap(map, trashedRelativePath)
@@ -6491,7 +6499,7 @@ function registerIpcHandlers() {
   handle(IPC.restoreTrashed, async (_event, token) => {
     await ensureBootstrap()
     const generation = currentVaultGeneration
-    return trashUndo.restore(
+    const restoredToken = await trashUndo.restore(
       trashUndoDir(),
       token,
       async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
@@ -6528,6 +6536,8 @@ function registerIpcHandlers() {
         return () => rememberFolderLocationMap(root, before)
       },
     )
+    if (currentVaultPath) discardTreeCache(currentVaultPath)
+    return restoredToken
   })
 
   const RECOGNITION_MODEL_RELATIVE = '.fanotes/recognition-model.json'
@@ -9823,6 +9833,7 @@ app.on('will-quit', () => {
   try { updateLocks?.clearAppRunning() } catch { /* the marker is ignored once this pid is gone */ }
 })
 
+let treeCacheFlushed = false
 app.on('before-quit', (event) => {
   // Ctrl+Q, a tray or menu quit: the window saves first and may stay open (the user cancels). Nothing below may stop
   // before that is decided; the quit goes on once the window is gone.
@@ -9837,6 +9848,14 @@ app.on('before-quit', (event) => {
     fanoteQuitPacked = true
     event.preventDefault()
     void packFanoteSessions('quit', sessionEnding ? SESSION_END_PACK_MS : undefined).finally(() => app.quit())
+    return
+  }
+  // The tree cache that seeds the next start is written at most once a minute: what waits is written now, or the next
+  // start would list notes trashed or created shortly before.
+  if (!treeCacheFlushed) {
+    treeCacheFlushed = true
+    event.preventDefault()
+    void Promise.race([treeCacheWriter.flushAll(), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
     return
   }
   fanoteVaultInstance?.stop()
