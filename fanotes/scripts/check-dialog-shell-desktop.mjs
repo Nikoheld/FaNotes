@@ -146,7 +146,14 @@ const menuContract = async (page, label, openMenu, menuSelector, { items = MENU_
   // Tab closes it as well (for a popover with several controls: Tab out of the last one).
   await openMenu()
   await sleep(500)
-  if (tab === 'edge' && !firstInput) await page.keyboard.press('End')
+  // Tab out of the LAST control: focus it directly (a popover such as "Mehr" does not bind End, so pressing End left the
+  // focus on an earlier control and the Tab only moved inside the popover).
+  if (tab === 'edge' && !firstInput) {
+    await page.evaluate(({ sel, itemSel }) => {
+      const nodes = [...(document.querySelector(sel)?.querySelectorAll(itemSel) ?? [])].filter((n) => n.getClientRects().length)
+      nodes.at(-1)?.focus()
+    }, { sel: menuSelector, itemSel: items })
+  }
   await page.keyboard.press('Tab')
   await sleep(300)
   if (await state()) fail(`${label}: Tab does not close the menu`)

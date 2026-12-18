@@ -620,7 +620,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .file-tree__menu-head small { color: var(--text-muted); font-size: 12px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
 .file-tree__menu-head strong { overflow: hidden; color: var(--text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .file-tree__menu-label { display: block; padding: 5px 8px 3px; color: var(--text-faint); font-size: 12px; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; }
-.file-tree__context-menu button { width: 100%; height: 34px; border: 1px solid transparent; border-radius: 8px; display: flex; align-items: center; gap: 9px; color: inherit; background: transparent; padding: 0 8px; cursor: pointer; text-align: left; font-size: 12px; }
+.file-tree__context-menu button { width: 100%; height: 30px; border: 1px solid transparent; border-radius: 8px; display: flex; align-items: center; gap: 9px; color: inherit; background: transparent; padding: 0 8px; cursor: pointer; text-align: left; font-size: 12px; }
+@media (pointer: coarse) { .file-tree__context-menu button { height: 34px; } }
 .file-tree__context-menu button.file-tree__share-choice { height: auto; align-items: flex-start; padding: 7px 8px; }
 .file-tree__context-menu button.file-tree__share-choice > svg { margin-top: 1px; }
 .file-tree__share-choice > span { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
@@ -4997,7 +4998,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
   display: grid;
   gap: 1px;
   min-width: 220px;
-  max-width: min(320px, calc(100vw - 16px));
+  max-width: min(380px, calc(100vw - 16px));
   padding: 4px;
   overflow: auto;
   border: 1px solid var(--border-strong);
