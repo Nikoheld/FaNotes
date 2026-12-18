@@ -14,6 +14,7 @@ const ID = 'a'.repeat(32)
 function sharePage(payload, options = {}) {
   const page = createPage({ hostname: 'localhost', search: `?payload=${encodeURIComponent(encodeURIComponent(JSON.stringify(payload)))}`, ...options })
   page.run('share/share-link.js')
+  page.run('share/share-famd.js')
   page.run('share/share.js')
   return page
 }
@@ -168,4 +169,15 @@ test('stats page: no innerHTML, accessible controls, German copy fully German', 
   assert.match(script, /aria-pressed/u, 'period buttons expose their state')
   const german = /\} : \{([\s\S]*?)\n  \}/u.exec(script)?.[1] ?? ''
   assert.ok(german.includes("daily:'TAGESSUMMEN'"), 'German label')
+})
+
+test('share page: a damaged handwriting payload never shows as text and says the handwriting is missing', () => {
+  const payload = '{"schema":"fanotes-famd-v2","secret":"PAYLOADJSON"}'
+  const damaged = `# Titel\n\nText der Notiz.\n\n<!-- fanotes-famd:v2 chars=${payload.length} crc=00000000 -->\n${payload}`
+  const page = sharePage({ id: ID, notes: [note(damaged)] })
+  assert.match(textOf(page), /Text der Notiz/u)
+  assert.doesNotMatch(textOf(page), /PAYLOADJSON|fanotes-famd/u)
+  assert.match(textOf(page), /Die Handschrift fehlt in dieser Freigabe/u)
+  const prose = sharePage({ id: ID, notes: [note('Das Format heisst fanotes-famd:v2 im Text.\n\nEnde.')] })
+  assert.doesNotMatch(textOf(prose), /Die Handschrift fehlt/u)
 })
