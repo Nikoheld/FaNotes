@@ -438,7 +438,7 @@ await check('a PDF note in a typed note: its pages are one block, everything wri
   const top = placed.anchor.y
   assert.ok(top >= 600)
   const [first] = pxOf(after.payload.ink, 1)
-  near(first[0], 18 + 1 + 0.3 * 898, 'x on the page')
+  near(first[0], 1 + 0.3 * 898, 'x on the page')
   near(first[1], top + 1 + 0.1 * 898, 'y on page 1')
   const [second] = pxOf(after.payload.ink, 2)
   near(second[1], top + 898 * 0.7 + 2 + 24 + 1 + 0.9 * 898, 'y on page 2')

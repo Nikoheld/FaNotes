@@ -75,20 +75,21 @@ fs.writeFileSync(broken, fs.readFileSync(outside).subarray(0, 900))
 
 const sources = ['Fach/Quelle.md', 'Fach/Quelle.famd', '.fanotes/worksheets/pic-1.png', '.fanotes/worksheets/pic-1.json', 'Blatt.pdf', 'Blatt.famd']
 const hashes = () => JSON.stringify(sources.map((name) => sha(fs.readFileSync(inVault(...name.split('/'))))))
-const before = hashes()
+let before = hashes()
 const outsideBefore = sha(fs.readFileSync(outside))
 const payload = (name) => famd.parseFamd(fs.readFileSync(inVault(name), 'utf8')).payload
 const text = (name) => fs.readFileSync(inVault(name), 'utf8')
 const sheetIds = () => fs.readdirSync(inVault('.fanotes', 'worksheets')).filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -5)).sort()
 
 /** Place of a text line on the sheet, in paper px. */
-const lineTop = (page, wanted) => page.evaluate((needle) => {
+const lineTop = (page, wanted, last = false) => page.evaluate(([needle, fromEnd]) => {
   const paper = document.querySelector('.unified-paper')
-  const line = [...paper.querySelectorAll('.markdown-editor:not(.is-embedded) .cm-line')].find((node) => node.textContent.includes(needle))
+  const lines = [...paper.querySelectorAll('.markdown-editor:not(.is-embedded) .cm-line')].filter((node) => node.textContent.includes(needle))
+  const line = fromEnd ? lines.at(-1) : lines[0]
   if (!line) return null
   const frame = paper.getBoundingClientRect()
   return (line.getBoundingClientRect().top - frame.top) / (frame.width / paper.offsetWidth)
-}, wanted)
+}, [wanted, last])
 const placeOf = (page, selector) => page.evaluate((query) => {
   const paper = document.querySelector('.unified-paper')
   const node = [...paper.querySelectorAll(query)].at(-1)
@@ -150,7 +151,12 @@ const sendFile = (page, file, selector = '.unified-paper') => page.evaluate(asyn
 /** A real file of the disk behind the dropped File (its path is what the app reads). */
 const dropFile = async (page, file) => {
   await page.evaluate(() => { document.getElementById('__note-insert-file')?.remove(); const input = document.createElement('input'); input.type = 'file'; input.id = '__note-insert-file'; input.style.display = 'none'; document.body.append(input) })
-  await page.setInputFiles('#__note-insert-file', file)
+  // The browser's own call keeps the path; setInputFiles over a remote connection hands over the bytes only.
+  const cdp = await page.context().newCDPSession(page)
+  const { root } = await cdp.send('DOM.getDocument')
+  const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#__note-insert-file' })
+  await cdp.send('DOM.setFileInputFiles', { files: [file], nodeId })
+  await cdp.detach()
   await sendFile(page, file)
 }
 
@@ -287,10 +293,23 @@ try {
   })
 
   await section('twice, and a note into itself', async () => {
+    const again2 = await lineTop(page, 'rot unterstrichen')
     await insertNamed(page, 'quelle')
     await until(() => page.locator('.note-text-field').count().then((n) => n === 3), 'second copy')
     await until(() => Promise.resolve(payload('Ziel.famd').ink.strokes.length === 5), 'second copy ink')
-    ok('the same note twice: every object has its own id', new Set(payload('Ziel.famd').textFields.map((item) => item.id)).size === 3 && sheetIds().length === 3)
+    ok('the same note twice: every object has its own id', new Set(payload('Ziel.famd').textFields.map((item) => item.id)).size === 3 && sheetIds().length === 3, JSON.stringify({ boxes: payload('Ziel.famd').textFields.map((item) => item.id), sheets: sheetIds(), shown: text('Ziel.md').match(/fanotes-worksheet:[\w-]+/gu) }))
+    await sleep(600)
+    const copies = await page.evaluate(() => {
+      const paper = document.querySelector('.unified-paper')
+      const frame = paper.getBoundingClientRect()
+      const tops = [...paper.querySelectorAll('.cm-line')].filter((node) => node.textContent.includes('rot unterstrichen')).map((node) => (node.getBoundingClientRect().top - frame.top) / (frame.width / paper.offsetWidth))
+      return { tops, width: paper.offsetWidth, boxes: paper.querySelectorAll('.note-text-field').length }
+    })
+    const reds = strokeTops('Ziel.famd').filter((stroke) => stroke.color === '#c0392b').map((stroke) => stroke.y).sort((a, b) => a - b)
+    const stored = payload('Ziel.famd')
+    const perPx = here.red / red.y
+    ok('the second copy keeps its ink beside its text', close((reds[1] - reds[0]) * perPx, (await lineTop(page, 'rot unterstrichen', true)) - again2, 1.5), JSON.stringify({ copies, reds, perPx, again2, sheet: [stored.ink.sourceWidth, stored.ink.sourceHeight] }))
+    ok('a moment later all three text boxes are still there', stored.textFields.length === 3 && copies.boxes === 3, JSON.stringify(stored.textFields.map((item) => [item.id, item.y, item.updatedAt])))
     await openFile(page, 'Quelle', 'Fach')
     await until(() => lineTop(page, 'rot unterstrichen'), 'source open')
     const own = text('Fach/Quelle.md')
@@ -300,6 +319,8 @@ try {
     await page.keyboard.press('Control+z')
     await until(() => Promise.resolve(text('Fach/Quelle.md') === own), 'taken back')
     ok('and out again, text exactly as before', payload('Fach/Quelle.famd').ink.strokes.length === 2)
+    // Here the source itself was the open note and was saved; from now on it is only a source again.
+    before = hashes()
   })
 
   await section('a file from the disk, dropped', async () => {
@@ -343,7 +364,7 @@ try {
       const field = document.querySelector('.note-text-field').getBoundingClientRect()
       return { x: (field.left - sheet.left) / sheet.width, y: (field.top - sheet.top) / sheet.height }
     })
-    ok('the text box lies at the same spot of PDF page 2', Math.abs(onPage.x - 0.25) < 0.02 && Math.abs(onPage.y - 0.4) < 0.02, JSON.stringify(onPage))
+    ok('the text box lies at the same spot of PDF page 2', Math.abs(onPage.x - 0.25) < 0.004 && Math.abs(onPage.y - 0.4) < 0.004, JSON.stringify(onPage))
     await page.locator('.note-text-field').first().scrollIntoViewIfNeeded()
     await sleep(500)
     await shot(page, '08-pdf-in-note')
@@ -394,8 +415,8 @@ try {
 
   await section('dark', async () => {
     await openFile(page, 'Ziel')
-    await until(() => lineTop(page, 'Eigener Text'), 'target again')
-    await page.evaluate(() => window.fanotes.getSettings?.()).catch(() => null)
+    // It opens where it was left, so its first lines may not be laid out yet.
+    await until(() => page.evaluate(() => { document.querySelector('.unified-note-view').scrollTop = 0 }).then(() => lineTop(page, 'Eigener Text')), 'target again')
     ok('no error in the window', pageErrors.length === 0, pageErrors.join(' | '))
   })
 } catch (error) {
