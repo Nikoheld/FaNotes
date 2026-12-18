@@ -9,7 +9,7 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Surface | Source | Needle |
 | --- | --- | --- |
 | Note tabs, dirty marker, close | `src/App.tsx` | `NoteTabButton` |
-| New note / folder / daily note | `src/App.tsx` | `id: 'new-note'` |
+| New note / folder | `src/App.tsx` | `id: 'new-note'` |
 | File tree create / rename / trash / color | `src/components/FileTree.tsx` | `file-tree__menu-label">Erstellen` |
 | Tag filter (#tag search) and note tags | `src/App.tsx` | `title="Schlagwörter"` |
 | Tag parse / apply | `src/lib/noteTags.ts` | `export const applyNoteTags` |

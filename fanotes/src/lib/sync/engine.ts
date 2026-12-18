@@ -45,6 +45,20 @@ const fanoteFacts = (path: string, bytes: Uint8Array): { pdf?: true; previewCrc?
   const crc = fanotePreviewCrc(bytes)
   return { ...(fanoteHoldsPdf(bytes) ? { pdf: true as const } : {}), ...(crc !== null ? { previewCrc: crc } : {}) }
 }
+/** The ids of the pictures an archive holds (`pictures/<id>.<ext>`), null when it does not open. */
+const fanotePictureIds = (bytes: Uint8Array): ReadonlySet<string> | null => {
+  try {
+    return new Set([...openFanote(bytes).directory.byName.keys()].filter((name) => name.startsWith('pictures/')).map((name) => pictureIdOf(name)))
+  } catch {
+    return null
+  }
+}
+/** `<id>` of `.fanotes/worksheets/<id>.<ext>` and of `pictures/<id>.<ext>`. */
+const pictureIdOf = (path: string) => path.slice(path.lastIndexOf('/') + 1).split('.', 1)[0]
+const WORKSHEET_PREFIX = '.fanotes/worksheets/'
+const PDF_SIDE_PREFIX = '.fanotes/pdf-side/'
+/** How long an archive that does not open counts as a possible owner of every picture. */
+const UNREADABLE_OWNER_MS = 24 * 60 * 60 * 1000
 const SERVER_FULL_MESSAGE = 'Der Server ist vorübergehend voll. Die Notiz ist auf diesem Gerät sicher und wird später hochgeladen.'
 
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
@@ -3558,17 +3572,24 @@ export class SyncEngine {
     // bytes this device holds now (review 1, B-new): an archive the server or a proxy refused (413, 507, any failure),
     // or one still being written, would otherwise leave the other devices with neither form of the note.
     const scannedEntries = new Map(entries.map((entry) => [entry.path, entry]))
-    const unconfirmedArchive = (path: string) => archivesReplacing(path, present).some((archive) => {
+    const unconfirmed = (archive: string) => {
       const base = this.state?.files[archive]
       const now = scannedEntries.get(archive)
       return !base || !now || this.failures.has(archive) || base.size !== now.size || base.mtimeMs !== now.mtimeMs
-    })
+    }
+    const unconfirmedArchive = (path: string) => archivesReplacing(path, present).some(unconfirmed)
     const waiting = deleted.filter((path) => this.shadowedByArchive(path, present) && unconfirmedArchive(path))
     if (waiting.length) {
       for (const path of waiting) consideredDeletes.delete(path)
       deleted = deleted.filter((path) => !waiting.includes(path))
       this.setState({ formatHeld: formatHeld.size + waiting.length })
       this.log('info', waiting.length === 1 ? `„${waiting[0]}“ wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.` : `${waiting.length} alte Notizen werden erst gelöscht, wenn die umgewandelten Notizen auf dem Server sind.`)
+    }
+    const partsWaiting = await this.partsOfUnconfirmedArchives(deleted, scanned.filter((entry) => isFanoteSyncPath(entry.path)), (archive) => unconfirmed(archive.path))
+    if (partsWaiting.size) {
+      for (const path of partsWaiting) consideredDeletes.delete(path)
+      deleted = deleted.filter((path) => !partsWaiting.has(path))
+      this.log('info', partsWaiting.size === 1 ? '1 Bild oder Zusatzseite wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.' : `${partsWaiting.size} Bilder und Zusatzseiten werden erst gelöscht, wenn die umgewandelten Notizen auf dem Server sind.`)
     }
     for (const path of deleted) {
       try {
@@ -3589,6 +3610,50 @@ export class SyncEngine {
     this.publishFailures()
     await this.persistState()
     return { uploads, deletes, conflicts, refused }
+  }
+
+  /** The pictures in archives that are not on the server yet, read once per version of the archive. */
+  private archivePictures = new Map<string, { size: number; mtimeMs: number; ids: ReadonlySet<string> | null }>()
+
+  /**
+   * Of `deleted`, the pictures (`.fanotes/worksheets/`) and PDF side pages (`.fanotes/pdf-side/`) that went into an
+   * archive the server does not have yet. Until it has, the other devices show the note from its old files and need
+   * these too. Who owns what:
+   * - side pages: the PDF note their path names, so the archives that replace it, as for the PDF itself;
+   * - a picture: every unconfirmed archive that holds an entry of its id. It waits for all of them, as two notes can
+   *   show one picture. A picture no such archive holds has no owner to wait for and is deleted;
+   * - an unconfirmed archive that does not open may hold any picture, but nobody can tell: pictures wait for it until
+   *   the file is a day old, then no longer.
+   * An archive in a folder kept off the sync on this device is never confirmed: the other devices keep their old note.
+   */
+  private async partsOfUnconfirmedArchives(deleted: readonly string[], archives: readonly SyncScanEntry[], unconfirmed: (archive: SyncScanEntry) => boolean): Promise<ReadonlySet<string>> {
+    const waiting = new Set<string>()
+    const pictures = deleted.filter((path) => path.startsWith(WORKSHEET_PREFIX))
+    const sidePages = deleted.filter((path) => path.startsWith(PDF_SIDE_PREFIX) && path.endsWith('.famd'))
+    const open = pictures.length || sidePages.length ? archives.filter(unconfirmed) : []
+    if (!open.length) {
+      this.archivePictures.clear()
+      return waiting
+    }
+    const names = new Set(open.map((entry) => entry.path))
+    for (const path of sidePages) if (replacedByArchive(path.slice(PDF_SIDE_PREFIX.length, -'.famd'.length), names)) waiting.add(path)
+    for (const path of [...this.archivePictures.keys()]) if (!names.has(path)) this.archivePictures.delete(path)
+    if (!pictures.length) return waiting
+    const held = new Set<string>()
+    let any = false
+    for (const entry of open) {
+      this.checkStop()
+      let known = this.archivePictures.get(entry.path)
+      if (!known || known.size !== entry.size || known.mtimeMs !== entry.mtimeMs || !known.ids) {
+        const bytes = await this.host!.read(entry.path).catch(() => null)
+        known = { size: entry.size, mtimeMs: entry.mtimeMs, ids: bytes ? fanotePictureIds(bytes) : null }
+        this.archivePictures.set(entry.path, known)
+      }
+      if (known.ids) for (const id of known.ids) held.add(id)
+      else if ((this.options?.now?.() ?? Date.now()) - entry.mtimeMs < UNREADABLE_OWNER_MS) any = true
+    }
+    for (const path of pictures) if (any || held.has(pictureIdOf(path))) waiting.add(path)
+    return waiting
   }
 
   /**

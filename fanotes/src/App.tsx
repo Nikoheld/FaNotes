@@ -197,11 +197,9 @@ import { chooseStartSurface } from './lib/dashboardLayout'
 import {
   clonedWorksheetDocument,
   drawingTitleFromJson,
-  dailyNoteStem,
   duplicatePreferredStem,
   formatNoteStamp,
   recentNotePaths,
-  shiftDailyNote,
   retargetWorksheetMarkers,
   stampToInsert,
   wikiLinkForNote,
@@ -970,7 +968,7 @@ const SETTINGS_DEEP_LINKS: Array<{ label: string; detail: string; section: Setti
   { label: 'Stifte- und Tablett-Tasten', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet-buttons', keywords: 'wacom tablett taste barrel radierer expresskey', desktopOnly: true },
   { label: 'Handschrifterkennung', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'ocr handschrift text mathematik erkennung sprache' },
   { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen speicherort' },
-  { label: 'Automatisches Speichern & Tagesnotizen', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'autosave datumsformat daily notes standardordner' },
+  { label: 'Automatisches Speichern & Datumsformat', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'autosave datumsformat standardordner' },
   { label: 'Update-Kanal (Stable, Beta, Nightly)', detail: 'Updates', section: 'updates', target: 'settings-update-channel', keywords: 'stable beta nightly kanal channel version' },
   { label: 'RAM- und Leistungslimits', detail: 'Erweitert', section: 'advanced', target: 'settings-resources', keywords: 'ram speicher cpu threads performance ocr', desktopOnly: true },
   { label: 'Eigenes CSS', detail: 'Erweitert', section: 'advanced', target: 'settings-css', keywords: 'custom style design code variablen' },
@@ -5599,50 +5597,6 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [refreshTree, toast])
 
-  const createDailyNoteNow = useCallback(async (when?: Date) => {
-    const session = vaultSessionGenerationRef.current
-    vaultStructureRevisionRef.current += 1
-    try {
-      const segments = normalizePath(settings.dailyNotesFolder || translateUiText('Tagesnotizen')).split('/').filter(Boolean)
-      const known = folderPaths(treeRef.current)
-      let folder = ''
-      for (const segment of segments) {
-        const candidate = folder ? `${folder}/${segment}` : segment
-        if (!known.has(candidate)) {
-          const created = await window.fanotes.createFolder(folder, segment)
-          if (session !== vaultSessionGenerationRef.current) return
-          vaultStructureRevisionRef.current += 1
-          folder = created.relativePath
-          known.add(folder)
-        } else folder = candidate
-      }
-      const title = formatDate(settings.dateFormat || 'YYYY-MM-DD', when ?? new Date())
-      const expectedPath = folder ? `${folder}/${title}.md` : `${title}.md`
-      if (filePaths(treeRef.current).has(expectedPath)) {
-        await openNote(expectedPath)
-        if (session !== vaultSessionGenerationRef.current) return
-        toast(`Tagesnotiz ${title} geöffnet.`, 'info')
-        return
-      }
-      const result = await window.fanotes.createNote(folder, title)
-      if (session !== vaultSessionGenerationRef.current) return
-      vaultStructureRevisionRef.current += 1
-      await refreshTree()
-      if (session !== vaultSessionGenerationRef.current) return
-      await openNote(result.relativePath)
-      toast(`Tagesnotiz ${title} ist bereit.`, 'success')
-    } catch (error) {
-      if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Tagesnotiz konnte nicht erstellt werden.', 'error')
-    }
-  }, [openNote, refreshTree, settings.dailyNotesFolder, settings.dateFormat, toast])
-  // Calls run one after the other, and each reads the newest tree: a double click opens the note the first call created.
-  const dailyNoteQueueRef = useRef<Promise<void>>(Promise.resolve())
-  const createDailyNote = useCallback((when?: Date): Promise<void> => {
-    const run = dailyNoteQueueRef.current.then(() => createDailyNoteNow(when))
-    dailyNoteQueueRef.current = run.catch(() => undefined)
-    return run
-  }, [createDailyNoteNow])
-
   /** A calendar lesson: opens the note of that day in the subject's folder, creating folder and note when missing. */
   /**
    * Opens (or creates) the note of a lesson or the revision note of an exam in the subject's folder. The folder comes
@@ -5740,17 +5694,6 @@ export default function App({ startupBootstrap }: AppProps) {
     if (list.length) setMoveToPaths(list)
   }, [])
 
-  const openAdjacentDaily = useCallback(async (days: number) => {
-    const path = activePathRef.current
-    const folder = normalizePath(settingsRef.current.dailyNotesFolder || translateUiText('Tagesnotizen'))
-    const pattern = settingsRef.current.dateFormat || 'YYYY-MM-DD'
-    const when = path ? shiftDailyNote(path, folder, pattern, days) : null
-    if (!when) {
-      toast('Diese Notiz ist keine Tagesnotiz.', 'info')
-      return
-    }
-    await createDailyNote(when)
-  }, [createDailyNote, toast])
 
   const remapNotePaperPaths = useCallback((from: string, to: string | null) => {
     remapHeadingFolds(headingFoldScopeRef.current, from, to)
@@ -8892,9 +8835,6 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'homework', label: 'Hausaufgaben & Termine', detail: 'To-dos, Hausaufgaben und Termine mit Fälligkeit', group: 'Navigation', keywords: 'todo hausaufgaben schule termin fällig aufgabe checklist', icon: <ClipboardList size={15} />, run: openHomework },
     ...(schoolState.linked ? [{ id: 'kanti-plus', label: 'Kanti+', detail: 'Heute, Stundenplan, Noten und Prüfungen aus Kanti+', group: 'Navigation', keywords: 'kanti schule schulnetz noten stundenplan prüfungen heute grades timetable', icon: <GraduationCap size={15} />, run: () => openKanti() }] : []),
     { id: 'calendar', label: 'Kalender', detail: 'Tag, 3 Tage, Woche, Monat und Agenda', group: 'Navigation', keywords: 'kalender termin woche monat agenda notion calendar event', icon: <CalendarDays size={15} />, run: openCalendar },
-    { id: 'daily', label: 'Heutige Tagesnotiz', detail: settings.dailyNotesFolder, group: 'Dateien', icon: <CalendarDays size={15} />, run: () => void createDailyNote() },
-    { id: 'daily-previous', label: 'Vorherige Tagesnotiz', detail: settings.dailyNotesFolder, group: 'Dateien', keywords: 'gestern tagesnotiz daily previous', icon: <ArrowLeft size={15} />, run: () => { void openAdjacentDaily(-1) } },
-    { id: 'daily-next', label: 'Nächste Tagesnotiz', detail: settings.dailyNotesFolder, group: 'Dateien', keywords: 'morgen tagesnotiz daily next', icon: <ArrowRight size={15} />, run: () => { void openAdjacentDaily(1) } },
     { id: 'duplicate-note', label: 'Notiz duplizieren', detail: 'Text, Handschrift und Verlinkungen als neue Notiz', shortcut: 'Alt ⇧ D', group: 'Dateien', keywords: 'duplizieren kopie copy duplicate klonen', icon: <Files size={15} />, run: () => { if (activePath) void duplicateNote(activePath) } },
     { id: 'move-note', label: 'Notiz verschieben nach …', detail: 'Zielordner suchen und die Notiz dorthin legen', group: 'Dateien', keywords: 'verschieben ordner move file ablegen', icon: <FolderInput size={15} />, run: () => { if (activePath) openMoveTo([activePath]); else toast('Öffne zuerst eine Notiz.', 'info') } },
     { id: 'quick-capture', label: 'Schnellerfassung in den Posteingang', detail: 'Gedanken als To-do an die Notiz „Inbox“ anhängen', shortcut: 'Ctrl ⇧ N', group: 'Dateien', keywords: 'inbox posteingang capture schnell notiz idee aufgabe', icon: <Inbox size={15} />, run: () => setQuickCaptureOpen(true) },
@@ -8936,7 +8876,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
   // ---- Add-ons -------------------------------------------------------------
@@ -9756,7 +9696,6 @@ export default function App({ startupBootstrap }: AppProps) {
         </button>
         {sidebarToolsOpen && (
           <div className="ribbon-extras" role="group" aria-label="Weitere Werkzeuge">
-            <button type="button" title="Heutige Tagesnotiz" data-tooltip="Tagesnotiz" aria-label="Heutige Tagesnotiz öffnen" onClick={() => void createDailyNote()}><CalendarDays size={14} /><span className="ribbon-label">Tagesnotiz</span></button>
             <button type="button" className={overviewOpen ? 'active' : ''} title="Vault-Übersicht" data-tooltip="Übersicht" aria-label="Vault-Übersicht öffnen" onClick={openOverview}><Network size={14} /><span className="ribbon-label">Übersicht</span></button>
             <button type="button" className={glyphenWerkOpen ? 'active' : ''} title="GlyphenWerk" data-tooltip="GlyphenWerk" aria-label="GlyphenWerk öffnen" onClick={openGlyphenWerk}><Database size={14} /><span className="ribbon-label">GlyphenWerk</span></button>
             <button type="button" title="Befehlspalette (Strg+P)" data-tooltip="Befehle · Strg P" aria-label="Befehle: Befehlspalette öffnen" onClick={() => setPaletteOpen(true)}><Command size={14} /><span className="ribbon-label">Befehle</span></button>
@@ -10100,12 +10039,6 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div className="toolbar-group toolbar-end">
               {liveEnabled && activeTab && <LivePeople people={live.people} status={live.status} />}
-              {activeTab && dailyNoteStem(activeTab.path, normalizePath(settings.dailyNotesFolder || translateUiText('Tagesnotizen')), settings.dateFormat || 'YYYY-MM-DD') && (
-                <div className="daily-nav" role="group" aria-label="Benachbarte Tagesnotizen">
-                  <button type="button" title="Vorherige Tagesnotiz" aria-label="Vorherige Tagesnotiz" onClick={() => void openAdjacentDaily(-1)}><ArrowLeft size={13} /></button>
-                  <button type="button" title="Nächste Tagesnotiz" aria-label="Nächste Tagesnotiz" onClick={() => void openAdjacentDaily(1)}><ArrowRight size={13} /></button>
-                </div>
-              )}
               {selectedNoteLinkId && (
                 <button
                   type="button"
@@ -10328,7 +10261,6 @@ export default function App({ startupBootstrap }: AppProps) {
                   reloadToken={calendarReloadToken}
                   onClose={() => setCalendarOpen(false)}
                   onOpenNote={(path) => openNote(path)}
-                  onOpenDaily={(date) => createDailyNote(date)}
                   onOpenLesson={(subject, when, courseId) => openLessonNote(subject, when, courseId)}
                   onOpenExam={(exam) => openSchoolNote({ kind: 'exam', ...exam })}
                   focusDay={calendarFocus}

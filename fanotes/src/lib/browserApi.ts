@@ -275,7 +275,7 @@ export function createBrowserApi(): FaNotesApi {
   const starterFolders = browserStarterFolders()
   const localizedDefaults: AppSettings = {
     ...DEFAULT_SETTINGS,
-    ...(english ? { recognitionLanguage: 'en' as const, defaultFolder: 'Inbox', dailyNotesFolder: 'Daily Notes' } : {}),
+    ...(english ? { recognitionLanguage: 'en' as const, defaultFolder: 'Inbox' } : {}),
   }
   let settings: AppSettings = { ...localizedDefaults }
   let onboardingComplete = false
