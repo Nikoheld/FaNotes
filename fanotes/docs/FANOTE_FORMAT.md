@@ -727,7 +727,6 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
 - **Calendar.**
   - `notePath` values with legacy extensions resolve through the stem fallback and the alias map (2.3).
   - The migration leader also rewrites them in `Kalender.md`, the only synced data file that holds note paths.
-  - Daily notes (`DeskVault.kt` requires `.md`) create `.fanote` after migration.
 - **Trash:** one file. The desktop's system trash and undo copy, and Android's `.fanotes/trash`, need nothing new.
   Worksheet pictures now go with the note instead of being orphaned.
 - **Office originals:** `findLinkedOfficePdf` also looks at PDF notes stored as archives (by their logical

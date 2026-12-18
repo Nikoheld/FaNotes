@@ -119,6 +119,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['PDFs mit mehr als {n1} Seiten werden nicht geöffnet.', 'PDFs with more than {n1} pages are not opened.'],
   ['Unbekannte LaTeX-Schaltfläche: {p1}', 'Unknown LaTeX button: {p1}'],
   ['Der Befehl "{p1}" darf von Add-ons nicht ausgeführt werden.', 'The command "{p1}" may not be run by add-ons.'],
+  ['Der Befehl "{p1}" ist nicht mehr verfügbar: Die Tagesnotiz wurde aus FaNotes entfernt.', 'The command "{p1}" is no longer available: the daily note was removed from FaNotes.'],
   ['Unbekannter FaNotes-Befehl "{p1}".', 'Unknown FaNotes command "{p1}".'],
   ['index.json nutzt Schema {p1}; diese FaNotes-Version versteht Schema {p2}.', 'index.json uses schema {p1}; this FaNotes version understands schema {p2}.'],
   ['{p1}: manifest.json konnte nicht gelesen werden ({c2}).', '{p1}: manifest.json could not be read ({c2}).'],

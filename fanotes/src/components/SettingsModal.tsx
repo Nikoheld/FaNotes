@@ -262,7 +262,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Backups & Versionen', detail: 'Dateien & Vault', section: 'files', target: 'settings-backups', keywords: 'backup sicherung wiederherstellen version verlauf zurücksetzen alt früher snapshot' },
   { label: 'Server-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-backup', keywords: 'sicherung cloud wiederherstellen recovery kopie' },
   { label: 'Automatisches Speichern', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'autosave verzögerung dateiverhalten' },
-  { label: 'Standardordner & Tagesnotizen', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'daily notes datum format folder datumsformat' },
+  { label: 'Standardordner & Datumsformat', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'datum format folder datumsformat' },
   { label: 'Add-on-Quelle', detail: 'Add-ons', section: 'addons', target: 'settings-addon-source', keywords: 'addon add-ons quelle automatisch aktualisieren erweiterungen store' },
   { label: 'Automatische Updates', detail: 'Updates', section: 'updates', target: 'settings-update-automation', keywords: 'download installieren starten prüfen version delta automatische web-updates offline verfügbar update-kanal automatisch nach updates suchen updates automatisch herunterladen updates im hintergrund installieren' },
   { label: 'Stable-, Beta- oder Nightly-Kanal', detail: 'Updates', section: 'updates', target: 'settings-update-channel', keywords: 'stable beta nightly prerelease vorabversion kanal channel release commit' },
@@ -1574,8 +1574,7 @@ export function SettingsModal({
                   <div className="setting-card-title"><SlidersHorizontal size={16} /><span>Dateiverhalten</span></div>
                   <SettingRow title="Automatisch speichern" keys={['autosaveDelay']} description="Wartezeit nach der letzten Eingabe, bevor gespeichert wird."><Range value={settings.autosaveDelay} min={250} max={3000} step={250} suffix=" ms" onChange={(value) => update('autosaveDelay', value)} /></SettingRow>
                   <SettingRow title="Standardordner" keys={['defaultFolder']} description="Ordner, in dem neue Notizen landen."><input value={settings.defaultFolder} placeholder="z. B. Eingang" onChange={(event) => update('defaultFolder', event.target.value)} /></SettingRow>
-                  <SettingRow title="Tagesnotizen" keys={['dailyNotesFolder']} description="Ordner für die täglichen Notizen."><input value={settings.dailyNotesFolder} placeholder="Tagesnotizen" onChange={(event) => update('dailyNotesFolder', event.target.value)} /></SettingRow>
-                  <SettingRow title="Datumsformat" keys={['dateFormat']} description="Format für Tagesnotizen, zum Beispiel YYYY-MM-DD."><input value={settings.dateFormat} placeholder="YYYY-MM-DD" onChange={(event) => update('dateFormat', event.target.value)} /></SettingRow>
+                  <SettingRow title="Datumsformat" keys={['dateFormat']} description="Format für eingefügte Datumsangaben, zum Beispiel YYYY-MM-DD."><input value={settings.dateFormat} placeholder="YYYY-MM-DD" onChange={(event) => update('dateFormat', event.target.value)} /></SettingRow>
                 </div>
               </>
             )}
