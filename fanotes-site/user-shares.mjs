@@ -16,7 +16,7 @@
 // Layout under FANOTES_SYNC_DIR:
 //   user-shares/<shareId>/share.json   -> record (status, wraps, parties)
 //   user-shares/<shareId>/files.json   -> file table { rev, entries }
-//   user-shares/<shareId>/blobs/<id>   -> ciphertext
+//   user-shares/<shareId>/blobs/<id>[.v<revision>]   -> ciphertext (the row's `blob` names the live one)
 //   user-share-prefs/<accountId>.json  -> { trusted: [accountId], blocked: [accountId] }
 import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
@@ -74,6 +74,19 @@ let state = null
 const streams = new Map()
 let heartbeat = null
 
+// Make a rename or unlink in `directory` durable. Some filesystems cannot fsync a directory; the change itself happened.
+const syncDirectory = async (directory) => {
+  let handle
+  try {
+    handle = await fs.open(directory, 'r')
+    await handle.sync()
+  } catch {
+    // Not supported here.
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
 const writeJsonAtomic = async (target, value) => {
   await fs.mkdir(join(target, '..'), { recursive: true, mode: 0o700 })
   const temporary = `${target}.${process.pid}.${hex(6)}.tmp`
@@ -85,6 +98,7 @@ const writeJsonAtomic = async (target, value) => {
     await handle.close()
   }
   await fs.rename(temporary, target)
+  await syncDirectory(join(target, '..'))
 }
 
 const readJson = async (target) => {
@@ -658,7 +672,25 @@ const authorize = async (deps, auth, rawId, write) => {
   return { share, isOwner }
 }
 
-const blobPath = (shareId, fileId) => join(sharesDir(), shareId, 'blobs', fileId)
+// A new body gets its own name (<fileId>.v<revision>) and the table row names it in `blob`. The table is saved first and
+// the previous body is removed afterwards, so a crash at any point leaves the old body or the new one, each matching
+// its row. Rows written before this change have no `blob` and use the bare file id.
+const blobName = (fileId, entry) => (typeof entry?.blob === 'string' && entry.blob.startsWith(fileId) ? entry.blob : fileId)
+const blobPath = (shareId, fileId, entry) => join(sharesDir(), shareId, 'blobs', blobName(fileId, entry))
+
+/** Remove every stored body of `fileId` except the one the table row names (leftovers of a replace or a crash). */
+const dropStaleBlobs = async (share, fileId, entry) => {
+  const keep = entry && !entry.deleted ? blobName(fileId, entry) : null
+  const directory = join(sharesDir(), share.id, 'blobs')
+  const names = await fs.readdir(directory).catch(() => [])
+  let removed = false
+  for (const name of names) {
+    if (name === keep || (name !== fileId && !(name.startsWith(`${fileId}.v`) && /^v\d+$/u.test(name.slice(fileId.length + 1))))) continue
+    await fs.rm(join(directory, name), { force: true }).catch(() => {})
+    removed = true
+  }
+  if (removed) await syncDirectory(directory)
+}
 
 const changesFeed = async ({ auth, deps, id, url }) => {
   deps.rateLimit(`share:changes:${auth.account.id}`, 600, 60_000)
@@ -672,9 +704,16 @@ const changesFeed = async ({ auth, deps, id, url }) => {
 const getFile = async ({ auth, deps, id, fileId, response }) => {
   deps.rateLimit(`share:get:${auth.account.id}`, 1200, 60_000)
   const { share } = await authorize(deps, auth, id, false)
-  const table = await tableFor(share)
-  const entry = table.entries[fileId]
-  if (!entry) deps.fail(404, 'Diese Datei gibt es nicht.')
+  // Row and body are read under the share lock, like sync-api handleGetFile: a PUT cannot swap the body between the
+  // headers and the open. The descriptor keeps that body while it streams after the lock is released.
+  const { entry, handle } = await withLock(`share:${id}`, async () => {
+    const table = await tableFor(share)
+    const found = table.entries[fileId]
+    if (!found) deps.fail(404, 'Diese Datei gibt es nicht.')
+    if (found.deleted) return { entry: found, handle: null }
+    const opened = await fs.open(blobPath(share.id, fileId, found), 'r').catch(() => null)
+    return { entry: found, handle: opened }
+  })
   const headers = { ...deps.baseHeaders(), 'X-FaNotes-Revision': String(entry.revision), 'X-FaNotes-Meta': entry.meta ?? '', 'X-FaNotes-Sha256': entry.sha256 ?? '' }
   if (entry.deleted) {
     response.writeHead(204, { ...headers, 'X-FaNotes-Deleted': '1' })
@@ -682,7 +721,6 @@ const getFile = async ({ auth, deps, id, fileId, response }) => {
     return
   }
   // Streamed: a shared file can be 256 MiB and must not sit in the heap.
-  const handle = await fs.open(blobPath(share.id, fileId), 'r').catch(() => null)
   if (!handle) deps.fail(404, 'Diese Datei gibt es nicht.')
   let size
   try {
@@ -756,10 +794,31 @@ const putFile = async ({ auth, deps, id, fileId, request }) => {
       if (used + size > MAX_SHARE_BYTES) fail(413, 'Diese Freigabe ist zu groß.')
       const growth = size - replaced
       if (growth > 0 && await ownedShareBytes(share.ownerId) + growth > maxAccountShareBytes()) fail(413, 'Die Freigaben dieses Kontos sind zu groß.')
-      await fs.rename(temporary, blobPath(share.id, fileId))
+      // Body first under a new name, then the table row naming it, then the old body goes. A failure or crash before
+      // the row is durable leaves the old row and the old body untouched.
+      const name = `${fileId}.v${currentRevision + 1}`
+      const placed = join(blobs, name)
+      const spooled = await fs.open(temporary, 'r+')
+      try {
+        await spooled.sync()
+      } finally {
+        await spooled.close()
+      }
+      await fs.rename(temporary, placed)
+      await syncDirectory(blobs)
+      const previousRev = table.rev
       table.rev += 1
-      table.entries[fileId] = { revision: currentRevision + 1, size, sha256: sha, meta, deleted: false, updatedAt: nowIso(), seq: table.rev, by: auth.account.id }
-      await saveTable(share, table)
+      table.entries[fileId] = { revision: currentRevision + 1, size, sha256: sha, meta, deleted: false, updatedAt: nowIso(), seq: table.rev, by: auth.account.id, blob: name }
+      try {
+        await saveTable(share, table)
+      } catch (error) {
+        table.rev = previousRev
+        if (current) table.entries[fileId] = current
+        else delete table.entries[fileId]
+        await fs.rm(placed, { force: true }).catch(() => {})
+        throw error
+      }
+      await dropStaleBlobs(share, fileId, table.entries[fileId])
       return { share, revision: currentRevision + 1, rev: table.rev }
       })
     })
@@ -787,10 +846,18 @@ const deleteFile = async ({ auth, deps, id, fileId, request }) => {
     if (!current) deps.fail(404, 'Diese Datei gibt es nicht.')
     if (current.revision !== base) return { conflict: publicEntry(fileId, current) }
     if (!current.deleted) {
-      await fs.rm(blobPath(share.id, fileId), { force: true })
+      // Tombstone first. A leftover body is harmless garbage; a missing body under a live row is not.
+      const previousRev = table.rev
       table.rev += 1
       table.entries[fileId] = { ...current, revision: current.revision + 1, size: 0, deleted: true, updatedAt: nowIso(), seq: table.rev, by: auth.account.id }
-      await saveTable(share, table)
+      try {
+        await saveTable(share, table)
+      } catch (error) {
+        table.rev = previousRev
+        table.entries[fileId] = current
+        throw error
+      }
+      await dropStaleBlobs(share, fileId, table.entries[fileId])
     }
     return { share, revision: table.entries[fileId].revision, rev: table.rev }
   })
