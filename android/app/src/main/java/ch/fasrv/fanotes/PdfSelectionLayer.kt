@@ -20,6 +20,9 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
+/** Most PDF words read as text from an area chosen for the AI. */
+private const val AREA_WORD_LIMIT = 2000
+
 /**
  * On-page text selection and painted text marks of a PDF note (desktop: the pdf.js text layer of `PdfNoteView`,
  * "Auswahl markieren", the eraser on highlights).
@@ -567,7 +570,6 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         private const val HANDLE_DP = 9f
         private const val HANDLE_HIT_DP = 28f
         private const val WORD_BOX_LIMIT = 600
-        private const val AREA_WORD_LIMIT = 2000
         const val ARMED_NOTICE = "Mit dem Stift über den PDF-Text ziehen. Mit dem Finger: lange auf den Text drücken."
         const val NO_TEXT_NOTICE = "Auf diesem Gerät fehlt die PDF-Textfunktion (Android 15 oder das Systemupdate mit der PDF-Erweiterung). Markiere mit dem Textmarker."
     }
