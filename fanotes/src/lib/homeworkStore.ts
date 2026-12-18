@@ -1,4 +1,4 @@
-import { locateEmbeddedJsonComment } from './embeddedJsonComment'
+import { locateEmbeddedJsonComment, stringifyForComment } from './embeddedJsonComment'
 
 export type HomeworkKind = 'homework' | 'appointment'
 export type HomeworkPriority = 'normal' | 'high'
@@ -178,7 +178,7 @@ export const serializeHomeworkMarkdown = (document: HomeworkDocument): string =>
     ...(publishedIds ? { publishedIds } : {}),
     ...(deletedTasks ? { deletedTasks } : {}),
   }
-  const json = JSON.stringify(payload, null, 2)
+  const json = stringifyForComment(payload)
   return [
     `# ${HOMEWORK_NOTE_TITLE}`,
     '',

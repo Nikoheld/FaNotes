@@ -1,4 +1,4 @@
-import { locateEmbeddedJsonComment } from './embeddedJsonComment'
+import { locateEmbeddedJsonComment, stringifyForComment } from './embeddedJsonComment'
 
 export const CALENDAR_NOTE_PATH = 'Kalender.md'
 export const CALENDAR_NOTE_TITLE = 'Kalender'
@@ -344,7 +344,7 @@ export const serializeCalendarMarkdown = (document: CalendarDocument): string =>
     'Termine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.',
     '',
     CALENDAR_MARKER_START,
-    JSON.stringify(payload, null, 2),
+    stringifyForComment(payload),
     CALENDAR_MARKER_END,
     '',
   ].join('\n')

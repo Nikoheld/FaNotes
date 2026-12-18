@@ -22,10 +22,27 @@ const reindent = (line: string, item: Item, indent: number, number: number | nul
   return ' '.repeat(indent) + numbered
 }
 
+/** Lines inside a fenced code block (fences included): their list-looking text is code, not items. */
+const fencedLines = (lines: readonly string[]): boolean[] => {
+  const mask: boolean[] = []
+  let fence: { char: string; size: number } | null = null
+  for (const line of lines) {
+    const open = /^ {0,3}(`{3,}|~{3,})/u.exec(line)
+    if (!fence) {
+      if (open) { fence = { char: open[1][0], size: open[1].length }; mask.push(true) } else mask.push(false)
+      continue
+    }
+    mask.push(true)
+    const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)
+    if (close && close[1][0] === fence.char && close[1].length >= fence.size) fence = null
+  }
+  return mask
+}
+
 /** Number of the list item right above `index` at `indent` (same list), or null when that list starts here. */
-const previousNumberAt = (lines: readonly string[], index: number, indent: number): number | null => {
+const previousNumberAt = (lines: readonly string[], index: number, indent: number, fenced: readonly boolean[]): number | null => {
   for (let above = index - 1; above >= 0; above -= 1) {
-    const other = parseItem(lines[above])
+    const other = fenced[above] ? null : parseItem(lines[above])
     if (!other) continue
     if (other.indent === indent) return other.number
     if (other.indent < indent) return null
@@ -39,17 +56,18 @@ const previousNumberAt = (lines: readonly string[], index: number, indent: numbe
  */
 export function moveListItems(lines: readonly string[], indices: readonly number[], outdent: boolean): string[] | null {
   const next = [...lines]
+  const fenced = fencedLines(lines)
   const delta = new Map<number, number>()
   let any = false
   for (const index of indices) {
-    const item = parseItem(lines[index] ?? '')
+    const item = fenced[index] ? null : parseItem(lines[index] ?? '')
     if (!item) continue
     any = true
     // The nearest item above that this one nests under (Tab) or leaves (Shift+Tab).
     let anchorIndex = -1
     let anchor: Item | null = null
     for (let above = index - 1; above >= 0 && !anchor; above -= 1) {
-      const other = parseItem(lines[above])
+      const other = fenced[above] ? null : parseItem(lines[above])
       // A blank line or an indented continuation may sit inside a list; other text ends it.
       if (!other) { if (lines[above].trim() === '' || /^\s/u.test(lines[above])) continue; break }
       if (outdent ? other.indent < item.indent : other.indent <= item.indent) { anchor = other; anchorIndex = above }
@@ -63,7 +81,7 @@ export function moveListItems(lines: readonly string[], indices: readonly number
       if (outdent) indent = anchor ? anchor.indent : Math.max(0, item.indent - 2)
       else indent = anchor && anchor.indent === item.indent ? item.indent + anchor.width : item.indent + 2
       if (item.number !== null) {
-        const above = previousNumberAt(next, index, indent)
+        const above = previousNumberAt(next, index, indent, fenced)
         number = above === null ? (outdent ? item.number : 1) : above + 1
       }
     }
@@ -71,7 +89,37 @@ export function moveListItems(lines: readonly string[], indices: readonly number
     delta.set(index, indent - item.indent)
     next[index] = reindent(lines[index], item, indent, number)
   }
+  if (any) renumberFollowers(lines, next, fenced, indices, delta)
   return any && next.some((line, at) => line !== lines[at]) ? next : null
+}
+
+/**
+ * Numbered siblings below the moved items keep counting: when an item leaves or joins a list, the items after it at
+ * the levels it left and joined follow on from their new neighbour. Only lists that counted 1, 2, 3 before are touched
+ * (a list numbered 1. 1. 1. stays as written).
+ */
+const renumberFollowers = (lines: readonly string[], next: string[], fenced: readonly boolean[], indices: readonly number[], delta: ReadonlyMap<number, number>) => {
+  const levels = new Set<number>()
+  for (const [index, shift] of delta) {
+    const item = parseItem(lines[index])
+    if (!item || item.number === null) continue
+    levels.add(item.indent)
+    levels.add(item.indent + shift)
+  }
+  const after = Math.max(...indices) + 1
+  for (const level of levels) {
+    for (let at = after; at < lines.length; at += 1) {
+      if (fenced[at]) { if (/^\S/u.test(lines[at])) break; continue }
+      const item = parseItem(lines[at])
+      if (!item) { if (lines[at].trim() === '' || /^\s/u.test(lines[at])) continue; break }
+      if (item.indent < level) break
+      if (item.indent > level || item.number === null) continue
+      const before = previousNumberAt(lines, at, level, fenced)
+      const now = previousNumberAt(next, at, level, fenced)
+      if (before === null || now === null || item.number !== before + 1) break
+      if (item.number !== now + 1) next[at] = reindent(next[at], item, item.indent, now + 1)
+    }
+  }
 }
 
 type Target = { state: EditorState; dispatch: (transaction: Transaction) => void }
@@ -86,14 +134,14 @@ export const listTabCommand = (outdent: boolean) => (target: Target): boolean =>
   // A selection that ends at the start of a line leaves that line alone.
   if (last > first && lastRange.to === state.doc.line(last).from) last -= 1
   const lines: string[] = []
-  for (let n = 1; n <= last; n += 1) lines.push(state.doc.line(n).text)
+  for (let n = 1; n <= state.doc.lines; n += 1) lines.push(state.doc.line(n).text)
   const indices = Array.from({ length: last - first + 1 }, (_, i) => first - 1 + i)
   const moved = moveListItems(lines, indices, outdent)
   if (!moved) return (outdent ? indentLess : indentMore)(target as never)
-  const changes = indices.flatMap((index) => {
-    if (moved[index] === lines[index]) return []
+  const changes = moved.flatMap((text, index) => {
+    if (text === lines[index]) return []
     const line = state.doc.line(index + 1)
-    return [{ from: line.from, to: line.to, insert: moved[index] }]
+    return [{ from: line.from, to: line.to, insert: text }]
   })
   const set = ChangeSet.of(changes, state.doc.length)
   target.dispatch(state.update({ changes: set, selection: state.selection.map(set), scrollIntoView: true, userEvent: outdent ? 'delete.dedent' : 'input.indent' }))

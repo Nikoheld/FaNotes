@@ -374,6 +374,9 @@ fun serializeCalendarMarkdown(document: CalendarDocument): String {
     val events = document.events.joinToString(",\n") {
         """{"id":${json(it.id)},"calendarId":${json(it.calendarId)},"title":${json(it.title)},"start":${json(it.start)},"end":${json(it.end)},"allDay":${it.allDay},"location":${json(it.location)},"notes":${json(it.notes)},"notePath":${json(it.notePath)},"recurrence":${json(it.recurrence)},"recurrenceUntil":${it.recurrenceUntil?.let(::json) ?: "null"},"exceptionDates":[${it.exceptionDates.joinToString(",") { date -> json(date) }}]${recurrenceFieldsJson(it)}}"""
     }
+    // ">" only occurs inside JSON strings here: written as \u003e, a "-->" in a title or note never ends the comment.
+    val calendarsJson = calendars.replace(">", "\\u003e")
+    val eventsJson = events.replace(">", "\\u003e")
     return """
         |# Kalender
         |
@@ -384,10 +387,10 @@ fun serializeCalendarMarkdown(document: CalendarDocument): String {
         |{
         |  "version": 1,
         |  "calendars": [
-        |$calendars
+        |$calendarsJson
         |  ],
         |  "events": [
-        |$events
+        |$eventsJson
         |  ]
         |}
         |$MARKER_END
@@ -481,7 +484,9 @@ fun embedCards(markdown: String, cards: List<FlashCard>): String {
     val body = cards.joinToString(",\n") {
         """{"id":${json(it.id)},"front":${json(it.front)},"back":${json(it.back)},"ease":${it.ease},"intervalDays":${it.intervalDays},"due":${json(it.due)},"reps":${it.reps},"lapses":${it.lapses}}"""
     }
-    return without.trimEnd() + "\n$CARDS_START\n{\n  \"cards\": [\n$body\n  ]\n}\n$MARKER_END\n"
+    // ">" only occurs inside JSON strings here: written as \u003e, a "-->" on a card never ends the comment.
+    val bodyJson = body.replace(">", "\\u003e")
+    return without.trimEnd() + "\n$CARDS_START\n{\n  \"cards\": [\n$bodyJson\n  ]\n}\n$MARKER_END\n"
 }
 
 /** True when the note holds a stored-cards block that cannot be read: rewriting it would reset every schedule. */

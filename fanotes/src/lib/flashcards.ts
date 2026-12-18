@@ -1,6 +1,6 @@
 /** Spaced repetition for the Lernfragen an AI preview already produces. */
 
-import { locateEmbeddedJsonComment } from './embeddedJsonComment'
+import { locateEmbeddedJsonComment, stringifyForComment } from './embeddedJsonComment'
 import { studyCardSources } from './study/cardsModels'
 
 export type FlashCard = {
@@ -215,7 +215,7 @@ export const embedCards = (markdown: string, cards: readonly FlashCard[]) => {
     : markdown
   // Images stay in their study block; the schedule only keeps ids and timings.
   const slim = cards.map(({ frontImage: _image, ...card }) => card)
-  const block = `\n${MARKER_START}\n${JSON.stringify({ cards: slim }, null, 2)}\n${MARKER_END}\n`
+  const block = `\n${MARKER_START}\n${stringifyForComment({ cards: slim })}\n${MARKER_END}\n`
   return `${without.replace(/\s*$/u, '')}${block}`
 }
 
