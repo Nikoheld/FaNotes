@@ -105,7 +105,7 @@ fun mergeNoteTextFieldParts(base: JsonValue.Obj, local: JsonValue.Obj, remote: J
     for (key in keys) {
         if (key !in known && stable(local.fields[key]) != stable(remote.fields[key])) return null
     }
-    if (!sameFormExtras(local.fields["form"], remote.fields["form"])) return null
+    if (!sameFormExtras(base.fields["form"], local.fields["form"], remote.fields["form"])) return null
     return combineParts(base, local, remote)
 }
 
@@ -114,8 +114,15 @@ fun mergeNoteTextFieldParts(base: JsonValue.Obj, local: JsonValue.Obj, remote: J
  * object) must be the same on both sides, else the merge would keep one side's copy and drop the other's edit.
  * An object against nothing (absent or null) is an ordinary change of the form and left to the part rule.
  */
-private fun sameFormExtras(local: JsonValue?, remote: JsonValue?): Boolean {
+private fun sameFormExtras(base: JsonValue?, local: JsonValue?, remote: JsonValue?): Boolean {
     fun nothing(value: JsonValue?) = value == null || value === JsonValue.Null
+    fun extrasOf(form: JsonValue.Obj) = form.fields.filterKeys { it !in FORM_KEYS }
+    // One side removed the form, the other kept it: its extra keys must be what the base had, else its edit of them
+    // would be dropped with the form.
+    if (base is JsonValue.Obj && nothing(local) != nothing(remote)) {
+        val kept = (if (nothing(local)) remote else local) as? JsonValue.Obj
+        if (kept != null && stable(JsonValue.Obj(LinkedHashMap(extrasOf(kept)))) != stable(JsonValue.Obj(LinkedHashMap(extrasOf(base))))) return false
+    }
     if (local is JsonValue.Obj && remote is JsonValue.Obj) {
         val keys = LinkedHashSet<String>().apply { addAll(local.fields.keys); addAll(remote.fields.keys) }
         return keys.all { it in FORM_KEYS || stable(local.fields[it]) == stable(remote.fields[it]) }

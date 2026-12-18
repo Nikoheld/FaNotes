@@ -74,4 +74,47 @@ class NoteTextFieldPartsTest {
         assertNull(mergeNoteTextFieldParts(base, older, newer))
         assertNull(mergeNoteTextFieldParts(base, newer, older))
     }
+
+    private fun both(base: JsonValue.Obj, a: JsonValue.Obj, b: JsonValue.Obj) =
+        listOf(mergeNoteTextFieldParts(base, a, b), mergeNoteTextFieldParts(base, b, a))
+
+    @Test
+    fun formRemovedWhileTheOtherChangesAnUnknownKeyInsideItRefuses() {
+        val base = box(100, extra = form(""","extra":1"""))
+        val changed = box(200, extra = form(""","extra":2"""))
+        val removedAndTyped = box(300, text = "hello world")
+        val removedOnly = box(300)
+        val nulled = box(300, extra = ""","form":null""")
+        for (removed in listOf(removedAndTyped, removedOnly, nulled)) both(base, changed, removed).forEach { assertNull(it) }
+    }
+
+    @Test
+    fun formRemovedWhileTheOtherAddsAnUnknownKeyRefuses() {
+        val base = box(100, extra = form())
+        val added = box(200, extra = form(""","extra":1"""))
+        both(base, added, box(300)).forEach { assertNull(it) }
+    }
+
+    @Test
+    fun formRemovedWhileTheOtherOnlyTypesMerges() {
+        val base = box(100, extra = form(""","extra":1"""))
+        val typed = box(200, text = "hello world", extra = form(""","extra":1"""))
+        both(base, typed, box(300)).forEach { merged ->
+            val m = assertNotNull(merged)
+            assertEquals("hello world", (m.fields["text"] as JsonValue.Str).value)
+            assertNull(m.fields["form"])
+        }
+    }
+
+    @Test
+    fun formAddedWithAnUnknownKeyWhileTheOtherTypesMerges() {
+        val base = box(100)
+        val added = box(200, extra = form(""","extra":1"""))
+        val typed = box(300, text = "hello world")
+        both(base, added, typed).forEach { merged ->
+            val m = assertNotNull(merged)
+            assertEquals("hello world", (m.fields["text"] as JsonValue.Str).value)
+            assertNotNull((m.fields["form"] as JsonValue.Obj).fields["extra"])
+        }
+    }
 }
