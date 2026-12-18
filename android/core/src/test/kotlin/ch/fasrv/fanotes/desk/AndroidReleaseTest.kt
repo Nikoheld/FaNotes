@@ -163,8 +163,9 @@ class AndroidReleaseTest {
             // "pen-buttons": the 3D pen and tablet button configurator; desktop-only (Wacom-style pen buttons and ExpressKeys, the owner scoped it to the Electron app).
             // "ai-provider": opens the desktop provider dialog; the tablet reaches provider and model through its AI screen ("ai-assistant").
             // "insert-pdf": inserting a PDF's pages into a note; desktop-only by the owner (the Android app already shows the pages).
+            // "pop-out": a note in a second window of the desktop app; the tablet shows two notes in its split view, and the owner scoped windows to Electron.
             // "open-fanote-files": native multi-select dialog for .fanote files; desktop-only (the tablet opens notes from its own file picker).
-            .filterNot { it == "quit" || it == "pen-buttons" || it == "open-fanote-files" || it == "insert-pdf" || it == "ai-provider" || it == "close-all-tabs" || it == "kanti-plus" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "pdf-form-fields" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
+            .filterNot { it == "quit" || it == "pen-buttons" || it == "open-fanote-files" || it == "pop-out" || it == "insert-pdf" || it == "ai-provider" || it == "close-all-tabs" || it == "kanti-plus" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "pdf-form-fields" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
             .toList()
         assertTrue(ids.size >= 40, "parsed ${ids.size} command ids")
         val palette = paletteCommands().flatMap { listOf(it.id, normalizeDesktopCommand(it.id)) }.toSet()
