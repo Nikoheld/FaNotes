@@ -78,6 +78,7 @@ const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
+const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
@@ -2391,6 +2392,7 @@ function folderLocationStoreNow() {
 // Notices files added, changed or removed from outside FaNotes (Explorer, other
 // programs, other sync tools) in the vault and its linked folder locations.
 let vaultWatcher = null
+const importerFiles = createImporterFiles()
 /** Latest watcher walk (with colors). Reusable once, for the getTree call that follows a change event,
  * and never across one of our own vault mutations (structure generation). */
 const treeScanCache = createTreeScanCache()
@@ -2454,7 +2456,9 @@ function ensureVaultWatch(root) {
       void (fanoteVaultInstance ? fanoteVaultInstance.checkArchives(root) : Promise.resolve()).catch(() => {})
         .then(() => fanoteLogicalChange(root, payload))
         .then((logical) => {
-          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.vaultChanged, logical)
+          // New files the import of old notes wrote are not "from outside"; the sidebar must not announce them.
+          const imported = importerFiles.among(root, truncated ? null : logical.added)
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.vaultChanged, imported.length ? { ...logical, imported } : logical)
         })
     },
   })
@@ -3868,7 +3872,9 @@ function cleanCachedTreeEntries(candidate, parentPath = '', depth = 0, state = {
         const stem = extension === 'fanote' ? expectedPath : expectedPath.slice(0, expectedPath.length - extension.length - 1)
         if (entry.archivePath !== (extension === 'fanote' ? expectedPath : `${stem}.fanote`)) throw new Error('Der Dateibaum-Cache enthält einen ungültigen Notizpfad.')
         cleaned.archivePath = entry.archivePath
+        if (extension === 'fanote' && entry.besideOldFile === true) cleaned.besideOldFile = true
       }
+      if (entry.oldFile === true && !cleaned.archivePath) cleaned.oldFile = true
       if (typeof entry.color === 'string' && /^#[\da-f]{6}$/i.test(entry.color)) cleaned.color = entry.color.toLowerCase()
       if (entry.modifiedAt !== undefined) {
         if (typeof entry.modifiedAt !== 'string' || !Number.isFinite(Date.parse(entry.modifiedAt))) {
@@ -8766,6 +8772,7 @@ function registerIpcHandlers() {
       log: (message, detail) => console.warn(`FaNotes: ${message}`, detail ? JSON.stringify(detail) : ''),
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       isCurrentVault: (root) => root === currentVaultPath,
+      onWriting: (root, paths) => importerFiles.add(root, paths),
       onRenamed: (root, from, to) => relocateHistoryFor(root, from, to, false),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),

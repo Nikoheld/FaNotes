@@ -23,7 +23,7 @@ const layout = require('./fanote-layout.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, SHARED_INBOX,
-  abs, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, indexById, insideDir,
+  abs, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
   listDirFiles, markerIds, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
   sleepTick, splitStem, statOf, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
@@ -1109,6 +1109,7 @@ const createConverter = (config = {}) => {
         inProgress: Boolean(migration && !migration.finishedAt && !migration.revertedAt),
         // Only a run of this device can be restored from its backup.
         revertible: Boolean(migration && !migration.revertedAt),
+        ...(migration?.revertedAt ? null : await importDetails(directory, (target) => at(root, target))),
       })
     }
     return result.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))

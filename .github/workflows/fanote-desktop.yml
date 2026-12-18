@@ -106,3 +106,5 @@ jobs:
         run: npm run check:note-scroll || { echo "::warning::note scroll check failed once; retrying"; npm run check:note-scroll; }
       - name: The conversion in the app (first start converts, edit packs, convert back restores)
         run: node scripts/check-fanote-convert-app.mjs || { echo "::warning::fanote conversion app check failed once; retrying"; node scripts/check-fanote-convert-app.mjs; }
+      - name: The import of old notes in the app (sidebar up to date before the notice, what needs a look, tabs)
+        run: node scripts/check-fanote-import-app.mjs || { echo "::warning::fanote import app check failed once; retrying"; node scripts/check-fanote-import-app.mjs; }

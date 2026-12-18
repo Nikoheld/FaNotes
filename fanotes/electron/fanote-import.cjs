@@ -500,6 +500,22 @@ const famdBodyIsEmpty = (bytes) => {
   try { return !String(require('./famd.cjs').parseFamd(decode(bytes)).markdown || '').trim() } catch { return false }
 }
 
+/**
+ * What one import did besides converting, from its log in the backup folder `directory`: the versions that stand
+ * beside their note as "Konflikt" and are still there, and how many old copies were only removed. Null: not an import.
+ */
+const importDetails = async (directory, physical) => {
+  const text = await fsp.readFile(path.join(directory, IMPORT_LOG), 'utf8').catch(() => null)
+  if (text === null) return null
+  const items = new Map()
+  for (const line of text.split('\n')) {
+    try { const item = JSON.parse(line); if (typeof item?.target === 'string') items.set(item.mainPath, item) } catch { /* cut short */ }
+  }
+  const conflicts = []
+  for (const item of items.values()) if (item.conflict && await Promise.resolve().then(() => physical(item.target)).then(exists).catch(() => false)) conflicts.push(item.target)
+  return { conflicts, duplicates: [...items.values()].filter((item) => item.adopted).length }
+}
+
 /** A whole PDF ends with its end mark. A copy under way has no end yet, or zeros where a copier reserved the space. */
 const pdfProblem = (bytes) => {
   if (!bytes.length) return 'damaged'
@@ -566,6 +582,7 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *   isBusy(path)                  -> boolean: the note is open or being saved
  *   withNoteLock(paths, op)       runs `op` while nobody else of this program writes these paths
  *   isCurrentVault(root)          -> boolean, before every note: false stops the run (the app opened another vault)
+ *   onWriting(root, paths)        before an archive appears in the vault: its name and the path the app shows it under
  *   onRenamed(root, from, to)     a note got another name (`X.pdf` beside `X.md`: `X (PDF).pdf`): what is kept by path follows
  *   beforeRun(root)               first step of a run that may work on this vault, with the vault held
  *   onImported(root, result)      after a run that imported something or left something
@@ -596,6 +613,7 @@ const createImporter = (config = {}) => {
     knownSyncPaths: config.knownSyncPaths || null,
     accountReady: config.accountReady || null,
     isCurrentVault: config.isCurrentVault || (() => true),
+    onWriting: config.onWriting || (() => {}),
     onRenamed: config.onRenamed || (async () => {}),
     beforeRun: config.beforeRun || (async () => {}),
     onImported: config.onImported || (() => {}),
@@ -761,6 +779,16 @@ const createImporter = (config = {}) => {
       const entries = await archive.readAll()
       return archive.warnings.length ? null : { archive, entries }
     } catch { return null }
+  }
+
+  /** The archive the app shows under the note's old path, once its loose files are gone; null when there is none. */
+  const archiveOfPath = async (ctx, family, item) => {
+    const name = archiveName(family.dir, family.stem)
+    const listed = ctx.names.has(name) ? name : ctx.archives.get(fold(name))
+    if (!listed) return null
+    if (listed === item.target) return listed
+    const opened = await openArchive(await ctx.loc.physical(listed, family.main.path))
+    return opened && fold(layout.logicalPathFor(listed, opened.archive.kind, opened.archive.manifest.legacyExtension) ?? '') === fold(family.main.path) ? listed : null
   }
 
   /**
@@ -1074,6 +1102,7 @@ const createImporter = (config = {}) => {
       keep: taken.filter((file) => file.role === 'asset').map((file) => file.path),
       ...(family.kind === 'markdown' && family.main.extension !== '.md' ? { legacyExtension: family.main.extension } : {}),
       ...(target.covered ? { adopted: true } : {}),
+      ...(target.conflict ? { conflict: true } : {}),
       created: new Date(Math.min(...births, ...mtimes)).toISOString(),
       modified: new Date(Math.max(...mtimes)).toISOString(),
     }
@@ -1104,6 +1133,7 @@ const createImporter = (config = {}) => {
           ...(item.legacyExtension ? { legacyExtension: item.legacyExtension } : {}),
         })
         if (ctx.maxArchiveBytes && bytes.length > ctx.maxArchiveBytes) return { outcome: 'left', reason: 'too-large' }
+        cfg.onWriting(ctx.root, [target.name, layout.logicalPathFor(target.name, family.kind, item.legacyExtension) ?? target.name])
         const { sha256: sha } = await store.writeFanoteFile(archiveFile, bytes, { exclusive: true, expectedEntries: entries })
         written = { file: archiveFile, sha }
         ctx.archives.set(fold(target.name), target.name)
@@ -1123,10 +1153,12 @@ const createImporter = (config = {}) => {
       if (outcome !== 'removed') return { outcome: 'left', reason: outcome }
       removed = true
       if (family.kind === 'story') await pruneEmptyDirs(await ctx.loc.physical(family.main.path))
+      // The old path: another archive can have it now (open notes are read again), or the note has a new one.
       const logical = layout.logicalPathFor(item.target, family.kind, item.legacyExtension)
-      const renamed = target.covered || target.conflict || !logical || logical === family.main.path ? null : { from: family.main.path, to: logical }
+      const reread = logical === family.main.path || target.conflict || target.covered ? await archiveOfPath(ctx, family, item).catch(() => null) : null
+      const renamed = reread || target.conflict || !logical || logical === family.main.path ? null : { from: family.main.path, to: logical }
       if (renamed) await Promise.resolve(cfg.onRenamed(ctx.root, renamed.from, renamed.to)).catch(() => {})
-      return { outcome: target.covered ? 'duplicate' : 'imported', conflict: Boolean(target.conflict), renamed }
+      return { outcome: target.covered ? 'duplicate' : 'imported', conflict: Boolean(target.conflict), renamed, reread: target.covered || target.conflict ? reread : null }
     } catch (error) {
       // Another writer took the name between the look and the write.
       if (error?.code === 'EEXIST' || error?.code === 'changed') return { outcome: 'left', reason: 'changed' }
@@ -1250,7 +1282,7 @@ const createImporter = (config = {}) => {
    *                     here is refused ('sync-history'), whatever the caller believes
    *   maxArchiveBytes   the sync server's limit for one file
    *   explicit          the user asked: also notes that were converted back
-   * Returns `{ imported, conflicts, duplicates, renamed: [{ from, to }], left: [{ path, reason }], more, removedPaths, backup }`, or `{ waiting }` when the
+   * Returns `{ imported, conflicts, duplicates, renamed: [{ from, to }], reread: [archive], left: [{ path, reason }], more, removedPaths, backup }`, or `{ waiting }` when the
    * account is not ready or a conversion or an undo has to finish first. `removedPaths` has to be marked deleted for
    * the sync before its next cycle, also the ones in `error.partial` when it throws. No sync cycle may run meanwhile.
    */
@@ -1260,7 +1292,7 @@ const createImporter = (config = {}) => {
     if (!options.synced && !cfg.accountReady && cfg.knownSyncPaths && await cfg.knownSyncPaths(root) !== null) throw errorOf('sync-history', 'This vault has synced with an account.')
     if (vaultsInUse.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     vaultsInUse.add(root)
-    const result = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [], more: false, removedPaths: [], backup: null }
+    const result = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], more: false, removedPaths: [], backup: null }
     try {
       const journal = await loadOldJournal(root)
       if (oldRunOpen(journal)) return { waiting: 'conversion-open' }
@@ -1322,6 +1354,7 @@ const createImporter = (config = {}) => {
           else result.duplicates += 1
           if (outcome.conflict) result.conflicts += 1
           if (outcome.renamed) result.renamed.push(outcome.renamed)
+          if (outcome.reread) result.reread.push(outcome.reread)
         }
         await sleepTick()
       }
@@ -1423,6 +1456,7 @@ module.exports = {
   createLocator,
   errorOf,
   exists,
+  importDetails,
   famdMirrorsMarkdown,
   fold,
   hashFileStreaming,

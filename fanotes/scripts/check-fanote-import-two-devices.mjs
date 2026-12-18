@@ -479,13 +479,15 @@ await test('a note is shared while the import waits for the sync: it stays, the 
   assert.deepEqual(notes(A.root), ['Bio.fanote', 'Mathe.md'])
 })
 
-await test('the notice: what was imported, conflict versions and removed copies, without the hidden folder', async () => {
+await test('the notice: at most two short sentences, and it stays only when there is something to look at', async () => {
   const { importNotice } = await vite.ssrLoadModule('/src/lib/fanote/importNotice.ts')
-  const say = (values) => importNotice({ imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [], backup: '.fanotes/legacy-backup/0123456789abcdef0123456789abcdef', ...values })
-  assert.match(say({ duplicates: 2 }), /^2 old copies .+ removed\. The originals are kept in a backup\.$/u)
-  assert.match(say({ imported: 3, conflicts: 1 }), /^3 older notes .+“Konflikt” in its name/u)
-  assert.doesNotMatch(say({ left: [{ path: 'A.pdf', reason: 'damaged' }] }), /backup/u, 'nothing was backed up')
-  for (const values of [{ imported: 1 }, { imported: 2, conflicts: 2, duplicates: 1 }]) assert.doesNotMatch(say(values), /\.fanotes|[0-9a-f]{32}/u)
+  const left = (count) => Array.from({ length: count }, (_, index) => ({ path: `A${index}.pdf`, reason: 'damaged' }))
+  const say = (values) => importNotice({ imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], backup: '.fanotes/legacy-backup/0123456789abcdef0123456789abcdef', ...values })
+  assert.deepEqual(say({ imported: 4, conflicts: 1, left: left(2), duplicates: 5 }), { text: '4 older notes converted. 3 need a look.', stays: true })
+  assert.deepEqual(say({ imported: 1 }), { text: '1 older note converted.', stays: false })
+  assert.deepEqual(say({ duplicates: 2 }), { text: '2 old copies of converted notes removed.', stays: false })
+  assert.deepEqual(say({ left: left(1) }), { text: '1 older note needs a look.', stays: true })
+  assert.deepEqual(say({ duplicates: 1, left: left(1) }), { text: '1 old copy of a converted note removed. 1 note needs a look.', stays: true })
 })
 
 await test('killed after the removal, before the sync was told: the old files do not come back', async () => {

@@ -211,7 +211,10 @@ function revealTreeRow(row: HTMLElement | null | undefined, smooth = false) {
   revealRowInList(row, !smooth)
 }
 
-function displayName(entry: VaultEntry) {
+function displayName(entry: VaultEntry): string {
+  // An old file that could not be converted beside the note of the same name: two entries, told apart in words.
+  if (entry.besideOldFile) return entry.name.replace(/\.fanote$/iu, '')
+  if (entry.oldFile) return uiFormat('{p1} (alte Datei)', '{p1} (old file)', { p1: displayName({ ...entry, oldFile: undefined }) })
   return entry.kind === 'file' && /\.(md|markdown|famd|pdf|story)$/i.test(entry.name)
     ? entry.name.replace(/\.(md|markdown|famd|pdf|story)$/i, '')
     : entry.name
@@ -341,7 +344,7 @@ type TreeRowProps = {
 /** The fields a row draws; children, sizes and times do not matter to it. */
 const sameRowEntry = (left: VaultEntry, right: VaultEntry) => left === right || (
   left.relativePath === right.relativePath && left.name === right.name && left.kind === right.kind
-  && left.color === right.color && left.locations?.length === right.locations?.length
+  && left.color === right.color && left.oldFile === right.oldFile && left.besideOldFile === right.besideOldFile && left.locations?.length === right.locations?.length
 )
 
 /**

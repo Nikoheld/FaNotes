@@ -1046,6 +1046,12 @@ trigger); notes in an unreachable linked folder; notes the user converted back (
 named once and listed in Settings: damaged or empty files (an empty `.md` counts unless its `.famd` has no text
 either), incomplete PDFs (no end mark), unreadable files, projects with links or unreadable folders, read-only folders, notes above the size limit, file names an archive cannot hold.
 
+**What the user sees.** The sidebar and open notes are read again first, then one notice of at most two short sentences
+appears. It stays until it is closed when there is something to look at: "Konflikt" versions and notes that stay old.
+Its button leads to Settings, which lists those with the reason, the removed old copies and the backups with a button to
+their folder. Files the importer wrote are not announced as new. An old file that stays beside an archive of the same
+name is shown as "X (alte Datei)" and the archive as "X".
+
 **Pictures** (`.fanotes/worksheets/`) go at the end of a run when no loose note shows them any more. A note in the
 trash of the system is not seen: restored from there, its pictures are missing beside it, but they are in the backup.
 

@@ -15,21 +15,25 @@ export const leftReason = (reason: FanoteImportLeft['reason']): string => {
   }
 }
 
-const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-
-export const importNotice = ({ imported, conflicts, duplicates, left }: OldNotesImport): string => {
+/**
+ * The notice after an import: two short sentences at most. The button beside it leads to Settings, where the rest is
+ * (FanoteFormatSettings). It stays until it is closed when there is something to look at: "Konflikt" versions and
+ * notes that stay in the old format.
+ */
+export const importNotice = ({ imported, conflicts, duplicates, left }: OldNotesImport): { text: string; stays: boolean } => {
+  const look = conflicts + left.length
   const parts: string[] = []
   if (imported) parts.push(imported === 1
-    ? uiText('1 ältere Notiz wurde ins neue Format übernommen.', '1 older note was converted to the new format.')
-    : uiFormat('{p1} ältere Notizen wurden ins neue Format übernommen.', '{p1} older notes were converted to the new format.', { p1: imported }))
-  if (conflicts) parts.push(conflicts === 1
-    ? uiText('Eine Notiz gibt es schon in anderer Fassung. Die alte liegt mit „Konflikt“ im Namen daneben.', 'One note already exists in another version. The old one is next to it with “Konflikt” in its name.')
-    : uiFormat('{p1} Notizen gibt es schon in anderer Fassung. Die alten liegen mit „Konflikt“ im Namen daneben.', '{p1} notes already exist in another version. The old ones are next to them with “Konflikt” in their names.', { p1: conflicts }))
-  if (duplicates) parts.push(duplicates === 1
-    ? uiText('1 alte Kopie einer schon übernommenen Notiz wurde entfernt.', '1 old copy of a note that was already converted was removed.')
-    : uiFormat('{p1} alte Kopien schon übernommener Notizen wurden entfernt.', '{p1} old copies of notes that were already converted were removed.', { p1: duplicates }))
-  if (parts.length) parts.push(uiText('Die Originale bleiben in einer Sicherung erhalten.', 'The originals are kept in a backup.'))
-  if (left.length === 1) parts.push(uiFormat('„{p1}“ bleibt im alten Format: {p2}', '“{p1}” stays in the old format: {p2}', { p1: nameOf(left[0].path), p2: leftReason(left[0].reason) }))
-  else if (left.length) parts.push(uiFormat('{p1} Notizen bleiben im alten Format. Die Liste steht in den Einstellungen bei „Neues Notizformat (.fanote)“.', '{p1} notes stay in the old format. The list is in Settings at “New note format (.fanote)”.', { p1: left.length }))
-  return parts.join(' ')
+    ? uiText('1 ältere Notiz übernommen.', '1 older note converted.')
+    : uiFormat('{p1} ältere Notizen übernommen.', '{p1} older notes converted.', { p1: imported }))
+  else if (duplicates) parts.push(duplicates === 1
+    ? uiText('1 alte Kopie einer schon übernommenen Notiz entfernt.', '1 old copy of a converted note removed.')
+    : uiFormat('{p1} alte Kopien schon übernommener Notizen entfernt.', '{p1} old copies of converted notes removed.', { p1: duplicates }))
+  if (look && parts.length) parts.push(look === 1
+    ? uiText('1 Notiz braucht einen Blick.', '1 note needs a look.')
+    : uiFormat('{p1} brauchen einen Blick.', '{p1} need a look.', { p1: look }))
+  else if (look) parts.push(look === 1
+    ? uiText('1 ältere Notiz braucht einen Blick.', '1 older note needs a look.')
+    : uiFormat('{p1} ältere Notizen brauchen einen Blick.', '{p1} older notes need a look.', { p1: look }))
+  return { text: parts.join(' '), stays: look > 0 }
 }

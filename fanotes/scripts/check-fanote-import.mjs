@@ -7,7 +7,7 @@
 // Child mode (internal): node scripts/check-fanote-import.mjs --child <vault> <faultJson>
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -480,6 +480,26 @@ await test('the result names conflict versions, removed copies and notes that go
   await write(root, 'X.md', utf8('x\n'), 2)
   const second = await importAll(root)
   assert.deepEqual([second.imported, second.conflicts, second.duplicates, second.renamed], [1, 1, 1, []])
+  assert.deepEqual([first.reread, second.reread.sort()], [[], ['A.fanote', 'X.fanote']], 'the archives open notes have to be read from')
+  // Another device imported both: the old X.pdf that is still here is X (PDF).pdf there.
+  await write(root, 'X.pdf', fakePdf(300, 1), 2)
+  const third = await importAll(root)
+  assert.deepEqual([third.duplicates, third.renamed, third.reread], [1, [{ from: 'X.pdf', to: 'X (PDF).pdf' }], []])
+  // Settings: what happened stands with the backup, until the conflict version is gone.
+  const converter = convert.createConverter({ now: () => NOW })
+  const told = async () => { const all = await converter.listBackups(root); return [all.flatMap((backup) => backup.conflicts ?? []), all.reduce((sum, backup) => sum + (backup.duplicates ?? 0), 0)] }
+  const [[conflict], removed] = await told()
+  assert.match(conflict, /^A \(Konflikt alte Datei .+\)\.fanote$/u)
+  assert.equal(removed, 2)
+  await fsp.rm(at(root, conflict))
+  assert.deepEqual(await told(), [[], 2])
+})
+
+await test('every archive is named before it appears, so the watcher can tell it from a file that came from outside', async () => {
+  const root = await empty({ 'X.md': 'x\n', 'X.pdf': fakePdf(300, 1) })
+  const named = []
+  await importAll(root, { onWriting: (_root, paths) => { assert.equal(existsSync(at(root, paths[0])), false, paths[0]); named.push(paths) } })
+  assert.deepEqual(named, [['X.fanote', 'X.md'], ['X (PDF).fanote', 'X (PDF).pdf']])
 })
 
 await test('an original whose last delete failed is settled by the next run, also when nothing else is to do', async () => {

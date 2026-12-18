@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { FileArchive, LoaderCircle, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
-import { getUiDateLocale } from '../i18n'
+import { FileArchive, FolderOpen, LoaderCircle, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
+import { getUiDateLocale, uiFormat, uiText } from '../i18n'
 import { oldNotesImporter } from '../lib/fanote/importClient'
 import { leftReason } from '../lib/fanote/importNotice'
 import { fanoteMigration } from '../lib/fanote/migrationClient'
@@ -18,6 +18,10 @@ type Props = {
 export function FanoteFormatSettings({ settings, onToggle }: Props) {
   const state = useSyncExternalStore(fanoteMigration.subscribe, fanoteMigration.getState, fanoteMigration.getState)
   const left = useSyncExternalStore(oldNotesImporter.subscribe, oldNotesImporter.getLeft, oldNotesImporter.getLeft)
+  const look = [
+    ...state.backups.flatMap((backup) => backup.conflicts ?? []).map((path) => ({ path: path.replace(/\.fanote$/iu, ''), text: uiText('Alte Fassung einer Notiz, die es schon gibt. Vergleiche beide und lösche die Fassung, die du nicht brauchst.', 'Old version of a note that already exists. Compare the two and delete the version you do not need.') })),
+    ...left.map((note) => ({ path: note.path, text: uiFormat('Bleibt im alten Format. {p1}', 'Stays in the old format. {p1}', { p1: leftReason(note.reason) }) })),
+  ]
   const [armed, setArmed] = useState<string | null>(null)
   useEffect(() => { void fanoteMigration.refresh() }, [])
   useEffect(() => {
@@ -87,12 +91,12 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
           <button type="button" className="settings-inline-button" onClick={() => void fanoteMigration.retry()}>Erneut prüfen</button>
         </div>
       )}
-      {left.length > 0 && (
+      {look.length > 0 && (
         <div className="fanote-format-devices">
-          <span>Diese Notizen bleiben im alten Format:</span>
+          <span>Diese Notizen brauchen einen Blick:</span>
           <ul>
-            {left.slice(0, 50).map((note) => <li key={note.path}><b translate="no">{note.path}</b><small>{leftReason(note.reason)}</small></li>)}
-            {left.length > 50 && <li key="more">… (+{left.length - 50})</li>}
+            {look.slice(0, 50).map((note) => <li key={note.path}><b translate="no">{note.path}</b><small>{note.text}</small></li>)}
+            {look.length > 50 && <li key="more">… (+{look.length - 50})</li>}
           </ul>
         </div>
       )}
@@ -117,6 +121,7 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
       {state.backups.length > 0 && (
         <div className="fanote-format-backups">
           <span className="fanote-format-backups__title">Sicherungen der alten Dateien</span>
+          <small>Die Originale bleiben hier erhalten, bis du sie löschst.</small>
           <ul>
             {state.backups.map((backup) => (
               <li key={backup.id}>
@@ -124,11 +129,15 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
                   <b>{formatDate(backup.createdAt)}</b>
                   <small>
                     {backup.notes ?? '?'} <span>Notizen</span> · {formatBytes(backup.bytes)}
+                    {Boolean(backup.duplicates) && <> · <span>{backup.duplicates === 1 ? uiText('1 alte Kopie entfernt', '1 old copy removed') : uiFormat('{p1} alte Kopien entfernt', '{p1} old copies removed', { p1: backup.duplicates })}</span></>}
                     {backup.reverted && <> · <span>wiederhergestellt</span></>}
                     {backup.offerDelete && <> · <span>älter als 90 Tage, kann gelöscht werden</span></>}
                   </small>
                 </span>
                 <span className="fanote-format-backups__actions">
+                  <button type="button" className="settings-inline-button" onClick={() => { void window.fanotes.revealInFolder(`.fanotes/legacy-backup/${backup.id}`).catch(() => undefined) }}>
+                    <FolderOpen size={13} />Ordner öffnen
+                  </button>
                   {!backup.inProgress && !backup.reverted && backup.revertible !== false && (
                     <button type="button" className="settings-inline-button" disabled={busy} onClick={() => confirm(`restore-${backup.id}`, () => { void fanoteMigration.restoreBackup(backup.id).then((done) => { if (done && (state.status?.runsToRevert ?? 1) <= 1) onToggle(false) }) })}>
                       <RotateCcw size={13} />{armed === `restore-${backup.id}` ? 'Wirklich wiederherstellen' : 'Wiederherstellen'}

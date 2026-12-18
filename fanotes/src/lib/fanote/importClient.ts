@@ -51,6 +51,8 @@ export const oldNotesMayBeImported = async (engine: OldNotesEngine): Promise<Old
 }
 
 export type OldNotesImport = {
+  /** Archives that have the path of a removed old file now: an open note is read again. */
+  reread: string[]
   imported: number
   /** Of `imported`, old versions that now stand beside their note with "Konflikt" in the name. */
   conflicts: number
@@ -135,7 +137,7 @@ export class OldNotesImporter {
   }
 
   private async pass(explicit: boolean): Promise<OldNotesOutcome> {
-    const outcome: OldNotesOutcome = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [], backup: null, waiting: null }
+    const outcome: OldNotesOutcome = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], backup: null, waiting: null }
     const host = this.host
     const engine = this.engine
     if (!host || !engine) return { ...outcome, waiting: 'not-allowed' }
@@ -192,6 +194,7 @@ export class OldNotesImporter {
         if (!isTarget(engine, target)) return
         for (const path of result?.removedPaths ?? []) engine.markDeleted(path)
         outcome.renamed.push(...result?.renamed ?? [])
+        outcome.reread.push(...result?.reread ?? [])
       })
       const done = result as FanoteImportResult | null
       if (done) {
@@ -247,7 +250,7 @@ export class OldNotesImporter {
   private announce({ left, ...done }: OldNotesOutcome, sameVault: boolean) {
     // Paths of a vault that was closed meanwhile would be looked up in the one that is open now: only the counts remain.
     if (!sameVault) {
-      if (done.imported || done.duplicates) this.options.onImported?.({ ...done, renamed: [], left: [], backup: null })
+      if (done.imported || done.duplicates) this.options.onImported?.({ ...done, conflicts: 0, renamed: [], reread: [], left: [], backup: null })
       return
     }
     const fresh = left.filter((note) => !SILENT.has(note.reason) && !this.announced.has(`${note.path}\0${note.reason}`))
