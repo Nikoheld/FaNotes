@@ -1,0 +1,189 @@
+// Real Electron: "Seite konvertieren" on a big handwriting page must not freeze the app.
+//
+//  1. Cancel: a conversion started on a big page stops at once when "Abbrechen" is pressed (no text appears, the button is
+//     back, the page ink is untouched), and the app was not blocked meanwhile.
+//  2. Note switch: leaving the note while it converts ends the conversion; nothing lands in the other note.
+//  3. Full conversion of a page of CONVERT_STROKES strokes (family CONVERT_FAMILY: dense | traced): progress is shown, the
+//     text is right, and the longest block of the renderer's main thread stays small. A block is measured as the longest gap
+//     between two turns of the event loop (a 4 ms timer chain), so it is what pen input would have waited for.
+//     The limit scales with how slow this machine is (a fixed reference loop), so a busy CI runner does not fail it.
+//
+//   CONVERT_STROKES=1000   strokes of the page (CI default 600)
+//   CONVERT_FAMILY=dense   dense: 20 strokes per line like real handwriting; traced: ~300 tiny strokes per line
+//   CONVERT_MODE=text      recognition mode setting (text | auto)
+//   CONVERT_MEASURE=1      only measure and print (CONVERT_REPORT=<file> writes the numbers), no assertions (baseline runs)
+//   CONVERT_LIMIT_MS=250   limit for the longest block on a reference-speed machine
+// Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
+import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import fs from 'node:fs'
+import path from 'node:path'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
+import { buildConvertPage } from './lib/convert-page-fixture.mjs'
+import { installBlockMonitor, readBlockMonitor, referenceLoopMs, resetBlockMonitor } from './lib/convert-page-probe.mjs'
+import { diffProcesses, snapshotProcesses } from './lib/process-cpu.mjs'
+
+const require = createRequire(import.meta.url)
+const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
+const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
+  : !xvfb ? 'no xvfb-run'
+    : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
+      : !fs.existsSync(electronBinary) ? 'no electron' : ''
+if (skipReason) { console.log(`convert page responsive: skipped (${skipReason})`); process.exit(0) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('convert page responsive: skipped (no playwright-core)'); process.exit(0) }
+const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
+const reporter = createReporter()
+const measureOnly = process.env.CONVERT_MEASURE === '1'
+const check = (name, pass, detail = '') => { if (measureOnly) console.log(`${pass ? 'ok  ' : 'note'} ${name}${detail !== '' ? ` -> ${String(detail).slice(0, 200)}` : ''}`); else reporter.ok(name, pass, detail) }
+const at = '2026-12-01T00:00:00.000Z'
+const target = Number(process.env.CONVERT_STROKES) || 600
+const family = process.env.CONVERT_FAMILY || 'dense'
+const limitBase = Number(process.env.CONVERT_LIMIT_MS) || 250
+const sheet = buildConvertPage(target, family)
+
+const profile = createProfile('convert-page-', {
+  experimentalHandwritingToText: true,
+  experimentalHandwritingToTextSeenVersion: JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version,
+  recognitionLanguage: 'de',
+  recognitionMode: process.env.CONVERT_MODE || 'text',
+})
+const writeNote = (name, strokes, width, height) => {
+  const file = path.join(profile.vault, `${name}.famd`)
+  fs.writeFileSync(file, serializeFamd(`# ${name}\n\n`, {
+    ...emptyFamdPayload(at),
+    ink: { schemaVersion: 1, title: name, paperStyle: 'plain', sourceWidth: width, sourceHeight: height, createdAt: at, updatedAt: at, strokes },
+    paperStyle: 'plain',
+    textFields: [],
+  }))
+  return file
+}
+const notePath = writeNote('Seite', sheet.strokes, sheet.sourceWidth, sheet.sourceHeight)
+const small = buildConvertPage(40, 'dense')
+const otherPath = writeNote('Zweite', small.strokes, small.sourceWidth, small.sourceHeight)
+const { parseFamd } = require('../electron/famd.cjs')
+// The app may rewrite the file when it opens it; what must never change is the ink.
+const inkOf = () => JSON.stringify(parseFamd(fs.readFileSync(notePath, 'utf8')).payload.ink.strokes)
+const originalInk = inkOf()
+
+const app = launch(profile)
+let browser = null
+const report = { target, family, strokes: sheet.strokes.length, lines: sheet.lines }
+try {
+  const connected = await connect(app)
+  browser = connected.browser
+  const page = connected.page
+  await dismissNotices(page)
+  const openNote = async (name) => {
+    await page.locator('.file-tree__row', { hasText: name }).first().click()
+    await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 120_000 })
+    await sleep(2000)
+    if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
+      await page.keyboard.press('Control+d')
+      await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+      await sleep(700)
+    }
+  }
+  /** Opens the tools menu (not part of what is measured) and presses "Seite konvertieren". */
+  const startConversion = async ({ measure = false } = {}) => {
+    await page.locator('button[aria-label="Mehr Werkzeuge"]').first().click()
+    const item = page.locator('[role="menuitem"]:has-text("Seite konvertieren"), button:has-text("Seite konvertieren")').first()
+    await item.waitFor({ state: 'visible', timeout: 20_000 })
+    await sleep(600)
+    if (measure) { await resetBlockMonitor(page); report.cpuBefore = snapshotProcesses(app.child.pid); report.t0 = Date.now() }
+    await item.click()
+  }
+  const panelText = () => page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? '')
+  const progress = () => page.evaluate(() => document.querySelector('[data-testid="conversion-progress"]')?.textContent ?? null)
+  await openNote('Seite')
+  report.referenceLoopMs = Math.round(await referenceLoopMs(page) * 10) / 10
+  const slowdown = Math.max(1, report.referenceLoopMs / 30)
+  const limit = Math.round(limitBase * slowdown)
+  await installBlockMonitor(page)
+  await sleep(1500)
+
+  // ── 1. Cancel ──
+  await startConversion({ measure: true })
+  let seen = null
+  for (let tries = 0; tries < 400 && !seen; tries += 1) {
+    const text = await progress()
+    if (text && /\d+\/\d+/u.test(text)) seen = text
+    else await sleep(100)
+  }
+  check('progress ("n/m Zeilen gelesen") is shown while the page converts', Boolean(seen), seen)
+  const cancelStarted = Date.now()
+  await page.locator('.lw-conversion-progress button').click({ timeout: 20_000 }).catch(() => {})
+  const stopped = await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 5_000 }).then(() => true, () => false)
+  report.cancelMs = Date.now() - cancelStarted
+  check('Abbrechen ends the conversion at once', stopped && report.cancelMs < 2_000, `${report.cancelMs} ms`)
+  await sleep(4_000)
+  check('a cancelled conversion shows no text', (await panelText()) === '', JSON.stringify((await panelText()).slice(0, 60)))
+  const cancelBlock = await readBlockMonitor(page)
+  report.cancelBlock = cancelBlock
+  check(`the app was not blocked while converting and cancelling (longest ${cancelBlock.max} ms, limit ${limit} ms)`, cancelBlock.max <= limit, JSON.stringify(cancelBlock.worst) + JSON.stringify(cancelBlock.loaf))
+
+  // ── 2. Leaving the note ends the conversion ──
+  await startConversion()
+  for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
+  await page.locator('.file-tree__row', { hasText: 'Zweite' }).first().click()
+  await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 10_000 }).catch(() => {})
+  await sleep(5_000)
+  const otherText = await panelText()
+  const notices = await page.evaluate(() => [...document.querySelectorAll('.lw-draw-notice')].map((node) => node.textContent))
+  check('after switching notes no conversion result or error shows up in the other note', otherText === '' && !notices.some((text) => /Handschrift konnte nicht|Konvertierung/u.test(text ?? '')), JSON.stringify({ otherText: otherText.slice(0, 40), notices }))
+  check('the converted note kept all its ink', inkOf() === originalInk)
+  await page.locator('.file-tree__row', { hasText: 'Seite' }).first().click()
+  await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 60_000 })
+  await sleep(2500)
+  if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
+    await page.keyboard.press('Control+d')
+    await sleep(1200)
+  }
+
+  // ── 3. The whole page ──
+  await startConversion({ measure: true })
+  const started = report.t0
+  const cpuBefore = report.cpuBefore
+  delete report.cpuBefore
+  const peak = {}
+  let text = ''
+  let sawProgress = false
+  const deadline = Date.now() + (Number(process.env.CONVERT_TIMEOUT_MS) || 900_000)
+  while (Date.now() < deadline) {
+    const sample = snapshotProcesses(app.child.pid)
+    for (const [kind, value] of Object.entries(sample)) peak[kind] = Math.max(peak[kind] ?? 0, value.threads)
+    if (await progress()) sawProgress = true
+    text = await panelText()
+    if (text) break
+    await sleep(400)
+  }
+  report.convertMs = Date.now() - started
+  report.cpu = diffProcesses(cpuBefore, snapshotProcesses(app.child.pid))
+  report.peakThreads = peak
+  report.monitor = await readBlockMonitor(page)
+  report.text = text
+  report.textLines = text ? text.split('\n').length : 0
+  console.log(JSON.stringify({ ...report, text: undefined, textSample: text.slice(0, 120) }))
+  if (process.env.CONVERT_REPORT) fs.writeFileSync(process.env.CONVERT_REPORT, JSON.stringify(report, null, 2))
+  check('the page converted to text', text.length > 10, text.length)
+  check('progress was shown during the conversion', sawProgress)
+  const expected = family === 'dense' ? /Williams/u : /\p{L}{3}/u
+  const good = text.split('\n').filter((entry) => expected.test(entry)).length
+  check('the text reads like the ink (most lines recognized)', good >= Math.floor(sheet.lines * 0.8), `${good}/${sheet.lines} lines`)
+  check(`the longest block of the main thread is small (${report.monitor.max} ms, limit ${limit} ms)`, report.monitor.max <= limit, JSON.stringify(report.monitor.worst) + JSON.stringify(report.monitor.loaf))
+  check('the page ink was not changed by the conversion', inkOf() === originalInk)
+
+  // ── 4. Converting the same page again reads nothing twice ──
+  await startConversion({ measure: true })
+  const againStarted = report.t0
+  delete report.cpuBefore
+  await sleep(400)
+  for (let tries = 0; tries < 1200 && await progress(); tries += 1) await sleep(100)
+  report.againMs = Date.now() - againStarted
+  report.againMonitor = await readBlockMonitor(page)
+  check(`the same page converts again from what was read before (${report.againMs} ms, first time ${report.convertMs} ms)`, report.againMs < Math.max(4_000 * slowdown, report.convertMs * 0.4))
+  check('and the text is the same', (await panelText()) === text)
+} finally {
+  await stop(app, browser)
+  profile.dispose()
+}
+process.exit(!measureOnly && reporter.failed() ? 1 : 0)
