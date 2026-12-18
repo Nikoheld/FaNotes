@@ -26,6 +26,7 @@ import {
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
 import { createRecognitionGate, type RecognitionGate } from './recognitionGate'
 import { recognitionBands } from './recognitionBands'
+import { figureStrokes, repairInkLines, typicalLineHeight, wholeFigures, type InkBox } from './inkLineRepair'
 import { withWordGapSpaces } from './inkWordGaps'
 import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
 import { personalCandidates, replaceCharacterSpan } from './inkPersonalSnap'
@@ -567,13 +568,48 @@ const median = (values: number[]) => {
   return sorted[Math.floor(sorted.length / 2)]
 }
 
+const groupPacked = (strokes: Stroke[], indexes: readonly number[], sourceWidth: number, sourceHeight: number) => (
+  JSON.parse(inkGroupLines(packStrokes(strokes, indexes, sourceWidth, sourceHeight))) as GroupedLine[])
+
+const pagePath = (stroke: Stroke, sourceWidth: number, sourceHeight: number) => (
+  stroke.points.map((point) => ({ x: point.x * sourceWidth, y: point.y * sourceHeight })))
+
+const pageBox = (stroke: Stroke, sourceWidth: number, sourceHeight: number): InkBox => {
+  const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
+  for (const point of stroke.points) {
+    box.left = Math.min(box.left, point.x * sourceWidth)
+    box.right = Math.max(box.right, point.x * sourceWidth)
+    box.top = Math.min(box.top, point.y * sourceHeight)
+    box.bottom = Math.max(box.bottom, point.y * sourceHeight)
+  }
+  return box
+}
+
+/**
+ * Groups the strokes `indexes` into text lines: the grouper's lines, repaired (see inkLineRepair). Strokes of a drawing
+ * are in no line. They are not read; the ink itself is never touched.
+ */
+const groupStrokes = (strokes: Stroke[], indexes: readonly number[], sourceWidth: number, sourceHeight: number): GroupedLine[] => {
+  const boxes = indexes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight))
+  let lines = groupPacked(strokes, indexes, sourceWidth, sourceHeight)
+  const lineHeight = typicalLineHeight(lines)
+  const seeds = figureStrokes(boxes, lineHeight)
+  if (seeds.length) {
+    const figures = new Set(wholeFigures(indexes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)), boxes, seeds, lineHeight))
+    const text = indexes.map((_, at) => at).filter((at) => !figures.has(at))
+    if (figures.size && text.length) {
+      lines = groupPacked(strokes, text.map((at) => indexes[at]), sourceWidth, sourceHeight)
+        .map((line) => ({ ...line, strokes: line.strokes.map((at) => text[at]) }))
+    }
+  }
+  return repairInkLines(boxes, lines).map((line) => ({ ...line, strokes: line.strokes.map((at) => indexes[at]) }))
+}
+
 /** Groups page strokes into recognition lines (indexes into `strokes`). */
 export const groupInkLines = (strokes: Stroke[], sourceWidth: number, sourceHeight: number) => {
   ensureRecogWasm()
   const usable = usableStrokeIndexes(strokes)
-  if (!usable.length) return [] as GroupedLine[]
-  const grouped = JSON.parse(inkGroupLines(packStrokes(strokes, usable, sourceWidth, sourceHeight))) as GroupedLine[]
-  return grouped.map((line) => ({ ...line, strokes: line.strokes.map((index) => usable[index]) }))
+  return usable.length ? groupStrokes(strokes, usable, sourceWidth, sourceHeight) : []
 }
 
 /**
@@ -586,8 +622,7 @@ const groupInkLinesInBands = async (strokes: Stroke[], sourceWidth: number, sour
   const grouped: GroupedLine[] = []
   for (const band of recognitionBands(strokes, usable, sourceHeight, GROUP_BAND_STROKES)) {
     await gate()
-    const found = JSON.parse(inkGroupLines(packStrokes(strokes, band, sourceWidth, sourceHeight))) as GroupedLine[]
-    for (const line of found) grouped.push({ ...line, strokes: line.strokes.map((index) => band[index]) })
+    grouped.push(...groupStrokes(strokes, band, sourceWidth, sourceHeight))
   }
   return grouped
 }
