@@ -6,6 +6,7 @@ import ch.fasrv.fanotes.desk.NewWorksheet
 import ch.fasrv.fanotes.desk.NoteInsertProblem
 import ch.fasrv.fanotes.desk.resolveWikiTarget
 import ch.fasrv.fanotes.desk.retargetNoteLinks
+import ch.fasrv.fanotes.famd.companionPath
 import ch.fasrv.fanotes.famd.safeWorksheetSource
 import ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown
 import ch.fasrv.fanotes.famd.worksheetRecordPath
@@ -86,7 +87,7 @@ fun readInsertSource(store: NoteStore, io: VaultIo, path: String, targetPath: St
         return readInsertArchive(io.read(path) ?: throw NoteInsertProblem("source-gone"), path, targetPath, vaultPaths)
     }
     if (path.endsWith(".pdf", ignoreCase = true)) throw NoteInsertProblem("pdf")
-    if (!io.exists(path) && !io.exists(companionPath(path, FAMD_EXTENSION))) throw NoteInsertProblem("source-gone")
+    if (!io.exists(path) && !io.exists(companionPath(path, ".famd"))) throw NoteInsertProblem("source-gone")
     return InsertSource(insertNoteFrom(readChecked(store, path), io, path, targetPath, vaultPaths), io, null, emptyMap())
 }
 
