@@ -47,7 +47,7 @@ val SETTINGS_SEARCH_ITEMS: List<SettingsSearchItem> = listOf(
     SettingsSearchItem("Notiz-Sicherungen", "Experimentell", "experimental", "settings-note-backup", "notiz-backup backup sicherung sichern wiederherstellen snapshot notiz"),
     SettingsSearchItem("Vault & Speicherort", "Dateien & Vault", "files", "settings-vault", "ordner wechseln pfad notizen markdown vault"),
     SettingsSearchItem("Automatisch speichern", "Dateien & Vault", "files", "settings-save", "automatisches speichern autosave verzögerung dateiverhalten speichern"),
-    SettingsSearchItem("Standardordner & Tagesnotizen", "Dateien & Vault", "files", "settings-daily", "daily notes datum format folder tagesnotiz standardordner"),
+    SettingsSearchItem("Standardordner & Datumsformat", "Dateien & Vault", "files", "settings-date", "datum format folder datumsformat standardordner"),
     SettingsSearchItem("Automatische Updates", "Updates", "updates", "settings-updates", "download installieren starten prüfen version release"),
     SettingsSearchItem("Update-Kanal", "Updates", "updates", "settings-updates", "stable beta nightly kanal vorab version apk"),
     SettingsSearchItem("Bewegung reduzieren", "Bedienung", "accessibility", "settings-comfort", "animation transition barrierefrei fokus bewegung"),

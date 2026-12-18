@@ -34,6 +34,7 @@
     "check:windows-review": "node scripts/check-windows-review.mjs",
     "check:csp": "node scripts/check-csp-delivery.cjs",
     "check:visual": "node scripts/check-visual-rendering.cjs",
+    "check:daily-note-removed": "node scripts/check-daily-note-removed-electron.mjs",
     "check:vault-watch": "node scripts/check-vault-watch.cjs",
     "check:new-folder-visible": "node scripts/check-new-folder-visible.mjs",
     "check:external-tabs-desktop": "node scripts/check-external-tabs-desktop.mjs",
