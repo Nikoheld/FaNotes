@@ -70,6 +70,15 @@ class WriteJournal internal constructor(private val dir: File) {
         pending += path
     }
 
+    /**
+     * [begin] for a writer that may find a cut-off record of the same document: [settle] (the caller's [recover]) runs
+     * first, so a record that still holds the only copy of a truncated document's tail is completed, not replaced.
+     */
+    fun beginSettled(path: String, bytes: ByteArray, previous: () -> Previous?, settle: () -> Unit) {
+        if (isPending(path)) settle()
+        begin(path, bytes, previous())
+    }
+
     /** The document holds the bytes of [begin] now. */
     @Synchronized
     fun finish(path: String) {

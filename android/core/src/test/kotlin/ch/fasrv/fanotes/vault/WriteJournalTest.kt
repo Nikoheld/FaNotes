@@ -155,4 +155,25 @@ class WriteJournalTest {
         provider.recover(WriteJournal(dir))
         assertTrue("Ordner/C.md" !in provider.documents)
     }
+
+    @Test
+    fun aSaveAfterACutOffWriteCompletesTheCutOffRecordBeforeItReplacesIt() {
+        val old = "# Notiz\n\nalt\n".repeat(10).encodeToByteArray()
+        val interrupted = "# Notiz\n\nneuer Stand mit mehr Text\n".repeat(20).encodeToByteArray()
+        val provider = Provider()
+        provider.documents["Notiz.md"] = old to 1L
+        provider.cutAfter = 25
+        runCatching { provider.journaledWrite(WriteJournal(dir), "Notiz.md", interrupted) }
+        assertTrue(provider.documents["Notiz.md"]!!.first.size < interrupted.size, "the document is truncated")
+        // The app starts again; the editor saves before any scan recovered the record.
+        val restarted = WriteJournal(dir)
+        val edited = "# Notiz\n\nneuer".encodeToByteArray()
+        var documentAtBegin: ByteArray? = null
+        restarted.beginSettled("Notiz.md", edited, previous = { documentAtBegin = provider.documents["Notiz.md"]!!.first; provider.previous("Notiz.md") }, settle = { provider.recover(restarted) })
+        assertTrue(documentAtBegin!!.contentEquals(interrupted), "the cut-off write was completed first")
+        // And the new record is the pending one now.
+        provider.truncateAndWrite("Notiz.md", edited)
+        restarted.finish("Notiz.md")
+        assertFalse(WriteJournal(dir).isPending("Notiz.md"))
+    }
 }

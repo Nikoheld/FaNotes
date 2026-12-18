@@ -390,6 +390,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Main) {
             // The chosen folder lost its permission: say so instead of silently showing the tablet's vault (B-17).
             if (graph.vaultPermissionLost) message.value = VAULT_PERMISSION_LOST_NOTICE
+            // A save the process was killed in leaves a truncated document and the full bytes in the write journal:
+            // complete it before the remembered note is read (and before an early save could replace the record).
+            withContext(vaultIo) { runCatching { graph.vault.settleInterruptedWrites() } }
             loadTree()
             if (treeLoaded && tree.value.none { it.kind != NoteKind.FOLDER }) {
                 val path = withContext(Dispatchers.IO) {
@@ -441,8 +444,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val current = open.value ?: return
-        if (dirty) {
-            // The unsaved edit stays: its save notices the change on disk and goes to a conflict copy.
+        if (dirty || session.livePoints.isNotEmpty()) {
+            // The unsaved edit stays: its save notices the change on disk and goes to a conflict copy. A pen stroke
+            // that is still being drawn counts as an edit: the reload would drop the buffer, and the stroke with it.
             return
         }
         if (current.path in removed && !withContext(Dispatchers.IO) { runCatching { graph.vault.exists(current.path) }.getOrDefault(true) }) {

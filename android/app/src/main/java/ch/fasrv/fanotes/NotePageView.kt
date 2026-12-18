@@ -1206,7 +1206,16 @@ class NotePageView(context: Context) : FrameLayout(context) {
             } finally {
                 writing = false
             }
-            editor.rememberChange(origin, editor.text?.toString().orEmpty(), cursor)
+            val after = editor.text?.toString().orEmpty()
+            editor.rememberChange(origin, after, cursor)
+            // The insert ran under `writing`, which skips the forward in afterTextChanged; without this the model
+            // never learns the tag and the next bind overwrites it.
+            if (after != origin) {
+                editBefore = after
+                typedText = after
+                typedTextRevision = textRevision
+                onVisibleMarkdown(origin, after)
+            }
         }
         clipChildren = true
         clipToPadding = true
