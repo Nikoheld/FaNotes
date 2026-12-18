@@ -354,7 +354,10 @@ section('export', async () => {
       ok('importing the same PDF again gets a numbered name instead of overwriting', again?.relativePath !== created?.relativePath && fs.existsSync(path.join(profile.vault, again.relativePath)), again?.relativePath)
       profile.answerDialogs({})
       ok('cancelling the dialog imports nothing', (await page.evaluate(() => window.fanotes.importPdfNote(''))) === null)
-      await page.locator('.file-tree__row', { hasText: 'Arbeitsblatt Eins' }).first().waitFor({ state: 'visible', timeout: 15_000 }).catch(async (error) => {
+      // The row is awaited as a condition, not for a fixed time: a loaded CI runner needed about 52 s for the vault
+      // watcher to report the import (2026-12-11), so the bound is a generous 120 s ceiling that only a missing
+      // event reaches; the diagnostics below say which part dropped it.
+      await page.locator('.file-tree__row', { hasText: 'Arbeitsblatt Eins' }).first().waitFor({ state: 'visible', timeout: 120_000 }).catch(async (error) => {
         // CI 2026-12-08..11: the row did not show in some jobs (both attempts, each after a slow app start); never
         // locally. What the renderer heard and what main lists tell a missing watcher event from a dropped tree.
         const facts = await page.evaluate(async (since) => ({

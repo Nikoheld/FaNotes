@@ -50,6 +50,19 @@ globalThis.fetch = async (input, init = {}) => {
 const since = (mark, test = () => true) => requests.slice(mark).filter(test)
 const formatGets = (mark) => since(mark, (request) => request.method === 'GET' && request.route === '/formats/fanote').length
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// Waits until the traffic has settled: no new request for five polls in a row. A fixed pause let the controller's own
+// start-up requests (its first refresh, the first policy ask) land after the mark on a loaded runner and count as a
+// second GET for the cycle (CI 2026-12-11).
+const quiet = async () => {
+  let last = -1
+  let steady = 0
+  for (let i = 0; i < 1500 && steady < 5; i += 1) {
+    steady = requests.length === last ? steady + 1 : 0
+    last = requests.length
+    await sleep(20)
+  }
+  if (steady < 5) throw new Error('timeout: the requests never settled')
+}
 const until = async (check, what) => { for (let i = 0; i < 1500; i += 1) { if (check()) return; await sleep(10) } throw new Error(`timeout: ${what}`) }
 
 const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-sync-refusals-'))
@@ -199,7 +212,7 @@ try {
     host.put('Eins.md', '# Eins\n')
     const { controller } = createMigration(engine)
     await until(() => controller.getState().status !== null, 'the controller attached')
-    await sleep(50)
+    await quiet()
     // One cycle as App.tsx runs it: the sync, then the status effect starts the conversion check (policy refresh,
     // start, refresh after it) and the lastSyncAt effect asks for the policy.
     const mark = requests.length
@@ -208,7 +221,7 @@ try {
     assert.ok(engine.getState().vaultSync, 'cloud sync is on for this device')
     assert.equal(formatGets(mark), 1, `one GET /formats/fanote for the cycle (${formatGets(mark)})`)
     // Callers that ask at the same time share one request.
-    await sleep(20)
+    await quiet()
     const fresh = requests.length
     const views = await Promise.all([engine.fanoteFormatState(), engine.fanoteFormatState(), engine.fanoteFormatState()])
     assert.equal(formatGets(fresh), 1, 'requests in flight are shared')
