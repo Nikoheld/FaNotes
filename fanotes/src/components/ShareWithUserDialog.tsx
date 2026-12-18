@@ -3,6 +3,7 @@ import { Eye, LoaderCircle, Pencil, Share2, TriangleAlert } from 'lucide-react'
 import { uiText, uiFormat } from '../i18n'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { usernameProblem } from '../lib/sync/crypto'
+import { shareLookupName } from '../lib/username'
 import type { SharePermission } from '../lib/sync/api'
 import { userShares } from '../lib/sync/userShares'
 
@@ -13,6 +14,8 @@ type Props = {
   signedIn: boolean
   onClose: () => void
   onOpenAccountSettings: () => void
+  /** Signed in without a username: chooses one right here (the account gets it, nothing else changes). */
+  onClaimUsername?: (name: string) => Promise<void>
   toast: (message: string, kind?: 'info' | 'error' | 'success') => void
 }
 
@@ -22,7 +25,7 @@ type Found = { username: string; fingerprint: string }
  * Share a note or folder with a FaNotes username. The name is looked up only as an exact, complete match, so the
  * dialog cannot be used to browse accounts: there is no suggestion list and no partial search.
  */
-export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSettings, toast }: Props) {
+export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSettings, onClaimUsername, toast }: Props) {
   const state = useSyncExternalStore(userShares.subscribe, userShares.getState, userShares.getState)
   const [name, setName] = useState('')
   const [permission, setPermission] = useState<SharePermission>('read')
@@ -30,12 +33,19 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
   const [lookupState, setLookupState] = useState<'idle' | 'busy' | 'missing' | 'limited'>('idle')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [claimName, setClaimName] = useState('')
+  const [claiming, setClaiming] = useState(false)
+  // Harmless variants of a username (an "@", spaces, capitals, a pasted profile link) find the person as well.
+  const lookupInput = shareLookupName(name)
+  const nameProblem = lookupInput.email
+    ? uiText('Das ist eine E-Mail-Adresse. Gib den FaNotes-Benutzernamen der Person ein.', 'That is an e-mail address. Enter the person’s FaNotes username.')
+    : usernameProblem(lookupInput.name)
 
   useEffect(() => {
     setFound(null)
     setError(null)
-    const trimmed = name.trim()
-    if (usernameProblem(trimmed)) { setLookupState('idle'); return }
+    const trimmed = lookupInput.name
+    if (!trimmed || nameProblem) { setLookupState('idle'); return }
     setLookupState('busy')
     let cancelled = false
     // A short pause so typing does not fire one request per key.
@@ -51,7 +61,8 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
       })
     }, 500)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [name])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookupInput.name, nameProblem])
 
   const existing = state.shares.filter((share) => share.role === 'owner' && share.sourcePath === target.path)
 
@@ -79,6 +90,20 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
     setFound(null)
   }
 
+  const claim = async () => {
+    if (!onClaimUsername) return
+    setClaiming(true)
+    setError(null)
+    try {
+      await onClaimUsername(claimName)
+      setClaimName('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : uiText('Der Benutzername konnte nicht festgelegt werden.', 'The username could not be set.'))
+    } finally {
+      setClaiming(false)
+    }
+  }
+
   const ready = signedIn && state.ready
   return (
     <DialogFrame
@@ -96,24 +121,36 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
         </>
       )}
     >
-          {!ready && (
+          {!ready && (!signedIn || !onClaimUsername) && (
             <p className="share-user-hint">
               {!signedIn ? 'Dafür brauchst du ein FaNotes-Konto. Es geht ohne E-Mail und ohne Passwort.' : 'Dafür braucht dein Konto einen Benutzernamen.'}{' '}
               <button type="button" className="settings-link-button" onClick={onOpenAccountSettings}>Zu den Konto-Einstellungen</button>
             </p>
           )}
+          {!ready && signedIn && onClaimUsername && (
+            <form className="share-user-claim" onSubmit={(event) => { event.preventDefault(); void claim() }}>
+              <p className="share-user-hint">Damit du teilen kannst und andere dir etwas teilen können, braucht dein Konto einen Benutzernamen. Er kann später nicht geändert werden.</p>
+              <label className="share-user-field">
+                <span>Benutzername wählen</span>
+                <input data-i18n-ignore autoFocus type="text" autoComplete="off" spellCheck={false} maxLength={32} value={claimName} placeholder={uiText('z. B. anna.f', 'e.g. anna.f')} onChange={(event) => setClaimName(event.target.value)} />
+              </label>
+              {claimName.trim() !== '' && usernameProblem(claimName.trim()) && <p className="share-user-status" data-i18n-ignore>{usernameProblem(claimName.trim())}</p>}
+              <button type="submit" className="primary-button" disabled={claiming || !claimName.trim() || Boolean(usernameProblem(claimName.trim()))}>{claiming ? <LoaderCircle className="spin" size={14} /> : null} Benutzernamen festlegen</button>
+              {error && <p className="share-user-error" role="alert"><TriangleAlert size={13} /> {error}</p>}
+            </form>
+          )}
           {ready && (
             <>
               <label className="share-user-field">
                 <span>FaNotes-Benutzername</span>
-                <input data-i18n-ignore autoFocus type="text" autoComplete="off" spellCheck={false} maxLength={32} value={name} placeholder={uiText('genauer Benutzername', 'exact username')} onChange={(event) => setName(event.target.value)} />
+                <input data-i18n-ignore autoFocus type="text" autoComplete="off" spellCheck={false} maxLength={120} value={name} placeholder={uiText('genauer Benutzername', 'exact username')} onChange={(event) => setName(event.target.value)} />
               </label>
               <p className="share-user-status" role="status" aria-live="polite">
                 {lookupState === 'busy' && <><LoaderCircle className="spin" size={13} /> Sucht …</>}
                 {found && <span data-i18n-ignore>{uiText('Gefunden: ', 'Found: ')}<strong>{found.username}</strong>{uiText(' · Schlüssel ', ' · key ')}{found.fingerprint}</span>}
-                {lookupState === 'missing' && !found && 'Kein Konto mit genau diesem Benutzernamen.'}
+                {lookupState === 'missing' && !found && 'Kein Konto mit genau diesem Benutzernamen. Prüfe die Schreibweise. Wenn die Person noch keinen Benutzernamen hat, muss sie ihn in den Einstellungen unter „Konto & Sync“ → „Konto & Sicherheit“ festlegen.'}
                 {lookupState === 'limited' && 'Zu viele Suchen. Bitte später erneut versuchen.'}
-                {lookupState === 'idle' && !found && name.trim() && usernameProblem(name.trim()) && usernameProblem(name.trim())}
+                {lookupState === 'idle' && !found && name.trim() && nameProblem}
               </p>
               <fieldset className="share-user-permission">
                 <legend>Berechtigung für die Person</legend>

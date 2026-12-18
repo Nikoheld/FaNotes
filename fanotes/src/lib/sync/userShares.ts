@@ -108,12 +108,16 @@ const relIsSafe = (rel: string) => Boolean(rel) && rel.length <= 512 && !rel.inc
 
 const dirname = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-const stripNoteExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf)$/iu, '')
+const stripNoteExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf|fanote)$/iu, '')
 
-/** `Mathe.md` and `Mathe.famd` (ink companion) and `Mathe.pdf` belong to one note. */
+/**
+ * `Mathe.md` and `Mathe.famd` (ink companion) and `Mathe.pdf` belong to one note, and so does the archive
+ * `Mathe.fanote` that a converted note is stored in: the vault tree names such a note by its logical path
+ * (`Mathe.md`), but the files on disk (what a share reads) are the archive.
+ */
 const noteFamily = (notePath: string) => {
   const stem = stripNoteExtension(notePath)
-  return new Set([notePath, `${stem}.md`, `${stem}.famd`, `${stem}.pdf`])
+  return new Set([notePath, `${stem}.md`, `${stem}.famd`, `${stem}.pdf`, `${stem}.fanote`])
 }
 
 /** What the editor needs to know to join a shared note live. */
@@ -908,11 +912,24 @@ export class UserShareManager {
     const local = this.persisted?.shares[info.shareId]
     const entry = this.opened.get(info.shareId)
     if (!local || !entry || !this.host) return true
-    const fileId = await fileIdFor(entry.keys, info.rel)
-    const base = local.files[fileId]
+    let base = local.files[await fileIdFor(entry.keys, info.rel)]
+    let target = path
+    if (!base) {
+      // A converted note is shared as its archive (`X.fanote`), while the editor knows it as `X.md`: the archive is the
+      // file whose last synced state says whether the note changed here. Without it every open would look "edited
+      // here" and keep a conflict copy of the text next to the note.
+      const archiveRel = info.rel.replace(/\.(md|markdown|famd|pdf)$/iu, '.fanote')
+      const archiveBase = archiveRel === info.rel ? undefined : local.files[await fileIdFor(entry.keys, archiveRel)]
+      if (archiveBase) {
+        base = { ...archiveBase, own: false }
+        target = path.replace(/\.(md|markdown|famd|pdf)$/iu, '.fanote')
+      }
+    }
     if (!base) return true
     try {
-      return base.own === true || await this.hashOf(path) !== base.sha256
+      // `own` (this device uploaded the base) only counts for a plain note; an archive is packed after an idle pause, so
+      // a file that still equals its last synced state lags behind the live text without having been edited here.
+      return base.own === true || await this.hashOf(target) !== base.sha256
     } catch {
       return true
     }
@@ -1167,7 +1184,7 @@ export class UserShareManager {
   firstNotePath(id: string): string | null {
     const local = this.persisted?.shares[id]
     if (!local?.localRoot) return null
-    const rels = Object.values(local.files).map((base) => base.rel).filter((rel) => /\.(md|markdown|famd)$/iu.test(rel)).sort((a, b) => Number(/\.famd$/iu.test(a)) - Number(/\.famd$/iu.test(b)) || a.localeCompare(b))
+    const rels = Object.values(local.files).map((base) => base.rel).filter((rel) => /\.(md|markdown|famd|fanote)$/iu.test(rel)).sort((a, b) => Number(/\.famd$/iu.test(a)) - Number(/\.famd$/iu.test(b)) || a.localeCompare(b))
     return rels.length ? this.pathFor(local.localRoot, rels[0]) : null
   }
 

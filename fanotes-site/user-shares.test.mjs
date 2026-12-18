@@ -206,6 +206,14 @@ test('username lookup answers only exact matches and is rate limited', async () 
     const miss = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: partial } })
     assert.equal(miss.status, 404, `partial "${partial}" must not match`)
   }
+  // How people write a name: a leading "@" (and spaces) is not part of it. An e-mail address never matches an account.
+  for (const written of ['@target_person', ' @Target_Person ', '@@target_person']) {
+    const variant = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: written } })
+    assert.equal(variant.status, 200, `"${written}" finds the account`)
+    assert.equal(variant.json.username, 'Target_Person')
+  }
+  const byEmail = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: 'target_person@example.org' } })
+  assert.equal(byEmail.status, 404)
   const self = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: 'seeker_one' } })
   assert.equal(self.status, 404)
   const unauthenticated = await call('POST', '/api/v1/sync/users/lookup', { body: { username: 'target_person' } })

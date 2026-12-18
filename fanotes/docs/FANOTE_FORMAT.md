@@ -686,7 +686,10 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
   once their vault has migrated, legacy files before.
 - **User shares, v1:** shares stay legacy (0.1). The conversion never touches a shared root or `Mit mir geteilt/`, and
   a share never sends the delete of a legacy file that a local archive of the same stem replaced (the other side
-  would lose the note). The design below is for a later version.
+  would lose the note). A note that was converted before it was shared has only its archive on disk (the tree names
+  it `X.md`): the share family of a note therefore includes `X.fanote`, so the archive itself is shared and both
+  sides' edits travel as whole archives (2026-12-18; before that such a share was empty). The design below is for a
+  later version.
 - **User shares, later:** decision 0.5. The share family becomes `{X.fanote}` once both accounts have migrated; until then
   the owner's app sends the legacy family and converts the recipient's edits back. The server cannot convert
   (ciphertext only); every share object carries `formats.fanote = { owner, recipient, wire }`, and `wire` is

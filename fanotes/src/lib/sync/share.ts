@@ -733,6 +733,13 @@ let shareFileHooks: ShareFileHooks | null = null
 /** The desktop registers how PDF notes, handwriting pages and pictures are read and uploaded (shareFiles.ts). */
 export const registerShareFiles = (hooks: ShareFileHooks | null) => { shareFileHooks = hooks }
 
+/** A read that failed because the file is not there (ENOENT, also as the German text the main process turns it into). */
+export const isMissingFileError = (error: unknown) => {
+  const record = error as { code?: unknown; message?: unknown } | null
+  const message = typeof record?.message === 'string' ? record.message : typeof error === 'string' ? error : ''
+  return record?.code === 'ENOENT' || /ENOENT|no such file|nicht gefunden/iu.test(message)
+}
+
 export const loadShareEntries = async (
   nodes: readonly ShareVaultNode[],
   readFile: (path: string) => Promise<string>,
@@ -740,6 +747,8 @@ export const loadShareEntries = async (
   layout?: ShareTextLayout,
   /** PDF notes, handwriting pages and pictures (shareFiles.ts describeShareFile); left out, only markdown is shared. */
   describe?: (path: string) => Promise<ShareEntry | null>,
+  /** A note that vanished from the disk since the tree was read (moved, deleted, a drive unplugged) is left out and reported here. */
+  onSkip?: (path: string, error: unknown) => void,
 ): Promise<ShareEntry[]> => {
   const entries: ShareEntry[] = []
   const hooks = shareFileHooks
@@ -754,7 +763,15 @@ export const loadShareEntries = async (
       if (described) entries.push(described)
       continue
     }
-    const content = await readFile(node.path)
+    // One note that is gone must not fail the whole share of a folder ("Die Datei wurde nicht gefunden.").
+    let content: string
+    try {
+      content = await readFile(node.path)
+    } catch (error) {
+      if (!isMissingFileError(error)) throw error
+      onSkip?.(node.path, error)
+      continue
+    }
     const companion = readCompanion ? await readCompanion(node.path).catch(() => null) : null
     const page = sharePageFromCompanion(companion?.ink, companion?.textFields, content, layout)
     entries.push({

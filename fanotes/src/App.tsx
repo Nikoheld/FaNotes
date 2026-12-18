@@ -135,7 +135,7 @@ import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
 import { syncEngine, type ConflictBusyReason } from './lib/sync/engine'
 import type { ConflictKeep } from './lib/sync/conflicts'
 import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
-import { syncPathOfEntry } from './lib/sync/archivePaths'
+import { logicalPathOfArchive, syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
 import { SharedWithMePanel } from './components/SharedWithMePanel'
@@ -1217,6 +1217,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
   const [shareJoin, setShareJoin] = useState<ShareOpenState | null>(null)
   // Editable link shares: the FaNotes username asked for before sharing or joining, and the joiner's identity.
+  const claimOfferedRef = useRef(false)
   const [shareUsernameAsk, setShareUsernameAsk] = useState<{ purpose: 'owner' | 'join'; resolve: (identity: PublicShareIdentity | null) => void } | null>(null)
   const shareJoinIdentityRef = useRef<PublicShareIdentity | null>(null)
   const shareInkSessionRef = useRef('')
@@ -6315,9 +6316,14 @@ export default function App({ startupBootstrap }: AppProps) {
    * in the settings). Asks once when there is none; an account without a username claims it on the account.
    */
   const requireShareUsername = useCallback((purpose: 'owner' | 'join'): Promise<PublicShareIdentity | null> => {
-    const identity = shareIdentityFor(syncEngine.getState().account, settingsRef.current)
-    if (identity) return Promise.resolve(identity)
-    return new Promise((resolve) => setShareUsernameAsk({ purpose, resolve }))
+    const account = syncEngine.getState().account
+    const identity = shareIdentityFor(account, settingsRef.current)
+    // Signed in but the account has no username: a name that only exists on this device looks like a username to the
+    // person, yet nobody can find them by it. Offer to claim it on the account once per session; declining keeps the device name.
+    const offerClaim = Boolean(account && !account.username && !claimOfferedRef.current)
+    if (identity && !offerClaim) return Promise.resolve(identity)
+    if (offerClaim) claimOfferedRef.current = true
+    return new Promise((resolve) => setShareUsernameAsk({ purpose, resolve: (picked) => resolve(picked ?? identity) }))
   }, [])
 
   const claimShareUsername = useCallback(async (draft: string): Promise<PublicShareIdentity> => {
@@ -6395,6 +6401,7 @@ export default function App({ startupBootstrap }: AppProps) {
         toast('Die Notiz konnte nicht vollständig gespeichert werden.', 'error')
         return
       }
+      const skippedNotes: string[] = []
       const loaded = await loadShareEntries(await window.fanotes.getTree(), (path) => window.fanotes.readFile(path), (path) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
       ), {
@@ -6402,12 +6409,13 @@ export default function App({ startupBootstrap }: AppProps) {
         lineHeight: settingsRef.current.lineHeight,
         contentWidth: settingsRef.current.contentWidth,
         readable: settingsRef.current.readableLineLength,
-      })
+      }, undefined, (path) => { skippedNotes.push(path) })
       // An editable share is edited as text: the local FaMD payload (statistics, embedded ink) stays out of it.
       const entries = mode === 'edit' ? loaded.map((entry) => (typeof entry.content === 'string' ? { ...entry, content: stripFamdPayload(entry.content) } : entry)) : loaded
       const collected = collectShareNotes(entries, relativePath)
       if (collected.notes.length === 0) {
-        toast(collected.kind === 'folder' ? 'Noch keine Notizen vorhanden' : 'Diese Notiz ist noch leer.', 'info')
+        if (skippedNotes.length > 0) toast(uiText('Die Notiz wurde verschoben oder gelöscht und lässt sich nicht teilen.', 'The note was moved or deleted and cannot be shared.'), 'error')
+        else toast(collected.kind === 'folder' ? 'Noch keine Notizen vorhanden' : 'Diese Notiz ist noch leer.', 'info')
         return
       }
       toast('Lädt hoch', 'info')
@@ -9835,7 +9843,7 @@ export default function App({ startupBootstrap }: AppProps) {
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>
-            <SharedWithMePanel onReveal={setRevealPath} onOpen={(path) => { void openNote(path) }} toast={toast} />
+            <SharedWithMePanel onReveal={setRevealPath} onOpen={(path) => { void openNote(logicalPathOfArchive(treeRef.current, path)) }} toast={toast} />
             {isDesktopShell && (
               <SidebarQuickAccess
                 pinned={quickAccess.pinned}
@@ -10820,6 +10828,7 @@ export default function App({ startupBootstrap }: AppProps) {
           signedIn={Boolean(syncState.account)}
           onClose={() => setShareWithUser(null)}
           onOpenAccountSettings={() => { setShareWithUser(null); openSettings('sync') }}
+          onClaimUsername={async (name) => { await claimShareUsername(name) }}
           toast={toast}
         />
       )}

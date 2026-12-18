@@ -54,6 +54,7 @@ const crypto = await vite.ssrLoadModule('/src/lib/sync/crypto.ts')
 const { SyncApi, SyncApiError } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine, isSyncablePath } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { UserShareManager } = await vite.ssrLoadModule('/src/lib/sync/userShares.ts')
+const { logicalPathOfArchive } = await vite.ssrLoadModule('/src/lib/sync/archivePaths.ts')
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -318,6 +319,54 @@ try {
   assert.equal(ben.host.text('Mit mir geteilt/Anna_F/Schule/Mathe.md'), 'Offline bearbeitet.')
   await anna.shares.remove(trustedId)
   await until(() => ben.host.text('Mit mir geteilt/Anna_F/Schule/Extra.md') === null, 'second revoke is instant too')
+
+  // ── A folder share where one note vanished since the tree was read: the others are still shared (the toast used to
+  // say "Die Datei wurde nicht gefunden." and nothing was shared); other read errors still fail. ──
+  {
+    const { loadShareEntries, isMissingFileError } = await vite.ssrLoadModule('/src/lib/sync/share.ts')
+    const skipped = []
+    const nodes = [{ relativePath: 'Ordner/Da.md', kind: 'file', extension: 'md' }, { relativePath: 'Ordner/Weg.md', kind: 'file', extension: 'md' }]
+    const tolerant = await loadShareEntries(nodes, async (path) => {
+      if (path.endsWith('Weg.md')) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
+      return '# Da'
+    }, undefined, undefined, undefined, (path) => skipped.push(path))
+    assert.deepEqual(tolerant.map((entry) => entry.path), ['Ordner/Da.md'])
+    assert.deepEqual(skipped, ['Ordner/Weg.md'])
+    await assert.rejects(() => loadShareEntries(nodes, async () => { throw new Error('EACCES: permission denied') }), /EACCES/u)
+    assert.equal(isMissingFileError(new Error('Die Datei wurde nicht gefunden.')), true)
+    assert.equal(isMissingFileError(new Error('EACCES')), false)
+  }
+
+  // ── A converted note (only X.fanote on disk, the tree names it X.md) is shared with its archive; it used to share
+  // nothing (the share looked for X.md, which no longer exists). Both sides edit; the recipient opens it by its logical path. ──
+  {
+    const archive = (text) => new Uint8Array([0x50, 0x4b, 3, 4, ...new TextEncoder().encode(text)])
+    anna.host.put('Schule/Physik.fanote', archive('Kraft'))
+    const archiveId = await anna.shares.share({ path: 'Schule/Physik.md', kind: 'note', username: '@Ben.K ', permission: 'edit' })
+    await until(() => ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.fanote'), 'the archive of a converted note arrives')
+    assert.deepEqual([...ben.host.files.get('Mit mir geteilt/Anna_F/Physik/Physik.fanote').bytes], [...archive('Kraft')])
+    assert.equal(ben.shares.firstNotePath(archiveId), 'Mit mir geteilt/Anna_F/Physik/Physik.fanote')
+    const tree = [{ kind: 'folder', relativePath: 'Mit mir geteilt', children: [{ kind: 'folder', relativePath: 'Mit mir geteilt/Anna_F/Physik', children: [{ kind: 'file', relativePath: 'Mit mir geteilt/Anna_F/Physik/Physik.md', archivePath: 'Mit mir geteilt/Anna_F/Physik/Physik.fanote' }] }] }]
+    assert.equal(logicalPathOfArchive(tree, 'Mit mir geteilt/Anna_F/Physik/Physik.fanote'), 'Mit mir geteilt/Anna_F/Physik/Physik.md')
+    assert.equal(logicalPathOfArchive(tree, 'Other/X.fanote'), 'Other/X.fanote', 'unknown archives stay as they are')
+    // Opening the note live asks whether it was edited here: not so while the archive is the one the share delivered
+    // (it used to say "yes" for every converted note, so every open left a conflict copy of the text).
+    const ownerInfo = anna.shares.liveInfoFor('Schule/Physik.md')
+    assert.ok(ownerInfo)
+    assert.equal(await anna.shares.isLocallyModified('Schule/Physik.md', ownerInfo), false, 'the owner\'s own upload of an archive is not an edit either')
+    const liveInfo = ben.shares.liveInfoFor('Mit mir geteilt/Anna_F/Physik/Physik.md')
+    assert.ok(liveInfo, 'a converted shared note can be opened live by its logical path')
+    assert.equal(await ben.shares.isLocallyModified('Mit mir geteilt/Anna_F/Physik/Physik.md', liveInfo), false, 'the delivered archive is not an edit made here')
+    ben.host.put('Mit mir geteilt/Anna_F/Physik/Physik.fanote', archive('Kraft, Ben'))
+    assert.equal(await ben.shares.isLocallyModified('Mit mir geteilt/Anna_F/Physik/Physik.md', liveInfo), true, 'a changed archive is')
+    ben.engine.notifyLocalChange()
+    await until(() => anna.host.files.has('Schule/Physik.fanote') && [...anna.host.files.get('Schule/Physik.fanote').bytes].join() === [...archive('Kraft, Ben')].join(), 'the recipient edit reaches the owner archive')
+    anna.host.put('Schule/Physik.fanote', archive('Kraft, Ben, Anna'))
+    anna.engine.notifyLocalChange()
+    await until(() => [...ben.host.files.get('Mit mir geteilt/Anna_F/Physik/Physik.fanote').bytes].join() === [...archive('Kraft, Ben, Anna')].join(), 'the owner edit reaches the recipient archive')
+    await anna.shares.remove(archiveId)
+    await until(() => !ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.fanote'), 'revoking removes the archive')
+  }
 
   // ── A create that timed out after the server made the account: the retry starts with cloud sync off, like a new account ──
   {
