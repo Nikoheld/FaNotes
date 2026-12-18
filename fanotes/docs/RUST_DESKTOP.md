@@ -83,4 +83,4 @@ Before testers: WP1, WP2 and WP7 merged; every existing desktop check green on t
 - Worktrees under `/srv/agents/fanotes/chats/rust-<wp>/repo`; `CARGO_TARGET_DIR=/srv/agents/fanotes/.cargo-target/<wp>`; `CARGO_BUILD_JOBS=2`; build under `nice`. The machine is shared (8 cores): prefer `cargo check` and `cargo test -p <crate>`; full Tauri builds run in the build container (WP2) or in CI.
 - WebKitGTK development files are not installed on the host and must not be installed there. Linux Tauri builds run in a container (`sudo docker`) or in CI.
 - Commits use the repository owner's identity and the session trailer; PRs are drafts into `feature/rust-desktop`.
-- Known failures on `main` that are not a package's job: `check-i18n-catalog` (settings strings), `check-share`, `check-recommendations` (release.yml assertion), the flaky Kanti+ commute E2E, and `check-tauri-channel-parity` (WP1 fixes it).
+- Known failures on `main` that are not a package's job: `check-i18n-catalog` (settings strings), `check-recommendations` (release.yml assertion), the flaky Kanti+ commute E2E, and `check-tauri-channel-parity` (WP1 fixes it).

@@ -1,5 +1,5 @@
 // groupNeuralTextLines: (1) a stroke of 200k points overflowed the call stack (Math.min(...xs));
-// (2) grouping was quadratic (16k strokes took 2 s on the main thread; now ~0.3 s);
+// (2) grouping was quadratic (16k strokes took 2 s on the main thread; now ~25 ms, near-linear via a vertical bucket index);
 // (3) the lines must stay bit-identical to the original implementation (golden hash taken from it).
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -38,9 +38,9 @@ try {
   const hash = createHash('sha1').update(JSON.stringify(out)).digest('hex')
   assert.equal(hash, '67e8c126d8c171983b812bad0a772aaa5b76ea57', 'lines identical to the original grouping')
 
-  // Tall enough for 16k strokes (60 a line, 45 px apart): with a shorter page most strokes lie below it and the
+  // Tall enough for 45k strokes (60 a line, 45 px apart): with a shorter page most strokes lie below it and the
   // timing measures off-page input, not a note.
-  const TH = 1700 * 8
+  const TH = 1700 * 20
   const page = (count) => {
     const strokes = []
     let x = 40
@@ -72,12 +72,12 @@ try {
     return best
   }
   time(500)
-  const small = time(4000)
-  const large = time(16000)
-  // The old code grew about 6x (and had a 2 s absolute time); today it is mildly superlinear (about 3x per doubling
-  // on this page), which the 100 ms slack covers.
-  assert.ok(large < small * 5.5 + 100, `16k strokes ${large.toFixed(0)} ms vs 4k ${small.toFixed(0)} ms`)
-  console.log(`neural line grouping: ok (4k ${small.toFixed(0)} ms, 16k ${large.toFixed(0)} ms)`)
+  const small = time(8000)
+  const large = time(32000)
+  // Linear growth is 4x for 4x the strokes (about 5x measured, with GC); the earlier mildly quadratic code was about
+  // 15x. 8x plus 50 ms of slack leaves a wide margin on a slow runner and still fails on any return of that growth.
+  assert.ok(large < small * 8 + 50, `32k strokes ${large.toFixed(0)} ms vs 8k ${small.toFixed(0)} ms`)
+  console.log(`neural line grouping: ok (8k ${small.toFixed(0)} ms, 32k ${large.toFixed(0)} ms)`)
 } finally {
   await server.close()
 }
