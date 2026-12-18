@@ -4805,10 +4805,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Desktop "Auswahl markieren" from an on-page selection; [nth] pins one occurrence of the quote. */
-    fun markPdfText(page: Int, quote: String, kind: String, nth: Int?) {
+    fun markPdfText(page: Int, anchor: ch.fasrv.fanotes.desk.PdfSelectionAnchor, kind: String, color: String?) {
         if (open.value?.kind != NoteKind.PDF) return
         val marks = readPdfMarks(markdown.value)
-        val next = addPdfMark(marks, page, quote, kind, nth)
+        val next = addPdfMark(marks, page, anchor.quote, kind, anchor.nth, color, anchor.pre, anchor.post)
         if (next != marks) {
             pdfMarkHistory().record(marks, next, session.undoStamp, android.os.SystemClock.uptimeMillis())
             updateMarkdown(writePdfMarks(markdown.value, next))
