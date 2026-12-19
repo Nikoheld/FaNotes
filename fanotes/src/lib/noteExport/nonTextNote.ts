@@ -60,6 +60,7 @@ export const exportPdfNoteBytes = async (
       snapshot,
       marks,
       pageText: text?.source,
+      pageTones: text?.tones,
       loadFont: rendererFontLoader,
       paperBackground: options.paperBackground,
       blankSidePages: options.blankSidePages !== false,

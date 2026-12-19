@@ -33,7 +33,7 @@ export class PageSurface implements InkResources {
     for (const op of ops) if (op) this.parts.push(op)
   }
 
-  gs(alpha: number, blend: 'Normal' | 'Multiply' = 'Normal') {
+  gs(alpha: number, blend: 'Normal' | 'Multiply' | 'Screen' = 'Normal') {
     const level = Math.round(Math.max(0, Math.min(1, alpha)) * 1000) / 1000
     const key = `${level}|${blend}`
     let name = this.states.get(key)
