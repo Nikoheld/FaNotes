@@ -232,6 +232,62 @@ class FanotePowerCutTest {
         assertEquals(setOf(note, text), second.notes())
     }
 
+    /**
+     * Normal saves, then the app is killed (every file is whole) around each write of session.json. A save replaces the
+     * file whatever it has in common with the one before: never a conflict copy, never a lost edit.
+     */
+    @Test
+    fun aKillAroundTheRecordOfANormalSaveKeepsTheSaveAndMakesNoCopy() {
+        val contents = openFanote(Files.readAllBytes(master.resolve(note))).readAll()
+        val old = contents.getValue(picture)
+        val saves = mapOf<String, Map<String, ByteArray?>>(
+            "only the end of the file" to mapOf(ENTRY_SIDE_PAGES to contents.getValue(ENTRY_SIDE_PAGES) + "\n".encodeToByteArray()),
+            "a picture with blocks of zeros" to mapOf(picture to old.copyOf().also { it.fill(0, 4_096, 12_288) }),
+            "the beginning of the one before" to mapOf(picture to old.copyOf(4_096), ink to contents.getValue(ink).copyOf(5_000)),
+            "a new picture" to mapOf("pictures/0f9a1c2e-1111-4222-8333-944455550000.png" to ByteArray(3) { 1 }),
+            "a removed picture" to mapOf(picture to null),
+        )
+        val failures = ArrayList<String>()
+        for ((what, change) in saves) for (kill in listOf("before the mark", "after the mark", "before the next mark", "before the record of a pack", "after a pack")) {
+            // Deleted and killed before anything says so: the file could as well be lost, so it comes back.
+            if (kill == "before the mark" && null in change.values) continue
+            check("$what, $kill", failures) {
+                val first = fixture()
+                val original = first.entries(note)
+                first.workspace.open(note)
+                val session = assertNotNull(first.workspace.sessionIfOpen(note))
+                val record = File(session.dir, "session.json")
+                fun save(values: Map<String, ByteArray?>) = values.forEach { (entry, bytes) ->
+                    val target = legacyPathOf(entry, "", "Alles", null)!!
+                    if (bytes == null) session.treeIo.delete(target) else session.treeIo.write(target, bytes)
+                }
+                Thread.sleep(5)
+                var left = record.readBytes()
+                if (kill == "before the next mark") {
+                    save(mapOf(picture to ByteArray(9_000) { 3 }))
+                    first.workspace.markEdited(session)
+                    left = record.readBytes()
+                    Thread.sleep(5)
+                }
+                save(change)
+                if (kill != "before the mark" && kill != "before the next mark") {
+                    first.workspace.markEdited(session)
+                    left = record.readBytes()
+                }
+                if (kill.endsWith("a pack")) assertIs<FanotePackResult.Written>(first.workspace.pack(note))
+                if (kill == "after a pack") left = record.readBytes()
+                record.writeBytes(left)
+                val second = restart(first)
+                second.workspace.recover()
+                assertEquals(setOf(note, text), second.notes())
+                val wanted = original + (if (kill == "before the next mark") mapOf(picture to ByteArray(9_000) { 3 }) + change else change).mapValues { it.value?.let(::sha256Hex) }
+                assertEquals(wanted.filterValues { it != null }, second.entries(note).toMap<String, String?>())
+                assertEquals(0, second.work.listFiles()!!.size)
+            }
+        }
+        assertEquals(emptyList(), failures)
+    }
+
     @Test
     fun contentNobodyCanExplainIsKeptBesideTheNote() {
         val first = fixture()
