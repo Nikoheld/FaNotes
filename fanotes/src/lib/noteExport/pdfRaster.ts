@@ -1,5 +1,6 @@
 /** PDF pages as PNG bytes (renderer only): the DOCX export puts one picture on each Word page. */
 import { openPdfDocument } from '../pdfDocument'
+import { readPdfPageTones } from '../pdfMarkPaint'
 
 export type RenderedPage = { png: Uint8Array; widthPt: number; heightPt: number; widthPx: number; heightPx: number }
 
@@ -47,6 +48,22 @@ export const openPdfTextSource = async (pdfBytes: Uint8Array) => {
       const content = await page.getTextContent()
       page.cleanup()
       return content.items.flatMap((item) => ('str' in item ? [{ str: item.str, transform: item.transform as number[], width: item.width, height: item.height }] : []))
+    },
+    /** Brightness of the page box without the page's own /Rotate, like the text items' coordinates. */
+    tones: async (number: number) => {
+      const page = await pdf.getPage(number)
+      const viewport = page.getViewport({ scale: 600 / Math.max(1, page.getViewport({ scale: 1, rotation: 0 }).width), rotation: 0 })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(viewport.width))
+      canvas.height = Math.max(1, Math.round(viewport.height))
+      try {
+        await page.render({ canvas, viewport, background: '#ffffff' }).promise
+        return readPdfPageTones([{ canvas }], viewport.height / viewport.width)
+      } finally {
+        canvas.width = 0
+        canvas.height = 0
+        page.cleanup()
+      }
     },
     close: () => task.destroy(),
   }
