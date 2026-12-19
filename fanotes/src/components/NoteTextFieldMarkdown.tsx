@@ -17,9 +17,10 @@ import {
   remarkNoteTextWikiLinks,
 } from '../lib/noteTextMarkdown'
 import { NoteTextPicture } from './NoteTextPicture'
+import { foldedLineRanges, recallHeadingFolds } from '../lib/headingFolds'
 import { vaultImageLine } from '../lib/vaultImages'
 import { rehypeNoteTextSource } from '../lib/noteTextCaret'
-import { blankNoteTextDetails, findNoteTextDetails, remarkNoteTextDetails } from '../lib/noteTextDetails'
+import { blankNoteTextDetails, findNoteTextDetails, remarkNoteTextDetails, remarkNoteTextFolds } from '../lib/noteTextDetails'
 
 type NoteTextFieldMarkdownProps = {
   text: string
@@ -28,6 +29,8 @@ type NoteTextFieldMarkdownProps = {
   onOpenLink: (href: string) => void
   /** The open note: local pictures are read next to it. Without it they stay their alt text. */
   notePath?: string
+  /** The box's folded headings, as folded in its editor. */
+  foldKey?: string
   /** The host opens links to notes and PDF pages (`[[…]]`, relative links) too. */
   vaultLinks?: boolean
 }
@@ -65,8 +68,9 @@ const keepFromSheet = (event: ReactPointerEvent<HTMLElement>) => {
   event.stopPropagation()
 }
 
-function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, notePath, vaultLinks = false }: NoteTextFieldMarkdownProps) {
+function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, notePath, foldKey, vaultLinks = false }: NoteTextFieldMarkdownProps) {
   const folds = findNoteTextDetails(text)
+  const folded = foldKey && text.includes('#') ? foldedLineRanges(text, recallHeadingFolds(foldKey)) : []
   const plugins = vaultLinks ? VAULT_LINK_REMARK_PLUGINS : REMARK_PLUGINS
   const components: Components = {
     // A collapsible block of the note: the header folds it, a click on its text opens the box for typing.
@@ -165,11 +169,11 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, notePath, v
     ),
   }
   return (
-    <ReactMarkdown remarkPlugins={folds.length ? [...plugins.slice(0, -1), remarkNoteTextDetails(folds), ...plugins.slice(-1)] : plugins} rehypePlugins={REHYPE_PLUGINS} components={components} skipHtml>
+    <ReactMarkdown remarkPlugins={folds.length || folded.length ? [...plugins.slice(0, -1), remarkNoteTextDetails(folds), ...plugins.slice(-1), remarkNoteTextFolds(folded)] : plugins} rehypePlugins={REHYPE_PLUGINS} components={components} skipHtml>
       {blankNoteTextDetails(text, folds)}
     </ReactMarkdown>
   )
 }
 
 /** Re-parses only when the text changes; callers pass callbacks that read current state. */
-export const NoteTextFieldMarkdown = memo(NoteTextFieldMarkdownView, (before, after) => before.text === after.text && before.vaultLinks === after.vaultLinks && before.notePath === after.notePath)
+export const NoteTextFieldMarkdown = memo(NoteTextFieldMarkdownView, (before, after) => before.text === after.text && before.vaultLinks === after.vaultLinks && before.notePath === after.notePath && before.foldKey === after.foldKey)

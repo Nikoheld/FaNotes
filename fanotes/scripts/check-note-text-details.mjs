@@ -32,6 +32,23 @@ try {
   assert.doesNotMatch(html, /&lt;details|&lt;summary/u, 'no tag shows as text')
   assert.ok(html.indexOf('Vor') < html.indexOf('<details') && html.indexOf('</details>') < html.indexOf('Nach'), 'it stands where it was written')
   assert.match(html, new RegExp(`data-md-from="${text.indexOf('Nach')}"`, 'u'), 'the text behind it keeps its offset (click to caret)')
+  // Folded headings: a box at rest and its export leave out what the editor's fold hides, and a note's folds follow a rename per box.
+  const folds = await server.ssrLoadModule('/src/lib/headingFolds.ts')
+  const store = new Map()
+  globalThis.localStorage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => { store.set(key, value) } }
+  const sections = '# Eins\nalpha\n\n- beta\n\n## Tief\ngamma\n\n# Zwei\ndelta'
+  const key = folds.boxHeadingFoldKey(folds.headingFoldKey('s', 'Ordner/Notiz.md'), 'box1')
+  const draw = (foldKey) => renderToStaticMarkup(createElement(NoteTextFieldMarkdown, { text: sections, foldKey, onToggleTask: () => {}, onOpenLink: () => {} }))
+  assert.equal(draw(key), draw(undefined), 'nothing folded: nothing changes')
+  folds.rememberHeadingFolds(key, folds.foldKeysForLines(sections, [1]))
+  const foldedHtml = draw(key)
+  for (const hidden of ['alpha', 'beta', 'Tief', 'gamma']) assert.ok(!foldedHtml.includes(hidden), `${hidden} is folded away`)
+  assert.ok(foldedHtml.includes('Zwei') && foldedHtml.includes('delta') && foldedHtml.includes('is-folded'), 'the next section stays, the folded heading is marked')
+  assert.equal(folds.textWithoutFolds(sections, folds.recallHeadingFolds(key)), '# Eins\n\n# Zwei\ndelta', 'the export leaves out the same lines')
+  folds.pruneHeadingFolds('s', new Set(['Ordner/Notiz.md']))
+  assert.equal(folds.recallHeadingFolds(key).length, 1, 'a fold of a box is kept while its note exists')
+  folds.remapHeadingFolds('s', 'Ordner', 'Neu')
+  assert.equal(folds.recallHeadingFolds(folds.boxHeadingFoldKey(folds.headingFoldKey('s', 'Neu/Notiz.md'), 'box1')).length, 1, 'and moves with it')
   console.log('note text details: ok')
 } finally {
   await server.close()

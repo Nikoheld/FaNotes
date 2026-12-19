@@ -1,7 +1,7 @@
 import { ViewPlugin, type EditorView, type ViewUpdate } from '@codemirror/view'
 
 /**
- * The table toolbar in a text box. In a note it sits above the table and is as wide as the table; a box may be narrow, zoomed or at
+ * The table toolbar and the find bar in a text box. In a note it sits above the table and is as wide as the table; a box may be narrow, zoomed or at
  * the edge of the sheet, where that cut the toolbar off or put it under the box's move grip. Here it goes where all of it can be
  * reached: above the table, else above the grip, else below the table, always inside the part of the sheet that is on screen.
  */
@@ -48,6 +48,15 @@ export const boxTableToolbar = ViewPlugin.fromClass(class {
       bottom: Math.min(sheet.bottom, shown?.bottom ?? window.innerHeight, window.innerHeight),
     }
     const grip = this.view.dom.closest('.note-text-field')?.querySelector('.note-text-field-move')?.getBoundingClientRect() ?? null
+    const bar = this.view.dom.querySelector<HTMLElement>('.cm-panels-top')
+    const editor = this.view.dom.getBoundingClientRect()
+    if (bar?.offsetWidth && editor.width) {
+      const zoom = editor.width / this.view.dom.offsetWidth
+      bar.style.maxWidth = `${Math.max(160, (bounds.right - bounds.left - GAP * 2) / zoom)}px`
+      const spot = tableToolbarSpot(editor, grip, { width: bar.offsetWidth * zoom, height: bar.offsetHeight * zoom }, bounds)
+      bar.style.left = `${(spot.left - editor.left) / zoom}px`
+      bar.style.top = `${(spot.top - editor.top) / zoom}px`
+    }
     for (const shell of this.view.dom.querySelectorAll<HTMLElement>('.cm-table-shell')) {
       const host = shell.querySelector<HTMLElement>('.cm-table-toolbar-host')
       const table = shell.getBoundingClientRect()

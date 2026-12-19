@@ -71,3 +71,18 @@ export function remarkNoteTextDetails(blocks: readonly NoteTextDetails[]) {
     })
   }
 }
+
+/** remark plugin, after the blank lines were added: leaves out the sections whose heading is folded and marks the heading. */
+export function remarkNoteTextFolds(folded: ReadonlyArray<{ heading: number; from: number; to: number }>) {
+  return () => (tree: MdRoot) => {
+    for (const range of folded) {
+      const at = tree.children.findIndex((child) => child.type === 'heading' && child.position?.start.line === range.heading)
+      if (at < 0) continue
+      let last = at
+      tree.children.forEach((child, index) => { if (index > at && child.position && child.position.start.line <= range.to) last = index })
+      const heading = tree.children[at] as { data?: { hProperties?: Record<string, unknown> } }
+      heading.data = { ...heading.data, hProperties: { ...heading.data?.hProperties, className: ['is-folded'] } }
+      tree.children.splice(at + 1, last - at)
+    }
+  }
+}

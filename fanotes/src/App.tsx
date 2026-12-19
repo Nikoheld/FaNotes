@@ -10511,6 +10511,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
                     noteKey={activeTab.path}
+                    foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)}
                     focusId={textFieldFocusId}
                     settings={settings}
                     onPlace={placeTextFieldAt}

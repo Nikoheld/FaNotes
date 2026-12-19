@@ -68,7 +68,7 @@ import {
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
 import { listTabCommand } from '../lib/listIndent'
 import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
-import { closeSearchPanel, highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
+import { closeSearchPanel, openSearchPanel, highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
 import { boxTableToolbar } from '../lib/boxTableToolbar'
 import { cachedVaultImageUrl, imageCacheKey, readVaultImageUrl, rememberImageUrl, vaultImageLine } from '../lib/vaultImages'
@@ -239,8 +239,8 @@ export type MarkdownEditorProps = {
   onOpenLink?: (href: string) => void
   /**
    * A text box on a sheet or PDF page (components/NoteTextFieldEditor.tsx): the same editor with the same live preview, tables,
-   * lists, math, links, spelling and undo, without what only a whole note has (heading folds, line numbers, the remembered caret,
-   * the sheet's scroll anchoring, the find bar, ink anchors). Fixed when the editor mounts.
+   * lists, math, links, spelling and undo, without what only a whole note has (line numbers, the remembered caret, the
+   * sheet's scroll anchoring, ink anchors, study blocks). Fixed when the editor mounts.
    */
   embedded?: {
     /** Escape leaves the box (an open find panel closes first). */
@@ -2210,7 +2210,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     ])
 
     // Heading folds: restored once the document has text, saved (debounced) when a fold or the text changes.
-    const foldPath = box ? undefined : foldKeyRef.current
+    const foldPath = foldKeyRef.current
     const storedFolds = foldPath ? recallHeadingFolds(foldPath) : []
     let foldsReady = !storedFolds.length
     let foldTimer: number | null = null
@@ -2255,7 +2255,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         // The paper scroller (not .cm-scroller) pans the sheet. "Fixed" gutters
         // are `position: sticky; left: 0` and would ride over the first glyphs
         // (82% white) whenever the zoomed sheet is scrolled sideways.
-        box ? [] : [gutters({ fixed: false }), foldGutter()],
+        [gutters({ fixed: false }), foldGutter()],
         drawSelection(),
         caretRest,
         box ? [] : selectionDragAutoScroll,
@@ -2270,8 +2270,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         crosshairCursor(),
         highlightActiveLine(),
         highlightSelectionMatches(),
-        // A box is a few lines: the sheet's find searches it, and a find panel inside it would only cover the text.
-        box ? [] : search({ top: true, createPanel: createEditorFindPanel }),
+        // In a box the bar floats clear of it (lib/boxTableToolbar.ts).
+        search({ top: true, createPanel: createEditorFindPanel }),
         markdown({ extensions: noteMarkdownExtensions }),
         compartments.marks.of(showMarksFacet.of(Boolean(settings.showFormattingMarks))),
         wordEditingState(),
@@ -2355,9 +2355,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           { key: 'Shift-Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return listTabCommand(true)(target) } },
           ...closeBracketsKeymap,
           ...editorDefaultKeymap,
-          ...(box ? [] : [{ key: 'Mod-h', preventDefault: true, run: openFindAndReplace }, ...editorSearchKeymap]),
+          // On a PDF page Ctrl+F stays the find of the whole PDF note, which searches its boxes too.
+          ...(box ? [{ key: 'Mod-f', run: (target: EditorView) => !target.dom.closest('.pdf-note-page') && openSearchPanel(target) }] : []),
+          { key: 'Mod-h', preventDefault: true, run: openFindAndReplace },
+          ...editorSearchKeymap.filter((binding) => !box || binding.key !== 'Mod-f'),
           ...historyKeymap,
-          ...(box ? [] : foldKeymap),
+          ...foldKeymap,
           ...completionKeymap,
         ]),
         compartments.appearance.of(editorAppearance(settings, dark, paperMode)),
@@ -2401,7 +2404,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
               if (update.docChanged) window.setTimeout(applyStoredFolds, 0)
             } else if (update.docChanged || update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(foldEffect) || effect.is(unfoldEffect)))) {
               if (foldTimer !== null) window.clearTimeout(foldTimer)
-              foldTimer = window.setTimeout(persistFolds, 400)
+              // A box draws its folds itself when it is left: they are stored by then.
+              if (box && !update.docChanged) persistFolds()
+              else foldTimer = window.setTimeout(persistFolds, 400)
             }
           }
           if (update.docChanged && !syncingExternalContent.current) {

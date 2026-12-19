@@ -5,6 +5,7 @@
  */
 import type { NoteTextField } from '../noteTextField'
 import type { SheetField, SheetImage, SheetText } from './inkPdf'
+import { recallHeadingFolds, textWithoutFolds } from '../headingFolds'
 import { formBoxPx, type FormBoxPx } from '../pdfForm/fit'
 import type { WorksheetExportItem } from './worksheetExport'
 
@@ -48,6 +49,7 @@ export const captureTextFields = (
     const id = area?.getAttribute('data-note-text-field')
     const field = id ? fields.find((item) => item.id === id) : undefined
     if (!area || !field || !field.text.trim()) continue
+    const text = element.dataset.foldKey ? textWithoutFolds(field.text, recallHeadingFolds(element.dataset.foldKey)) : field.text
     const rect = relative(element.getBoundingClientRect(), paperRect, zoom)
     if (!(rect.width > 0)) continue
     const fontSize = Number.parseFloat(getComputedStyle(area).fontSize) || field.fontSize
@@ -64,7 +66,7 @@ export const captureTextFields = (
       fontSize,
       color: field.color,
       bold: field.bold,
-      text: field.text,
+      text,
       page: field.page,
       // Where the box is painted: a side box shown on its PDF page (no side pages) exports there.
       ...(element.dataset.side ? { side: true } : {}),

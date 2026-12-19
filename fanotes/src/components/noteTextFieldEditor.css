@@ -44,6 +44,10 @@
 .unified-paper .note-text-field-editor .cm-placeholder { color: #747887; }
 /* Placed by lib/boxTableToolbar.ts: inside the visible sheet, clear of the box's move grip, one row where there is room. */
 .note-text-field-editor .cm-table-toolbar-host { position: absolute; z-index: 9; bottom: auto; width: max-content; margin: 0; }
+.note-text-field-editor .markdown-editor .cm-panels.cm-panels-top { right: auto; width: 460px; height: auto; padding: 0; font-size: 14px; font-weight: 400; line-height: 1.35; }
+/* The fold arrows stand left of the box, so the text does not move when the box opens. */
+.unified-paper .note-text-field-editor .markdown-editor .cm-gutters { position: absolute; right: 100%; top: 0; min-height: 0; padding: 0 .5em 0 0; }
+.note-text-field-render .is-folded::after { content: ' …'; opacity: .6; }
 /* A collapsible block of a box at rest, like the one in the editor. */
 .note-text-md-details { margin: .7em 0; border: 1px solid var(--border-strong); border-radius: 10px; }
 .note-text-md-details > summary { padding: .5em .9em; font-weight: 700; cursor: pointer; }

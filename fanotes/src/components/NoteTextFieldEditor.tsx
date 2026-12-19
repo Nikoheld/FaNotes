@@ -11,6 +11,8 @@ export type NoteTextFieldEditorProps = {
   settings: MarkdownEditorSettings
   /** The open note: relative pictures resolve against its folder. */
   notePath: string
+  /** Folded headings are remembered under it, on this device. */
+  foldKey?: string
   /** Undo history key: kept while the box is not being edited. */
   historyKey: string
   /** Where the caret goes when the editor opens. */
@@ -27,7 +29,7 @@ export type NoteTextFieldEditorProps = {
  * The editor of the one text box being edited: the same CodeMirror editor as a note (live preview, tables, lists, math, links,
  * spelling, autocorrect, undo, Word-like keys), built when the box takes the keyboard and destroyed when it lets go.
  */
-export function NoteTextFieldEditor({ id, text, settings, notePath, historyKey, caret, table, onChange, onEscape, onOpenLink }: NoteTextFieldEditorProps) {
+export function NoteTextFieldEditor({ id, text, settings, notePath, foldKey, historyKey, caret, table, onChange, onEscape, onOpenLink }: NoteTextFieldEditorProps) {
   const handle = useRef<MarkdownEditorHandle>(null)
   // The toolbar of the sheet formats the box through this handle while it is being edited.
   useEffect(() => (handle.current ? registerNoteTextFieldEditor(id, handle.current) : undefined), [id])
@@ -44,6 +46,7 @@ export function NoteTextFieldEditor({ id, text, settings, notePath, historyKey, 
       settings={{ ...settings, showLineNumbers: false }}
       paperMode
       notePath={notePath}
+      foldKey={foldKey}
       onOpenLink={onOpenLink}
       ariaLabel={uiText('Textfeld', 'Text field')}
       embedded={{ onEscape: () => escape.current(), caret, table, historyKey, maxChars: NOTE_TEXT_FIELD_MAX_CHARS, placeholder: uiText('Text eingeben …', 'Type here …') }}

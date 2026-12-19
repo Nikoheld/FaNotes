@@ -30,6 +30,7 @@ import { readUsedSheetZoom } from '../lib/paperView'
 import { paperPagesSized, watchNoteEdits, watchPaperPages } from '../lib/watchPaperPages'
 import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
 import { SHEET_SECTION_TEXT_FIELDS_EVENT, sectionHiddenTextFields } from '../lib/sheetImage'
+import { boxHeadingFoldKey } from '../lib/headingFolds'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
@@ -81,6 +82,8 @@ type NoteTextFieldLayerProps = {
   layoutReady?: boolean
   /** Identifies the open note; the settled basis of one open never carries over to another note. */
   noteKey?: string
+  /** Key of the note's folded headings (lib/headingFolds.ts); each box keeps its own under it. */
+  foldKey?: string
   /** The note has a handwriting page: the sheet is final once the ink board gave it that page. */
   inkPage?: boolean
   /** The note editor's settings: the box being edited is that editor (spelling, autocorrect, theme). */
@@ -286,6 +289,7 @@ export function NoteTextFieldLayer({
   sidePages,
   layoutReady = true,
   noteKey,
+  foldKey,
   inkPage = false,
   focusId,
   settings,
@@ -1064,6 +1068,7 @@ export function NoteTextFieldLayer({
           <div
             key={field.id}
             data-side={position?.side || undefined}
+            data-fold-key={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
             className={`note-text-field ${selected ? 'is-selected' : ''} ${empty ? 'is-empty' : ''} ${rendered ? 'is-rendered' : ''}`}
             style={style}
             onFocus={(event) => {
@@ -1113,6 +1118,7 @@ export function NoteTextFieldLayer({
                   settings={settings}
                   notePath={noteKey ?? ''}
                   historyKey={`${noteKey ?? ''}#${field.id}`}
+                  foldKey={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
                   caret={entry?.id === field.id ? entry.caret : 'end'}
                   table={entry?.id === field.id ? entry.table : undefined}
                   onChange={reportText}
@@ -1169,6 +1175,7 @@ export function NoteTextFieldLayer({
                   onToggleTask={(line) => toggleTask(field.id, line)}
                   onOpenLink={openLink}
                   notePath={noteKey}
+                  foldKey={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
                   vaultLinks={Boolean(onOpenLink)}
                 />
               </div>
