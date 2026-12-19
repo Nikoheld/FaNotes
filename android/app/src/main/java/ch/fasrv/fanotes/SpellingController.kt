@@ -108,7 +108,7 @@ class SpellingController(private val view: EditText) {
                 SpellingBundle.warm()
                 val result = runCatching {
                     checkNoteSpelling(text, cursors, dictionaries, accepted)
-                }.getOrNull() ?: return@execute
+                }.onFailure { android.util.Log.e("FaNotes", "spell check failed", it) }.getOrNull() ?: return@execute
                 handler.post {
                     if (current != token) return@post
                     errors = result.errors

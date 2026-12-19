@@ -47,6 +47,12 @@ try {
   for (const editing of ['insert-date', 'insert-date-time', 'duplicate-note', 'toggle-task', 'new-note', 'new-folder', 'daily', 'export-note', 'text-field', 'note-link', 'copy-wiki-link', 'import-story', 'unknown-new-command']) {
     assert.equal(appBridge.addonMayRunAppCommand(editing), false, `${editing} stays blocked`)
   }
+  // The daily note is gone: an add-on that still asks for it gets a clear error (not a crash, not "permission denied").
+  const removedBridge = appBridge.createAppAddonBridge({ language: () => 'de', paletteActions: () => [] })
+  for (const gone of ['daily', 'daily-previous', 'daily-next']) {
+    await assert.rejects(() => removedBridge.commands.execute(gone, {}), (error) => error.code === 'E_NO_COMMAND' && /nicht mehr verfügbar/u.test(error.message), `${gone} answers "no longer available"`)
+  }
+  assert.equal('dailyNotesFolder' in appBridge.safeSettingsView({ dailyNotesFolder: 'Tagesnotizen', defaultFolder: 'Inbox' }), false)
   for (const view of ['search', 'quick-open', 'calendar', 'nav-back', 'sidebar']) assert.equal(appBridge.addonMayRunAppCommand(view), true, `${view} is allowed`)
   assert.ok(good.warnings.some((w) => w.includes('nope')))
 

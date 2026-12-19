@@ -21,8 +21,6 @@ for (const token of [
   'Tag hinzufügen',
   'Tag entfernen',
   '<PaperStylePicker',
-  'Vorherige Tagesnotiz',
-  'Nächste Tagesnotiz',
   'Seitenleiste einblenden',
   'Update bereit',
   'Jetzt speichern',

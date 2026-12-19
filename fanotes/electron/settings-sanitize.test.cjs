@@ -76,3 +76,11 @@ test('the turn snap zone keeps Aus/1/3/6 degrees and an unknown value falls back
   for (const value of [0, 1, 3, 6]) assert.equal(sanitizeSettings({ turnSnapDegrees: value }, { turnSnapDegrees: 1 }).turnSnapDegrees, value)
   for (const value of [2, 2.5, 7, -1, '3', null, true]) assert.equal(sanitizeSettings({ turnSnapDegrees: value }, {}, { turnSnapDegrees: 1 }).turnSnapDegrees, 1, String(value))
 })
+
+test('settings saved before the daily note was removed still load: the old folder key is dropped, the rest is kept', () => {
+  const loaded = sanitizeSettings({ dailyNotesFolder: 'Tagesnotizen', defaultFolder: 'Eingang', dateFormat: 'DD.MM.YYYY' })
+  assert.equal('dailyNotesFolder' in SETTINGS_SCHEMA, false)
+  assert.equal('dailyNotesFolder' in loaded, false)
+  assert.equal(loaded.defaultFolder, 'Eingang')
+  assert.equal(loaded.dateFormat, 'DD.MM.YYYY')
+})

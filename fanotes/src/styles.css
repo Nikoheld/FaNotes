@@ -1431,8 +1431,6 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .paper-picker__menu strong { display: block; font-size: 12px; }
 .paper-picker__menu small { display: block; color: var(--text-muted); font-size: 12px; }
 .note-tag { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: var(--text-soft); font-size: 12px; cursor: pointer; }
-.daily-nav { display: inline-flex; align-items: center; gap: 2px; flex: none; }
-.daily-nav button { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text-soft); cursor: pointer; }
 .note-tags-menu { position: relative; flex: none; }
 .note-tags-popover {
   position: absolute; z-index: 40; right: 0; top: calc(100% + 6px); width: 280px; padding: 8px;
@@ -1441,7 +1439,6 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   box-shadow: 0 16px 40px rgba(0,0,0,.32);
 }
 .note-tags-popover .note-tags { flex-wrap: wrap; }
-.daily-nav button:hover { color: var(--text); border-color: var(--border-strong); }
 .note-tags input { width: 120px; height: 22px; padding: 0 7px; border: 1px dashed var(--border); border-radius: 999px; background: transparent; color: var(--text); font-size: 12px; }
 @media print {
   html.is-printing .ribbon,
@@ -4764,7 +4761,6 @@ label.cal-icon { position: relative; }
 }
 .editor-toolbar.is-vertical .toolbar-end > *,
 .editor-toolbar.is-vertical .toolbar-end .toolbar-group { flex-direction: column; align-items: center; }
-.editor-toolbar.is-vertical .daily-nav { flex-direction: column; }
 .editor-toolbar.is-vertical .note-link-styles { flex-direction: column; height: auto; margin: 2px 0; }
 .editor-toolbar.is-vertical .note-link-styles button { width: 22px; height: 20px; }
 .editor-toolbar.is-vertical .note-link-styles button.is-symbol-text { width: 22px; height: 26px; flex-direction: column; gap: 0; }
@@ -6086,3 +6082,26 @@ body .lw-draw-notice.is-brief, body .lw-draw-notice.is-brief.is-viewport-chrome 
 }
 .lw-draw-notice.is-brief > button { display: none; }
 .lw-draw-notice.is-brief > svg { width: 13px; height: 13px; flex: none; color: var(--accent-readable, var(--accent)); }
+
+.lw-conversion-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.lw-conversion-progress span { flex: 1; }
+.lw-conversion-progress b { color: var(--text); font-variant-numeric: tabular-nums; }
+.lw-conversion-progress button {
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--panel-strong);
+  color: var(--text);
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}

@@ -9,12 +9,20 @@
 //
 // Every argument is a fixed constant or a validated model id. The prompt travels over stdin and is never part of a
 // command line or a shell string.
+//
+// Pictures, checked 2026-12-18 with Claude Code 2.1.353 and Codex CLI 0.178 against a local test server:
+//   claude: `--input-format stream-json` takes a user message with an image block on stdin, like the Messages API.
+//   codex:  `exec -i <file>` ("Optional image(s) to attach to the initial prompt").
+//   gemini: `@file` in the prompt, which headless mode resolves before the first request; read_file supports images
+//           (docs/tools/file-system.md and nonInteractiveCli.ts of google-gemini/gemini-cli).
+// The picture file lives in the private temp folder of the run, which is removed afterwards.
 
 const { spawn: nodeSpawn } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { AiError } = require('./aiErrors.mjs')
+const { parseImage } = require('./aiProviders.mjs')
 
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 180_000
@@ -170,14 +178,30 @@ function promptFromMessages(messages) {
   return system ? `<instructions>\n${system}\n</instructions>\n\n${body}` : body
 }
 
-/** Per-CLI command line and output parser. No tools, no session on disk, read-only. */
-function commandFor(provider, model, outputFile) {
+/** The `result` event of a stream-json run (one JSON document per line). */
+function claudeStreamResult(stdout) {
+  for (const line of stdout.split('\n').reverse()) {
+    let event
+    try { event = JSON.parse(line) } catch { continue }
+    if (event?.type === 'result') return event
+  }
+  return null
+}
+
+/** Stdin for Claude Code with pictures: one user message of the Messages API. */
+const claudeImageInput = (prompt, images) => `${JSON.stringify({ type: 'user', message: { role: 'user', content: [
+  ...images.map((image) => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } })),
+  { type: 'text', text: prompt },
+] } })}\n`
+
+/** Per-CLI command line and output parser. No tools, no session on disk, read-only. `imageFiles` are names inside the run's own folder. */
+function commandFor(provider, model, outputFile, imageFiles = []) {
   const chosen = safeModel(model)
   if (provider === 'claudecli') {
     return {
-      args: ['-p', '--output-format', 'json', '--tools', '', '--no-session-persistence', '--disable-slash-commands', ...(chosen ? ['--model', chosen] : [])],
+      args: ['-p', ...(imageFiles.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--tools', '', '--no-session-persistence', '--disable-slash-commands', ...(chosen ? ['--model', chosen] : [])],
       parse: ({ stdout }) => {
-        const data = JSON.parse(stdout)
+        const data = imageFiles.length ? claudeStreamResult(stdout) : JSON.parse(stdout)
         if (data?.is_error) return { error: String(data.result ?? '') }
         return { text: typeof data?.result === 'string' ? data.result : '', usage: data?.usage }
       },
@@ -185,13 +209,13 @@ function commandFor(provider, model, outputFile) {
   }
   if (provider === 'codexcli') {
     return {
-      args: ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '--color', 'never', '-c', 'features.shell_tool=false', ...(chosen ? ['-m', chosen] : []), '-o', outputFile, '-'],
+      args: ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '--color', 'never', '-c', 'features.shell_tool=false', ...(chosen ? ['-m', chosen] : []), ...imageFiles.flatMap((file) => ['-i', file]), '-o', outputFile, '-'],
       parse: () => ({ text: fs.readFileSync(outputFile, 'utf8') }),
     }
   }
   return {
     // The instruction is a constant: the real prompt is appended from stdin by the CLI.
-    args: ['-p', 'Follow the instructions given on stdin.', '--output-format', 'json', ...(chosen ? ['-m', chosen] : [])],
+    args: ['-p', ['Follow the instructions given on stdin.', ...imageFiles.map((file) => `@${file}`)].join(' '), '--output-format', 'json', ...(chosen ? ['-m', chosen] : [])],
     parse: ({ stdout }) => {
       const data = JSON.parse(stdout.slice(stdout.indexOf('{')))
       if (data?.error) return { error: String(data.error?.message ?? data.error) }
@@ -202,7 +226,7 @@ function commandFor(provider, model, outputFile) {
 
 /**
  * One chat turn through the CLI. Returns the same shape as providers.chat.
- * `request.messages` follow the shared chat format; images are not supported by the CLIs and are ignored.
+ * `request.messages` follow the shared chat format, pictures included.
  */
 async function chatWithCli(connection, request, hooks = {}, rawDeps) {
   const deps = withDeps(rawDeps)
@@ -212,9 +236,13 @@ async function chatWithCli(connection, request, hooks = {}, rawDeps) {
   if (!file) throw new AiError('cliMissing', provider)
   const workDir = fs.mkdtempSync(path.join(deps.tmpdir, 'fanotes-cli-'))
   try {
-    const command = commandFor(provider, connection.model, path.join(workDir, 'answer.txt'))
+    const images = request.messages.flatMap((message) => (Array.isArray(message.images) ? message.images : [])).map(parseImage)
+    const imageFiles = images.map((image, index) => `picture-${index + 1}.${image.mediaType === 'image/jpeg' ? 'jpg' : image.mediaType.slice(6)}`)
+    if (provider !== 'claudecli') images.forEach((image, index) => fs.writeFileSync(path.join(workDir, imageFiles[index]), Buffer.from(image.data, 'base64'), { mode: 0o600 }))
+    const command = commandFor(provider, connection.model, path.join(workDir, 'answer.txt'), imageFiles)
+    const prompt = promptFromMessages(request.messages)
     hooks.onStatus?.('generating')
-    const result = await runProcess(file, command.args, { stdin: promptFromMessages(request.messages), cwd: workDir, signal: hooks.signal, timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS, provider }, deps)
+    const result = await runProcess(file, command.args, { stdin: images.length && provider === 'claudecli' ? claudeImageInput(prompt, images) : prompt, cwd: workDir, signal: hooks.signal, timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS, provider }, deps)
     let parsed
     try { parsed = result.code === 0 ? command.parse(result) : null } catch { parsed = null }
     if (!parsed || parsed.error !== undefined) throw classifyCliFailure(`${parsed?.error ?? ''}\n${result.stderr}\n${result.stdout.slice(0, 2000)}`, provider)
