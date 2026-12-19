@@ -364,8 +364,6 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     }
     try {
       newRound()
-      // What cannot be recorded is not done: after such trouble the first step is to see whether there is room again.
-      if (guard.trouble()?.kind.startsWith('state-')) inState(probeState)(state.bytes() + 64 * 1024)
       clock.tick()
       await look()
       deletions.looked()
@@ -376,6 +374,8 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       const missing = tracker.missingCount() > deletions.summary().held || deletions.pending()
       const due = force || conversion || missing || changedHere() || !lastCycle || performance.now() - lastCycle >= config.remoteSeconds * 1000
       if (due && !stopping) {
+        // What cannot be recorded is not done.
+        try { await probeState(config.stateDir, state.bytes() * 2 + 1024 * 1024) } catch (error) { throw stateTrouble(error) }
         publish()
         if (!settle(await runCycle())) lastCycle = 0
         else if (conversion && !stopping) {

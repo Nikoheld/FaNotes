@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { UserError } from './errors.mjs'
 
@@ -58,13 +59,23 @@ export const writeJson = (stateDir, name, value) => {
   try { fs.fsyncSync(directory) } finally { fs.closeSync(directory) }
 }
 
-/** Fails when nothing of this size can be stored in the state directory. */
-export const probeState = (stateDir, bytes = 4096) => {
-  const target = path.join(stateDir, `probe.${process.pid}.tmp`)
-  try {
-    const handle = fs.openSync(target, 'w', 0o600)
-    try { fs.writeFileSync(handle, Buffer.alloc(bytes, 1)); fs.fsyncSync(handle) } finally { fs.closeSync(handle) }
-  } finally { fs.rmSync(target, { force: true }) }
+/**
+ * Fails when nothing can be stored in the state directory or in `sync/`, where the engine keeps its state, or when less
+ * than `room` bytes are free. The files written are small, since this runs before every cycle.
+ */
+export const probeState = async (stateDir, room = 0) => {
+  const { blocks, bavail, bsize } = await fsp.statfs(stateDir)
+  if (blocks && bavail * bsize < room) throw Object.assign(new Error('No room for the state.'), { code: 'ENOSPC' })
+  for (const directory of [stateDir, path.join(stateDir, 'sync')]) {
+    const target = path.join(directory, 'probe.tmp')
+    let handle
+    try { handle = await fsp.open(target, 'w', 0o600) } catch (error) {
+      // Not signed in yet: the engine makes it.
+      if (error.code === 'ENOENT' && directory !== stateDir) continue
+      throw error
+    }
+    try { await handle.writeFile(Buffer.alloc(4096, 1)); await handle.sync() } finally { await handle.close(); await fsp.rm(target, { force: true }) }
+  }
 }
 
 export const readJson = (stateDir, name) => {

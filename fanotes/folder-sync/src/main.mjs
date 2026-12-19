@@ -159,7 +159,7 @@ const status = async (config, flags) => {
   const running = await isRunning(config)
   const value = readJson(config.stateDir, 'status.json')
   // The service cannot write this down by itself when the disk is full.
-  try { probeState(config.stateDir) } catch (error) { if (value) Object.assign(value, { state: 'paused', reason: stateTrouble(error).kind ?? 'state-not-writable' }) }
+  try { await probeState(config.stateDir) } catch (error) { if (value) Object.assign(value, { state: 'paused', reason: stateTrouble(error).kind ?? 'state-not-writable' }) }
   if (flags.has('--json')) print(JSON.stringify({ running, ...value }, null, 2))
   else if (!value) print(running ? 'The service is starting.' : 'The service has not run yet.')
   else {

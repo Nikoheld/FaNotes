@@ -15,6 +15,27 @@ export const real = { ...fsp }
 export const PASSWORD = 'korrektes pferd batterie'
 export const scratch = fs.mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanotes-folder-sync-'))
 process.on('exit', () => fs.rmSync(scratch, { recursive: true, force: true }))
+
+// FOLDER_SYNC_FOLDERS=<directory>: the synced folders go there, for example to a throwaway folder on a real share;
+// everything else stays in the local temp directory. There the time of a file still changes for seconds after it was
+// written, so a look waits until the last write of the checks is FOLDER_SYNC_REST_MS (4500) ago.
+const PLACE = process.env.FOLDER_SYNC_FOLDERS
+export const onShare = Boolean(PLACE)
+const folders = onShare ? fs.mkdtempSync(path.join(path.resolve(PLACE), 'fanotes-folder-sync-')) : scratch
+export const placeFor = (name) => path.join(folders, name)
+const REST_MS = Number(process.env.FOLDER_SYNC_REST_MS || 4500)
+let lastWrite = -Infinity
+if (onShare) {
+  for (const op of ['writeFileSync', 'renameSync', 'rmSync', 'mkdirSync', 'utimesSync', 'symlinkSync']) {
+    const original = fs[op]
+    fs[op] = (...args) => {
+      try { return original(...args) } finally { if (args.some((arg) => typeof arg === 'string' && arg.startsWith(`${folders}/`))) lastWrite = performance.now() }
+    }
+  }
+  process.on('exit', () => fs.rmSync(folders, { recursive: true, force: true }))
+}
+/** Until the files the checks wrote to the share have come to rest. */
+const rest = async () => { for (let left; (left = lastWrite + REST_MS - performance.now()) > 0;) await new Promise((resolve) => { setTimeout(resolve, left) }) }
 export const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 // ── Faults in the service's file calls ─────────────────────────────────────────────────────────────────────────────
@@ -169,8 +190,9 @@ export const signIn = async (folder, stateDir, username) => {
  * and state. Its `turns(n)` are looks far enough apart for a file to count as settled.
  */
 export const makeFolder = async (account, { config: extra = {}, importer = null, signIn: withSignIn = true, unprotected = null, folder: givenFolder = null, adopt = false, longWaitMs = 100, pdfWaitMs } = {}) => {
-  const root = path.join(scratch, `nas-${counter += 1}`)
-  const folder = givenFolder ?? path.join(root, 'notes')
+  const name = `nas-${counter += 1}`
+  const root = path.join(scratch, name)
+  const folder = givenFolder ?? path.join(placeFor(name), 'notes')
   fs.mkdirSync(folder, { recursive: true })
   const mounts = { type: 'cifs', mounted: true }
   const readMounts = async () => `1 0 8:1 / / rw - ext4 /dev/root rw\n${mounts.mounted ? `2 1 0:50 / ${folder} rw shared:1 - ${mounts.type} //server/share rw\n` : ''}`
@@ -184,7 +206,10 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
   if (withSignIn) await signIn(folder, config.stateDir, account.username)
   const logs = []
   const bench = {
-    ...files(folder), root, folder, config, mounts, logs,
+    ...files(folder), root, folder,
+    /** Beside the folder, on the same file system. */
+    beside: (other) => path.join(path.dirname(folder), other),
+    config, mounts, logs,
     current: null, context: null,
     /** How far the service's clock is ahead. */
     clockAhead: 0,
@@ -207,7 +232,10 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
       await world.run(context, () => service.begin())
       return service
     },
-    turn: (force = true) => world.run(bench.context, () => bench.current.turn(force)),
+    async turn(force = true) {
+      if (onShare) await rest()
+      return world.run(bench.context, () => bench.current.turn(force))
+    },
     async turns(count = 2) { for (let index = 0; index < count; index += 1) { await bench.turn(); await sleep(35) } return bench.state() },
     state: () => { const { state, reason } = bench.current.status; return reason ? `${state}:${reason}` : state },
     statusFile: () => JSON.parse(fs.readFileSync(path.join(config.stateDir, 'status.json'), 'utf8')),

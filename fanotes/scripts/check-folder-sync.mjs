@@ -3,6 +3,7 @@
 // Run: node scripts/check-folder-sync.mjs [--only <text>] [--unprotected guard|limit|all] [--large]
 //   --unprotected   takes one protection out, to show that the checks for it fail without it
 //   --large         only the big folder: 20100 files, 1 GB, memory and the cost of a look (takes minutes, not in CI)
+// FOLDER_SYNC_FOLDERS=<directory>: the synced folders go there, for a run on a real share (much slower).
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:net'
@@ -30,7 +31,7 @@ if (!only && !part && !large) {
   console.log(`folder sync: ${codes.every((code) => code === 0) ? 'all checks passed' : 'FAILED'} (${Math.round((Date.now() - started) / 1000)} s)`)
   process.exit(codes.every((code) => code === 0) ? 0 : 1)
 }
-const { buildCommand, convertAccount, makeAccount, makeDesktop, makeFolder, ORIGIN, PASSWORD, requests, scratch, signIn, sleep, sync, world } = await import('./lib/folder-sync-harness.mjs')
+const { buildCommand, convertAccount, makeAccount, makeDesktop, makeFolder, onShare, ORIGIN, PASSWORD, placeFor, requests, scratch, signIn, sleep, sync, world } = await import('./lib/folder-sync-harness.mjs')
 
 const results = { passed: 0, failed: [] }
 let position = 0
@@ -51,7 +52,7 @@ const folderOf = (account, options = {}) => makeFolder(account, { unprotected, .
 /** Names in the account, as the desktop has them after a sync. */
 const inAccount = async (account) => { await account.desktop.sync(); return account.desktop.list() }
 /** Turns until `test` holds. Files that were not ready are only looked at again after a pause. */
-const until = async (nas, test, what) => { for (const end = Date.now() + 15_000; Date.now() < end;) { if (await test()) return; await nas.turns(1) } assert.fail(what) }
+const until = async (nas, test, what) => { for (const end = Date.now() + (onShare ? 120_000 : 15_000); Date.now() < end;) { if (await test()) return; await nas.turns(1) } assert.fail(what) }
 const fill = (place, count, prefix = 'notes') => { for (let index = 0; index < count; index += 1) place.write(`${prefix}/n${index}.md`, `# Note ${index}\n\nText ${index}\n`) }
 const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 
@@ -235,12 +236,12 @@ await check('the folder comes back empty, or without the marker, or as another o
   assert.equal(await nas.turns(2), 'paused:wrong-file-system')
   nas.mounts.type = 'cifs'
   // Everything is there but the marker.
-  fs.renameSync(path.join(nas.folder, sync.MARKER_PATH), path.join(nas.root, 'marker'))
+  fs.renameSync(path.join(nas.folder, sync.MARKER_PATH), nas.beside('marker'))
   nas.write('notes/n1.md', '# Note 1\n\nedited meanwhile\n')
   assert.equal(await nas.turns(3), 'paused:marker-missing')
   await untouched(nas, 'no marker')
   assert.ok(!shared.desktop.read('notes/n1.md').includes('meanwhile'))
-  fs.renameSync(path.join(nas.root, 'marker'), path.join(nas.folder, sync.MARKER_PATH))
+  fs.renameSync(nas.beside('marker'), path.join(nas.folder, sync.MARKER_PATH))
   assert.equal(await nas.turns(2), 'ok')
   await shared.desktop.sync()
   assert.ok(shared.desktop.read('notes/n1.md').includes('meanwhile'))
@@ -943,7 +944,7 @@ await check('names that cannot sync are counted', async () => {
   await convertAccount(converted)
   const nas = await folderOf(converted, { importer: anyImporter() })
   const pdf = `%PDF-1.4\n${'x'.repeat(3000)}\n%%EOF\n`
-  const names = ['Scan 12:30.pdf', 'x.pdf.', 'CON.pdf', 'what?.pdf', 'dir:1/note.md', 'a\\b.pdf']
+  const names = ['Scan 12:30.pdf', 'x.pdf.', 'CON.pdf', 'what?.pdf', 'dir:1/note.md', ...(onShare ? [] : ['a\\b.pdf'])]
   for (const name of [...names, 'good.bin']) nas.write(name, pdf, Date.now() - 60_000)
   await nas.turns(6)
   assert.deepEqual(nas.statusFile().notSynced, { name: names.length })
@@ -960,7 +961,7 @@ await check('a folder that became a link stops nothing else', async () => {
   fill(nas, 5, 'Plan')
   nas.write('other.md', '# other\n')
   assert.equal(await nas.turns(), 'ok')
-  const away = path.join(nas.root, 'elsewhere')
+  const away = nas.beside('elsewhere')
   fs.renameSync(nas.at('Docs'), away)
   fs.symlinkSync(away, nas.at('Docs'))
   fs.renameSync(nas.at('Plan'), `${away}-2`)
@@ -1356,6 +1357,30 @@ await check('PDFs with more behind their end, and damaged ones', async () => {
   assert.ok(!other.has('sick.fanote'))
 })
 
+await check('nothing is sent while the state cannot be recorded', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account)
+  fill(nas, 5)
+  assert.equal(await nas.turns(), 'ok')
+  const inner = path.join(nas.config.stateDir, 'sync')
+  const { uploads } = nas.current.counters
+  // Only the directory of the engine's state, not the one above it.
+  fs.chmodSync(inner, 0o500)
+  try {
+    fill(nas, 60, 'new')
+    assert.equal(await nas.turns(3), 'paused:state-not-writable')
+    assert.equal(nas.current.counters.uploads, uploads)
+    assert.equal((await inAccount(account)).length, 5)
+  } finally { fs.chmodSync(inner, 0o700) }
+  // No room, from one moment to the next.
+  nas.context.fault = ({ op, target }) => { if (op === 'writeFile' && target.startsWith(`${inner}/`)) throw errorOf('ENOSPC') }
+  assert.equal(await nas.turns(3), 'paused:state-full')
+  assert.equal(nas.current.counters.uploads, uploads)
+  nas.context.fault = null
+  assert.equal(await nas.turns(3), 'ok')
+  assert.equal((await inAccount(account)).length, 65)
+})
+
 await check('a full disk and a state directory that cannot be written have their own words', async () => {
   const account = await makeAccount()
   const nas = await folderOf(account)
@@ -1440,11 +1465,12 @@ await check('the installed command, from setup to logout', async () => {
   const command = await buildCommand()
   assert.deepEqual(fs.readdirSync(path.dirname(command)).sort(), ['README.md', 'config.example.json', 'fanotes-folder-sync.mjs', 'fanotes-folder-sync.service'])
   const root = path.join(scratch, 'installed')
-  const folder = path.join(root, 'notes')
+  const folder = path.join(placeFor('installed'), 'notes')
+  fs.mkdirSync(root, { recursive: true })
   fs.mkdirSync(folder, { recursive: true })
   const file = path.join(root, 'config.json')
   sync.checkConfig(JSON.parse(fs.readFileSync(path.join(path.dirname(command), 'config.example.json'), 'utf8')))
-  fs.writeFileSync(file, JSON.stringify({ folder, stateDir: path.join(root, 'state'), server: ORIGIN, mount: { required: false }, pollSeconds: 1, settleSeconds: 1, remoteSeconds: 1, maxDeletes: 1 }))
+  fs.writeFileSync(file, JSON.stringify({ folder, stateDir: path.join(root, 'state'), server: ORIGIN, mount: { required: false }, pollSeconds: 1, settleSeconds: onShare ? 6 : 1, remoteSeconds: 1, maxDeletes: 1 }))
   const env = { PATH: process.env.PATH, FANOTES_PASSWORD: 'never read' }
   /** Runs the command; `answers` are typed on a real terminal, each after its question was shown. */
   const call = (args, answers = null) => new Promise((resolve) => {
@@ -1489,7 +1515,7 @@ await check('the installed command, from setup to logout', async () => {
   service.stdout.on('data', (chunk) => { log += chunk })
   service.stderr.on('data', (chunk) => { log += chunk })
   const ended = new Promise((resolve) => { service.on('close', resolve) })
-  const until = async (test, what) => { for (let wait = 0; wait < 200; wait += 1) { if (await test()) return; await sleep(100) } assert.fail(`${what}\n${log}`) }
+  const until = async (test, what) => { for (let wait = 0; wait < (onShare ? 900 : 200); wait += 1) { if (await test()) return; await sleep(100) } assert.fail(`${what}\n${log}`) }
   for (const name of ['one', 'two', 'three', 'four']) fs.writeFileSync(path.join(folder, `${name}.md`), `# ${name}\n`)
   await until(async () => (await desktop.sync(), desktop.list().length === 4), 'the notes arrive')
   await expect(['run'], 2, /Another folder sync is running/u)
@@ -1526,12 +1552,13 @@ if (large) {
     const command = await buildCommand()
     const start = async (name, fill) => {
       const root = path.join(scratch, name)
-      const folder = path.join(root, 'notes')
+      const folder = path.join(placeFor(name), 'notes')
+      fs.mkdirSync(root, { recursive: true })
       fs.mkdirSync(folder, { recursive: true })
       fill(folder)
       const stateDir = path.join(root, 'state')
       const file = path.join(root, 'config.json')
-      const settings = { folder, stateDir, server: ORIGIN, mount: { required: false }, pollSeconds: 2, settleSeconds: 1, remoteSeconds: 10 }
+      const settings = { folder, stateDir, server: ORIGIN, mount: { required: false }, pollSeconds: 2, settleSeconds: onShare ? 6 : 1, remoteSeconds: 10 }
       fs.writeFileSync(file, JSON.stringify(settings))
       const config = sync.checkConfig(settings)
       sync.makeStateDir(stateDir)

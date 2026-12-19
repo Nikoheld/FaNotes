@@ -64,7 +64,7 @@ are in a file of their own in the private state directory.
 
 | Kind | |
 | --- | --- |
-| `name` | Windows cannot hold the name (`what?.pdf`, `CON.pdf`, a dot at the end). Rename the file. |
+| `name` | Windows cannot hold the name (`what?.pdf`, `CON.pdf`, a dot at the end). Rename the file. A NAS may show such a file under a short name it made up (`con.md` as `CSHOFG~F.MD`); then that name is synced. |
 | `link` | A link, or a folder that a link or a file has replaced. Links are never followed, and what was behind one is not deleted from the account. |
 | `incomplete` | The end of the file is missing. A PDF goes up after an hour, others after ten minutes, a `.fanote` never: copy it again. |
 | `unreadable` | Input/output errors when it is read or written. `sync-now` tries again at once. |
@@ -89,7 +89,7 @@ first: old contents look like new edits.
 | `server` | FaNotes' own | Another sync server (https). |
 | `mount.required` | `true` | The folder must be a mount point or lie below one other than `/`. |
 | `mount.types` | `[]` | Allowed file systems, for example `["cifs"]`. The type found at setup must stay the same in any case. |
-| `pollSeconds`, `settleSeconds`, `remoteSeconds` | 30, 20, 60 | Time between looks at the folder, rest of a new file, time between questions to the server. |
+| `pollSeconds`, `settleSeconds`, `remoteSeconds` | 30, 20, 60 | Time between looks at the folder, rest of a new file, time between questions to the server. On a CIFS share the time of a new file can still change for about 4 seconds after it was written: keep `settleSeconds` well above that. |
 | `maxDeletes`, `maxDeletePercent` | 20, 10 | The limits above. |
 | `trashDays`, `keepReplaced` | 30, `true` | The trash above. |
 | `convert` | `true` | Old notes and PDFs that are copied in become `.fanote` files once the account uses that format; the originals are kept in `.fanotes/legacy-backup`. |
