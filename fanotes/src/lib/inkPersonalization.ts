@@ -27,6 +27,7 @@ import {
 import {
   clearInkPersonalData,
   countInkLineSamples,
+  deleteInkLineSamples,
   getInkPersonalProfile,
   listInkLineSamples,
   putInkLineSamples,
@@ -51,6 +52,8 @@ export type InkPersonalModelState = {
 }
 
 export const MIN_STYLE_LINES = 8
+/** From here on every fourth line is held out, so the result can be measured. */
+export const MIN_MEASURED_LINES = 12
 const STYLE_REFIT_STEP = 8
 const MAX_STYLE_FIT_LINES = 24
 const MAX_VOCABULARY = 20_000
@@ -193,24 +196,60 @@ export const recordInkConversion = async (
   return samples.length > 0 || words.length > 0
 }
 
-/** Lines written against a prompt in GlyphenWerk (already validated by the caller). */
+/** Lines written against a prompt in GlyphenWerk (already validated by the caller), and the words that were new. */
 export const addInkPromptSamples = async (values: unknown[]) => {
   const samples = values
     .map((value) => sanitizeInkLineSample(value, 'prompt'))
     .filter((sample): sample is InkLineSample => Boolean(sample))
   await putInkLineSamples(samples)
+  const newWords: Record<InkLanguage, string[]> = { de: [], en: [] }
   for (const language of ['de', 'en'] as const) {
     const words = samples.filter((sample) => sample.language === language).flatMap((sample) => wordsOf(sample.text, language))
     if (words.length) {
-      await updateProfile((profile) => ({
-        ...profile,
-        vocabulary: { ...profile.vocabulary, [language]: mergedVocabulary(profile.vocabulary[language], words) },
-      }))
+      await updateProfile((profile) => {
+        const known = new Set(profile.vocabulary[language])
+        newWords[language] = [...new Set(words)].filter((word) => !known.has(word))
+        return { ...profile, vocabulary: { ...profile.vocabulary, [language]: mergedVocabulary(profile.vocabulary[language], words) } }
+      })
     }
   }
   await reactivate()
   scheduleStyleRefit()
-  return samples.length
+  return { stored: samples.length, newWords }
+}
+
+/**
+ * Takes one taught line back: the line, the words only it brought, and a style fitted since. Words that another stored line
+ * also holds stay, and so does a style when there was no change since.
+ */
+export const forgetInkTeaching = async (step: {
+  sampleId: string
+  language: InkLanguage
+  newWords: readonly string[]
+  before: Pick<InkPersonalProfile, 'style' | 'fittedOn' | 'fittedAt' | 'errorBefore' | 'errorAfter'> | null
+}) => {
+  await fitting?.catch(() => undefined)
+  await deleteInkLineSamples([step.sampleId])
+  const remaining = new Set((await listInkLineSamples())
+    .filter((sample) => sample.language === step.language)
+    .flatMap((sample) => wordsOf(sample.text, step.language)))
+  const gone = new Set(step.newWords.filter((word) => !remaining.has(word)))
+  await updateProfile((profile) => ({
+    ...profile,
+    vocabulary: { ...profile.vocabulary, [step.language]: profile.vocabulary[step.language].filter((word) => !gone.has(word)) },
+    ...(profile.fittedAt !== (step.before?.fittedAt ?? '')
+      ? step.before ?? { style: null, fittedOn: 0, fittedAt: '', errorBefore: null, errorAfter: null }
+      : {}),
+  }))
+  await reactivate()
+}
+
+/** True when enough new lines came in since the last fit of the writer style. */
+export const inkStyleFitDue = async () => {
+  const [count, profile] = await Promise.all([countInkLineSamples(), getInkPersonalProfile()])
+  if (count < MIN_STYLE_LINES) return false
+  if (!profile || count - profile.fittedOn >= STYLE_REFIT_STEP) return true
+  return count >= MIN_MEASURED_LINES && profile.fittedOn < MIN_MEASURED_LINES
 }
 
 let refitTimer: ReturnType<typeof setTimeout> | null = null
@@ -220,9 +259,7 @@ const scheduleStyleRefit = () => {
   refitTimer = setTimeout(() => {
     refitTimer = null
     void (async () => {
-      const [count, profile] = await Promise.all([countInkLineSamples(), getInkPersonalProfile()])
-      if (count < MIN_STYLE_LINES || (profile && count - profile.fittedOn < STYLE_REFIT_STEP)) return
-      await fitInkPersonalStyle()
+      if (await inkStyleFitDue()) await fitInkPersonalStyle()
     })().catch(() => undefined)
   }, 20_000)
 }
@@ -272,11 +309,26 @@ const errorRate = async (samples: InkLineSample[], style: InkStyle) => {
   return characters ? (100 * edits) / characters : null
 }
 
+const withoutWordsOnlyIn = async (heldOut: InkLineSample[], others: InkLineSample[], action: () => Promise<void>) => {
+  const profile = await getInkPersonalProfile()
+  for (const language of ['de', 'en'] as const) {
+    const words = (samples: InkLineSample[]) => samples.filter((sample) => sample.language === language).flatMap((sample) => wordsOf(sample.text, language))
+    const kept = new Set(words(others))
+    const hidden = new Set(words(heldOut).filter((word) => !kept.has(word)))
+    setInkPersonalVocabulary(language, profile?.enabled === false ? [] : (profile?.vocabulary[language] ?? []).filter((word) => !hidden.has(word)))
+  }
+  try {
+    await action()
+  } finally {
+    await reactivate()
+  }
+}
+
 export type InkStyleFitProgress = { step: number; steps: number }
 
 /**
  * Writer-adaptive rendering. Uses at most the last 24 confirmed lines; every fourth line is held
- * out to check that the fitted style reads unseen lines at least as well as the default.
+ * out; the fitted style is used only when it reads those unseen lines better than the default.
  */
 export const fitInkPersonalStyle = (onProgress?: (progress: InkStyleFitProgress) => void) => {
   fitting ??= (async () => {
@@ -285,7 +337,7 @@ export const fitInkPersonalStyle = (onProgress?: (progress: InkStyleFitProgress)
     if (samples.length < MIN_STYLE_LINES) {
       throw new Error(`Für die persönliche Anpassung braucht es mindestens ${MIN_STYLE_LINES} bestätigte Zeilen.`)
     }
-    const heldOut = samples.length >= 12 ? samples.filter((_, index) => index % 4 === 3) : []
+    const heldOut = samples.length >= MIN_MEASURED_LINES ? samples.filter((_, index) => index % 4 === 3) : []
     const fitSet = samples.filter((sample) => !heldOut.includes(sample)).slice(-MAX_STYLE_FIT_LINES)
     const steps = 1 + STYLE_AXES.reduce((sum, axis) => sum + axis.values.length, 0) + (heldOut.length ? 2 : 0)
     let step = 0
@@ -311,12 +363,17 @@ export const fitInkPersonalStyle = (onProgress?: (progress: InkStyleFitProgress)
     let errorBefore: number | null = null
     let errorAfter: number | null = null
     if (heldOut.length) {
-      errorBefore = await errorRate(heldOut, DEFAULT_INK_STYLE)
-      tick()
-      errorAfter = await errorRate(heldOut, best)
-      tick()
+      // The words of the held-out lines are in the vocabulary too; knowing them would make the reading look better than it is.
+      await withoutWordsOnlyIn(heldOut, fitSet, async () => {
+        errorBefore = await errorRate(heldOut, DEFAULT_INK_STYLE)
+        tick()
+        errorAfter = await errorRate(heldOut, best)
+        tick()
+      })
     }
-    const accepted = errorBefore === null || errorAfter === null || errorAfter <= errorBefore
+    // Fitted to few lines, a style can read other lines worse (bench: 156 wrong letters instead of 154 over ten runs).
+    // So it counts only with a measured gain on lines it was not fitted to; a tie keeps the default.
+    const accepted = errorBefore !== null && errorAfter !== null && errorAfter < errorBefore
     const profile = await updateProfile((current) => ({
       ...current,
       modelVersion: manifest.version,

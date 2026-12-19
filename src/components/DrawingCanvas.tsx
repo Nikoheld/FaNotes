@@ -8,8 +8,9 @@ import {
 import type { CanvasExport, CanvasState, Stroke, StrokePoint } from '../types'
 import { minBy, maxBy } from '../lib/extent'
 
-const SOURCE_WIDTH = 900
-const SOURCE_HEIGHT = 560
+const DEFAULT_WIDTH = 900
+const DEFAULT_HEIGHT = 560
+const DEFAULT_INK = '#142b2a'
 const OUTPUT_SIZE = 256
 const OUTPUT_MARGIN = 26
 
@@ -25,6 +26,12 @@ type Props = {
   pressureEnabled: boolean
   onStateChange: (state: CanvasState) => void
   onStrokesChange?: (strokes: Stroke[]) => void
+  /** Size of the surface in its own pixels; strokes are stored relative to it. */
+  sourceWidth?: number
+  sourceHeight?: number
+  /** Draws with the text colour of the surface (light and dark) instead of the fixed ink colour. */
+  themedInk?: boolean
+  label?: string
 }
 
 const cloneStrokes = (strokes: Stroke[]): Stroke[] =>
@@ -39,7 +46,10 @@ const pressureWidth = (stroke: Stroke, pressure: number) => {
 }
 
 const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
-  ({ brushSize, pressureEnabled, onStateChange, onStrokesChange }, ref) => {
+  ({
+    brushSize, pressureEnabled, onStateChange, onStrokesChange, themedInk = false, label = 'Zeichenfläche für Handschrift',
+    sourceWidth: SOURCE_WIDTH = DEFAULT_WIDTH, sourceHeight: SOURCE_HEIGHT = DEFAULT_HEIGHT,
+  }, ref) => {
     const canvasRef = useRef<HTMLCanvasElement>(null)
     const strokesRef = useRef<Stroke[]>([])
     const redoRef = useRef<Stroke[]>([])
@@ -53,10 +63,11 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
       if (!context) return null
       context.lineCap = 'round'
       context.lineJoin = 'round'
-      context.strokeStyle = '#142b2a'
-      context.fillStyle = '#142b2a'
+      const ink = themedInk ? getComputedStyle(canvas).color : DEFAULT_INK
+      context.strokeStyle = ink
+      context.fillStyle = ink
       return context
-    }, [])
+    }, [themedInk])
 
     const notify = useCallback(() => {
       onStateChange({
@@ -99,7 +110,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
           context.stroke()
         }
       },
-      [],
+      [SOURCE_HEIGHT, SOURCE_WIDTH],
     )
 
     const redraw = useCallback(() => {
@@ -117,7 +128,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
       context.setTransform(dpr, 0, 0, dpr, 0, 0)
       context.clearRect(0, 0, SOURCE_WIDTH, SOURCE_HEIGHT)
       strokesRef.current.forEach((stroke) => drawStroke(context, stroke))
-    }, [drawStroke, getContext])
+    }, [SOURCE_HEIGHT, SOURCE_WIDTH, drawStroke, getContext])
 
     useEffect(() => {
       redraw()
@@ -163,7 +174,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
         context.lineWidth = pressureWidth(stroke, (previous.pressure + point.pressure) / 2)
         context.stroke()
       },
-      [drawStroke, getContext, pointFromEvent],
+      [SOURCE_HEIGHT, SOURCE_WIDTH, drawStroke, getContext, pointFromEvent],
     )
 
     const handlePointerDown = useCallback(
@@ -354,7 +365,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
         sourceHeight: SOURCE_HEIGHT,
         devicePixelRatio: Math.min(window.devicePixelRatio || 1, 3),
       }
-    }, [])
+    }, [SOURCE_HEIGHT, SOURCE_WIDTH])
 
     useImperativeHandle(ref, () => ({ undo, redo, clear, exportSample }), [
       clear,
@@ -367,7 +378,7 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
       <canvas
         ref={canvasRef}
         className="drawing-canvas"
-        aria-label="Zeichenfläche für Handschrift"
+        aria-label={label}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={finishStroke}

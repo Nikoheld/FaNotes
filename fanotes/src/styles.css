@@ -522,11 +522,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .glyphenwerk-sidebar-brand > div { min-width: 0; display: flex; flex-direction: column; }
 .glyphenwerk-sidebar-brand small { color: var(--text-muted); font-size: 12px; font-weight: 700; letter-spacing: .07em; line-height: 1.25; text-transform: uppercase; }
 .glyphenwerk-sidebar-brand strong { overflow: hidden; font-size: 14px; font-weight: 720; letter-spacing: -.02em; text-overflow: ellipsis; white-space: nowrap; }
-.glyphenwerk-sidebar-intro { display: flex; align-items: center; gap: 9px; margin: 11px 11px 5px; padding: 10px; border: 1px solid rgba(var(--accent-rgb), .13); border-radius: 10px; }
-.glyphenwerk-sidebar-intro > svg { flex: none; }
-.glyphenwerk-sidebar-intro > span { min-width: 0; display: flex; flex-direction: column; }
-.glyphenwerk-sidebar-intro strong { color: var(--text); font-size: 12px; }
-.glyphenwerk-sidebar-intro small { overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .glyphenwerk-sidebar-nav { display: flex; flex-direction: column; gap: 3px; padding: 9px 8px 0; }
 .glyphenwerk-sidebar-nav > span { padding: 0 8px 5px; color: var(--text-muted); font-size: 12px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
 .glyphenwerk-sidebar-nav button { position: relative; width: 100%; min-height: 48px; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 7px; padding: 6px 8px; border: 1px solid transparent; border-radius: 9px; color: var(--text-muted); background: transparent; text-align: left; cursor: pointer; transition: color .15s ease, border-color .15s ease, background .15s ease, transform .15s ease; }
@@ -538,19 +533,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .glyphenwerk-sidebar-nav button.active strong { color: var(--text); }
 .glyphenwerk-sidebar-nav button small { overflow: hidden; color: var(--text-muted); font-size: 12px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .glyphenwerk-sidebar-nav button em { min-width: 22px; padding: 2px 5px; border: 1px solid var(--border); border-radius: 99px; color: var(--text-muted); background: var(--panel); font-size: 12px; font-style: normal; text-align: center; }
-.glyphenwerk-sidebar-stats { margin: 14px 11px 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--panel-strong) 78%, transparent); box-shadow: inset 0 1px rgba(255,255,255,.025); }
-.glyphenwerk-sidebar-stats > div { display: flex; align-items: center; justify-content: space-between; color: var(--accent-readable); font-size: 12px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
-.glyphenwerk-sidebar-stats > strong { display: block; margin-top: 8px; color: var(--text); font-size: 25px; line-height: 1; letter-spacing: -.04em; }
-.glyphenwerk-sidebar-stats > small { display: block; margin-top: 3px; color: var(--text-muted); font-size: 12px; }
-.glyphenwerk-sidebar-stats > i { display: block; height: 4px; margin-top: 11px; overflow: hidden; border-radius: 99px; background: var(--border); }
-.glyphenwerk-sidebar-stats > i > span { display: block; min-width: 2px; height: 100%; border-radius: inherit; transition: width .3s ease; }
-.glyphenwerk-sidebar-stats > p { margin: 6px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.4; }
 .glyphenwerk-sidebar-spacer { min-height: 12px; flex: 1; }
 .glyphenwerk-sidebar-back { min-height: 34px; display: flex; align-items: center; gap: 7px; margin: 8px 10px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-soft); background: transparent; font-size: 12px; cursor: pointer; }
 .glyphenwerk-sidebar-back:hover { border-color: var(--border-strong); color: var(--text); background: var(--panel-hover); }
 .glyphenwerk-sidebar-footer span { gap: 5px; }
-.glyphenwerk-sidebar-footer button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; }
-.glyphenwerk-sidebar-footer button:hover { color: var(--text); background: var(--panel-hover); }
 
 /* Vault tree */
 .file-tree { min-height: 100%; color: var(--text-soft); }
@@ -1473,6 +1459,36 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .glyphenwerk-close { width: 29px; height: 29px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; color: var(--text-muted); background: transparent; cursor: pointer; }
 .glyphenwerk-close:hover { color: var(--text); background: var(--panel-hover); }
 .glyphenwerk-frame { width: 100%; height: 100%; min-width: 0; min-height: 0; border: 0; background: var(--bg); color-scheme: light dark; }
+.glyphenwerk-frame[hidden], .glyphenwerk-sync-state[hidden] { display: none; }
+.glyphenwerk-close { margin-left: auto; }
+.glyphenwerk-sync-state:not([hidden]) ~ .glyphenwerk-close { margin-left: 0; }
+/* GlyphenWerk, teaching by lines: one text, one sheet, one action. */
+.hand-teach { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; align-items: stretch; gap: 12px; overflow: auto; padding: clamp(18px, 4vh, 44px) clamp(16px, 5vw, 64px); color: var(--text); background: var(--bg); }
+.hand-teach > * { width: 100%; max-width: 980px; margin-inline: auto; }
+.hand-teach-note { color: var(--text-muted); }
+.hand-teach-prompt { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-muted); font-size: 13px; }
+.hand-teach-languages { display: flex; gap: 2px; }
+.hand-teach-languages button { min-width: 36px; min-height: 30px; border: 0; border-radius: 8px; color: var(--text-muted); background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
+.hand-teach-languages button[aria-pressed='true'] { color: var(--text); background: var(--panel-hover); font-weight: 650; }
+.hand-teach-text { margin-block: 0; font-size: clamp(20px, 2.6vw, 30px); line-height: 1.3; letter-spacing: -.01em; }
+.hand-teach-sheet { position: relative; flex: none; border: 1px solid var(--border-strong); border-radius: 12px; overflow: hidden; background: linear-gradient(var(--border), var(--border)) 0 70% / 100% 1px no-repeat var(--panel); }
+.hand-teach-sheet .drawing-canvas { display: block; width: 100%; height: auto; aspect-ratio: 5 / 1; color: var(--text); cursor: crosshair; touch-action: pan-x pan-y; }
+.hand-teach-sheet > span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--text-muted); font-size: 13px; pointer-events: none; }
+.hand-teach-sheet[aria-busy='true'] { opacity: .7; pointer-events: none; }
+.hand-teach-actions { display: flex; align-items: center; gap: 4px; }
+.hand-teach-actions .icon-button { width: 36px; height: 36px; }
+.hand-teach-actions .icon-button:disabled { opacity: .4; cursor: default; }
+.hand-teach-actions .primary-button { min-height: 36px; margin-left: auto; padding: 0 18px; font-size: 13px; }
+.hand-teach-outcome { min-height: 34px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-soft); font-size: 13px; }
+.hand-teach-outcome > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.hand-teach-outcome > button:last-child { margin-left: auto; }
+.hand-teach-outcome .is-error { color: var(--danger); }
+.hand-teach-state { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 40px; margin-top: auto; padding-top: 16px; border-top: 1px solid var(--border); }
+.hand-teach-state > div { display: grid; gap: 2px; }
+.hand-teach-state strong { font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.hand-teach-state span { color: var(--text-muted); font-size: 12px; }
+.hand-teach-state progress { width: 120px; height: 4px; margin-top: 4px; accent-color: var(--accent); }
+.hand-teach-switch { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .editor-pane .cm-scroller { scrollbar-gutter: stable; overscroll-behavior: contain; }
 /* Web page view (.html/.htm, read-only): one slim row above a sandboxed frame. */
 .html-file-view { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--panel); }
@@ -3918,10 +3934,8 @@ label.cal-icon { position: relative; }
 .file-tree__row[data-kind="folder"]:hover { background: var(--panel-hover); }
 .sidebar.is-glyphenwerk { background: var(--bg-elevated); }
 .glyphenwerk-sidebar-brand > span { color: var(--bg); background: var(--text); border-color: transparent; box-shadow: none; }
-.glyphenwerk-sidebar-intro { border-color: var(--border); color: var(--text-soft); background: var(--panel-strong); }
 .glyphenwerk-sidebar-nav button.active { color: var(--text); border-color: transparent; background: var(--panel-active); box-shadow: none; }
 .glyphenwerk-sidebar-nav button.active::before { content: none; }
-.glyphenwerk-sidebar-stats > i > span { background: var(--text-muted); }
 .tabs-bar { background: var(--bg); }
 .note-tab { border-right-color: transparent; border-radius: 6px; margin: 1px 2px; height: 26px; }
 .note-tab.active { background: var(--panel-hover); }
@@ -4791,6 +4805,9 @@ label.cal-icon { position: relative; }
   --surface-input: var(--bg-elevated);
   --text-primary: var(--text);
   --text-faint: var(--text-muted);
+  /* Defined on the board only: without them every button and mark of these panels had no background. */
+  --draw-accent: var(--accent);
+  --draw-border: var(--border-strong);
   color: var(--text);
 }
 /* Ink panels are portaled to the page and fixed: keep them beside the rail instead of on top of it.
@@ -4798,7 +4815,21 @@ label.cal-icon { position: relative; }
 body .lw-figure-library.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); right: 14px; width: auto; max-width: 360px; margin-right: auto; }
 body .lw-art-studio.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 900px; }
 body .lw-drafting-panel.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 420px; margin-left: auto; }
-body .lw-conversion-panel.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 370px; margin-left: auto; }
+body .lw-conversion-panel.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 370px; margin-left: auto; top: calc(anchor(--note-toolbar bottom, 70px) + 8px); }
+.editor-toolbar:not(.is-vertical) { anchor-name: --note-toolbar; }
+/* Title, modes and the main action are always whole; only the panel itself scrolls. */
+.lw-conversion-panel > * { flex: none; }
+.lw-conversion-panel > .lw-conversion-head { position: sticky; z-index: 2; top: -14px; margin: -14px -14px 0; padding: 12px 14px 8px; background: var(--background-secondary); }
+.lw-conversion-panel > .lw-primary-action { position: sticky; z-index: 2; bottom: 0; color: var(--on-accent); }
+.lw-conversion-panel .lw-mode-switch button.is-active { font-weight: 650; }
+.lw-model-card { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 12px; }
+.lw-model-card summary { display: flex; align-items: center; gap: 7px; min-height: 28px; cursor: pointer; }
+.lw-model-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--warning); }
+.lw-model-dot.is-ready { background: var(--success); }
+.lw-model-card button { width: 100%; min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border: 0; border-radius: 8px; color: var(--text); background: transparent; font: inherit; cursor: pointer; }
+.lw-model-card button:hover:not(:disabled) { background: var(--panel-hover); }
+.lw-model-card button:disabled { opacity: .45; cursor: default; }
+.lw-model-card small { display: block; padding: 4px 8px 0; }
 body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar right, 0px) + 8px), calc(50% - min(210px, calc(50vw - 14px)))); transform: none; }
 /* Text-box toolbar: the very same FormattingToolbar as the note editor, with size/colour/remove at its end. */
 .note-text-field-toolbar { flex-wrap: nowrap; max-width: 100%; }

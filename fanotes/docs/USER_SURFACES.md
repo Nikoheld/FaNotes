@@ -130,6 +130,7 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Surface | Source | Needle |
 | --- | --- | --- |
 | GlyphenWerk workspace | `src/components/GlyphenWerkWorkspace.tsx` | `GlyphenWerkWorkspace` |
+| GlyphenWerk teaching by lines | `src/components/HandwritingTeach.tsx` | `HandwritingTeach` |
 | GlyphenWerk bridge | `src/lib/glyphenWerkRecognitionBridge.ts` | `validatedGlyphenWerkTextPrefixHint` |
 | Recognition mode | `src/lib/recognitionModeSelection.ts` | `recognitionModeSelection` |
 | Desktop ink recognition | `src/lib/inkRecognition.ts` | `recognizeInk` |

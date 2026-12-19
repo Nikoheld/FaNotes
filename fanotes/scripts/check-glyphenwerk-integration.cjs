@@ -32,7 +32,7 @@ assert.match(app, /GlyphenWerkWorkspace/u)
 assert.match(app, /Ctrl ⇧ G/u)
 assert.match(app, /title="GlyphenWerk"/u)
 assert.match(app, /glyphenwerk-sidebar-nav/u)
-for (const sidebarEntry of ['Training', 'Erkennung testen', 'Sammlung', 'Exportieren']) {
+for (const sidebarEntry of ['Handschrift lehren', 'Training', 'Erkennung testen', 'Sammlung', 'Exportieren']) {
   assert.match(app, new RegExp(sidebarEntry))
 }
 assert.match(styles, /\.sidebar\.is-glyphenwerk/u)
@@ -43,6 +43,7 @@ assert.match(panel, /event\.source !== iframeRef\.current\?\.contentWindow/u)
 assert.match(panel, /schemaVersion !== 1/u)
 assert.match(panel, /sandbox="allow-scripts allow-same-origin allow-downloads allow-modals"/u)
 assert.match(panel, /glyphenwerk:navigate/u)
+assert.match(panel, /activeView === 'teach' && <HandwritingTeach/u, 'Das Lehren mit ganzen Zeilen fehlt.')
 assert.match(panel, /glyphenwerk:view-changed/u)
 assert.match(panel, /glyphenwerk:appearance/u)
 assert.match(panel, /glyphenwerk:ready/u)

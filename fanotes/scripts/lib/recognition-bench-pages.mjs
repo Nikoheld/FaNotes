@@ -57,7 +57,7 @@ const glyphFor = (glyphs, char, random) => {
 }
 
 /** A page under construction. Strokes carry the number of their true line, or -1 for ink that is no writing. */
-class Page {
+export class Page {
   constructor(seed) {
     this.random = mulberry(seed)
     this.strokes = []

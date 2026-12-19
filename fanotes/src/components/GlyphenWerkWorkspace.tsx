@@ -14,6 +14,7 @@ import {
   glyphenWerkExactProjectionIsIndependent,
   validatedGlyphenWerkTextPrefixHint,
 } from '../lib/glyphenWerkRecognitionBridge'
+import { HandwritingTeach } from './HandwritingTeach'
 
 const SAMPLE_IDS_KEY = 'fanotes-glyphenwerk-sample-ids.v1'
 const LAYOUT_IDS_KEY = 'fanotes-glyphenwerk-layout-ids.v1'
@@ -99,10 +100,12 @@ export type GlyphenWerkAppearance = {
   reduceMotion: boolean
 }
 
-export type GlyphenWerkView = 'capture' | 'test' | 'collection' | 'export'
+/** `teach` is drawn here; the others are pages of the embedded GlyphenWerk (single characters). */
+export type GlyphenWerkView = 'teach' | 'capture' | 'test' | 'collection' | 'export'
 
 export type GlyphenWerkWorkspaceProps = {
   activeView: GlyphenWerkView
+  recognitionLanguage?: string
   appearance: GlyphenWerkAppearance
   onClose: () => void
   onViewChange?: (view: GlyphenWerkView) => void
@@ -139,7 +142,7 @@ const stringIds = (value: unknown) => {
   return [...new Set(ids as string[])]
 }
 
-export function GlyphenWerkWorkspace({ activeView, appearance, onClose, onViewChange, onTrainingChanged, onImportTraining }: GlyphenWerkWorkspaceProps) {
+export function GlyphenWerkWorkspace({ activeView, recognitionLanguage, appearance, onClose, onViewChange, onTrainingChanged, onImportTraining }: GlyphenWerkWorkspaceProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const synchronizationRef = useRef<Promise<void>>(Promise.resolve())
@@ -202,6 +205,7 @@ export function GlyphenWerkWorkspace({ activeView, appearance, onClose, onViewCh
   }, [])
 
   const sendNavigation = useCallback((view: GlyphenWerkView) => {
+    if (view === 'teach') return
     iframeRef.current?.contentWindow?.postMessage({
       type: 'glyphenwerk:navigate',
       schemaVersion: 1,
@@ -321,7 +325,8 @@ export function GlyphenWerkWorkspace({ activeView, appearance, onClose, onViewCh
         return
       }
       if (message.schemaVersion === 1 && message.type === 'glyphenwerk:view-changed' && isGlyphenWerkView(message.view)) {
-        onViewChange?.(message.view)
+        // The embedded page announces its own start page while the teaching view is open.
+        if (activeView !== 'teach') onViewChange?.(message.view)
         if (Number.isSafeInteger(message.sampleCount) && Number(message.sampleCount) >= 0) {
           setSampleCount(Number(message.sampleCount))
         }
@@ -359,9 +364,10 @@ export function GlyphenWerkWorkspace({ activeView, appearance, onClose, onViewCh
     <header className="glyphenwerk-workspace-header">
       <div className="glyphenwerk-workspace-title">
         <span><Database size={18} /></span>
-        <div><strong>GlyphenWerk</strong><small>Training · Live-Test · Datensatz · Export</small></div>
+        <div><strong>GlyphenWerk</strong></div>
       </div>
-      <div className={`glyphenwerk-sync-state is-${state}`} role="status">
+      {/* About the single characters: in the teaching view only a failure is worth a word. */}
+      <div className={`glyphenwerk-sync-state is-${state}`} role="status" hidden={activeView === 'teach' && state !== 'error'}>
         {state === 'loading' || state === 'syncing'
           ? <LoaderCircle className="spin" size={14} />
           : <ShieldCheck size={14} />}
@@ -373,7 +379,7 @@ export function GlyphenWerkWorkspace({ activeView, appearance, onClose, onViewCh
               ? error ?? 'Synchronisierung fehlgeschlagen'
               : `${sampleCount ?? 0} Beispiele direkt in FaNotes aktiv`}</span>
       </div>
-      {onImportTraining && <>
+      {onImportTraining && activeView !== 'teach' && <>
         <button type="button" className="glyphenwerk-import" disabled={importBusy} onClick={() => importInputRef.current?.click()} title="GlyphenWerk-ZIP importieren">
           {importBusy ? <LoaderCircle className="spin" size={14} /> : <Upload size={14} />}<span>ZIP importieren</span>
         </button>
@@ -381,8 +387,10 @@ export function GlyphenWerkWorkspace({ activeView, appearance, onClose, onViewCh
       </>}
       <button type="button" className="glyphenwerk-close" onClick={onClose} aria-label="GlyphenWerk schließen" title="GlyphenWerk schließen"><X size={17} /></button>
     </header>
+    {activeView === 'teach' && <HandwritingTeach initialLanguage={recognitionLanguage === 'en' ? 'en' : 'de'} themeKey={appearance.theme} />}
     <iframe
       ref={iframeRef}
+      hidden={activeView === 'teach'}
       className="glyphenwerk-frame"
       src={`./glyphenwerk/index.html?embedded=1&lang=${getUiLanguage()}`}
       title="GlyphenWerk – Handschrift trainieren und testen"

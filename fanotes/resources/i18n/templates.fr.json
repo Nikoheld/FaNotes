@@ -38,7 +38,6 @@
   "{n1} Add-on-Updates brauchen neue Berechtigungen und warten im Add-on-Store auf dich.": "{n1} mises à jour d’add-ons nécessitent de nouvelles autorisations et t’attendent dans l’Add-on Store.",
   "{n1} Add-ons wurden aktualisiert.": "{n1} add-ons ont été mis à jour.",
   "{n1} API-Aufrufe · {n2} Fehler · {n3} Neustarts": "{n1} appels API · {n2} erreurs · {n3} redémarrages",
-  "{n1} bis zum ersten Personalisierungs-Meilenstein": "{n1} avant le premier palier de personnalisation",
   "{n1} erkennbare Klassen · {n2} davon personalisiert": "{n1} classes reconnaissables · dont {n2} personnalisées",
   "{n1} erkennbare Klassen · {n2} davon personalisiert · intern {n3}%": "{n1} classes reconnaissables · dont {n2} personnalisées · interne {n3}%",
   "{n1} erledigt, {n2} offen, {n3} überfällig": "{n1} terminés, {n2} ouverts, {n3} en retard",
@@ -270,5 +269,7 @@
   "„{p1}“ ist gerade im Schreibmodus geöffnet. Schliesse den Schreibmodus und versuche es dann erneut.": "« {p1} » est ouvert en mode écriture. Ferme le mode écriture, puis réessaie.",
   "Konflikt „{p1}“: offene Änderungen konnten nicht gespeichert werden ({p2}).": "Conflit « {p1} » : les modifications ouvertes n’ont pas pu être enregistrées ({p2}).",
   "Konflikt „{p1}“: die geöffnete Notiz konnte nicht neu geladen werden ({p2}).": "Conflit « {p1} » : la note ouverte n’a pas pu être rechargée ({p2}).",
-  "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflit « {p1} » : les notes verrouillées n’ont pas pu être libérées ({p2})."
+  "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflit « {p1} » : les notes verrouillées n’ont pas pu être libérées ({p2}).",
+  "{n1} von {n2} Zeilen bis zur Anpassung": "{n1} lignes sur {n2} avant l’adaptation",
+  "Gelernte Zeichen: {n1}": "Caractères appris : {n1}"
 }

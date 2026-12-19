@@ -38,7 +38,6 @@
   "{n1} Add-on-Updates brauchen neue Berechtigungen und warten im Add-on-Store auf dich.": "{n1} aggiornamenti di add-on richiedono nuove autorizzazioni e ti aspettano nell’add-on store.",
   "{n1} Add-ons wurden aktualisiert.": "{n1} add-on sono stati aggiornati.",
   "{n1} API-Aufrufe · {n2} Fehler · {n3} Neustarts": "{n1} chiamate API · {n2} errori · {n3} riavvii",
-  "{n1} bis zum ersten Personalisierungs-Meilenstein": "{n1} al primo traguardo di personalizzazione",
   "{n1} erkennbare Klassen · {n2} davon personalisiert": "{n1} classi riconoscibili · {n2} personalizzate",
   "{n1} erkennbare Klassen · {n2} davon personalisiert · intern {n3}%": "{n1} classi riconoscibili · {n2} personalizzate · interno {n3}%",
   "{n1} erledigt, {n2} offen, {n3} überfällig": "{n1} completati, {n2} aperti, {n3} scaduti",
@@ -270,5 +269,7 @@
   "„{p1}“ ist gerade im Schreibmodus geöffnet. Schliesse den Schreibmodus und versuche es dann erneut.": "«{p1}» è aperto in modalità scrittura. Chiudi la modalità scrittura, poi riprova.",
   "Konflikt „{p1}“: offene Änderungen konnten nicht gespeichert werden ({p2}).": "Conflitto «{p1}»: le modifiche aperte non sono state salvate ({p2}).",
   "Konflikt „{p1}“: die geöffnete Notiz konnte nicht neu geladen werden ({p2}).": "Conflitto «{p1}»: non è stato possibile ricaricare la nota aperta ({p2}).",
-  "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflitto «{p1}»: non è stato possibile sbloccare le note bloccate ({p2})."
+  "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflitto «{p1}»: non è stato possibile sbloccare le note bloccate ({p2}).",
+  "{n1} von {n2} Zeilen bis zur Anpassung": "{n1} righe su {n2} prima dell’adattamento",
+  "Gelernte Zeichen: {n1}": "Caratteri appresi: {n1}"
 }
