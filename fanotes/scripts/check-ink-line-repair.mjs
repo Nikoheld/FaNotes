@@ -15,8 +15,9 @@ const at = process.argv.indexOf('--source')
 const source = at < 0 ? appRoot : path.resolve(process.argv[at + 1])
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts', 'fixtures', name), 'utf8'))
 const knows = (word) => fs.readFileSync(path.join(source, 'src', 'lib', 'inkRecognition.ts'), 'utf8').includes(word)
+const hasMerge = fs.existsSync(path.join(source, 'src', 'lib', 'readingMerge.ts'))
 const runtime = await startInkRecognition({ source, entry: `export { groupInkLines${['withoutCrossedOut', 'inkLinesToRead'].filter((name) => knows(`export const ${name}`)).map((name) => `, ${name}`).join('')} } from './src/lib/inkRecognition'
-export { mergeArrivedText } from './src/lib/arrivedText'
+${hasMerge ? "export { mergeReading } from './src/lib/readingMerge'" : ''}
 export { loadRecogWasm } from './src/lib/recogCore'${knows('withoutCrossedOut') ? "\nexport { figureStrokes } from './src/lib/inkLineRepair'" : ''}` })
 await runtime.app.loadRecogWasm()
 
@@ -118,11 +119,72 @@ await check('reading what was left out changes no other line', async () => {
   }
 })
 await check('reading what was left out keeps what the user corrected', () => {
-  const merge = runtime.app.mergeArrivedText
-  const [shown, everything] = ['Der Fluss ist lang\nMorgen fahren wir baden', 'Der Fluss ist breit lang\nMorgen fahren wir baden']
-  assert.equal(merge(shown, shown, everything), everything)
-  assert.equal(merge(shown, 'Der Fluss ist lang\nMorgen gehen wir baden!', everything), 'Der Fluss ist breit lang\nMorgen gehen wir baden!')
-  assert.equal(merge(everything, 'Der Fluss ist breit lang\nMorgen gehen wir baden!', shown), 'Der Fluss ist lang\nMorgen gehen wir baden!', 'and back')
+  const merge = runtime.app.mergeReading
+  assert.ok(merge, 'this build has no merge for readings')
+  // A crossed-out word at every place of the text, and a correction of every word, also right beside it: there and back.
+  const words = ['Der', 'Fluss', 'ist\nlang', 'und', 'tief']
+  for (let struck = 0; struck <= words.length; struck += 1) {
+    const withStruck = (list) => [...list.slice(0, struck), 'breit', ...list.slice(struck)].join(' ')
+    for (let typed = 0; typed < words.length; typed += 1) {
+      for (const own of ['GROSS', 'zwei neue', `${words[typed]}!`]) {
+        const mine = words.map((word, index) => (index === typed ? own : word))
+        const [shown, everything] = [words.join(' '), withStruck(words)]
+        assert.equal(merge(shown, everything, shown), everything)
+        assert.equal(merge(shown, everything, mine.join(' ')), withStruck(mine), `read ${struck} too, "${own}" at ${typed}`)
+        assert.equal(merge(everything, shown, withStruck(mine)), mine.join(' '), `left out ${struck} again, "${own}" at ${typed}`)
+      }
+    }
+  }
+  assert.equal(merge('war warm', 'war kalt warm', 'war kalt WARM'), 'war kalt WARM', 'the user had typed the crossed-out word in')
+  assert.equal(merge('war warm', 'war kalt warm', 'war! warm'), 'war! kalt warm')
+  assert.equal(merge('das das Haus', 'das Haus', 'das Das Haus'), null, 'which of two equal words was it? the typed text stays')
+  assert.equal(merge('war breit warm', 'war warm', 'war BREIT warm'), null, 'the crossed-out word itself was corrected: it stays')
+})
+await check('typing, undoing, reading too and leaving out in any order loses no typed text and doubles no word', () => {
+  const merge = runtime.app.mergeReading
+  let seed = 7
+  const random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+  const pick = (list) => list[Math.floor(random() * list.length)]
+  const textOf = (lines, all) => lines.map((line) => line.filter((word) => all || !word.struck).map((word) => word.text).join(' ')).filter(Boolean).join('\n')
+  const count = (text, word) => (text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((entry) => entry === word).length
+  let [taps, refused] = [0, 0]
+  for (let round = 0; round < 4000; round += 1) {
+    const lines = Array.from({ length: 1 + Math.floor(random() * 3) }, () => Array.from({ length: 2 + Math.floor(random() * 4) }, () => ({ text: pick(['das', 'war', 'war', 'warm', 'der', 'Fluss', 'und']), struck: false })))
+    for (let k = 0; k < 2; k += 1) { const line = pick(lines); line.splice(pick([0, line.length, 1]), 0, { text: pick(['kalt', 'breit', 'war', 'das']), struck: true }) }
+    const tags = []
+    const undo = []
+    let all = false
+    let reading = textOf(lines, all)
+    let shown = reading
+    for (let step = 0; step < 7; step += 1) {
+      const act = random()
+      if (act < 0.45) {
+        undo.push(shown)
+        const parts = shown.split(/(\s+)/u)
+        const at = Math.floor(random() * ((parts.length + 1) / 2)) * 2
+        const tag = `T${step}x`
+        parts[at] = pick([tag, tag, `${parts[at]}${tag}`, `${tag}${parts[at]}`, `${parts[at]} ${tag}`, `${tag} ${parts[at]}`])
+        shown = parts.join('')
+        tags.push(tag)
+      } else if (act < 0.55 && undo.length) shown = undo.pop()
+      else if (act < 0.62) pick(lines).push({ text: `neu${step}`, struck: false })
+      else {
+        const next = textOf(lines, !all)
+        const merged = merge(reading, next, shown)
+        taps += 1
+        if (merged === null) { refused += 1; continue }
+        const story = JSON.stringify({ reading, next, shown, merged })
+        for (const tag of tags) assert.equal(merged.split(tag).length, shown.split(tag).length, `typed text ${tag}: ${story}`)
+        for (const word of new Set(merged.match(/[\p{L}\p{N}]+/gu) ?? [])) {
+          assert.ok(count(merged, word) <= count(shown, word) + Math.max(0, count(next, word) - count(reading, word)), `"${word}" twice: ${story}`)
+        }
+        undo.push(shown)
+        ;[shown, reading, all] = [merged, next, !all]
+      }
+    }
+  }
+  assert.ok(refused < taps * 0.15, `${refused} of ${taps} refused`)
+  console.log(`     ${taps} presses, the typed text stayed alone in ${refused} (the same place was changed)`)
 })
 await check('large writing alone on a page is writing, not a drawing', () => {
   const large = pages.find((page) => page.id === 'tune-heading')

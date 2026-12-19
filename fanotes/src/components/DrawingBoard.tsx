@@ -10321,9 +10321,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const read = inkConversionRef.current
       if (include) {
         if (!shown || !read || read === shown) { setNotice({ kind: 'error', text: 'Das Ausgelassene konnte nicht gelesen werden.' }); return }
-        const { mergeArrivedText } = await import('../lib/arrivedText')
+        const { mergeReading } = await import('../lib/readingMerge')
         if (runId !== recognitionRunRef.current) return
-        const merged = mergeArrivedText(shown.result.text, correctionRef.current, read.result.text)
+        const merged = mergeReading(shown.result.text, read.result.text, correctionRef.current)
         if (merged === null) {
           inkConversionRef.current = shown
           setNotice({ kind: 'info', text: 'Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.' })
