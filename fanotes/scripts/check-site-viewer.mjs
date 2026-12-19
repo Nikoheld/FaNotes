@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { contrast, paperAndText, pngPixels } from './lib/png-pixels.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const app = path.resolve(here, '..')
@@ -188,6 +189,33 @@ try {
     assert.equal(await page.locator('.vw-page').count() >= 4, true, 'three PDF pages and a side page')
     assert.ok(await inkPixels(page) > 3000, 'pdf ink')
     assert.ok(await inkPixels(page, '.vw-base') > 0)
+    // The highlight blends with the page, like in the app: black letters stay black under it.
+    const mark = page.locator('.vw-page .vw-pdf-marks polygon').first()
+    await mark.scrollIntoViewIfNeeded()
+    const place = await mark.boundingBox()
+    // Inside the mark, without its rim. Print this small is mostly grey edges: its darkest pixel is the letters' colour.
+    const marked = pngPixels(await page.screenshot({ clip: { x: Math.ceil(place.x) + 2, y: Math.ceil(place.y) + 2, width: Math.floor(place.width) - 5, height: Math.floor(place.height) - 5 } }))
+    const { paper } = paperAndText(marked)
+    let darkest = paper
+    for (let y = 0; y < marked.height; y += 1) for (let x = 0; x < marked.width; x += 1) if (contrast(marked.at(x, y), paper) > contrast(darkest, paper)) darkest = marked.at(x, y)
+    assert.ok(paper[2] < 200 && contrast(darkest, paper) > 7, `marked text: letters ${darkest} on ${paper}`)
+    // Zoom steps that cancel the first paint do not lose the marks.
+    const hurried = await desktop.newPage()
+    await hurried.goto(`${base}/viewer/`)
+    await hurried.evaluate(() => {
+      new MutationObserver((_changes, observer) => {
+        if (!document.querySelector('.vw-page')) return
+        observer.disconnect()
+        let left = 6
+        const step = () => { document.querySelector(`[data-zoom="${left % 2 ? 'out' : 'in'}"]`)?.click(); left -= 1; if (left) setTimeout(step, 15) }
+        step()
+      }).observe(document.body, { childList: true, subtree: true })
+    })
+    await hurried.setInputFiles('#file', path.join(fixtures, 'pdf-note.fanote'))
+    await hurried.waitForFunction(() => document.querySelectorAll('.vw-pdf-marks polygon').length > 0, null, { timeout: 15000 })
+    await hurried.waitForTimeout(400)
+    assert.equal(await hurried.locator('.vw-pdf-marks polygon').count(), 1, 'the mark is drawn once')
+    await hurried.close()
     await page.click('[data-mode="preview"]')
     await page.waitForTimeout(800)
     assert.ok(await page.evaluate(() => document.querySelector('[data-pages]').textContent.length >= 0))

@@ -44,6 +44,9 @@ export type VaultEntry = {
   children?: VaultEntry[]
   /** Desktop: the note is stored in this .fanote archive (vault path); `relativePath` is its logical path (docs/FANOTE_FORMAT.md 2.7). */
   archivePath?: string
+  /** Desktop: an old-format file with the name of a note that is an archive already; the other mark is on that archive. */
+  oldFile?: boolean
+  besideOldFile?: boolean
 }
 
 export type DesktopThemeState = {
@@ -1251,9 +1254,11 @@ export type FaNotesApi = {
   sync?: SyncHostApi
   /** Desktop only: conversion of the vault to .fanote and back (docs/FANOTE_FORMAT.md 11). */
   fanoteConvert?: FanoteConvertHostApi
+  /** The importer for old-format notes (electron/fanote-import.cjs). */
+  fanoteImport?: FanoteImportHostApi
   /** An editable share opened from fanotes://share/<id>. Missing until the desktop build that registers the protocol. */
-  /** Files added, changed or removed outside FaNotes. Desktop only. */
-  onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean }) => void) => () => void
+  /** Files added, changed or removed outside FaNotes. Desktop only. `imported`: written by the import of old notes. */
+  onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean; imported?: string[] }) => void) => () => void
   /** Desktop: a .fanote archive was written (packed, `reason` says why); sync should look at the vault. */
   onFanoteArchiveWritten?: (callback: (change: { archivePath: string; reason?: string }) => void) => () => void
   /** Desktop: handwriting, text boxes, highlights, pages beside a PDF or a worksheet were saved, in whichever window. */
@@ -1343,6 +1348,9 @@ export type FanoteBackupInfo = {
   inProgress: boolean
   /** A run of this device that can be restored from this backup (false for an undo's or another folder). */
   revertible?: boolean
+  /** Of an import: versions beside their note as "Konflikt" that are still there (vault paths), and removed old copies. */
+  conflicts?: string[]
+  duplicates?: number
 }
 export type FanoteConvertStatus = {
   enabled: boolean
@@ -1397,6 +1405,32 @@ export type FanoteConvertHostApi = {
   backups: () => Promise<FanoteBackupInfo[] | FanoteConvertError>
   deleteBackup: (id: string) => Promise<{ deleted: string } | FanoteConvertError>
   exportLegacy: (archivePath: string) => Promise<{ canceled: true } | { directory: string; written: string[]; skipped: string[] } | FanoteConvertError>
+}
+
+/** An old-format note that stays as it is, and why. */
+export type FanoteImportLeft = { path: string; reason: 'damaged' | 'empty' | 'incomplete' | 'unreadable' | 'too-large' | 'read-only' | 'unsupported-name' | 'no-name' | 'failed' | 'busy' | 'changed' | 'locked' | 'offline' | 'converted-back' }
+export type FanoteImportResult = {
+  imported: number
+  /** Of `imported`, those that stand beside their note as a "Konflikt" archive. */
+  conflicts: number
+  /** Old files an archive held already: only removed, nothing new. */
+  duplicates: number
+  /** Notes that got another name, by the path the app knows them by. */
+  renamed: Array<{ from: string; to: string }>
+  /** Archives that have the path of a removed old file now: an open note is read again. */
+  reread: string[]
+  left: FanoteImportLeft[]
+  more: boolean
+  /** Vault paths this call removed: marked deleted for the sync before its next cycle. */
+  removedPaths: string[]
+  backup: string | null
+}
+type FanoteImportRefusal = { waiting: 'conversion-open' | 'other-vault' | 'disabled' } | { error: FanoteConvertError['error']; partial?: FanoteImportResult }
+export type FanoteImportHostApi = {
+  /** `exclude`: the vault paths in a share. `vault`: the id the answer is for. Required: without them nothing is imported. */
+  pending: (options: { exclude: string[]; vault: string }) => Promise<{ notes: number; stamp: string; unfinished: boolean } | FanoteImportRefusal>
+  run: (options: { exclude: string[]; vault: string; synced: boolean; maxArchiveBytes?: number; explicit?: boolean; limit?: number }) => Promise<FanoteImportResult | FanoteImportRefusal>
+  removed: (paths: string[], vault: string) => Promise<{ paths: string[] } | FanoteImportRefusal>
 }
 
 export type AddonsHostApi = {
