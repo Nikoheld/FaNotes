@@ -57,6 +57,8 @@ import { pdfHasOwnRotation, pdfViewRotation } from '../lib/pdfViewRotation'
 import type { PdfFrame } from '../lib/pdfFrame'
 import { markSegmentsForQuotes, type PdfQuoteRef, type PdfTextMark } from '../lib/pdfTextMarks'
 import { paintPdfMarks, pdfTextLeafSpans } from '../lib/pdfMarkErase'
+import { drawPdfMarkLayers, pdfHostTones } from '../lib/pdfMarkLayer'
+import type { PdfPageTones } from '../lib/pdfMarkPaint'
 import type { PdfNoteMarkEdit } from '../lib/pdfMarkEdit'
 import { usePdfMarkTools } from './usePdfMarkTools'
 import { bindPdfTextSelection, releasePdfTextSelection } from '../lib/pdfTextSelection'
@@ -66,6 +68,7 @@ import {
   pdfFitPageZoom,
   pdfFitWidthZoom,
   pdfPageTopScrollTop,
+  pdfScrollTopWithoutGap,
   pdfZoomModeForZoom,
   pdfZoomStep,
   type PdfZoomMode,
@@ -246,6 +249,14 @@ const paintQuoteMarks = (textHost: HTMLElement, quotes: readonly PdfQuoteRef[]) 
   return paintPdfMarks(spans, markSegmentsForQuotes(spans.map((span) => span.textContent ?? ''), quotes))
 }
 
+/** Nothing is above the first page: after a zoom it starts at the top of the view, not somewhere below it. */
+const closeGapAbovePages = (scroller: HTMLElement, pages: HTMLElement) => {
+  const first = pages.querySelector<HTMLElement>('[data-pdf-page="1"]')
+  if (!first) return
+  const top = pdfScrollTopWithoutGap(scroller, scroller.getBoundingClientRect().top, first.getBoundingClientRect())
+  if (top !== scroller.scrollTop) scroller.scrollTop = top
+}
+
 function PdfPageCanvas({
   pdf,
   number,
@@ -286,6 +297,14 @@ function PdfPageCanvas({
   const onTextLayerRef = useRef(onTextLayer)
   onTextLayerRef.current = onTextLayer
   useEffect(() => () => { onTextLayerRef.current?.(number, null) }, [number])
+  // The highlights under the text layer, and the page brightness that chooses their look (read once per base paint).
+  const tonesRef = useRef<PdfPageTones | null>(null)
+  const marksWaitRef = useRef(false)
+  const drawMarks = useCallback(() => {
+    const host = hostRef.current
+    const textHost = textRef.current
+    if (host && textHost) marksWaitRef.current = !drawPdfMarkLayers(host, textHost, () => (tonesRef.current ??= pdfHostTones(host)))
+  }, [])
   const textEnabledRef = useRef(textEnabled)
   textEnabledRef.current = textEnabled
   const lastBaseRef = useRef<PdfBasePaintInfo | null>(null)
@@ -305,6 +324,7 @@ function PdfPageCanvas({
   const paintTextLayer = useCallback(async (info: PdfBasePaintInfo) => {
     const { page, cssWidth, naturalWidth, rotation: used } = info
     lastBaseRef.current = info
+    tonesRef.current = null
     const textHost = textRef.current
     if (!textHost) return
     if (!(textEnabledRef.current || textHost.childElementCount > 0)) return
@@ -341,6 +361,7 @@ function PdfPageCanvas({
       await layer.render()
       if (textLayerRef.current !== layer) return
       paintQuoteMarks(textHost, quotesRef.current)
+      drawMarks()
       textReadyRef.current = true
       releaseTextSelectionRef.current = bindPdfTextSelection(textHost)
       onTextLayerRef.current?.(number, textHost)
@@ -349,7 +370,7 @@ function PdfPageCanvas({
         console.error(`Textebene der PDF-Seite ${number} konnte nicht aufgebaut werden.`, error)
       }
     }
-  }, [number])
+  }, [drawMarks, number])
 
   useEffect(() => {
     const host = hostRef.current
@@ -400,8 +421,10 @@ function PdfPageCanvas({
     const textHost = textRef.current
     if (!textHost || !textReadyRef.current) return
     // Find in the PDF holds ranges into the runs that just changed.
-    if (paintQuoteMarks(textHost, quotesRef.current)) onTextLayerRef.current?.(number, textHost)
-  }, [number, quotesKey])
+    if (!paintQuoteMarks(textHost, quotesRef.current)) return
+    drawMarks()
+    onTextLayerRef.current?.(number, textHost)
+  }, [drawMarks, number, quotesKey])
 
   useEffect(() => {
     let alive = true
@@ -436,6 +459,8 @@ function PdfPageCanvas({
     let scrollTimer = 0
     const paint = () => { void painterRef.current?.paint() }
     const scheduleLayout = () => {
+      // Marks changed while the page had no size (a hidden tab): draw them now that it has one.
+      if (marksWaitRef.current) drawMarks()
       if (layoutTimer) window.clearTimeout(layoutTimer)
       layoutTimer = window.setTimeout(() => {
         layoutTimer = 0
@@ -922,7 +947,7 @@ export function PdfNoteView({
     return { width: pdfFitWidthZoom(input), page: pdfFitPageZoom(input), measured: true }
   }, [])
 
-  const applyCameraZoom = useCallback((zoom: number, mode: ZoomMode, options: { pageTop?: number } = {}) => {
+  const applyCameraZoom = useCallback((zoom: number, mode: ZoomMode, options: { pageTop?: number; hold?: 'centre' | 'top' } = {}) => {
     const cam = cameraRef.current
     const pages = pagesRef.current
     const scroller = resolvePaperZoomScroller(pages)
@@ -931,7 +956,10 @@ export function PdfNoteView({
     expectedZoomRef.current = zoom
     const viewRect = scroller.getBoundingClientRect()
     // Client box, not the border box: the scrollbar is not part of the viewport.
-    cam.zoomTo(zoom, { x: viewRect.left + scroller.clientWidth / 2, y: viewRect.top + scroller.clientHeight / 2 })
+    cam.zoomTo(zoom, {
+      x: viewRect.left + scroller.clientWidth / 2,
+      y: viewRect.top + (options.hold === 'top' ? PDF_FIT_GUTTER : scroller.clientHeight / 2),
+    })
     // Fit modes centre the column like every PDF viewer; ± steps keep the
     // point under the viewport centre, which is already centred then.
     if (mode !== 'custom') {
@@ -941,6 +969,7 @@ export function PdfNoteView({
       const node = pages.querySelector<HTMLElement>(`[data-pdf-page="${options.pageTop}"]`)
       if (node) scroller.scrollTop = pdfPageTopScrollTop(scroller, viewRect.top, node.getBoundingClientRect())
     }
+    closeGapAbovePages(scroller, pages)
   }, [setCameraMode])
 
   const notifyLayout = useCallback(() => {
@@ -1316,8 +1345,9 @@ export function PdfNoteView({
   useEffect(() => {
     if (!cameraHosted || !pdf || !fit.measured) return
     const mode = cameraModeRef.current
-    if (mode === 'fit-width') applyCameraZoom(fit.width, 'fit-width')
-    else if (mode === 'fit-page') applyCameraZoom(fit.page, 'fit-page')
+    // The line at the top stays there: around the middle, a narrower window would pull the page down.
+    if (mode === 'fit-width') applyCameraZoom(fit.width, 'fit-width', { hold: 'top' })
+    else if (mode === 'fit-page') applyCameraZoom(fit.page, 'fit-page', { hold: 'top' })
   }, [applyCameraZoom, cameraHosted, fit, pdf])
 
   const scrollToPage = useCallback((page: number, options: { history?: boolean } = {}) => {
@@ -1596,6 +1626,7 @@ export function PdfNoteView({
       x: box.left + scroller.clientWidth / 2,
       y: box.top + scroller.clientHeight / 2,
     })
+    if (pagesRef.current) closeGapAbovePages(scroller, pagesRef.current)
   }
   const zoomOut = () => {
     if (cameraHosted) stepCameraZoom(-1)
