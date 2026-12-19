@@ -885,6 +885,11 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
    `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
    A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.
+   The list is never trusted alone: right before a note is converted, and again before its files go, its family is looked
+   up as it is now. Handwriting, side pages, pictures or scenes made since, or brought by the sync, go into the note; a
+   `.famd` whose PDF or text arrived later goes into that note. Files an interrupted run removed already come back from
+   the backup first. A note saved less than 15 s ago, and on Android also one that is open, waits for a later pass or the
+   next start.
    Later runs (straggler runs, 11.4) add their items to the same journal under their own `migrationId`, so convert
    back reverts every run. A run with nothing to convert writes no journal and no backup folder.
 4. **Backup.** Every legacy file that will be removed or moved into an archive (notes, companions, side pages,

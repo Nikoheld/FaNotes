@@ -4759,7 +4759,12 @@ function handle(channel, listener) {
       const result = await listener(event, ...args)
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
-      if (savesNoteLayer(channel, args)) noteLayerSaved()
+      if (savesNoteLayer(channel, args)) {
+        noteLayerSaved()
+        // Handwriting and side pages are edits of the note like its text: the conversion waits for them too.
+        const notePath = typeof args[0] === 'string' ? args[0] : args[0]?.noteRelativePath
+        if (typeof notePath === 'string') rememberNoteWrite(notePath.replaceAll('\\', '/').replace(/^\/+/u, ''))
+      }
       else if (channel === IPC.writeFile) lastTextSaveAt = Date.now()
       return result
     } catch (error) {
