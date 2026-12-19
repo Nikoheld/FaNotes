@@ -77,6 +77,7 @@ import {
   X,
   ListX,
   Globe,
+  SquareDashedMousePointer,
 } from 'lucide-react'
 import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SetStateAction } from 'react'
@@ -108,9 +109,10 @@ import type { InsertPdfChoice } from './components/InsertPdfDialog'
 import { ENCRYPTED_INSERT_MESSAGE, formatPageRange, isAllPages, isPdfFileLike, placeWorksheetMarker, sha256Hex } from './lib/pdfInsertCore'
 import { activeAiConnection, hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { setAiAskAvailable } from './lib/aiAskInk'
-import { AiActions, type AiActionsRequest } from './components/AiActions'
+import { AiActions, SELECT_AREA_ACTION, type AiActionsRequest } from './components/AiActions'
 import { aiAskNoteText } from './lib/aiAskContext'
 import { AI_ACTIONS } from './lib/aiActions/actions'
+import { answerTextField } from './lib/aiActions/answerBox'
 import { aiRunSupported } from './lib/aiActions/run'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { watchDevicePixelRatio } from './lib/devicePixelRatio'
@@ -5293,6 +5295,16 @@ export default function App({ startupBootstrap }: AppProps) {
     setTextFieldFocusId(field.id)
   }, [fillFormField, rememberNoteTextFields, toast])
 
+  /** An answer of the AI as a text box below the place it is about (handwriting, a picture, a PDF page). Returns an undo. */
+  const insertAiTextBox = useCallback((text: string, below: { left: number; top: number; width: number; height: number }) => {
+    const path = activePathRef.current
+    if (!path || noteTextFieldsRef.current.length >= 200) return null
+    const field = answerTextField(unifiedPaperRef.current, isPdfNotePath(path), text, below)
+    if (!field) return null
+    rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], true)
+    return () => { if (activePathRef.current === path) rememberNoteTextFields(path, noteTextFieldsRef.current.filter((entry) => entry.id !== field.id), true) }
+  }, [rememberNoteTextFields])
+
   const changeTextFieldText = useCallback((id: string, text: string) => {
     const path = activePathRef.current
     if (!path) return
@@ -8841,6 +8853,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'onenote-import', label: 'Microsoft OneNote importieren', detail: 'Seiten und Zielordner wählen, Handschrift als .famd-Ink übernehmen', group: 'Dateien', keywords: 'one onetoc2 onepkg onedrive migration', icon: <NotebookTabs size={15} />, run: () => { void importOneNote().catch((error) => toast(error instanceof Error ? error.message : 'OneNote-Import fehlgeschlagen.', 'error')) } },
     { id: 'ai-assistant', label: 'AI-Aktionen', detail: 'Auswahl oder Notiz umschreiben, erklären, Lernkarten erstellen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai aktionen umschreiben erklären zusammenfassen übersetzen rechtschreibung lernkarten quiz', icon: <Bot size={15} />, run: () => openAiActions() },
     { id: 'ai-provider', label: 'AI-Anbieter und Modell', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode verbinden', group: 'Werkzeuge', keywords: 'ki ai anbieter modell lm studio ollama openai gemini anthropic grok opencode', icon: <Bot size={15} />, run: openLmStudio },
+    { id: 'ai-select-area', label: 'AI: Bereich auswählen', detail: 'Einen Ausschnitt der Seite als Bild fragen, erklären oder lösen lassen', group: 'Werkzeuge', keywords: 'ki ai bereich ausschnitt bild screenshot area select picture', icon: <SquareDashedMousePointer size={15} />, run: () => openAiActions(SELECT_AREA_ACTION) },
     ...AI_ACTIONS.map((action) => ({ id: `ai-action-${action.id}`, label: `AI: ${uiText(action.title[0], action.title[1])}`, detail: uiText(action.hint[0], action.hint[1]), group: 'Werkzeuge', keywords: `ki ai ${action.title[1]} ${action.hint[1]}`, icon: <Bot size={15} />, run: () => openAiActions(action.id) })),
     { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Ctrl ⇧ G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
     { id: 'overview', label: 'Vault-Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
@@ -10823,7 +10836,7 @@ export default function App({ startupBootstrap }: AppProps) {
       {workRequestsOpen && <Suspense fallback={null}><SafeBoundary name="Fehler & Wünsche"><WorkRequestsPanel client={workRequestsClient} version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setWorkRequestsOpen(false)} onSent={() => toast('Anfrage wurde gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {bugReportOpen && <Suspense fallback={null}><SafeBoundary name="Fehlerbericht"><BugReportModal version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setBugReportOpen(false)} onSent={() => toast('Fehlerbericht wurde an fanotes.fasrv.ch gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {aiActionsAvailable && <AiActions settings={settings} connected={aiAskConnected} title={activeTab?.title ?? ''} notePath={activeTab?.path ?? null} isPdf={isPdfActive} pdfPath={isPdfActive && activeTab ? activeTab.path : null} readOnly={activeEntryMutating}
-        request={aiActionsRequest} getDocumentContext={aiAskDocumentContext} getEditor={() => commandEditor()} transformNote={transformActiveNote}
+        request={aiActionsRequest} getDocumentContext={aiAskDocumentContext} getEditor={() => commandEditor()} transformNote={transformActiveNote} insertTextBox={insertAiTextBox}
         getVaultNotes={() => [...filePaths(tree)].filter((path) => path !== activePath && /\.md$/iu.test(path)).map((path) => ({ title: stripExtension(fileName(path)), relativePath: path }))}
         onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onOpenProvider={openLmStudio}
         onApplyPdfMarks={(found) => {
