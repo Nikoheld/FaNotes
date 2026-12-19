@@ -5,7 +5,7 @@
 // an account that is not ready, or whose state is unknown, is left untouched; shares stay; a killed run is finished.
 // Synthetic data only. Run: node scripts/check-fanote-import-two-devices.mjs
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -477,6 +477,38 @@ const meanwhile = (device, change) => {
   device.engine.whileQuiet = async (operation) => { device.engine.whileQuiet = quiet; await change(); return quiet(operation) }
 }
 const twoNotes = { 'Mathe.md': LOOSE['Mathe.md'], 'Bio.md': 'bio\n' }
+
+await test('the server refuses the archives: the other device keeps the old notes, their pictures and side pages until they are up', async () => {
+  const { A, B } = await pair('refused')
+  const id = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
+  const picture = `.fanotes/worksheets/${id}.png`
+  const side = '.fanotes/pdf-side/Skript.pdf.famd'
+  // `Skript.pdf` beside `Skript.md`: its archive is `Skript (PDF).fanote`.
+  const old = {
+    'Bild.md': `<!-- fanotes-worksheet:${id} -->\nBild\n`, [picture]: randomBytes(90_000), [`.fanotes/worksheets/${id}.json`]: `{"id":"${id}"}`,
+    'Skript.md': 'Text\n', 'Skript.pdf': Buffer.concat([Buffer.from('%PDF-1.4\n'), randomBytes(90_000), Buffer.from('\n%%EOF\n')]), [side]: '---\nfanotes: 1\n---\nSeite daneben\n',
+  }
+  loose(A, old)
+  await settle(A, B, 'the old notes are on both')
+  const before = Object.fromEntries(Object.keys(old).map((file) => [file, sha(old[file])]))
+  const onB = (files) => Object.fromEntries(files.map((file) => [file, has(B.root, file) ? sha(fs.readFileSync(path.join(B.root, file))) : null]))
+  const through = globalThis.fetch
+  globalThis.fetch = (input, init = {}) => (init.method === 'PUT' && (init.body?.byteLength ?? init.body?.size ?? 0) > 60_000
+    ? Promise.resolve(new Response('{"error":"Der Server ist voll."}', { status: 507, headers: { 'Content-Type': 'application/json' } })) : through(input, init))
+  try {
+    assert.equal((await A.importer.run()).imported, 3)
+    for (let round = 0; round < 2; round += 1) { await A.engine.syncNow('manual'); await syncOk(B, `B ${round}`) }
+  } finally { globalThis.fetch = through }
+  assert.deepEqual(notes(A.root), ['Bild.fanote', 'Skript (PDF).fanote', 'Skript.fanote'])
+  const waiting = ['Bild.md', picture, `.fanotes/worksheets/${id}.json`, 'Skript.pdf', side]
+  assert.deepEqual(onB(waiting), Object.fromEntries(waiting.map((file) => [file, before[file]])), 'B still has the whole notes')
+  // A picture that could not be sent is tried again after a wait of its own.
+  const now = Date.now
+  try { Date.now = () => now() + 7 * 3_600_000; await settle(A, B, 'the server takes them again') } finally { Date.now = now }
+  assert.deepEqual(notes(B.root), notes(A.root))
+  assert.deepEqual(onB(waiting), Object.fromEntries(waiting.map((file) => [file, null])), 'and then they are gone')
+  assert.deepEqual(bytesOf(B.root), bytesOf(A.root))
+})
 
 await test('another vault is opened while the import waits for the sync: neither vault is touched', async () => {
   const files = twoNotes
