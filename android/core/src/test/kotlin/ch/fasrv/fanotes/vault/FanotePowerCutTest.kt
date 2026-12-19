@@ -290,14 +290,23 @@ class FanotePowerCutTest {
 
     @Test
     fun aRemovalIsWrittenDownBeforeTheFileGoes() {
-        val first = fixture()
+        val root = FanoteTestVault.copy(master)
+        val id = FanoteTestVault.WORKSHEET_ID
+        val sheet = "pictures/$id.json"
+        // A worksheet as the app stores it: the picture and the record that names it.
+        val entries = openFanote(Files.readAllBytes(root.resolve(note))).use { it.readAll() } - "preview.pdf" +
+            (sheet to """{"schemaVersion":1,"kind":"image","id":"$id","sourceRelativePath":".fanotes/worksheets/$id.png"}""".encodeToByteArray())
+        Files.write(root.resolve(note), write(FanoteKind.PDF, entries))
+        val first = fixture(root)
         first.workspace.open(note)
         val session = assertNotNull(first.workspace.sessionIfOpen(note))
+        assertTrue(first.treeFile(note, picture).exists())
         // The editor's own way: the worksheet is deleted through the store of the working copy, with no save after it.
-        session.store.deleteWorksheet(FanoteTestVault.WORKSHEET_ID)
+        session.store.deleteWorksheet(id)
+        assertFalse(first.treeFile(note, picture).exists())
         val second = restart(first)
         second.workspace.recover()
-        assertFalse(picture in second.entries(note))
+        assertEquals(entries.keys - picture - sheet, second.entries(note).keys)
         assertEquals(setOf(note, text), second.notes())
         assertEquals(0, second.work.listFiles()!!.size)
     }
