@@ -295,6 +295,7 @@ export function createBrowserPreviewApi(): FaNotesApi {
     getCachedTree: async () => tree(),
     getFastTree: async () => tree(),
     getTree: async () => tree(),
+    entryMissing: async () => false,
     readFile: async (path) => {
       const content = files.get(resolveStored(path, false))
       if (content === undefined) throw new Error('Datei nicht gefunden.')

@@ -2768,6 +2768,7 @@
   "Diese Merkmale wurden übergangen, weil sie mehr als 4 verschiedene Werte haben. Ja/Nein-Merkmale oder wenige feste Werte eignen sich:": "Ces caractéristiques ont été ignorées, car elles ont plus de 4 valeurs différentes. Les caractéristiques oui/non ou à quelques valeurs fixes conviennent :",
   "Diese Notiz": "Cette note",
   "Diese Notiz braucht eine neuere FaNotes-Version.": "Cette note nécessite une version plus récente de FaNotes.",
+  "Diese Notiz gibt es nicht mehr.": "Cette note n’existe plus.",
   "Diese Notiz hat ungespeicherte Änderungen:": "Cette note contient des modifications non enregistrées :",
   "Diese Notiz ist angeheftet. Löse sie zuerst über das Tab-Menü.": "Cette note est épinglée. Désépingle-la d’abord via le menu de l’onglet.",
   "Diese Notiz ist ein .fanote-Archiv und im Browser nur lesbar. Bearbeite sie in der Desktop- oder Android-App.": "Cette note est une archive .fanote, en lecture seule dans le navigateur. Modifie-la dans l’app de bureau ou Android.",

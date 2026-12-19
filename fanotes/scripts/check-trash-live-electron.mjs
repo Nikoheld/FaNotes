@@ -1,0 +1,181 @@
+// Trash in a running app, with the things that go wrong: real Electron under Xvfb (playwright-core over CDP, temp profile,
+// synthetic vault), the real context menu and confirm dialog, and a system trash that can be made to fail
+// (scripts/electron-test-stub.cjs, FANOTES_TEST_TRASH).
+//   - the trash refuses (file locked, no trash on that drive): the row stays, the file stays, the note still opens;
+//   - the trash reports an error although the file is gone: the row leaves, the tab closes, the undo is offered;
+//   - a listed note whose file is gone (a stale first paint): opening it removes the row with a short notice;
+//   - the same on a linked folder whose drive is not there: the row is NOT removed (unreachable is not missing);
+//   - a linked folder that is there: trash and undo work, only the one entry goes;
+//   - names with umlauts (NFC and NFD) and names that differ only in case: only the trashed one leaves.
+// Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE). FANOTES_SKIP_BROWSER=1 skips.
+//   FANOTES_TRASH_SHOTS=<dir> saves screenshots.
+import { spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+
+const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
+const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
+  : !xvfb ? 'no xvfb-run'
+    : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
+      : !fs.existsSync(electronBinary) ? 'no electron' : ''
+if (skipReason) { console.log(`trash live: skipped (${skipReason})`); process.exit(0) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('trash live: skipped (no playwright-core)'); process.exit(0) }
+
+const { ok, failed } = createReporter()
+const step = (text) => console.log(`STEP ${text}`)
+setTimeout(() => { console.error('trash live: timed out'); process.exit(1) }, 420_000).unref()
+const shots = process.env.FANOTES_TRASH_SHOTS || ''
+if (shots) fs.mkdirSync(shots, { recursive: true })
+const profile = createProfile('trash-live-')
+const rule = path.join(profile.temporary, 'trash-rule.json')
+process.env.FANOTES_TEST_TRASH = rule
+const trashFiles = path.join(profile.home, '.local', 'share', 'Trash', 'files')
+const external = path.join(profile.temporary, 'extern')
+const nfc = 'Übung'.normalize('NFC')
+const nfd = 'Übung'.normalize('NFD')
+
+fs.mkdirSync(external)
+fs.writeFileSync(path.join(external, 'Fern.md'), '# Fern\n\nfern\n')
+fs.writeFileSync(path.join(external, 'Zweit.md'), '# Zweit\n\nzweit\n')
+for (const [name, text] of [['Fest', 'fest'], ['Halb', 'halb'], ['Geist', 'geist'], ['abc', 'klein'], ['ABC', 'gross'], [`${nfc}`, 'nfc'], [`${nfd}`, 'nfd']]) fs.writeFileSync(path.join(profile.vault, `${name}.md`), `# ${name}\n\n${text}\n`)
+
+const names = (page) => page.locator('.file-tree__row').evaluateAll((rows) => rows.map((row) => row.textContent.replace(/\s+/gu, ' ').trim()))
+const rowCount = (page, name) => page.locator('.file-tree__row', { hasText: name }).count()
+const yes = (promise) => promise.then(() => true, () => false)
+const gone = (page, name, timeout = 8000) => yes(until(async () => (await rowCount(page, name)) === 0, `${name} leaves`, timeout))
+const shot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
+const trashOne = async (page, name) => {
+  await page.locator('.file-tree__row', { hasText: name }).first().click({ button: 'right' })
+  await page.locator('[role=menuitem], .context-menu button', { hasText: 'In Papierkorb' }).first().click()
+  await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+}
+const tabOpen = (page, name) => page.evaluate((text) => [...document.querySelectorAll('body *')].some((node) => {
+  const box = node.getBoundingClientRect()
+  return node.children.length === 0 && node.textContent.trim() === text && box.top < 60 && box.left > 290 && box.width > 0
+}), name)
+const toastText = (page) => page.locator('.toast-stack').innerText().catch(() => '')
+
+let app = launch(profile)
+let browser = null
+try {
+  step('launch')
+  let { browser: b, page } = await connect(app)
+  step('connected')
+  browser = b
+  await dismissNotices(page)
+  step('create linked folder')
+  await page.evaluate(async (location) => { await window.fanotes.createFolder(undefined, 'Extern'); await window.fanotes.setFolderLocations('Extern', [location], false) }, external)
+  await sleep(1500)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await yes(until(async () => (await rowCount(page, 'Fern')) > 0 || (await rowCount(page, 'Extern')) > 0, 'linked folder listed', 15_000))
+  if ((await rowCount(page, 'Fern')) === 0) await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Extern' }).first().click()
+  await shot(page, '00-start')
+
+  step('1 refuse')
+  // 1. The trash refuses.
+  fs.writeFileSync(rule, JSON.stringify({ mode: 'reject', match: 'Fest.md' }))
+  await page.locator('.file-tree__row', { hasText: 'Fest' }).first().click()
+  await sleep(500)
+  await trashOne(page, 'Fest')
+  await sleep(1500)
+  ok('refused trash: the row stays', (await rowCount(page, 'Fest')) === 1)
+  ok('refused trash: the file stays', fs.existsSync(path.join(profile.vault, 'Fest.md')))
+  ok('refused trash: an error is shown', /Test: the trash refused|Papierkorb|nicht/u.test(await toastText(page)), (await toastText(page)).slice(0, 120))
+  await page.locator('.file-tree__row', { hasText: 'Fest' }).first().click()
+  ok('refused trash: the note still opens', await yes(until(async () => /fest/u.test(await page.locator('.cm-content').innerText().catch(() => '')), 'opens', 10_000)))
+  ok('refused trash: its tab is still there', await tabOpen(page, 'Fest'))
+
+  step('2 half')
+  // 2. The trash reports an error although the file is gone.
+  fs.writeFileSync(rule, JSON.stringify({ mode: 'half', match: 'Halb.md' }))
+  await page.locator('.file-tree__row', { hasText: 'Halb' }).first().click()
+  await sleep(500)
+  await trashOne(page, 'Halb')
+  ok('half trash: the row leaves the tree', await gone(page, 'Halb'))
+  ok('half trash: the tab closed', !(await tabOpen(page, 'Halb')))
+  ok('half trash: the file is in the trash', fs.existsSync(path.join(trashFiles, 'Halb.md')))
+  ok('half trash: an undo is offered', (await page.locator('.toast-action', { hasText: 'Rückgängig' }).count()) > 0)
+  await page.locator('.toast-action', { hasText: 'Rückgängig' }).first().click()
+  ok('half trash: undo brings the note back', await yes(until(async () => (await rowCount(page, 'Halb')) === 1 && fs.existsSync(path.join(profile.vault, 'Halb.md')), 'undo', 8000)))
+  fs.writeFileSync(rule, '{}')
+
+  step('3 linked')
+  // 3. Linked folder that is there: one entry goes, the other stays, undo works.
+  await trashOne(page, 'Fern')
+  ok('linked folder: the row leaves, its neighbour stays', await gone(page, 'Fern') && (await rowCount(page, 'Zweit')) === 1, (await names(page)).join(' | '))
+  ok('linked folder: the file left the linked location', !fs.existsSync(path.join(external, 'Fern.md')) && fs.existsSync(path.join(external, 'Zweit.md')))
+  await page.locator('.toast-action', { hasText: 'Rückgängig' }).first().click()
+  ok('linked folder: undo restores it to the linked location', await yes(until(async () => (await rowCount(page, 'Fern')) === 1 && fs.existsSync(path.join(external, 'Fern.md')), 'undo', 8000)))
+
+  step('4 names')
+  // 4. Umlauts (NFC / NFD) and case: only the trashed one leaves.
+  const before = await names(page)
+  ok('both Unicode forms and both cases are listed', before.filter((entry) => entry.includes('bung')).length === 2 && before.some((entry) => entry === 'abc') && before.some((entry) => entry === 'ABC'), before.join(' | '))
+  await page.locator('.file-tree__row', { hasText: /^ABC$/u }).first().click({ button: 'right' })
+  await page.locator('[role=menuitem], .context-menu button', { hasText: 'In Papierkorb' }).first().click()
+  await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+  await sleep(1500)
+  const afterCase = await names(page)
+  ok('case: ABC left, abc stayed', !afterCase.includes('ABC') && afterCase.includes('abc') && fs.existsSync(path.join(profile.vault, 'abc.md')) && !fs.existsSync(path.join(profile.vault, 'ABC.md')), afterCase.join(' | '))
+  const nfdRow = page.locator('.file-tree__row').filter({ hasText: nfd }).first()
+  const nfdText = await nfdRow.textContent()
+  await nfdRow.click({ button: 'right' })
+  await page.locator('[role=menuitem], .context-menu button', { hasText: 'In Papierkorb' }).first().click()
+  await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+  await sleep(1500)
+  const left = fs.readdirSync(profile.vault).filter((name) => name.includes('bung'))
+  ok('umlaut: exactly one of the two forms is left on disk and in the tree', left.length === 1 && (await names(page)).filter((entry) => entry.includes('bung')).length === 1, `${left.map((n) => Buffer.from(n).toString('hex').slice(0, 12)).join(',')} | ${nfdText}`)
+
+  step('5 ghost')
+  // 5. Stale first paint. Quit, remove a note behind the app's back, start again and click the ghost at once.
+  await page.locator('.file-tree__row', { hasText: 'Geist' }).first().waitFor({ state: 'visible' })
+  await quit(app, page)
+  await browser.close().catch(() => {})
+  browser = null
+  fs.rmSync(path.join(profile.vault, 'Geist.md'))
+  app = launch(profile)
+  ;({ browser: b, page } = await connect(app))
+  browser = b
+  await dismissNotices(page)
+  const ghostSeen = (await rowCount(page, 'Geist')) > 0
+  console.log(`ghost listed after the start: ${ghostSeen}`)
+  if (ghostSeen) {
+    await page.locator('.file-tree__row', { hasText: 'Geist' }).first().click()
+    ok('ghost row: it leaves the tree after the failed open', await gone(page, 'Geist', 10_000), (await names(page)).join(' | '))
+    ok('ghost row: a short notice says why', /gibt es nicht mehr/u.test(await toastText(page)), (await toastText(page)).slice(0, 100))
+    ok('ghost row: the other notes are untouched', (await rowCount(page, 'Fest')) === 1 && (await rowCount(page, 'abc')) >= 1)
+  } else {
+    console.log('INFO the first paint did not list the removed note (the tree was fresh): the ghost case needs the cached first paint')
+  }
+  await shot(page, '10-ghost')
+
+  step('6 drive away')
+  // 6. Linked folder, drive gone: a cached row must not be removed because the drive is unreachable.
+  await quit(app, page)
+  await browser.close().catch(() => {})
+  browser = null
+  const away = `${external}-away`
+  fs.renameSync(external, away)
+  app = launch(profile)
+  ;({ browser: b, page } = await connect(app))
+  browser = b
+  await dismissNotices(page)
+  const ferngeist = (await rowCount(page, 'Fern')) > 0
+  console.log(`linked row listed while the drive is away: ${ferngeist}`)
+  if (ferngeist) {
+    await page.locator('.file-tree__row', { hasText: 'Fern' }).first().click()
+    await sleep(2500)
+    ok('drive away: the row is NOT removed', (await rowCount(page, 'Fern')) === 1, (await names(page)).join(' | '))
+    ok('drive away: no "does not exist" notice', !/gibt es nicht mehr/u.test(await toastText(page)))
+  }
+  fs.renameSync(away, external)
+  await shot(page, '11-drive-away')
+} catch (error) {
+  ok('script ran to the end', false, error?.stack ?? error)
+} finally {
+  await stop(app, browser)
+  profile.dispose()
+}
+process.exit(failed() ? 1 : 0)
