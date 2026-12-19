@@ -2330,6 +2330,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             } catch (error: Exception) {
                 undoTrash.value = null
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Der Eintrag konnte nicht in den Papierkorb verschoben werden.")
+                // Whatever the store did before it failed, the sidebar shows what is on disk now.
+                runCatching { loadTree() }
                 return false
             }
             graph.engine.markDeleted(path)

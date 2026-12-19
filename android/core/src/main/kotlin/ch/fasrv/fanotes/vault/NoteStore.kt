@@ -1239,22 +1239,32 @@ class NoteStore(
         }
         val folder = isDirectory(normalized)
         io.mkdir(bundle)
-        if (folder) {
-            val inside = io.walkFiles().map { it.path }.filter { it == normalized || it.startsWith("$normalized/") }
-            if (inside.isEmpty() && !io.exists(normalized)) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-            val assets = referencedAssets(inside)
-            val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
-            if (destParent != bundle) io.mkdir(destParent)
-            io.move(normalized, "$bundle/$normalized")
-            moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle)
-        } else {
-            val files = noteFiles(normalized)
-            if (files.isEmpty()) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-            moveAside(files + referencedAssets(files) + listOfNotNull(pdfSidePath(normalized, false)), bundle)
+        // A failure half way (an asset that cannot move, a full disk for the index) puts every moved file back: an entry
+        // is either completely in the trash and listed, or completely where it was.
+        val moved = ArrayList<Pair<String, String>>()
+        try {
+            if (folder) {
+                val inside = io.walkFiles().map { it.path }.filter { it == normalized || it.startsWith("$normalized/") }
+                if (inside.isEmpty() && !io.exists(normalized)) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
+                val assets = referencedAssets(inside)
+                val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
+                if (destParent != bundle) io.mkdir(destParent)
+                io.move(normalized, "$bundle/$normalized")
+                moved += normalized to "$bundle/$normalized"
+                moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle, moved)
+            } else {
+                val files = noteFiles(normalized)
+                if (files.isEmpty()) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
+                moveAside(files + referencedAssets(files) + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
+            }
+            val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
+            writeTrashIndex(io, readTrashIndex(io) + item)
+            return item
+        } catch (failure: Throwable) {
+            for ((from, to) in moved.asReversed()) runCatching { if (io.exists(to) && !io.exists(from)) io.move(to, from) }
+            runCatching { if (io.exists(bundle)) io.delete(bundle) }
+            throw failure
         }
-        val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
-        writeTrashIndex(io, readTrashIndex(io) + item)
-        return item
     }
 
     fun listTrash(): List<TrashItem> = listTrashItems(io)
@@ -1362,13 +1372,14 @@ class NoteStore(
         return if (folder.isEmpty()) leaf else "$folder/$leaf"
     }
 
-    private fun moveAside(files: List<String>, bundle: String) {
+    private fun moveAside(files: List<String>, bundle: String, moved: MutableList<Pair<String, String>> = ArrayList()) {
         for (file in files.distinct()) {
             if (!io.exists(file)) continue
             val dest = "$bundle/$file"
             val parent = dest.substringBeforeLast('/', "")
             if (parent.isNotEmpty()) io.mkdir(parent)
             io.move(file, dest)
+            moved += file to dest
         }
     }
 
