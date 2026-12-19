@@ -31,7 +31,7 @@
   top: calc(100% + 5px);
   padding: 2px 7px;
   border-radius: 5px;
-  color: var(--on-accent, #fff);
+  color: var(--on-accent, var(--bg));
   background: color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 92%, #000);
   font-size: calc(11px * var(--tf-inv, 1));
   line-height: 1.35;
@@ -43,8 +43,8 @@
 
 /* The toolbar button: obvious while the tool is on (filled, ringed), calm otherwise. */
 .toolbar-button.tool-text-field.active {
-  color: var(--on-accent, #fff);
+  color: var(--on-accent, var(--bg));
   background: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
 }
-.toolbar-button.tool-text-field.active:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+.toolbar-button.tool-text-field.active:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }

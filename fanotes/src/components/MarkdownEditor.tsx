@@ -985,7 +985,9 @@ const buildLivePreviewDecorations = (view: EditorView) => {
     }
     // The table the caret is in stays Markdown source, so every character stays editable.
     // A box that opened on a table cell keeps the table until the selection moves (it may be the whole text, with no line outside).
-    const isEditing = !view.state.field(tableEntryField, false) && view.state.selection.ranges.some((range) => range.to >= block.from && range.from <= block.to)
+    // In a box the caret of the text may sit in the table while a cell has the keyboard: the table stays a table then.
+    const cellHasKeyboard = view.state.facet(embeddedFacet) && Boolean(view.dom.ownerDocument.activeElement?.closest('td, th') && view.dom.contains(view.dom.ownerDocument.activeElement))
+    const isEditing = !cellHasKeyboard && !view.state.field(tableEntryField, false) && view.state.selection.ranges.some((range) => range.to >= block.from && range.from <= block.to)
     if (taken || isEditing) continue
     for (let number = block.startLine; number <= block.endLine; number += 1) tableLines.add(number)
     const head = view.state.doc.line(block.startLine)
@@ -2331,6 +2333,33 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         box ? [] : inkMarkerExtension(),
         box ? [
           embeddedFacet.of(true),
+          // A cell edit rebuilds the table's DOM in a box (the caret of the text sits in the table): the cell that had
+          // the keyboard gets it back, so typing and Tab go on.
+          ViewPlugin.fromClass(class {
+            cell: { table: number; row: number; column: number } | null = null
+            update(update: ViewUpdate) {
+              const doc = update.view.dom.ownerDocument
+              const active = doc.activeElement
+              if (update.docChanged && active instanceof HTMLElement && update.view.dom.contains(active)) {
+                const cell = active.closest('td, th') as HTMLTableCellElement | null
+                const shell = cell?.closest('.cm-table-shell')
+                if (cell && shell) {
+                  const shells = Array.from(update.view.dom.querySelectorAll('.cm-table-shell'))
+                  this.cell = { table: shells.indexOf(shell), row: (cell.parentElement as HTMLTableRowElement).rowIndex, column: cell.cellIndex }
+                }
+              }
+              if (!this.cell) return
+              const wanted = this.cell
+              const view = update.view
+              window.requestAnimationFrame(() => {
+                this.cell = null
+                const now = view.dom.ownerDocument.activeElement
+                if (!view.dom.isConnected || (now && now !== view.dom.ownerDocument.body)) return
+                const block = tableBlocksOf(view.state)[wanted.table]
+                if (block) focusTableCell(view, block.from, wanted.row, wanted.column)
+              })
+            }
+          }),
           tableEntryField.init(() => Boolean(box.table)),
           placeholder(box.placeholder),
           // Typing and pasting stop at the box's limit; text from outside (a sync merge) is never cut here.
