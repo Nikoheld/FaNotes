@@ -246,7 +246,7 @@ try {
   await page.keyboard.press('Control+z')
   await sleep(100)
   assert.notEqual(await value(), beforeUndo, 'Strg+Z undoes the last formatting')
-  await page.keyboard.press('Control+Shift+z')
+  await page.keyboard.press('Control+Shift+Z')
   await sleep(100)
   assert.equal(await value(), beforeUndo, 'Strg+Umschalt+Z redoes it')
   console.log('ok every option formats the text box content')

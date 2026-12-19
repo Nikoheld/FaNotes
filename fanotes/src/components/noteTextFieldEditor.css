@@ -48,11 +48,14 @@
 /* The fold arrows stand left of the box, so the text does not move when the box opens. */
 .unified-paper .note-text-field-editor .markdown-editor .cm-gutters { position: absolute; inset: 0 100% auto auto; min-height: 0; padding: 0 .5em 0 0; }
 .note-text-field-render .is-folded::after { content: ' …'; opacity: .6; }
-/* A collapsible block of a box at rest, like the one in the editor. */
-.note-text-md-details { margin: .7em 0; border: 1px solid var(--border-strong); border-radius: 10px; }
-.note-text-md-details > summary { padding: .5em .9em; font-weight: 700; cursor: pointer; }
+/* A collapsible block of a box at rest: the same frame, header and arrow as in the editor (styles.css, .cm-live-details). */
+.note-text-md-details { margin: .88em 0; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: color-mix(in srgb, var(--panel-strong) 76%, #fff); } /* theme-ok: the paper is white */
+.note-text-md-details > summary { position: relative; padding: .72em 2.4em .72em .9em; font-weight: 700; cursor: pointer; list-style: none; }
+.note-text-md-details > summary::-webkit-details-marker { display: none; }
+.note-text-md-details > summary::after { content: '›'; position: absolute; top: 50%; right: .9em; color: var(--paper-accent-readable, var(--accent)); font-size: 1.25em; line-height: 1; transform: translateY(-50%) rotate(90deg); }
 .note-text-md-details[open] > summary { border-bottom: 1px solid var(--border); }
-.note-text-md-details > :not(summary) { margin-inline: .9em; }
+.note-text-md-details[open] > summary::after { transform: translateY(-50%) rotate(-90deg); }
+.note-text-md-details > :not(summary) { margin: 7px 14px; }
 /* Pen mode hides the note's caret and blocks its pointer events; a box being edited stays usable. */
 .unified-note-view.is-inking .note-text-field-editor .markdown-editor,
 .unified-note-view.is-inking .note-text-field-editor .markdown-editor .cm-editor,

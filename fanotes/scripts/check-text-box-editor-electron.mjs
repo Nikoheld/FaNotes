@@ -172,7 +172,7 @@ try {
   await page.keyboard.press('Control+z')
   await sleep(150)
   check('Ctrl+Z undoes in the box', !(await editorText()).includes('- c'), await editorText())
-  await page.keyboard.press('Control+Shift+z')
+  await page.keyboard.press('Control+Shift+Z')
   await sleep(150)
   check('Ctrl+Shift+Z redoes', (await editorText()).endsWith('- c'))
   await page.keyboard.press('Escape')
@@ -183,7 +183,7 @@ try {
   await page.keyboard.press('Control+z')
   await sleep(150)
   check('the undo history of a box is kept while it is not edited', !(await editorText()).includes('- c'), await editorText())
-  await page.keyboard.press('Control+Shift+z')
+  await page.keyboard.press('Control+Shift+Z')
   await page.keyboard.press('Escape')
   await sleep(300)
 
