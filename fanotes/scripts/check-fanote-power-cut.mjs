@@ -1,0 +1,271 @@
+// A power cut (battery empty, forced restart) while a .fanote is open (electron/fanote-sessions.cjs): files unpacked
+// but not yet on the disk come back empty, short, zeroed or not at all, with their old size and time still recorded in
+// session.json. None of that is an edit: the archive keeps its content, what the user wrote is kept too, and a picture
+// or text the user removed stays removed. Also the order in which an archive is replaced (sync before rename).
+// Synthetic data in temp directories only.
+// Run: node scripts/check-fanote-power-cut.mjs
+import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+const require = createRequire(import.meta.url)
+const store = require('../electron/fanote-store.cjs')
+const { FanoteSessions } = require('../electron/fanote-sessions.cjs')
+const { core } = store
+
+const results = []
+const test = async (name, body) => {
+  try { await body(); results.push(['PASS', name]) } catch (error) { results.push(['FAIL', name, error]) }
+}
+const utf8 = (text) => new TextEncoder().encode(text)
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanote-power-cut-'))
+const PDF = 'document.pdf'
+const FAMD = 'note.famd'
+const SIDE = 'side-pages.famd'
+const INK = 'assets/0f9a1c2e-1111-4222-8333-944455556677.json'
+const PICTURE = 'pictures/0f9a1c2e-1111-4222-8333-944455556666.png'
+const MD = 'note.md'
+const LONG_TEXT = Array.from({ length: 2_000 }, (_, index) => `Zeile ${index}`).join('\n')
+const CONTENT = {
+  [PDF]: new Uint8Array(Buffer.concat([Buffer.from('%PDF-1.7\n'), randomBytes(64 * 1024)])),
+  [FAMD]: utf8(`{"v":1,"ink":"${'a1 '.repeat(5_000)}"}`),
+  [SIDE]: utf8(`{"v":1,"side":"${'b2 '.repeat(5_000)}"}`),
+  [INK]: utf8(`{"schemaVersion":1,"data":"${'c3 '.repeat(5_000)}"}`),
+  [PICTURE]: new Uint8Array(randomBytes(20_000)),
+}
+const PARTS = Object.keys(CONTENT)
+const PREVIEW = utf8(`%PDF-1.4 preview ${'p'.repeat(9_000)}`)
+
+let counter = 0
+const makeArchive = async (target, entries, kind) => {
+  const { bytes } = await core.writeFanote({
+    kind, title: path.basename(target, '.fanote'), created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z',
+    generator: { app: 'FaNotes', version: 'test', platform: 'linux' },
+    entries: new Map([...Object.entries(entries), ['preview.pdf', PREVIEW]]), preview: 'current',
+  })
+  await fsp.writeFile(target, bytes)
+  return bytes
+}
+const manager = (work, extra = {}) => new FanoteSessions({ workRoot: work, appVersion: 'test', deviceName: 'Testgerät', timings: { tickMs: 1_000_000 }, ...extra })
+/** A vault with one open note; `restart()` is the app's next start over the same folders. */
+const opened = async (entries = CONTENT, kind = 'pdf', options = {}) => {
+  counter += 1
+  const directory = path.join(scratch, `case-${counter}`)
+  const vault = path.join(directory, 'vault')
+  const work = path.join(directory, 'work')
+  await fsp.mkdir(vault, { recursive: true })
+  const file = path.join(vault, 'Alles.fanote')
+  await makeArchive(file, entries, kind)
+  const before = await fsp.readFile(file)
+  const sessions = manager(work, options)
+  const session = await sessions.open(file)
+  const entry = (name) => path.join(session.entriesDir, ...name.split('/'))
+  const restart = (extra = {}) => { sessions.stop(); return manager(work, extra) }
+  return { vault, work, file, before, sessions, session, entry, restart }
+}
+const hashes = async (file) => {
+  const { archive } = await store.readFanoteFile(file)
+  return Object.fromEntries([...await archive.readAll()].map(([name, data]) => [name, sha(data)]))
+}
+const notes = (vault) => fsp.readdir(vault).then((names) => names.sort())
+/** A save as the app makes it: temp file, then rename. */
+const save = async (target, data) => {
+  await fsp.mkdir(path.dirname(target), { recursive: true })
+  await fsp.writeFile(`${target}.new`, data)
+  await fsp.rename(`${target}.new`, target)
+}
+
+const DAMAGE = {
+  empty: (target) => fsp.truncate(target, 0),
+  short: async (target) => fsp.truncate(target, Math.floor((await fsp.stat(target)).size / 3)),
+  zeros: async (target) => { const { size } = await fsp.stat(target); await fsp.truncate(target, 0); await fsp.truncate(target, size) },
+  hole: async (target) => { const { size } = await fsp.stat(target); await fsp.truncate(target, Math.floor(size / 8192) * 4096); await fsp.truncate(target, size) },
+  missing: (target) => fsp.rm(target),
+}
+/** Puts a file's time back, rounded down as a file system with coarser times stores it. */
+const putTimeBack = (target, { mtimeMs }) => fsp.utimes(target, Math.floor(mtimeMs) / 1000, Math.floor(mtimeMs) / 1000)
+/** Leaves a file as a power cut does: the inode and its time stay what they were when it was written. */
+const damage = async (target, how) => {
+  const info = await fsp.stat(target)
+  await DAMAGE[how](target)
+  if (how !== 'missing') await putTimeBack(target, info)
+}
+
+for (const how of Object.keys(DAMAGE)) {
+  for (const part of [...PARTS, 'preview.pdf']) {
+    await test(`not edited, ${part} ${how}: the archive is not touched`, async () => {
+      const a = await opened()
+      await damage(a.entry(part), how)
+      const next = a.restart()
+      await next.recoverAll()
+      assert.ok(a.before.equals(await fsp.readFile(a.file)), 'the archive was rewritten')
+      assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+      assert.deepEqual(await fsp.readdir(a.work), [])
+    })
+    await test(`edited, ${part} ${how}: the edit is saved and the part comes back`, async () => {
+      const a = await opened()
+      const edited = part === FAMD ? SIDE : FAMD
+      const change = utf8('{"v":1,"new":"stroke"}')
+      await save(a.entry(edited), change)
+      assert.equal(await a.sessions.markEdited(a.file), true)
+      await damage(a.entry(part), how)
+      const next = a.restart()
+      await next.recoverAll()
+      const after = await hashes(a.file)
+      const expected = { ...CONTENT, 'preview.pdf': PREVIEW, [edited]: change }
+      for (const name of Object.keys(expected)) assert.equal(after[name], sha(expected[name]), name)
+      assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+      assert.deepEqual(await fsp.readdir(a.work), [])
+    })
+  }
+  await test(`opening the note before the recovery ran, PDF ${how}: the PDF is shown and kept`, async () => {
+    const a = await opened()
+    await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+    await a.sessions.markEdited(a.file)
+    await damage(a.entry(PDF), how)
+    const next = a.restart()
+    const session = await next.open(a.file)
+    assert.equal(sha(await fsp.readFile(next.entryPath(session, PDF))), sha(CONTENT[PDF]))
+    await next.flush(a.file)
+    assert.equal((await hashes(a.file))[PDF], sha(CONTENT[PDF]))
+    next.stop()
+  })
+}
+
+await test('a preview damaged after the note was packed once does not reach the archive', async () => {
+  const a = await opened()
+  for (const stroke of ['one', 'two']) {
+    await save(a.entry(FAMD), `{"v":1,"new":"${stroke}"}`)
+    await a.sessions.markEdited(a.file)
+    if (stroke === 'one') await a.sessions.pack(a.file)
+  }
+  await damage(a.entry('preview.pdf'), 'hole')
+  await a.restart().recoverAll()
+  const after = await hashes(a.file)
+  assert.equal(after['preview.pdf'], sha(PREVIEW))
+  assert.equal(after[FAMD], sha(utf8('{"v":1,"new":"two"}')))
+})
+
+await test('a damaged part does not go over a newer version from sync', async () => {
+  const a = await opened()
+  const drawn = utf8('{"v":1,"new":"stroke"}')
+  await save(a.entry(FAMD), drawn)
+  await a.sessions.markEdited(a.file)
+  const newer = { ...CONTENT, [PICTURE]: new Uint8Array(9_000).fill(5) }
+  await makeArchive(a.file, newer, 'pdf')
+  await damage(a.entry(PICTURE), 'empty')
+  await damage(a.entry(PDF), 'empty')
+  await a.restart().recoverAll()
+  const after = await hashes(a.file)
+  assert.equal(after[PICTURE], sha(newer[PICTURE]))
+  assert.equal(after[PDF], sha(CONTENT[PDF]))
+  assert.equal(after[FAMD], sha(drawn))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
+await test('a deleted picture stays deleted, also right after another edit', async () => {
+  const a = await opened()
+  await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+  await a.sessions.markEdited(a.file)
+  await fsp.rm(a.entry(PICTURE))
+  await a.sessions.markEdited(a.file)
+  await a.restart().recoverAll()
+  assert.equal(PICTURE in await hashes(a.file), false)
+})
+
+for (const [name, left] of [['all the text', ''], ['the end of the text', LONG_TEXT.slice(0, 5_000)]]) {
+  await test(`${name} deleted by the user stays deleted, also right after another edit`, async () => {
+    const a = await opened({ [MD]: utf8(LONG_TEXT), [PICTURE]: CONTENT[PICTURE] }, 'markdown')
+    await save(a.entry(MD), `${LONG_TEXT} x`)
+    await a.sessions.markEdited(a.file)
+    await save(a.entry(MD), left)
+    await a.sessions.markEdited(a.file)
+    await a.restart().recoverAll()
+    assert.equal((await hashes(a.file))[MD], sha(utf8(left)))
+    assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+  })
+}
+
+await test('an edit saved just before the cut is kept even without its mark', async () => {
+  const a = await opened({ [MD]: utf8(LONG_TEXT) }, 'markdown')
+  await save(a.entry(MD), 'Neu geschrieben')
+  await a.restart().recoverAll()
+  assert.equal((await hashes(a.file))[MD], sha(utf8('Neu geschrieben')))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
+await test('content nobody can explain is kept beside the note, and the window is told', async () => {
+  const a = await opened()
+  const info = await fsp.stat(a.entry(PICTURE))
+  const { size } = info
+  const handle = await fsp.open(a.entry(PICTURE), 'r+')
+  await handle.write(Buffer.alloc(size, 9), 0, size, 0)
+  await handle.close()
+  await putTimeBack(a.entry(PICTURE), info)
+  const told = []
+  const next = a.restart({ onConflict: (info) => told.push(info.conflictPath) })
+  await next.recoverAll()
+  assert.ok(a.before.equals(await fsp.readFile(a.file)), 'the archive was rewritten')
+  assert.equal(told.length, 1)
+  assert.equal((await hashes(told[0]))[PICTURE], sha(Buffer.alloc(size, 9)))
+  assert.deepEqual(await fsp.readdir(a.work), [])
+})
+
+await test('a damaged part whose archive is gone comes back from the copy in base/', async () => {
+  const a = await opened()
+  await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+  await a.sessions.markEdited(a.file)
+  await damage(a.entry(PDF), 'empty')
+  await fsp.rm(a.file)
+  await a.restart().recoverAll()
+  const after = await hashes(a.file)
+  assert.equal(after[PDF], sha(CONTENT[PDF]))
+  assert.equal(after[FAMD], sha(utf8('{"v":1,"new":"stroke"}')))
+})
+
+await test('a damaged part with no copy left: no blank note is written, the working copy stays', async () => {
+  const a = await opened()
+  await fsp.truncate(path.join(a.session.baseDir, PDF), 0)
+  await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+  await a.sessions.markEdited(a.file)
+  await damage(a.entry(PDF), 'empty')
+  await fsp.rm(a.file)
+  const [result] = await a.restart().recoverAll()
+  assert.equal(result.action, 'kept-error')
+  assert.deepEqual(await notes(a.vault), [])
+  assert.equal(await fsp.readFile(a.entry(FAMD), 'utf8'), '{"v":1,"new":"stroke"}')
+})
+
+await test('the archive is synced to the disk before it is renamed over the note, and the folder after it', async () => {
+  const a = await opened()
+  const events = []
+  const open = fsp.open
+  const rename = fsp.rename
+  fsp.open = async (target, ...rest) => {
+    const handle = await open(target, ...rest)
+    const sync = handle.sync.bind(handle)
+    handle.sync = async () => { events.push(`sync ${path.resolve(target) === a.vault ? 'folder' : path.dirname(target) === a.vault ? 'temp' : 'other'}`); return sync() }
+    return handle
+  }
+  fsp.rename = async (from, to) => { if (to === a.file) events.push('rename'); return rename(from, to) }
+  try {
+    await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+    events.length = 0
+    await a.sessions.pack(a.file)
+  } finally {
+    fsp.open = open
+    fsp.rename = rename
+  }
+  assert.deepEqual(events.slice(0, 3), ['sync temp', 'rename', 'sync folder'])
+})
+
+rmSync(scratch, { recursive: true, force: true })
+for (const [state, name, error] of results) if (state === 'FAIL' || process.argv.includes('--verbose')) console.log(`${state} ${name}${error ? `\n     ${String(error.message).split('\n')[0]}` : ''}`)
+const failed = results.filter(([state]) => state === 'FAIL').length
+console.log(`${results.length - failed}/${results.length} passed`)
+process.exit(failed ? 1 : 0)
