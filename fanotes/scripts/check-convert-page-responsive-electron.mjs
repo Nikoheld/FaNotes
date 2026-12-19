@@ -221,6 +221,47 @@ try {
   await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
   const back = await waitForText(everything)
   check('another press leaves them out again and keeps the correction', back === corrected, back)
+
+  // Picking another reading for a character changes that place only.
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const readAgain = await waitForText(back)
+  const pickAt = async (index, before) => {
+    const other = page.locator('.lw-token').filter({ has: page.locator('.lw-token-alternatives') }).nth(index).locator('.lw-token-alternatives button:not(.is-active)').first()
+    const char = await other.innerText()
+    await other.click()
+    return { char, text: await waitForText(before) }
+  }
+  const differences = (a, b) => { const [x, y] = [[...a], [...b]]; return x.length === y.length ? x.filter((char, at) => char !== y[at]).length : -1 }
+  const one = await pickAt(0, readAgain)
+  check('a picked character keeps the correction and the words read too', differences(readAgain, one.text) === 1 && one.text.includes('WARM'), JSON.stringify({ readAgain, one }))
+  const two = await pickAt(4, one.text)
+  check('a second pick keeps the first', differences(readAgain, two.text) === 2 && differences(one.text, two.text) === 1, JSON.stringify(two))
+
+  // A cancelled run leaves the card as it was, and the next press still works.
+  const label = await note.innerText()
+  const cancelled = await page.evaluate(async () => {
+    document.querySelector('[data-testid="conversion-left-out-words"] button').click()
+    for (let tries = 0; tries < 2000; tries += 1) {
+      const button = document.querySelector('[data-testid="conversion-progress"] button')
+      if (button) { button.click(); return true }
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    return false
+  })
+  await sleep(1500)
+  check('cancelling leaves the text and the note as they were', cancelled && await panelText() === two.text && await note.innerText() === label, JSON.stringify({ cancelled, now: await panelText() }))
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const left = await waitForText(two.text)
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const final = await waitForText(left)
+  check('after a cancelled run both presses still work', left.length < two.text.length && final.length === two.text.length && final.includes('WARM'), JSON.stringify({ left, final }))
+
+  // After inserting, the reading belongs to the note: nothing is left to read too.
+  await page.locator('.lw-conversion-panel .lw-primary-action').click()
+  for (let tries = 0; tries < 100 && !fs.readFileSync(struckPath, 'utf8').includes('WARM'); tries += 1) await sleep(200)
+  await sleep(500)
+  check('the text is in the note and the note about left-out words is gone', fs.readFileSync(struckPath, 'utf8').includes('WARM') && await note.count() === 0, await note.count())
+  if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'conversion-inserted.png') })
   check('the crossed-out ink is still on the page', JSON.stringify(parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.map((stroke) => stroke.id)) === inkBefore)
   }
 } finally {

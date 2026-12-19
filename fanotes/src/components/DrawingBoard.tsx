@@ -177,6 +177,7 @@ import type { InkInclude, InkRecognitionResult } from '../lib/inkRecognition'
 import { ConversionTokenStrip } from './ConversionTokenStrip'
 import { createRecognitionGate, RecognitionCancelled } from '../lib/recognitionGate'
 import { correctInkToken, inkRecognitionTokens, isInkLabelId, isInkToken } from '../lib/inkTokens'
+import { placePickedCharacter } from '../lib/pickedCharacter'
 
 /** Recognition test mode: set `localStorage.fanotesInkDebug = '1'` to log per-line diagnostics. */
 const inkRecognitionDebugEnabled = () => {
@@ -10222,7 +10223,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
       // Reading left-out ink too adds to a conversion the user may have corrected already.
       const shown = include ? inkConversionRef.current : null
-      inkConversionRef.current = shown
+      // Stored only together with the text on the card: a run that fails or is cancelled leaves both as they were.
+      let read = shown
       if (requestedMode !== 'math' && !qwenVisionUsed) {
         try {
           const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([
@@ -10260,7 +10262,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             recognized = inkRecognitionTokens(ink)
             resolvedMode = 'text'
             value = ink.text
-            inkConversionRef.current = { result: ink, strokes: engineStrokes }
+            read = { result: ink, strokes: engineStrokes }
             if (automaticDetection) {
               const inkTextScore = 1.1 + ink.confidence / 45 + Math.min(1.4, letters * 0.08)
               automaticDetection = {
@@ -10283,7 +10285,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
       // The line model gave nothing for a text conversion: the glyph recognizer reads the page after all.
-      if (inkFirst && !inkConversionRef.current && !await runClassic()) return
+      if (inkFirst && !read && !await runClassic()) return
 
       if (
         resolvedMode === 'math'
@@ -10318,19 +10320,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
 
-      const read = inkConversionRef.current
       if (include) {
         if (!shown || !read || read === shown) { setNotice({ kind: 'error', text: 'Das Ausgelassene konnte nicht gelesen werden.' }); return }
         const { mergeArrivedText } = await import('../lib/arrivedText')
         if (runId !== recognitionRunRef.current) return
         const merged = mergeArrivedText(shown.result.text, correctionRef.current, read.result.text)
         if (merged === null) {
-          inkConversionRef.current = shown
           setNotice({ kind: 'info', text: 'Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.' })
           return
         }
         value = merged
       }
+      inkConversionRef.current = read
       setAutomaticResult(automaticDetection ? {
         confidence: automaticDetection.confidence,
         reason: automaticDetection.reason,
@@ -11467,14 +11468,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const updateToken = useCallback((tokenId: string, labelId: string) => {
     const activeResources = resourcesRef.current
     const recognitionEngine = loadedRecognitionModule
+    const sentence = (list: RecognitionToken[]) => recognitionEngine?.recognizedSentence(list)
+      ?? list.filter((token) => !token.isLayout).map((token) => token.char).join('')
+    /** Changes the picked character in the text on the card; what the user typed or read too stays. */
+    const place = (before: string, after: string) => {
+      const text = placePickedCharacter(before, after, correctionRef.current)
+      if (text === null) setNotice({ kind: 'info', text: 'Diese Stelle hast du selbst geändert. Dein Text bleibt, wie er ist.' })
+      else setCorrection(text)
+      return text !== null
+    }
     if (isInkLabelId(labelId)) {
       // Ink readings learn on insert, from whole corrected lines, not from single glyphs.
-      setTokens((current) => {
-        const next = current.map((token) => token.id === tokenId ? correctInkToken(token, labelId) ?? token : token)
-        setCorrection(recognitionEngine?.recognizedSentence(next)
-          ?? next.filter((token) => !token.isLayout).map((token) => token.char).join(''))
-        return next
-      })
+      const next = tokens.map((token) => token.id === tokenId ? correctInkToken(token, labelId) ?? token : token)
+      if (place(sentence(tokens), sentence(next))) setTokens(next)
       return
     }
     const label = activeResources?.labels.find((entry) => entry.id === labelId) ?? BASE_CATALOG.find((entry) => entry.id === labelId)
@@ -11487,40 +11493,32 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       label.category === 'german'
     )
     const learningMode: RecognitionMode = correctedToText ? 'text' : activeMode
-    setTokens((current) => {
-      const next = current.map((token) => token.id === tokenId ? {
-        ...token,
-        labelId: label.id,
-        char: label.char,
-        name: label.name,
-        latex: label.latex,
-        confidence: token.alternatives.find((alternative) => alternative.labelId === label.id)?.confidence ?? token.confidence,
-        context: undefined,
-      } : token)
-      const visible = next.filter((token) => !token.isLayout)
-      const correctedToSingleTextLetter = (
-        mode === 'auto' &&
-        visible.length === 1 &&
-        (label.category === 'uppercase' || label.category === 'lowercase' || label.category === 'german')
-      )
-      const correctedMode = correctedToSingleTextLetter ? 'text' : activeMode
-      if (correctedToSingleTextLetter) {
-        setRecognizedMode('text')
-        setAutomaticResult((currentResult) => currentResult ? {
-          ...currentResult,
-          confidence: 100,
-          reason: 'bestätigte manuelle Korrektur',
-          textScore: Math.max(currentResult.textScore, currentResult.mathScore + 1),
-        } : currentResult)
-        onSettingsChange?.({ recognitionMode: 'auto', lastRecognitionMode: 'text' })
-      }
-      setCorrection(correctedMode === 'math'
-        ? recognitionEngine?.recognizedLatex(next, activeResources?.layoutExamples ?? [])
-          ?? next.filter((token) => !token.isLayout).map((token) => token.latex || token.char).join('')
-        : recognitionEngine?.recognizedSentence(next)
-          ?? next.filter((token) => !token.isLayout).map((token) => token.char).join(''))
-      return next
-    })
+    const next = tokens.map((token) => token.id === tokenId ? {
+      ...token,
+      labelId: label.id,
+      char: label.char,
+      name: label.name,
+      latex: label.latex,
+      confidence: token.alternatives.find((alternative) => alternative.labelId === label.id)?.confidence ?? token.confidence,
+      context: undefined,
+    } : token)
+    const correctedToSingleTextLetter = mode === 'auto' && correctedToText && next.filter((token) => !token.isLayout).length === 1
+    const format = correctedToSingleTextLetter || activeMode !== 'math' ? sentence : (list: RecognitionToken[]) => (
+      recognitionEngine?.recognizedLatex(list, activeResources?.layoutExamples ?? [])
+        ?? list.filter((token) => !token.isLayout).map((token) => token.latex || token.char).join('')
+    )
+    if (!place(format(tokens), format(next))) return
+    setTokens(next)
+    if (correctedToSingleTextLetter) {
+      setRecognizedMode('text')
+      setAutomaticResult((currentResult) => currentResult ? {
+        ...currentResult,
+        confidence: 100,
+        reason: 'bestätigte manuelle Korrektur',
+        textScore: Math.max(currentResult.textScore, currentResult.mathScore + 1),
+      } : currentResult)
+      onSettingsChange?.({ recognitionMode: 'auto', lastRecognitionMode: 'text' })
+    }
     if (activeResources) {
       void learnFromRecognitionCorrection(
         [sourceToken],
@@ -11556,6 +11554,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const inkConversion = inkConversionRef.current
       if (inkConversion && activeMode === 'text') {
         inkConversionRef.current = null
+        setConversionLeftOut({ words: 0, drawing: false, include: {} })
         void import('../lib/inkPersonalization').then(({ recordInkConversion }) => recordInkConversion(
           inkConversion.result,
           inkConversion.strokes,

@@ -15,8 +15,9 @@ const at = process.argv.indexOf('--source')
 const source = at < 0 ? appRoot : path.resolve(process.argv[at + 1])
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts', 'fixtures', name), 'utf8'))
 const knows = (word) => fs.readFileSync(path.join(source, 'src', 'lib', 'inkRecognition.ts'), 'utf8').includes(word)
+const hasPicked = fs.existsSync(path.join(source, 'src', 'lib', 'pickedCharacter.ts'))
 const runtime = await startInkRecognition({ source, entry: `export { groupInkLines${['withoutCrossedOut', 'inkLinesToRead'].filter((name) => knows(`export const ${name}`)).map((name) => `, ${name}`).join('')} } from './src/lib/inkRecognition'
-export { mergeArrivedText } from './src/lib/arrivedText'
+export { mergeArrivedText } from './src/lib/arrivedText'${hasPicked ? "\nexport { placePickedCharacter } from './src/lib/pickedCharacter'" : ''}
 export { loadRecogWasm } from './src/lib/recogCore'${knows('withoutCrossedOut') ? "\nexport { figureStrokes } from './src/lib/inkLineRepair'" : ''}` })
 await runtime.app.loadRecogWasm()
 
@@ -123,6 +124,18 @@ await check('reading what was left out keeps what the user corrected', () => {
   assert.equal(merge(shown, shown, everything), everything)
   assert.equal(merge(shown, 'Der Fluss ist lang\nMorgen gehen wir baden!', everything), 'Der Fluss ist breit lang\nMorgen gehen wir baden!')
   assert.equal(merge(everything, 'Der Fluss ist breit lang\nMorgen gehen wir baden!', shown), 'Der Fluss ist lang\nMorgen gehen wir baden!', 'and back')
+})
+await check('a picked character changes its own place only', () => {
+  const pick = runtime.app.placePickedCharacter
+  assert.ok(pick, 'this build rebuilds the whole text')
+  const read = 'Der Flüss ist lang\nund tief'
+  const picked = 'Der Fluss ist lang\nund tief'
+  assert.equal(pick(read, picked, read), picked)
+  assert.equal(pick(read, picked, 'Der Flüss ist breit lang\nund tief'), 'Der Fluss ist breit lang\nund tief', 'words read too stay')
+  assert.equal(pick(read, picked, 'Der grosse Flüss ist lang\nund TIEF!'), 'Der grosse Fluss ist lang\nund TIEF!', 'typed text before and behind stays')
+  assert.equal(pick('Der Fluss ist lang', 'Der Fluss ist lanq', 'Den Fluss ist lang'), 'Den Fluss ist lanq', 'an earlier pick stays')
+  assert.equal(pick(read, picked, 'Der Strom ist lang\nund tief'), null, 'the same place typed by the user')
+  assert.equal(pick(read, picked, 'Titel\n\nDer Flüss ist lang\nund tief'), 'Titel\n\nDer Fluss ist lang\nund tief', 'a new line above')
 })
 await check('large writing alone on a page is writing, not a drawing', () => {
   const large = pages.find((page) => page.id === 'tune-heading')
