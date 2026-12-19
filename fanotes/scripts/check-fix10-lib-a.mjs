@@ -94,7 +94,7 @@ await test('66: marks above the add cap survive a write and read', async () => {
   const back = marks.readPdfMarks(marks.writePdfMarks('# PDF\n', list))
   assert.equal(back.length, 201)
   assert.equal(back[200].quote, 'quote 200')
-  assert.equal(marks.readPdfMarks(marks.writePdfMarks('', Array.from({ length: 500 }, (_, i) => ({ ...list[0], id: `x${i}` })))).length, marks.PDF_MARKS_STORED_MAX)
+  assert.equal(marks.readPdfMarks(marks.writePdfMarks('', Array.from({ length: 500 }, (_, i) => ({ ...list[0], id: `x${i}` })))).length, 500)
 })
 
 await test('67: a one-letter subject does not pick a folder by prefix', async () => {

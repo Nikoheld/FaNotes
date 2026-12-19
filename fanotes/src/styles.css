@@ -2330,6 +2330,8 @@ html.is-printing .pdf-form-layer { display: none !important; }
   background-size: var(--side-step) var(--side-step);
 }
 .pdf-anchored-mark:not(.pdf-anchored-mark-partial),.pdf-anchored-mark-part{background:rgba(255,214,90,.55);box-shadow:inset 0 -1px 0 #c48a12}
+.pdf-anchored-mark[style*="--pdf-mark"]:not(.pdf-anchored-mark-partial),.pdf-anchored-mark-part[style*="--pdf-mark"]{background:color-mix(in srgb,var(--pdf-mark) 55%,transparent);box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--pdf-mark) 65%,#000)} /* theme-ok: colour picked by the user */
+.pdf-anchored-mark-underline:not(.pdf-anchored-mark-partial),.pdf-anchored-mark-part.pdf-anchored-mark-underline{background:none;box-shadow:inset 0 -2px 0 var(--pdf-mark,#c48a12)} /* theme-ok: colour picked by the user */
 .pdf-note-text-layer {
   /* pdf.js TextLayer contract: scale from the painted CSS box, not the canvas bitmap. */
   --scale-factor: 1;
@@ -2417,7 +2419,7 @@ html.is-printing .pdf-form-layer { display: none !important; }
   user-select: text;
 }
 .pdf-note-text-layer > :not(.markedContent),
-.pdf-note-text-layer .markedContent span:not(.markedContent) {
+.pdf-note-text-layer .markedContent span:not(.markedContent):not(.pdf-anchored-mark-part) {
   --font-height: 0;
   --scale-x: 1;
   --rotate: 0deg;
@@ -2425,6 +2427,14 @@ html.is-printing .pdf-form-layer { display: none !important; }
   transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
 }
 .pdf-note-text-layer .markedContent { display: contents; }
+/* A painted piece of a glyph run stays inline in that run: it must not leave the line or take the run's scale again. */
+.pdf-note-text-layer .pdf-anchored-mark-part {
+  position: static;
+  z-index: auto;
+  transform: none;
+  font-size: inherit;
+  cursor: text;
+}
 .pdf-note-text-layer ::selection {
   color: transparent;
   background: color-mix(in srgb, var(--paper-accent-readable) 38%, #7aa2ff 28%);
@@ -6066,6 +6076,11 @@ body .lw-draw-notice.is-brief, body .lw-draw-notice.is-brief.is-viewport-chrome 
 }
 .lw-draw-notice.is-brief > button { display: none; }
 .lw-draw-notice.is-brief > svg { width: 13px; height: 13px; flex: none; color: var(--accent-readable, var(--accent)); }
+.pdf-mark-palette { position: fixed; z-index: 2600; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--panel-strong); box-shadow: var(--shadow); }
+.pdf-mark-palette .study-swatch { width: 20px; height: 20px; }
+.pdf-mark-palette__remove { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--text-muted); cursor: pointer; }
+.pdf-mark-palette__remove:hover { color: var(--text); background: var(--panel); }
+.pdf-mark-notice { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2600; max-width: min(520px, 90vw); padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel-strong); color: var(--text); box-shadow: var(--shadow); font-size: 13px; }
 
 .lw-conversion-progress {
   display: flex;

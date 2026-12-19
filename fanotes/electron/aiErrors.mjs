@@ -58,6 +58,7 @@ export const AI_ERROR_TEXTS = Object.freeze({
   },
   cliMissing: { default: { de: 'Das Programm dieses Anbieters ist nicht installiert. Installiere es und melde dich dort an.', en: 'The provider’s command line tool is not installed. Install it and sign in there.' } },
   cliLoggedOut: { default: { de: 'Du bist bei diesem Anbieter nicht angemeldet. Klicke bei den AI-Anbietern auf „Anmelden“.', en: 'You are not signed in with this provider. Click “Sign in” in the AI providers.' } },
+  cliUntrusted: { default: { de: 'Die Gemini CLI startet nicht, weil sie dem Arbeitsordner von FaNotes nicht vertraut. Aktualisiere die Gemini CLI und versuche es noch einmal.', en: 'The Gemini CLI does not start because it does not trust FaNotes’ working folder. Update the Gemini CLI and try again.' } },
   cliFailed: { default: { de: 'Das Programm dieses Anbieters hat die Anfrage nicht beantwortet. Prüfe, ob es sich im Terminal starten lässt.', en: 'The provider’s command line tool did not answer the request. Check that it starts in a terminal.' } },
   http: { default: { de: 'Der Anbieter hat die Anfrage abgelehnt.', en: 'The provider rejected the request.' } },
 })

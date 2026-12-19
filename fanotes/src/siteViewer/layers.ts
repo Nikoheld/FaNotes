@@ -252,9 +252,17 @@ export const buildAnnotations = (list: readonly Annotation[], pageNumber: number
   return layer
 }
 
+/** A darker shade of a `#rrggbb` mark colour, for the underline. */
+const darken = (hex: string) => {
+  const value = /^#([\da-f]{6})$/iu.exec(hex)?.[1]
+  if (!value) return '#c48a12'
+  const channel = (at: number) => Math.round(Number.parseInt(value.slice(at, at + 2), 16) * 0.7).toString(16).padStart(2, '0')
+  return `#${channel(0)}${channel(2)}${channel(4)}`
+}
+
 /** Marks the PDF text layer shows: highlights and underlines anchored to quoted text. `rects` are polygons in layout px. */
 export const buildPdfMarkLayer = (
-  shapes: ReadonlyArray<{ kind: 'highlight' | 'underline'; points: Array<[number, number]> }>,
+  shapes: ReadonlyArray<{ kind: 'highlight' | 'underline'; color?: string; points: Array<[number, number]> }>,
   geometry: PageGeometry,
 ): SVGElement | null => {
   if (!shapes.length) return null
@@ -263,9 +271,9 @@ export const buildPdfMarkLayer = (
   for (const shape of shapes) {
     if (shape.kind === 'underline') {
       const [a, b] = [shape.points[0], shape.points[1]]
-      svg.append(svgElement('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: '#c48a12', 'stroke-width': 1.6 }))
+      svg.append(svgElement('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: shape.color ? darken(shape.color) : '#c48a12', 'stroke-width': 1.6 }))
     } else {
-      const polygon = svgElement('polygon', { points: shape.points.map(([x, y]) => `${x},${y}`).join(' '), fill: '#ffd65a', 'fill-opacity': 0.55 })
+      const polygon = svgElement('polygon', { points: shape.points.map(([x, y]) => `${x},${y}`).join(' '), fill: shape.color ?? '#ffd65a', 'fill-opacity': 0.55 })
       // The page's policy forbids a style attribute set as text; the CSSOM is allowed.
       polygon.style.mixBlendMode = 'multiply'
       svg.append(polygon)
