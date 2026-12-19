@@ -102,6 +102,7 @@ import { FormattingToolbar } from './components/FormattingToolbar'
 import { NoteLinkLayer } from './components/NoteLinkLayer'
 import { NoteTextFieldLayer, NoteTextFieldToolbar } from './components/NoteTextFieldLayer'
 import { flushNoteTextFieldEditors, focusedNoteTextFieldEditor } from './lib/noteTextFieldEditors'
+import { pointBesideTextBox, textBoxOfEvent } from './lib/pictureBesideBox'
 import { StudyAnnotationLayer } from './components/StudyAnnotationLayer'
 import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
@@ -7980,7 +7981,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * Where a new picture lands on the sheet: centred on the drop point, or on the middle of what the reader sees.
    * Undefined when no sheet is open or the picture's size cannot be read; it then stays a full-width block.
    */
-  const placeNewSheetImage = useCallback(async (file: Blob, at?: { x: number; y: number }) => {
+  const placeNewSheetImage = useCallback(async (file: Blob, at?: { x: number; y: number }, besideBox?: string) => {
     const paper = unifiedPaperRef.current
     if (!paper) return null
     const natural = await createImageBitmap(file, { imageOrientation: 'from-image' }).then((bitmap) => {
@@ -8004,10 +8005,14 @@ export default function App({ startupBootstrap }: AppProps) {
         if (candidate && candidate.x >= shown.left && candidate.x <= shown.right && candidate.y >= shown.top && candidate.y <= shown.bottom) point = candidate
       }
       const frame = measurePaperFrame(paper)
-      return newPdfImagePlacement(pdfPageRects(paper), shown, natural, frame.zoom, point)
+      const rects = pdfPageRects(paper)
+      if (besideBox) point = pointBesideTextBox(paper, besideBox, (centre) => newPdfImagePlacement(rects, shown, natural, frame.zoom, centre), rects) ?? point
+      return newPdfImagePlacement(rects, shown, natural, frame.zoom, point)
     }
     const frame = measurePaperFrame(paper)
     const layoutPaperPx = frame.unit / Math.max(0.01, frame.zoom)
+    // Pasted while a text box is edited: next to that box.
+    if (besideBox) at = pointBesideTextBox(paper, besideBox, (centre) => placementAround({ x: (centre.x - frame.left) / frame.unit, y: (centre.y - frame.top) / frame.unit }, natural, layoutPaperPx)) ?? at
     if (at) {
       return placementAround({ x: (at.x - frame.left) / frame.unit, y: (at.y - frame.top) / frame.unit }, natural, layoutPaperPx)
     }
@@ -8046,7 +8051,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return { placement: clampSheetPlacement({ width, x: (1 - width) / 2, y: top }), aspect: size.aspect }
   }, [])
 
-  const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }) => {
+  const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }, besideBox?: string) => {
     // A picture is stored in the note format; for a file outside the vault the person decides first.
     if (!await ensureNoteFormatRef.current('picture')) return
     if (!window.fanotes.importWorksheetFromData) {
@@ -8055,7 +8060,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const picture = await preparePicture(file)
     let document = await window.fanotes.importWorksheetFromData(picture)
-    const placed = document.kind === 'image' ? await placeNewSheetImage(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), at) : null
+    const placed = document.kind === 'image' ? await placeNewSheetImage(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), at, besideBox) : null
     if (placed) {
       document = await window.fanotes.saveWorksheet({ ...document, placement: placed.placement, aspect: placed.aspect })
       markFreshSheetImage(document.id)
@@ -9522,7 +9527,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!file) return
       event.preventDefault()
       event.stopPropagation()
-      void importImageBytes(file, at).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
+      // Read now: the box may be left while the picture is read.
+      const besideBox = at ? undefined : textBoxOfEvent(event)
+      void importImageBytes(file, at, besideBox).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
     }
     // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
     const takePdf = (data: DataTransfer | null, event: Event, at?: { x: number; y: number }) => {
