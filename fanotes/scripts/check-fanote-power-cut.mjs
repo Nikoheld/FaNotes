@@ -474,6 +474,25 @@ await test('killed after the archive was replaced, with newer ink here and a pic
   assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
 })
 
+await test('killed after the archive was replaced, with the ink undone to what the note was opened with: the undo is kept', async () => {
+  const a = await opened()
+  const recordFile = path.join(a.session.directory, 'session.json')
+  await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+  await a.sessions.markEdited(a.file)
+  // The kill comes right after the rename of the archive: nothing after it happened.
+  const rename = fsp.rename
+  let left = null
+  fsp.rename = async (from, to) => { await rename(from, to); if (to === a.file) { left = await fsp.readFile(recordFile); throw Object.assign(new Error('killed'), { code: 'EIO' }) } }
+  try { await a.sessions.pack(a.file).catch(() => {}) } finally { fsp.rename = rename }
+  await fsp.writeFile(recordFile, left)
+  await save(a.entry(FAMD), CONTENT[FAMD])
+  await a.restart().recoverAll()
+  const after = await hashes(a.file)
+  assert.equal(after[FAMD], sha(CONTENT[FAMD]))
+  assert.equal(after[PICTURE], sha(CONTENT[PICTURE]))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
 await test('the archive is synced to the disk before it is renamed over the note, and the folder after it', async () => {
   const a = await opened()
   const events = []

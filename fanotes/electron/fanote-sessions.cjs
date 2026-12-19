@@ -904,6 +904,20 @@ class FanoteSessions {
   }
 
   /**
+   * Whether the working copy differs from the archive this session was writing when it was interrupted. An undo while it
+   * was written can be exactly what the note was opened with, and is an edit all the same.
+   */
+  async editedSincePending(session, entries) {
+    const { pending } = session
+    if (!pending || pending.archiveSha256 === session.archiveSha256) return false
+    const onDisk = await store.readFanoteFile(session.archivePath).catch(() => null)
+    if (onDisk?.sha256 !== pending.archiveSha256) return false
+    const written = { ...pending.baseEntries, ...pending.taken }
+    return [...new Set([...Object.keys(written), ...entries.keys()])]
+      .some((name) => name !== ENTRY.preview && (entries.has(name) ? sha256(entries.get(name)) : null) !== (written[name] ?? null))
+  }
+
+  /**
    * After a pack (or a pack that found nothing to write): entries taken from the other side and a new preview are
    * written into the working copy, the merge base becomes what is on disk now, and the session is clean unless the
    * working copy changed while packing.
@@ -1548,6 +1562,7 @@ class FanoteSessions {
     session.large = archiveIsLarge(entries)
     const changed = [...entries].some(([entry, data]) => entry !== ENTRY.preview && session.baseEntries[entry] !== sha256(data))
       || Object.keys(session.baseEntries).some((entry) => entry !== ENTRY.preview && !entries.has(entry))
+      || await this.editedSincePending(session, entries)
     if (!changed) {
       await this.discardDirectory(directory)
       return { action: 'removed-clean' }

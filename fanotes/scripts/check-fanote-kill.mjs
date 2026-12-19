@@ -28,6 +28,7 @@ const FAMD = 'note.famd'
 const START = { 'document.pdf': new Uint8Array(40_000).fill(7), [FAMD]: page(50), [SIDE]: page(9), [PICTURE]: new Uint8Array(9_000).fill(5), [RECORD]: utf8('{"id":"x"}') }
 const STEPS = [
   ['save', FAMD, page(51)], ['save', FAMD, page(50)], ['pack'],
+  ['save', FAMD, page(54)], ['save while packing', FAMD, page(50)], ['pack'],
   ['save', FAMD, page(50, '2026-03-03T00:00:00.000Z')], ['pack'],
   ['save', FAMD, page(52)], ['save while packing', FAMD, page(53)], ['save', SIDE, page(3)], ['pack'],
   ['remove', PICTURE], ['remove', RECORD], ['remove', SIDE], ['save', FAMD, page(20)], ['pack'], ['save', FAMD, page(21)],
