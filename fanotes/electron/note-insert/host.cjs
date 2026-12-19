@@ -6,7 +6,8 @@
 //
 // A write happens while the note's own save queues are held: the text and ink on disk are read there, so what a sync or
 // another window saved a moment ago is in the result. If one file cannot be written, the others get their old content
-// back and the new pictures are deleted: the note is as before or complete.
+// back and the new pictures are deleted: the note is as before or complete. If the app itself dies in between, the record
+// kept by pending.cjs does the same at the next start.
 
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
@@ -81,6 +82,15 @@ function createNoteInsert(host) {
 
   const isPdf = (notePath) => /\.pdf$/iu.test(notePath)
 
+  /**
+   * The ink of a typed note's working copy, when the note's companion path leads beside the archive instead of into it
+   * (X.famd next to X.fanote, as before fanote-layout.cjs knew that pair). Null for a loose note and once it leads inside.
+   */
+  const inkInsideArchive = (main, companionFile) => {
+    const inside = path.join(path.dirname(main), 'note.famd')
+    return path.basename(main) === 'note.md' && path.basename(path.dirname(main)) === 'entries' && inside !== companionFile ? inside : null
+  }
+
   /** The files of a vault note. In an archive they are its working copy, which holds what was saved last. */
   const filesOf = async (notePath) => {
     const exists = async (relative) => {
@@ -90,7 +100,11 @@ function createNoteInsert(host) {
     const pdf = isPdf(notePath)
     const main = (await host.resolveVaultPath(notePath, { expected: 'file', asContent: true })).target
     const companionPath = host.companionNotePath(notePath, '.famd')
-    const companion = companionPath === notePath ? main : await exists(companionPath)
+    let companion = companionPath === notePath ? main : await exists(companionPath)
+    if (!companion) {
+      const inside = inkInsideArchive(main, companion)
+      if (inside && await fsp.lstat(inside).then((info) => info.isFile(), () => false)) companion = inside
+    }
     let side = null
     if (pdf) {
       const file = await host.pdfSideFileFor(await host.vaultRoot(), notePath)
@@ -196,67 +210,91 @@ function createNoteInsert(host) {
 
   const forWorker = ({ text, companion, side, worksheets }) => ({ text, companion, side, worksheets })
 
-  /** Writes a list of `{ write, restore }` in order; on a failure everything written goes back, in reverse. */
-  const allOrNothing = async (jobs) => {
+  /**
+   * Writes the files of one step: `{ target, before, after, write, soft, kept }` in order. On a failure everything written
+   * goes back, in reverse. The record of pending.cjs is on the disk from before the first byte until after the last.
+   * `pictures` and `created` are the new files `prepare` writes first; `undo` takes the pictures away again.
+   */
+  const writeAll = async ({ target, op, files, pictures = [], created = [], prepare = async () => {}, undo = async () => {} }) => {
+    const pending = await host.pending.begin({ vault: await host.vaultRoot(), notePath: target.notePath, op, files, still: [inkInsideArchive(target.main, target.companionFile)].filter(Boolean), pictures, created })
     const done = []
+    let restored = true
     try {
-      for (const job of jobs) { done.push(job); await job.write() }
+      await prepare()
+      for (const file of files) {
+        done.push(file)
+        try { await file.write(file.after) } catch (error) {
+          if (!file.soft) throw error
+          done.pop()
+          console.warn('FaNotes: drawing record after note insert:', error?.code ?? error?.message)
+        }
+      }
     } catch (error) {
-      for (const job of done.reverse()) await job.restore().catch((restoreError) => console.warn('FaNotes: note insert restore failed:', restoreError?.code ?? restoreError?.message))
+      for (const file of done.reverse()) {
+        await (file.before === null ? host.pending.remove(file.target) : file.write(file.before)).catch((restoreError) => {
+          restored = false
+          console.warn('FaNotes: note insert restore failed:', restoreError?.code ?? restoreError?.message)
+        })
+      }
+      if (restored) await undo()
       throw error
+    } finally {
+      if (restored) await pending.done()
+      else pending.leave()
     }
   }
 
-  const writeJobs = (target, files, { pdf = null } = {}) => {
-    const options = { encoding: 'utf8', mode: 0o600, keepAttributes: true }
-    const jobs = []
-    if (pdf) jobs.push({ write: () => host.atomicWrite(target.main, pdf.next, { mode: 0o600 }), restore: () => host.atomicWrite(target.main, pdf.previous, { mode: 0o600 }) })
-    if (target.rawText !== null) {
-      jobs.push({
-        write: () => host.atomicWrite(target.main, host.composeMarkdownSave(target.rawText, files.text), options),
-        restore: () => host.atomicWrite(target.main, target.rawText, options),
-      })
-    }
-    jobs.push({
-      write: () => host.atomicWrite(target.companionFile, files.companion, options),
-      restore: () => (target.companion === null ? host.atomicWrite(target.companionFile, host.emptyCompanion(target.text), options) : host.atomicWrite(target.companionFile, target.companion, options)),
-    })
+  const textBytes = (value) => (value === null ? null : Buffer.from(value, 'utf8'))
+
+  /** The files of the note that change, the one with the text (or the PDF) first and the drawing library's copy last. */
+  const filesToWrite = async (target, files, { pdf = null } = {}) => {
+    const options = { mode: 0o600, keepAttributes: true }
+    const plain = { mode: 0o600 }
+    const list = []
+    if (pdf) list.push({ target: target.main, before: pdf.previous, after: pdf.next, kept: pdf.kept, write: (bytes) => host.atomicWrite(target.main, bytes, plain) })
+    if (target.rawText !== null) list.push({ target: target.main, before: textBytes(target.rawText), after: textBytes(host.composeMarkdownSave(target.rawText, files.text)), write: (bytes) => host.atomicWrite(target.main, bytes, options) })
+    list.push({ target: target.companionFile, before: textBytes(target.companion), after: textBytes(files.companion), write: (bytes) => host.atomicWrite(target.companionFile, bytes, options) })
     if (files.side && target.sideFile) {
-      jobs.push({
-        write: async () => {
+      list.push({
+        target: target.sideFile.target, before: textBytes(target.side), after: textBytes(files.side),
+        write: async (bytes) => {
           if (!target.sideFile.archived) await host.ensurePdfSideDirectory(await host.vaultRoot(), target.notePath.split('/').slice(0, -1).join('/'))
-          await host.atomicWrite(target.sideFile.target, files.side, { encoding: 'utf8', mode: 0o600 })
+          await host.atomicWrite(target.sideFile.target, bytes, plain)
         },
-        restore: async () => { if (target.side !== null) await host.atomicWrite(target.sideFile.target, target.side, { encoding: 'utf8', mode: 0o600 }) },
       })
     }
-    for (const document of files.moved ?? []) {
-      const previous = target.worksheets.find((item) => item.id === document.id)
-      jobs.push({ write: () => writeWorksheetJson(document), restore: () => writeWorksheetJson(previous) })
-    }
-    return jobs
+    for (const document of files.moved ?? []) list.push(await worksheetFile(document))
+    const drawing = await drawingFile(files)
+    if (drawing) list.push(drawing)
+    return list
   }
 
-  const writeWorksheetJson = async (candidate) => {
+  const worksheetFile = async (candidate) => {
     const document = host.validateWorksheetDocument(candidate, candidate.id)
     const { worksheetsDirectory } = await host.worksheetsDirectoryFor(document.id)
     const target = path.join(worksheetsDirectory, `${document.id}.json`)
-    await host.queueFileWrite(target, () => host.atomicWrite(target, `${JSON.stringify(document, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 }))
+    return { target, before: await optionalFile(target), after: textBytes(`${JSON.stringify(document, null, 2)}\n`), write: (bytes) => host.queueFileWrite(target, () => host.atomicWrite(target, bytes, { mode: 0o600 })) }
   }
 
-  /** The drawing library keeps the note's page too (the web client and older versions read it there). */
-  const writeDrawingRecord = async (target, files) => {
+  const optionalFile = (target, maxBytes) => host.readRegularFile(target, maxBytes).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+
+  /** The drawing library keeps the note's page too (the web client and older versions read it there). A copy: the note is complete without it. */
+  const drawingFile = async (files) => {
     const id = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/u.exec(files.text)?.[1]
-    if (!id || !files.drawing) return
-    const { assetsDirectory } = await host.ensureInternalAssetsDirectory()
-    const file = path.join(assetsDirectory, `${id}.json`)
-    await host.queueFileWrite(file, () => host.atomicWrite(file, files.drawing, { encoding: 'utf8', mode: 0o600 }))
+    if (!id || !files.drawing) return null
+    try {
+      const { assetsDirectory } = await host.ensureInternalAssetsDirectory()
+      const target = path.join(assetsDirectory, `${id}.json`)
+      return { target, soft: true, before: await optionalFile(target), after: textBytes(files.drawing), write: (bytes) => host.queueFileWrite(target, () => host.atomicWrite(target, bytes, { mode: 0o600 })) }
+    } catch (error) {
+      console.warn('FaNotes: drawing record after note insert:', error?.code ?? error?.message)
+      return null
+    }
   }
 
-  const finish = async (target, files) => {
+  const written = (target) => {
     host.invalidateFamdCompanion(host.companionNotePath(target.notePath, '.famd'))
     host.rememberNoteWrite(target.notePath)
-    await writeDrawingRecord(target, files).catch((error) => console.warn('FaNotes: drawing record after note insert:', error?.code ?? error?.message))
   }
 
   // ---- PDF copies for undo and redo (beside the note's history, never synced) ----
@@ -270,6 +308,13 @@ function createNoteInsert(host) {
     const kept = (await fsp.readdir(directory).catch(() => [])).filter((entry) => /^insert-\d+-[a-f0-9]{12}\.pdf$/u.test(entry)).sort()
     for (const old of kept.slice(0, Math.max(0, kept.length - 4))) await fsp.rm(path.join(directory, old), { force: true }).catch(() => {})
     return name
+  }
+  /** The file that holds `bytes` beside the history: the copy `name`, or a new one when that is gone. */
+  const pdfCopyOf = async (notePath, name, bytes) => {
+    const directory = await pdfCopyDirectory(notePath)
+    const there = name ? await fsp.readFile(path.join(directory, name)).then((found) => sha256(found) === sha256(bytes), () => false) : false
+    const kept = there ? name : await keepPdfCopy(notePath, bytes)
+    return { name: kept, file: path.join(directory, kept) }
   }
   const readPdfCopy = async (notePath, name) => {
     try { return await host.readRegularFile(path.join(await pdfCopyDirectory(notePath), name), MAX_PDF_BYTES) } catch { throw problem('step-gone') }
@@ -286,17 +331,20 @@ function createNoteInsert(host) {
     return directory
   }
 
-  const storeEmbedded = async (session) => {
-    if (!session.about.embedded.length) return
+  const MAX_PICTURE_BYTES = 64 * 1024 * 1024
+  /** The linked pictures of an archive that the vault does not hold yet. Named by content: each is there once, and nothing is ever overwritten by something else. */
+  const missingEmbedded = async (session) => {
+    if (!session.about.embedded.length) return []
+    const directory = await insertedDirectory()
+    const missing = []
     for (const file of await session.thread.ask('embedded')) {
       const bytes = bytesOf(file.bytes)
       host.validateWorksheetBytes(bytes, file.extension)
-      const directory = await insertedDirectory()
       const target = path.join(directory, `${file.sha256}${file.extension}`)
-      // Named by content: the same picture is there once, and nothing is ever overwritten by something else.
-      const there = await host.readRegularFile(target).catch(() => null)
-      if (!there || sha256(there) !== file.sha256) await host.queueFileWrite(target, () => host.atomicWrite(target, bytes, { mode: 0o600 }))
+      const there = await optionalFile(target, MAX_PICTURE_BYTES)
+      if (there === null || sha256(there) !== file.sha256) missing.push({ target, bytes, sha256: file.sha256, isNew: there === null })
     }
+    return missing
   }
 
   const apply = async (request, sender) => {
@@ -320,7 +368,7 @@ function createNoteInsert(host) {
       progress(0.5)
       // Every new file is read and measured before the first byte is written.
       const pictures = []
-      let total = target.worksheetBytes + (pdfBytes ? pdfBytes.length : target.mainBytes)
+      let total = target.worksheetBytes + (pdfBytes ? pdfBytes.length : target.mainBytes) + session.about.embedded.reduce((sum, file) => sum + (Number(file.size) || 0), 0)
       for (const entry of documents) {
         const { bytes, extension, htmlSha256 } = await session.thread.ask('picture', { from: entry.from })
         const source = bytesOf(bytes)
@@ -334,24 +382,33 @@ function createNoteInsert(host) {
       if (total + Buffer.byteLength(files.companion) / 4 > limit) throw problem('too-large', { max: Math.round(limit / 1024 / 1024) })
       if (!sessions.has(request.sessionId)) throw problem('cancelled')
       session.writing = true
-      const written = []
       try {
         progress(0.7)
-        await storeEmbedded(session)
-        for (const entry of pictures) {
-          written.push(entry.document.id)
-          await host.writeNewWorksheet(entry)
-        }
+        const linked = await missingEmbedded(session)
         await host.snapshotNoteHistory(notePath === host.companionNotePath(notePath, '.famd') || target.pdf ? host.companionNotePath(notePath, '.famd') : notePath, { force: true })
-        const beforePdf = previousPdf ? await keepPdfCopy(notePath, previousPdf) : null
-        await allOrNothing(writeJobs(target, files, { pdf: pdfBytes ? { next: pdfBytes, previous: previousPdf } : null }))
-        await finish(target, files)
-        remember(info.id, { notePath, step, worksheetIds: info.worksheetIds, state: 'in', pdf: beforePdf ? { before: beforePdf, after: null, beforeSha: sha256(previousPdf), afterSha: sha256(pdfBytes) } : null })
+        const copy = previousPdf ? await pdfCopyOf(notePath, null, previousPdf) : null
+        const planned = []
+        for (const { document, extension } of pictures) {
+          const { worksheetsDirectory } = await host.worksheetsDirectoryFor(document.id)
+          const names = [`${document.id}${extension}`, `${document.id}.json`]
+          planned.push({ id: document.id, files: names.map((name) => path.join(worksheetsDirectory, name)), packed: names.map((name) => path.join(path.dirname(target.main), 'pictures', name)) })
+        }
+        await writeAll({
+          target,
+          op: 'insert',
+          files: await filesToWrite(target, files, { pdf: pdfBytes ? { next: pdfBytes, previous: previousPdf, kept: copy.file } : null }),
+          pictures: planned,
+          created: linked.filter((file) => file.isNew).map((file) => ({ target: file.target, sha256: file.sha256 })),
+          prepare: async () => {
+            for (const file of linked) await host.queueFileWrite(file.target, () => host.atomicWrite(file.target, file.bytes, { mode: 0o600 }))
+            for (const entry of pictures) await host.writeNewWorksheet(entry)
+          },
+          undo: async () => { for (const entry of pictures) await host.deleteWorksheetFiles(entry.document.id).catch(() => {}) },
+        })
+        written(target)
+        remember(info.id, { notePath, step, worksheetIds: info.worksheetIds, linked: session.about.embedded.map((file) => `${file.sha256}${file.extension}`), state: 'in', pdf: copy ? { before: copy.name, after: null, beforeSha: sha256(previousPdf), afterSha: sha256(pdfBytes) } : null })
         progress(1)
         return { stepId: info.id, text: files.text, info }
-      } catch (error) {
-        for (const id of written) await host.deleteWorksheetFiles(id).catch(() => {})
-        throw error
       } finally { session.writing = false }
     })
   }
@@ -379,6 +436,18 @@ function createNoteInsert(host) {
     }
   }
 
+  /** A redo brings back markers and links: every picture behind them must still be there. */
+  const picturesThere = async (step) => {
+    for (const id of step.worksheetIds) {
+      const found = await worksheetDocument(id).catch(() => null)
+      if (!found?.size) return false
+    }
+    if (!step.linked.length) return true
+    const directory = await insertedDirectory()
+    for (const name of step.linked) if (!await fsp.lstat(path.join(directory, name)).then((info) => info.isFile() && info.size > 0, () => false)) return false
+    return true
+  }
+
   /** What the window says about the open sheet: px the stored ink page covers, px the sheet is high. */
   const sheetOf = (value) => ({ shown: Math.max(0, Number(value?.shown) || 0), height: Math.min(200_000, Math.max(0, Number(value?.height) || 0)) })
 
@@ -387,6 +456,7 @@ function createNoteInsert(host) {
     const thread = new InsertThread()
     try {
       return await withNote(step.notePath, async (target) => {
+        if (op === 'redo' && !await picturesThere(step)) throw problem('step-gone')
         let pdf = null
         if (step.pdf) {
           const previous = await host.readRegularFile(target.main, MAX_PDF_BYTES)
@@ -400,13 +470,18 @@ function createNoteInsert(host) {
           if (error?.insertCode === 'changed') throw problem(op === 'undo' ? 'undo-changed' : 'redo-changed')
           throw error
         }
-        if (pdf && op === 'undo' && !step.pdf.after) step.pdf.after = await keepPdfCopy(step.notePath, pdf.previous)
+        if (pdf) {
+          const side = op === 'undo' ? 'after' : 'before'
+          const copy = await pdfCopyOf(step.notePath, step.pdf[side], pdf.previous)
+          step.pdf[side] = copy.name
+          pdf.kept = copy.file
+        }
         await host.snapshotNoteHistory(target.pdf ? host.companionNotePath(step.notePath, '.famd') : step.notePath, { force: true })
         // Before the note lets go of them / after it has them again, so a crash in between never deletes a used picture.
         if (op === 'undo') for (const id of step.worksheetIds) await host.journalWorksheet('add', id, step.notePath)
-        await allOrNothing(writeJobs(target, result.files, { pdf }))
+        await writeAll({ target, op, files: await filesToWrite(target, result.files, { pdf }) })
         if (op === 'redo') for (const id of step.worksheetIds) await host.journalWorksheet('remove', id, '')
-        await finish(target, result.files)
+        written(target)
         step.state = op === 'undo' ? 'out' : 'in'
         if (result.step) step.step = result.step
         return { stepId, text: result.files.text }
@@ -421,14 +496,14 @@ function createNoteInsert(host) {
     try {
       return await withNote(step.notePath, async (target) => {
         const result = await thread.ask('adjust', { target: forWorker(target), step: step.step, dy, sheet: sheetOf(sheet) })
-        const jobs = writeJobs(target, result.files)
+        const files = await filesToWrite(target, result.files)
         for (const document of result.documents) {
           const previous = target.worksheets.find((item) => item.id === document.id)
           // A picture's own data (title, marks on it) may have been saved since: only its place changes.
-          if (previous?.placement && document.placement) jobs.push({ write: () => writeWorksheetJson({ ...previous, placement: document.placement }), restore: () => writeWorksheetJson(previous) })
+          if (previous?.placement && document.placement) files.push(await worksheetFile({ ...previous, placement: document.placement }))
         }
-        await allOrNothing(jobs)
-        await finish(target, result.files)
+        await writeAll({ target, op: 'adjust', files })
+        written(target)
         step.step = result.step
         return { stepId, text: result.files.text, sheet: result.sheet }
       })

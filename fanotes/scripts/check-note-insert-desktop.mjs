@@ -76,6 +76,17 @@ fs.writeFileSync(broken, fs.readFileSync(outside).subarray(0, 900))
 const sources = ['Fach/Quelle.md', 'Fach/Quelle.famd', '.fanotes/worksheets/pic-1.png', '.fanotes/worksheets/pic-1.json', 'Blatt.pdf', 'Blatt.famd']
 const hashes = () => JSON.stringify(sources.map((name) => sha(fs.readFileSync(inVault(...name.split('/'))))))
 let before = hashes()
+/** Which source changed since `kept` was taken, and what in it: the fields of a note's data, else only the name. */
+const keep = () => sources.map((name) => fs.readFileSync(inVault(...name.split('/'))))
+const changes = (kept) => sources.flatMap((name, index) => {
+  const now = fs.readFileSync(inVault(...name.split('/')))
+  if (now.equals(kept[index])) return []
+  if (!name.endsWith('.famd')) return [name]
+  const [a, b] = [kept[index], now].map((bytes) => famd.parseFamd(bytes.toString('utf8')).payload)
+  const differ = (x, y, at) => [...new Set([...Object.keys(x ?? {}), ...Object.keys(y ?? {})])].filter((key) => JSON.stringify(x?.[key]) !== JSON.stringify(y?.[key])).map((key) => `${at}${key}: ${JSON.stringify(x?.[key])?.slice(0, 90)} -> ${JSON.stringify(y?.[key])?.slice(0, 90)}`)
+  return [`${name} ${JSON.stringify([...differ(a, b, '').filter((line) => !line.startsWith('ink:')), ...differ(a.ink, b.ink, 'ink.')])}`]
+})
+let kept = keep()
 const outsideBefore = sha(fs.readFileSync(outside))
 const payload = (name) => famd.parseFamd(fs.readFileSync(inVault(name), 'utf8')).payload
 const text = (name) => fs.readFileSync(inVault(name), 'utf8')
@@ -160,7 +171,7 @@ const dropFile = async (page, file) => {
   await sendFile(page, file)
 }
 
-const app = launch(profile)
+let app = launch(profile)
 /** One part of the flow. When it fails the parts after it still run, from a closed dialog and the text editor. */
 const section = async (name, run) => {
   if (process.env.FANOTES_SECTION && !name.includes(process.env.FANOTES_SECTION)) return
@@ -176,12 +187,14 @@ const section = async (name, run) => {
 let browser = null
 const pageErrors = []
 try {
-  const connected = await connect(app)
-  browser = connected.browser
-  const { page } = connected
-  page.on('pageerror', (error) => pageErrors.push(String(error)))
-  await page.setViewportSize({ width: 1380, height: 950 }).catch(() => {})
-  await dismissNotices(page)
+  let page = null
+  const connectApp = async () => {
+    ({ browser, page } = await connect(app))
+    page.on('pageerror', (error) => pageErrors.push(String(error)))
+    await page.setViewportSize({ width: 1380, height: 950 }).catch(() => {})
+    await dismissNotices(page)
+  }
+  await connectApp()
 
   // ---- what the source looks like ------------------------------------------------------------------------------
   await openFile(page, 'Quelle', 'Fach')
@@ -226,7 +239,7 @@ try {
   ok('the note\'s own ink is drawn where it was', close(blackNow, ownInk), `${blackNow} vs ${ownInk}`)
   ok('a link is written so that it still opens the neighbour of the source', typedText.includes('](/Fach/Nachbar.md)'), typedText.match(/\[Nachbar\][^\s]*/u)?.[0])
   ok('the picture has a file of its own', sheetIds().length === 2 && typedText.includes('fanotes-worksheet:') && !typedText.includes('fanotes-worksheet:pic-1'))
-  ok('the source files are byte for byte as before', hashes() === before)
+  ok('the source files are byte for byte as before', hashes() === before, changes(kept).join(' | '))
   await shot(page, '03-inserted')
   await page.evaluate(() => { const view = document.querySelector('.unified-note-view'); view.scrollTop = 0 })
   await sleep(250)
@@ -321,8 +334,17 @@ try {
     await page.keyboard.press('Control+z')
     await until(() => Promise.resolve(text('Fach/Quelle.md') === own), 'taken back')
     ok('and out again, text exactly as before', payload('Fach/Quelle.famd').ink.strokes.length === 2)
-    // Here the source itself was the open note and was saved; from now on it is only a source again.
+    // Here the source itself was the open note, which the app saves once more when it is left. From then on it is only a
+    // source again, and nothing may touch it.
+    const open = keep()
+    await openFile(page, 'Nachbar', 'Fach')
+    await until(() => lineTop(page, 'Hier.'), 'the source left')
+    let last = ''
+    let calm = 0
+    await until(() => { const now = hashes(); calm = now === last ? calm + 1 : 0; last = now; return Promise.resolve(calm >= 12) }, 'the source saved', 20_000)
+    console.log(`     saved as the open note: ${changes(open).join(' | ') || 'nothing more'}`)
     before = hashes()
+    kept = keep()
   })
 
   await section('a file from the disk, dropped', async () => {
@@ -491,7 +513,50 @@ try {
     await shot(page, '11-note-in-pdf')
     const onPaper = payload('Skript.famd')
     ok('its text is in text boxes, its ink is there', onPaper.textFields.some((item) => item.page === 6 && item.text.includes('rot unterstrichen')) && (onPaper.ink?.strokes ?? []).length === 2, JSON.stringify(onPaper.textFields.map((item) => [item.page, item.text.slice(0, 20)])))
-    ok('every source is byte for byte as before', hashes() === before)
+    ok('every source is byte for byte as before', hashes() === before, changes(kept).join(' | '))
+  })
+
+  await section('killed in the middle', async () => {
+    // The real app dies between two files of the note: after the text (or the PDF), before the ink and the boxes.
+    const trigger = path.join(profile.temporary, 'kill-on-write')
+    const records = path.join(profile.configHome, 'FaNotes', 'pending-note-inserts')
+    const killedWhile = async (note, query, file) => {
+      await stop(app, browser)
+      process.env.KILL_ON_WRITE = trigger
+      const options = process.env.NODE_OPTIONS
+      process.env.NODE_OPTIONS = `${options ?? ''} --require=${path.join(root, 'scripts', 'lib', 'kill-on-write.cjs')}`
+      const state = () => JSON.stringify(Object.fromEntries(noteFiles(note).map((name) => [name, fs.existsSync(inVault(name)) ? sha(fs.readFileSync(inVault(name))) : null])))
+      app = launch(profile)
+      await connectApp()
+      await openFile(page, note)
+      await until(() => page.locator(note === 'Skript' ? '.pdf-note-page' : '.markdown-editor .cm-line').count(), `${note} open`)
+      // The note's own late save (its page counter) must be over, or it is taken for the insertion's.
+      let last = ''
+      let since = Date.now()
+      await until(() => { const now = state(); if (now !== last) { last = now; since = Date.now() } return Date.now() - since > 4000 }, `${note} saved`, 40_000)
+      const pictures = sheetIds()
+      await openDialog(page)
+      await page.locator('.insert-note-dialog input[type="search"]').fill(query)
+      fs.writeFileSync(trigger, JSON.stringify({ name: file, during: records }))
+      await page.keyboard.press('Enter')
+      await until(() => app.exit !== null, 'the app was killed', 60_000)
+      ok(`${note}: killed in the middle, half of it is on the disk`, !fs.existsSync(trigger) && state() !== last)
+      delete process.env.KILL_ON_WRITE
+      if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options
+      app = launch(profile)
+      await connectApp()
+      await until(() => state() === last, `${note} as before`, 20_000).catch(() => {})
+      ok(`${note}: the next start brings it back exactly as it was`, state() === last)
+      await until(() => JSON.stringify(sheetIds()) === JSON.stringify(pictures), 'pictures cleared', 20_000).catch(() => {})
+      ok(`${note}: no picture of the insertion stays behind`, JSON.stringify(sheetIds()) === JSON.stringify(pictures), sheetIds().join(' '))
+      ok(`${note}: its record is gone`, fs.existsSync(records) && fs.readdirSync(records).length === 0)
+    }
+    const noteFiles = (note) => (note === 'Skript' ? ['Skript.pdf', 'Skript.famd'] : ['Leer.md', 'Leer.famd'])
+    await killedWhile('Leer', 'fach/quelle', 'Leer.famd')
+    await killedWhile('Skript', 'blatt', 'Skript.famd')
+    await openFile(page, 'Leer')
+    await insertNamed(page, 'fach/quelle')
+    ok('after that the same insertion works', text('Leer.md').includes('rot unterstrichen') && payload('Leer.famd').ink?.strokes.length === 2)
   })
 
   await section('dark', async () => {

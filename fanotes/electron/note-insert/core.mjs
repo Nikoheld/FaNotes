@@ -174,11 +174,11 @@ const scaleInkPage = (payload, factor) => {
  * The note as it is stored, from one measured in drawn px. A sheet with a picture or a page gets a page long enough that
  * `needed` px of content fit on it: only then is it shown in the same part whatever is loaded first, text or pages.
  */
-const storeInkPage = (payload, body, { column, pane }, needed) => {
+const storeInkPage = (payload, body, { column, pane }, needed, paintedHeight = 0) => {
   const part = drawnPart(column, body)
   if (!isRecord(payload?.ink) || !worksheetIdsIn(body).length) return payload
   const sheet = sheetOf(payload.ink)
-  return scaleInkPage(resizeSheet(payload, { width: sheet.width, height: Math.max(sheet.height, Math.ceil(needed)), padX: 0 }, pane, 0), 1 / part)
+  return scaleInkPage(resizeSheet(payload, { width: sheet.width, height: Math.max(sheet.height, Math.ceil(needed)), padX: 0 }, pane, paintedHeight), 1 / part)
 }
 
 const mapStroke = (stroke, map) => ({ ...stroke, points: (Array.isArray(stroke.points) ? stroke.points : []).map((point) => map(point)) })
@@ -572,7 +572,43 @@ export const planNoteInsert = ({ target: stored, part: source, geometry, workshe
     needed: Math.max(contentEnd, finite(geometry.room, 0), worksheetIdsIn(body).length ? finite(geometry.sheetHeight, 0) : 0),
     termsBefore: annotationsOf(target.payload).find((item) => item.kind === 'terms')?.list ?? [],
     before: target.payload?.ink ? { ...sheetOf(target.payload.ink), hadInk: true, transcript: target.payload.ink.searchTranscript ?? '' } : { hadInk: false },
+    ownPlaces: ownPlaces(target.payload),
   }
+}
+
+/** Where the note's own boxes, links and annotations stand before the insertion, as they are stored: an undo gives exactly that back. */
+const ownPlaces = (payload) => ({
+  items: Object.fromEntries([...boxesOf(payload), ...linksOf(payload)].filter((item) => item.id).map(({ id, x, y, width, aspect }) => [id, { x, y, width, aspect }])),
+  annotations: Object.fromEntries(annotationsOf(payload).filter((item) => item.id && item.kind !== 'terms').map((item) => [item.id, item])),
+})
+const NEAR_SHARE = 2e-5
+const near = (left, right) => (typeof left === 'number' && typeof right === 'number' ? Math.abs(left - right) < NEAR_SHARE
+  : isRecord(left) && isRecord(right) ? [...new Set([...Object.keys(left), ...Object.keys(right)])].every((key) => near(left[key], right[key]))
+    : Array.isArray(left) && Array.isArray(right) ? left.length === right.length && left.every((value, index) => near(value, right[index])) : left === right)
+
+/** What stands where it stood before (the sheet grew and shrank, which rounds) gets its stored place back to the last digit. */
+const withOwnPlaces = (payload, placed) => {
+  const { items = {}, annotations = {} } = placed.ownPlaces ?? {}
+  const old = (placed.before.hadInk ? placed.before.height : placed.sheetHeight || 1273) / Math.max(placed.before.width ?? PAPER, placed.pane)
+  const item = (entry) => {
+    const before = Object.hasOwn(items, entry.id) ? items[entry.id] : null
+    if (!before || !near(entry.x, before.x) || !near(entry.width, before.width) || !near(entry.y * finite(entry.aspect, old), before.y * finite(before.aspect, old))) return entry
+    const { x: _x, y: _y, width: _width, aspect: _aspect, ...rest } = entry
+    return { ...rest, ...Object.fromEntries(Object.entries(before).filter(([, value]) => value !== undefined)) }
+  }
+  return {
+    ...payload,
+    ...(payload.textFields ? { textFields: boxesOf(payload).map(item) } : {}),
+    ...(payload.noteLinks ? { noteLinks: linksOf(payload).map(item) } : {}),
+    ...(payload.annotations ? { annotations: annotationsOf(payload).map((entry) => (Object.hasOwn(annotations, entry.id) && near(entry, annotations[entry.id]) ? annotations[entry.id] : entry)) } : {}),
+  }
+}
+
+const sameText = (left, right) => String(left ?? '').replace(/\r\n?/gu, '\n').trimEnd() === String(right ?? '').replace(/\r\n?/gu, '\n').trimEnd()
+/** Whether somebody wrote in an inserted text box or callout since. One that was only moved may go with the rest. */
+export const placedTextEdited = (payload, placed) => {
+  const added = new Map([...placed.boxes, ...placed.annotations].filter((item) => item.kind !== 'terms').map((item) => [item.id, item]))
+  return [...boxesOf(payload), ...annotationsOf(payload)].some((item) => added.has(item.id) && !sameText(item.text, added.get(item.id).text))
 }
 
 /** The worksheet documents of a placed part, as they are stored (new ids, new places). `originOf` the sheet they land on. */
@@ -764,7 +800,7 @@ export const applyPlaced = (state, placed, now = Date.now(), shown = 0) => {
     }
   }
   if (isRecord(payload.ink) && worksheetIdsIn(body).length && placed.needed / drawnAs > LIMITS.sheetHeight) throw new NoteInsertError('sheet-too-long')
-  return { body, payload: storeInkPage(payload, body, placed, placed.needed) }
+  return { body, payload: storeInkPage(payload, body, placed, placed.needed, had ? 0 : placed.sheetHeight) }
 }
 
 export const joinAnnotations = (own, added) => {
@@ -882,6 +918,7 @@ export const inkAfterRemove = (ink, placed, apart) => {
 
 /** The note without the placed part. What was written since stays; `changed` when the inserted text itself was edited. `sheet`: the open sheet now. */
 export const removePlaced = (state, placed, now = Date.now(), sheet = {}) => {
+  if (placedTextEdited(state.payload, placed)) throw new NoteInsertError('changed')
   const body = removeBody(state.body, placed)
   let payload = { ...scaleInkPage(state.payload, drawnPart(placed.column, state.body, state.payload?.ink, sheet.shown)) }
   const boxes = new Set(placed.boxes.map((box) => box.id))
@@ -907,14 +944,19 @@ export const removePlaced = (state, placed, now = Date.now(), sheet = {}) => {
   const left = worksheetIdsIn(body)
   const before = new Set(worksheetIdsIn(placed.beforeBody))
   const needed = left.every((id) => before.has(id)) ? placed.sheetHeight : Math.max(placed.sheetHeight, finite(sheet.height, 0))
-  return { body, payload: storeInkPage(payload, body, placed, Math.min(needed, LIMITS.sheetHeight * leastPart(placed.column))) }
+  return { body, payload: withOwnPlaces(storeInkPage(payload, body, placed, Math.min(needed, LIMITS.sheetHeight * leastPart(placed.column))), placed) }
 }
 
 const withoutPlacedInk = (payload, placed) => {
   const sheet = sheetOf(payload.ink)
   const { next } = inkAfterRemove(payload.ink, placed, (stroke, item) => Math.hypot(stroke.points[0].x * sheet.width - sheet.originX - item.points[0].x, stroke.points[0].y * sheet.height - sheet.originY - item.points[0].y))
   const strokes = next.strokes
-  if (!placed.before.hadInk && !strokes.length && !next.sections?.length) return { ...payload, ink: null }
+  const lowestBox = (items) => Math.max(0, ...boxesOf(items).map((box) => box.y * (box.aspect > 0 ? box.aspect * Math.max(sheet.width, placed.pane) : sheet.height)))
+  if (!placed.before.hadInk && !strokes.length && !next.sections?.length) {
+    // Boxes, links and annotations go back to the sheet as it was before it got an ink page, which then goes.
+    const first = { width: Math.max(PAPER, Math.round(placed.pane)), height: Math.max(1273 * drawnPart(placed.column, placed.afterBody), Math.ceil(lowestBox(payload))), padX: -sheet.originX }
+    return { ...resizeSheet({ ...payload, ink: next }, first, placed.pane, placed.sheetHeight), ink: null }
+  }
   if (placed.strokes.length && placed.before.hadInk) next.searchTranscript = placed.before.transcript
   // The sheet goes back to the size it had, unless something written since needs the new room.
   const cleared = { ...payload, ink: next }
@@ -922,7 +964,7 @@ const withoutPlacedInk = (payload, placed) => {
   const bounds = strokeBounds(strokes.map((stroke) => mapStroke(stroke, (point) => ({ x: point.x * sheet.width, y: point.y * sheet.height }))))
   const pad = Math.max(0, sheet.originX - placed.before.originX)
   const padX = pad && bounds.minX >= pad ? -pad : 0
-  const below = Math.max(Number.isFinite(bounds.maxY) ? bounds.maxY : 0, ...boxesOf(cleared).map((box) => box.y * (box.aspect > 0 ? box.aspect * Math.max(sheet.width, placed.pane) : sheet.height)))
+  const below = Math.max(Number.isFinite(bounds.maxY) ? bounds.maxY : 0, lowestBox(cleared))
   return resizeSheet(cleared, {
     width: Math.max(placed.before.width, Number.isFinite(bounds.maxX) ? Math.ceil(bounds.maxX + padX) : 0),
     height: Math.max(placed.before.height, Math.ceil(below)),

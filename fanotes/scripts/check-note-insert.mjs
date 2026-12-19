@@ -497,4 +497,39 @@ await check('a folded section opens on PDF pages and pushes what is below it', (
   near(part.strokes[1].points[0].y * 900, 170, 'shown again')
 })
 
+await check('undo gives the own boxes, links and marks of a note without ink back to the last digit', () => {
+  const source = partFromNote({ body: 'Unten\n', payload: payload({ ink: ink([{ px: [[100, 1500], [200, 1900]] }], { sourceHeight: 2000 }), textFields: [{ id: 'q', page: 1, x: 0.2, y: 0.5, width: 0.3, text: 'Kasten', fontSize: 16, aspect: 2000 / 900, updatedAt: 1 }] }) })
+  const target = { body: 'Oben\n', payload: payload({
+    ink: null,
+    textFields: [{ id: 'eigen', page: 1, x: 0.51234567, y: 0.31234567, width: 0.3, text: 'Eigener', fontSize: 16, aspect: 1.41444, updatedAt: 1 }],
+    noteLinks: [{ id: 'verweis', page: 1, x: 0.4, y: 0.41234567, aspect: 1.41444, target: 'A.md' }],
+    annotations: [{ id: 'marke', kind: 'legend', x: 0.2, y: 0.21234567 }],
+  }) }
+  const placed = planNoteInsert({ target: { ...structuredClone(target), worksheets: [] }, part: source, geometry: geometry(), worksheetIds: new Map() })
+  let state = applyPlaced(structuredClone(target), placed)
+  for (let round = 0; round < 3; round += 1) {
+    const back = removePlaced(state, placed)
+    assert.equal(back.payload.ink, null)
+    for (const key of ['textFields', 'noteLinks', 'annotations']) assert.deepEqual(back.payload[key], target.payload[key], `${key}, round ${round + 1}`)
+    state = applyPlaced(back, placed)
+  }
+})
+
+await check('undo is refused once somebody wrote in an inserted text box; a moved one goes with the rest', () => {
+  const source = partFromNote({ body: 'Unten\n', payload: payload({ ink: null, textFields: [{ id: 'q', page: 1, x: 0.2, y: 0.2, width: 0.3, text: 'Kasten', fontSize: 16, aspect: 1.414, updatedAt: 1 }] }) })
+  const target = targetNote()
+  const placed = planNoteInsert({ target: { ...target, worksheets: [] }, part: source, geometry: geometry(), worksheetIds: new Map() })
+  const edited = applyPlaced(target, placed)
+  const change = (with_) => ({ ...edited, payload: { ...edited.payload, textFields: edited.payload.textFields.map((item) => (item.id === placed.boxes[0].id ? { ...item, ...with_, updatedAt: 99 } : item)) } })
+  assert.throws(() => removePlaced(change({ text: 'Kasten, ergänzt' }), placed), (error) => error.code === 'changed')
+  assert.equal(removePlaced(change({ x: 0.6, y: 0.7 }), placed).payload.textFields.some((item) => item.id === placed.boxes[0].id), false)
+
+  const pages = partFromPdf(pdfSource())
+  const pdf = pdfTarget()
+  const inserted = planPagesInsert({ target: pdf, part: pages, after: 3, frame: 2 })
+  const after = applyPages(pdf, inserted)
+  const own = inserted.boxes[0].id
+  assert.throws(() => removePages({ ...after, payload: { ...after.payload, textFields: after.payload.textFields.map((item) => (item.id === own ? { ...item, text: 'neu' } : item)) } }, inserted), (error) => error.code === 'changed')
+})
+
 console.log(`note insert ok: ${count} checks`)

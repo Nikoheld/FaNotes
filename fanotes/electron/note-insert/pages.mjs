@@ -4,7 +4,7 @@
 // The PDF bytes themselves are put together by the window (src/lib/pdfInsert.ts); nothing here reads a PDF.
 import {
   LIMITS, NoteInsertError, PAPER, TEXT_LEFT, TEXT_SLACK, blockGeometry, checkCounts, flowBlocksHeight, freshId, joinAnnotations, mapAnnotation, partFromNote, partIsEmpty, placedBounds,
-  readInkParts, withNewIds, worksheetIdsIn, inkAfterInsert, inkAfterRemove, markersOf,
+  placedTextEdited, readInkParts, withNewIds, worksheetIdsIn, inkAfterInsert, inkAfterRemove, markersOf,
 } from './core.mjs'
 
 const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -440,6 +440,7 @@ export const removePages = (state, placed, worksheets = [], now = Date.now()) =>
   const payload = state.payload
   const marks = marksIn(state.body)?.marks ?? []
   const sidePages = new Set(placed.side.map((entry) => entry.page + placed.after))
+  if (placedTextEdited(payload, placed)) throw new NoteInsertError('changed')
   if ((payload.textFields ?? []).some(foreign) || (payload.noteLinks ?? []).some(foreign) || (payload.annotations ?? []).some((item) => item.kind !== 'terms' && foreign(item)) || marks.some(foreign)
     || worksheets.some((document) => !own.has(document.id) && document.placement?.page >= first && document.placement.page <= last)
     || (state.side?.ink ?? []).some((entry) => {

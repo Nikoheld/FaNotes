@@ -2274,6 +2274,7 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
     Date.now() - validatedVaultAt < VAULT_REVALIDATION_INTERVAL_MS
   ) {
     assertOnboardingComplete(allowOnboarding)
+    await repairInterruptedInserts()
     await pruneHistoryOnce()
     return bootstrapData()
   }
@@ -2292,8 +2293,24 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
     markCurrentVaultValidated()
   }
   assertOnboardingComplete(allowOnboarding)
+  await repairInterruptedInserts()
   await pruneHistoryOnce()
   return bootstrapData()
+}
+
+/** A "note into this note" the app died in (electron/note-insert/pending.cjs). Before anything opens, packs or syncs a note. */
+const pendingInserts = require('./note-insert/pending.cjs').createPendingInserts({
+  directory: () => path.join(app.getPath('userData'), 'pending-note-inserts'),
+  write: (target, bytes) => atomicWrite(target, bytes, { mode: 0o600, keepAttributes: true }),
+  remove: (target) => (fanoteVaultInstance?.isWorkPath(target) ? fanoteVaultInstance.guardRemove(target, () => fsp.rm(target, { force: true })) : fsp.rm(target, { force: true })),
+  forgetPicture: (id, vault, notePath) => mutateWorksheetJournal((entries) => [...entries.filter((entry) => !(entry.vault === vault && entry.id === id)), { vault, id, notePath, at: Date.now() }]),
+  log: (message, error) => console.warn(`FaNotes: ${message}:`, error?.code ?? error?.message ?? error),
+})
+let insertRepair = { generation: -1, done: null }
+function repairInterruptedInserts() {
+  if (!currentVaultPath) return null
+  if (insertRepair.generation !== currentVaultGeneration) insertRepair = { generation: currentVaultGeneration, done: pendingInserts.repair(currentVaultPath) }
+  return insertRepair.done
 }
 
 async function pruneHistoryOnce() {
@@ -2481,6 +2498,7 @@ function rememberFolderLocationMap(vault, map) {
 
 async function assertCurrentVaultRoot() {
   if (!currentVaultPath) await ensureBootstrap()
+  await repairInterruptedInserts()
   // ensureBootstrap() may just have completed the same realpath/lstat/access
   // validation. Reusing that result for this very short lease removes two
   // duplicate NAS round trips while keeping every later operation guarded.
@@ -2854,7 +2872,7 @@ function scheduleFanoteRecovery(root) {
     if (currentVaultPath !== root) return
     // Archives 2026.12.1-beta.5 wrote into the vault folder hidden behind a linked folder go where they belong.
     void fanoteConverter?.repairLinkedLeftovers(root).catch((error) => console.warn('FaNotes: .fanote-Reparatur verknüpfter Ordner fehlgeschlagen:', error?.message ?? error))
-    void fanoteVault().recover(root).then((results) => {
+    void repairInterruptedInserts().then(() => fanoteVault().recover(root)).then((results) => {
       const acted = results.filter((item) => item.action !== 'removed-clean')
       if (acted.length) console.warn('FaNotes: .fanote-Arbeitskopien wiederhergestellt:', JSON.stringify(acted.map((item) => ({ action: item.action, conflict: Boolean(item.conflictPath) }))))
     }).catch((error) => console.warn('FaNotes: .fanote-Arbeitskopien konnten nicht geprüft werden:', error?.message ?? error))
@@ -2868,6 +2886,8 @@ let fanoteSuspendHandlerInstalled = false
 async function packFanoteSessions(reason, budgetMs = 15_000) {
   if (!fanoteVaultInstance) return []
   try {
+    // An insertion between two of its files ends first: an archive never gets half of it.
+    await pendingInserts.idle(Math.min(5000, budgetMs / 2))
     const results = await fanoteVaultInstance.packAll({ budgetMs, reason })
     if (process.env.FANOTES_TEST_DIAG === '1') console.log(`[test-diag] fanote pack ${reason}`, JSON.stringify(results.map((item) => ({ ...item, archivePath: path.basename(item.archivePath) }))))
     const failed = results.filter((item) => item.error || item.skipped)
@@ -8837,7 +8857,7 @@ function registerIpcHandlers() {
       queueLogicalFileWrite: (notePath, operation) => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, notePath, operation),
       readRegularFile: (target, maxBytes = MAX_FAMD_BYTES) => readRegularFileNoFollow(target, maxBytes),
       snapshotNoteHistory: (notePath, options) => snapshotNoteHistory(notePath, options),
-      emptyCompanion: (text) => serializeFamd(text, emptyFamdPayload(), 'v1'),
+      pending: pendingInserts,
       composeMarkdownSave: require('./markdown-save.cjs').composeMarkdownSave,
       writeNewWorksheet: async ({ document, extension, source, htmlSha256 }) => {
         const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
