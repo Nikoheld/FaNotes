@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { paperAndText, pngPixels } from './lib/png-pixels.mjs'
+import { contrast, paperAndText, pngPixels } from './lib/png-pixels.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const app = path.resolve(here, '..')
@@ -192,8 +192,13 @@ try {
     // The highlight blends with the page, like in the app: black letters stay black under it.
     const mark = page.locator('.vw-page .vw-pdf-marks polygon').first()
     await mark.scrollIntoViewIfNeeded()
-    const marked = paperAndText(pngPixels(await mark.screenshot()))
-    assert.ok(marked.contrast > 7 && marked.paper[2] < 200, `marked text ${JSON.stringify(marked)}`)
+    const place = await mark.boundingBox()
+    // Inside the mark, without its rim. Print this small is mostly grey edges: its darkest pixel is the letters' colour.
+    const marked = pngPixels(await page.screenshot({ clip: { x: Math.ceil(place.x) + 2, y: Math.ceil(place.y) + 2, width: Math.floor(place.width) - 5, height: Math.floor(place.height) - 5 } }))
+    const { paper } = paperAndText(marked)
+    let darkest = paper
+    for (let y = 0; y < marked.height; y += 1) for (let x = 0; x < marked.width; x += 1) if (contrast(marked.at(x, y), paper) > contrast(darkest, paper)) darkest = marked.at(x, y)
+    assert.ok(paper[2] < 200 && contrast(darkest, paper) > 7, `marked text: letters ${darkest} on ${paper}`)
     // Zoom steps that cancel the first paint do not lose the marks.
     const hurried = await desktop.newPage()
     await hurried.goto(`${base}/viewer/`)

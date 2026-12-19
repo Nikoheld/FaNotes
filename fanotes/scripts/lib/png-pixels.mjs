@@ -51,7 +51,10 @@ const lab = (color) => {
 /** How different two colours look (CIE76; above 20 nobody mixes them up). */
 export const colorDistance = (a, b) => Math.hypot(...lab(a).map((value, index) => value - lab(b)[index]))
 
-/** Paper (the most frequent colour) and letters (the colour furthest from it) of a picture of marked text. */
+/**
+ * Paper and letters of a picture of marked text: the most frequent colour, and the most frequent one that is clearly
+ * not paper. One odd pixel (a letter that hangs out of the mark, a line at its edge) must not pass for the letters.
+ */
 export const paperAndText = (png) => {
   const seen = new Map()
   for (let y = 0; y < png.height; y += 1) for (let x = 0; x < png.width; x += 1) {
@@ -60,6 +63,7 @@ export const paperAndText = (png) => {
   }
   const colors = [...seen].map(([key, count]) => ({ color: key.split(',').map(Number), count }))
   const paper = colors.reduce((best, entry) => (entry.count > best.count ? entry : best)).color
-  const text = colors.reduce((best, entry) => (contrast(entry.color, paper) > contrast(best.color, paper) ? entry : best)).color
+  const letters = colors.filter((entry) => colorDistance(entry.color, paper) > 25)
+  const text = letters.length ? letters.reduce((best, entry) => (entry.count > best.count ? entry : best)).color : paper
   return { paper, text, contrast: contrast(paper, text) }
 }
