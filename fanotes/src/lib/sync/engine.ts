@@ -228,6 +228,15 @@ export type SyncEngineOptions = {
   onApplied?: (change: { written: string[]; removed: string[]; /** Names of the other devices that wrote the files (when known). */ from?: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
   onSignedOut?: (reason: string) => void
+  /**
+   * For a host without an app around it (folder-sync/): tracked files that are gone here, without a delete mark and not
+   * renamed. `delete`: the user removed them, they become tombstones. `restore`: the server's copy is put back. What is
+   * in neither list stays tracked and is asked about again next cycle: not restored, not deleted. A rejection ends the
+   * cycle. Missing (the apps): every one is put back, as before.
+   */
+  reviewMissing?: (missing: readonly string[], trackedFiles: number) => Promise<{ delete: readonly string[]; restore: readonly string[] }>
+  /** The vault lies on a share with the rules of Windows (names, case) although this device is not Windows. Default off. */
+  windowsVolume?: boolean
   /** For the opt-in diagnostics: what a cycle or a conflict came to. Never changes what the sync does. */
   onDiagnostic?: (event: SyncDiagnosticEvent) => void
   now?: () => number
@@ -850,14 +859,14 @@ export class SyncEngine {
       includeRecognitionModel: this.options?.includeRecognitionModel?.() ?? false,
       includeHistory: this.options?.includeHistory?.() ?? false,
       includeAttachments: this.options?.includeAttachments?.() ?? true,
-      windowsNames: this.options?.platform === 'win32',
+      windowsNames: this.options?.platform === 'win32' || this.options?.windowsVolume === true,
       foldCase: this.foldsCase(),
     }
   }
 
   /** Windows and macOS disks hold one file for names that differ only in case (macOS also in Unicode form). */
   private foldsCase() {
-    return this.options?.platform === 'win32' || this.options?.platform === 'darwin'
+    return this.options?.platform === 'win32' || this.options?.platform === 'darwin' || this.options?.windowsVolume === true
   }
 
   private foldedPath(path: string) {
@@ -3486,6 +3495,14 @@ export class SyncEngine {
     this.state.pendingRenames = [...renames].map(([from, to]) => ({ from, to, ...(sentBefore.has(`${from}\n${to}`) ? { sent: true as const } : {}) }))
     if (renames.size) await this.persistState()
     const renameTargets = new Set(renames.values())
+    const unexplained = vanished.filter((path) => !renames.has(path))
+    const review = unexplained.length && this.options?.reviewMissing ? await this.options.reviewMissing(unexplained, Object.keys(this.state.files).length) : null
+    if (review) {
+      const gone = new Set(review.delete)
+      const back = new Set(review.restore)
+      deleted = [...deleted, ...unexplained.filter((path) => gone.has(path))]
+      vanished = vanished.filter((path) => renames.has(path) || (back.has(path) && !gone.has(path)))
+    }
     for (const path of vanished) {
       if (renames.has(path)) continue
       this.checkStop()

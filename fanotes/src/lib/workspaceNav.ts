@@ -360,6 +360,8 @@ export type WorkspaceMemory = {
   pinned: string[]
   active: string | null
   split: string | null
+  /** Notes with a window of their own; they are in `tabs` only when the tab bar shows them too. */
+  popouts?: string[]
 }
 
 export const WORKSPACE_STORAGE_PREFIX = 'fanotes.workspace.v1:'
@@ -376,6 +378,7 @@ export const normalizeWorkspaceMemory = (value: unknown): WorkspaceMemory | null
     pinned: strings(raw.pinned).filter((path) => tabs.includes(path)),
     active: typeof raw.active === 'string' && tabs.includes(raw.active) ? raw.active : null,
     split: typeof raw.split === 'string' && tabs.includes(raw.split) ? raw.split : null,
+    ...(Array.isArray(raw.popouts) && raw.popouts.length ? { popouts: [...new Set(strings(raw.popouts))] } : {}),
   }
 }
 
@@ -384,7 +387,8 @@ export const pruneWorkspaceMemory = (memory: WorkspaceMemory, exists: (path: str
   const tabs = memory.tabs.filter(exists)
   const active = memory.active && tabs.includes(memory.active) ? memory.active : null
   const split = memory.split && tabs.includes(memory.split) && memory.split !== active ? memory.split : null
-  return { tabs, pinned: memory.pinned.filter((path) => tabs.includes(path)), active, split }
+  const popouts = memory.popouts?.filter(exists) ?? []
+  return { tabs, pinned: memory.pinned.filter((path) => tabs.includes(path)), active, split, ...(popouts.length ? { popouts } : {}) }
 }
 
 export const loadWorkspaceMemory = (vaultPath: string, storage: Pick<Storage, 'getItem'> | null = safeStorage()): WorkspaceMemory | null => {
