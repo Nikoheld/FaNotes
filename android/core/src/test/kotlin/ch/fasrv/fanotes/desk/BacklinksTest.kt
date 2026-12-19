@@ -92,8 +92,51 @@ class BacklinksTest {
         assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript", script))
         assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Mathe/Skript.fanote")))
         assertEquals("Chemie/Blatt.fanote", resolveWikiTarget("Blatt.md", script, "Bio/Text.fanote"))
+        // Two archives of one name: only their content says which is the PDF.
+        val archives = listOf("Mathe/Skript.fanote", "Bio/Skript.fanote")
+        val asked = mutableListOf<String>()
+        val bioIsPdf = { path: String -> asked += path; path.startsWith("Bio/") }
+        for (source in listOf(null, "Mathe/Text.fanote", "Bio/Text.fanote")) {
+            assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", archives, source, bioIsPdf), "$source")
+            assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript.md", archives, source, bioIsPdf), "$source")
+        }
+        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript", archives, "Bio/Text.fanote", bioIsPdf))
+        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Skript.fanote", "Bio/Skript.fanote"), null, bioIsPdf), "not the text in the root")
+        // An old PDF beside a converted text is another note; beside the converted PDF it is the same one.
+        assertEquals("Mathe/Skript.pdf", resolveWikiTarget("Skript.pdf", listOf("Mathe/Skript.fanote", "Mathe/Skript.pdf")))
+        assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Mathe/Skript.pdf", "Mathe/Skript.fanote")) { true })
+        asked.clear()
+        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Mathe/Blatt.fanote", "Bio/Skript.fanote", "Text.fanote"), null, bioIsPdf))
+        assertEquals(emptyList(), asked, "one candidate needs no look into the archives")
         assertEquals("Deutsch/Roman.story", resolveWikiTarget("Deutsch/Roman.story", script + "Deutsch/Roman.story"))
         assertEquals("Mathe/Kapitel 1.2.fanote", resolveWikiTarget("Kapitel 1.2", listOf("Mathe/Kapitel 1.2.fanote")))
+    }
+
+    /** Without `.fanote` files every link that opened a note before opens the same one: [resolverBeforePages] is the old code. */
+    @Test
+    fun aLinkThatOpenedANoteBeforeOpensTheSameNote() {
+        val random = kotlin.random.Random(20261219)
+        val folders = listOf("", "Mathe/", "Mathe/Teil/", "Bio/", "bio/Teil/")
+        val stems = listOf("Skript", "skript", "Kapitel 1.2", "Übung", "A.md", "Blatt.famd", "B.pdf")
+        val endings = listOf(".md", ".markdown", ".famd", ".pdf", ".docx", ".story", ".MD", ".Pdf", "")
+        val changed = mutableListOf<String>()
+        var kept = 0
+        var added = 0
+        repeat(40_000) {
+            val paths = List(1 + random.nextInt(8)) { folders.random(random) + stems.random(random) + endings.random(random) }.distinct()
+            val source = listOf(null, folders.random(random) + "Text.md", paths.random(random)).random(random)
+            val target = listOf("", "", "", "Mathe/", "Mathe/Teil/", "bio/", "/", "Teil/", "Mathe\\").random(random) + stems.random(random) + (endings + listOf("", "", ".fanote")).random(random)
+            val before = resolverBeforePages(target, paths, source)
+            val now = resolveWikiTarget(target, paths, source)
+            when {
+                before == null -> if (now != null) added += 1
+                before == now -> kept += 1
+                else -> changed += "[[$target]] in $source: $before -> $now $paths"
+            }
+        }
+        assertEquals(emptyList(), changed.take(5), "${changed.size} links open another note than before")
+        assertTrue(kept > 5_000 && added > 500, "the random vaults must hold both cases: $kept kept, $added new")
+        println("random vaults: $kept links unchanged, $added found that were dead before")
     }
 
     @Test
@@ -109,4 +152,26 @@ class BacklinksTest {
         val wrong = vectors.filter { wikiTargetMatchesNote(it.string("target")!!, it.string("path")!!) != (it.fields["expected"] as JsonValue.Bool).value }
         assertEquals(emptyList(), wrong.map { "${it.string("target")} -> ${it.string("path")}" })
     }
+}
+
+// The resolver as it was before handwriting pages and `.fanote` names counted. Only a reference: do not improve it.
+private fun resolverBeforePages(target: String, paths: List<String>, sourcePath: String? = null): String? {
+    val trimmed = target.trim()
+    if (trimmed.isEmpty()) return null
+    val withExtension = if (trimmed.lowercase(java.util.Locale.GERMANY).endsWith(".md") || trimmed.lowercase(java.util.Locale.GERMANY).endsWith(".markdown") || trimmed.lowercase(java.util.Locale.GERMANY).endsWith(".pdf")) {
+        trimmed
+    } else {
+        "$trimmed.md"
+    }
+    paths.firstOrNull { it == trimmed || it == withExtension }?.let { return it }
+    val wanted = trimmed.lowercase(java.util.Locale.GERMANY)
+    val matches = paths.filter { titleBeforePages(it).lowercase(java.util.Locale.GERMANY) == wanted }
+    if (matches.isEmpty()) return null
+    val folder = sourcePath?.substringBeforeLast('/', "").orEmpty()
+    return matches.firstOrNull { it.substringBeforeLast('/', "") == folder } ?: matches.minBy { it.length }
+}
+
+private fun titleBeforePages(path: String): String {
+    val name = path.substringAfterLast('/')
+    return name.replace(Regex("""\.(md|markdown|pdf)$""", RegexOption.IGNORE_CASE), "").ifEmpty { path }
 }

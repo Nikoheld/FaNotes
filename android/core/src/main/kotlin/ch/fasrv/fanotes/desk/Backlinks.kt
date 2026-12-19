@@ -1,6 +1,9 @@
 package ch.fasrv.fanotes.desk
 
+import ch.fasrv.fanotes.famd.FAMD_EXTENSION
+import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
 import ch.fasrv.fanotes.vault.NOTE_ENDINGS
+import ch.fasrv.fanotes.vault.isMarkdownFile
 import ch.fasrv.fanotes.vault.noteEndingOf
 import ch.fasrv.fanotes.vault.withoutNoteEnding
 import java.util.Locale
@@ -130,34 +133,67 @@ fun backlinksFor(path: String, notes: List<Pair<String, String>>): List<Backlink
 }
 
 /**
- * The note a wiki target opens, in whichever form it is stored ([NOTE_ENDINGS]). An exact vault path wins.
- * Otherwise the note whose title matches, preferring the folder of the source, then the shortest path. Of one
- * note in several forms the converted one opens. A link that names a `.pdf` means the PDF when there is one,
- * any other ending a text note before a PDF of the same name.
+ * The note a wiki target opens, in whichever form it is stored. First the rule for text and PDF files: an exact vault
+ * path, then the title, preferring the folder of the source, then the shortest path. A `.fanote` archive counts there
+ * as the file it was (`X.md` or `X.pdf`), and the old file beside it does not count any more. Only when that finds
+ * nothing, the ending in the link is the form the note had when the link was written ([noteInAnotherForm]).
+ * So a link that already opened a file never changes its meaning.
+ *
+ * [isPdf] tells what an archive holds. It is asked only when several notes could be meant.
  */
-fun resolveWikiTarget(target: String, paths: List<String>, sourcePath: String? = null): String? {
-    val link = target.trim().replace('\\', '/').trim('/')
+fun resolveWikiTarget(target: String, paths: List<String>, sourcePath: String? = null, isPdf: (String) -> Boolean = { false }): String? {
+    val trimmed = target.trim()
+    val link = trimmed.replace('\\', '/').trim('/')
     if (link.isEmpty()) return null
+    if (noteEndingOf(link) == FANOTE_EXTENSION) paths.firstOrNull { it == link }?.let { return it }
+    val names = setOf(titleFromPath(link).lowercase(GERMAN), link.substringAfterLast('/').lowercase(GERMAN))
+    val candidates = paths.filter { titleFromPath(it).lowercase(GERMAN) in names }
+    val forms = if (candidates.size < 2) candidates.map { it to textFormOf(it, false) } else {
+        val kinds = candidates.filter { noteEndingOf(it) == FANOTE_EXTENSION }.associateWith(isPdf)
+        val converted = kinds.entries.associate { (path, pdf) -> withoutNoteEnding(path) to pdf }
+        candidates.filter { path ->
+            val ending = noteEndingOf(path)
+            val pdf = converted[withoutNoteEnding(path)]
+            ending == FANOTE_EXTENSION || pdf == null || (ending != FAMD_EXTENSION && pdf != (ending == ".pdf"))
+        }.map { it to textFormOf(it, kinds[it] == true) }
+    }
+    val found = textOrPdfNamed(trimmed, forms.map { it.second }, sourcePath) ?: noteInAnotherForm(link, forms.map { it.second }, sourcePath)
+    return forms.firstOrNull { it.second == found }?.first
+}
+
+private fun textFormOf(path: String, pdf: Boolean): String =
+    if (noteEndingOf(path) != FANOTE_EXTENSION) path else withoutNoteEnding(path) + if (pdf) ".pdf" else ".md"
+
+/** The rule from before handwriting pages and `.fanote` names counted. BacklinksTest compares it with the original. */
+private fun textOrPdfNamed(target: String, paths: List<String>, sourcePath: String?): String? {
+    val ending = noteEndingOf(target)
+    val named = if (isMarkdownFile(target) || ending == ".pdf") target else "$target.md"
+    paths.firstOrNull { it == target || it == named }?.let { return it }
+    // A handwriting page has its ending in its title here.
+    fun title(path: String) = if (noteEndingOf(path) == FAMD_EXTENSION) path.substringAfterLast('/') else titleFromPath(path)
+    val matches = paths.filter { title(it).lowercase(GERMAN) == target.lowercase(GERMAN) }
+    return nearestTo(sourcePath, matches)
+}
+
+/**
+ * The ending in [link] fits no file: it names a page or a form the note no longer has. A link with a folder means that
+ * path only, any other the path from the vault's root first, then the title. A link that names a `.pdf` means a PDF
+ * when there is one, any other ending a text or a page before a PDF.
+ */
+private fun noteInAnotherForm(link: String, paths: List<String>, sourcePath: String?): String? {
     val named = noteEndingOf(link)
-    val bare = withoutNoteEnding(link)
-    val forms = if (named == ".pdf") listOf(named) + (NOTE_ENDINGS - named) else NOTE_ENDINGS
-    val best = { found: List<String> -> found.minByOrNull { forms.indexOf(noteEndingOf(it)) } }
-    val notes = paths.filter { noteEndingOf(it).isNotEmpty() }
-    // A story or a file is named in full.
-    paths.firstOrNull { it == link && noteEndingOf(it).isEmpty() }?.let { return it }
-    best(notes.filter { withoutNoteEnding(it) == bare })?.let { return it }
-    val wanted = bare.lowercase(GERMAN)
-    if (link.contains('/')) return best(notes.filter { withoutNoteEnding(it).lowercase(GERMAN) == wanted })
+    val wanted = withoutNoteEnding(link).lowercase(GERMAN)
+    val notes = paths.filter { noteEndingOf(it).isNotEmpty() }.sortedBy { if (named == ".pdf" && noteEndingOf(it) == ".pdf") -1 else NOTE_ENDINGS.indexOf(noteEndingOf(it)) }
+    val exact = { found: List<String> -> found.firstOrNull { withoutNoteEnding(it).lowercase(GERMAN) == wanted } }
+    if (link.contains('/')) return exact(notes)
     val titled = notes.filter { titleFromPath(it).lowercase(GERMAN) == wanted }
-    val preferred = when (named) {
-        "" -> titled
-        ".pdf" -> titled.filter { noteEndingOf(it) == ".pdf" }
-        else -> titled.filter { noteEndingOf(it) != ".pdf" }
-    }.ifEmpty { titled }
+    val preferred = if (named.isEmpty()) titled else titled.filter { (noteEndingOf(it) == ".pdf") == (named == ".pdf") }.ifEmpty { titled }
+    return exact(preferred) ?: nearestTo(sourcePath, preferred)
+}
+
+private fun nearestTo(sourcePath: String?, matches: List<String>): String? {
     val folder = sourcePath?.substringBeforeLast('/', "").orEmpty()
-    best(preferred.filter { it.substringBeforeLast('/', "") == folder })?.let { return it }
-    val nearest = preferred.minByOrNull { withoutNoteEnding(it).length } ?: return null
-    return best(preferred.filter { withoutNoteEnding(it) == withoutNoteEnding(nearest) })
+    return matches.firstOrNull { it.substringBeforeLast('/', "") == folder } ?: matches.minByOrNull { it.length }
 }
 
 private fun titleFromPath(path: String): String = withoutNoteEnding(path.substringAfterLast('/')).ifEmpty { path }

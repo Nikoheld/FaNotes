@@ -55,6 +55,11 @@ class NoteEndingsTest {
         // An old file beside its converted note is not a second note.
         Files.writeString(root.resolve("Chemie/Säuren.md"), "# alt\n")
         assertEquals(listOf("Chemie/Säuren.fanote"), markdownNoteFiles(io).filter { it.textPath == "Chemie/Säuren.md" }.map { it.path })
+        Files.move(root.resolve("Chemie/Säuren.md"), root.resolve("Chemie/Säuren.markdown"))
+        assertEquals(listOf("Chemie/Säuren.fanote" to "Chemie/Säuren.md"), markdownNoteFiles(io).filter { it.path.startsWith("Chemie/Säuren") }.map { it.path to it.textPath })
+        // Two old files that were never converted are two notes, as before.
+        Files.writeString(root.resolve("Neu.md"), "a\n"); Files.writeString(root.resolve("Neu.markdown"), "b\n")
+        assertEquals(setOf("Neu.md", "Neu.markdown"), markdownNoteFiles(io).map { it.textPath }.filter { it.startsWith("Neu.") }.toSet())
     }
 
     /** The texts for the backlinks come from [NoteStore.peekNote], as in the app: a link inside an archive counts. */

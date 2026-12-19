@@ -3771,6 +3771,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** A placed link keeps the note's `.md` name on every device; the note itself may be a converted one. */
+    fun openPlacedNoteLink(target: String) {
+        viewModelScope.launch {
+            openPath(withContext(Dispatchers.IO) { runCatching { ch.fasrv.fanotes.vault.noteFileOf(graph.vault, target) }.getOrDefault(target) })
+        }
+    }
+
     fun askConfirm(request: ch.fasrv.fanotes.desk.PendingConfirm, action: () -> Unit) {
         confirmAction = action
         confirmRequest.value = request
@@ -6825,7 +6832,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val hash = anchor?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() }
             ?: target.substringAfter('#', "").trim().takeIf { it.isNotEmpty() }
         if (file.isEmpty()) return
-        val path = resolveWikiTarget(file, flatNotes().map { it.path }, open.value?.path)
+        // What an archive holds was read when the list was built: no file is read here.
+        val notes = flatNotes().associate { it.path to it.kind }
+        val path = resolveWikiTarget(file, notes.keys.toList(), open.value?.path) { notes[it] == NoteKind.PDF }
         if (path == null) {
             message.value = "Keine Notiz für [[${file}]]."
             return

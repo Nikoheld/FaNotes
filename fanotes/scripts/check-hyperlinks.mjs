@@ -56,6 +56,37 @@ try {
   assert.equal(resolve('Skizze.pdf', '', 'Start.md', page1), 'Skizze.pdf')
   assert.equal(resolve('Chemie/Mechanik.fanote', '', 'Start.md', tree), null, 'a path never matches another folder')
 
+  // What a link opened before pages counted, it still opens: a page never takes a link from a PDF, a text or an office file.
+  const taken = [{ relativePath: 'Mathe', kind: 'folder', children: [{ relativePath: 'Mathe/Teil', kind: 'folder', children: [file('Mathe/Teil/Kapitel 1.2.pdf')] }] }, file('Kapitel 1.2.famd')]
+  assert.equal(resolve('Kapitel 1.2', '', 'Mathe/Teil/Text.md', taken), 'Mathe/Teil/Kapitel 1.2.pdf', 'the PDF beside the note, not the page in the root')
+  assert.equal(resolve('Kapitel 1.2.famd', '', 'Mathe/Teil/Text.md', taken), 'Kapitel 1.2.famd', 'the page when the link names it')
+  const { resolveNoteLinkPath: before } = await server.ssrLoadModule('/scripts/fixtures/hyperlinks-before-pages.ts')
+  let seed = 20261219
+  const random = (count) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return Math.floor((seed / 4294967296) * count) }
+  const pick = (list) => list[random(list.length)]
+  const folders = ['', 'Mathe', 'Mathe/Teil', 'Bio', 'bio/Teil']
+  const stems = ['Skript', 'skript', 'Kapitel 1.2', 'Übung', 'A.md', 'Blatt.famd']
+  const endings = ['.md', '.markdown', '.famd', '.pdf', '.docx', '.story', '.MD', '.Pdf', '.png', '.fanote']
+  const inFolder = (folder, name) => (folder ? `${folder}/${name}` : name)
+  let kept = 0
+  let added = 0
+  const changed = []
+  for (let round = 0; round < 40_000; round += 1) {
+    const paths = [...new Set(Array.from({ length: 1 + random(8) }, () => inFolder(pick(folders), pick(stems) + pick(endings))))]
+    const entries = paths.map(file)
+    const source = random(4) ? inFolder(pick(folders), 'Text.md') : pick(paths)
+    const target = `${pick(['', '', '', 'Mathe/', 'Mathe/Teil/', 'Bio/', '../', './', 'Teil/'])}${pick(stems)}${pick(['', '', '', ...endings])}`
+    const anchor = pick(['', '', 'page=3', 'Gruppen'])
+    const old = before(target, anchor, source, entries)
+    const now = resolve(target, anchor, source, entries)
+    if (old === null) added += now === null ? 0 : 1
+    else if (old === now) kept += 1
+    else changed.push(`[[${target}#${anchor}]] in ${source}: ${old} -> ${now} (${paths.join(', ')})`)
+  }
+  assert.deepEqual(changed.slice(0, 5), [], `${changed.length} links open another file than before`)
+  assert.ok(kept > 2_000 && added > 500, `the random vaults must hold both cases: ${kept} kept, ${added} new`)
+  console.log(`random vaults: ${kept} links unchanged, ${added} found that were dead before`)
+
   const at = (line, needle) => hyperlinkAt(line, line.indexOf(needle))?.href ?? null
   assert.equal(at('siehe [[Skript#S. 4|hier]] bitte', 'hier'), 'Skript#S.%204')
   assert.equal(at('[Buch](Mathe/Mein Skript.pdf#page=3)', 'Buch'), 'Mathe/Mein Skript.pdf#page=3')

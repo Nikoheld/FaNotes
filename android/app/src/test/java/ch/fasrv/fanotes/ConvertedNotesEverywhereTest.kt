@@ -37,6 +37,14 @@ class ConvertedNotesEverywhereTest {
         file.writeBytes(newMarkdownFanote(path.substringAfterLast('/').removeSuffix(".fanote"), text.toByteArray(), generator, "2026-12-01T08:00:00.000Z"))
     }
 
+    private fun pdfArchive(title: String): ByteArray = ch.fasrv.fanotes.fanote.writeFanote(
+        ch.fasrv.fanotes.fanote.FanoteWriteInput(
+            "pdf", title, "2026-12-01T08:00:00.000Z", "2026-12-01T08:00:00.000Z", generator,
+            listOf(ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF, ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF).associateWith { ch.fasrv.fanotes.vault.placeholderPreviewPdf() } + ("note.famd" to ByteArray(0)),
+            ch.fasrv.fanotes.fanote.FanotePreviewInput.Source(ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE),
+        ),
+    ).bytes
+
     private fun started(): FaNotesViewModel {
         graph.writeDesk(graph.readDesk() + ("fanote-format" to "on"))
         converted("Mathe/Algebra.fanote", "# Algebra\n\nx + 1\n")
@@ -82,6 +90,57 @@ class ConvertedNotesEverywhereTest {
         assertEquals(setOf("Mathe/Algebra.md" to "Algebra", "Mathe/Aufgaben.md" to "Aufgaben"),
             (0 until listed.length()).map { listed.getJSONObject(it).getString("path") to listed.getJSONObject(it).getString("name") }.filter { it.first.startsWith("Mathe/") }.toSet())
         assertEquals("# Algebra\n\nx + 1\n", JSONObject(bridge.readFile("Mathe/Algebra.md")).getString("value"))
+        // The old file can still lie beside the converted note: the story shows the converted text.
+        val old = java.io.File(graph.defaultRoot, "Mathe/Algebra.md").apply { writeText("# ein alter Stand\n") }
+        assertEquals("# Algebra\n\nx + 1\n", JSONObject(bridge.readFile("Mathe/Algebra.md")).getString("value"))
+        // What the list leaves out cannot be read by its path either.
+        for (hidden in listOf(".fanotes/trash/Alt.md", "Mathe/.versteckt/Alt.md", "Roman.story/Kapitel/Eins.md")) {
+            java.io.File(graph.defaultRoot, hidden).apply { parentFile?.mkdirs(); writeText("geheim\n") }
+            val answer = JSONObject(bridge.readFile(hidden))
+            assertTrue("$hidden: $answer", !answer.getBoolean("ok") && "geheim" !in answer.toString())
+        }
+        assertTrue(old.isFile)
+    }
+
+    @Test
+    fun aPdfLinkOpensTheArchiveThatHoldsThePdf() {
+        val model = started()
+        converted("Mathe/Skript.fanote", "# Skript\n")
+        java.io.File(graph.defaultRoot, "Bio").mkdirs()
+        java.io.File(graph.defaultRoot, "Bio/Skript.fanote").writeBytes(pdfArchive("Skript"))
+        model.refreshTree()
+        settle("both notes") { model.flatNotes().count { it.path.endsWith("/Skript.fanote") } == 2 }
+        for ((target, note) in listOf("Skript.pdf" to "Bio/Skript.fanote", "Skript.md" to "Mathe/Skript.fanote")) {
+            model.openPath("Mathe/Aufgaben.fanote")
+            settle("the note with the link") { model.open.value?.path == "Mathe/Aufgaben.fanote" }
+            model.openWikiTarget(target)
+            settle("[[$target]]") { model.open.value?.path == note }
+        }
+    }
+
+    /** A link placed on the page: set in a converted note, kept after a reopening, and it opens the new note. */
+    @Test
+    fun aPlacedLinkWorksInAConvertedNote() {
+        val model = started()
+        fun openSource() {
+            model.openPath("Mathe/Algebra.fanote")
+            settle("the source") { model.open.value?.path == "Mathe/Algebra.fanote" }
+        }
+        openSource()
+        model.placeNoteLink(1, 0.4, 0.3, "symbol-text")
+        settle("the placed link") { model.noteLinks.value.size == 1 }
+        val target = model.noteLinks.value.single().targetPath
+        assertEquals("the name the desktop uses too", "Mathe/Algebra · Notiz.md", target)
+        assertTrue(java.io.File(graph.defaultRoot, "Mathe/Algebra · Notiz.fanote").isFile)
+        fun follow(what: String) {
+            model.openPlacedNoteLink(target)
+            settle(what) { model.open.value?.path == "Mathe/Algebra · Notiz.fanote" }
+            openSource()
+            assertEquals(listOf(target), model.noteLinks.value.map { it.targetPath })
+        }
+        follow("the new note")
+        java.io.File(graph.defaultRoot, target).writeText("# ein alter Stand\n")
+        follow("the converted note, not the old file beside it")
     }
 
     /** What the server would get; every request succeeds and nothing leaves the test. */

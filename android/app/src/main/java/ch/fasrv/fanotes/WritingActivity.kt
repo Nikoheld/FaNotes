@@ -252,7 +252,7 @@ class StoryBridge(private val vault: VaultIo, private val onSaved: () -> Unit, p
 
     @JavascriptInterface fun readFile(path: String): String = guard {
         val clean = normalize(path)
-        require(ch.fasrv.fanotes.vault.isMarkdownFile(clean)) { "Nur Notizen können verknüpft werden." }
+        require(ch.fasrv.fanotes.vault.isMarkdownFile(clean) && ch.fasrv.fanotes.vault.isVisibleNotePath(clean)) { "Nur Notizen können verknüpft werden." }
         // The story names the note by its text path, on every device; after the conversion the text is in the archive.
         val file = ch.fasrv.fanotes.vault.noteFileOf(vault, clean)
         val text = if (ch.fasrv.fanotes.vault.isFanotePath(file)) ch.fasrv.fanotes.vault.fanoteNoteText(vault, file, 64L * 1024 * 1024) else vault.read(file)?.toString(Charsets.UTF_8)

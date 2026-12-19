@@ -45,22 +45,22 @@ data class MarkdownNoteFile(val path: String, val textPath: String, val entry: V
 /**
  * Every Markdown note among [files] in either form: `.md`, `.markdown`, and the `.fanote` archives that hold one (PDF
  * notes and handwriting pages are not among them). Hidden folders and the files of stories are left out. When a
- * converted note's old file is still there, only the converted note is listed.
+ * converted note's old file (`.md` or `.markdown`) is still there, only the converted note is listed.
  */
 fun markdownNoteFiles(io: VaultIo, files: List<VaultEntry> = io.walkFiles()): List<MarkdownNoteFile> {
-    val byTextPath = LinkedHashMap<String, MarkdownNoteFile>()
-    for (entry in files) {
-        if (entry.directory || entry.path.contains(".story/", ignoreCase = true) || entry.path.split('/').any { it.startsWith('.') }) continue
-        val converted = isFanotePath(entry.path)
-        val textPath = when {
-            converted -> if (fanoteKindOf(io, entry) == FanoteKind.MARKDOWN) fanoteStem(entry.path) + ".md" else continue
-            isMarkdownFile(entry.path) -> entry.path
-            else -> continue
+    val notes = files.filter { !it.directory && isVisibleNotePath(it.path) }
+    val converted = notes.filter { isFanotePath(it.path) && fanoteKindOf(io, it) == FanoteKind.MARKDOWN }.mapTo(HashSet()) { fanoteStem(it.path) }
+    return notes.mapNotNull { entry ->
+        when {
+            isFanotePath(entry.path) -> fanoteStem(entry.path).takeIf { it in converted }?.let { MarkdownNoteFile(entry.path, "$it.md", entry) }
+            isMarkdownFile(entry.path) -> MarkdownNoteFile(entry.path, entry.path, entry).takeIf { withoutNoteEnding(entry.path) !in converted }
+            else -> null
         }
-        if (converted || textPath !in byTextPath) byTextPath[textPath] = MarkdownNoteFile(entry.path, textPath, entry)
     }
-    return byTextPath.values.toList()
 }
+
+/** False for what no list of notes shows: hidden folders (the recycle bin, the sync state) and the files of a story. */
+fun isVisibleNotePath(path: String): Boolean = path.split('/').none { it.startsWith('.') } && !path.contains(".story/", ignoreCase = true)
 
 /**
  * The path [path] has outside this device's files: a converted note keeps the name its text or PDF file had. Only for

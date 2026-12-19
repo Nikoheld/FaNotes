@@ -14,7 +14,8 @@ export type HyperlinkAt = { href: string; from: number; to: number }
 
 type LinkEntry = { relativePath: string; kind: 'file' | 'folder'; children?: LinkEntry[] }
 
-const LINKABLE_FILE = /\.(md|markdown|famd|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu
+const LINKABLE_FILE = /\.(md|markdown|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu
+const PAGE_FILE = /\.famd$/iu
 const NOTE_EXTENSION = /\.(md|markdown|famd|pdf|fanote)$/iu
 const MAX_HREF = 2048
 const MAX_PAGE = 100_000
@@ -64,10 +65,10 @@ export const pageFromAnchor = (anchor: string): number | null => {
   return page >= 1 && page <= MAX_PAGE ? page : null
 }
 
-const linkableFiles = (entries: readonly LinkEntry[], into: string[] = []) => {
+const linkableFiles = (entries: readonly LinkEntry[], linkable: (path: string) => boolean, into: string[] = []) => {
   for (const entry of entries) {
-    if (entry.kind === 'folder') linkableFiles(entry.children ?? [], into)
-    else if (LINKABLE_FILE.test(entry.relativePath)) into.push(entry.relativePath)
+    if (entry.kind === 'folder') linkableFiles(entry.children ?? [], linkable, into)
+    else if (linkable(entry.relativePath)) into.push(entry.relativePath)
   }
   return into
 }
@@ -90,8 +91,9 @@ const joinInVault = (base: string, relative: string): string | null => {
  * path from the linking note's folder, then (without a folder in the link) the
  * file name anywhere, the linking note's folder first. The extension may be left
  * out; a link with a page then prefers the PDF over a text note of the same name.
- * A note ending that fits no file (`[[Algebra.fanote]]`, or `.md` for what is a
- * handwriting page now) is the note's earlier or stored form: the name decides then.
+ * Only when that finds nothing, handwriting pages (`.famd`) count too, and then the
+ * name without its note ending: `[[Algebra.fanote]]`, or `.md` for what is a page now.
+ * So a link that already opened a file never changes its meaning.
  */
 export const resolveNoteLinkPath = (
   target: string,
@@ -99,21 +101,22 @@ export const resolveNoteLinkPath = (
   sourcePath: string,
   tree: readonly LinkEntry[],
 ): string | null => {
-  const found = findLinkedFile(target, anchor, sourcePath, tree)
-  if (found) return found
   const name = target.trim().replace(NOTE_EXTENSION, '')
-  return name && name !== target.trim() ? findLinkedFile(name, anchor, sourcePath, tree) : null
+  return findLinkedFile(target, anchor, sourcePath, tree, false)
+    ?? findLinkedFile(target, anchor, sourcePath, tree, true)
+    ?? (name && name !== target.trim() ? findLinkedFile(name, anchor, sourcePath, tree, true) : null)
 }
 
-const findLinkedFile = (target: string, anchor: string, sourcePath: string, tree: readonly LinkEntry[]): string | null => {
+const findLinkedFile = (target: string, anchor: string, sourcePath: string, tree: readonly LinkEntry[], withPages: boolean): string | null => {
   const wanted = slashPath(target.trim())
   if (!wanted) return sourcePath || null
-  const files = linkableFiles(tree)
+  const linkable = (path: string) => LINKABLE_FILE.test(path) || (withPages && PAGE_FILE.test(path))
+  const files = linkableFiles(tree, linkable)
   const folded = new Map<string, string>()
   for (const path of files) if (!folded.has(fold(path))) folded.set(fold(path), path)
-  const hasExtension = LINKABLE_FILE.test(wanted)
+  const hasExtension = linkable(wanted)
   const order = pageFromAnchor(anchor) === null ? ['.md', '.markdown', '.famd', '.pdf'] : ['.pdf', '.md', '.markdown', '.famd']
-  const names = hasExtension ? [wanted] : [...order.map((extension) => `${wanted}${extension}`), `${wanted}.story`]
+  const names = hasExtension ? [wanted] : [...order.map((extension) => `${wanted}${extension}`).filter(linkable), `${wanted}.story`]
   const parent = sourcePath.split('/').slice(0, -1).join('/')
   const relative = wanted.startsWith('.')
   for (const base of relative ? [parent] : ['', parent]) {
