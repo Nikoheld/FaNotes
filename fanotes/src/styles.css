@@ -2439,7 +2439,8 @@ html.is-printing .pdf-form-layer { display: none !important; }
 }
 .pdf-note-text-layer ::selection {
   color: transparent;
-  background: color-mix(in srgb, var(--paper-accent-readable) 38%, #7aa2ff 28%);
+  /* Lies over the page: light enough that the letters stay readable, on a highlight too. */
+  background: color-mix(in srgb, var(--paper-accent-readable) 24%, #7aa2ff 18%);
 }
 .pdf-note-text-layer br::selection { background: transparent; }
 .pdf-note-text-layer .endOfContent {

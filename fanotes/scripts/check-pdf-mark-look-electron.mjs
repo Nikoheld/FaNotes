@@ -80,6 +80,7 @@ const popout = (file) => until(async () => {
 const OLD = `.pdf-note-marks{display:none!important}
 .pdf-anchored-mark[style*="--pdf-mark"]:not(.pdf-anchored-mark-partial,.pdf-anchored-mark-underline),.pdf-anchored-mark-part[style*="--pdf-mark"]:not(.pdf-anchored-mark-underline){background:color-mix(in srgb,var(--pdf-mark) 55%,transparent);box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--pdf-mark) 65%,#000)}`
 const show = async (where, pageNo) => {
+  await where.waitForSelector(`[data-pdf-page="${pageNo}"]`, { state: 'attached', timeout: 30_000 })
   await where.evaluate((n) => document.querySelector(`[data-pdf-page="${n}"]`).scrollIntoView({ block: 'start' }), pageNo)
   await waitPdfRendered(where, pageNo)
   await where.waitForFunction((n) => document.querySelectorAll(`[data-pdf-page="${n}"] .pdf-note-marks > i`).length > 0, pageNo, { timeout: 20_000 })
@@ -101,8 +102,10 @@ const beforeAndAfter = async (where, pageNo, file) => {
   if (!shots) return
   await picture(where, pageNo, `${file}-after`)
   const style = await where.addStyleTag({ content: OLD })
-  await sleep(200)
-  console.log(`  before, ${file}: ${(await Promise.all(COLORS.map(async ([color]) => `${color} ${(await measure(where, pageNo, `Marker ${color} ${file.split('-')[0]}`)).contrast.toFixed(1)}`))).join(', ')}`)
+  await sleep(600)
+  const before = []
+  for (const [color] of COLORS) before.push(`${color} ${(await measure(where, pageNo, `Marker ${color} ${file}`)).contrast.toFixed(1)}`)
+  console.log(`  before, ${file}: ${before.join(', ')}`)
   await picture(where, pageNo, `${file}-before`)
   await style.evaluate((node) => node.remove())
   await sleep(200)
@@ -203,7 +206,7 @@ try {
       const selected = await measure(page, 1, text)
       assert.ok(colorDistance(selected.paper, plain.paper) > 15, `selection ${selected.paper} on ${plain.paper}`)
       console.log(`  selected: letters ${selected.text} on ${selected.paper}, contrast ${selected.contrast.toFixed(1)}`)
-      assert.ok(selected.contrast >= 3, `contrast ${selected.contrast}`)
+      assert.ok(selected.contrast >= 4.5, `contrast ${selected.contrast}`)
       await picture(page, 1, 'selected-after')
       await page.evaluate(() => window.getSelection().removeAllRanges())
       await page.keyboard.press('Escape')
