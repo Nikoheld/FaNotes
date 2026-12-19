@@ -39,6 +39,8 @@ export type UserShareView = {
   sourcePath: string | null
   createdAt: string
   problem: string | null
+  /** Files of this share that were not taken over because their name is that of one of the person's own notes (a quiet hint, no error). */
+  held: number
 }
 
 export type UserSharesState = {
@@ -55,7 +57,14 @@ export type UserSharesState = {
 
 /** `own`: this device uploaded that version (so a later live session must treat it as its user's text, not as the other side's). */
 type FileBase = { rel: string; revision: number; sha256: string; size: number; mtimeMs: number; own?: boolean }
-type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string }
+/** One key for a file name: Unicode form and case folded away (as the importer's `fold`), so "x.pdf", "X.pdf" and an NFD "Prüfung.pdf" are the same name. */
+const foldName = (value: string) => value.normalize('NFC').toLowerCase()
+
+/**
+ * `held`: files of the share that were not taken over because the owner has another note of that name; kept by id with
+ * the revision seen and the share-relative path, looked at again on every pull (the path may be free later).
+ */
+type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string; held?: Record<string, { revision: number; rel: string }> }
 type PersistedShares = { v: 1; accountId: string; shares: Record<string, ShareLocal> }
 
 export type UserShareHooks = {
@@ -506,6 +515,7 @@ export class UserShareManager {
       sourcePath: null,
       createdAt: raw.createdAt,
       problem: null,
+      held: Object.keys(this.persisted?.shares[raw.id]?.held ?? {}).length,
     }
     try {
       const shareKey = await unwrapShareKey(owner ? (raw as UserShareOutgoing).ownerKeyWrap : (raw as UserShareIncoming).keyWrap, identity.privateKey)
@@ -658,7 +668,7 @@ export class UserShareManager {
     const path = this.pathFor(root.dir, rel)
     if (root.family.has(path) || root.logical?.has(path)) return false
     if (!/\.(md|markdown|pdf|famd|fanote)$/iu.test(rel)) return false
-    const stem = (name: string) => stripNoteExtension(basename(name)).toLowerCase()
+    const stem = (name: string) => foldName(stripNoteExtension(basename(name)))
     const stems = new Set([...root.family, ...(root.logical ?? [])].map(stem))
     return stems.has(stem(rel))
   }
@@ -726,17 +736,30 @@ export class UserShareManager {
     const host = this.host!
     const local = this.localFor(entry.view.id)
     const page = await this.api.shareChanges(session, entry.view.id, local.cursor)
-    if (!page.entries.length) {
+    // Files held back earlier are looked at again every time: the path may be free now.
+    const heldAgain = Object.entries(local.held ?? {}).filter(([id]) => !page.entries.some((candidate) => candidate.id === id))
+    if (!page.entries.length && !heldAgain.length) {
       local.cursor = Math.max(local.cursor, page.rev)
       return
     }
     const scan = await host.scan()
     const byPath = new Map(scan.map((file) => [file.path, file]))
+    // Every name on disk under one key: a path that is taken under another spelling is taken.
+    const byFold = new Map<string, string[]>()
+    const track = (path: string) => { const key = foldName(path); byFold.set(key, [...(byFold.get(key) ?? []), path]) }
+    for (const file of scan) track(file.path)
+    const takenBy = (path: string) => byFold.get(foldName(path)) ?? []
     let deferred = false
-    for (const remote of page.entries) {
+    const pending = [
+      ...page.entries,
+      ...heldAgain.map(([id, held]) => ({ id, revision: held.revision, deleted: false, retry: held.rel })),
+    ] as Array<(typeof page.entries)[number] & { retry?: string }>
+    for (const remote of pending) {
       const base = local.files[remote.id]
       if (base && base.revision >= remote.revision) continue
+      if (remote.retry !== undefined && takenBy(this.pathFor(dir, remote.retry)).length) continue
       if (remote.deleted) {
+        if (local.held?.[remote.id]) delete local.held[remote.id]
         if (base && this.isOtherNote(entry, base.rel)) continue
         if (base) {
           const path = this.pathFor(dir, base.rel)
@@ -758,12 +781,17 @@ export class UserShareManager {
       }
       if (base && this.livePaths.has(`${entry.view.id}\n${this.pathFor(dir, base.rel)}`)) { deferred = true; continue }
       const download = await this.api.shareDownload(session, entry.view.id, remote.id)
-      if ('deleted' in download) continue
+      if ('deleted' in download) { if (local.held?.[remote.id]) delete local.held[remote.id]; continue }
       const meta = await decryptMeta(entry.keys, remote.id, download.meta)
       if (!relIsSafe(meta.path) || (await fileIdFor(entry.keys, meta.path)) !== remote.id) continue
       // The owner's own other note with the same name is not this share's: a friend's old copy never overwrites it
-      // (it stays in the share and on the friend's side). A file with nothing of the owner's at its path arrives.
-      if (this.isOtherNote(entry, meta.path) && byPath.has(this.pathFor(dir, meta.path))) continue
+      // (it stays in the share and on the friend's side, and is looked at again on every pull). A file with nothing of
+      // the owner's at its name, in any spelling, arrives.
+      if (this.isOtherNote(entry, meta.path) && takenBy(this.pathFor(dir, meta.path)).length) {
+        local.held = { ...(local.held ?? {}), [remote.id]: { revision: download.revision, rel: meta.path } }
+        continue
+      }
+      if (local.held?.[remote.id]) delete local.held[remote.id]
       const plain = await decryptBytes(entry.keys, remote.id, download.blob)
       if (await sha256Hex(plain) !== meta.sha256) throw new Error('Eine geteilte Datei ist beschädigt angekommen.')
       const path = this.pathFor(dir, meta.path)
@@ -772,6 +800,16 @@ export class UserShareManager {
       // match it once the session ends, and a pull now would only produce a conflict copy.
       if (this.livePaths.has(`${entry.view.id}\n${path}`)) { deferred = true; continue }
       const existing = byPath.get(path)
+      if (!existing && takenBy(path).length) {
+        // The name is taken under another spelling (case or Unicode form): never written over. What arrived becomes a
+        // conflict copy like any file both sides changed, and is not tracked as the shared file.
+        const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
+        const result = await host.write(copy, plain, meta.mtimeMs || (this.hooks.now?.() ?? Date.now()))
+        byPath.set(copy, result)
+        track(copy)
+        written.push(copy)
+        continue
+      }
       if (existing) {
         // Never trust the scan's size and mtime here: it was taken before the downloads, and a save since then
         // would be replaced without a conflict copy.
@@ -782,31 +820,40 @@ export class UserShareManager {
         }
         if (!base || currentHash !== base.sha256) {
           // Both sides changed it: the shared version takes the path, the local one is kept next to it.
-          const copy = this.conflictPath(path, byPath)
+          const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
           await host.write(copy, await host.read(path), existing.mtimeMs)
+          byPath.set(copy, existing)
+          track(copy)
           written.push(copy)
         }
       }
       const result = await host.write(path, plain, meta.mtimeMs || (this.hooks.now?.() ?? Date.now()))
+      if (!byPath.has(path)) track(path)
       byPath.set(path, result)
       written.push(path)
       local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: result.size, mtimeMs: result.mtimeMs }
     }
     if (!deferred) local.cursor = Math.max(local.cursor, page.rev)
+    this.showHeld(entry.view.id, Object.keys(local.held ?? {}).length)
+  }
+
+  private showHeld(id: string, count: number) {
+    const entry = this.opened.get(id)
+    if (entry && (entry.view.held ?? 0) !== count) this.patchView(id, { held: count })
   }
 
   private pathFor(dir: string, rel: string) {
     return dir ? `${dir}/${rel}` : rel
   }
 
-  private conflictPath(path: string, existing: Map<string, SyncScanEntry>) {
+  private conflictPath(path: string, existing: Map<string, SyncScanEntry>, taken: (path: string) => boolean = () => false) {
     const dot = path.lastIndexOf('.')
     const hasExtension = dot > path.lastIndexOf('/') + 1
     const stem = hasExtension ? path.slice(0, dot) : path
     const extension = hasExtension ? path.slice(dot) : ''
     const stamp = new Date(this.hooks.now?.() ?? Date.now()).toISOString().slice(0, 16).replace('T', ' ').replace(':', '-')
     let candidate = `${stem} (Konflikt ${stamp})${extension}`
-    for (let index = 2; existing.has(candidate); index += 1) candidate = `${stem} (Konflikt ${stamp} ${index})${extension}`
+    for (let index = 2; existing.has(candidate) || taken(candidate); index += 1) candidate = `${stem} (Konflikt ${stamp} ${index})${extension}`
     return candidate
   }
 

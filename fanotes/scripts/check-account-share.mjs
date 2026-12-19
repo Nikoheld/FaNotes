@@ -120,7 +120,7 @@ const createDevice = (name, hostOptions) => {
   const events = { incoming: [], gone: [], applied: [], declined: [] }
   // What the app's tree and editor tell the share manager: logical path -> archive, open unsaved notes, saving + packing.
   const app = { archives: new Map(), busy: new Set(), prepare: async () => undefined }
-  shares.attach(host, {
+  const hooks = {
     archiveOf: (logical) => app.archives.get(logical) ?? null,
     isPathBusy: (path) => app.busy.has(path),
     prepareFiles: (paths) => app.prepare(paths),
@@ -128,8 +128,9 @@ const createDevice = (name, hostOptions) => {
     onGone: (share, why) => events.gone.push({ share, why }),
     onDeclined: (share) => events.declined.push(share),
     onApplied: (change) => events.applied.push(change),
-  })
-  const device = { name, host, settings, engine, shares, events, app }
+  }
+  shares.attach(host, hooks)
+  const device = { name, host, settings, engine, shares, events, app, hooks }
   devices.push(device)
   return device
 }
@@ -688,6 +689,71 @@ try {
     await anna.shares.remove(id)
     await until(() => ben.shares.getState().shares.length === 0, 'the archive copy test share is removed')
     anna.app.archives.clear()
+  }
+
+  // ── Names that differ only in case or Unicode form are the same name: nothing is written over a file of the owner under
+  // another spelling; another note of that name is held back and comes later, when the name is free. ──
+  {
+    const NFC = (text) => text.normalize('NFC')
+    const NFD = (text) => text.normalize('NFD')
+    const dirB = `Mit mir geteilt/Anna_F/${NFC('Prüfung')}`
+    anna.host.put(`Pr/${NFC('Prüfung')}.md`, 'Prüfung Text')
+    anna.host.put(`Pr/${NFC('Prüfung')}.pdf`, 'MEIN PDF')
+    anna.host.put(`Pr/${NFC('Café')}.txt`, 'MEIN CAFE')
+    const id = await anna.shares.share({ path: `Pr/${NFC('Prüfung')}.md`, kind: 'note', username: 'ben.k', permission: 'edit' })
+    await until(() => ben.host.text(`${dirB}/${NFC('Prüfung')}.md`) === 'Prüfung Text', 'the note arrives')
+    const held = () => anna.shares.getState().shares.find((view) => view.id === id)?.held
+    const ownerFiles = () => [...anna.host.files.keys()].filter((path) => path.startsWith('Pr/')).map(NFC)
+    const keysBefore = ownerFiles().sort().join('|')
+    // A case variant and an NFD variant of another note with the note's name: held back, never written (on Windows or a
+    // case-ignoring share they would replace the owner's own file).
+    ben.host.put(`${dirB}/PRÜFUNG.pdf`, 'FREUND GROSS')
+    ben.host.put(`${dirB}/${NFD('Prüfung')}.PDF`, 'FREUND NFD')
+    // A file that is no note, with the name of an owner file in another Unicode form: a conflict copy, the owner's file untouched.
+    ben.host.put(`${dirB}/${NFD('Café')}.txt`, 'FREUND CAFE')
+    ben.engine.notifyLocalChange()
+    await until(() => ownerFiles().some((path) => path.startsWith(`Pr/${NFC('Café')} (Konflikt`)), 'a differently spelled file becomes a conflict copy')
+    await until(() => held() === 2, 'two files are held back')
+    await sleep(500)
+    assert.equal(anna.host.text(`Pr/${NFC('Café')}.txt`), 'MEIN CAFE', 'the owner file is untouched')
+    assert.equal(anna.host.text(`Pr/${NFC('Prüfung')}.pdf`), 'MEIN PDF')
+    assert.deepEqual(ownerFiles().filter((path) => !path.includes('Konflikt')).sort().join('|'), keysBefore, 'no other file appeared at the owner')
+    // Held, then deleted by the friend: gone from the list, nothing arrives.
+    ben.host.files.delete(`${dirB}/PRÜFUNG.pdf`)
+    ben.engine.notifyLocalChange()
+    await until(() => held() === 1, 'a file deleted by the friend is no longer held')
+    // The other direction: the friend has a file of the name of one the owner shares later (a case variant): a conflict copy, theirs untouched.
+    ben.host.put(`${dirB}/${NFC('Prüfung')}.FAMD`, 'FREUND EIGENE FAMD')
+    anna.host.put(`Pr/${NFC('Prüfung')}.famd`, 'Tinte des Besitzers')
+    anna.engine.notifyLocalChange()
+    await until(() => [...ben.host.files.keys()].some((path) => path.includes('Konflikt') && ben.host.text(path) === 'Tinte des Besitzers'), 'the owner file arrives as a conflict copy next to the differently spelled one')
+    assert.equal(ben.host.text(`${dirB}/${NFC('Prüfung')}.FAMD`), 'FREUND EIGENE FAMD', 'the friend file is untouched')
+    // (That friend file is itself held back at the owner's, being another note of the name; the friend removes it again.)
+    await until(() => held() === 2, 'the friend FAMD is held back at the owner')
+    ben.host.files.delete(`${dirB}/${NFC('Prüfung')}.FAMD`)
+    ben.engine.notifyLocalChange()
+    await until(() => held() === 1, 'and no longer held once the friend deleted it')
+    // Held, then free: the owner deletes her PDF; the friend's file arrives (it needs no new change on the friend's side).
+    anna.host.files.delete(`Pr/${NFC('Prüfung')}.pdf`)
+    anna.engine.notifyLocalChange()
+    await until(() => [...anna.host.files.keys()].some((path) => anna.host.text(path) === 'FREUND NFD'), 'the held file arrives once its name is free')
+    await until(() => held() === 0, 'nothing is held any more')
+    // Held, then free after a restart: a new held file, the app restarts, then the name is freed.
+    ben.host.put(`${dirB}/${NFC('Prüfung')}.Pdf`, 'FREUND SPAETER')
+    ben.engine.notifyLocalChange()
+    await until(() => held() === 1, 'the later file is held')
+    anna.shares.dispose()
+    const restarted = new (anna.shares.constructor)(anna.engine, new SyncApi(ORIGIN))
+    restarted.attach(anna.host, anna.hooks)
+    anna.shares = restarted
+    restarted.start()
+    await until(() => restarted.getState().shares.some((view) => view.id === id && view.held === 1), 'the held file is remembered after a restart')
+    const arrived = [...anna.host.files.keys()].find((path) => anna.host.text(path) === 'FREUND NFD')
+    anna.host.files.delete(arrived)
+    anna.engine.notifyLocalChange()
+    await until(() => [...anna.host.files.keys()].some((path) => anna.host.text(path) === 'FREUND SPAETER'), 'the held file arrives after the restart once the name is free')
+    await restarted.remove(id)
+    await until(() => ben.shares.getState().shares.length === 0, 'the case test share is removed')
   }
 
   // ── A linked folder (a drive, a NAS) that is not reachable has no files in the scan: that is not a delete. ──
