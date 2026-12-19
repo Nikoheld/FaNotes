@@ -53,14 +53,22 @@ const alikeInLetters = (a: string, b: string) => {
   return commonWords(first, second) * 2 >= Math.max(first.length, second.length)
 }
 
-/** Which line became which. A single line between two sure ones may have no word in common ("3,50" and "4,50"). */
-const alignLines = (lines: string[], others: string[], last: boolean): Alignment => {
+/** How many words two lines share in order, when that is at least half of the shorter one. Most lines share none. */
+const lineScores = (lines: string[], others: string[]) => {
   const [a, b] = [lines.map(wordsOf), others.map(wordsOf)]
-  const { pairs, gaps } = align(a.length, b.length, (i, j) => {
-    if (!a[i].length && !b[j].length) return 0.5
-    const common = commonWords(a[i], b[j])
-    return common && common * 2 >= Math.min(a[i].length, b[j].length) ? common : 0
-  }, last)
+  const sets = b.map((words) => new Set(words))
+  return a.map((first) => b.map((second, j) => {
+    if (!first.length && !second.length) return 0.5
+    const least = Math.max(1, Math.min(first.length, second.length) / 2)
+    if (first.filter((word) => sets[j].has(word)).length < least) return 0
+    const common = sameWords(first, second) ? first.length : commonWords(first, second)
+    return common >= least ? common : 0
+  }))
+}
+
+/** Which line became which. A single line between two sure ones may have no word in common ("3,50" and "4,50"). */
+const alignLines = (lines: string[], others: string[], scores: number[][], last: boolean): Alignment => {
+  const { pairs, gaps } = align(lines.length, others.length, (i, j) => scores[i][j], last)
   for (const gap of gaps) {
     if (gap.to - gap.from === 1 && gap.otherTo - gap.otherFrom === 1 && alikeInLetters(lines[gap.from], others[gap.otherFrom])) pairs[gap.from] = gap.otherFrom
   }
@@ -123,11 +131,7 @@ const without = (list: string[], other: string[]) => {
 }
 const mostlyIn = (words: string[], other: string[]) => words.length > 0 && commonWords(words, other) * 2 >= words.length
 
-const mergeAligned = (before: string[], after: string[], shown: string[], readLast: boolean, guess: Guess): string | null => {
-  const read = alignLines(before, after, readLast)
-  const own = guess === 'inPlace' && before.length === shown.length
-    ? { pairs: before.map((_, index) => index), gaps: [] }
-    : alignLines(before, shown, guess === 'last')
+const mergeAligned = (before: string[], after: string[], shown: string[], read: Alignment, own: Alignment, readLast: boolean, guess: Guess): string | null => {
   /** What became of a line: its place in the typed text, deleted, or not clear (rewritten, joined, split). */
   const fate: (number | 'deleted' | 'unclear')[] = own.pairs.map((index) => (index < 0 ? 'deleted' : index))
   for (const gap of own.gaps) {
@@ -194,10 +198,18 @@ export const mergeReading = (before: string, after: string, shown: string): stri
   if (after === before || shown === after) return shown
   if (!shown.trim()) return null
   const [was, now, typed] = [before, after, shown].map((text) => text.split('\n'))
+  const [readScores, ownScores] = [lineScores(was, now), lineScores(was, typed)]
+  const guesses = (['first', 'last', 'inPlace'] as const).map((guess) => ({
+    guess,
+    own: guess === 'inPlace' && was.length === typed.length
+      ? { pairs: was.map((_, index) => index), gaps: [] }
+      : alignLines(was, typed, ownScores, guess === 'last'),
+  }))
   let result: string | null = null
   for (const readLast of [false, true]) {
-    for (const guess of ['first', 'last', 'inPlace'] as const) {
-      const merged = mergeAligned(was, now, typed, readLast, guess)
+    const read = alignLines(was, now, readScores, readLast)
+    for (const { guess, own } of guesses) {
+      const merged = mergeAligned(was, now, typed, read, own, readLast, guess)
       if (merged === null || (result !== null && merged !== result)) return null
       result = merged
     }
