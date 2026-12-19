@@ -57,6 +57,7 @@ import {
   Share2,
   Trash2,
   X,
+  SquareArrowOutUpRight,
 } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { VaultEntry } from '../types'
@@ -66,6 +67,7 @@ import { compareTreeEntries, entryRecency } from '../lib/treeRecency.mjs'
 import { keepRowsInPlace, markNoteOpenOrigin, revealRowInList, takeNoteOpenOrigin } from '../lib/sidebarCalm'
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
+import { canPopOut } from '../lib/notePopout'
 
 type MaybePromise<T = void> = T | Promise<T>
 
@@ -79,6 +81,8 @@ export type FileTreeProps = {
   onOpen: (relativePath: string) => MaybePromise<unknown>
   /** Shift+click, Shift+Enter or the context menu open a note in the second pane. */
   onOpenInSplit?: (relativePath: string) => MaybePromise<unknown>
+  /** Shows a note or PDF in a window of its own (desktop). */
+  onPopOut?: (relativePath: string) => MaybePromise<unknown>
   /** Remember expanded folders under this key (per vault). */
   expansionStorageKey?: string
   onCreateNote: (parentPath?: string) => MaybePromise
@@ -468,6 +472,7 @@ export const FileTree = memo(function FileTree({
   splitPath = null,
   onOpen,
   onOpenInSplit,
+  onPopOut,
   expansionStorageKey,
   onCreateNote,
   onCreateFolder,
@@ -1662,6 +1667,20 @@ export const FileTree = memo(function FileTree({
                 <Columns2 aria-hidden="true" size={15} />
                 Rechts öffnen
               </button>
+              {onPopOut && canPopOut(contextMenu.entry.relativePath) && (
+                <button
+                  onClick={() => {
+                    const path = contextMenu.entry.relativePath
+                    setContextMenu(null)
+                    void Promise.resolve(onPopOut(path))
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <SquareArrowOutUpRight aria-hidden="true" size={15} />
+                  In eigenem Fenster öffnen
+                </button>
+              )}
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}

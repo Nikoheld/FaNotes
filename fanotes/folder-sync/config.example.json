@@ -1,0 +1,7 @@
+{
+  "folder": "/mnt/notes",
+  "stateDir": "/var/lib/fanotes-folder-sync",
+  "deviceName": "Network folder",
+  "mount": { "required": true, "types": ["cifs"] },
+  "exitAfterPausedMinutes": 10
+}

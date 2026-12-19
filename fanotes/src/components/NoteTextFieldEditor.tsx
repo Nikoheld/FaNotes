@@ -23,13 +23,15 @@ export type NoteTextFieldEditorProps = {
   /** Escape: leave the box. */
   onEscape: () => void
   onOpenLink?: (href: string) => void
+  /** A window that only shows the note: the text can be selected and copied, not changed. */
+  readOnly?: boolean
 }
 
 /**
  * The editor of the one text box being edited: the same CodeMirror editor as a note (live preview, tables, lists, math, links,
  * spelling, autocorrect, undo, Word-like keys), built when the box takes the keyboard and destroyed when it lets go.
  */
-export function NoteTextFieldEditor({ id, text, settings, notePath, foldKey, historyKey, caret, table, onChange, onEscape, onOpenLink }: NoteTextFieldEditorProps) {
+export function NoteTextFieldEditor({ id, text, settings, notePath, foldKey, historyKey, caret, table, onChange, onEscape, onOpenLink, readOnly = false }: NoteTextFieldEditorProps) {
   const handle = useRef<MarkdownEditorHandle>(null)
   // The toolbar of the sheet formats the box through this handle while it is being edited.
   useEffect(() => (handle.current ? registerNoteTextFieldEditor(id, handle.current) : undefined), [id])
@@ -45,6 +47,7 @@ export function NoteTextFieldEditor({ id, text, settings, notePath, foldKey, his
       onSave={(next) => report.current(id, next)}
       settings={{ ...settings, showLineNumbers: false }}
       paperMode
+      readOnly={readOnly}
       notePath={notePath}
       foldKey={foldKey}
       onOpenLink={onOpenLink}

@@ -88,6 +88,8 @@ type NoteTextFieldLayerProps = {
   inkPage?: boolean
   /** The note editor's settings: the box being edited is that editor (spelling, autocorrect, theme). */
   settings: MarkdownEditorSettings
+  /** The boxes are only shown (a note in a window of its own): an open box can be read and copied, not changed. */
+  readOnly?: boolean
   onPlace: (point: { page: number; x: number; y: number; aspect?: number; side?: boolean; width?: number }) => void
   onText: (id: string, text: string) => void
   onGeometry: (id: string, patch: GeometryPatch, commit: boolean) => void
@@ -290,6 +292,7 @@ export function NoteTextFieldLayer({
   layoutReady = true,
   noteKey,
   foldKey,
+  readOnly = false,
   inkPage = false,
   focusId,
   settings,
@@ -1124,6 +1127,7 @@ export function NoteTextFieldLayer({
                   onChange={reportText}
                   onEscape={finishEditing}
                   onOpenLink={openLink}
+                  readOnly={readOnly}
                 />
               </div>
             )}

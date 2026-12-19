@@ -2,7 +2,7 @@
 
 Inventory walked from the shipped UI entry points. Each row names a user-visible surface and the source that implements it. The check `scripts/check-user-surfaces.cjs` re-reads those files and fails if a listed needle disappears.
 
-Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `insert-pdf`, `onenote-import`, `ai-assistant`, `ai-provider`, `ai-select-area`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `open-fanote-files`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `pdf-form-fields`, `whats-new`, `pen-buttons`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
+Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `insert-pdf`, `onenote-import`, `ai-assistant`, `ai-provider`, `ai-select-area`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `open-fanote-files`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `pop-out`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `pdf-form-fields`, `whats-new`, `pen-buttons`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
 
 ## Notes / vault
 
@@ -22,6 +22,10 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Zurück / Vorwärts through the visited-note history | `src/App.tsx` | `note-nav-back` |
 | Visited-note history helpers | `src/lib/workspaceNav.ts` | `export const visitNote` |
 | Split view: second pane, head, divider | `src/App.tsx` | `split-divider` |
+| Note or PDF in its own window (palette, Ctrl+Shift+O, tab menu, "..." menu) | `src/App.tsx` | `id: 'pop-out'` |
+| Note or PDF in its own window (sidebar menu) | `src/components/FileTree.tsx` | `onPopOut(path)` |
+| The note window: title row, search, zoom, mark, edit, on top, back | `src/NotePopoutWindow.tsx` | `note-popout-bar` |
+| Note window: size, place and "on top" per note | `electron/note-popouts.cjs` | `note-popout-on-top` |
 | Split layout ratio / orientation helpers | `src/lib/workspaceNav.ts` | `export const clampSplitRatio` |
 | Read-only ink in the second pane | `src/components/InkPreviewLayer.tsx` | `export function InkPreviewLayer` |
 | Per-pane sheet camera (split zoom stays in its pane) | `src/lib/paperView.ts` | `export const createPaperViewStore` |
