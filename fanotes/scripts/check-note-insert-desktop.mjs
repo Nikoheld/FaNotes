@@ -163,6 +163,7 @@ const dropFile = async (page, file) => {
 const app = launch(profile)
 /** One part of the flow. When it fails the parts after it still run, from a closed dialog and the text editor. */
 const section = async (name, run) => {
+  if (process.env.FANOTES_SECTION && !name.includes(process.env.FANOTES_SECTION)) return
   try { await run() } catch (error) {
     ok(`${name}: ran to its end`, false, error?.stack ?? error)
     const page = browser?.contexts()[0]?.pages()[0]
@@ -307,7 +308,8 @@ try {
     })
     const reds = strokeTops('Ziel.famd').filter((stroke) => stroke.color === '#c0392b').map((stroke) => stroke.y).sort((a, b) => a - b)
     const stored = payload('Ziel.famd')
-    const perPx = here.red / red.y
+    // A sheet with a picture is drawn in the width of its text column (820 of 900 px).
+    const perPx = 820 / 900
     ok('the second copy keeps its ink beside its text', close((reds[1] - reds[0]) * perPx, (await lineTop(page, 'rot unterstrichen', true)) - again2, 1.5), JSON.stringify({ copies, reds, perPx, again2, sheet: [stored.ink.sourceWidth, stored.ink.sourceHeight] }))
     ok('a moment later all three text boxes are still there', stored.textFields.length === 3 && copies.boxes === 3, JSON.stringify(stored.textFields.map((item) => [item.id, item.y, item.updatedAt])))
     await openFile(page, 'Quelle', 'Fach')
@@ -346,9 +348,11 @@ try {
     await shot(page, '07-damaged')
     await page.keyboard.press('Escape')
     await until(() => page.locator('.insert-note-dialog').count().then((n) => n === 0), 'dialog closed with Escape')
-    await dropFile(page, outside)
+    // A file outside the vault would now ask in a system dialog whether to take it over; one inside it opens at once.
+    fs.copyFileSync(outside, inVault('Im Tresor.fanote'))
+    await dropFile(page, inVault('Im Tresor.fanote'))
     await page.locator('.insert-note-dialog button', { hasText: 'Als Notiz öffnen' }).click()
-    ok('opening it instead still works', Boolean(await until(() => page.locator('.note-tab-main', { hasText: 'Von aussen' }).count(), 'opened as a note', 20_000).catch(() => false)))
+    ok('opening it instead still works', Boolean(await until(() => page.locator('.note-tab-main', { hasText: 'Im Tresor' }).count(), 'opened as a note', 20_000).catch(() => false)))
   })
 
   await section('a PDF note into a typed note', async () => {

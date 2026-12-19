@@ -4,6 +4,8 @@
  * exactly the highlighted spans its disk touches, the way it cuts ink.
  */
 
+import type { PdfMarkSegment, SpanCharRange } from './pdfTextMarks'
+
 export type ClientPoint = { x: number; y: number }
 export type ClientRect = { left: number; top: number; right: number; bottom: number }
 
@@ -20,57 +22,84 @@ export const pdfTextLeafSpans = (textHost: ParentNode): HTMLElement[] => (
 /** Inline wrapper inside a leaf span that paints only the marked words of that run. */
 export const PDF_MARK_PART_CLASS = 'pdf-anchored-mark-part'
 
-/** Paints `from`..`to` (raw character offsets) of a leaf span; the whole span when it is fully covered. */
-export const markSpanRange = (span: HTMLElement, from: number, to: number) => {
-  const text = span.textContent ?? ''
-  const start = Math.max(0, from)
-  const end = Math.min(text.length, to)
-  span.classList.add(PDF_MARK_SPAN_CLASS)
-  if (end <= start) return
-  const lead = text.slice(0, start).trim().length
-  const trail = text.slice(end).trim().length
-  if (!lead && !trail) return
-  const node = span.firstChild
-  if (!node || node.nodeType !== Node.TEXT_NODE || span.childNodes.length !== 1) return
-  const range = document.createRange()
-  range.setStart(node, start)
-  range.setEnd(node, end)
-  const part = document.createElement('span')
-  part.className = PDF_MARK_PART_CLASS
-  range.surroundContents(part)
-  span.classList.add('pdf-anchored-mark-partial')
+/** Looks of one painted piece: its colour and kind, and the mark that owns it (for clicking it). */
+const styleMarkPiece = (node: HTMLElement, segment: PdfMarkSegment) => {
+  if (segment.id) node.dataset.pdfMark = segment.id
+  if (segment.color) node.style.setProperty('--pdf-mark', segment.color)
+  if (segment.kind === 'underline') node.classList.add('pdf-anchored-mark-underline')
 }
 
-/** The range each leaf span paints now, so new marks leave the unchanged runs alone. */
+const clearMarkPiece = (node: HTMLElement) => {
+  delete node.dataset.pdfMark
+  node.style.removeProperty('--pdf-mark')
+  node.classList.remove('pdf-anchored-mark-underline')
+  if (!node.getAttribute('style')) node.removeAttribute('style')
+}
+
+/**
+ * Paints the pieces of one leaf span (raw character offsets, in order, not overlapping). One piece that covers the
+ * whole run marks the run itself; otherwise each piece is wrapped in an inline part, last to first so the offsets of
+ * the earlier ones stay valid.
+ */
+export const markSpanSegments = (span: HTMLElement, segments: readonly PdfMarkSegment[]) => {
+  const text = span.textContent ?? ''
+  span.classList.add(PDF_MARK_SPAN_CLASS)
+  const sorted = [...segments].sort((left, right) => left.from - right.from)
+  if (!sorted.length) return
+  const first = sorted[0]
+  const last = sorted[sorted.length - 1]
+  const covered = sorted.length === 1 && !text.slice(0, Math.max(0, first.from)).trim() && !text.slice(last.to).trim()
+  const node = span.firstChild
+  if (covered || !node || node.nodeType !== Node.TEXT_NODE || span.childNodes.length !== 1) {
+    styleMarkPiece(span, first)
+    return
+  }
+  span.classList.add('pdf-anchored-mark-partial')
+  for (let index = sorted.length - 1; index >= 0; index -= 1) {
+    const start = Math.max(0, sorted[index].from)
+    const end = Math.min(text.length, sorted[index].to)
+    if (end <= start) continue
+    const range = document.createRange()
+    range.setStart(node, start)
+    range.setEnd(node, end)
+    const part = document.createElement('span')
+    part.className = PDF_MARK_PART_CLASS
+    styleMarkPiece(part, sorted[index])
+    range.surroundContents(part)
+  }
+}
+
+/** The pieces each leaf span paints now, so new marks leave the unchanged runs alone. */
 const paintedSpanRanges = new WeakMap<HTMLElement, string>()
 
 const clearSpanMark = (span: HTMLElement) => {
   span.classList.remove(PDF_MARK_SPAN_CLASS, 'pdf-anchored-mark-partial')
-  const part = span.querySelector(`.${PDF_MARK_PART_CLASS}`)
-  if (!part) return
-  part.replaceWith(...part.childNodes)
-  // Back to one text node: the next range is set on it, and find reads it whole.
+  clearMarkPiece(span)
+  const parts = span.querySelectorAll(`.${PDF_MARK_PART_CLASS}`)
+  if (!parts.length) return
+  for (const part of parts) part.replaceWith(...part.childNodes)
+  // Back to one text node: the next ranges are set on it, and find reads it whole.
   span.normalize()
 }
 
 /**
- * Brings the highlights of a built text layer to `ranges` (per leaf span index,
- * see `spanRangesForQuotes`) in place. Rebuilding the layer instead would blank
+ * Brings the highlights of a built text layer to `segments` (per leaf span index,
+ * see `markSegmentsForQuotes`) in place. Rebuilding the layer instead would blank
  * every highlight of the page until pdf.js has rendered it again.
  * True when any run changed.
  */
 export const paintPdfMarks = (
   leaves: readonly HTMLElement[],
-  ranges: ReadonlyMap<number, { from: number; to: number }>,
+  segments: ReadonlyMap<number, readonly PdfMarkSegment[]>,
 ) => {
   let changed = false
   leaves.forEach((span, index) => {
-    const range = ranges.get(index)
-    const key = range ? `${range.from}:${range.to}` : ''
+    const list = segments.get(index)
+    const key = list ? list.map((piece) => `${piece.from}:${piece.to}:${piece.color ?? ''}:${piece.kind}:${piece.id ?? ''}`).join('|') : ''
     if ((paintedSpanRanges.get(span) ?? '') === key) return
     changed = true
     clearSpanMark(span)
-    if (range) markSpanRange(span, range.from, range.to)
+    if (list) markSpanSegments(span, list)
     paintedSpanRanges.set(span, key)
   })
   return changed
@@ -128,6 +157,17 @@ export type ErasedPdfMarkSpans = {
   spanTexts: string[]
   /** Highlighted leaf spans the eraser touched. */
   spans: number[]
+  /** The pieces of those spans the eraser touched (raw character ranges); a span with painted parts is cut to them. */
+  ranges?: SpanCharRange[]
+}
+
+/** Raw offsets [from, to) of `part` inside its leaf `span`. */
+const offsetsInSpan = (span: HTMLElement, part: HTMLElement) => {
+  const probe = document.createRange()
+  probe.setStart(span, 0)
+  probe.setEndBefore(part)
+  const from = probe.toString().length
+  return { from, to: from + (part.textContent ?? '').length }
 }
 
 /** Highlighted spans under the eraser path, per PDF page, in client pixels. */
@@ -150,15 +190,25 @@ export const pdfMarkSpansUnderEraser = (
   }
   // Only highlighted runs are measured: a long PDF has thousands of pages and
   // the eraser asks on every move.
-  const hitPages = new Map<HTMLElement, Set<HTMLElement>>()
+  const hitPages = new Map<HTMLElement, Map<HTMLElement, Array<{ from: number; to: number }> | null>>()
   for (const span of root.querySelectorAll<HTMLElement>(`.${PDF_MARK_SPAN_CLASS}`)) {
     const rect = span.getBoundingClientRect()
     if (rect.right < left || rect.left > right || rect.bottom < top || rect.top > bottom) continue
-    if (!eraserPathTouchesRect(path, reach, rect)) continue
+    // A run with painted parts is hit where its parts are, not along its whole box.
+    const parts = [...span.querySelectorAll<HTMLElement>(`.${PDF_MARK_PART_CLASS}`)]
+    let pieces: Array<{ from: number; to: number }> | null = null
+    if (parts.length) {
+      pieces = parts
+        .filter((part) => eraserPathTouchesRect(path, reach, part.getBoundingClientRect()))
+        .map((part) => offsetsInSpan(span, part))
+      if (!pieces.length) continue
+    } else if (!eraserPathTouchesRect(path, reach, rect)) {
+      continue
+    }
     const pageNode = span.closest<HTMLElement>('[data-pdf-page]')
     if (!pageNode) continue
-    const hits = hitPages.get(pageNode) ?? new Set<HTMLElement>()
-    hits.add(span)
+    const hits = hitPages.get(pageNode) ?? new Map<HTMLElement, Array<{ from: number; to: number }> | null>()
+    hits.set(span, pieces)
     hitPages.set(pageNode, hits)
   }
   const found: ErasedPdfMarkSpans[] = []
@@ -167,8 +217,16 @@ export const pdfMarkSpansUnderEraser = (
     const textHost = pageNode.querySelector('.pdf-note-text-layer')
     if (!Number.isInteger(page) || page < 1 || !textHost) continue
     const leaves = pdfTextLeafSpans(textHost)
-    const spans = leaves.flatMap((span, index) => (hits.has(span) ? [index] : []))
-    if (spans.length) found.push({ page, spanTexts: leaves.map((span) => span.textContent ?? ''), spans })
+    const spans: number[] = []
+    const ranges: SpanCharRange[] = []
+    leaves.forEach((span, index) => {
+      if (!hits.has(span)) return
+      spans.push(index)
+      const pieces = hits.get(span)
+      const length = (span.textContent ?? '').length
+      for (const piece of pieces ?? [{ from: 0, to: length }]) ranges.push({ span: index, from: piece.from, to: piece.to })
+    })
+    if (spans.length) found.push({ page, spanTexts: leaves.map((span) => span.textContent ?? ''), spans, ranges })
   }
   return found
 }

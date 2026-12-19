@@ -104,6 +104,7 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
       more('export', 'Exportieren', { section: 'file', allowed: ['more'] }),
       more('history', 'Versionsverlauf', { section: 'file' }),
       more('split', 'Geteilte Ansicht', { section: 'file' }),
+      more('popOut', 'In eigenem Fenster öffnen', { section: 'file' }),
       more('reveal', 'Im Dateimanager zeigen', { section: 'file' }),
     ],
   },

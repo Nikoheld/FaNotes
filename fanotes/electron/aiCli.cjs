@@ -9,12 +9,25 @@
 //
 // Every argument is a fixed constant or a validated model id. The prompt travels over stdin and is never part of a
 // command line or a shell string.
+//
+// Pictures, checked 2026-12-18 with Claude Code 2.1.353 and Codex CLI 0.178 against a local test server:
+//   claude: `--input-format stream-json` takes a user message with an image block on stdin, like the Messages API.
+//   codex:  `exec -i <file>` ("Optional image(s) to attach to the initial prompt").
+//   gemini: none. `-p` has no option for a picture, and 0.74.1 finds an `@file` picture but then skips it ("not explicitly
+//           requested"): the model would answer without it. A picture for this provider is refused with `notVision`.
+// The picture file lives in the private temp folder of the run, which is removed afterwards.
+//
+// Trust, checked 2026-12-18 with Gemini CLI 0.74.1: headless runs end with exit code 55 unless the working folder is
+// trusted. GEMINI_CLI_TRUST_WORKSPACE=true (what `--skip-trust` sets) trusts it for this one process and writes nothing to
+// the user's settings; older versions ignore the variable, while an unknown flag could stop them. A trusted run also reads
+// `.gemini/.env` and `.env` from every parent folder, so the run folder must not lie below a shared folder such as /tmp.
 
 const { spawn: nodeSpawn } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { AiError } = require('./aiErrors.mjs')
+const { parseImage } = require('./aiProviders.mjs')
 
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 180_000
@@ -38,6 +51,9 @@ const CLI_PROVIDERS = Object.freeze({
     docs: 'https://github.com/google-gemini/gemini-cli',
   },
 })
+/** CLIs that take pictures in a headless run. */
+const PICTURE_CLIS = new Set(['claudecli', 'codexcli'])
+const readsPictures = (provider) => PICTURE_CLIS.has(provider)
 const isCliProvider = (provider) => Object.hasOwn(CLI_PROVIDERS, provider)
 
 /** API keys in the environment would make the CLI bill an API account instead of the subscription. */
@@ -117,7 +133,7 @@ function killProcess(child, deps) {
  * Runs a process, writes `stdin`, collects stdout/stderr. Rejects with AiError('cliMissing' | 'timeout' | 'cancelled').
  * Resolves { code, stdout, stderr }.
  */
-function runProcess(file, args, { stdin = '', cwd, signal, timeoutMs = DEFAULT_TIMEOUT_MS, provider = '' } = {}, rawDeps) {
+function runProcess(file, args, { stdin = '', cwd, env = {}, signal, timeoutMs = DEFAULT_TIMEOUT_MS, provider = '' } = {}, rawDeps) {
   const deps = withDeps(rawDeps)
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(new AiError('cancelled', provider)); return }
@@ -127,7 +143,7 @@ function runProcess(file, args, { stdin = '', cwd, signal, timeoutMs = DEFAULT_T
     const onAbort = () => { killProcess(child, deps); finish(() => reject(new AiError('cancelled', provider))) }
     const timer = setTimeout(() => { killProcess(child, deps); finish(() => reject(new AiError('timeout', provider))) }, timeoutMs)
     try {
-      child = startProcess(file, args, { cwd, env: cleanEnv(deps.env), stdio: ['pipe', 'pipe', 'pipe'] }, deps)
+      child = startProcess(file, args, { cwd, env: { ...cleanEnv(deps.env), ...env }, stdio: ['pipe', 'pipe', 'pipe'] }, deps)
     } catch (error) {
       finish(() => reject(error?.code === 'ENOENT' ? new AiError('cliMissing', provider) : new AiError('cliFailed', provider)))
       return
@@ -150,9 +166,12 @@ function runProcess(file, args, { stdin = '', cwd, signal, timeoutMs = DEFAULT_T
   })
 }
 
+const GEMINI_UNTRUSTED_EXIT = 55
+
 /** Maps CLI output text to the shared error codes. */
-function classifyCliFailure(text, provider) {
+function classifyCliFailure(text, provider, exitCode = null) {
   const value = String(text ?? '').toLowerCase()
+  if (provider === 'geminicli' && (exitCode === GEMINI_UNTRUSTED_EXIT || value.includes('not running in a trusted directory'))) return new AiError('cliUntrusted', provider)
   if (/not logged in|please (?:run )?.*log ?in|\/login|login required|sign in|not authenticated|authentication (?:required|failed|error)|invalid api key|unauthori[sz]ed|\b401\b|credentials|oauth token (?:has )?expired|run `?codex login|failed to (?:log ?in|authenticate)/u.test(value)) return new AiError('cliLoggedOut', provider)
   if (/rate[ _-]?limit|usage limit|too many requests|\b429\b|quota|limit reached|resource_exhausted/u.test(value)) return new AiError('rateLimit', provider)
   if (/overloaded|\b5\d\d\b|service unavailable|internal server error|bad gateway/u.test(value)) return new AiError('serverError', provider)
@@ -170,14 +189,30 @@ function promptFromMessages(messages) {
   return system ? `<instructions>\n${system}\n</instructions>\n\n${body}` : body
 }
 
-/** Per-CLI command line and output parser. No tools, no session on disk, read-only. */
-function commandFor(provider, model, outputFile) {
+/** The `result` event of a stream-json run (one JSON document per line). */
+function claudeStreamResult(stdout) {
+  for (const line of stdout.split('\n').reverse()) {
+    let event
+    try { event = JSON.parse(line) } catch { continue }
+    if (event?.type === 'result') return event
+  }
+  return null
+}
+
+/** Stdin for Claude Code with pictures: one user message of the Messages API. */
+const claudeImageInput = (prompt, images) => `${JSON.stringify({ type: 'user', message: { role: 'user', content: [
+  ...images.map((image) => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } })),
+  { type: 'text', text: prompt },
+] } })}\n`
+
+/** Per-CLI command line and output parser. No tools, no session on disk, read-only. `imageFiles` are names inside the run's own folder. */
+function commandFor(provider, model, outputFile, imageFiles = []) {
   const chosen = safeModel(model)
   if (provider === 'claudecli') {
     return {
-      args: ['-p', '--output-format', 'json', '--tools', '', '--no-session-persistence', '--disable-slash-commands', ...(chosen ? ['--model', chosen] : [])],
+      args: ['-p', ...(imageFiles.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--tools', '', '--no-session-persistence', '--disable-slash-commands', ...(chosen ? ['--model', chosen] : [])],
       parse: ({ stdout }) => {
-        const data = JSON.parse(stdout)
+        const data = imageFiles.length ? claudeStreamResult(stdout) : JSON.parse(stdout)
         if (data?.is_error) return { error: String(data.result ?? '') }
         return { text: typeof data?.result === 'string' ? data.result : '', usage: data?.usage }
       },
@@ -185,7 +220,7 @@ function commandFor(provider, model, outputFile) {
   }
   if (provider === 'codexcli') {
     return {
-      args: ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '--color', 'never', '-c', 'features.shell_tool=false', ...(chosen ? ['-m', chosen] : []), '-o', outputFile, '-'],
+      args: ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '--color', 'never', '-c', 'features.shell_tool=false', ...(chosen ? ['-m', chosen] : []), ...imageFiles.flatMap((file) => ['-i', file]), '-o', outputFile, '-'],
       parse: () => ({ text: fs.readFileSync(outputFile, 'utf8') }),
     }
   }
@@ -200,24 +235,73 @@ function commandFor(provider, model, outputFile) {
   }
 }
 
+const RUN_PREFIX = 'fanotes-cli-'
+const STALE_RUN_MS = 24 * 60 * 60 * 1000
+
+/** True when `dir` lies inside `home` and no other account can write to a folder from `dir` up to `home`. */
+function isPrivateInHome(dir, home, platform) {
+  try {
+    const top = fs.realpathSync(home)
+    let current = fs.realpathSync(dir)
+    const inside = path.relative(top, current)
+    if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) return false
+    for (;;) {
+      if (platform !== 'win32' && (fs.statSync(current).mode & 0o002)) return false
+      if (current === top) return true
+      current = path.dirname(current)
+    }
+  } catch { return false }
+}
+
+/**
+ * The run's own empty folder (0700, removed after the run) and the extra environment. The Gemini CLI gets a folder in the
+ * user's home and is told to trust it for this process only. Without a private place it runs in the temp folder untrusted.
+ */
+function makeRunFolder(provider, deps) {
+  const inTemp = () => fs.mkdtempSync(path.join(deps.tmpdir, RUN_PREFIX))
+  if (provider !== 'geminicli') return { workDir: inTemp(), env: {} }
+  // The CLI restarts itself as a child process, which would go on after cancel or a timeout ended the first one.
+  const env = { GEMINI_CLI_NO_RELAUNCH: 'true' }
+  let base = deps.tmpdir
+  if (!isPrivateInHome(base, deps.home, deps.platform)) {
+    base = path.join(deps.home, '.cache', 'fanotes-cli')
+    try { fs.mkdirSync(base, { recursive: true, mode: 0o700 }) } catch { /* not private then */ }
+    if (!isPrivateInHome(base, deps.home, deps.platform)) return { workDir: inTemp(), env }
+    // Nothing else empties this folder: remove what a crashed run left behind.
+    try {
+      for (const name of fs.readdirSync(base)) {
+        const old = path.join(base, name)
+        if (name.startsWith(RUN_PREFIX) && Date.now() - fs.statSync(old).mtimeMs > STALE_RUN_MS) fs.rmSync(old, { recursive: true, force: true })
+      }
+    } catch { /* tried again at the next run */ }
+  }
+  return { workDir: fs.mkdtempSync(path.join(base, RUN_PREFIX)), env: { ...env, GEMINI_CLI_TRUST_WORKSPACE: 'true' } }
+}
+
 /**
  * One chat turn through the CLI. Returns the same shape as providers.chat.
- * `request.messages` follow the shared chat format; images are not supported by the CLIs and are ignored.
+ * `request.messages` follow the shared chat format, pictures included.
  */
 async function chatWithCli(connection, request, hooks = {}, rawDeps) {
   const deps = withDeps(rawDeps)
   const provider = connection.provider
   if (!isCliProvider(provider)) throw new AiError('cliFailed', provider)
+  // Never send the question without its picture.
+  if (!readsPictures(provider) && request.messages.some((message) => message.images?.length)) throw new AiError('notVision', provider)
   const file = findCli(provider, deps)
   if (!file) throw new AiError('cliMissing', provider)
-  const workDir = fs.mkdtempSync(path.join(deps.tmpdir, 'fanotes-cli-'))
+  const { workDir, env } = makeRunFolder(provider, deps)
   try {
-    const command = commandFor(provider, connection.model, path.join(workDir, 'answer.txt'))
+    const images = request.messages.flatMap((message) => (Array.isArray(message.images) ? message.images : [])).map(parseImage)
+    const imageFiles = images.map((image, index) => `picture-${index + 1}.${image.mediaType === 'image/jpeg' ? 'jpg' : image.mediaType.slice(6)}`)
+    if (provider !== 'claudecli') images.forEach((image, index) => fs.writeFileSync(path.join(workDir, imageFiles[index]), Buffer.from(image.data, 'base64'), { mode: 0o600 }))
+    const command = commandFor(provider, connection.model, path.join(workDir, 'answer.txt'), imageFiles)
+    const prompt = promptFromMessages(request.messages)
     hooks.onStatus?.('generating')
-    const result = await runProcess(file, command.args, { stdin: promptFromMessages(request.messages), cwd: workDir, signal: hooks.signal, timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS, provider }, deps)
+    const result = await runProcess(file, command.args, { stdin: images.length && provider === 'claudecli' ? claudeImageInput(prompt, images) : prompt, cwd: workDir, env, signal: hooks.signal, timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS, provider }, deps)
     let parsed
     try { parsed = result.code === 0 ? command.parse(result) : null } catch { parsed = null }
-    if (!parsed || parsed.error !== undefined) throw classifyCliFailure(`${parsed?.error ?? ''}\n${result.stderr}\n${result.stdout.slice(0, 2000)}`, provider)
+    if (!parsed || parsed.error !== undefined) throw classifyCliFailure(`${parsed?.error ?? ''}\n${result.stderr}\n${result.stdout.slice(0, 2000)}`, provider, result.code)
     const text = parsed.text.trim()
     if (!text) throw new AiError('empty', provider)
     hooks.onText?.(text)
@@ -293,5 +377,5 @@ async function startCliLogin(provider, rawDeps) {
 }
 
 module.exports = {
-  CLI_PROVIDERS, MODEL_PATTERN, chatWithCli, classifyCliFailure, cliStatus, commandFor, findCli, isCliProvider, promptFromMessages, runProcess, searchDirectories, startCliLogin,
+  CLI_PROVIDERS, MODEL_PATTERN, chatWithCli, classifyCliFailure, cliStatus, commandFor, findCli, isCliProvider, promptFromMessages, readsPictures, runProcess, searchDirectories, startCliLogin,
 }

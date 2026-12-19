@@ -20,6 +20,7 @@ import {
   Cloud,
   CloudOff,
   Columns2,
+  SquareArrowOutUpRight,
   SquareSplitHorizontal,
   TextCursorInput,
   Command,
@@ -77,6 +78,7 @@ import {
   X,
   ListX,
   Globe,
+  SquareDashedMousePointer,
 } from 'lucide-react'
 import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SetStateAction } from 'react'
@@ -108,9 +110,10 @@ import type { InsertPdfChoice } from './components/InsertPdfDialog'
 import { ENCRYPTED_INSERT_MESSAGE, formatPageRange, isAllPages, isPdfFileLike, placeWorksheetMarker, sha256Hex } from './lib/pdfInsertCore'
 import { activeAiConnection, hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { setAiAskAvailable } from './lib/aiAskInk'
-import { AiActions, type AiActionsRequest } from './components/AiActions'
+import { AiActions, SELECT_AREA_ACTION, type AiActionsRequest } from './components/AiActions'
 import { aiAskNoteText } from './lib/aiAskContext'
 import { AI_ACTIONS } from './lib/aiActions/actions'
+import { answerTextField } from './lib/aiActions/answerBox'
 import { aiRunSupported } from './lib/aiActions/run'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { watchDevicePixelRatio } from './lib/devicePixelRatio'
@@ -390,8 +393,11 @@ import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocum
 import { templatesToSeed, localizeTemplate, startNoteAfterOnboarding, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
 import { backlinksFor } from './lib/backlinks'
 import { highlightPdfImportantMarks } from './lib/pdfImportantMarks'
-import { readPdfMarks, writePdfMarks, addPdfMark } from './lib/pdfTextMarks'
-import { createPdfMarkEraseHost, unmarkPdfNote } from './lib/pdfMarkEraseHost'
+import { readPdfMarks } from './lib/pdfTextMarks'
+import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
+import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
+import { useNotePopouts } from './lib/useNotePopouts'
+import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
@@ -563,7 +569,7 @@ type NoteTabButtonProps = {
   onDragStart: (path: string) => void
   onDragOver: (path: string, side: 'before' | 'after') => void
   onDrop: (path: string, side: 'before' | 'after') => void
-  onDragEnd: () => void
+  onDragEnd: (path: string) => void
 }
 
 const NOTE_TAB_DRAG_TYPE = 'application/x-fanotes-tab'
@@ -607,7 +613,7 @@ const NoteTabButton = memo(function NoteTabButton({
         event.preventDefault()
         onDrop(path, sideFor(event))
       }}
-      onDragEnd={onDragEnd}
+      onDragEnd={() => onDragEnd(path)}
       onContextMenu={(event) => {
         event.preventDefault()
         onContextMenu(path, event.clientX, event.clientY)
@@ -646,6 +652,8 @@ type TabContextMenuProps = {
   canCloseAll: boolean
   onClose: () => void
   onOpenInSplit: () => void
+  /** Desktop only. */
+  onPopOut?: () => void
   onTogglePin: () => void
   onCloseTab: () => void
   onCloseOthers: () => void
@@ -662,7 +670,7 @@ type TabContextMenuProps = {
   onAdopt?: () => void
 }
 
-function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, canCloseRight, canCloseAll, onClose, onOpenInSplit, onTogglePin, onCloseTab, onCloseOthers, onCloseRight, onCloseAll, onCopyPath, onCopyWikiLink, onDuplicate, onMoveTo, onReveal, onRevealInTree, external = false, onAdopt }: TabContextMenuProps) {
+function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, canCloseRight, canCloseAll, onClose, onOpenInSplit, onPopOut, onTogglePin, onCloseTab, onCloseOthers, onCloseRight, onCloseAll, onCopyPath, onCopyWikiLink, onDuplicate, onMoveTo, onReveal, onRevealInTree, external = false, onAdopt }: TabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const onMenuKeyDown = useMenuKeyboard(menuRef, true, onClose)
   useEffect(() => {
@@ -687,6 +695,7 @@ function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, c
     >
       <div className="file-tree__menu-head"><span>{isPdfNotePath(menu.path) ? <File size={16} /> : <FileText size={16} />}</span><div><small>Tab</small><strong>{title}</strong></div></div>
       <button type="button" role="menuitem" disabled={inSplit} onClick={run(onOpenInSplit)}><Columns2 aria-hidden="true" size={15} /> Rechts öffnen</button>
+      {onPopOut && <button type="button" role="menuitem" onClick={run(onPopOut)}><SquareArrowOutUpRight aria-hidden="true" size={15} /> In eigenem Fenster öffnen</button>}
       <button type="button" role="menuitem" onClick={run(onTogglePin)}>{pinned ? <PinOff aria-hidden="true" size={15} /> : <Pin aria-hidden="true" size={15} />} {pinned ? 'Lösen' : 'Anheften'}</button>
       <span className="file-tree__menu-separator" role="separator" />
       {external && onAdopt && <button type="button" role="menuitem" onClick={run(onAdopt)}><FolderInput aria-hidden="true" size={15} /> In FaNotes übernehmen</button>}
@@ -1522,8 +1531,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!workspaceRestoredRef.current || !bootstrap) return
     const write = () => {
       saveWorkspaceMemory(bootstrap.vaultPath, {
-        tabs: tabs.map((tab) => tab.path),
-        pinned: tabs.filter((tab) => tab.pinned).map((tab) => tab.path),
+        tabs: visibleTabs(tabs).map((tab) => tab.path),
+        pinned: visibleTabs(tabs).filter((tab) => tab.pinned).map((tab) => tab.path),
+        popouts: tabs.filter((tab) => tab.popout).map((tab) => tab.path),
         active: activePath,
         split: splitPath,
       })
@@ -2963,7 +2973,8 @@ export default function App({ startupBootstrap }: AppProps) {
    * Bring back the tabs, pins and split the vault was left with. The active
    * note was already chosen by the startup path; the other tabs load quietly.
    */
-  const restoreWorkspace = useCallback(async (vaultPath: string, currentTree: VaultEntry[]) => {
+  const popoutsRef = useRef<ReturnType<typeof useNotePopouts> | null>(null)
+  const restoreTabs = useCallback(async (vaultPath: string, currentTree: VaultEntry[]) => {
     if (workspaceRestoredRef.current) return
     workspaceRestoredRef.current = true
     const session = vaultSessionGenerationRef.current
@@ -2993,6 +3004,17 @@ export default function App({ startupBootstrap }: AppProps) {
     if (remembered.split && remembered.split !== activePathRef.current) setSplitPath(remembered.split)
     workspaceAppliedRef.current = true
   }, [readNoteTab])
+  /** The tabs, then the notes that had a window of their own. */
+  const restoreWorkspace = useCallback(async (vaultPath: string, currentTree: VaultEntry[]) => {
+    if (workspaceRestoredRef.current) return
+    const session = vaultSessionGenerationRef.current
+    // Read before the tabs come back: they are written again as they do.
+    const memory = loadWorkspaceMemory(vaultPath)
+    await restoreTabs(vaultPath, currentTree)
+    if (session !== vaultSessionGenerationRef.current) return
+    const existing = new Set(collectNotePaths(currentTree))
+    await popoutsRef.current?.restore(memory?.popouts?.filter((path) => existing.has(path)) ?? [], memory?.tabs ?? [])
+  }, [restoreTabs])
 
   useEffect(() => {
     if (!window.fanotes) {
@@ -3698,16 +3720,18 @@ export default function App({ startupBootstrap }: AppProps) {
     // tabsRef is synced by an effect, so after a close it lags until React renders. Closing several tabs
     // in a row (close all/others) is kept correct below by updating the refs at once.
     const wasActive = activePathRef.current === path
-    const successor = wasActive ? closeTabSuccessor(tabsRef.current.map((tab) => tab.path), path, splitPathRef.current) : null
+    const successor = wasActive ? closeTabSuccessor(visibleTabs(tabsRef.current).map((tab) => tab.path), path, splitPathRef.current) : null
     if (successor?.active) {
       // The neighbour that takes over opens like any other document: prepared first.
       const next = tabsRef.current.find((tab) => tab.path === successor.active)
       if (next) await prepareDocumentOpen(next.path, next.content)
     }
-    closedTabsRef.current = rememberClosedTab(closedTabsRef.current, path)
-    const stillOpen = tabsRef.current.filter((tab) => tab.path !== path)
+    // A note with a window of its own goes on there: it only leaves the tab bar.
+    const goesOn = !held && Boolean(tabsRef.current.find((tab) => tab.path === path)?.popout)
+    if (!goesOn) closedTabsRef.current = rememberClosedTab(closedTabsRef.current, path)
+    const stillOpen = tabsAfterClose(tabsRef.current, path, goesOn)
     tabsRef.current = stillOpen
-    setTabs((current) => current.filter((tab) => tab.path !== path))
+    setTabs((current) => tabsAfterClose(current, path, goesOn))
     if (successor) {
       activePathRef.current = successor.active
       splitPathRef.current = successor.split
@@ -3950,7 +3974,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setSplitPath((current) => current === path ? null : current)
       setActivePath((currentActive) => {
         if (currentActive !== path) return currentActive
-        const remaining = tabsRef.current.filter((tab) => tab.path !== path)
+        const remaining = visibleTabs(tabsRef.current).filter((tab) => tab.path !== path)
         return remaining[0]?.path ?? null
       })
     }
@@ -3996,7 +4020,7 @@ export default function App({ startupBootstrap }: AppProps) {
         if (splitPathRef.current === copyTab) splitPathRef.current = null
         setSplitPath((current) => (current === copyTab ? null : current))
         if (activePathRef.current === copyTab) {
-          activePathRef.current = tabsRef.current[0]?.path ?? null
+          activePathRef.current = visibleTabs(tabsRef.current)[0]?.path ?? null
           setActivePath(activePathRef.current)
         }
       }
@@ -4159,7 +4183,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [settings.syncHandwritingModel])
 
   const cycleTabs = useCallback((direction: 1 | -1) => {
-    const currentTabs = tabsRef.current
+    const currentTabs = visibleTabs(tabsRef.current)
     if (currentTabs.length < 2) return
     const currentIndex = Math.max(0, currentTabs.findIndex((tab) => tab.path === activePathRef.current))
     const nextIndex = (currentIndex + direction + currentTabs.length) % currentTabs.length
@@ -4169,10 +4193,11 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Ctrl+1 … Ctrl+9 */
   const openTabByDigit = useCallback((digit: number) => {
-    const index = tabIndexForDigit(digit, tabsRef.current.length)
+    const shown = visibleTabs(tabsRef.current)
+    const index = tabIndexForDigit(digit, shown.length)
     if (index === null) return
-    markNoteOpenOrigin('tab', tabsRef.current[index].path)
-    void openNote(tabsRef.current[index].path)
+    markNoteOpenOrigin('tab', shown[index].path)
+    void openNote(shown[index].path)
   }, [openNote])
 
   /** Ctrl+Shift+T: the most recently closed tab that still exists. */
@@ -4192,7 +4217,7 @@ export default function App({ startupBootstrap }: AppProps) {
     while (closedTabsRef.current.length) {
       const [path, ...rest] = closedTabsRef.current
       closedTabsRef.current = rest
-      if (existing.has(path) && !tabsRef.current.some((tab) => tab.path === path)) {
+      if (existing.has(path) && !visibleTabs(tabsRef.current).some((tab) => tab.path === path)) {
         await openNote(path)
         return
       }
@@ -4201,12 +4226,12 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote, toast])
 
   const closeTabsOf = useCallback(async (anchor: string, scope: 'others' | 'right') => {
-    for (const path of tabsToClose(tabsRef.current, anchor, scope)) await closeTab(path)
+    for (const path of tabsToClose(visibleTabs(tabsRef.current), anchor, scope)) await closeTab(path)
   }, [closeTab])
 
   /** Closes every unpinned tab. Each one is flushed and saved by closeTab, so no edit is lost. */
   const closeAllTabs = useCallback(async () => {
-    const current = tabsRef.current
+    const current = visibleTabs(tabsRef.current)
     const targets = current.filter((tab) => !tab.pinned).map((tab) => tab.path)
     if (!targets.length) return
     const active = activePathRef.current
@@ -4442,6 +4467,26 @@ export default function App({ startupBootstrap }: AppProps) {
       await new Promise((resolve) => window.setTimeout(resolve, 100))
     }
   }, [openNote, toast])
+
+  // Notes and PDFs in windows of their own (lib/useNotePopouts.ts).
+  const popouts = useNotePopouts({
+    tabs, tabsRef, setTabs, activePath, splitPath, holds: tabHolds, holdsRef: tabHoldsRef, settings, paperByPath: notePaperByPath,
+    vaultSession: () => vaultSessionGenerationRef.current,
+    readTab: readNoteTab, openNote, closeTab, write: updateContentFor, save: saveContent, openLink: openHyperlink, toast,
+    currentText: (path) => {
+      if (path === splitPathRef.current) splitEditorRef.current?.flushChanges()
+      return noteContentFlushed(path)
+    },
+    resolveLink: (href, source) => {
+      const link = parseHyperlink(href)
+      const path = link?.kind === 'note' && !isExternalNotePath(source) ? resolveNoteLinkPath(link.target, link.anchor, source, treeRef.current) : null
+      return link?.kind === 'note' && path ? { path, anchor: link.anchor } : null
+    },
+  })
+  popoutsRef.current = popouts
+  const popOutActive = () => { const path = commandNotePath(); if (path) void popouts.popOut(path) }
+  const popOutActiveRef = useRef(popOutActive)
+  popOutActiveRef.current = popOutActive
 
   const insertStamp = useCallback((withTime: boolean) => {
     const path = commandNotePath()
@@ -5293,6 +5338,16 @@ export default function App({ startupBootstrap }: AppProps) {
     setTextFieldFocusId(field.id)
   }, [fillFormField, rememberNoteTextFields, toast])
 
+  /** An answer of the AI as a text box below the place it is about (handwriting, a picture, a PDF page). Returns an undo. */
+  const insertAiTextBox = useCallback((text: string, below: { left: number; top: number; width: number; height: number }) => {
+    const path = activePathRef.current
+    if (!path || noteTextFieldsRef.current.length >= 200) return null
+    const field = answerTextField(unifiedPaperRef.current, isPdfNotePath(path), text, below)
+    if (!field) return null
+    rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], true)
+    return () => { if (activePathRef.current === path) rememberNoteTextFields(path, noteTextFieldsRef.current.filter((entry) => entry.id !== field.id), true) }
+  }, [rememberNoteTextFields])
+
   const changeTextFieldText = useCallback((id: string, text: string) => {
     const path = activePathRef.current
     if (!path) return
@@ -5921,6 +5976,8 @@ export default function App({ startupBootstrap }: AppProps) {
   checkTabPathRef.current = externalTabs.checkPath
   settleTabPathRef.current = externalTabs.settlePath
   useExternalFilePolling(tabsRef, externalTabs.checkPath)
+  const { treeShown } = externalTabs
+  useEffect(() => treeShown(tree), [tree, treeShown])
 
   const moveEntry = useCallback(async (path: string, destFolder = ''): Promise<string | undefined> => {
     const session = vaultSessionGenerationRef.current
@@ -6101,8 +6158,9 @@ export default function App({ startupBootstrap }: AppProps) {
       setActivePath((current) => {
         if (!current || (current !== path && !current.startsWith(`${path}/`))) return current
         // Fall through to the neighbouring tab instead of an empty workspace.
-        const remaining = tabsRef.current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`))
-        const previousIndex = tabsRef.current.findIndex((tab) => tab.path === current)
+        const shown = visibleTabs(tabsRef.current)
+        const remaining = shown.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`))
+        const previousIndex = shown.findIndex((tab) => tab.path === current)
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
       await refreshTree()
@@ -8125,8 +8183,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (activePathRef.current === path) {
       // Splitting the note you are on: keep it on the left and put the last
       // other note on the right, like duplicating a browser tab side by side.
-      const other = noteHistoryRef.current.entries.slice().reverse().find((entry) => entry !== path && tabsRef.current.some((tab) => tab.path === entry))
-        ?? tabsRef.current.find((tab) => tab.path !== path)?.path
+      const other = noteHistoryRef.current.entries.slice().reverse().find((entry) => entry !== path && visibleTabs(tabsRef.current).some((tab) => tab.path === entry))
+        ?? visibleTabs(tabsRef.current).find((tab) => tab.path !== path)?.path
       if (!other) {
         toast('Öffne zuerst eine zweite Notiz für die geteilte Ansicht.', 'info')
         return
@@ -8841,6 +8899,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'onenote-import', label: 'Microsoft OneNote importieren', detail: 'Seiten und Zielordner wählen, Handschrift als .famd-Ink übernehmen', group: 'Dateien', keywords: 'one onetoc2 onepkg onedrive migration', icon: <NotebookTabs size={15} />, run: () => { void importOneNote().catch((error) => toast(error instanceof Error ? error.message : 'OneNote-Import fehlgeschlagen.', 'error')) } },
     { id: 'ai-assistant', label: 'AI-Aktionen', detail: 'Auswahl oder Notiz umschreiben, erklären, Lernkarten erstellen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai aktionen umschreiben erklären zusammenfassen übersetzen rechtschreibung lernkarten quiz', icon: <Bot size={15} />, run: () => openAiActions() },
     { id: 'ai-provider', label: 'AI-Anbieter und Modell', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode verbinden', group: 'Werkzeuge', keywords: 'ki ai anbieter modell lm studio ollama openai gemini anthropic grok opencode', icon: <Bot size={15} />, run: openLmStudio },
+    { id: 'ai-select-area', label: 'AI: Bereich auswählen', detail: 'Einen Ausschnitt der Seite als Bild fragen, erklären oder lösen lassen', group: 'Werkzeuge', keywords: 'ki ai bereich ausschnitt bild screenshot area select picture', icon: <SquareDashedMousePointer size={15} />, run: () => openAiActions(SELECT_AREA_ACTION) },
     ...AI_ACTIONS.map((action) => ({ id: `ai-action-${action.id}`, label: `AI: ${uiText(action.title[0], action.title[1])}`, detail: uiText(action.hint[0], action.hint[1]), group: 'Werkzeuge', keywords: `ki ai ${action.title[1]} ${action.hint[1]}`, icon: <Bot size={15} />, run: () => openAiActions(action.id) })),
     { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Ctrl ⇧ G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
     { id: 'overview', label: 'Vault-Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
@@ -8886,6 +8945,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'nav-forward', label: 'Vorwärts', detail: 'Wieder zur nächsten Notiz im Verlauf', shortcut: 'Alt →', group: 'Navigation', keywords: 'vorwärts verlauf history', icon: <ArrowRight size={15} />, run: () => void navigateHistory(1) },
     { id: 'close-all-tabs', label: 'Alle Notizen schließen', detail: 'Schließt alle offenen Tabs außer den angehefteten', shortcut: 'Ctrl ⇧ W', group: 'Navigation', keywords: 'tabs alle zumachen schließen close all', icon: <ListX size={15} />, run: () => void closeAllTabs() },
     { id: 'reopen-tab', label: 'Geschlossenen Tab wieder öffnen', shortcut: 'Ctrl ⇧ T', group: 'Navigation', keywords: 'tab wieder öffnen geschlossen', icon: <History size={15} />, run: () => void reopenClosedTab() },
+    ...(popouts.available ? [{ id: 'pop-out', label: 'In eigenem Fenster öffnen', detail: 'Die Notiz oder das PDF neben dem Hauptfenster lesen', shortcut: 'Ctrl ⇧ O', group: 'Ansicht', keywords: 'fenster popout pop out window pdf zweites abtrennen', icon: <SquareArrowOutUpRight size={15} />, run: popOutActive }] : []),
     { id: 'split', label: splitPath ? 'Geteilte Ansicht schließen' : 'Geteilte Ansicht öffnen', detail: 'Zwei Notizen nebeneinander oder untereinander', shortcut: 'Ctrl \\', group: 'Ansicht', keywords: 'split teilen nebeneinander zweite spalte', icon: <Columns2 size={15} />, run: toggleSplit },
     ...(splitPath ? [
       { id: 'split-swap', label: 'Geteilte Ansicht tauschen', detail: 'Linke und rechte Notiz wechseln die Seite', shortcut: 'Ctrl ⇧ \\', group: 'Ansicht', keywords: 'split tauschen wechseln', icon: <ArrowLeftRight size={15} />, run: () => void swapSplitPanes() },
@@ -9414,6 +9474,11 @@ export default function App({ startupBootstrap }: AppProps) {
         void reopenClosedTab()
         return
       }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'o') {
+        event.preventDefault()
+        if (!isModalOpen()) popOutActiveRef.current()
+        return
+      }
       if (mod && !event.shiftKey && letterKey === 'o') {
         event.preventDefault()
         setPaletteMode('notes')
@@ -9839,6 +9904,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 foldSlot={foldSlot}
                 onOpen={openNote}
                 onOpenInSplit={openInSplit}
+                onPopOut={popouts.available ? popouts.popOut : undefined}
                 onCreateNote={(parent) => createNote(parent, true)}
                 onCreateFolder={(parent) => createFolder(parent, true)}
                 renameRequest={renameRequest}
@@ -9937,7 +10003,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 setTabDrag(null)
               }}
             >
-              {tabs.map((tab, index) => (
+              {visibleTabs(tabs).map((tab, index) => (
                 <NoteTabButton
                   key={tab.path}
                   active={tab.path === activePath && !htmlActivePath}
@@ -9959,7 +10025,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     if (tabDrag) moveTab(tabDrag.path, path, side)
                     setTabDrag(null)
                   }}
-                  onDragEnd={() => setTabDrag(null)}
+                  onDragEnd={(path) => { setTabDrag(null); popouts.dropTab(path) }}
                 />
               ))}
               {htmlTabs.map((tab) => (
@@ -9973,7 +10039,7 @@ export default function App({ startupBootstrap }: AppProps) {
               ))}
             </div>
             <SharePresence people={sharePeople} />
-            {tabs.length >= 2 && tabs.some((tab) => !tab.pinned) && <button type="button" className="tabs-menu tabs-close-all" title={uiText('Alle Notizen schließen (Strg+Umschalt+W)', 'Close all notes (Ctrl+Shift+W)')} aria-label={uiText('Alle Notizen schließen', 'Close all notes')} onClick={() => void closeAllTabs()}><ListX aria-hidden="true" size={14} /></button>}
+            {visibleTabs(tabs).length >= 2 && visibleTabs(tabs).some((tab) => !tab.pinned) && <button type="button" className="tabs-menu tabs-close-all" title={uiText('Alle Notizen schließen (Strg+Umschalt+W)', 'Close all notes (Ctrl+Shift+W)')} aria-label={uiText('Alle Notizen schließen', 'Close all notes')} onClick={() => void closeAllTabs()}><ListX aria-hidden="true" size={14} /></button>}
             <button type="button" className="tabs-menu" title="Neue Notiz (Strg+N)" aria-label="Neue Notiz" onClick={() => void createNote()}><Plus size={14} /></button>
           </div>
           <input
@@ -10016,11 +10082,12 @@ export default function App({ startupBootstrap }: AppProps) {
                 pinned={Boolean(menuTab.pinned)}
                 inSplit={menuTab.path === splitPath}
                 isWeb={isWeb}
-                canCloseOthers={tabsToClose(tabs, menuTab.path, 'others').length > 0}
-                canCloseRight={tabsToClose(tabs, menuTab.path, 'right').length > 0}
-                canCloseAll={tabs.some((tab) => !tab.pinned)}
+                canCloseOthers={tabsToClose(visibleTabs(tabs), menuTab.path, 'others').length > 0}
+                canCloseRight={tabsToClose(visibleTabs(tabs), menuTab.path, 'right').length > 0}
+                canCloseAll={visibleTabs(tabs).some((tab) => !tab.pinned)}
                 onClose={closeTabMenu}
                 onOpenInSplit={() => void openInSplit(menuTab.path)}
+                onPopOut={popouts.available && canPopOut(menuTab.path) ? () => void popouts.popOut(menuTab.path) : undefined}
                 onTogglePin={() => togglePinTab(menuTab.path)}
                 onCloseTab={() => void closeTab(menuTab.path)}
                 onCloseOthers={() => void closeTabsOf(menuTab.path, 'others')}
@@ -10218,6 +10285,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   export: { icon: Download, title: 'Exportieren', menuRow: <EditorExportControls disabled={!activeTab} onExport={() => { setEditorMenuOpen(false); openExportDialog() }} />, onClick: openExportDialog },
                   history: { icon: History, title: 'Versionsverlauf', hint: 'Frühere Stände wiederherstellen', disabled: !activePath, onClick: () => { void openHistory() } },
                   split: { icon: Columns2, title: splitPath ? 'Teilung schließen' : 'Geteilte Ansicht', hint: 'Zwei Notizen nebeneinander oder untereinander', onClick: toggleSplit },
+                  popOut: popouts.available ? { icon: SquareArrowOutUpRight, title: 'In eigenem Fenster öffnen', hint: 'Liest sich neben dem Hauptfenster weiter', kbd: '⌃⇧O', disabled: !canPopOut(activePath), onClick: popOutActive } : null,
                   reveal: { icon: isWeb ? Download : FolderOpen, title: isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen', hint: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen', disabled: !activePath, onClick: () => { if (activePath) void (isExternalNotePath(activePath) ? window.fanotes.externalFile?.reveal(activePath) : window.fanotes.revealInFolder(activePath)) } },
                 }
                 const menuGroups: Array<{ section: string; ids: string[] }> = []
@@ -10342,7 +10410,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 <StudyOverview entries={tree} onClose={() => setStudyOpen(false)} />
               </SafeBoundary>
             ) : overviewOpen ? (
-              <VaultOverview entries={tree} openTabs={tabs} onOpen={(path) => { setOverviewOpen(false); return openNote(path) }} onCreateNote={() => createNote()} onClose={() => setOverviewOpen(false)} />
+              <VaultOverview entries={tree} openTabs={visibleTabs(tabs)} onOpen={(path) => { setOverviewOpen(false); return openNote(path) }} onCreateNote={() => createNote()} onClose={() => setOverviewOpen(false)} />
             ) : activeTab ? (
               <>
               <div
@@ -10395,14 +10463,10 @@ export default function App({ startupBootstrap }: AppProps) {
                           title={activeTab.title}
                           inputDisabled={drawingOpen || activeEntryMutating || activeHeld}
                           quotes={readPdfMarks(activeTab.content)}
-                          onMarkSelection={(quote, page) => {
-                            const marks = addPdfMark(readPdfMarks(activeTab.content), { page, quote, kind: 'highlight' })
-                            updateContentFor(activeTab.path, writePdfMarks(activeTab.content, marks))
-                          }}
-                          onUnmarkSpans={(hit) => {
-                            const content = latestNoteContent(activeTab.path)
-                            const result = content === null ? null : unmarkPdfNote(content, [hit])
-                            if (result) updateContentFor(activeTab.path, result.content)
+                          onEditMarks={(edit) => {
+                            const content = latestNoteContent(activeTab.path) ?? activeTab.content
+                            const next = applyPdfMarkEdit(content, edit)
+                            if (next !== null) updateContentFor(activeTab.path, next)
                           }}
                           sidePages={pdfSide.shown}
                           onPagesOrganized={isWeb ? undefined : (created) => { void (async () => { try { await refreshTree() } catch { /* tree refresh is best effort */ } await openNote(created); toast('Neue PDF-Notiz mit den gewählten Seiten angelegt.', 'success') })() }}
@@ -10599,14 +10663,10 @@ export default function App({ startupBootstrap }: AppProps) {
                             onOpenUrl={isWeb ? undefined : (url) => { void openHyperlink(url, splitTab.path) }}
                             onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(splitTab.path, page)}
                             quotes={readPdfMarks(splitTab.content)}
-                            onMarkSelection={(quote, page) => {
-                              const marks = addPdfMark(readPdfMarks(splitTab.content), { page, quote, kind: 'highlight' })
-                              updateContentFor(splitTab.path, writePdfMarks(splitTab.content, marks))
-                            }}
-                            onUnmarkSpans={(hit) => {
-                              const content = latestNoteContent(splitTab.path)
-                              const result = content === null ? null : unmarkPdfNote(content, [hit])
-                              if (result) updateContentFor(splitTab.path, result.content)
+                            onEditMarks={(edit) => {
+                              const content = latestNoteContent(splitTab.path) ?? splitTab.content
+                              const next = applyPdfMarkEdit(content, edit)
+                              if (next !== null) updateContentFor(splitTab.path, next)
                             }}
                           />
                         </SafeBoundary>
@@ -10823,7 +10883,7 @@ export default function App({ startupBootstrap }: AppProps) {
       {workRequestsOpen && <Suspense fallback={null}><SafeBoundary name="Fehler & Wünsche"><WorkRequestsPanel client={workRequestsClient} version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setWorkRequestsOpen(false)} onSent={() => toast('Anfrage wurde gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {bugReportOpen && <Suspense fallback={null}><SafeBoundary name="Fehlerbericht"><BugReportModal version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setBugReportOpen(false)} onSent={() => toast('Fehlerbericht wurde an fanotes.fasrv.ch gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {aiActionsAvailable && <AiActions settings={settings} connected={aiAskConnected} title={activeTab?.title ?? ''} notePath={activeTab?.path ?? null} isPdf={isPdfActive} pdfPath={isPdfActive && activeTab ? activeTab.path : null} readOnly={activeEntryMutating}
-        request={aiActionsRequest} getDocumentContext={aiAskDocumentContext} getEditor={() => commandEditor()} transformNote={transformActiveNote}
+        request={aiActionsRequest} getDocumentContext={aiAskDocumentContext} getEditor={() => commandEditor()} transformNote={transformActiveNote} insertTextBox={insertAiTextBox}
         getVaultNotes={() => [...filePaths(tree)].filter((path) => path !== activePath && /\.md$/iu.test(path)).map((path) => ({ title: stripExtension(fileName(path)), relativePath: path }))}
         onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onOpenProvider={openLmStudio}
         onApplyPdfMarks={(found) => {

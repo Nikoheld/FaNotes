@@ -10,7 +10,8 @@
  */
 import { PDFDocument, type PDFImage } from 'pdf-lib'
 import { unrotatePagePoint } from '../pdfSidePages'
-import { spanIndexesForQuotes, type PdfTextMark } from '../pdfTextMarks'
+import { pdfMarkPieces } from '../pdfMarkGeometry'
+import type { PdfTextMark } from '../pdfTextMarks'
 import type { PaperStyle } from '../../types'
 import { emitStroke, fmt, parseInkColor, rgbOperands, strokeBox, symbolStampLineWidth, type ExportInkStroke } from './inkGeometry'
 import { HIGHLIGHT_RGB, paperOps } from './inkPdf'
@@ -333,24 +334,24 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       } catch {
         items = []
       }
-      const spanTexts = items.map((item) => item.str)
-      for (const mark of pageMarks) {
-        const hit = spanIndexesForQuotes(spanTexts, [{ quote: mark.quote, nth: mark.nth }])
-        for (const at of hit) {
-          const item = items[at]
-          if (!item?.str.trim()) continue
-          const [ta, tb, tc, td, te, tf] = item.transform
-          const xl = Math.hypot(ta, tb) || 1
-          const yl = Math.hypot(tc, td) || 1
-          const height = item.height > 0 ? item.height : yl
-          const ux = [ta / xl, tb / xl]
-          const uy = [tc / yl, td / yl]
-          const corner = (along: number, up: number) => `${fmt3(te + ux[0] * along + uy[0] * up)} ${fmt3(tf + ux[1] * along + uy[1] * up)}`
-          if (mark.kind === 'underline') {
-            surface.push(`q ${rgbOperands(MARK_LINE)} RG ${fmt3(Math.max(0.6, height * 0.07))} w ${corner(0, -height * 0.14)} m ${corner(item.width, -height * 0.14)} l S Q`)
-          } else {
-            surface.push(`q /${surface.gs(0.55, 'Multiply')} gs ${rgbOperands(MARK_FILL)} rg ${corner(0, -height * 0.22)} m ${corner(item.width, -height * 0.22)} l ${corner(item.width, height * 0.95)} l ${corner(0, height * 0.95)} l h f Q`)
-          }
+      for (const piece of pdfMarkPieces(items, pageMarks)) {
+        const item = items[piece.item]
+        if (!item?.str.trim()) continue
+        const [ta, tb, tc, td, te, tf] = item.transform
+        const xl = Math.hypot(ta, tb) || 1
+        const yl = Math.hypot(tc, td) || 1
+        const height = item.height > 0 ? item.height : yl
+        const ux = [ta / xl, tb / xl]
+        const uy = [tc / yl, td / yl]
+        const corner = (along: number, up: number) => `${fmt3(te + ux[0] * along + uy[0] * up)} ${fmt3(tf + ux[1] * along + uy[1] * up)}`
+        const left = item.width * piece.start
+        const right = item.width * piece.end
+        const tint = piece.color ? parseInkColor(piece.color) : null
+        if (piece.kind === 'underline') {
+          const line = tint ? tint.map((value) => value * 0.7) as [number, number, number] : MARK_LINE
+          surface.push(`q ${rgbOperands(line)} RG ${fmt3(Math.max(0.6, height * 0.07))} w ${corner(left, -height * 0.14)} m ${corner(right, -height * 0.14)} l S Q`)
+        } else {
+          surface.push(`q /${surface.gs(0.55, 'Multiply')} gs ${rgbOperands(tint ?? MARK_FILL)} rg ${corner(left, -height * 0.22)} m ${corner(right, -height * 0.22)} l ${corner(right, height * 0.95)} l ${corner(left, height * 0.95)} l h f Q`)
         }
       }
     }

@@ -1,0 +1,70 @@
+name: PDF text marks
+
+# Marking text in a PDF note: the exact selected characters (one letter, part of a word, several lines, columns and
+# pages), the colour, overlapping marks, the stored format and what older apps do with it, the exported PDF, the
+# website viewer bundle, and the desktop app under Xvfb with real mouse drags (mark, then select, copy and mark again).
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/lib/pdfTextMarks.ts'
+      - 'fanotes/src/lib/pdfSelectionMarks.ts'
+      - 'fanotes/src/lib/pdfMarkEdit.ts'
+      - 'fanotes/src/lib/pdfMarkGeometry.ts'
+      - 'fanotes/src/lib/pdfMarkErase.ts'
+      - 'fanotes/src/lib/pdfTextSelection.ts'
+      - 'fanotes/src/components/PdfNoteView.tsx'
+      - 'fanotes/src/components/usePdfMarkTools.tsx'
+      - 'fanotes/src/lib/noteExport/pdfNote.ts'
+      - 'fanotes/src/siteViewer/**'
+      - 'fanotes/scripts/check-pdf-mark-exact.mjs'
+      - 'fanotes/scripts/check-pdf-mark-exact-electron.mjs'
+      - 'fanotes/scripts/lib/pdf-mark-*.mjs'
+      - 'fanotes/scripts/fixtures/pdf-marks/**'
+      - '.github/workflows/pdf-text-marks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - run: npx tsc -p tsconfig.app.json --noEmit
+      - name: Exact marks, colour, stored format, older reader, export
+        run: npm run check:pdf-mark-exact
+      - name: Marks of the AI highlighter and the eraser
+        run: |
+          npm run check:pdf-important-marks
+          FANOTES_SKIP_BROWSER=1 node scripts/check-pdf-highlighter-erase.mjs
+      - name: Website viewer bundle is current
+        run: node scripts/build-site-viewer.mjs --check
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Renderer for the desktop part
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Desktop app (real mouse drags)
+        run: npm run check:pdf-mark-exact-electron
