@@ -610,12 +610,14 @@ function* groupingSteps(strokes: Stroke[], indexes: readonly number[], sourceWid
   const boxes = indexes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight))
   let lines = groupPacked(strokes, indexes, sourceWidth, sourceHeight)
   if (drawing) {
-    let lineHeight = typicalLineHeight(lines)
+    let lineHeight = typicalLineHeight(boxes, lines)
     // The lines of a grid can tie all its rows into one tall "line": then measure the writing without them.
     const tall = new Set(farTallerStrokes(boxes, lineHeight))
     if (tall.size) {
       yield
-      lineHeight = Math.min(lineHeight, typicalLineHeight(groupPacked(strokes, indexes.filter((_, at) => !tall.has(at)), sourceWidth, sourceHeight)))
+      const rest = indexes.map((_, at) => at).filter((at) => !tall.has(at))
+      const without = groupPacked(strokes, rest.map((at) => indexes[at]), sourceWidth, sourceHeight)
+      lineHeight = Math.min(lineHeight, typicalLineHeight(rest.map((at) => boxes[at]), without))
     }
     yield
     const figures = new Set(figureStrokes(indexes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)), boxes, lineHeight))

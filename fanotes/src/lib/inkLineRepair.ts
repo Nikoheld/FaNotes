@@ -53,14 +53,18 @@ const enclosing = (boxes: readonly InkBox[], strokes: readonly number[]): LineGr
  * Height of a typical text line of the page. Not the height of a stroke: many writers lift the pen inside a letter, and
  * their strokes say little about the size of the writing.
  */
-export const typicalLineHeight = (lines: readonly LineGroup[]) => {
-  // Counted by strokes: a scrap of a few strokes must not set the scale of the page.
-  const sorted = [...lines].sort((first, second) => (first.maxY - first.minY) - (second.maxY - second.minY))
-  const half = sorted.reduce((sum, line) => sum + line.strokes.length, 0) * 0.4
+export const typicalLineHeight = (boxes: readonly InkBox[], lines: readonly LineGroup[]) => {
+  // Counted by the length of the ink: neither a scrap of a few strokes nor hundreds of dots set the scale of the page. The
+  // few longest strokes count no more than the others, or a drawing would set it.
+  const length = (box: InkBox) => Math.max(width(box), height(box))
+  const cap = quantile(boxes.map(length), 0.9)
+  const weight = (line: LineGroup) => line.strokes.reduce((sum, index) => sum + Math.min(cap, length(boxes[index])), 0)
+  const sorted = lines.map((line) => ({ tall: line.maxY - line.minY, ink: weight(line) })).sort((first, second) => first.tall - second.tall)
+  const half = sorted.reduce((sum, line) => sum + line.ink, 0) * 0.4
   let seen = 0
   for (const line of sorted) {
-    seen += line.strokes.length
-    if (seen >= half) return line.maxY - line.minY
+    seen += line.ink
+    if (seen >= half) return line.tall
   }
   return 0
 }
@@ -522,7 +526,7 @@ const isWordList = (boxes: readonly InkBox[], left: readonly LineGroup[], right:
 }
 
 export const repairInkLines = (boxes: readonly InkBox[], lines: LineGroup[]): LineGroup[] => {
-  const lineHeight = typicalLineHeight(lines)
+  const lineHeight = typicalLineHeight(boxes, lines)
   const split = lines.flatMap((line) => splitStacked(boxes, line, lineHeight))
   const rules = boxes.filter((box) => width(box) >= lineHeight * 4 && height(box) <= width(box) * 0.08)
   return inReadingOrder(boxes, settleMarks(boxes, joinPieces(boxes, split)), rules)
