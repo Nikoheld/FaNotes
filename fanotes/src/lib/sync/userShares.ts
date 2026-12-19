@@ -646,15 +646,21 @@ export class UserShareManager {
   }
 
   /**
-   * False for a file of the share that is not part of what the owner shares now: a share made by an older version also
-   * carried the other notes with the same name (`X.pdf` next to `X.md`). Those stay on the friend's side as they are;
-   * here they are never written over, deleted or removed from the share, so the owner's own `X.pdf` is untouched.
+   * True for a file of the share that is another note with the same name as the shared one: a share made by an older
+   * version also carried `X.pdf` next to `X.md`, and the owner's own `X.pdf` is a different note. Such a file is never
+   * written over the owner's one, never deleted there and never removed from the share when the owner deletes or renames
+   * hers; it stays in the share and on the friend's side. Everything else the friend puts into the share arrives as ever
+   * (conflict copies of the note in all their forms, the "typed aside" copies, new files).
    */
-  private inScope(entry: Opened, rel: string) {
+  private isOtherNote(entry: Opened, rel: string) {
     const root = this.rootFor(entry)
-    if (!root?.family) return true
+    if (!root?.family || rel.includes('/')) return false
     const path = this.pathFor(root.dir, rel)
-    return root.family.has(path) || Boolean(root.logical?.has(path))
+    if (root.family.has(path) || root.logical?.has(path)) return false
+    if (!/\.(md|markdown|pdf|famd|fanote)$/iu.test(rel)) return false
+    const stem = (name: string) => stripNoteExtension(basename(name)).toLowerCase()
+    const stems = new Set([...root.family, ...(root.logical ?? [])].map(stem))
+    return stems.has(stem(rel))
   }
 
   private listLocal(entry: Opened, scan: SyncScanEntry[], maxBytes: number, oversized: string[]): Map<string, SyncScanEntry> {
@@ -731,7 +737,7 @@ export class UserShareManager {
       const base = local.files[remote.id]
       if (base && base.revision >= remote.revision) continue
       if (remote.deleted) {
-        if (base && !this.inScope(entry, base.rel)) continue
+        if (base && this.isOtherNote(entry, base.rel)) continue
         if (base) {
           const path = this.pathFor(dir, base.rel)
           const current = byPath.get(path)
@@ -755,8 +761,9 @@ export class UserShareManager {
       if ('deleted' in download) continue
       const meta = await decryptMeta(entry.keys, remote.id, download.meta)
       if (!relIsSafe(meta.path) || (await fileIdFor(entry.keys, meta.path)) !== remote.id) continue
-      // The owner's other notes with the same name are not this share's: a friend's old copy never overwrites them.
-      if (!this.inScope(entry, meta.path)) continue
+      // The owner's own other note with the same name is not this share's: a friend's old copy never overwrites it
+      // (it stays in the share and on the friend's side). A file with nothing of the owner's at its path arrives.
+      if (this.isOtherNote(entry, meta.path) && byPath.has(this.pathFor(dir, meta.path))) continue
       const plain = await decryptBytes(entry.keys, remote.id, download.blob)
       if (await sha256Hex(plain) !== meta.sha256) throw new Error('Eine geteilte Datei ist beschädigt angekommen.')
       const path = this.pathFor(dir, meta.path)
@@ -864,7 +871,7 @@ export class UserShareManager {
     // A linked folder or drive that is not reachable right now has no files in the scan: that is not a delete.
     const offline = await (this.host!.unavailable?.() ?? Promise.resolve([] as string[])).catch(() => ['']) 
     const unreachable = (path: string) => offline.some((folder) => folder === '' || path === folder || path.startsWith(`${folder}/`))
-    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk) && this.inScope(entry, base.rel) && !unreachable(this.pathFor(dir, base.rel)))
+    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk) && !this.isOtherNote(entry, base.rel) && !unreachable(this.pathFor(dir, base.rel)))
     // Only while other files of the share are still found: a share whose whole source is gone looks the same when the
     // last file was deleted and when the note or folder was renamed, moved or its drive unmounted. A rename is not
     // told apart here, so the recipients keep their copy instead of losing it (nothing is lost; a deleted last

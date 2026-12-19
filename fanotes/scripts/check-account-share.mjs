@@ -623,6 +623,73 @@ try {
     await until(() => ben.shares.getState().shares.length === 0, 'the old-share test share is removed')
   }
 
+  // ── What the friend puts into a note share arrives at the owner as ever: conflict copies in all their forms, "typed aside"
+  // copies and new files. Only the owner's own other note with the same name (X.pdf next to X.md) is never written over. ──
+  {
+    const friendDir = 'Mit mir geteilt/Anna_F/Konf'
+    anna.host.put('Ordner/Konf.md', 'Konf Text')
+    const id = await anna.shares.share({ path: 'Ordner/Konf.md', kind: 'note', username: 'ben.k', permission: 'edit' })
+    await until(() => ben.host.text(`${friendDir}/Konf.md`) === 'Konf Text', 'the note arrives')
+    const copies = {
+      'Konf (Konflikt 2026-12-19 03-49).md': 'Offline-Text des Freundes',
+      'Konf (Konflikt 2026-12-19 03-49 2).md': 'Zweite Kopie',
+      'Konf (Konflikt 2026-12-19 03-49).famd': '{"ink":"kopie"}',
+      'Notizen.txt': 'Neue Datei des Freundes',
+    }
+    for (const [name, text] of Object.entries(copies)) ben.host.put(`${friendDir}/${name}`, text)
+    // The owner has her own PDF with the same name as the note; the friend has an old, different one, and one that the owner has none of.
+    anna.host.put('Ordner/Konf.pdf', 'MEIN PDF')
+    ben.host.put(`${friendDir}/Konf.pdf`, 'ALTES PDF')
+    ben.engine.notifyLocalChange()
+    for (const [name, text] of Object.entries(copies)) await until(() => anna.host.text(`Ordner/${name}`) === text, `${name} arrives at the owner`)
+    await sleep(600)
+    assert.equal(anna.host.text('Ordner/Konf.pdf'), 'MEIN PDF', 'the owner\'s own PDF is never written over')
+    assert.ok(ben.host.text(`${friendDir}/Konf.pdf`) === 'ALTES PDF', 'and the friend keeps theirs')
+    // A friend file with no counterpart on the owner's disk arrives, even with the name of another note.
+    ben.host.put(`${friendDir}/Konf.markdown`, 'Eigene Datei mit dem Namen einer Notiz')
+    ben.engine.notifyLocalChange()
+    await until(() => anna.host.text('Ordner/Konf.markdown') === 'Eigene Datei mit dem Namen einer Notiz', 'a new file with a note name arrives')
+    // Deleting a copy goes both ways, as for any file of the share: the owner after merging it, the friend when it is unchanged.
+    anna.host.files.delete('Ordner/Konf (Konflikt 2026-12-19 03-49).md')
+    anna.engine.notifyLocalChange()
+    await until(() => !ben.host.files.has(`${friendDir}/Konf (Konflikt 2026-12-19 03-49).md`), 'the owner deleting a copy removes it at the friend')
+    ben.host.files.delete(`${friendDir}/Konf (Konflikt 2026-12-19 03-49 2).md`)
+    ben.engine.notifyLocalChange()
+    await until(() => !anna.host.files.has('Ordner/Konf (Konflikt 2026-12-19 03-49 2).md'), 'the friend deleting an unchanged copy removes it at the owner')
+    // The owner converts the note while the friend still edits the old X.md: that text is not lost either.
+    anna.host.files.delete('Ordner/Konf.md')
+    anna.host.put('Ordner/Konf.fanote', new Uint8Array([0x50, 0x4b, 3, 4, 1, 2, 3]))
+    anna.engine.notifyLocalChange()
+    await sleep(1200)
+    assert.ok(ben.host.files.has(`${friendDir}/Konf.md`), 'converting the note does not delete the friend copy')
+    ben.host.put(`${friendDir}/Konf.md`, 'Konf Text, vom Freund bearbeitet')
+    ben.engine.notifyLocalChange()
+    await until(() => [...anna.host.files.keys()].some((path) => path.startsWith('Ordner/') && anna.host.text(path) === 'Konf Text, vom Freund bearbeitet'), 'the friend edit of the old X.md reaches the owner')
+    await anna.shares.remove(id)
+    await until(() => ben.shares.getState().shares.length === 0, 'the conflict-copy test share is removed')
+  }
+
+  // The same for a converted note: its archive is the family, copies of it and its aside copies arrive.
+  {
+    const archive = (text) => new Uint8Array([0x50, 0x4b, 3, 4, ...new TextEncoder().encode(text)])
+    const friendDir = 'Mit mir geteilt/Anna_F/Archiv'
+    anna.host.put('Ordner/Archiv.fanote', archive('Archiv Text'))
+    anna.host.put('Ordner/Archiv.pdf', 'MEIN ANDERES PDF')
+    anna.app.archives.set('Ordner/Archiv.md', 'Ordner/Archiv.fanote')
+    const id = await anna.shares.share({ path: 'Ordner/Archiv.md', archivePath: 'Ordner/Archiv.fanote', kind: 'note', username: 'ben.k', permission: 'edit' })
+    await until(() => ben.host.files.has(`${friendDir}/Archiv.fanote`), 'the archive arrives')
+    ben.host.put(`${friendDir}/Archiv (Konflikt 2026-12-19 03-49).fanote`, archive('Offline des Freundes'))
+    ben.host.put(`${friendDir}/Archiv (Konflikt 2026-12-19 03-49 2).fanote`, archive('Zweite Kopie'))
+    ben.host.put(`${friendDir}/Archiv.pdf`, 'ALTES PDF')
+    ben.engine.notifyLocalChange()
+    await until(() => anna.host.files.has('Ordner/Archiv (Konflikt 2026-12-19 03-49).fanote') && anna.host.files.has('Ordner/Archiv (Konflikt 2026-12-19 03-49 2).fanote'), 'the conflict copies of an archive arrive')
+    await sleep(600)
+    assert.equal(anna.host.text('Ordner/Archiv.pdf'), 'MEIN ANDERES PDF')
+    await anna.shares.remove(id)
+    await until(() => ben.shares.getState().shares.length === 0, 'the archive copy test share is removed')
+    anna.app.archives.clear()
+  }
+
   // ── A linked folder (a drive, a NAS) that is not reachable has no files in the scan: that is not a delete. ──
   {
     anna.host.put('Mappe/a.md', 'Immer da')
