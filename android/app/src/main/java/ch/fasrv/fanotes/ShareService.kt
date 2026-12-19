@@ -116,9 +116,10 @@ internal fun keepTypedUsername(result: ProfileState, current: ProfileState): Pro
 /**
  * The notes below [rootPath]: the note itself, or every Markdown note of the folder, converted ones too. What is
  * sent is the text and the handwriting, never the archive, under the path the note has on every device (`X.md`).
+ * That path is only sent: the note is read from its real file, because an old `X.md` can still lie beside `X.fanote`.
  */
 internal fun shareNotesOf(vault: ch.fasrv.fanotes.vault.VaultIo, store: ch.fasrv.fanotes.vault.NoteStore, rootPath: String, isFolder: Boolean): List<ShareNote> {
-    if (!isFolder) return listOfNotNull(runCatching { shareNoteOf(store, rootPath, rootPath) }.getOrNull())
+    if (!isFolder) return listOfNotNull(runCatching { shareNoteOf(store, ch.fasrv.fanotes.vault.noteFileOf(vault, rootPath), ch.fasrv.fanotes.vault.notePathOutside(vault, rootPath)) }.getOrNull())
     val prefix = rootPath.trim('/') + "/"
     return ch.fasrv.fanotes.vault.markdownNoteFiles(vault, vault.walkFiles().filter { it.path.startsWith(prefix) })
         .sortedBy { it.textPath }
@@ -136,9 +137,14 @@ private fun shareNoteOf(store: ch.fasrv.fanotes.vault.NoteStore, file: String, p
  * Note links and the public profile, on top of the pure code in `ch.fasrv.fanotes.share`. Links are listed in a
  * private preferences file of this device: the server cannot list them (the link id is the capability).
  */
-class ShareService(context: Context, private val graph: AppGraph) {
+class ShareService(
+    context: Context,
+    private val graph: AppGraph,
+    private val transport: ch.fasrv.fanotes.share.ShareTransport = OkHttpShareTransport(),
+    /** How long a burst of saves is collected before a live link is uploaded again. */
+    private val liveDelayMs: Long = 8_000,
+) {
     private val prefs = context.getSharedPreferences("fanotes-share", Context.MODE_PRIVATE)
-    private val transport = OkHttpShareTransport()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val shares = MutableStateFlow(parseShareDirectory(prefs.getString("directory", null)))
@@ -174,15 +180,17 @@ class ShareService(context: Context, private val graph: AppGraph) {
 
     private fun collectNotes(rootPath: String, isFolder: Boolean) = shareNotesOf(graph.vault, graph.store, rootPath, isFolder)
 
+    /** A shared note is its own root, under the path it was sent with. */
+    private fun sentRoot(rootPath: String, isFolder: Boolean, notes: List<ShareNote>) = if (isFolder) rootPath else notes.firstOrNull()?.path ?: rootPath
+
     fun publish(mode: ShareMode) {
         val state = dialog.value ?: return
         if (state.busy) return
         dialog.value = state.copy(busy = true, error = null, created = null)
         scope.launch {
             val next = try {
-                val root = if (state.isFolder) state.rootPath else ch.fasrv.fanotes.vault.notePathOutside(graph.vault, state.rootPath)
-                val notes = collectNotes(root, state.isFolder)
-                val record = publishShare(transport, createShareId(), mode, root, notes, isoNow(), ownerKey = createShareOwnerKey())
+                val notes = collectNotes(state.rootPath, state.isFolder)
+                val record = publishShare(transport, createShareId(), mode, state.rootPath, notes, isoNow(), ownerKey = createShareOwnerKey(), sentRoot = sentRoot(state.rootPath, state.isFolder, notes))
                 saveShares(rememberShare(shares.value, record))
                 state.copy(busy = false, created = record)
             } catch (error: ShareException) {
@@ -232,13 +240,14 @@ class ShareService(context: Context, private val graph: AppGraph) {
         } else {
             path
         }
-        val live = liveSharesFor(shares.value, notePath)
-        for (share in live) {
-            synchronized(liveJobs) {
-                liveJobs[share.id]?.cancel()
-                liveJobs[share.id] = scope.launch {
-                    delay(8_000)
-                    refreshLive(share)
+        scope.launch {
+            for (share in liveSharesFor(shares.value, notePath) { ch.fasrv.fanotes.vault.noteFileOf(graph.vault, it) }) {
+                synchronized(liveJobs) {
+                    liveJobs[share.id]?.cancel()
+                    liveJobs[share.id] = scope.launch {
+                        delay(liveDelayMs)
+                        refreshLive(share)
+                    }
                 }
             }
         }
@@ -248,7 +257,7 @@ class ShareService(context: Context, private val graph: AppGraph) {
         runCatching {
             val notes = collectNotes(share.rootPath, share.kind == "folder")
             if (notes.isEmpty()) return
-            publishShare(transport, share.id, ShareMode.LIVE, share.rootPath, notes, isoNow(), ownerKey = share.ownerKey)
+            publishShare(transport, share.id, ShareMode.LIVE, share.rootPath, notes, isoNow(), ownerKey = share.ownerKey, sentRoot = sentRoot(share.rootPath, share.kind == "folder", notes))
         }.onFailure { error ->
             // 410: the link was stopped on another device. Remember it so the list is honest.
             if (error is ShareException && error.status == 410) saveShares(markShareStopped(shares.value, share.id))

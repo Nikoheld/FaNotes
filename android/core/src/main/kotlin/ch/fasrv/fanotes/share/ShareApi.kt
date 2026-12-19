@@ -413,11 +413,17 @@ fun markShareStopped(shares: List<ShareLinkRecord>, id: String): List<ShareLinkR
     shares.map { if (it.id == id) it.copy(stopped = true) else it }
 
 /** Live links whose root is the saved note, or a folder that contains it. */
-fun liveSharesFor(shares: List<ShareLinkRecord>, notePath: String): List<ShareLinkRecord> {
+fun liveSharesFor(
+    shares: List<ShareLinkRecord>,
+    notePath: String,
+    /** The file a share's root means now ([ch.fasrv.fanotes.vault.noteFileOf]): a link made before the conversion names the old file. */
+    fileOf: (String) -> String = { it },
+): List<ShareLinkRecord> {
     val path = notePath.trim('/')
     return shares.filter { share ->
+        val root = share.rootPath.trim('/')
         !share.stopped && share.mode == ShareMode.LIVE &&
-            (ch.fasrv.fanotes.vault.isSameNoteConverted(share.rootPath.trim('/'), path) || (share.kind == "folder" && path.startsWith(share.rootPath.trim('/') + "/")))
+            (root == path || if (share.kind == "folder") path.startsWith("$root/") else fileOf(root) == path)
     }
 }
 
@@ -431,10 +437,12 @@ fun publishShare(
     now: String,
     origin: String = SHARE_ORIGIN,
     ownerKey: String = "",
+    /** The root as it is sent. The record keeps [rootPath], the file on this device. */
+    sentRoot: String = rootPath,
 ): ShareLinkRecord {
     shareProblem(notes)?.let { throw ShareException(it) }
     val title = if (notes.size == 1) notes[0].title else rootPath.trim('/').substringAfterLast('/')
-    val body = sharePayloadJson(id, mode, rootPath, title, notes, now)
+    val body = sharePayloadJson(id, mode, sentRoot, title, notes, now)
     if (body.toByteArray(Charsets.UTF_8).size > SHARE_MAX_BODY_BYTES) throw ShareException("Die Freigabe ist zu gross.")
     val response = transport.exchange(buildShareUpload(id, body, origin, ownerKey))
     if (response.status !in 200..299) throw ShareException(shareErrorMessage(response.status, response.body), response.status)
@@ -447,7 +455,7 @@ fun publishShare(
         title = title,
         rootPath = rootPath.trim('/'),
         mode = mode,
-        kind = if (notes.size == 1 && notes[0].path == rootPath.trim('/')) "note" else "folder",
+        kind = if (notes.size == 1 && notes[0].path == sentRoot.trim('/')) "note" else "folder",
         createdAt = now,
         ownerKey = key,
     )

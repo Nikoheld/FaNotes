@@ -79,12 +79,28 @@ class NoteEndingsTest {
     }
 
     @Test
-    fun aLiveLinkMadeBeforeTheConversionStillFollowsTheNote() {
-        fun share(root: String, kind: String = "note") = ShareLinkRecord("id", "link", "T", root, ShareMode.LIVE, kind, "2026-12-02T10:00:00.000Z")
-        assertEquals(1, liveSharesFor(listOf(share("Bio/Zelle.md")), "Bio/Zelle.fanote").size)
-        assertEquals(1, liveSharesFor(listOf(share("Bio", "folder")), "Bio/Zelle.fanote").size)
-        assertEquals(0, liveSharesFor(listOf(share("Bio/Zelle.md")), "Bio/Zelle 2.fanote").size)
-        assertEquals(0, liveSharesFor(listOf(share("Bio/Zelle.pdf")), "Bio/Zelle.md").size, "a PDF and a text of one name are two notes")
+    fun aRememberedPathMeansTheConvertedNoteAlsoWhileTheOldFileIsStillThere() {
+        val root = Files.createTempDirectory("remembered")
+        fun archive(name: String) = Files.write(root.resolve("$name.fanote"), newMarkdownFanote(name, "neu\n".toByteArray(), FanoteTestVault.generator, "2026-12-02T10:00:00.000Z"))
+        archive("Zelle"); archive("Text")
+        for (old in listOf("Zelle.md", "Text.pdf", "Alt.md")) Files.writeString(root.resolve(old), "alt\n")
+        val io = DirectoryVault(root)
+        assertEquals("Zelle.fanote", noteFileOf(io, "Zelle.md"))
+        assertEquals("Zelle.fanote", noteFileOf(io, "Zelle.fanote"))
+        assertEquals("Text.pdf", noteFileOf(io, "Text.pdf"), "a PDF beside a converted text is another note")
+        assertEquals("Alt.md", noteFileOf(io, "Alt.md"))
+        assertEquals("Fehlt.md", noteFileOf(io, "Fehlt.md"))
+        fun share(path: String, kind: String = "note") = ShareLinkRecord("id", "link", "T", path, ShareMode.LIVE, kind, "2026-12-02T10:00:00.000Z")
+        fun follows(share: ShareLinkRecord, saved: String) = liveSharesFor(listOf(share), saved) { noteFileOf(io, it) }.isNotEmpty()
+        assertTrue(follows(share("Zelle.md"), "Zelle.fanote"))
+        assertTrue(follows(share("Zelle.fanote"), "Zelle.fanote"))
+        assertTrue(follows(share("Bio", "folder"), "Bio/Zelle.fanote"))
+        assertFalse(follows(share("Zelle.md"), "Zelle 2.fanote"))
+        assertFalse(follows(share("Text.pdf"), "Text.fanote"))
+        // `Mix.md` was converted under another name because `Mix.fanote` is the PDF: the alias decides, not the name.
+        val mixed = FanoteTestVault.build()
+        check(FanoteMigration(DirectoryVault(mixed), Files.createTempDirectory("mig").toFile(), FanoteTestVault.generator, now = { 1_765_000_000_000L }).run().finished)
+        assertEquals("Mix (2).fanote", noteFileOf(DirectoryVault(mixed), "Mix.md"))
     }
 
     /** A list of note endings of its own is how converted notes were forgotten in eight places. */

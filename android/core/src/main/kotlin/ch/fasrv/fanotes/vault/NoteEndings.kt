@@ -24,9 +24,17 @@ fun withoutNoteEnding(path: String): String = path.dropLast(noteEndingOf(path).l
 
 fun isMarkdownFile(path: String): Boolean = noteEndingOf(path) in MARKDOWN_ENDINGS
 
-/** Whether [left] and [right] are one note in two forms: `A/X.md` before and `A/X.fanote` after the conversion. */
-fun isSameNoteConverted(left: String, right: String): Boolean =
-    left == right || ((isFanotePath(left) || isFanotePath(right)) && withoutNoteEnding(left) == withoutNoteEnding(right))
+/**
+ * The file that holds the note a remembered path means (a shared link, a note linked to a scene). `X.md` is the
+ * converted note of that name once there is one, also while an old `X.md` still lies beside it, as in
+ * [markdownNoteFiles]. Any other path stays what it is; [NoteStore.readNote] finds its archive when the file is gone.
+ */
+fun noteFileOf(io: VaultIo, path: String): String {
+    if (!isMarkdownFile(path)) return path
+    convertedPathOf(io, path)?.let { return it }
+    val converted = fanoteTwinOf(path)
+    return if (io.exists(converted) && readFanoteParts(io, converted, 0)?.kind == FanoteKind.MARKDOWN) converted else path
+}
 
 /**
  * A Markdown note of the vault. [path] is the file. [textPath] is the path the note has outside this device's files (a
@@ -54,7 +62,10 @@ fun markdownNoteFiles(io: VaultIo, files: List<VaultEntry> = io.walkFiles()): Li
     return byTextPath.values.toList()
 }
 
-/** The path [path] has outside this device's files: a converted note keeps the name its text or PDF file had. */
+/**
+ * The path [path] has outside this device's files: a converted note keeps the name its text or PDF file had. Only for
+ * what is sent: an old file of that name may still exist, so never read the note by it.
+ */
 fun notePathOutside(io: VaultIo, path: String): String {
     if (!isFanotePath(path)) return path
     val parts = readFanoteParts(io, path, 0) ?: return path

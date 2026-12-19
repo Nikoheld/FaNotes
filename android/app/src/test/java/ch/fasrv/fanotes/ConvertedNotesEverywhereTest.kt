@@ -83,4 +83,56 @@ class ConvertedNotesEverywhereTest {
             (0 until listed.length()).map { listed.getJSONObject(it).getString("path") to listed.getJSONObject(it).getString("name") }.filter { it.first.startsWith("Mathe/") }.toSet())
         assertEquals("# Algebra\n\nx + 1\n", JSONObject(bridge.readFile("Mathe/Algebra.md")).getString("value"))
     }
+
+    /** What the server would get; every request succeeds and nothing leaves the test. */
+    private class Sent : ch.fasrv.fanotes.share.ShareTransport {
+        val uploads = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
+        override fun exchange(request: ch.fasrv.fanotes.share.ShareHttpRequest): ch.fasrv.fanotes.share.ShareHttpResponse {
+            if (request.method == "PUT") uploads += JSONObject(request.body)
+            return ch.fasrv.fanotes.share.ShareHttpResponse(200, "{}")
+        }
+    }
+
+    private fun JSONObject.only() = getJSONArray("notes").let { assertEquals(1, it.length()); it.getJSONObject(0) }
+
+    /** An old `X.md` can lie beside `X.fanote`: every way of sharing the one note sends the converted note's text. */
+    @Test
+    fun aSharedNoteSendsTheConvertedTextWhileTheOldFileIsStillThere() {
+        val model = started()
+        val old = java.io.File(graph.defaultRoot, "Mathe/Algebra.md").apply { writeText("# ein alter Stand\n") }
+        // The app's own service reads the stored list once: before this test's links are in it, so it never uploads them.
+        assertTrue(graph.shares.shares.value.isEmpty())
+        val sent = Sent()
+        val service = ShareService(app, graph, sent, liveDelayMs = 50)
+        for (mode in listOf(ch.fasrv.fanotes.share.ShareMode.COPY, ch.fasrv.fanotes.share.ShareMode.LIVE)) {
+            val before = sent.uploads.size
+            service.openDialog("Mathe/Algebra.fanote")
+            service.publish(mode)
+            settle("a new $mode") { service.dialog.value?.created != null }
+            val upload = sent.uploads.drop(before).single()
+            assertEquals("Mathe/Algebra.md", upload.only().getString("path"))
+            assertEquals("Mathe/Algebra.md", upload.getString("rootPath"))
+            assertEquals("note", upload.getString("kind"))
+            assertEquals("# Algebra\n\nx + 1\n", upload.only().getString("content"))
+            assertEquals("the record keeps the real file", "Mathe/Algebra.fanote", service.shares.value.first { it.mode == mode }.rootPath)
+        }
+        // A link from before the conversion knows only the old name.
+        val live = service.shares.value.first { it.mode == ch.fasrv.fanotes.share.ShareMode.LIVE }
+        service.shares.value = service.shares.value + live.copy(id = ch.fasrv.fanotes.share.createShareId(), rootPath = "Mathe/Algebra.md")
+        // The note is open and its edit is saved, but only in the working copy: the archive still holds the text before it.
+        val note = graph.store.readNote("Mathe/Algebra.fanote")
+        graph.store.save(note, note.document, "# Algebra\n\nx + 2\n")
+        val archived = ch.fasrv.fanotes.fanote.openFanote(java.io.File(graph.defaultRoot, "Mathe/Algebra.fanote").readBytes()).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD)
+        assertTrue("not packed yet", archived.contains("x + 1"))
+        val before = sent.uploads.size
+        service.noteSaved("Mathe/Algebra.fanote")
+        settle("both live links") { sent.uploads.size == before + 2 }
+        for (upload in sent.uploads.drop(before)) {
+            assertEquals("Mathe/Algebra.md", upload.only().getString("path"))
+            assertEquals("note", upload.getString("kind"))
+            assertEquals("# Algebra\n\nx + 2\n", upload.only().getString("content"))
+        }
+        assertEquals("# ein alter Stand\n", old.readText())
+        assertTrue(model.tree.value.isNotEmpty())
+    }
 }
