@@ -157,6 +157,13 @@ const writeNewFile = async (target, data, { sync = false } = {}) => {
 }
 
 /** Puts `data` at `target` through a synced temp file: a crash or a power cut leaves the old file or the new one. */
+/**
+ * Whether a file of the running app is not the one its stamp is from. An inode can be used again and the clock can be set
+ * back, so the size and an older time count as well; 2 s are left for file systems that round the time.
+ */
+const writtenSince = (stamp, file) => !file || file.ino !== stamp.ino || file.size !== stamp.size
+  || file.mtimeMs > stamp.mtimeMs || file.mtimeMs < stamp.mtimeMs - 2_000
+
 const writeDurable = async (target, data) => {
   const temporary = path.join(path.dirname(target), ownTempName())
   try {
@@ -606,7 +613,7 @@ class FanoteSessions {
     }
     // Saved or removed: no power cut can damage it any more, and it is never judged by what was unpacked. That is
     // written down at once (once for every file). saveEntry and removeEntry already did so; this catches every other writer.
-    const forgotten = this.forgetUnpacked(session, (name, stamp) => state.get(name)?.ino !== stamp.ino || state.get(name).mtimeMs > stamp.mtimeMs)
+    const forgotten = this.forgetUnpacked(session, (name, stamp) => writtenSince(stamp, state.get(name)))
     session.lastEditAt = this.now()
     session.fileState = fileStateObject(state)
     // Only the change from clean to dirty has to reach the disk at once (a crash then finds the unpacked edits). Further

@@ -350,6 +350,20 @@ await test('a clock set back and a reused inode: shortened text stays shortened'
   assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
 })
 
+await test('the same, noticed only with the mark of the edit', async () => {
+  const a = await opened({ [MD]: utf8(LONG_TEXT) }, 'markdown')
+  const info = await fsp.stat(a.entry(MD))
+  // The same inode with an older time, as two quick saves after the clock was set back can leave it.
+  {
+    await fsp.truncate(a.entry(MD), 5_000)
+    await fsp.utimes(a.entry(MD), info.mtimeMs / 1000 - 3_600, info.mtimeMs / 1000 - 3_600)
+  }
+  await a.sessions.markEdited(a.file)
+  await a.restart().recoverAll()
+  assert.equal((await hashes(a.file))[MD], sha(utf8(LONG_TEXT.slice(0, 5_000))))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
 await test('a picture taken from the other side in a save, then zeroed by a power cut: it comes back', async () => {
   const a = await opened()
   const newer = { ...CONTENT, [PICTURE]: new Uint8Array(randomBytes(9_000)) }
