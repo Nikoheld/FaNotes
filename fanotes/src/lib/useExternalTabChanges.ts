@@ -113,6 +113,8 @@ type Job = {
   change: NormalizedVaultChange | null
   /** Signatures of the open notes the change removed, taken from the tree as it was before. */
   before: Map<string, FileSignature>
+  /** Only what the files hold is asked; one that is not there may be on its way to a new name, which the watcher reports. */
+  presentOnly?: boolean
 }
 type TreeSnapshot = { present: Set<string>; signatures: Map<string, FileSignature> }
 
@@ -146,6 +148,10 @@ const snapshotTree = async (): Promise<TreeSnapshot | null> => {
     return null
   }
 }
+
+/** How long the watcher and the app's own rename, move or trash get before a vanished note is looked at. */
+const TREE_SETTLE_MS = 2000
+const pathsIn = (entries: VaultEntry[]): string[] => entries.flatMap((entry) => (entry.kind === 'folder' ? pathsIn(entry.children ?? []) : [entry.relativePath]))
 
 const signaturesIn = (entries: VaultEntry[], wanted: ReadonlySet<string>) => {
   const found = new Map<string, FileSignature>()
@@ -361,7 +367,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
         if (snapshot && !snapshot.present.has(path)) reads.set(path, { exists: false })
         continue
       }
-      reads.set(path, await readDisk(path))
+      const disk = await readDisk(path)
+      if (job.presentOnly && disk && !disk.exists) continue
+      reads.set(path, disk)
     }
     if (session !== d.vaultSessionGenerationRef.current) return
     const vanished = [...reads.values()].some((disk) => disk && !disk.exists)
@@ -391,6 +399,53 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       const before = gone.size ? signaturesIn(d.treeRef.current, gone) : new Map<string, FileSignature>()
       void enqueue({ change, before })
     })
+  }, [enqueue])
+
+  /**
+   * The tree the app shows now. Its own refresh becomes the watcher's baseline, so a change made outside in the second
+   * before it is never reported. A tab notices when the window gets the focus; a note in a window of its own is looked
+   * at here, once the app's own moves and the watcher are through (then there is usually nothing left to do).
+   */
+  const shownTreeRef = useRef<VaultEntry[]>([])
+  /** The file of each such note as it was when it was last looked at. */
+  const lookedAtRef = useRef(new Map<string, string>())
+  const lookPendingRef = useRef(false)
+  const treeShown = useCallback((tree: VaultEntry[]) => {
+    const earlier = shownTreeRef.current
+    shownTreeRef.current = tree
+    const openPaths = () => depsRef.current.tabsRef.current.filter((tab) => tab.popout && !isExternalNotePath(tab.path)).map((tab) => tab.path)
+    const open = openPaths()
+    for (const path of lookedAtRef.current.keys()) if (!open.includes(path)) lookedAtRef.current.delete(path)
+    if (!open.length || !earlier.length || !tree.length) return
+    const session = depsRef.current.vaultSessionGenerationRef.current
+    const signatures = signaturesIn(tree, new Set(open))
+    let changed = false
+    for (const [path, { modifiedAt, size }] of signatures) {
+      const signature = `${modifiedAt} ${size}`
+      changed ||= lookedAtRef.current.get(path) !== signature
+      lookedAtRef.current.set(path, signature)
+    }
+    // Saves of this app change the file too; the check knows them, and one look covers all until then.
+    if (changed && !lookPendingRef.current) {
+      lookPendingRef.current = true
+      window.setTimeout(() => {
+        lookPendingRef.current = false
+        const paths = session === depsRef.current.vaultSessionGenerationRef.current ? openPaths() : []
+        if (paths.length) void enqueue({ change: normalizeVaultChange({ added: [], removed: [], changed: paths }), before: new Map(), presentOnly: true })
+      }, TREE_SETTLE_MS)
+    }
+    const known = new Set(pathsIn(earlier))
+    const gone = new Set(open.filter((path) => known.has(path) && !signatures.has(path)))
+    if (!gone.size) return
+    const before = signaturesIn(earlier, gone)
+    const added = pathsIn(tree).filter((path) => !known.has(path))
+    window.setTimeout(() => {
+      if (session !== depsRef.current.vaultSessionGenerationRef.current) return
+      // Only a note that still points to the path that went away: one that moved on (and maybe moved again since) is the watcher's.
+      const paths = new Set(depsRef.current.tabsRef.current.map((tab) => tab.path))
+      const removed = [...gone].filter((path) => paths.has(path))
+      if (removed.length) void enqueue({ change: normalizeVaultChange({ added: added.filter((path) => !paths.has(path)), removed, changed: [] }), before })
+    }, TREE_SETTLE_MS)
   }, [enqueue])
 
   // Back in the window: the watcher may still be a second behind, and the first keystroke must not save over an outside edit.
@@ -605,5 +660,5 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     runJobRef.current({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map() }).catch(() => undefined)
   ), [])
 
-  return { busyPath, checkPath, settlePath, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }
+  return { busyPath, checkPath, settlePath, treeShown, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }
 }
