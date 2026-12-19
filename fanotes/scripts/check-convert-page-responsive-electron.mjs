@@ -226,9 +226,11 @@ try {
   await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
   const readAgain = await waitForText(back)
   const pickAt = async (index, before) => {
-    const other = page.locator('.lw-token').filter({ has: page.locator('.lw-token-alternatives') }).nth(index).locator('.lw-token-alternatives button:not(.is-active)').first()
+    const token = page.locator('.lw-token').filter({ has: page.locator('.lw-token-alternatives') }).nth(index)
+    await token.hover() // the other readings open under the character
+    const other = token.locator('.lw-token-alternatives button:not(.is-active)').first()
     const char = await other.innerText()
-    await other.click()
+    await other.click({ timeout: 10_000 })
     return { char, text: await waitForText(before) }
   }
   const differences = (a, b) => { const [x, y] = [[...a], [...b]]; return x.length === y.length ? x.filter((char, at) => char !== y[at]).length : -1 }
@@ -279,8 +281,8 @@ try {
   const during = await page.evaluate(() => window.__strokeEnd)
   await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 60_000 })
   await sleep(1500)
-  const left = { during, text: await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? ''), row: await note.count() }
-  check('a pen stroke while the words are read too leaves the card empty', left.during && left.text === '' && left.row === 0, JSON.stringify(left))
+  const emptied = { during, text: await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? ''), row: await note.count() }
+  check('a pen stroke while the words are read too leaves the card empty', emptied.during && emptied.text === '' && emptied.row === 0, JSON.stringify(emptied))
   for (let tries = 0; tries < 50 && parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length !== JSON.parse(inkBefore).length + 1; tries += 1) await sleep(200)
   check('and the stroke is on the page', parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length === JSON.parse(inkBefore).length + 1)
   }
