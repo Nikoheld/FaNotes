@@ -19,6 +19,7 @@ const {
   pdfPageCenterInViewport,
   pdfPageScrollIntoViewBlock,
   pdfStartBlockCamera,
+  SHEET_TOP_MARGIN,
 } = await server.ssrLoadModule('/src/lib/pdfOpenCamera.ts')
 
 const paperSource = readFileSync(join(root, 'src/components/PaperView.tsx'), 'utf8')
@@ -68,6 +69,14 @@ const runOnce = () => {
     clientHeight: 700,
   }), null, 'an already-scrolled sheet must keep the user camera')
 
+  // A written sheet opens at its top, with a little space above it; one that fits into the view stays centred.
+  const sheet = { scrollLeft: 0, scrollTop: 0, scrollWidth: 900 + SCROLL_ROOM * 2, scrollHeight: 2400 + SCROLL_ROOM * 2, clientWidth: 1200, clientHeight: 700, pageWidth: 900, pageHeight: 2400, room: SCROLL_ROOM }
+  const written = pdfOpenCameraFromScroller({ ...sheet, fromTop: true })
+  assert.equal(written.y, SCROLL_ROOM - SHEET_TOP_MARGIN)
+  assert.equal(written.x, tallFromWidthOnly.x)
+  const short = { ...sheet, pageHeight: 500, scrollHeight: 500 + SCROLL_ROOM * 2 }
+  assert.deepEqual(pdfOpenCameraFromScroller({ ...short, fromTop: true }), pdfOpenCameraFromScroller(short))
+  assert.match(paperSource, /fromTop: !paper\?\.classList\.contains\('is-pdf-note'\)/)
   assert.match(paperSource, /pdfOpenCameraFromScroller\(/)
   assert.match(paperSource, /scrollHeight/)
   assert.match(pdfSource, /pdfPageScrollIntoViewBlock\('center'\)/)

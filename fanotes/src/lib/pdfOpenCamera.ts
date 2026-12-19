@@ -62,7 +62,12 @@ export type PdfOpenScrollerInput = {
   pageWidth: number
   pageHeight: number
   room?: number
+  /** A written sheet opens at its first line; a PDF with its page centre in view. */
+  fromTop?: boolean
 }
+
+/** Space kept above a sheet that opens at its top. */
+export const SHEET_TOP_MARGIN = 24
 
 /**
  * First paint at the extra-room origin. Tall pages overflow vertically only,
@@ -83,13 +88,17 @@ export const pdfOpenCameraFromScroller = (input: PdfOpenScrollerInput): PdfOpenC
     viewHeight: input.clientHeight,
     room,
   })
-  return pdfOpenCamera({
+  const centered = pdfOpenCamera({
     pageWidth: input.pageWidth,
     pageHeight: input.pageHeight,
     viewWidth: input.clientWidth,
     viewHeight: input.clientHeight,
     room,
   })
+  // A sheet that fits into the view stays centred: its top is in view anyway.
+  return input.fromTop && input.pageHeight + SHEET_TOP_MARGIN * 2 > input.clientHeight
+    ? { ...centered, y: Math.max(0, room - SHEET_TOP_MARGIN) }
+    : centered
 }
 
 export const pdfPageCenterInViewport = (
