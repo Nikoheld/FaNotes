@@ -139,6 +139,7 @@ private fun dispatch(work: DeskWork, id: String, extras: CommandExtras): DeskWor
     "worksheet" -> work.copy(platform = "worksheet", overlays = work.overlays + "worksheet", message = null)
     "onenote-import" -> importOneNote(work, extras)
     "ai-assistant" -> work.copy(overlays = work.overlays + "ai", message = null)
+    "ai-select-area" -> work.copy(destination = "notes", overlays = work.overlays + "ai-area", message = null)
     "glyphenwerk" -> openGlyphenWerk(work, extras)
     "overview" -> work.copy(destination = "overview", message = null)
     "study" -> work.copy(destination = "study", message = null)

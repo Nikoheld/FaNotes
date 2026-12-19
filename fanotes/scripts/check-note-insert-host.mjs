@@ -6,14 +6,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { PDF, PNG, companion, createTestHost, encode, famd, ink, store, toLf, worksheetJson, writeArchive } from './lib/note-insert-host.mjs'
 
 const require = createRequire(import.meta.url)
-const store = require('../electron/fanote-store.cjs')
-const famd = require('../electron/famd.cjs')
-const { createFileWriteCoordinator } = require('../electron/file-write-coordinator.cjs')
-const { createWorksheetValidation } = require('../electron/worksheet-document.cjs')
-const { stripBom, toLf } = require('../electron/line-endings.cjs')
-const { composeMarkdownSave } = require('../electron/markdown-save.cjs')
 const { createNoteInsert } = require('../electron/note-insert/host.cjs')
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-note-insert-'))
@@ -22,61 +17,20 @@ const outside = path.join(root, 'outside')
 fs.mkdirSync(vault); fs.mkdirSync(outside)
 let count = 0
 const check = async (name, run) => { await run(); count += 1; console.log(`ok - ${name}`) }
-const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
-const PDF = (text) => Buffer.from(`%PDF-1.4\n% ${text}\n%%EOF\n`)
-const formats = new Map([['.png', { kind: 'image', mimeType: 'image/png', maxBytes: 1 << 20 }], ['.pdf', { kind: 'pdf', mimeType: 'application/pdf', maxBytes: 1 << 20 }], ['.html', { kind: 'html', mimeType: 'text/html', maxBytes: 1 << 20 }]])
-const { validateWorksheetBytes, validateWorksheetDocument } = createWorksheetValidation({ formats, internalDirectory: '.fanotes', legacyInternalDirectory: '.old' })
-const { queueFileWrite, queueLogicalFileWrite } = createFileWriteCoordinator()
-const at = (...parts) => path.join(vault, ...parts)
-const worksheetsDirectory = at('.fanotes', 'worksheets')
-fs.mkdirSync(worksheetsDirectory, { recursive: true })
-fs.mkdirSync(at('.fanotes', 'assets'))
 /** The n-th write from now on that fails (a full disk). */
 let failIn = 0
-const journal = new Map()
-const atomicWrite = async (target, data) => {
+const gate = async (_target, operation) => {
   if (failIn && (failIn -= 1) === 0) throw Object.assign(new Error('no space'), { code: 'ENOSPC' })
-  fs.mkdirSync(path.dirname(target), { recursive: true })
-  fs.writeFileSync(target, data)
+  return operation()
 }
-const host = {
-  ready: async () => {}, internalDirectory: '.fanotes', worksheetFormats: formats, pickFile: async () => null, vaultNoteFor: async () => null,
-  vaultRoot: async () => vault,
-  assertNotePath: (value) => { if (typeof value !== 'string' || value.split('/').includes('..') || path.isAbsolute(value)) throw new Error('bad path'); return value },
-  resolveVaultPath: async (relative, { allowMissing } = {}) => { const target = at(relative); if (!allowMissing) fs.lstatSync(target); return { root: vault, target } },
-  companionNotePath: famd.companionNotePath, worksheetIdsFromMarkdown: famd.worksheetIdsFromMarkdown, stripFamdPayload: famd.stripFamdPayload,
-  pdfSideFileFor: async (_root, notePath) => ({ target: at('.fanotes', 'pdf-side', `${notePath}.famd`), archived: false }),
-  ensurePdfSideDirectory: async () => {}, worksheetsDirectoryFor: async () => ({ worksheetsDirectory }),
-  validateWorksheetBytes, validateWorksheetDocument, atomicWrite, queueFileWrite, toLf, stripBom, composeMarkdownSave,
-  queueLogicalFileWrite: (notePath, operation) => queueLogicalFileWrite(vault, 1, notePath, operation),
-  readRegularFile: async (target) => fs.readFileSync(target),
-  snapshotNoteHistory: async () => {}, invalidateFamdCompanion: () => {}, rememberNoteWrite: () => {},
-  emptyCompanion: (text) => famd.serializeFamd(text, famd.emptyFamdPayload(), 'v1'),
-  ensureInternalAssetsDirectory: async () => ({ root: vault, assetsDirectory: at('.fanotes', 'assets') }),
-  writeNewWorksheet: async ({ document, extension, source }) => {
-    const now = new Date().toISOString()
-    const format = formats.get(extension)
-    const checked = validateWorksheetDocument({ ...document, schemaVersion: 1, kind: format.kind, mimeType: format.mimeType, createdAt: now, updatedAt: now, sourceRelativePath: `.fanotes/worksheets/${document.id}${extension}`, dataRelativePath: `.fanotes/worksheets/${document.id}.json` }, document.id)
-    await atomicWrite(path.join(worksheetsDirectory, `${document.id}${extension}`), source)
-    await atomicWrite(path.join(worksheetsDirectory, `${document.id}.json`), JSON.stringify(checked))
-  },
-  deleteWorksheetFiles: async (id) => { for (const name of fs.readdirSync(worksheetsDirectory)) if (name.startsWith(`${id}.`)) fs.rmSync(path.join(worksheetsDirectory, name)) },
-  journalWorksheet: async (op, id) => { if (op === 'add') journal.set(id, true); else journal.delete(id) },
-}
+const profile = path.join(root, 'profile')
+const { at, host, journal, worksheetsDirectory } = createTestHost({ vault, profile, gate })
+const journaled = async () => (await journal.read()).length
 const inserts = createNoteInsert(host)
 const sender = { isDestroyed: () => false, send: () => {} }
 const codeOf = async (promise) => promise.then(() => null, (error) => error.insertCode ?? `unexpected: ${error.stack}`)
 
-const ink = (points) => ({ schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, searchTranscript: '', strokes: [{ baseWidth: 4, color: '#112233', points: points.map(([x, y], t) => ({ x: x / 900, y: y / 1273, pressure: 0.5, t })) }] })
-const companion = (body, payload) => famd.serializeFamd(body, { ...famd.emptyFamdPayload(), ...payload }, 'v1')
-const worksheetJson = (id, extension = '.png') => JSON.stringify({ schemaVersion: 1, id, title: 'Bild', kind: 'image', mimeType: 'image/png', sourceRelativePath: `.fanotes/worksheets/${id}${extension}`, dataRelativePath: `.fanotes/worksheets/${id}.json`, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', textBoxes: [], highlights: [], placement: { x: 0.1, y: 0.3, width: 0.3 }, aspect: 1 })
-const encode = (value) => new TextEncoder().encode(value)
-const archive = async (name, kind, entries, extra = {}) => {
-  const { bytes } = await store.core.writeFanote({ kind, title: name, created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: store.generatorFor('1.0.0', 'linux'), entries: { ...entries, 'preview.pdf': store.placeholderPreviewPdf() }, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE }, ...extra })
-  const file = path.join(outside, `${name}.fanote`)
-  fs.writeFileSync(file, bytes)
-  return file
-}
+const archive = (name, kind, entries, extra) => writeArchive(path.join(outside, `${name}.fanote`), kind, entries, extra)
 const SOURCE_BODY = '# Quelle\n\n![Bild](assets/skizze.png)\n\n<!-- fanotes-worksheet:pic -->\n'
 const sourceEntries = () => ({ 'note.md': encode(SOURCE_BODY), 'note.famd': encode(companion(SOURCE_BODY, { ink: ink([[100, 100], [200, 180]]), worksheets: ['pic'] })), 'pictures/pic.json': encode(worksheetJson('pic')), 'pictures/pic.png': new Uint8Array(PNG), 'assets/skizze.png': new Uint8Array(PNG) })
 const geometry = { pane: 900, sheetHeight: 1273, lineHeight: 27.52, textBottom: 106, contentBottom: 500 }
@@ -125,11 +79,11 @@ try {
     await inserts.change(first.stepId, 'undo')
     assert.equal(fs.readFileSync(at('Ziel.md'), 'utf8'), TARGET)
     assert.equal(famd.parseFamd(fs.readFileSync(at('Ziel.famd'), 'utf8')).payload.ink.strokes.length, 1)
-    assert.equal(journal.size, 1, 'the picture is deleted at the next start if this one crashes')
+    assert.equal(await journaled(), 1, 'the picture is deleted at the next start if this one crashes')
     assert.equal(fs.readdirSync(worksheetsDirectory).length, 2, 'but stays for the redo')
     await inserts.change(first.stepId, 'redo')
     assert.equal(fs.readFileSync(at('Ziel.md'), 'utf8').replace(/fanotes-ink:[a-z0-9-]+/u, ''), after.replace(/fanotes-ink:[a-z0-9-]+/u, ''))
-    assert.equal(journal.size, 0)
+    assert.equal(await journaled(), 0)
     assert.equal(await codeOf(inserts.change(first.stepId, 'redo')), 'step-gone')
     await inserts.change(first.stepId, 'undo')
     await inserts.forget([first.stepId])
@@ -197,6 +151,27 @@ try {
     assert.equal(await codeOf(insert(good, { maxBytes: 100 })), 'too-large')
     assert.deepEqual(snapshot(), before)
   })
+  await check('pictures the text links to count for the size limit too', async () => {
+    writeTarget()
+    const entries = sourceEntries()
+    entries['assets/skizze.png'] = new Uint8Array(Buffer.concat([PNG, Buffer.alloc(600_000)]))
+    const heavy = await archive('Schwer', 'markdown', entries)
+    const before = snapshot()
+    assert.equal(await codeOf(insert(heavy, { maxBytes: 500_000 })), 'too-large')
+    assert.deepEqual(snapshot(), before)
+    await insert(heavy, { maxBytes: 700_000 })
+  })
+  await check('a redo whose picture is gone is refused and changes nothing', async () => {
+    for (const gone of [(step) => path.join(worksheetsDirectory, `${step.info.worksheetIds[0]}.png`), () => { const folder = at('.fanotes', 'assets', 'inserted'); return path.join(folder, fs.readdirSync(folder).find((name) => fs.readFileSync(path.join(folder, name)).equals(PNG))) }]) {
+      writeTarget()
+      const step = await insert(good)
+      await inserts.change(step.stepId, 'undo')
+      fs.rmSync(gone(step))
+      const before = snapshot()
+      assert.equal(await codeOf(inserts.change(step.stepId, 'redo')), 'step-gone')
+      assert.deepEqual(snapshot(), before)
+    }
+  })
   await check('a note that changed since it was measured is not written; ink that arrived meanwhile stays', async () => {
     writeTarget()
     fs.writeFileSync(at('Ziel.md'), 'anders\n')
@@ -212,6 +187,34 @@ try {
     const result = await insert({ notePath: 'Ziel.md' })
     assert.equal((result.text.match(/Ziel/gu) ?? []).length, 2)
     assert.equal(famd.parseFamd(fs.readFileSync(at('Ziel.famd'), 'utf8')).payload.ink.strokes.length, 2)
+  })
+  await check('a typed note with ink in one archive, as the note and as the source, with its ink beside it or inside', async () => {
+    for (const inkInside of [false, true]) {
+      const base = path.join(root, `archiv-${inkInside}`)
+      fs.mkdirSync(path.join(base, 'vault'), { recursive: true })
+      const app = createTestHost({ vault: path.join(base, 'vault'), profile: path.join(base, 'profile'), inkInside })
+      const own = createNoteInsert(app.host)
+      await writeArchive(app.at('Ziel.fanote'), 'markdown', { 'note.md': encode('Ziel\n\nText\n'), 'note.famd': encode(companion('Ziel\n\nText\n', { ink: ink([[50, 50], [60, 480]]) })) })
+      await writeArchive(app.at('Quelle.fanote'), 'markdown', sourceEntries())
+      const main = async (name) => (await app.host.resolveVaultPath(name)).target
+      const inkFile = async () => (inkInside ? path.join(path.dirname(await main('Ziel.md')), 'note.famd') : app.at('Ziel.famd'))
+      const inArchive = async () => fs.readFileSync(path.join(path.dirname(await main('Ziel.md')), 'note.famd'))
+      const sourceFiles = [await main('Quelle.md'), path.join(path.dirname(await main('Quelle.md')), 'note.famd')].map((file) => [file, fs.readFileSync(file)])
+      const before = await inArchive()
+      const source = await own.open({ notePath: 'Quelle.md' })
+      const { stepId, text } = await own.apply({ sessionId: source.sessionId, notePath: 'Ziel.md', text: 'Ziel\n\nText\n', options: { mode: 'note', geometry } }, sender)
+      own.close(source.sessionId)
+      assert.equal(fs.readFileSync(await main('Ziel.md'), 'utf8').trimEnd(), text.trimEnd())
+      const strokes = () => inkFile().then((file) => famd.parseFamd(fs.readFileSync(file, 'utf8')).payload.ink?.strokes.length ?? 0)
+      // Beside it: the note is shown without the archive's own ink, so only the source's is there. Inside: both.
+      assert.equal(await strokes(), inkInside ? 2 : 1, 'the source brings its ink')
+      if (!inkInside) assert.deepEqual(await inArchive(), before, 'what the archive holds is not touched')
+      for (const [file, bytes] of sourceFiles) assert.deepEqual(fs.readFileSync(file), bytes)
+      await own.change(stepId, 'undo')
+      assert.equal(await strokes(), inkInside ? 1 : 0)
+      assert.equal(fs.readFileSync(await main('Ziel.md'), 'utf8'), 'Ziel\n\nText\n')
+      app.archives.stop()
+    }
   })
   await check('cancelling before the write leaves the note untouched', async () => {
     writeTarget()
