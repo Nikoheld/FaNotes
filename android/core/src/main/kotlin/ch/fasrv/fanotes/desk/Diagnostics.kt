@@ -82,7 +82,7 @@ private val SCRUB_STEPS: List<Pair<Regex, (MatchResult) -> String>> = listOf(
     rx("(?:[A-Za-z]:[\\\\/]|\\\\\\\\[^$S\\\\]+\\\\|/(?:home|Users|mnt|media|srv|var|tmp|root|opt|run|Volumes|storage|sdcard0?|data)/)[^\\n,;<>|?*\"]*") to { _ -> "<path>" },
     rx("(?:(?:tree|document)/)?(?:primary|home|[0-9A-F]{4}-[0-9A-F]{4}):[^\\n,;<>|?*\"]*", true) to { _ -> "<path>" },
     rx("[^$S/\\\\<>]+(?:[\\\\/][^$S/\\\\<>]+)+[\\\\/]?|[\\\\/][^$S/\\\\<>]+[\\\\/]") to { _ -> "<path>" },
-    rx("[^$S<>]+\\.(?:md|markdown|famd|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)$B", true) to { _ -> "<file>" },
+    rx("[^$S<>]+\\.(?:md|markdown|famd|fanote|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)$B", true) to { _ -> "<file>" },
     rx("$B[A-Fa-f0-9]{24,}$B") to { _ -> "<hash>" },
     rx("$B(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}$B|$B[A-Za-z0-9_-]{40,}$B") to { _ -> "<token>" },
 )

@@ -206,15 +206,13 @@ fun parseExpandedFolders(raw: String?): Set<String> {
 
 data class Breadcrumb(val label: String, val path: String, val isNote: Boolean)
 
-private val NOTE_EXTENSION = Regex("\\.(md|markdown|famd|pdf|fanote)$", RegexOption.IGNORE_CASE)
-
 /** Breadcrumb trail: each folder, then the note with its extension stripped. */
 fun breadcrumbsFor(path: String): List<Breadcrumb> {
     val parts = path.split('/').filter { it.isNotEmpty() }
     return parts.mapIndexed { index, part ->
         val isNote = index == parts.lastIndex
         Breadcrumb(
-            label = if (isNote) part.replace(NOTE_EXTENSION, "") else part,
+            label = if (isNote) ch.fasrv.fanotes.vault.withoutNoteEnding(part) else part,
             path = parts.take(index + 1).joinToString("/"),
             isNote = isNote,
         )
@@ -500,7 +498,7 @@ fun switcherNoteFor(path: String): SwitcherNote {
     val name = parts.lastOrNull() ?: path
     return SwitcherNote(
         path = path,
-        title = name.replace(NOTE_EXTENSION, ""),
+        title = ch.fasrv.fanotes.vault.withoutNoteEnding(name),
         folder = parts.dropLast(1).joinToString(" › "),
     )
 }

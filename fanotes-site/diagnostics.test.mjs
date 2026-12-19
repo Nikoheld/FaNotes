@@ -265,6 +265,7 @@ test('a huge comment of dotted or dashed filler cannot hold the event loop', () 
   assert.ok(Date.now() - started < 1500, `scrubText took ${Date.now() - started} ms`)
   // The linear regexes still redact what they did before.
   assert.equal(scrubText('mail me@example.com see https://x.example/y and Notes/a.md'), 'mail <email> see <url> and <path>')
+  assert.equal(scrubText('Notiz Tagebuch.fanote und Alt.famd'), 'Notiz <file> und <file>')
 })
 
 const CONFLICT = { day: '2026-12-12', kind: 'md', size: 'under-10k', type: 'edit-edit', reason: 'text-same-place', base: 'present', baseAge: 'under-1d', localPlatform: 'linux', remotePlatform: 'android', note: 'open', first: 'no', outcome: 'copy', resolveTime: 'none', repeat: 2 }

@@ -8,7 +8,8 @@ export type Backlink = {
   excerpt: string
 }
 
-const NOTE_EXT = /\.(md|markdown|pdf)$/iu
+/** Every ending a note can have on one of the devices (the tablet's list is NoteEndings.kt). */
+const NOTE_EXT = /\.(md|markdown|famd|pdf|fanote)$/iu
 
 const titleFromPath = (path: string) => path.split('/').pop()?.replace(NOTE_EXT, '') ?? path
 
@@ -16,8 +17,10 @@ const slashPath = (value: string) => value.replace(/\\/gu, '/').replace(/^\/+|\/
 
 /**
  * A wiki target names this note by title (`[[Algebra]]`, `[[Algebra.md]]`)
- * or by vault path (`[[Mathe/Algebra]]`). A path does not match a different
- * folder that happens to use the same title.
+ * or by vault path (`[[Mathe/Algebra]]`). The ending does not count: it says in which
+ * form the note was stored when the link was written. A path does not match a different
+ * folder that happens to use the same title. The tablet has the same rule
+ * (`wiki-link-vectors.json` checks both).
  */
 export const wikiTargetMatchesNote = (target: string, path: string) => {
   const link = slashPath(target.trim())

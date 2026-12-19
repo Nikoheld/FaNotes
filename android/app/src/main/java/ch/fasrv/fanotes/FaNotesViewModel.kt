@@ -6502,13 +6502,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val cards = withContext(Dispatchers.IO) {
                 val seen = HashSet<String>()
                 val notes = ArrayList<Pair<String, String>>()
-                for (entry in runCatching { graph.vault.walkFiles() }.getOrDefault(emptyList())) {
-                    if (entry.directory || entry.path.startsWith(".") || entry.path.contains("/.")) continue
-                    if (!(entry.path.endsWith(".md") || entry.path.endsWith(".markdown")) || entry.size > 2_000_000L) continue
+                for (file in runCatching { ch.fasrv.fanotes.vault.markdownNoteFiles(graph.vault) }.getOrDefault(emptyList())) {
+                    val entry = file.entry
+                    val converted = ch.fasrv.fanotes.vault.isFanotePath(entry.path)
+                    // An archive also holds pictures and its preview: the limit is for its text.
+                    if (!converted && entry.size > 2_000_000L) continue
                     seen += entry.path
-                    val known = deckSources[entry.path]
+                    // An open note changes in its working copy, not in its archive's file time.
+                    val known = deckSources[entry.path].takeUnless { converted && graph.fanoteWorkspace.sessionIfOpen(entry.path) != null }
                     val text = if (known != null && known.first == entry.mtimeMs) known.second
-                    else (runCatching { graph.vault.read(entry.path)?.decodeToString() }.getOrNull().orEmpty()).also {
+                    else (runCatching {
+                        if (converted) graph.store.peekFanoteText(entry.path, 2_000_000L) else graph.vault.read(entry.path)?.decodeToString()
+                    }.getOrNull().orEmpty()).also {
                         deckSources[entry.path] = entry.mtimeMs to if (ch.fasrv.fanotes.study.noteMayHaveCards(it)) it else ""
                     }
                     if (text.isNotEmpty()) notes += entry.path to text
@@ -6574,16 +6579,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun loadStudy() {
         viewModelScope.launch {
             study.value = withContext(Dispatchers.IO) {
-                val notes = graph.vault.walkFiles()
-                    .filter { it.path.endsWith(".md") || it.path.endsWith(".markdown") }
+                val notes = ch.fasrv.fanotes.vault.markdownNoteFiles(graph.vault)
                     .take(240)
-                    .map { entry ->
-                        val famdPath = companionPath(entry.path, ".famd")
-                        val stats = parsePageStats(
-                            ch.fasrv.fanotes.famd.parseFamd(graph.vault.read(famdPath)?.decodeToString().orEmpty()).payload?.obj("pageStats"),
-                        )
-                        entry.path to stats
-                    }
+                    .map { it.path to parsePageStats(ch.fasrv.fanotes.vault.pageStatsOf(graph.vault, it)) }
                 aggregateStudy(notes)
             }
         }

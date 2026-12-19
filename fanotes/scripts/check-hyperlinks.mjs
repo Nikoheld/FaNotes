@@ -49,6 +49,12 @@ try {
   assert.equal(resolve('Chemie/Algebra', '', 'Start.md', tree), null, 'a path never matches another folder')
   assert.equal(resolve('', 'page=2', 'Mathe/Skript.pdf', tree), 'Mathe/Skript.pdf')
   assert.equal(resolve('Fehlt', '', 'Start.md', tree), null)
+  // The ending in a link is the form the note had when it was written; every form finds the note (the tablet: BacklinksTest.kt).
+  for (const spelling of ['Mechanik', 'Mechanik.md', 'Mechanik.famd', 'Mechanik.fanote', 'Physik/Mechanik.fanote', 'Physik/Mechanik.famd']) assert.equal(resolve(spelling, '', 'Start.md', tree), 'Physik/Mechanik.md', spelling)
+  const page1 = [{ relativePath: 'Bio', kind: 'folder', children: [file('Bio/Skizze.famd')] }, file('Skizze.pdf')]
+  for (const spelling of ['Bio/Skizze', 'Bio/Skizze.md', 'Skizze.famd', 'Bio/Skizze.fanote']) assert.equal(resolve(spelling, '', 'Start.md', page1), 'Bio/Skizze.famd', spelling)
+  assert.equal(resolve('Skizze.pdf', '', 'Start.md', page1), 'Skizze.pdf')
+  assert.equal(resolve('Chemie/Mechanik.fanote', '', 'Start.md', tree), null, 'a path never matches another folder')
 
   const at = (line, needle) => hyperlinkAt(line, line.indexOf(needle))?.href ?? null
   assert.equal(at('siehe [[Skript#S. 4|hier]] bitte', 'hier'), 'Skript#S.%204')
