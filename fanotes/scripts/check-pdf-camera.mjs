@@ -27,6 +27,7 @@ const {
   pdfFitPageZoom,
   pdfFitWidthZoom,
   pdfPageTopScrollTop,
+  pdfScrollTopWithoutGap,
   pdfZoomModeForZoom,
   pdfZoomStep,
 } = await server.ssrLoadModule('/src/lib/pdfCamera.ts')
@@ -138,7 +139,7 @@ assert.match(pdfView, /if \(cam && autoFit\) \{/u, 'first open fits the column')
 assert.match(pdfView, /applyCameraZoom\(measured\.width, 'fit-width', \{ pageTop: currentPageRef\.current \}\)/u, 'first open: fit width, start page at the top')
 assert.match(pdfView, /if \(\(cam \? cam\.recalled : remembered\) && !\(cam && remembered\?\.fit\)\) \{/u, 'a remembered camera is never re-fitted, unless it was a fit')
 assert.match(pdfView, /const derived = pdfZoomModeForZoom\(cameraZoom, fit\)/u, 'wheel/pinch/HUD zoom shows as the toolbar mode')
-assert.match(pdfView, /if \(mode === 'fit-width'\) applyCameraZoom\(fit\.width, 'fit-width'\)/u, 'fit modes follow a viewport resize')
+assert.match(pdfView, /if \(mode === 'fit-width'\) applyCameraZoom\(fit\.width, 'fit-width', \{ hold: 'top' \}\)/u, 'fit modes follow a viewport resize')
 assert.match(pdfView, /\{loading && !pdf && <div className="pdf-note-status">/u, 'loading placeholder leaves the flow once the document exists')
 const app = readFileSync(join(here, '../src/App.tsx'), 'utf8')
 assert.match(app, /<PdfNoteView\s+path=\{splitTab\.path\}[^>]*?\sautoFit=\{false\}/u, 'split pane never drives the main camera')
@@ -264,6 +265,12 @@ assert.match(css, /\.unified-note-view\.is-pdf-note \.paper-sheet-plane \{\s*bac
     globalThis.window = previousWindow
   }
 }
+
+// Nothing is above the first page: room between it and the top of the view is closed, any other place is kept.
+assert.equal(pdfScrollTopWithoutGap({ scrollTop: 40 }, 55, { top: 197, height: 520 }), 40 + 197 - 55 - PDF_FIT_GUTTER)
+assert.equal(pdfScrollTopWithoutGap({ scrollTop: 40 }, 55, { top: 55 + PDF_FIT_GUTTER, height: 520 }), 40)
+assert.equal(pdfScrollTopWithoutGap({ scrollTop: 900 }, 55, { top: -400, height: 520 }), 900)
+assert.equal(pdfScrollTopWithoutGap({ scrollTop: 40 }, 55, { top: 197, height: 0 }), 40, 'a page without a size moves nothing')
 
 await server.close()
 console.log('pdf-camera ok')

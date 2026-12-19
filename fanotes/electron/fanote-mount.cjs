@@ -12,7 +12,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const layout = require('./fanote-layout.cjs')
 const store = require('./fanote-store.cjs')
-const { FanoteSessions, canonicalPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, writeJsonAtomic } = require('./fanote-sessions.cjs')
+const { FanoteSessions, canonicalPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, writeDurable, writeJsonAtomic } = require('./fanote-sessions.cjs')
 
 const { core } = store
 const zipPool = require('./fanote-zip-pool.cjs')
@@ -47,11 +47,14 @@ const logicalTreeEntry = (entry, summary) => {
 /**
  * Replaces `.fanote` file entries of one directory listing by their logical entries. A logical name that a real
  * legacy file of the same directory already uses stays an archive entry (extension `fanote`): the legacy file wins
- * its path until the straggler is converted (11.4).
+ * its path until the straggler is converted (11.4). Both are marked, so the sidebar can tell them apart without
+ * showing `X.fanote`: `besideOldFile` on the archive, `oldFile` on the legacy file.
  * `absoluteOf(entry)` gives the archive's absolute path.
  */
 const mapTreeEntries = async (entries, absoluteOf) => {
   const taken = new Set(entries.filter((entry) => entry.kind === 'file' && entry.extension !== 'fanote').map((entry) => entry.name.normalize('NFC').toLowerCase()))
+  const loose = new Set(taken)
+  const doubled = new Set()
   // Story folders are listed as files with extension "story".
   const result = []
   for (const entry of entries) {
@@ -61,6 +64,11 @@ const mapTreeEntries = async (entries, absoluteOf) => {
     }
     const summary = await store.peekFanote(await absoluteOf(entry))
     const mapped = logicalTreeEntry(entry, summary)
+    if (mapped && loose.has(mapped.name.normalize('NFC').toLowerCase())) {
+      doubled.add(mapped.name.normalize('NFC').toLowerCase())
+      result.push({ ...entry, archivePath: entry.relativePath, besideOldFile: true })
+      continue
+    }
     if (!mapped || taken.has(mapped.name.normalize('NFC').toLowerCase())) {
       result.push({ ...entry, archivePath: entry.relativePath, ...(summary?.error ? { fanoteError: summary.error } : summary?.readOnly ? { fanoteReadOnly: true } : {}) })
       continue
@@ -68,8 +76,10 @@ const mapTreeEntries = async (entries, absoluteOf) => {
     taken.add(mapped.name.normalize('NFC').toLowerCase())
     result.push(mapped)
   }
-  return result
+  return doubled.size ? result.map((entry) => (entry.kind === 'file' && !entry.archivePath && doubled.has(entry.name.normalize('NFC').toLowerCase()) ? { ...entry, oldFile: true } : entry)) : result
 }
+
+const entryNameOf = (session, absolutePath) => path.relative(session.entriesDir, absolutePath).split(path.sep).join('/')
 
 class FanoteVault {
   /**
@@ -247,9 +257,14 @@ class FanoteVault {
   async guardWrite(absolutePath, operation) {
     const owner = this.sessionForWorkPath(absolutePath)
     if (!owner) return operation()
-    const result = await owner.sessions.withLock(owner.session.archivePath, operation)
-    await owner.sessions.markEdited(owner.session.archivePath).catch(() => {})
-    return result
+    return owner.sessions.saveEntry(owner.session.archivePath, entryNameOf(owner.session, absolutePath), operation)
+  }
+
+  /** Runs the delete of a working-copy file, which is written down before the file goes (FanoteSessions.removeEntry). */
+  async guardRemove(absolutePath, operation) {
+    const owner = this.sessionForWorkPath(absolutePath)
+    if (!owner) return operation()
+    return owner.sessions.removeEntry(owner.session.archivePath, entryNameOf(owner.session, absolutePath), operation)
   }
 
   /**
@@ -448,12 +463,13 @@ class FanoteVault {
       const files = vaultFiles.filter((name) => name === `${id}.json` || name.startsWith(`${id}.`))
       if (!files.includes(`${id}.json`)) continue
       await fsp.mkdir(pictures, { recursive: true, mode: 0o700 })
-      for (const name of files) {
+      // The record last: with it in place, the picture's other files are taken as copied.
+      for (const name of files.sort((a, b) => Number(a === `${id}.json`) - Number(b === `${id}.json`))) {
         core.assertEntryName(`pictures/${name}`)
         const source = path.join(vaultDirectory, name)
         const info = await fsp.lstat(source).catch(() => null)
         if (!info?.isFile()) continue
-        await fsp.copyFile(source, path.join(pictures, name))
+        await writeDurable(path.join(pictures, name), await fsp.readFile(source))
         absorbed = true
       }
     }

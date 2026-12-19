@@ -12,6 +12,7 @@
 import type { FanoteBackupInfo, FanoteBatchResult, FanoteConvertError, FanoteConvertHostApi, FanoteConvertStatus, FanoteNewNotePolicy, FanoteRevertResult, FanoteRunOptions } from '../../types'
 import { SyncApiError, type FanoteBlockingDevice, type FanoteFormatView, type FanoteStep } from '../sync/api'
 import type { SyncEngine } from '../sync/engine'
+import type { OldNotesImporter } from './importClient'
 
 export type FanoteMigrationPhase = 'off' | 'idle' | 'checking' | 'waiting-devices' | 'converting' | 'reverting' | 'finished' | 'error'
 
@@ -47,6 +48,11 @@ export type FanoteMigrationOptions = {
    * other devices whose files arrived since the last pass, when known.
    */
   onStragglers?: (info: { converted: number; from: string[] }) => void
+  /**
+   * Takes over what needs no leader: a vault without an account, and old files in a converted account. It reports by
+   * itself. Not used while a conversion or an undo of this controller is unfinished: that one is finished here.
+   */
+  importer?: OldNotesImporter
 }
 
 const STRAGGLER_DELAY_MS = 8_000
@@ -331,7 +337,8 @@ export class FanoteMigrationController {
   }
 
   private async runOptions(synced: boolean): Promise<FanoteRunOptions> {
-    const exclude = synced && this.options.sharedRoots ? await this.options.sharedRoots() : []
+    // Signed in with the sync off, notes of this vault can be shared all the same.
+    const exclude = this.options.sharedRoots && (synced || this.engine?.getSession()) ? await this.options.sharedRoots() : []
     if (exclude === null) throw new StopSilently('idle', SHARES_UNKNOWN_MESSAGE)
     return {
       exclude,
@@ -384,10 +391,20 @@ export class FanoteMigrationController {
 
   private async convertLocal(host: FanoteConvertHostApi) {
     this.set({ phase: 'converting' })
+    if (await this.importOldNotes()) {
+      this.set({ phase: 'finished', progress: null })
+      return
+    }
     const options = await this.runOptions(false)
     if (host.preflight) unwrap(await host.preflight(options))
     await this.runBatches(host, options, async () => {})
     this.set({ phase: 'finished', progress: null })
+  }
+
+  /** The importer's pass. False: there is none, or a run of the conversion has to finish first (this controller does it). */
+  private async importOldNotes(): Promise<boolean> {
+    const importer = this.options.importer
+    return Boolean(importer?.available) && (await importer!.run(this.explicit)).waiting !== 'conversion-open'
   }
 
   /** Batches until the migration is finished; `afterBatch` runs between them (sync + lease renewal when synced). */
@@ -483,6 +500,7 @@ export class FanoteMigrationController {
   private async stragglers(host: FanoteConvertHostApi): Promise<number> {
     let converted = 0
     try {
+      if (await this.importOldNotes()) return 0
       const options = await this.runOptions(this.isSynced())
       const run = async () => {
         const result = unwrap(await host.stragglers(options))

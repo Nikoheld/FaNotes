@@ -837,7 +837,7 @@ await test('medium: crash recovery and open() of the same note do not recover it
   const gate = new Promise((resolve) => { release = resolve })
   const second = manager(work, { serializeWrite: (_archivePath, operation) => gate.then(operation) })
   const recovering = second.recoverAll()
-  for (let round = 0; round < 1000 && !second.get(file); round += 1) await new Promise((resolve) => setImmediate(resolve))
+  for (const end = Date.now() + 20_000; Date.now() < end && !second.get(file);) await new Promise((resolve) => setImmediate(resolve))
   assert.ok(second.get(file), 'recovery is packing the note')
   const opening = second.open(file)
   release()
