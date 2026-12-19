@@ -658,6 +658,8 @@ class InkSurfaceView @JvmOverloads constructor(
     private val flingStep = Runnable { stepFling() }
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onLongPress(event: MotionEvent) {
+            // Only one finger that still rests on the sheet: not a tap that is over, not a pinch.
+            if (fingers.size != 1) return
             if (!fingerMayNavigate(palm, SystemClock.uptimeMillis())) return
             val (x, y) = screenToNorm(event.x, event.y)
             session?.selectAt(x, y, 0.02)
@@ -1293,6 +1295,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     )
                 ) fingerFlingVelocity() else null
                 var swiped = false
+                val detectorTold = cancelled || fingers.containsKey(id)
                 // A system cancel ends every pointer at once; removing only this one would leave stale fingers behind.
                 if (cancelled) {
                     fingers.clear()
@@ -1313,7 +1316,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     velocity = null
                 }
                 // The last finger's UP and a CANCEL must reach the detector too, or its long-press timer outlives the touch.
-                if (action != MotionEvent.ACTION_CANCEL && fingers.size == 1) gestures.onTouchEvent(event)
+                if (detectorTold && fingers.size <= 1) gestures.onTouchEvent(event)
             }
         }
         return true

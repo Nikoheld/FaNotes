@@ -19,6 +19,7 @@ import ch.fasrv.fanotes.study.PdfTextApi
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * On-page text selection and painted text marks of a PDF note (desktop: the pdf.js text layer of `PdfNoteView`,
@@ -95,19 +96,13 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
     private enum class Drag { NONE, NEW, START, END }
 
-    private val markFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(140, 255, 214, 90) }
-    private val markLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C48A12") }
     /** Fill and line paint per stored colour; no colour is the original yellow. */
     private val tints = HashMap<String, Pair<Paint, Paint>>()
 
-    private fun tintOf(color: String?): Pair<Paint, Paint> {
-        val hex = ch.fasrv.fanotes.desk.cleanMarkColor(color) ?: return markFill to markLine
-        return tints.getOrPut(hex) {
-            val base = Color.parseColor(hex)
-            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.argb(140, Color.red(base), Color.green(base), Color.blue(base)) }
-            val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.rgb(Color.red(base) * 7 / 10, Color.green(base) * 7 / 10, Color.blue(base) * 7 / 10) }
-            fill to line
-        }
+    private fun tintOf(color: String?): Pair<Paint, Paint> = tints.getOrPut(ch.fasrv.fanotes.desk.cleanMarkColor(color).orEmpty()) {
+        val hex = ch.fasrv.fanotes.desk.cleanMarkColor(color) ?: return@getOrPut markerPaint(Color.rgb(255, 214, 90), MARK_STRENGTH) to markerPaint(Color.parseColor("#C48A12"))
+        val base = Color.parseColor(hex)
+        markerPaint(base, MARK_STRENGTH) to markerPaint(Color.rgb(Color.red(base) * 7 / 10, Color.green(base) * 7 / 10, Color.blue(base) * 7 / 10))
     }
     private val selectFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -309,6 +304,12 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         val index = event.actionIndex
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                // The first contact of a new gesture: a drag whose end never came must not swallow it.
+                if (action == MotionEvent.ACTION_DOWN) {
+                    dragPointer = MotionEvent.INVALID_POINTER_ID
+                    dragMode = Drag.NONE
+                    heldAt = null
+                }
                 if (dragPointer != MotionEvent.INVALID_POINTER_ID) {
                     // A second finger while selecting: leave the selection as it is and let it pinch.
                     finishDrag(show = true)
@@ -620,6 +621,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         private const val ACTION_COLOR = 5
         private const val ACTION_PICK_COLOR = 100
         private val COLOR_NAMES = listOf("Gelb", "Orange", "Hellgrün", "Hellblau", "Pink")
+        private const val MARK_STRENGTH = 140f / 255f
         private const val HANDLE_DP = 9f
         private const val HANDLE_HIT_DP = 28f
         private const val HOLD_SLOP_DP = 12f
@@ -628,4 +630,14 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         const val UNREADABLE_NOTICE = "Das PDF konnte nicht gelesen werden."
         const val NO_TEXT_NOTICE = "Auf diesem Gerät fehlt die PDF-Textfunktion (Android 15 oder das Systemupdate mit der PDF-Erweiterung). Markiere mit dem Textmarker."
     }
+}
+
+/**
+ * Paint of a text marker: it darkens what is below instead of covering it, so white paper takes the colour and black
+ * letters stay black. [strength] is how much of [color] white paper takes.
+ */
+internal fun markerPaint(color: Int, strength: Float = 1f): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    fun channel(value: Int) = (255 - (255 - value) * strength).roundToInt()
+    this.color = Color.rgb(channel(Color.red(color)), channel(Color.green(color)), channel(Color.blue(color)))
+    blendMode = android.graphics.BlendMode.MULTIPLY
 }
