@@ -45,6 +45,12 @@ const remainsOf = (data, original) => {
 }
 
 /**
+ * Whether a file is another one than its stamp says. A power cut leaves inode and time as they were. An inode can be used
+ * again and the clock can be set back, so an older time counts as well; 2 s are left for file systems that round it.
+ */
+const replacedSince = (stamp, file) => file.ino !== stamp.ino || file.mtimeMs > stamp.mtimeMs || file.mtimeMs < stamp.mtimeMs - 2_000
+
+/**
  * What an entry that is not the one the note was opened with is: 'edit', 'lost' (by a power cut) or 'unclear'.
  *  data      its bytes, or null when the file is missing
  *  current   { mtimeMs, ino } of the file
@@ -58,9 +64,9 @@ const remainsOf = (data, original) => {
 const judgeEntry = async ({ name, data, current, unpacked, original }) => {
   if (!data) return unpacked ? 'lost' : 'edit'
   if (neverBlank(name) && isBlank(data)) return 'lost'
-  if (!unpacked || current.ino !== unpacked.ino || current.mtimeMs > unpacked.mtimeMs) return 'edit'
+  if (!unpacked || replacedSince(unpacked, current)) return 'edit'
   const source = await original()
   return isBlank(data) || (source && remainsOf(data, source)) ? 'lost' : 'unclear'
 }
 
-module.exports = { isBlank, judgeEntry, remainsOf }
+module.exports = { isBlank, judgeEntry, remainsOf, replacedSince }

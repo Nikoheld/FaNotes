@@ -27,7 +27,7 @@ const store = require('./fanote-store.cjs')
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
 const { famdLogicalText } = require('./famd.cjs')
-const { judgeEntry } = require('./fanote-damage.cjs')
+const { judgeEntry, replacedSince } = require('./fanote-damage.cjs')
 
 const { core } = store
 const zipPool = require('./fanote-zip-pool.cjs')
@@ -157,12 +157,8 @@ const writeNewFile = async (target, data, { sync = false } = {}) => {
 }
 
 /** Puts `data` at `target` through a synced temp file: a crash or a power cut leaves the old file or the new one. */
-/**
- * Whether a file of the running app is not the one its stamp is from. An inode can be used again and the clock can be set
- * back, so the size and an older time count as well; 2 s are left for file systems that round the time.
- */
-const writtenSince = (stamp, file) => !file || file.ino !== stamp.ino || file.size !== stamp.size
-  || file.mtimeMs > stamp.mtimeMs || file.mtimeMs < stamp.mtimeMs - 2_000
+/** The same for a file of the running app, where no power cut can have changed its size. */
+const writtenSince = (stamp, file) => !file || file.size !== stamp.size || replacedSince(stamp, file)
 
 const writeDurable = async (target, data) => {
   const temporary = path.join(path.dirname(target), ownTempName())

@@ -350,6 +350,16 @@ await test('a clock set back and a reused inode: shortened text stays shortened'
   assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
 })
 
+await test('the same for text that was emptied, killed before anything says so', async () => {
+  const a = await opened({ [MD]: utf8(LONG_TEXT) }, 'markdown')
+  const info = await fsp.stat(a.entry(MD))
+  await fsp.truncate(a.entry(MD), 0)
+  await fsp.utimes(a.entry(MD), info.mtimeMs / 1000 - 3_600, info.mtimeMs / 1000 - 3_600)
+  await a.restart().recoverAll()
+  assert.equal((await hashes(a.file))[MD], sha(utf8('')))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
 await test('the same, noticed only with the mark of the edit', async () => {
   const a = await opened({ [MD]: utf8(LONG_TEXT) }, 'markdown')
   const info = await fsp.stat(a.entry(MD))
