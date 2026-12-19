@@ -7,6 +7,7 @@ import {
   type PdfPaintJob,
 } from './pdfDocument'
 import { rasterizePdfPage } from './pdfiumRaster'
+import { AREA_SKIP, registerAreaSource, type AreaWindow } from './areaCapture/sources'
 import { layoutOffsetInScroller, readUsedSheetZoom, resolvePaperZoomScroller } from './paperView'
 import { pdfiumRotation, pdfViewRotation } from './pdfViewRotation'
 
@@ -330,8 +331,52 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
     rotation = nextRotation
   }
 
+  /** One window of the page at any resolution, for a picture of a selected area. The canvases on screen stay as they are. */
+  const paintArea = async (window: AreaWindow, width: number, height: number) => {
+    const livePage = page
+    if (disposed || !livePage) return null
+    const legacyFrame = options.legacyFrame?.() ?? false
+    const usedRotation = rotation
+    const turned = pdfViewRotation(livePage, usedRotation, legacyFrame)
+    const natural = livePage.getViewport({ scale: 1, rotation: turned })
+    const viewport = livePage.getViewport({ scale: width / window.width / Math.max(1, natural.width), rotation: turned })
+    const pageHeight = height / window.height
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d', { alpha: false })
+    if (!context) return null
+    context.fillStyle = '#ffffff'
+    context.fillRect(0, 0, width, height)
+    const source = options.pdfium?.() ?? null
+    const bitmap = source?.path ? await rasterizePdfPage({
+      path: source.path,
+      pageIndex: source.pageIndex,
+      password: source.password,
+      pixelWidth: width,
+      pixelHeight: height,
+      pagePixelWidth: Math.max(1, Math.round(viewport.width)),
+      pagePixelHeight: Math.max(1, Math.round(pageHeight)),
+      originX: Math.round(window.left * viewport.width),
+      originY: Math.round(window.top * pageHeight),
+      rotation: pdfiumRotation(livePage, usedRotation, legacyFrame),
+    }) : null
+    if (bitmap && bitmap.length === width * height * 4) {
+      context.putImageData(new ImageData(bitmap, width, height), 0, 0)
+      return canvas
+    }
+    if (page !== livePage) return null
+    await livePage.render({ canvas, canvasContext: context, viewport, intent: 'display', transform: [1, 0, 0, 1, -window.left * viewport.width, -window.top * viewport.height] }).promise
+    return canvas
+  }
+  const unregister = [
+    registerAreaSource(options.base[0], { frame: () => host, whole: true, paint: (window, width, height) => enqueuePdfRender(() => paintArea(window, width, height)) }),
+    ...[options.base[1], ...options.detail].map((canvas) => registerAreaSource(canvas, AREA_SKIP)),
+  ]
+
   const dispose = () => {
     disposed = true
+    unregister.forEach((remove) => remove())
     dropLayer(base)
     dropLayer(detail)
     page = null

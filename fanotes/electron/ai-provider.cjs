@@ -10,7 +10,7 @@ const { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, buildAskPrompt, askContextBudg
 
 const CLI_PROVIDER_IDS = Object.keys(aiCli.CLI_PROVIDERS)
 const PROVIDERS = new Set(['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode', ...CLI_PROVIDER_IDS])
-const CAPABILITIES = Object.freeze({ ...providers.CAPABILITIES, ...Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, { streaming: false, vision: false, local: false, reportsLoadState: false }])) })
+const CAPABILITIES = Object.freeze({ ...providers.CAPABILITIES, ...Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, { streaming: false, vision: true, local: false, reportsLoadState: false }])) })
 const LOCAL_PROVIDERS = new Set(['lmstudio', 'ollama', 'opencode'])
 const ACTIONS = new Set(['instruction', 'spelling', 'links', 'facts', 'style', 'structure', 'expand', 'summary', 'study', 'markImportant'])
 const PDF_IMPORTANT_SYSTEM = 'Du markierst wichtige Stellen in einem PDF. Gib nur JSON mit wortgetreuen Zitaten zurück. Schreibe den Text nicht um, fasse ihn nicht zusammen und erfinde keine Stellen.'
@@ -175,7 +175,9 @@ async function runWithFallback(primary, rawPayload, hooks, run) {
       const result = await run(connection)
       return index === 0 ? result : { ...result, fallbackFrom: primary.provider }
     } catch (error) {
-      if (!shouldFallBack(error, hooks) || index === chain.length - 1) throw index === 0 || !firstError ? error : firstError
+      // A fallback whose model cannot read the picture is skipped; the picture is never left out to make it fit.
+      const skip = index > 0 && error instanceof AiError && error.code === 'notVision'
+      if (!(skip || shouldFallBack(error, hooks)) || index === chain.length - 1) throw index === 0 || !firstError ? error : firstError
       firstError ??= error
       asHooks(hooks).onStatus?.('retrying')
     }
@@ -207,12 +209,23 @@ async function testAi(rawConnection, hooks) {
   return providers.testConnection(connection, { signal: asHooks(hooks).signal })
 }
 
+const MAX_CHAT_IMAGES = 4
+const MAX_CHAT_IMAGE_LENGTH = 2_000_000
+
+/** The pictures of a message. One that is too large or unreadable fails the request: it is never sent without its picture. */
+function chatImages(images) {
+  if (images === undefined) return undefined
+  if (!Array.isArray(images) || images.length > MAX_CHAT_IMAGES || images.some((image) => typeof image !== 'string' || image.length > MAX_CHAT_IMAGE_LENGTH)) throw new AiError('badImage')
+  images.forEach(providers.parseImage)
+  return images
+}
+
 /** Provider-independent chat for the renderer (`aiChat`). */
 async function chatAi(rawPayload, hooks) {
   if (!isObject(rawPayload)) throw new Error('Die AI-Anfrage ist ungültig.')
   const connection = validateConnection(rawPayload.connection, { requireModel: true })
   const messages = Array.isArray(rawPayload.messages) ? rawPayload.messages.slice(0, 64).flatMap((message) => isObject(message) && ['system', 'user', 'assistant'].includes(message.role) && typeof message.content === 'string' && message.content.length <= 400_000
-    ? [{ role: message.role, content: message.content, ...(Array.isArray(message.images) ? { images: message.images.slice(0, 4).filter((image) => typeof image === 'string' && image.length <= 2_000_000) } : {}) }] : []) : []
+    ? [{ role: message.role, content: message.content, ...(message.images === undefined ? {} : { images: chatImages(message.images) }) }] : []) : []
   if (!messages.length) throw new Error('Die AI-Anfrage ist ungültig.')
   const maxTokens = Number.isFinite(rawPayload.maxTokens) ? Math.min(32_000, Math.max(16, Math.floor(rawPayload.maxTokens))) : 1024
   const temperature = Number.isFinite(rawPayload.temperature) ? Math.min(2, Math.max(0, rawPayload.temperature)) : 0.2

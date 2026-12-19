@@ -80,6 +80,15 @@ try {
   await page.waitForSelector('.cm-content', { timeout: 30_000 })
   await sleep(800)
 
+  // Every action besides Ask, Explain and Give solution is in the "More" list.
+  const runFix = async () => {
+    await page.locator('.ai-actions-pill button[aria-label="Mehr Aktionen"]').click()
+    await page.locator('.ai-actions-menu [data-ai-action="fix"]').click()
+  }
+  const openMore = async () => {
+    await page.locator('[data-ai-front="more"]').click()
+    await page.waitForSelector('.ai-actions-menu [data-ai-action]', { timeout: 10_000 })
+  }
   // Select the first paragraph line with the keyboard.
   const selectLine = async (needle) => {
     await page.locator('.cm-line', { hasText: needle }).first().click()
@@ -91,7 +100,7 @@ try {
   ok('selecting text shows the floating AI menu', true)
   await page.screenshot({ path: path.join(shots, '1-menu.png') })
 
-  await page.locator('.ai-actions-pill button[aria-label^="Rechtschreibung"]').click()
+  await runFix()
   await page.waitForSelector('.ai-actions-hunk', { timeout: 20_000 })
   await page.screenshot({ path: path.join(shots, '2-diff.png') })
   const hunks = await page.locator('.ai-actions-hunk').count()
@@ -116,7 +125,7 @@ try {
 
   // Rejecting changes nothing.
   await selectLine('Die Zele')
-  await page.locator('.ai-actions-pill button[aria-label^="Rechtschreibung"]').click()
+  await runFix()
   await page.waitForSelector('.ai-actions-hunk', { timeout: 20_000 })
   await page.locator('.ai-actions-card footer button', { hasText: 'Verwerfen' }).click()
   ok('rejecting leaves the note unchanged', (await editorText()).includes('Die Zele ist klein') && (await page.locator('.ai-actions-card').count()) === 0)
@@ -126,6 +135,7 @@ try {
   await page.keyboard.press('Control+Shift+A')
   await page.waitForSelector('.ai-actions-menu input', { timeout: 10_000 })
   await page.screenshot({ path: path.join(shots, '4-menu.png') })
+  await openMore()
   await page.keyboard.type('Lernkarten')
   await page.keyboard.press('Enter')
   await page.waitForSelector('.ai-actions-picks', { timeout: 20_000 })
@@ -172,6 +182,7 @@ try {
   await sleep(300)
   box = await inWindow('.ai-actions-menu')
   ok('the menu stays inside the window when the selection is scrolled out of view', box.ok, JSON.stringify(box))
+  await openMore()
   await page.keyboard.type('Rechtschreibung')
   await page.keyboard.press('Enter')
   await page.waitForSelector('.ai-actions-card', { timeout: 20_000 })

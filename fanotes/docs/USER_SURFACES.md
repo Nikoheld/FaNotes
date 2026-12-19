@@ -2,7 +2,7 @@
 
 Inventory walked from the shipped UI entry points. Each row names a user-visible surface and the source that implements it. The check `scripts/check-user-surfaces.cjs` re-reads those files and fails if a listed needle disappears.
 
-Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `insert-pdf`, `onenote-import`, `ai-assistant`, `ai-provider`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `open-fanote-files`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `pdf-form-fields`, `whats-new`, `pen-buttons`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
+Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `insert-pdf`, `onenote-import`, `ai-assistant`, `ai-provider`, `ai-select-area`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `open-fanote-files`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `pdf-form-fields`, `whats-new`, `pen-buttons`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
 
 ## Notes / vault
 
@@ -170,6 +170,7 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Remote Support Experimentell row | `src/components/SettingsModal.tsx` | `title="Remote Support"` |
 | Accessibility / advanced settings | `src/components/SettingsModal.tsx` | `id: 'accessibility'` |
 | AI panel | `src/components/AiPanel.tsx` | `AiPanel` |
+| AI area selection (frame over the page, sent as a picture) | `src/components/AreaSelectOverlay.tsx` | `AreaSelectOverlay` |
 | AI provider browser | `src/lib/aiProviderBrowser.ts` | `transformWithBrowserAi` |
 | AI action "Konstruieren" (plan DSL, geometry, ink at true cm) | `src/lib/aiConstruct/plan.ts` | `export const evaluatePlan` |
 | AI construction placement ghost | `src/components/AiConstructionGhost.tsx` | `data-ai-construction-ghost` |

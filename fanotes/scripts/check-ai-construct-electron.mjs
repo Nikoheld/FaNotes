@@ -114,6 +114,8 @@ try {
   const openConstruct = async () => {
     await page.locator('button[aria-label="AI-Aktionen öffnen"]').first().click()
     await page.waitForSelector('.ai-actions-menu input', { timeout: 10_000 })
+    await page.locator('[data-ai-front="more"]').click()
+    await page.waitForSelector('.ai-actions-menu [data-ai-action]', { timeout: 10_000 })
     await page.keyboard.type('Konstruieren')
     await until(async () => (await page.locator('.ai-actions-menu [role="menuitem"]', { hasText: 'Konstruieren' }).count()) > 0, 'Konstruieren is offered on a page with ink')
     await page.keyboard.press('Enter')
