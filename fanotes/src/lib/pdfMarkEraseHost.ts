@@ -1,12 +1,12 @@
 import type { ForeignEraseHost } from '../components/DrawingBoard'
 import { pdfMarkSpansUnderEraser, type ErasedPdfMarkSpans } from './pdfMarkErase'
-import { readPdfMarks, unmarkPdfSpans, writePdfMarks, type PdfTextMark } from './pdfTextMarks'
+import { readPdfMarks, unmarkPdfSpanRanges, unmarkPdfSpans, writePdfMarks, type PdfTextMark } from './pdfTextMarks'
 
 /** The note with the highlight taken off `hits`; null when none of them was highlighted. */
 export const unmarkPdfNote = (content: string, hits: readonly ErasedPdfMarkSpans[]) => {
   const marks = readPdfMarks(content)
   let next: readonly PdfTextMark[] = marks
-  for (const hit of hits) next = unmarkPdfSpans(next, hit.page, hit.spanTexts, hit.spans)
+  for (const hit of hits) next = hit.ranges ? unmarkPdfSpanRanges(next, hit.page, hit.spanTexts, hit.ranges) : unmarkPdfSpans(next, hit.page, hit.spanTexts, hit.spans)
   return next === marks ? null : { before: marks, content: writePdfMarks(content, next) }
 }
 

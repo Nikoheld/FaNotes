@@ -55,8 +55,10 @@ import { rotatePdfTurn } from '../lib/pdfRotateTurn'
 import { createPdfPagePainter, type PdfBasePaintInfo, type PdfPagePainter } from '../lib/pdfPagePainter'
 import { pdfHasOwnRotation, pdfViewRotation } from '../lib/pdfViewRotation'
 import type { PdfFrame } from '../lib/pdfFrame'
-import { spanRangesForQuotes, type PdfQuoteRef } from '../lib/pdfTextMarks'
-import { markedSpansInSelection, paintPdfMarks, pdfTextLeafSpans, type ErasedPdfMarkSpans } from '../lib/pdfMarkErase'
+import { markSegmentsForQuotes, type PdfQuoteRef, type PdfTextMark } from '../lib/pdfTextMarks'
+import { paintPdfMarks, pdfTextLeafSpans } from '../lib/pdfMarkErase'
+import type { PdfNoteMarkEdit } from '../lib/pdfMarkEdit'
+import { usePdfMarkTools } from './usePdfMarkTools'
 import { bindPdfTextSelection, releasePdfTextSelection } from '../lib/pdfTextSelection'
 import {
   PDF_FIT_GUTTER,
@@ -116,10 +118,12 @@ type PdfNoteViewProps = {
   toolbarSlotId?: string
   initialPage?: number
   onPageChange?: (page: number, pageCount: number) => void
-  quotes?: Array<{ page: number; quote: string; nth?: number }>
-  onMarkSelection?: (quote: string, page: number) => void
-  /** "Markieren" on text that is already highlighted takes the highlight off. */
-  onUnmarkSpans?: (hit: ErasedPdfMarkSpans) => void
+  quotes?: PdfTextMark[]
+  /**
+   * Marks the user made: the exact selected characters in a colour, a mark taken off, or a mark recoloured.
+   * "Markieren" on text that is already marked in the chosen colour takes the mark off.
+   */
+  onEditMarks?: (edit: PdfNoteMarkEdit) => void
   /** Blank writing pages beside every PDF page ("Leere Seiten daneben"). */
   sidePages?: boolean
   /** Shows the toolbar toggle; desktop only. */
@@ -136,6 +140,8 @@ type PdfNoteViewProps = {
   sidePaper?: PaperStyle
   /** Custom square size in mm for squares/grid; 0 keeps the built-in size. */
   sidePaperMm?: number
+  /** False in a window that must not write to the note (its own window, NotePopoutWindow): the frame is only read. */
+  recordFrame?: boolean
   /** 'legacy' keeps pages without their own /Rotate (a book whose ink lives elsewhere); 'note' reads the note's frame (pdfFrame.ts). */
   frameMode?: 'note' | 'legacy'
   /** The note's text boxes (find searches them; page and position are fractions of the page). */
@@ -230,11 +236,14 @@ const knownPdfFrame = (path: string, mode: 'note' | 'legacy'): PdfFrame | null =
 /** True while the note's ink frame is the legacy one: pages are shown without their own /Rotate (see pdfFrame.ts). */
 const PdfFrameContext = createContext(false)
 
+/** Everything about a mark that changes how it is painted. */
+const quoteRefKey = (entry: PdfQuoteRef) => [entry.id ?? '', entry.nth ?? '', entry.color ?? '', entry.kind ?? '', entry.pre ?? '', entry.post ?? '', entry.quote].join('\u0002')
+
 /** Paints `quotes` onto a rendered text layer in place; true when any run changed. */
 const paintQuoteMarks = (textHost: HTMLElement, quotes: readonly PdfQuoteRef[]) => {
   // Marked-content wrappers are spans too. Only the leaf runs carry the glyphs.
   const spans = pdfTextLeafSpans(textHost)
-  return paintPdfMarks(spans, spanRangesForQuotes(spans.map((span) => span.textContent ?? ''), quotes))
+  return paintPdfMarks(spans, markSegmentsForQuotes(spans.map((span) => span.textContent ?? ''), quotes))
 }
 
 function PdfPageCanvas({
@@ -386,7 +395,7 @@ function PdfPageCanvas({
 
   // Marks changed: repaint them on the standing text layer. A layer still being
   // rendered picks up the latest marks itself.
-  const quotesKey = quotes.map((entry) => `${entry.nth ?? ''}\u0002${entry.quote}`).join('\u0001')
+  const quotesKey = quotes.map(quoteRefKey).join('\u0001')
   useEffect(() => {
     const textHost = textRef.current
     if (!textHost || !textReadyRef.current) return
@@ -768,12 +777,12 @@ export function PdfNoteView({
   inputDisabled = false,
   onLayoutChange,
   toolbarSlotId = PDF_TOOLBAR_SLOT_ID,
+  recordFrame = true,
   autoFit = true,
   initialPage,
   onPageChange,
   quotes = [],
-  onMarkSelection,
-  onUnmarkSpans,
+  onEditMarks,
   sidePages = false,
   onToggleSidePages,
   onPagesOrganized,
@@ -1632,19 +1641,8 @@ export function PdfNoteView({
       window.removeEventListener('blur', close)
     }
   }, [zoomMenu])
-  const markSelection = () => {
-    const marked = onUnmarkSpans ? markedSpansInSelection(window.getSelection()) : null
-    if (marked) {
-      onUnmarkSpans?.(marked)
-      window.getSelection()?.removeAllRanges()
-      return
-    }
-    const quote = window.getSelection()?.toString().replace(/\s+/gu, ' ').trim() ?? ''
-    if (quote.length < 2) return
-    onMarkSelection?.(quote, currentPage)
-    // The blue selection would cover the new highlight.
-    window.getSelection()?.removeAllRanges()
-  }
+  const markTools = usePdfMarkTools({ rootRef: viewRef, quotes, onEditMarks, enabled: !inputDisabled })
+  const markSelection = () => markTools.markSelection()
   markSelectionRef.current = markSelection
   zoomKeyRef.current = (action) => { if (action === 'in') zoomIn(); else if (action === 'out') zoomOut(); else fitWidth() }
   const zoomPresets = pdfZoomPresetsWithin(cameraHosted ? VIEW_ZOOM_MIN : MIN_SCALE, cameraHosted ? readSharedZoomMax() : MAX_SCALE)
@@ -1656,12 +1654,12 @@ export function PdfNoteView({
   }
   // One list per marked page, rebuilt only when the marks themselves change, so
   // unmarked and unchanged pages are not re-rendered.
-  const quotesKey = quotes.map((mark) => `${mark.page}\u0002${mark.nth ?? ''}\u0002${mark.quote}`).join('\u0001')
+  const quotesKey = quotes.map((mark) => `${mark.page}\u0002${quoteRefKey(mark)}`).join('\u0001')
   const pageQuotes = useMemo(() => {
     const byPage = new Map<number, PdfQuoteRef[]>()
     for (const mark of quotes) {
       const list = byPage.get(mark.page) ?? []
-      list.push({ quote: mark.quote, nth: mark.nth })
+      list.push({ id: mark.id, quote: mark.quote, nth: mark.nth, color: mark.color, pre: mark.pre, post: mark.post, kind: mark.kind })
       byPage.set(mark.page, list)
     }
     return byPage
@@ -1704,7 +1702,7 @@ export function PdfNoteView({
   // A PDF with a page of its own /Rotate is where the two ink frames differ: record the note's frame once, so a
   // note that is blank today is not read as an old one the moment its first stroke is saved.
   useEffect(() => {
-    if (!pdf || !frame || frameMode !== 'note' || inputDisabled || pdfFrameStored.has(path) || typeof window.fanotes?.resolvePdfFrame !== 'function') return undefined
+    if (!pdf || !frame || !recordFrame || frameMode !== 'note' || inputDisabled || pdfFrameStored.has(path) || typeof window.fanotes?.resolvePdfFrame !== 'function') return undefined
     let alive = true
     void (async () => {
       const pages: Array<{ rotate: number }> = []
@@ -1720,7 +1718,7 @@ export function PdfNoteView({
       await window.fanotes.resolvePdfFrame!(path, frame)
     })().catch(() => { pdfFrameStored.delete(path) })
     return () => { alive = false }
-  }, [frame, frameMode, inputDisabled, path, pdf])
+  }, [frame, frameMode, inputDisabled, path, pdf, recordFrame])
   const sideStep = sidePagePaperStepPercent(sidePaper, sidePaperMm)
   const sideActive = Boolean(sidePages && pdf && pageSizes && pageSizes.length === pdf.numPages)
   // Marks the sheet once every page has its final box (or the sizes could not be read): only then do the
@@ -2044,6 +2042,7 @@ export function PdfNoteView({
       onKeyDown={handleChromeKey}
     >
       {toolbarHost && !inputDisabled ? createPortal(chrome, toolbarHost) : null}
+      {markTools.palette}
       {/* Only until the document exists: kept in flow above the pages, the 220px
           placeholder shifts the column (and any camera measured against it)
           when `loading` clears a tick after `pdf` is set. */}

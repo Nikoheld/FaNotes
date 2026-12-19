@@ -10,7 +10,7 @@ const { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, buildAskPrompt, askContextBudg
 
 const CLI_PROVIDER_IDS = Object.keys(aiCli.CLI_PROVIDERS)
 const PROVIDERS = new Set(['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode', ...CLI_PROVIDER_IDS])
-const CAPABILITIES = Object.freeze({ ...providers.CAPABILITIES, ...Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, { streaming: false, vision: true, local: false, reportsLoadState: false }])) })
+const CAPABILITIES = Object.freeze({ ...providers.CAPABILITIES, ...Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, { streaming: false, vision: aiCli.readsPictures(id), local: false, reportsLoadState: false }])) })
 const LOCAL_PROVIDERS = new Set(['lmstudio', 'ollama', 'opencode'])
 const ACTIONS = new Set(['instruction', 'spelling', 'links', 'facts', 'style', 'structure', 'expand', 'summary', 'study', 'markImportant'])
 const PDF_IMPORTANT_SYSTEM = 'Du markierst wichtige Stellen in einem PDF. Gib nur JSON mit wortgetreuen Zitaten zurück. Schreibe den Text nicht um, fasse ihn nicht zusammen und erfinde keine Stellen.'
@@ -145,7 +145,7 @@ const chat = (connection, request, hooks) => (aiCli.isCliProvider(connection.pro
 const contextTokensFor = (connection, options) => (aiCli.isCliProvider(connection.provider) ? Promise.resolve(null) : providers.contextTokensFor(connection, options))
 
 /** Failures another provider can fix: network, login or key, rate limit, 5xx. Never user cancel or content problems. */
-const FALLBACK_CODES = new Set(['unreachable', 'unauthorized', 'noCredit', 'rateLimit', 'serverError', 'timeout', 'stalled', 'cliMissing', 'cliLoggedOut', 'cliFailed'])
+const FALLBACK_CODES = new Set(['unreachable', 'unauthorized', 'noCredit', 'rateLimit', 'serverError', 'timeout', 'stalled', 'cliMissing', 'cliLoggedOut', 'cliUntrusted', 'cliFailed'])
 const shouldFallBack = (error, hooks) => error instanceof AiError && FALLBACK_CODES.has(error.code) && !asHooks(hooks).signal?.aborted
 
 /** The fallback connections of a payload: valid ones only, no duplicates of the main provider, at most five. */

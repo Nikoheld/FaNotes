@@ -522,6 +522,12 @@ appears only in archives from a platform that has never been able to render one.
   - on recovery at the next start (an unreadable session directory is kept and reported, never deleted).
 - Every pack is streamed to a temp file, read back (CRC of every entry plus the content hash), fsynced and moved
   atomically; nothing is rewritten when nothing changed.
+- A working copy left on disk is checked before it is used again (`repairLeftover`). The unpacked files are not synced
+  one by one, while `session.json` is, so after a power cut or a forced restart a file can come back empty, short,
+  zeroed in blocks or missing. Such remains, in a file `session.json` does not know as written by the app, are no edit:
+  they are taken from the archive again, and real edits of other entries are kept and packed. An entry that neither a
+  save nor a power cut explains goes into a conflict copy and the archive is not touched. When the note itself is gone
+  too, the working copy stays.
 - Writes go through `VaultIo`: `DirectoryVault` writes atomically, and `SafVault` writes the full archive to its
   journal before the in-place write.
 
