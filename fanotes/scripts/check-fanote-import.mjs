@@ -771,6 +771,27 @@ for (const [what, files, loose, entry] of leftovers) {
   })
 }
 
+await test('handwriting with pictures goes into its note with them; a picture the note has already stays as it is there', async () => {
+  const second = 'dddddddd-4444-4444-8444-dddddddddddd'
+  const text = `# A\n\n<!-- fanotes-worksheet:${WS} -->\n\n<!-- fanotes-ink:ink-9 -->\n`
+  const picture = (id) => `.fanotes/worksheets/${id}.png`
+  const root = await empty({ 'A.md': text, [picture(WS)]: noise(300, 1), '.fanotes/assets/ink-9.json': '{"strokes":[]}' })
+  await importAll(root)
+  await write(root, 'A.famd', famdFor(text, { ink: ink(3), worksheets: [second] }), 1)
+  await write(root, picture(second), noise(400, 2), 1)
+  await write(root, picture(WS), noise(300, 7), 1)
+  await write(root, '.fanotes/assets/ink-9.json', utf8('{"strokes":[1]}'), 1)
+  const result = await importAll(root)
+  assert.deepEqual([result.imported, result.left], [1, []])
+  const now = await readingOf(root, 'A.fanote')
+  assert.equal(now.entries[`pictures/${second}.png`], sha(noise(400, 2)))
+  assert.equal(now.entries[`pictures/${WS}.png`], sha(noise(300, 1)))
+  assert.equal(now.entries['assets/ink-9.json'], sha(utf8('{"strokes":[]}')))
+  assert.ok(!await has(root, 'A.famd') && !await has(root, picture(second)))
+  assert.ok(await has(root, picture(WS)), 'the other version of the picture is not removed')
+  assert.ok(await has(root, '.fanotes/assets/ink-9.json'))
+})
+
 await test('handwriting that may belong to a note is left alone, also by a device without a record; nothing is written', async () => {
   const pdf = fakePdf(3000, 1)
   const cases = [

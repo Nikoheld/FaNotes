@@ -821,6 +821,7 @@ const createImporter = (config = {}) => {
     const plain = archiveName(family.dir, family.stem)
     const names = new Set([...records.map(({ item }) => item.target), ...(family.side ? [] : [ctx.names.has(plain) ? plain : ctx.archives.get(fold(plain))])])
     const certain = []
+    let held = null
     let unclear = false
     for (const name of names) {
       if (!name || !ctx.names.has(name)) continue
@@ -832,7 +833,10 @@ const createImporter = (config = {}) => {
         continue
       }
       unclear = true
-      if (records.some((record) => record.item.target === name && belongs(opened, record))) certain.push(name)
+      if (records.some((record) => record.item.target === name && belongs(opened, record))) {
+        certain.push(name)
+        held = opened
+      }
     }
     if (certain.length !== 1) return unclear ? { problem: 'unclear' } : null
     const [name] = certain
@@ -842,14 +846,15 @@ const createImporter = (config = {}) => {
     const info = await fsp.lstat(archiveFile)
     if (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs) return { problem: 'busy' }
     if (await cfg.freeBytes(ctx.root) < info.size + file.size + 1024 * 1024) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
-    return { join: name, entry, belongs: (opened) => !opened.entries.has(entry) && records.some((record) => record.item.target === name && belongs(opened, record)) }
+    return { join: name, opened: held, entry, belongs: (opened) => !opened.entries.has(entry) && records.some((record) => record.item.target === name && belongs(opened, record)) }
   }
 
   /**
-   * Adds `file` to the archive `name`; everything else in it stays. The archive is read again here, because an open note
+   * Adds `files` (handwriting or side pages with the pictures they show) to the archive `name`; everything that is in it
+   * stays, also another version of one of the pictures. The archive is read again here, because an open note
    * may have been saved into it a moment ago. Returns what `leaveJoined` needs to take it out again, or a problem.
    */
-  const joinArchive = async (ctx, { join: name, entry, belongs }, file) => {
+  const joinArchive = async (ctx, { join: name, belongs }, files) => {
     const archiveFile = await ctx.loc.physical(name)
     let problem = null
     let joined = null
@@ -859,10 +864,14 @@ const createImporter = (config = {}) => {
       const entries = await archive.readAll()
       if (archive.readOnly || archive.warnings.length || !belongs({ archive, entries })) { problem = 'changed'; return }
       const { manifest } = archive
-      entries.set(entry, new Uint8Array(file.bytes))
+      for (const file of files) {
+        const there = entries.get(file.entry)
+        if (there && !sameEntry(file.entry, file.bytes, there)) { problem = 'changed'; return }
+        if (!there) entries.set(file.entry, new Uint8Array(file.bytes))
+      }
       const { bytes } = await core.writeFanote({
         kind: manifest.kind, title: manifest.title, created: manifest.created,
-        modified: new Date(Math.max(Date.parse(manifest.modified) || 0, file.mtimeMs)).toISOString(),
+        modified: new Date(Math.max(Date.parse(manifest.modified) || 0, files[0].mtimeMs)).toISOString(),
         generator: store.generatorFor(cfg.appVersion),
         entries,
         // Of the content before: the app renders a new one, as after any edit.
@@ -1295,7 +1304,11 @@ const createImporter = (config = {}) => {
       if (bytes > Math.min(ctx.maxArchiveBytes || Infinity, store.MAX_ARCHIVE_BYTES)) return { outcome: 'left', reason: 'too-large' }
     }
     // Of a note an archive holds already, only the files that are in it count as backed up by it.
-    const taken = target.covered ? files.filter((file) => file.role === 'note' || (target.opened.entries.has(file.entry) && sameEntry(file.entry, file.bytes, target.opened.entries.get(file.entry)))) : files
+    // A picture an archive has in another version stays loose.
+    const taken = target.name ? files : files.filter((file) => {
+      const there = target.opened.entries.get(file.entry)
+      return file.role === 'note' || (there ? sameEntry(file.entry, file.bytes, there) : Boolean(target.join))
+    })
     const births = taken.filter((file) => file.role !== 'asset' && file.birthtimeMs > 0).map((file) => file.birthtimeMs)
     const mtimes = taken.filter((file) => file.role !== 'asset').map((file) => file.mtimeMs)
     const item = {
@@ -1356,7 +1369,7 @@ const createImporter = (config = {}) => {
         ctx.names.add(target.name)
       }
       if (target.join) {
-        const outcome = await joinArchive(ctx, target, files[0])
+        const outcome = await joinArchive(ctx, target, taken)
         if (outcome.problem) return { outcome: 'left', reason: outcome.problem }
         joined = outcome.joined
       }
