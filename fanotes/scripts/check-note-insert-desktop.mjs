@@ -374,6 +374,67 @@ try {
     await shot(page, '08-pdf-in-note')
   })
 
+  await section('a note that holds everything', async () => {
+    // Text, ink, a picture, a table and a text box, then a PDF with a text box on its second page below: built by an
+    // insertion itself, and all of it goes into a note that has its own text, ink and text box.
+    writeNote('Alles.md', SOURCE.replace('pic-1', 'pic-2').replace('quelle-ink', 'alles-ink').replace('(Nachbar.md)', '(Fach/Nachbar.md)'), { worksheets: ['pic-2'], ink: inkOf([wave(75, 178, 250), wave(560, 600, 160, '#16a34a')]), textFields: [box('tf-alles', 'Textfeld aus der **Quelle**', 250)] })
+    fs.writeFileSync(inVault('.fanotes', 'worksheets', 'pic-2.png'), PNG)
+    fs.writeFileSync(inVault('.fanotes', 'worksheets', 'pic-2.json'), JSON.stringify(worksheet('pic-2', { x: 0.6, y: 0.35, width: 0.2 })))
+    writeNote('Sammlung.md', '# Sammlung\n\nWas schon da war.\n\n<!-- fanotes-ink:sammlung-ink -->\n', { ink: inkOf([wave(100, 300, 300, '#111827')]), textFields: [box('tf-sammlung', 'Schon da', 230)] })
+    const measured = async () => ({
+      line: await lineTop(page, 'rot unterstrichen'),
+      red: await drawnAt(page, RED),
+      picture: await placeOf(page, '.worksheet-page.sheet-image.is-floating'),
+      ...await page.evaluate(() => {
+        const paper = document.querySelector('.unified-paper')
+        const frame = paper.getBoundingClientRect()
+        const zoom = frame.width / paper.offsetWidth
+        const sheets = [...document.querySelectorAll('.worksheet-pdf-page')].map((node) => node.getBoundingClientRect())
+        const field = [...document.querySelectorAll('.note-text-field')].find((node) => node.textContent.includes('Auf Blatt zwei'))?.getBoundingClientRect()
+        return { pdf: (sheets[0].top - frame.top) / zoom, field: field ? [(field.left - sheets[1].left) / sheets[1].width, (field.top - sheets[1].top) / sheets[1].height] : null }
+      }),
+    })
+    await openFile(page, 'Alles')
+    await until(() => lineTop(page, 'rot unterstrichen'), 'the full note')
+    await insertNamed(page, 'blatt')
+    await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 2), 'PDF in the full note', 30_000)
+    await until(() => page.locator('.note-text-field').count().then((n) => n === 2), 'text boxes of the full note')
+    await sleep(900)
+    const source = await measured()
+    ok('a PDF below text and ink moves none of them', close(source.red - source.line, there.red - there.line) && Math.abs(source.field?.[1] - 0.4) < 0.004, JSON.stringify(source))
+    await page.evaluate(() => { document.querySelector('.unified-note-view').scrollTop = 0 })
+    await sleep(500)
+    await shot(page, '16-everything-source')
+    await openFile(page, 'Sammlung')
+    await until(() => lineTop(page, 'Was schon da war'), 'the collecting note')
+    await sleep(400)
+    const unchanged = ['Alles.md', 'Alles.famd'].map((name) => sha(fs.readFileSync(inVault(name))))
+    await insertNamed(page, 'alles')
+    await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 2), 'PDF in the collecting note', 30_000)
+    await until(() => page.locator('.note-text-field').count().then((n) => n === 3), 'all text boxes')
+    await sleep(900)
+    const target = await measured()
+    // On the disk too, not only on the screen (the sheet is drawn in the width of its text column, 820 of 900 px).
+    const stored = (strokeTops('Sammlung.famd').find((stroke) => stroke.color === '#c0392b')?.y ?? NaN) * 820 / 900
+    ok('the ink is stored where it is drawn', close(stored, target.red, 2), `${stored} vs ${target.red}`)
+    ok('everything goes in: ink, picture and PDF keep their distance to the text', close(target.red - target.line, source.red - source.line) && close(target.picture.y - target.line, source.picture.y - source.line) && close(target.pdf - target.line, source.pdf - source.line), JSON.stringify({ source, target }))
+    ok('and what is written on the PDF stays on its spot', Math.abs(target.field?.[0] - 0.25) < 0.004 && Math.abs(target.field?.[1] - 0.4) < 0.004, JSON.stringify(target.field))
+    ok('the full note itself is byte for byte as before', JSON.stringify(unchanged) === JSON.stringify(['Alles.md', 'Alles.famd'].map((name) => sha(fs.readFileSync(inVault(name))))))
+    await page.evaluate(() => { document.querySelector('.unified-note-view').scrollTop = 0 })
+    await sleep(500)
+    await shot(page, '17-everything-inserted')
+    await page.locator('.worksheet-pdf-page').first().evaluate((node) => node.scrollIntoView({ block: 'center' }))
+    await sleep(900)
+    await shot(page, '18-everything-inserted-pdf')
+    await page.locator('.note-text-field', { hasText: 'Auf Blatt zwei' }).scrollIntoViewIfNeeded()
+    await sleep(600)
+    await shot(page, '19-everything-inserted-pdf-page-2')
+    const full = payload('Sammlung.famd')
+    await page.locator('.unified-note-view').press('Control+z')
+    await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 0), 'all of it taken back', 20_000)
+    ok('one undo takes all of it back', full.ink.strokes.length === 3 && payload('Sammlung.famd').ink.strokes.length === 1 && payload('Sammlung.famd').textFields.length === 1 && !text('Sammlung.md').includes('Quelle'))
+  })
+
   await section('into a PDF note', async () => {
     const pages = async (name) => (await PDFDocument.load(fs.readFileSync(inVault(name)))).getPageCount()
     await openFile(page, 'Skript')

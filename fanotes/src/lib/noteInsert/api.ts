@@ -30,7 +30,16 @@ export type NoteInsertGeometry = {
   textBottom: number
   contentBottom: number
   flowBottom?: number
+  /** Px of the sheet the stored ink page covers now (the pen layer knows it); unknown without one. */
+  shown?: number
+  /** The least height a sheet has in this window. */
+  room?: number
 }
+
+/** The open sheet when an insertion is corrected, taken back or brought again. */
+export type NoteInsertSheetState = { shown: number; height: number }
+
+export type NoteInsertSourceBlock = { kind: string; ratio: number | null; bytes: Uint8Array | ArrayBuffer | null }
 
 /** One block of the source's text with its place on the source's sheet. */
 export type NoteTextBlock = { text: string; top: number; height: number; width?: number; fontSize?: number }
@@ -44,7 +53,10 @@ export type NoteInsertOptions = {
   geometry?: NoteInsertGeometry
   textBlocks?: NoteTextBlock[]
   fontSize?: number
+  /** Height the source's content needs on its own sheet, of it the blocks below the text, and the end of the text. */
   sourceSheetHeight?: number
+  sourceFlowHeight?: number
+  sourceTextBottom?: number
   sourceRatios?: number[]
   targetRatios?: number[]
   markRects?: NoteMarkRect[]
@@ -62,6 +74,8 @@ export type NoteInsertInfo = {
   after: number | null
   count: number | null
   worksheetIds: string[]
+  /** Px the note's ink page is stored high now; null without one. */
+  sheet: number | null
 }
 
 export type NoteInsertApi = {
@@ -72,10 +86,12 @@ export type NoteInsertApi = {
   blankPages: (sessionId: string, options: { pane: number; column: number; textBlocks: NoteTextBlock[]; fontSize: number; sourceSheetHeight?: number }) => Promise<NoteInsertAnswer<{ blank: NoteInsertBlankPage[]; ratios: number[] }>>
   /** Pictures the text of a note file points to inside that file (`target` as written). */
   sourcePictures: (sessionId: string) => Promise<NoteInsertAnswer<Array<{ target: string; extension: string; bytes: Uint8Array }>>>
+  /** PDF pages, web pages and unplaced pictures below the source's text. */
+  sourceBlocks: (sessionId: string) => Promise<NoteInsertAnswer<NoteInsertSourceBlock[]>>
   apply: (request: { sessionId: string; notePath: string; text: string; options: NoteInsertOptions; pdf?: { bytes: Uint8Array; expectedSha256: string }; maxBytes?: number }) => Promise<NoteInsertAnswer<{ stepId: string; text: string; info: NoteInsertInfo }>>
-  adjust: (stepId: string, dy: number) => Promise<NoteInsertAnswer<{ stepId: string; text: string }>>
-  undo: (stepId: string) => Promise<NoteInsertAnswer<{ stepId: string; text: string }>>
-  redo: (stepId: string) => Promise<NoteInsertAnswer<{ stepId: string; text: string }>>
+  adjust: (stepId: string, dy: number, sheet?: NoteInsertSheetState) => Promise<NoteInsertAnswer<{ stepId: string; text: string; sheet: number | null }>>
+  undo: (stepId: string, sheet?: NoteInsertSheetState) => Promise<NoteInsertAnswer<{ stepId: string; text: string }>>
+  redo: (stepId: string, sheet?: NoteInsertSheetState) => Promise<NoteInsertAnswer<{ stepId: string; text: string }>>
   close: (sessionId: string) => Promise<NoteInsertAnswer<boolean>>
   forget: (stepIds: string[]) => Promise<NoteInsertAnswer<boolean>>
   onProgress: (callback: (progress: { sessionId: string; value: number }) => void) => () => void

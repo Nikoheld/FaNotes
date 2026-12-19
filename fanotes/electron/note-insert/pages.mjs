@@ -3,7 +3,7 @@
 // widths from the page's top-left corner inside its border, boxes and links in page fractions like the file has them.
 // The PDF bytes themselves are put together by the window (src/lib/pdfInsert.ts); nothing here reads a PDF.
 import {
-  LIMITS, NoteInsertError, PAPER, TEXT_LEFT, TEXT_SLACK, checkCounts, freshId, joinAnnotations, mapAnnotation, partFromNote, partIsEmpty, placedBounds,
+  LIMITS, NoteInsertError, PAPER, TEXT_LEFT, TEXT_SLACK, blockGeometry, checkCounts, flowBlocksHeight, freshId, joinAnnotations, mapAnnotation, partFromNote, partIsEmpty, placedBounds,
   readInkParts, withNewIds, worksheetIdsIn, inkAfterInsert, inkAfterRemove, markersOf,
 } from './core.mjs'
 
@@ -283,12 +283,6 @@ export const pagesFromNote = (source, textBlocks, fontSize = 16) => {
 }
 
 /**
- * Left edge (from the text origin) and width of the block a PDF has on a typed sheet, the space between its pages
- * (styles.css .worksheet-layer). The 18 px inset is only for a sheet without an ink page; what is written on the PDF brings one.
- */
-const blockGeometry = (pane) => ({ left: 0, width: Math.min(PAPER, Math.max(200, pane - 36)), gap: 24, border: 1 })
-
-/**
  * A PDF note as a part of a typed note: the PDF as one block below the text (`documentId`), everything written on its
  * pages at the same spot. `markRects` are the places of its text marks, found by the window (`[{ page, x, y, width, height }]`).
  */
@@ -319,6 +313,7 @@ export const notePartFromPages = (part, { documentId, document, pane, markRects 
     annotations: part.annotations.map((item) => (item.kind === 'terms' ? item : mapAnnotation(item, (x, y) => at(item.page, x, y * part.ratios[item.page - 1]), inner))),
     worksheets: [{ flow: true, document: { ...document, id: documentId, highlights: markRects.map((rect) => ({ ...rect, id: freshId('h-') })) } }, ...pictures],
     flowTop,
+    flowHeight: flowBlocksHeight([part.ratios], pane),
   }
 }
 

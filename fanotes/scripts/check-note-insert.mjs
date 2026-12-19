@@ -221,6 +221,35 @@ await check('a sheet with a picture is drawn in the width of its text column: in
   near(drawn(applyPlaced(after, third), 3)[0][1], 100 + third.dy, 'a source without a picture is shown in full height')
 })
 
+await check('a note with PDF pages that the app saved: its ink is taken in the px it is shown in, and the result shows the same whatever loads first', () => {
+  // The pages made the sheet 3570 px high and the app stored it like that: nothing of it is shown smaller.
+  const column = 820
+  const least = column / 900
+  const pdf = { id: 'pdf-1', kind: 'pdf' }
+  const body = `Zeile\n<!-- fanotes-worksheet:pdf-1 -->\n`
+  const stored = { body, payload: payload({ ink: ink([{ px: [[90, 162], [200, 170]] }], { sourceHeight: 3570 }) }), worksheets: [pdf] }
+  near(partFromNote({ ...stored, column, sheetHeight: 3570 }).strokes[0].points[0].y, 162, 'as high as its content: shown 1:1')
+  near(partFromNote({ ...stored, column, sheetHeight: 3400 }).strokes[0].points[0].y, 162 * 3400 / 3570, 'a little less content: in that part')
+  near(partFromNote({ ...stored, column, sheetHeight: 900 }).strokes[0].points[0].y, 162 * least, 'little content: in the width of the column')
+  near(partFromNote({ ...stored, column, sheetHeight: 5000 }).strokes[0].points[0].y, 162 * least, 'content it was never saved with')
+  const part = partFromNote({ ...stored, column, sheetHeight: 3570 })
+  const target = targetNote()
+  const geo = geometry({ column, contentBottom: 540 })
+  const placed = planNoteInsert({ target: { worksheets: [], ...target }, part, geometry: geo, worksheetIds: new Map([['pdf-1', 'new-pdf']]), flowHeight: 2600, textBottom: 190 })
+  const after = applyPlaced(target, placed)
+  const height = after.payload.ink.sourceHeight * least
+  assert.ok(height >= placed.dy + 190 + 34 + 2600 + 24, 'the ink page is long enough for the pages below the text')
+  near(pxOf(after.payload.ink, 0)[1][1] * least, 420, 'the own ink stays')
+  near(pxOf(after.payload.ink, 1)[0][1] * least, 162 + placed.dy, 'the inserted ink stands beside its text')
+  // The open sheet shows its stored page in another part than the width of the column: measured, not assumed.
+  const outgrown = applyPlaced(after, plan({ ...after, worksheets: [pdf] }, sourceNote(), geometry({ column, contentBottom: 3600, flowBottom: 3626 }), { textBlocks: [{ text: 'x', top: 80, height: 20 }] }), 5, after.payload.ink.sourceHeight)
+  near(pxOf(outgrown.payload.ink, 0)[1][1] * least, pxOf(after.payload.ink, 0)[1][1], 'what is there stays where it is shown')
+  const undone = removePlaced(after, placed)
+  near(undone.payload.ink.sourceHeight, 1273, 'undo: the sheet is as high as before')
+  near(pxOf(undone.payload.ink, 0)[1][1], 420, 'undo: the own ink in its place')
+  assert.equal(codeOf(() => applyPlaced(target, planNoteInsert({ target: { worksheets: [], ...target }, part, geometry: geo, worksheetIds: new Map([['pdf-1', 'new-pdf']]), flowHeight: 1273 * 41, textBottom: 190 }))), 'sheet-too-long')
+})
+
 await check('a wider source, and ink left of the text, widen the sheet without moving the old content', () => {
   const wide = { body: '', payload: payload({ ink: ink([{ px: [[40, 100], [1700, 160]] }], { sourceWidth: 1800, sourceOriginX: 120 }) }) }
   const target = targetNote()
