@@ -19,13 +19,15 @@ import {
   inkLineImage,
   inkSpanBoxes,
   setInkLanguageModel,
-  setInkExactWords,
+  addInkExactWords,
   setInkLexicon,
   setInkPersonalWords,
 } from './recogWasm/fanotes_recog_wasm.js'
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
 import { createRecognitionGate, type RecognitionGate } from './recognitionGate'
 import { recognitionBands } from './recognitionBands'
+import { crossedOutWords, figureStrokes, repairInkLines, farTallerStrokes, typicalLineHeight, type InkBox, type PenTime } from './inkLineRepair'
+import { lowestConfidence, wordsWithConfidence, wordWith } from './inkLetterEvidence'
 import { withWordGapSpaces } from './inkWordGaps'
 import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
 import { personalCandidates, replaceCharacterSpan } from './inkPersonalSnap'
@@ -43,6 +45,7 @@ import {
   NARROW_STRETCH,
   NARROW_STRETCH_MARGIN,
   NARROW_WORD_MARGIN,
+  SHEAR_LINE_MARGIN,
   SHEAR_SCORE_MARGIN,
   SPLICE_SCORE_MARGIN,
   WIDTH_RETRY_MARGIN,
@@ -248,6 +251,8 @@ export type InkRecognitionResult = {
   personalized: boolean
   wordCount: number
   knownWordRatio: number
+  /** Ink that was not read: the strokes of each crossed-out word, and those of drawings. `include` reads them too. */
+  leftOut: { words: number[][]; drawing: number[] }
   /** Typical line height of the page in source pixels; reused when lines become training data. */
   referenceHeight: number
   timings: { totalMs: number; inferenceMs: number; decodeMs: number; inferCalls?: number; cachedLines?: number }
@@ -267,7 +272,13 @@ export type InkRecognitionOptions = {
   threads?: number
   /** Work in slices and give the event loop back between them (the page conversion). Off: one uninterrupted run. */
   cooperative?: boolean
+  /** Reads crossed-out words or drawings as text too (see `leftOut` of the result). All other lines stay as they are. */
+  include?: InkInclude
+  /** Both of `include`: for readers that cannot say what they left out, such as the search index. */
+  readEverything?: boolean
 }
+
+export type InkInclude = { words?: boolean; drawing?: boolean }
 
 type DecodedChar = {
   char: string
@@ -330,6 +341,16 @@ const MAX_LM_BYTES = 24 * 1024 * 1024
 /** Per page. A page is read in bands (see recognitionBands), so these only bound memory, not the length of one task. */
 const MAX_STROKES = 24_000
 const MAX_POINTS = 2_000_000
+/** A long unknown word is drawn at other widths only where one of its letters is less certain than this. */
+const UNSURE_LONG_WORD = 0.5
+/** A line is read again only where a letter is less certain than this. */
+const UNSURE_LINE = 0.3
+/** The larger size and a single word on its own rarely read better: only where a letter is nearly a guess. */
+const UNSURE_WORD = 0.1
+/** The first letter is checked at another size only when its capital has at least this confidence. */
+const MAYBE_CAPITAL = 0.2
+/** Words folded and handed to the decoder between two turns of the event loop (a few milliseconds). */
+const WORD_SLICE = 8_000
 /** Strokes grouped in one call of the grouping code (about 90 ms). Its text-size estimate is per call, so a page that fits is grouped exactly as before. */
 const GROUP_BAND_STROKES = 2_000
 const SHA256 = /^[a-f0-9]{64}$/u
@@ -471,14 +492,15 @@ const ensureLanguage = (engine: Engine, language: InkLanguage, gate?: Recognitio
       if (candidates?.bytes?.byteLength) {
         const text = new TextDecoder().decode(candidates.bytes)
         const words = text.split('\n').filter((word) => word.length > 0)
-        // Folding a hundred thousand words in one go is a long task of its own: do it in slices.
+        // Folding a hundred thousand words, or handing them to the decoder, is a long task of its own: do both in slices.
         const folded = new Set<string>()
-        for (let from = 0; from < words.length; from += 15_000) {
-          for (let index = from; index < Math.min(words.length, from + 15_000); index += 1) folded.add(foldInkWord(words[index]))
+        for (let from = 0; from < words.length; from += WORD_SLICE) {
+          const slice = words.slice(from, from + WORD_SLICE)
+          for (const word of slice) folded.add(foldInkWord(word))
+          addInkExactWords(language, slice.join('\n'), from === 0)
           await gate?.()
         }
         exactWords[language] = folded
-        setInkExactWords(language, words)
       }
       setInkPersonalWords(language, personalWords[language] ?? [])
     })().catch((error) => {
@@ -567,27 +589,83 @@ const median = (values: number[]) => {
   return sorted[Math.floor(sorted.length / 2)]
 }
 
-/** Groups page strokes into recognition lines (indexes into `strokes`). */
-export const groupInkLines = (strokes: Stroke[], sourceWidth: number, sourceHeight: number) => {
+const groupPacked = (strokes: Stroke[], indexes: readonly number[], sourceWidth: number, sourceHeight: number) => (
+  JSON.parse(inkGroupLines(packStrokes(strokes, indexes, sourceWidth, sourceHeight))) as GroupedLine[])
+
+const pagePath = (stroke: Stroke, sourceWidth: number, sourceHeight: number) => (
+  stroke.points.map((point) => ({ x: point.x * sourceWidth, y: point.y * sourceHeight })))
+
+const pageBox = (stroke: Stroke, sourceWidth: number, sourceHeight: number): InkBox => {
+  const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
+  for (const point of stroke.points) {
+    box.left = Math.min(box.left, point.x * sourceWidth)
+    box.right = Math.max(box.right, point.x * sourceWidth)
+    box.top = Math.min(box.top, point.y * sourceHeight)
+    box.bottom = Math.max(box.bottom, point.y * sourceHeight)
+  }
+  return box
+}
+
+/**
+ * Groups the strokes `indexes` into text lines: the grouper's lines, repaired (see inkLineRepair). Strokes of a drawing
+ * are in no line but in `drawing`. They are not read; the ink itself is never touched. Yields between the long steps.
+ */
+function* groupingSteps(strokes: Stroke[], indexes: readonly number[], sourceWidth: number, sourceHeight: number, drawing: number[] | null): Generator<void, GroupedLine[], void> {
+  const boxes = indexes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight))
+  let lines = groupPacked(strokes, indexes, sourceWidth, sourceHeight)
+  if (drawing) {
+    let lineHeight = typicalLineHeight(boxes, lines)
+    // The lines of a grid can tie all its rows into one tall "line": then measure the writing without them.
+    const tall = new Set(farTallerStrokes(boxes, lineHeight))
+    if (tall.size) {
+      yield
+      const rest = indexes.map((_, at) => at).filter((at) => !tall.has(at))
+      const without = groupPacked(strokes, rest.map((at) => indexes[at]), sourceWidth, sourceHeight)
+      lineHeight = Math.min(lineHeight, typicalLineHeight(rest.map((at) => boxes[at]), without))
+    }
+    yield
+    const figures = new Set(figureStrokes(indexes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)), boxes, lineHeight))
+    if (figures.size) {
+      yield
+      const text = indexes.map((_, at) => at).filter((at) => !figures.has(at))
+      lines = groupPacked(strokes, text.map((at) => indexes[at]), sourceWidth, sourceHeight)
+        .map((line) => ({ ...line, strokes: line.strokes.map((at) => text[at]) }))
+      drawing.push(...[...figures].map((at) => indexes[at]))
+    }
+  }
+  yield
+  return repairInkLines(boxes, lines).map((line) => ({ ...line, strokes: line.strokes.map((at) => indexes[at]) }))
+}
+
+/** Groups page strokes into recognition lines (indexes into `strokes`). Strokes of drawings go to `drawing`; null: there are none. */
+export const groupInkLines = (strokes: Stroke[], sourceWidth: number, sourceHeight: number, drawing: number[] | null = []): GroupedLine[] => {
   ensureRecogWasm()
   const usable = usableStrokeIndexes(strokes)
-  if (!usable.length) return [] as GroupedLine[]
-  const grouped = JSON.parse(inkGroupLines(packStrokes(strokes, usable, sourceWidth, sourceHeight))) as GroupedLine[]
-  return grouped.map((line) => ({ ...line, strokes: line.strokes.map((index) => usable[index]) }))
+  if (!usable.length) return []
+  const steps = groupingSteps(strokes, usable, sourceWidth, sourceHeight, drawing)
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+  }
 }
 
 /**
  * `groupInkLines` for a big page: the strokes are grouped one band of the page at a time (see recognitionBands), so no single
  * call runs long and the cost grows with the page, not with its square. A page of at most GROUP_BAND_STROKES strokes is one band.
  */
-const groupInkLinesInBands = async (strokes: Stroke[], sourceWidth: number, sourceHeight: number, gate: RecognitionGate) => {
+const groupInkLinesInBands = async (strokes: Stroke[], sourceWidth: number, sourceHeight: number, gate: RecognitionGate, drawing: number[] | null) => {
   ensureRecogWasm()
   const usable = usableStrokeIndexes(strokes)
   const grouped: GroupedLine[] = []
   for (const band of recognitionBands(strokes, usable, sourceHeight, GROUP_BAND_STROKES)) {
-    await gate()
-    const found = JSON.parse(inkGroupLines(packStrokes(strokes, band, sourceWidth, sourceHeight))) as GroupedLine[]
-    for (const line of found) grouped.push({ ...line, strokes: line.strokes.map((index) => band[index]) })
+    const steps = groupingSteps(strokes, band, sourceWidth, sourceHeight, drawing)
+    for (;;) {
+      await gate()
+      const step = steps.next()
+      if (!step.done) continue
+      grouped.push(...step.value)
+      break
+    }
   }
   return grouped
 }
@@ -793,6 +871,58 @@ const lineBox = (line: GroupedLine, sourceWidth: number, sourceHeight: number): 
   Math.max(0, (line.maxY - line.minY) / sourceHeight),
 ]
 
+const penTime = (stroke: Stroke): PenTime => [stroke.points[0].t, stroke.points[stroke.points.length - 1].t]
+
+/** `line` without its crossed-out words, which go to `words`. Null when nothing else is in it. */
+export const withoutCrossedOut = (strokes: Stroke[], line: GroupedLine, sourceWidth: number, sourceHeight: number, words: number[][]): GroupedLine | null => {
+  const boxes = line.strokes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight))
+  const found = crossedOutWords(
+    line.strokes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)),
+    boxes,
+    line.strokes.map((index) => penTime(strokes[index])),
+    { ...line, strokes: line.strokes.map((_, at) => at) },
+  )
+  if (!found.length) return line
+  words.push(...found.map((word) => word.map((at) => line.strokes[at])))
+  const struck = new Set(found.flat())
+  const kept = line.strokes.map((_, at) => at).filter((at) => !struck.has(at))
+  if (!kept.length) return null
+  return {
+    ...line,
+    strokes: kept.map((at) => line.strokes[at]),
+    minX: Math.min(...kept.map((at) => boxes[at].left)),
+    minY: Math.min(...kept.map((at) => boxes[at].top)),
+    maxX: Math.max(...kept.map((at) => boxes[at].right)),
+    maxY: Math.max(...kept.map((at) => boxes[at].bottom)),
+  }
+}
+
+/**
+ * The lines to read, and what they leave out. The page is grouped the same way whatever is included: a crossed-out word goes
+ * back into its line, a drawing is grouped on its own and stands before the first line below it.
+ */
+export const inkLinesToRead = async (strokes: Stroke[], sourceWidth: number, sourceHeight: number, gate: RecognitionGate, include: InkInclude = {}) => {
+  const leftOut: InkRecognitionResult['leftOut'] = { words: [], drawing: [] }
+  const grouped = await groupInkLinesInBands(strokes, sourceWidth, sourceHeight, gate, leftOut.drawing)
+  const reference = median(grouped.filter((line) => line.strokes.length >= 2).map((line) => line.maxY - line.minY))
+  const lines: GroupedLine[] = []
+  for (const whole of grouped) {
+    await gate()
+    const line = include.words ? whole : withoutCrossedOut(strokes, whole, sourceWidth, sourceHeight, leftOut.words)
+    if (line) lines.push(line)
+  }
+  if (include.drawing && leftOut.drawing.length) {
+    const drawing = leftOut.drawing.splice(0)
+    const own = await groupInkLinesInBands(drawing.map((index) => strokes[index]), sourceWidth, sourceHeight, gate, null)
+    for (const line of own) {
+      const level = line.minY + line.maxY
+      const below = lines.findIndex((other) => other.minY + other.maxY > level)
+      lines.splice(below < 0 ? lines.length : below, 0, { ...line, strokes: line.strokes.map((at) => drawing[at]) })
+    }
+  }
+  return { lines, leftOut, reference }
+}
+
 /**
  * Recognizes all text lines in `strokes` (normalized page coordinates of a
  * `sourceWidth × sourceHeight` page). Desktop only; throws elsewhere.
@@ -819,8 +949,8 @@ export async function recognizeInk(
   const usePersonalModel = (options.personal ?? true) && personalModelInstalled
   const threads = options.threads ? Math.max(1, Math.min(4, Math.floor(options.threads))) : effectiveOcrThreadCount(4)
   const inferCallsBefore = inferCallCount
-  const grouped = await groupInkLinesInBands(strokes, sourceWidth, sourceHeight, gate)
-  const reference = median(grouped.filter((line) => line.strokes.length >= 2).map((line) => line.maxY - line.minY))
+  const { lines: grouped, leftOut, reference } = await inkLinesToRead(
+    strokes, sourceWidth, sourceHeight, gate, options.readEverything ? { words: true, drawing: true } : options.include)
   const lines: InkLine[] = []
   let inferenceMs = 0
   let decodeMs = 0
@@ -980,7 +1110,8 @@ export async function recognizeInk(
     if (
       defaultPen
       && exactWords[lineLanguage].size > 0
-      && hasLongUnknownWord(baseText, (word) => wordIsKnown(lineLanguage, word))
+      // German joins words freely: a long word the list does not know is fine when every letter is clear (`Zeilenabstand`).
+      && wordsWithConfidence(decoded.characters).some(({ word, lowest }) => lowest < UNSURE_LONG_WORD && hasLongUnknownWord(word, (part) => wordIsKnown(lineLanguage, part)))
     ) {
       let bestScore = baseScore
       const known = (word: string) => wordIsKnown(lineLanguage, word)
@@ -1042,6 +1173,7 @@ export async function recognizeInk(
         }
       }
     }
+    const lowest = lowestConfidence(baseDecoded.characters)
     let stitched: { boxes: Float64Array } | null = null
     if (decoded.text === baseText && spliceBest?.edits) {
       const edited = charactersWithWordEdits(baseDecoded.characters, spliceBest.decoded.characters, spliceBest.edits)
@@ -1069,6 +1201,7 @@ export async function recognizeInk(
     }
     if (
       defaultPen
+      && lowest < UNSURE_LINE
       && decoded.text === baseText
       && exactWords[lineLanguage].size > 0
     ) {
@@ -1077,9 +1210,10 @@ export async function recognizeInk(
         const shearImage = shearRead.image
         const shearDecoded = shearRead.decoded
         const shearScore = shearDecoded.readings[0]?.score ?? Number.NEGATIVE_INFINITY
+        const unknown = (text: string) => inkWords(text).filter((word) => !wordIsKnown(lineLanguage, word)).length
         if (
-          shearScore >= baseScore + SHEAR_SCORE_MARGIN
-          && shearReadingRewritesTwoWords(baseText, shearDecoded.text)
+          (shearScore >= baseScore + SHEAR_SCORE_MARGIN && shearReadingRewritesTwoWords(baseText, shearDecoded.text))
+          || (shearScore >= baseScore + SHEAR_LINE_MARGIN && unknown(shearDecoded.text) <= unknown(baseText))
         ) {
           decoded = shearDecoded
           activeImage = shearImage
@@ -1090,6 +1224,7 @@ export async function recognizeInk(
     }
     if (
       defaultPen
+      && lowest < UNSURE_WORD
       && decoded.text === baseText
       && exactWords[lineLanguage].size > 0
     ) {
@@ -1131,6 +1266,7 @@ export async function recognizeInk(
       defaultPen
       && firstLetter
       && firstLetter !== firstLetter.toUpperCase()
+      && decoded.characters[0].alternatives.some((letter) => letter.char === firstLetter.toUpperCase() && letter.confidence >= MAYBE_CAPITAL)
     ) {
       const capitalRead = await readVariant(packed, { ...style, penWidth: activePenWidth, extraShear: activeShear, scale: NARROW_SCALE })
       if (capitalRead) {
@@ -1247,6 +1383,8 @@ export async function recognizeInk(
     )
     applyWordEdit(letterEdit, rewriteSameLengthWord)
     for (const index of aToAeIndexes(decoded.characters)) {
+      const { before, after } = wordWith(decoded.characters, index, 'ä')
+      if (wordIsKnown(lineLanguage, before) && !wordIsKnown(lineLanguage, after)) continue
       const characters = decoded.characters.map((character, characterIndex) => characterIndex === index ? { ...character, char: 'ä' } : character)
       decoded = { ...decoded, characters, text: characters.map((character) => character.char).join('') }
       stitched = null
@@ -1268,6 +1406,7 @@ export async function recognizeInk(
       stitched = null
     }
     for (const index of rToNIndexes(decoded.characters)) {
+      if (wordIsKnown(lineLanguage, wordWith(decoded.characters, index, 'n').before)) continue
       const characters = decoded.characters.map((character, characterIndex) => characterIndex === index ? { ...character, char: 'n' } : character)
       decoded = { ...decoded, characters, text: characters.map((character) => character.char).join('') }
       stitched = null
@@ -1304,6 +1443,7 @@ export async function recognizeInk(
         const spans = new Uint32Array(decoded.characters.flatMap((character) => [character.startFrame, character.endFrame]))
         const wordBoxes = inkSpanBoxes(packed, reference, DEFAULT_INK_STYLE.penWidth, 0, 1, spans)
         for (const run of runs) {
+          if ((wordsWithConfidence(decoded.characters)[run.index]?.lowest ?? 0) >= UNSURE_WORD) continue
           const range = wordSpan(decoded.characters, run.index, wordBoxes)
           if (!range) continue
           const cropped = cropPacked(packed, range.minX, range.maxX)
@@ -1367,7 +1507,7 @@ export async function recognizeInk(
     applyWordEdit(tracedTail, rewriteWord)
     const article = accusativeDer(decoded.text)
     applyWordEdit(article, rewriteSameLengthWord)
-    const shortCase = lowercaseShortBeamWord(decoded.text, decoded.readings)
+    const shortCase = lineLanguage === 'en' ? lowercaseShortBeamWord(decoded.text, decoded.readings) : null
     applyWordEdit(shortCase, rewriteSameLengthWord)
     const initialCase = lowercaseInitialFromBeam(
       decoded.text,
@@ -1602,6 +1742,7 @@ export async function recognizeInk(
     personalized: personal,
     wordCount: words,
     knownWordRatio: knownWords / Math.max(1, words),
+    leftOut,
     referenceHeight: reference,
     timings: { totalMs: performance.now() - started, inferenceMs, decodeMs, inferCalls: inferCallCount - inferCallsBefore, cachedLines },
   }
