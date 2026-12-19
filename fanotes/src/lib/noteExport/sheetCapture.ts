@@ -78,6 +78,20 @@ export const captureTextFields = (
   return out
 }
 
+/** Adds the pictures each box shows right now (read from the loaded <img>, never from a file). */
+export const withFieldPictures = async <T extends { id: string; pictures?: ReadonlyMap<string, SheetImage> }>(paper: HTMLElement, fields: T[], zoom = paperZoom(paper)): Promise<T[]> => (
+  Promise.all(fields.map(async (field) => {
+    const box = paper.querySelector(`[data-note-text-field="${CSS.escape(field.id)}"]`)?.closest('.note-text-field')
+    const pictures = new Map<string, SheetImage>()
+    for (const image of box?.querySelectorAll<HTMLImageElement>('img[data-md-picture]') ?? []) {
+      const source = image.dataset.mdPicture as string
+      const [captured] = pictures.has(source) ? [] : await captureImages(paper, [image], zoom)
+      if (captured) pictures.set(source, captured)
+    }
+    return pictures.size ? { ...field, pictures } : field
+  }))
+)
+
 const sizeOf = (style: CSSStyleDeclaration) => Number.parseFloat(style.fontSize) || 16
 
 /** The note's typed text, one piece per visual line and style. */

@@ -10,7 +10,7 @@ import { exportInkDocx } from './inkDocx'
 import { exportInkPdfDetailed, type InkSheet } from './inkPdf'
 import { renderPdfPagesToPng } from './pdfRaster'
 import { rendererFontLoader } from './rendererFonts'
-import { captureBodyText, captureImages, captureTextFields, captureWorksheetImages, paperZoom } from './sheetCapture'
+import { captureBodyText, captureImages, captureTextFields, captureWorksheetImages, paperZoom, withFieldPictures } from './sheetCapture'
 import type { WorksheetExportItem } from './worksheetExport'
 import type { NoteExportOptions } from './types'
 import { NOTE_TEXT_SELECTOR } from '../noteTextFieldEditors'
@@ -37,7 +37,7 @@ export const captureInkSheet = async (input: InkDocumentInput): Promise<InkSheet
     ...input.paper.querySelectorAll('.lw-ink-section-titles'),
   ]
   const imageRoots = [...input.paper.querySelectorAll(NOTE_TEXT_SELECTOR)]
-  const fields = captureTextFields(input.paper, input.fields, zoom)
+  const fields = await withFieldPictures(input.paper, captureTextFields(input.paper, input.fields, zoom), zoom)
   return {
     title: input.title,
     width: input.width,

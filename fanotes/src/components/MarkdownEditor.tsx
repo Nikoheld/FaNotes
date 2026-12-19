@@ -561,6 +561,7 @@ class ImageWidget extends WidgetType {
     const image = document.createElement('img')
     image.alt = this.alt
     image.draggable = false
+    image.dataset.mdPicture = this.source
     image.addEventListener('load', () => view.requestMeasure())
     image.addEventListener('error', () => { frame.textContent = this.alt || 'Bild nicht gefunden'; frame.classList.add('is-missing'); view.requestMeasure() })
     frame.append(image)
@@ -1048,7 +1049,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
         if (metadata) {
           decorations.push(Decoration.line({ attributes: { class: 'cm-live-metadata' } }).range(line.from))
           if (line.to > line.from) decorations.push(Decoration.replace({}).range(line.from, line.to))
-        } else if (!active && !view.state.facet(embeddedFacet) && vaultImageLine(line.text) && typeof window !== 'undefined' && typeof window.fanotes?.readAssetDataUrl === 'function') {
+        } else if (!active && vaultImageLine(line.text) && typeof window !== 'undefined' && typeof window.fanotes?.readAssetDataUrl === 'function') {
           const image = vaultImageLine(line.text)!
           decorations.push(Decoration.line({ attributes: { class: 'cm-live-image-line' } }).range(line.from))
           decorations.push(Decoration.replace({ widget: new ImageWidget(image.alt, image.source, view.state.facet(notePathFacet)) }).range(line.from, line.to))
@@ -1268,7 +1269,7 @@ const enterTableByArrow = (direction: 1 | -1) => (view: EditorView) => {
 }
 
 /** Embedded editors only: true from opening on a table cell until the selection is set again. */
-/** True in the editor of a text box: pictures stay text there (a box never loads files, its canvas export must not wait for any). */
+/** True in the editor of a text box. */
 const embeddedFacet = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) })
 
 const tableEntryField = StateField.define<boolean>({

@@ -13,7 +13,7 @@ import { unrotatePagePoint } from '../pdfSidePages'
 import { spanIndexesForQuotes, type PdfTextMark } from '../pdfTextMarks'
 import type { PaperStyle } from '../../types'
 import { emitStroke, fmt, parseInkColor, rgbOperands, strokeBox, symbolStampLineWidth, type ExportInkStroke } from './inkGeometry'
-import { HIGHLIGHT_RGB, paperOps } from './inkPdf'
+import { HIGHLIGHT_RGB, paperOps, type SheetImage } from './inkPdf'
 import { canvasGlyphRaster, PdfFontBook, type FontFace, type FontFileLoader, type GlyphRaster } from './pdfFonts'
 import { PageSurface } from './pdfSurface'
 import { svgPathOperators } from './svgPath'
@@ -34,6 +34,8 @@ export type PdfNoteFieldMark = {
   color?: string
   bold?: boolean
   text: string
+  /** The pictures the box shows, by their source as written. */
+  pictures?: ReadonlyMap<string, SheetImage>
   /**
    * The box is fitted to a form field of the page ("Formularfelder"): the field's place and exact font size in
    * paper px. Its text is then plain text laid out like on screen (baseline on the rule, one character per box,
@@ -188,8 +190,18 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       { text, family: field.form?.kind === 'comb' ? 'mono' as const : 'sans' as const, face: field.bold ? 'bold' as const : 'regular' as const, color: field.color ?? '#20222b' }
     ))
   )))
-  await fonts.prepareRaster((snapshot?.fields ?? []).filter((field) => !field.form).flatMap((field) => layoutMarkdown(field.text, Math.max(8, field.width - (0.8 * field.fontSize + 2)), field.fontSize, measure, { bold: field.bold })
+  await fonts.prepareRaster((snapshot?.fields ?? []).filter((field) => !field.form).flatMap((field) => layoutMarkdown(field.text, Math.max(8, field.width - (0.8 * field.fontSize + 2)), field.fontSize, measure, { bold: field.bold, pictures: field.pictures })
     .lines.flatMap((line) => line.runs.map((run) => ({ text: run.text, family: run.mono ? 'mono' as const : 'sans' as const, face: run.face, color: field.color ?? '#20222b' })))))
+
+  // Pictures inside the boxes, embedded once each.
+  const boxPictures = new Map<SheetImage, PDFImage>()
+  for (const picture of (snapshot?.fields ?? []).flatMap((field) => [...(field.pictures?.values() ?? [])])) {
+    try {
+      boxPictures.set(picture, picture.mime === 'image/jpeg' ? await doc.embedJpg(picture.bytes) : await doc.embedPng(picture.bytes))
+    } catch {
+      // A picture pdf-lib cannot read is left out; the rest still exports.
+    }
+  }
 
   const boxes = new Map<number, PdfNoteBox>()
   const sideBoxes = new Map<number, PdfNoteBox>()
@@ -267,13 +279,20 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
     if (field.form) { drawFormField(surface, field, field.form, matrix); return }
     const padX = 0.4 * field.fontSize + 1
     const padY = 0.22 * field.fontSize + 1
-    const laid = layoutMarkdown(field.text, Math.max(8, field.width - padX * 2), field.fontSize, measure, { bold: field.bold })
+    const laid = layoutMarkdown(field.text, Math.max(8, field.width - padX * 2), field.fontSize, measure, { bold: field.bold, pictures: field.pictures })
     const [a, b, c, d, e, f] = matrix
     const toPage = (x: number, y: number): [number, number] => [a * x + c * y + e, b * x + d * y + f]
     const color = rgbOperands(parseInkColor(field.color ?? '#20222b'))
     const scale = Math.hypot(a, b)
     const ops: string[] = []
     for (const line of laid.lines) {
+      if (line.picture) {
+        const image = boxPictures.get(field.pictures?.get(line.picture.source) as SheetImage)
+        const { width: w, height: h } = line.picture
+        const [ox, oy] = toPage(field.left + padX, field.top + padY + line.top + h)
+        if (image) ops.push(`q ${fmt3(a * w)} ${fmt3(b * w)} ${fmt3(-c * h)} ${fmt3(-d * h)} ${fmt3(ox)} ${fmt3(oy)} cm /${surface.image(image)} Do Q`)
+        continue
+      }
       const baseline = field.top + padY + line.top + line.height * 0.5 + line.size * 0.32
       if (line.rule) {
         const y = field.top + padY + line.top + line.height / 2

@@ -1168,6 +1168,7 @@ export function NoteTextFieldLayer({
                   text={field.text}
                   onToggleTask={(line) => toggleTask(field.id, line)}
                   onOpenLink={openLink}
+                  notePath={noteKey}
                   vaultLinks={Boolean(onOpenLink)}
                 />
               </div>

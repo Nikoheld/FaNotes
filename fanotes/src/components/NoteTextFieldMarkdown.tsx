@@ -16,6 +16,8 @@ import {
   remarkNoteTextSoftBreaks,
   remarkNoteTextWikiLinks,
 } from '../lib/noteTextMarkdown'
+import { NoteTextPicture } from './NoteTextPicture'
+import { vaultImageLine } from '../lib/vaultImages'
 import { rehypeNoteTextSource } from '../lib/noteTextCaret'
 import { blankNoteTextDetails, findNoteTextDetails, remarkNoteTextDetails } from '../lib/noteTextDetails'
 
@@ -24,6 +26,8 @@ type NoteTextFieldMarkdownProps = {
   /** Flip the task on a 1-based source line. */
   onToggleTask: (line: number) => void
   onOpenLink: (href: string) => void
+  /** The open note: local pictures are read next to it. Without it they stay their alt text. */
+  notePath?: string
   /** The host opens links to notes and PDF pages (`[[…]]`, relative links) too. */
   vaultLinks?: boolean
 }
@@ -61,7 +65,7 @@ const keepFromSheet = (event: ReactPointerEvent<HTMLElement>) => {
   event.stopPropagation()
 }
 
-function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, vaultLinks = false }: NoteTextFieldMarkdownProps) {
+function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, notePath, vaultLinks = false }: NoteTextFieldMarkdownProps) {
   const folds = findNoteTextDetails(text)
   const plugins = vaultLinks ? VAULT_LINK_REMARK_PLUGINS : REMARK_PLUGINS
   const components: Components = {
@@ -72,7 +76,7 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, vaultLinks 
       return (
         <details className="note-text-md-details" open={block.open} data-md-block={block.from}>
           <summary onClick={(event) => event.stopPropagation()}>{block.summary}</summary>
-          <NoteTextFieldMarkdown text={block.body} onToggleTask={(line) => onToggleTask(line + block.bodyLine - 1)} onOpenLink={onOpenLink} vaultLinks={vaultLinks} />
+          <NoteTextFieldMarkdown text={block.body} onToggleTask={(line) => onToggleTask(line + block.bodyLine - 1)} onOpenLink={onOpenLink} notePath={notePath} vaultLinks={vaultLinks} />
         </details>
       )
     },
@@ -153,8 +157,10 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, vaultLinks 
         </div>
       )
     },
-    // Text boxes never load pictures: a remote image would also blank the canvas export.
-    img: ({ node, alt }) => (
+    // A line that is one local picture shows it, like the editor. A picture from the web is never loaded (it would also blank the canvas export).
+    img: ({ node, alt, src }) => (notePath !== undefined && typeof src === 'string' && vaultImageLine(text.split('\n')[(node?.position?.start.line ?? 0) - 1] ?? '')) ? (
+      <NoteTextPicture source={src} alt={alt ?? ''} notePath={notePath} from={node?.position?.start.offset} />
+    ) : (
       <span className="note-text-md-image" data-md-from={node?.position?.start.offset} data-md-to={node?.position?.end.offset}>{alt || ''}</span>
     ),
   }
@@ -166,4 +172,4 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, vaultLinks 
 }
 
 /** Re-parses only when the text changes; callers pass callbacks that read current state. */
-export const NoteTextFieldMarkdown = memo(NoteTextFieldMarkdownView, (before, after) => before.text === after.text && before.vaultLinks === after.vaultLinks)
+export const NoteTextFieldMarkdown = memo(NoteTextFieldMarkdownView, (before, after) => before.text === after.text && before.vaultLinks === after.vaultLinks && before.notePath === after.notePath)
