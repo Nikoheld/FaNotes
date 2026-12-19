@@ -257,10 +257,12 @@ try {
   })
 
   await check('by keyboard and from the "..." menu', async () => {
+    await openTab('Lesen')
     await page.locator('.cm-content').first().click()
     await keys(page, 'Control+Shift+O')
     const win = await popout('Lesen.md')
-    await keys(win, 'Control+Shift+O')
+    // The window is gone before the keys are up again.
+    await keys(win, 'Control+Shift+O').catch((error) => { if (!/closed/u.test(error.message)) throw error })
     await gone('Lesen.md')
     await until(async () => (await tabs()).includes('Lesen'), 'the tab is back')
     await page.locator('button[aria-label="Weitere Notizaktionen"]').click()
