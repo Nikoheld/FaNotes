@@ -283,6 +283,9 @@ class FanoteSessions {
     this.sessions = new Map()
     this.locks = new Map()
     this.tickStuck = new Set()
+    /** The session whose preview is being rendered (one at a time), and that work. */
+    this.previewOf = null
+    this.previewWork = null
     this.staging = new Set()
     this.timer = null
     this.stopped = false
@@ -1321,11 +1324,13 @@ class FanoteSessions {
     }
     state.clean += 1
     const stale = session.manifest.previewSource !== session.manifest.contentHash
-    if (stale && this.renderPreview && now - session.lastEditAt >= this.timings.previewIdleMs
+    // Not awaited: a render takes up to 30 s, and the other notes are saved meanwhile.
+    if (stale && this.renderPreview && !this.previewOf && now - session.lastEditAt >= this.timings.previewIdleMs
       && now - session.lastPreviewAttemptAt >= this.timings.previewRetryMs) {
       session.lastPreviewAttemptAt = now
-      await this.refreshPreview(session.archivePath)
+      this.startPreview(session)
     }
+    if (this.previewOf === session) return
     if (now - session.lastAccessAt >= this.timings.closeCleanAfterMs || state.clean > this.timings.maxCleanSessions) {
       await this.close(session.archivePath)
     }
@@ -1359,6 +1364,14 @@ class FanoteSessions {
     }
   }
 
+  /** Renders one preview beside the ticks. The note stays open and can be edited, packed and closed meanwhile. */
+  startPreview(session) {
+    this.previewOf = session
+    this.previewWork = this.refreshPreview(session.archivePath).catch((error) => {
+      this.log('fanote: preview refresh failed', { archivePath: session.archivePath, error: String(error?.message || error) })
+    }).finally(() => { this.previewOf = null })
+  }
+
   /** Renders the preview for the current content (if the renderer can) and packs it in. */
   async refreshPreview(archivePath) {
     const session = this.get(archivePath)
@@ -1373,6 +1386,9 @@ class FanoteSessions {
       this.log('fanote: preview render failed', { archivePath, error: String(error?.message || error) })
     }
     if (!bytes || !bytes.length) return { rendered: false }
+    // Quitting, closed, or edited since: the next start, opening or idle time renders another one.
+    const current = this.get(archivePath)
+    if (this.stopped || current !== session || current.dirty || current.manifest.contentHash !== contentHash) return { rendered: false }
     const result = await this.pack(archivePath, { preview: bytes, previewFor: contentHash, reason: 'preview' })
     return { rendered: result.written === true, ...result }
   }
