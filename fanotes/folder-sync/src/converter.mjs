@@ -5,6 +5,7 @@ import { isShareError, shareTrouble } from './errors.mjs'
 export const bundledImporter = typeof importerModule?.createImporter === 'function' ? importerModule : null
 
 const OLD_NOTE = /[^/]\.(?:md|markdown|famd|pdf)$|[^/]\.story\//iu
+const SIDE_PAGES = /^\.fanotes\/pdf-side\/.+\.pdf\.famd$/iu
 const PASSING = new Set(['busy', 'changed', 'locked', 'offline'])
 const BATCH = 50
 const SHARED_INBOX = 'Mit mir geteilt/'
@@ -12,7 +13,8 @@ const SHARED_INBOX = 'Mit mir geteilt/'
 /** The importer names a story by its folder, the folder listing by its files. */
 export const familyOf = (relative) => /^(.*?[^/]\.story)\//iu.exec(relative)?.[1] ?? relative
 
-export const isOldNote = (relative) => OLD_NOTE.test(relative) && !relative.startsWith('.fanotes/') && !relative.startsWith(SHARED_INBOX)
+/** Also the side pages of a PDF: one whose PDF is an archive by now goes into it. */
+export const isOldNote = (relative) => (SIDE_PAGES.test(relative) || (OLD_NOTE.test(relative) && !relative.startsWith('.fanotes/'))) && !relative.startsWith(SHARED_INBOX)
 
 /**
  * The one place that knows the importer: old-format notes in the folder become `.fanote` archives. The importer looks

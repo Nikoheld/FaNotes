@@ -22,10 +22,10 @@ const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
-  BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, SHARED_INBOX,
-  abs, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
+  BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
+  abs, arrivedFile, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
   listDirFiles, markerIds, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
-  sleepTick, splitStem, statOf, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  sidePagesOf, sleepTick, splitStem, statOf, temporaryBeside, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
 
 const { core } = store
@@ -40,6 +40,17 @@ const FINAL_STATES = new Set(['removed', 'reverted', 'superseded', 'excluded'])
 const OPEN_STATES = new Set(['planned', 'written', 'verified'])
 /** Tries per note (within one run and across runs) before it stays in the legacy format until "Erneut prüfen". */
 const MAX_ATTEMPTS = 3
+
+/** Which of the notes of one name (`mains`: Markdown first, the PDF last) the `.famd` belongs to; -1 without any. */
+const companionOwnerOf = async (loc, mains, famdPath) => {
+  const markdown = mains.findIndex((main) => !/\.pdf$/iu.test(main))
+  if (mains.length > 1 && markdown >= 0) {
+    const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
+    const markdownText = await fsp.readFile(await loc.physical(mains[markdown]), 'utf8').catch(() => '')
+    if (famdMirrorsMarkdown(famdText, markdownText)) return markdown
+  }
+  return mains.length - 1
+}
 
 /**
  * The families of the vault (11.3 step 2), without hashes or targets yet. `claimed` = legacy paths that already
@@ -73,24 +84,18 @@ const findFamilies = async (root, scan, claimed, loc) => {
     const g = groups.get(key)
     g.markdown.sort((a, b) => (a.extension === '.md' ? -1 : b.extension === '.md' ? 1 : a.extension < b.extension ? -1 : 1))
     const mains = [...g.markdown.map((file) => ({ kind: 'markdown', file })), ...(g.pdf ? [{ kind: 'pdf', file: g.pdf }] : [])]
-    let companionOwner = -1
-    if (g.famd && mains.length === 1) companionOwner = 0
-    else if (g.famd && mains.length > 1) {
-      companionOwner = mains.length - 1
-      const firstMarkdown = mains.findIndex((main) => main.kind === 'markdown')
-      if (firstMarkdown >= 0) {
-        const famdText = await fsp.readFile(await loc.physical(g.famd.path), 'utf8').catch(() => '')
-        const markdownText = await fsp.readFile(await loc.physical(mains[firstMarkdown].file.path), 'utf8').catch(() => '')
-        if (famdMirrorsMarkdown(famdText, markdownText)) companionOwner = firstMarkdown
-      }
-    }
+    const companionOwner = g.famd ? await companionOwnerOf(loc, mains.map((main) => main.file.path), g.famd.path) : -1
     const ordered = mains.map((main, index) => ({ main, companion: index === companionOwner }))
     ordered.sort((a, b) => Number(b.companion) - Number(a.companion))
+    // Claimed files of the same name: a `.famd` of theirs is no page of its own, and a PDF or text that arrived after
+    // its `.famd` is no note without it. The item that claims them takes the new file in (see `arrivedSince`).
+    const claimedHere = (extension) => claimed.has(`${g.dir}${g.stem}${extension}`)
     for (const { main, companion } of ordered) {
-      notes.push({ dir: g.dir, stem: g.stem, kind: main.kind, main: main.file, famd: companion ? g.famd : null })
+      const joins = !g.famd && claimedHere('.famd') && !MAIN_EXTENSIONS.some(claimedHere)
+      notes.push({ dir: g.dir, stem: g.stem, kind: main.kind, main: main.file, famd: companion ? g.famd : null, joins })
     }
     if (g.story) notes.push({ dir: g.dir, stem: g.stem, kind: 'story', main: g.story, famd: null })
-    if (g.famd && mains.length === 0) notes.push({ dir: g.dir, stem: g.stem, kind: 'famd', main: g.famd, famd: null })
+    if (g.famd && mains.length === 0) notes.push({ dir: g.dir, stem: g.stem, kind: 'famd', main: g.famd, famd: null, joins: MAIN_EXTENSIONS.some(claimedHere) })
   }
   return { notes, skipped }
 }
@@ -128,9 +133,7 @@ const buildItem = async (root, note, indexes, migrationId, loc) => {
       markerText += await fsp.readFile(await loc.physical(note.main.path), 'utf8')
     } else if (note.kind === 'pdf') {
       await addFile(note.main.path, layout.ENTRY.documentPdf, note.main)
-      const mainName = layout.splitPath(note.main.path).name
-      const sideCandidates = [`${layout.PDF_SIDE_PREFIX}${dir}${mainName}.famd`, `${layout.PDF_SIDE_PREFIX}${dir}${stem}.pdf.famd`]
-      for (const side of new Set(sideCandidates)) {
+      for (const side of sidePagesOf(note.main.path)) {
         const info = await fsp.lstat(abs(root, side)).catch(() => null)
         if (info?.isFile()) { await addFile(side, layout.ENTRY.sidePages, statOf(info)); break }
       }
@@ -363,6 +366,7 @@ const createConverter = (config = {}) => {
     const skipped = []
     const notes = []
     for (const note of found) {
+      if (note.joins) continue
       if (underPrefix(note.main.path, exclude) || (note.famd && underPrefix(note.famd.path, exclude))) continue
       // A linked folder FaNotes cannot write to (a read-only share or drive) is left as it is, before any backup.
       if (!await writableFor(root, note.main.path)) { skipped.push({ path: note.main.path, reason: 'read-only' }); continue }
@@ -516,7 +520,57 @@ const createConverter = (config = {}) => {
 
   // Per note ---------------------------------------------------------------------------------------------------------
 
-  const lockPathsOf = (item) => [...new Set([item.mainPath, ...Object.keys(item.entries).filter((entry) => entry === layout.ENTRY.noteFamd).map((entry) => item.entries[entry])])]
+  /** The note and its `.famd`, also one that was not there when the note was planned. */
+  const lockPathsOf = (item) => {
+    const planned = item.entries[layout.ENTRY.noteFamd]
+    const { dir, stem } = splitStem(item.mainPath)
+    return [...new Set([item.mainPath, ...(planned ? [planned] : item.kind === 'story' ? [] : [`${dir}${stem}.famd`])])]
+  }
+  /** Saved moments ago, side pages included. */
+  const isBusy = async (item) => {
+    for (const relative of [...lockPathsOf(item), ...(item.kind === 'pdf' ? sidePagesOf(item.mainPath) : [])]) if (await cfg.isBusy(relative)) return true
+    return false
+  }
+
+  /** `other` is the `.famd` of `item`, planned as a page of its own and not written yet. */
+  const plannedPage = (other, item) => other.kind === 'famd' && other.state === 'planned' && item.kind !== 'famd' && other.mainPath === `${splitStem(item.mainPath).dir}${splitStem(item.mainPath).stem}.famd`
+  /**
+   * A file that belongs to the note of `item` and is not on its list: handwriting, side pages, pictures or scenes made
+   * since it was planned (or brought by the sync), also the PDF or text whose `.famd` was planned as a page. The note
+   * is planned again with it. Null when the list is complete. Changed and deleted files are the caller's business.
+   */
+  const arrivedSince = async (root, journal, item) => {
+    const loc = await locatorFor(root)
+    const known = new Set(Object.keys(item.legacy))
+    const has = async (relative) => (await fsp.lstat(await loc.physical(relative, item.mainPath)).catch(() => null))?.isFile() === true
+    const claimedBy = (relative) => journal.items.find((other) => other !== item && !FINAL_STATES.has(other.state) && other.legacy[relative] !== undefined)
+    const mayTake = (famd) => { const claim = claimedBy(famd); return !claim || plannedPage(claim, item) }
+    return arrivedFile({ root, loc, kind: item.kind, mainPath: item.mainPath, entries: item.entries, known, has, ownerOf: companionOwnerOf, mayTake })
+  }
+
+  /**
+   * Before a note is planned again: the files a killed or interrupted run removed already come back from the backup.
+   * Without them only what is new would be planned, as a note of its own without its PDF or text.
+   */
+  const putBackRemoved = async (root, item) => {
+    for (const relative of Object.keys(item.legacy)) {
+      if (item.keep.includes(relative)) continue
+      const target = await at(root, relative, item.mainPath)
+      const backup = backupPathOf(root, item, relative)
+      if (await exists(target) || !await exists(backup) || await hashFileStreaming(backup) !== item.legacy[relative]) continue
+      await fsp.mkdir(path.dirname(target), { recursive: true })
+      const temporary = temporaryBeside(target)
+      try {
+        // A copy, never a link: what is written into the file later must not reach the backup.
+        await fsp.copyFile(backup, temporary, fs.constants.COPYFILE_EXCL)
+        const info = await fsp.stat(backup)
+        await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
+        if (await moveExclusive(temporary, target) === 'moved') removedNow.delete(relative)
+      } finally {
+        await fsp.rm(temporary, { force: true }).catch(() => {})
+      }
+    }
+  }
 
   const entriesMatch = async (archivePath, item) => {
     try {
@@ -651,7 +705,7 @@ const createConverter = (config = {}) => {
     let bytes = null
     if (item.state === 'planned') {
       const loaded = await loadBytes(root, item)
-      if (loaded.changed) return 'replan'
+      if (loaded.changed || (!loaded.missing && await arrivedSince(root, journal, item))) return 'replan'
       if (loaded.missing) {
         // A legacy file vanished (deleted or moved by the user) before anything was written and it is in no backup:
         // there is nothing left to convert for this plan. The item is retired (not a failure that blocks the run); any
@@ -739,6 +793,7 @@ const createConverter = (config = {}) => {
     }
     // 5. remove the legacy files (the backup holds them). Every file is checked before the first one goes: a note
     // edited meanwhile is planned again whole, never left half removed.
+    if (await arrivedSince(root, journal, item)) return 'replan'
     const toRemove = []
     let renamedBackup = false
     for (const relative of removable) {
@@ -775,7 +830,10 @@ const createConverter = (config = {}) => {
   const replanItems = async (root, journal, replans, options = {}) => {
     const kept = new Set()
     for (const item of replans) {
+      await putBackRemoved(root, item)
       item.state = 'superseded'
+      // Its `.famd`, planned as a page of its own by an earlier version, joins it.
+      for (const other of journal.items) if (plannedPage(other, item)) other.state = 'superseded'
       // The archive this note wrote holds the old legacy bytes (also in the backup): it goes into the backup, so the
       // edited note is converted under its own name instead of beside a stale twin.
       const written = await at(root, item.target, item.mainPath)
@@ -799,6 +857,7 @@ const createConverter = (config = {}) => {
       if (item.alias) await setAlias(root, item.mainPath, item.target)
     }
     journal.items.push(...fresh)
+    if (replans.length) await journal.flush()
     journal.migration.notes = journal.items.filter((item) => item.migrationId === journal.data.id && item.state !== 'superseded').length
     return fresh.length
   }
@@ -890,7 +949,7 @@ const createConverter = (config = {}) => {
           let outcome
           try {
             let busy = (await locatorFor(root)).offlineUnder(item.mainPath)
-            for (const lockPath of lockPathsOf(item)) busy = busy || Boolean(await cfg.isBusy(lockPath))
+            busy = busy || await isBusy(item)
             if (busy) outcome = 'deferred'
             else if (!await writableFor(root, item.mainPath)) {
               // The linked folder became read-only after planning: settled now (waiting would keep the run open

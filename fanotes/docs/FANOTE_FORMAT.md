@@ -906,6 +906,11 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
    `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
    A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.
+   The list is never trusted alone: right before a note is converted, and again before its files go, its family is looked
+   up as it is now. Handwriting, side pages, pictures or scenes made since, or brought by the sync, go into the note; a
+   `.famd` whose PDF or text arrived later goes into that note. Files an interrupted run removed already come back from
+   the backup first. A note saved less than 15 s ago, and on Android also one that is open, waits for a later pass or the
+   next start.
    Later runs (straggler runs, 11.4) add their items to the same journal under their own `migrationId`, so convert
    back reverts every run. A run with nothing to convert writes no journal and no backup folder.
 4. **Backup.** Every legacy file that will be removed or moved into an archive (notes, companions, side pages,
@@ -1052,6 +1057,25 @@ every entry against the hash of its original → log line → originals removed,
 `<backup>/.leaving/`, hashed again, deleted. A file that changed or is locked puts everything back, and the new archive
 goes to `<backup>/superseded/`. So a kill, a full disk or a lock leaves the originals or a verified archive, and the next
 run finishes what was cut short.
+
+**What comes meanwhile.** Right before the archive is written, and again before the originals go, the importer looks for
+files that belong to the note and were not there when it was read: its `.famd`, side pages, pictures, scenes, also the
+PDF or Markdown of a lone `.famd` (`arrivedFile`, the conversion of 11.3 uses the same). If there is one, the note stays
+loose and the next run imports it whole.
+
+**What an import left behind.** A lone `X.famd`, or `.fanotes/pdf-side/.../X.pdf.famd` whose PDF is not loose any more, goes
+into the archive of its note (`joinFor`) when that is certain, which needs all of these:
+
+- this device's import logs or journal say that `X.pdf` or `X.md` of exactly this folder and name went into that archive;
+- the archive still holds the same PDF (by hash), or the `.famd` repeats its text;
+- it has no such entry yet;
+- handwriting on a PDF also has to say so (`pdfFrame`), or was begun (`ink.createdAt`) while that import ran.
+
+The entry is added and everything else in the archive stays; the preview counts as old. An open note is saved before and
+read again after. The loose file goes into the backup like any old file, and "convert back" restores it. When it is not
+certain, the file stays as it is: `X.famd` beside a note without handwriting is listed in Settings as unclear (without
+a notice; under another name it is imported), side pages stay silently. Beside a note that has other handwriting, `X.famd` is a
+page of its own, `X (Handschrift).fanote`.
 
 **Names** depend only on the files, never on the device (every client's importer must use the same):
 
