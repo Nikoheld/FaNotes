@@ -1,6 +1,7 @@
 // Scroll position of long notes comes back after a tab switch, an app restart and a closed and
 // reopened tab (real desktop app, Electron under Xvfb). Images load late and change the height of the sheet; the ink
-// note has 220 strokes. A written note opened for the first time shows the top of its sheet, a PDF its middle. What the user sees (the text line at the top edge and its offset) must be the same.
+// note has 220 strokes. A written note opened for the first time shows the top of its sheet, a PDF its first page, fitted to the width.
+// What the user sees (the text line at the top edge and its offset) must be the same.
 // Needs a built renderer (`vite build`), Xvfb and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
 // Set NOTE_SCROLL_SHOTS=<dir> to keep screenshots. Synthetic vaults only.
 import './lib/test-run.cjs'
@@ -235,12 +236,16 @@ try {
     ok(`setup: ${stem} shows images in the text`, imageCount > 0, String(imageCount))
     await shot(page, `${stem}-before`)
   }
-  // A PDF nobody scrolled yet keeps opening with the middle of its pages in view.
+  // A PDF is placed by its own fit to the width, not by the camera of the sheets: its first page starts at the top edge.
   await page.locator('.file-tree__row', { hasText: 'Druck' }).first().locator('.file-tree__entry-button').click()
   await page.waitForFunction(() => document.querySelector('.unified-paper.is-pdf-note [data-pdf-page] canvas'), null, { timeout: 30_000 })
   await sleep(1500)
-  const print = await placed(page)
-  ok('first opening: a PDF stands centred as before', Boolean(print) && Math.abs(print.middle) <= 40, JSON.stringify(print))
+  const print = await page.evaluate(() => {
+    const view = document.querySelector('.unified-note-view').getBoundingClientRect()
+    const sheet = document.querySelector('.unified-paper.is-pdf-note [data-pdf-page]').getBoundingClientRect()
+    return { top: Math.round(sheet.top - view.top), page: Math.round(sheet.height), view: Math.round(view.height) }
+  })
+  ok('first opening: a PDF shows its first page from the top, as before', print.top >= 0 && print.top <= 40, JSON.stringify(print))
   await shot(page, 'Druck-first')
   await openFromTree(page, 'Andere', 'Andere Absatz')
   for (const [stem, marker, pen] of scenarios) {
