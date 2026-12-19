@@ -3,7 +3,7 @@ import { textChanges } from './outsideText'
 
 type Change = { from: number; to: number; insert: string; own: boolean }
 
-const wordsOf = (text: string) => text.match(/[\p{L}\p{N}]+/gu) ?? []
+const wordsOf = (text: string): string[] => text.match(/[\p{L}\p{N}]+/gu) ?? []
 /** The words a change takes out or changes, whole ones even when it starts inside a word ("war war" shares its letters). */
 const wordsAt = (text: string, { from, to }: Change) => (
   from === to ? [] : wordsOf(/\S*$/u.exec(text.slice(0, from))![0] + text.slice(from, to) + /^\S*/u.exec(text.slice(to))![0])
