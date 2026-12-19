@@ -156,6 +156,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         anchorTo = null
         dragMode = Drag.NONE
         dragPointer = MotionEvent.INVALID_POINTER_ID
+        heldAt = null
         actionMode?.finish()
         actionMode = null
         host.redraw()
@@ -378,6 +379,9 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
     private var pickPage = 0
 
+    /** Where a long press began, until the finger moves away: lifting it there keeps the whole word. */
+    private var heldAt: PointF? = null
+
     /** A finger long press: select the word there and follow the finger. False when there is no text there. */
     fun beginLongPress(event: MotionEvent): Boolean {
         if (!available || documentKey == null) return false
@@ -391,6 +395,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         pickPage = page
         dragMode = Drag.NEW
         dragPointer = event.getPointerId(event.actionIndex)
+        heldAt = PointF(event.x, event.y)
         host.releaseFingerGesture()
         pages.pickWord(page, Point(hit.second.x.toInt(), hit.second.y.toInt())) { found ->
             if (found == null) {
@@ -413,6 +418,8 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
     }
 
     private fun extendTo(x: Float, y: Float) {
+        heldAt?.let { if (hypot(x - it.x, y - it.y) <= HOLD_SLOP_DP * host.density()) return }
+        heldAt = null
         val page = pick?.page ?: pickPage
         val hit = pagePoint(x, y, clampTo = page) ?: return
         if (hit.second.x.isNaN()) return
@@ -443,6 +450,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
     private fun finishDrag(show: Boolean) {
         dragPointer = MotionEvent.INVALID_POINTER_ID
         dragMode = Drag.NONE
+        heldAt = null
         if (show && pick != null) showActions() else if (pick == null) host.redraw()
     }
 
@@ -614,6 +622,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         private val COLOR_NAMES = listOf("Gelb", "Orange", "Hellgrün", "Hellblau", "Pink")
         private const val HANDLE_DP = 9f
         private const val HANDLE_HIT_DP = 28f
+        private const val HOLD_SLOP_DP = 12f
         private const val WORD_BOX_LIMIT = 600
         const val FULL_NOTICE = "In einer Notiz sind höchstens 300 Markierungen möglich. Entferne zuerst einige."
         const val UNREADABLE_NOTICE = "Das PDF konnte nicht gelesen werden."
