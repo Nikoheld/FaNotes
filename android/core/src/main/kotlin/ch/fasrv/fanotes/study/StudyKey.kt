@@ -4,6 +4,7 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonArray
 import ch.fasrv.fanotes.json.jsonObject
 import ch.fasrv.fanotes.json.jsonString
+import ch.fasrv.fanotes.text.unicodeRegex
 
 /** Comparison table and dichotomous key (`fanotes-key`). Ported from `lib/study/keyTree.ts`. */
 
@@ -160,7 +161,7 @@ private const val PAD = 20.0
 
 /** Breaks text into lines of at most [max] characters, splitting only at spaces. */
 fun wrapText(value: String, max: Int): List<String> {
-    val words = value.replace(Regex("(?U)\\s+"), " ").trim().split(' ').filter { it.isNotEmpty() }
+    val words = value.replace(unicodeRegex("\\s+"), " ").trim().split(' ').filter { it.isNotEmpty() }
     val lines = ArrayList<String>()
     var line = ""
     for (word in words) {

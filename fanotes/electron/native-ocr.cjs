@@ -209,6 +209,11 @@ function createNativeOcrHost({
     if (runtime) args.push('--runtime', runtime)
     const spawned = spawnImpl(checkedExecutable(executable), args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     stderrTail = ''
+    // The model runs on several cores for minutes during a page conversion: below normal priority, so the app's own
+    // threads (pen input, painting) and other programs get a core whenever they want one.
+    if (typeof spawned.pid === 'number') {
+      try { os.setPriority(spawned.pid, 10) } catch { /* not allowed or gone: the model simply keeps the normal priority */ }
+    }
     spawned.stdout.on('data', createFrameReader(settle, (error) => {
       if (child === spawned) stop(error)
     }))

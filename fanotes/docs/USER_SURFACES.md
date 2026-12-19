@@ -2,14 +2,14 @@
 
 Inventory walked from the shipped UI entry points. Each row names a user-visible surface and the source that implements it. The check `scripts/check-user-surfaces.cjs` re-reads those files and fails if a listed needle disappears.
 
-Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `insert-pdf`, `onenote-import`, `ai-assistant`, `ai-provider`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `open-fanote-files`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `pdf-form-fields`, `whats-new`, `pen-buttons`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
+Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `insert-pdf`, `onenote-import`, `ai-assistant`, `ai-provider`, `ai-select-area`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `open-fanote-files`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `pop-out`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `pdf-form-fields`, `whats-new`, `pen-buttons`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
 
 ## Notes / vault
 
 | Surface | Source | Needle |
 | --- | --- | --- |
 | Note tabs, dirty marker, close | `src/App.tsx` | `NoteTabButton` |
-| New note / folder / daily note | `src/App.tsx` | `id: 'new-note'` |
+| New note / folder | `src/App.tsx` | `id: 'new-note'` |
 | File tree create / rename / trash / color | `src/components/FileTree.tsx` | `file-tree__menu-label">Erstellen` |
 | Tag filter (#tag search) and note tags | `src/App.tsx` | `title="Schlagwörter"` |
 | Tag parse / apply | `src/lib/noteTags.ts` | `export const applyNoteTags` |
@@ -22,6 +22,10 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Zurück / Vorwärts through the visited-note history | `src/App.tsx` | `note-nav-back` |
 | Visited-note history helpers | `src/lib/workspaceNav.ts` | `export const visitNote` |
 | Split view: second pane, head, divider | `src/App.tsx` | `split-divider` |
+| Note or PDF in its own window (palette, Ctrl+Shift+O, tab menu, "..." menu) | `src/App.tsx` | `id: 'pop-out'` |
+| Note or PDF in its own window (sidebar menu) | `src/components/FileTree.tsx` | `onPopOut(path)` |
+| The note window: title row, search, zoom, mark, edit, on top, back | `src/NotePopoutWindow.tsx` | `note-popout-bar` |
+| Note window: size, place and "on top" per note | `electron/note-popouts.cjs` | `note-popout-on-top` |
 | Split layout ratio / orientation helpers | `src/lib/workspaceNav.ts` | `export const clampSplitRatio` |
 | Read-only ink in the second pane | `src/components/InkPreviewLayer.tsx` | `export function InkPreviewLayer` |
 | Per-pane sheet camera (split zoom stays in its pane) | `src/lib/paperView.ts` | `export const createPaperViewStore` |
@@ -170,6 +174,7 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Remote Support Experimentell row | `src/components/SettingsModal.tsx` | `title="Remote Support"` |
 | Accessibility / advanced settings | `src/components/SettingsModal.tsx` | `id: 'accessibility'` |
 | AI panel | `src/components/AiPanel.tsx` | `AiPanel` |
+| AI area selection (frame over the page, sent as a picture) | `src/components/AreaSelectOverlay.tsx` | `AreaSelectOverlay` |
 | AI provider browser | `src/lib/aiProviderBrowser.ts` | `transformWithBrowserAi` |
 | AI action "Konstruieren" (plan DSL, geometry, ink at true cm) | `src/lib/aiConstruct/plan.ts` | `export const evaluatePlan` |
 | AI construction placement ghost | `src/components/AiConstructionGhost.tsx` | `data-ai-construction-ghost` |

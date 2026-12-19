@@ -72,7 +72,7 @@ data class TouchMetrics(val large: Boolean) {
 const val SPLIT_DIVIDER_DP = 8
 
 /**
- * Below this window width the ribbon's extra tools (Tagesnotiz ... Einstellungen) open in a popup menu;
+ * Below this window width the ribbon's extra tools (Übersicht ... Einstellungen) open in a popup menu;
  * inline they would run past the screen edge. Landscape tablets (>= 1000 dp) keep them inline like the desktop.
  */
 const val RIBBON_TOOLS_POPUP_BELOW_DP = 1000

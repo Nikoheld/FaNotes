@@ -54,7 +54,7 @@ fun addEvidence(target: LanguageEvidence, source: LanguageEvidence, weight: Doub
 fun evidenceTotal(evidence: LanguageEvidence) = evidence.de + evidence.en + evidence.fr
 
 /** Java's `\s` is ASCII only; the desktop (JavaScript) `\s` also covers no-break and Unicode spaces. */
-internal fun uregex(pattern: String, vararg options: RegexOption) = Regex("(?U)$pattern", options.toSet())
+internal fun uregex(pattern: String, vararg options: RegexOption) = ch.fasrv.fanotes.text.unicodeRegex(pattern, *options)
 
 internal fun isJsSpace(char: Char) = char.isWhitespace() || char == ' ' || char == '﻿' || char == ' ' || char == ' '
 

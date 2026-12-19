@@ -12,7 +12,7 @@ export type AiActionKind = 'edit' | 'insert' | 'answer' | 'cards' | 'marks' | 'c
 export type AiSource = 'note' | 'pdf' | 'ink'
 export type AiActionIcon =
   | 'spell' | 'sparkles' | 'shorter' | 'longer' | 'tone' | 'simple' | 'translate'
-  | 'explain' | 'summary' | 'question' | 'cards' | 'quiz' | 'structure' | 'links' | 'highlight' | 'transcribe' | 'construct' | 'custom'
+  | 'explain' | 'solution' | 'summary' | 'question' | 'cards' | 'quiz' | 'structure' | 'links' | 'highlight' | 'transcribe' | 'construct' | 'custom'
 
 export type AiActionOption = { key: 'tone' | 'language'; choices: ReadonlyArray<{ value: string; label: readonly [string, string]; prompt: string }>; fallback: string }
 
@@ -82,10 +82,12 @@ export const AI_ACTIONS: readonly AiActionDef[] = [
     task: 'Translate the text into {option}. Keep names, code, formulas, URLs and link targets unchanged. Translate link labels and headings, not the Markdown around them.' },
   // Understand
   { id: 'explain', group: 'understand', kind: 'answer', icon: 'explain', title: ['Erklären', 'Explain'], hint: ['Kern zuerst, dann Beispiel', 'Core idea first, then an example'], sources: ['note', 'pdf', 'ink'], temperature: 0.3,
-    task: 'Explain the material to a student. Start with the core idea in one sentence, then add details or a short example if they help. If the material is a task or a question, solve or answer it with the result first. Do not correct or rewrite the material. At most 120 words.' },
+    task: 'Explain the material to a student. Start with the core idea in one sentence, then add details or a short example if they help. If the material is a question, answer it first. If it is a task, explain what it asks and which idea leads to the solution, without working it out in full. Do not correct or rewrite the material. At most 150 words.' },
+  { id: 'solve', group: 'understand', kind: 'answer', icon: 'solution', title: ['Lösung geben', 'Give solution'], hint: ['Schritt für Schritt bis zum Resultat', 'Step by step to the result'], sources: ['note', 'pdf', 'ink'], temperature: 0.1,
+    task: 'Solve every task or question in the material and show the way to the result. Number the steps; each step says in one short sentence what is done and why, followed by its calculation in LaTeX on a line of its own ($$...$$). Check the result, then end with the result in bold on the last line. If something needed is missing or unreadable, name it instead of guessing. If the material contains no task, say so in one sentence.' },
   { id: 'summarize', group: 'understand', kind: 'insert', icon: 'summary', title: ['Zusammenfassen', 'Summarize'], hint: ['Kurz und mit allen Kernpunkten', 'Short, with every key point'], sources: ['note', 'pdf', 'ink'], temperature: 0.2,
     task: 'Summarize the material in its own language in 3 to 6 short bullet points, fewer for short material (one sentence for a very short one). Cover every key point; add nothing that is not in the material and do not comment on it.' },
-  { id: 'ask', group: 'understand', kind: 'answer', icon: 'question', title: ['Frage stellen', 'Ask a question'], hint: ['Eine Frage zu Auswahl oder Notiz', 'A question about the selection or note'], needsInput: true, sources: ['note', 'pdf', 'ink'], temperature: 0.2,
+  { id: 'ask', group: 'understand', kind: 'answer', icon: 'question', title: ['Fragen', 'Ask'], hint: ['Eine Frage zu Auswahl oder Notiz', 'A question about the selection or note'], needsInput: true, sources: ['note', 'pdf', 'ink'], temperature: 0.2,
     task: "Answer the user's question about the material. Use the material first; if the answer is not in it, say so briefly and then answer from general knowledge, marked as such. Be concise." },
   // Study
   { id: 'flashcards', group: 'study', kind: 'cards', icon: 'cards', title: ['Lernkarten', 'Flashcards'], hint: ['Fragen mit Antworten, du wählst aus', 'Question and answer cards you pick from'], sources: ['note', 'ink'], temperature: 0.3,
@@ -114,6 +116,10 @@ export const GROUP_TITLES: Record<AiActionGroup, readonly [string, string]> = {
   organise: ['Ordnen', 'Organise'],
   custom: ['Eigene', 'Custom'],
 }
+
+/** The three actions offered up front, in this order. Every other action is behind "More". */
+export const FRONT_ACTIONS = ['ask', 'explain', 'solve'] as const
+export const isFrontAction = (id: string) => (FRONT_ACTIONS as readonly string[]).includes(id)
 
 export const actionById = (id: string): AiActionDef | undefined => AI_ACTIONS.find((action) => action.id === id)
 

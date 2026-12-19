@@ -10,6 +10,16 @@ class PdfTextSourceTest {
     // -- gating -----------------------------------------------------------------------------
 
     @Test
+    fun onlyAMissingSystemClassOrMethodCountsAsNoPdfTextApi() {
+        assertTrue(isPdfTextApiMissing(NoSuchMethodError("No virtual method getTextContents()Ljava/util/List; in class Landroid/graphics/pdf/PdfRenderer\$Page; or its super classes")))
+        assertTrue(isPdfTextApiMissing(NoClassDefFoundError("Failed resolution of: Landroid/graphics/pdf/PdfRendererPreV;")))
+        // A broken class of the app: the first use, then every later one.
+        assertFalse(isPdfTextApiMissing(ExceptionInInitializerError(java.util.regex.PatternSyntaxException("U_REGEX_RULE_SYNTAX", "(?U)a", 3))))
+        assertFalse(isPdfTextApiMissing(NoClassDefFoundError("Could not initialize class ch.fasrv.fanotes.study.StudyTasksKt")))
+        assertFalse(isPdfTextApiMissing(LinkageError()))
+    }
+
+    @Test
     fun android15AndNewerAlwaysHaveThePlatformApi() {
         assertEquals(PdfTextApi.PLATFORM, pdfTextApi(35, 0))
         assertEquals(PdfTextApi.PLATFORM, pdfTextApi(35, 13))

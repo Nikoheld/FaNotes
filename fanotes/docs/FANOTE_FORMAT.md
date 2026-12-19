@@ -522,6 +522,12 @@ appears only in archives from a platform that has never been able to render one.
   - on recovery at the next start (an unreadable session directory is kept and reported, never deleted).
 - Every pack is streamed to a temp file, read back (CRC of every entry plus the content hash), fsynced and moved
   atomically; nothing is rewritten when nothing changed.
+- A working copy left on disk is checked before it is used again (`repairLeftover`). The unpacked files are not synced
+  one by one, while `session.json` is, so after a power cut or a forced restart a file can come back empty, short,
+  zeroed in blocks or missing. Such remains, in a file `session.json` does not know as written by the app, are no edit:
+  they are taken from the archive again, and real edits of other entries are kept and packed. An entry that neither a
+  save nor a power cut explains goes into a conflict copy and the archive is not touched. When the note itself is gone
+  too, the working copy stays.
 - Writes go through `VaultIo`: `DirectoryVault` writes atomically, and `SafVault` writes the full archive to its
   journal before the in-place write.
 
@@ -674,6 +680,10 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
      local archive replaced goes out only once every archive of that stem is tracked with the bytes on disk (it was
      uploaded and not refused). An archive refused by a proxy `413`, a `507` or any failure keeps the legacy files on
      the other devices; the deletes follow in the cycle in which the archive arrives. They count in `formatHeld`.
+     The same goes for the parts of the note in `.fanotes/`: the other devices still show it from its old files. Side
+     pages (`pdf-side/`) wait with their PDF. A picture (`worksheets/<id>.*`) waits for every archive that is not
+     confirmed and holds a `pictures/<id>.*`. When no such archive holds it, nothing owns it and it is deleted. An
+     unconfirmed archive that does not open may hold any picture: pictures wait for it until the file is a day old.
    - The sync status shows `formatHeld` ("N Notizen im neuen Format warten"), and Settings explains why.
 
 ---
@@ -724,7 +734,6 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
 - **Calendar.**
   - `notePath` values with legacy extensions resolve through the stem fallback and the alias map (2.3).
   - The migration leader also rewrites them in `Kalender.md`, the only synced data file that holds note paths.
-  - Daily notes (`DeskVault.kt` requires `.md`) create `.fanote` after migration.
 - **Trash:** one file. The desktop's system trash and undo copy, and Android's `.fanotes/trash`, need nothing new.
   Worksheet pictures now go with the note instead of being orphaned.
 - **Office originals:** `findLinkedOfficePdf` also looks at PDF notes stored as archives (by their logical

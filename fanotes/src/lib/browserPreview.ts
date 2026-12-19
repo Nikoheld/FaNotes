@@ -213,7 +213,7 @@ const previewAiAnswer = (prompt: string): string => {
 export function createBrowserPreviewApi(): FaNotesApi {
   const english = getUiLanguage() === 'en'
   const starterSubjects = browserStarterSubjects()
-  let settings = { ...DEFAULT_SETTINGS, ...(english ? { recognitionLanguage: 'en' as const, defaultFolder: 'Inbox', dailyNotesFolder: 'Daily Notes' } : {}) }
+  let settings = { ...DEFAULT_SETTINGS, ...(english ? { recognitionLanguage: 'en' as const, defaultFolder: 'Inbox' } : {}) }
   const files = new Map(Object.entries(browserInitialFiles()))
   const initialFolders = [english ? 'Inbox' : 'Eingang', ...starterSubjects.map(({ name }) => name)]
   const folders = new Set(initialFolders)
