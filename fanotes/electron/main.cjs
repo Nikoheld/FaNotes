@@ -4769,6 +4769,8 @@ function savesNoteLayer(channel, args) {
 /** `target`: the save's first argument; names the note unless a worksheet was saved. */
 function noteLayerSaved(target) {
   const notePath = typeof target === 'string' ? target : target?.noteRelativePath
+  // Handwriting and side pages are edits of the note like its text: the conversion waits for them too.
+  if (typeof notePath === 'string') rememberNoteWrite(notePath.replaceAll('\\', '/').replace(/^\/+/u, ''))
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.noteLayerSaved, typeof notePath === 'string' ? notePath : undefined)
 }
 

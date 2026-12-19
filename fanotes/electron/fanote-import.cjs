@@ -170,6 +170,27 @@ const sweepStaleTemp = async (target, name) => {
   if (info && (!alive || Date.now() - info.mtimeMs > 3_600_000)) await fsp.rm(target, { force: true }).catch(() => {})
 }
 
+/** Every file of the `.story` folder `relative` at `absolute`, in a stable order. */
+const storyFiles = async (absolute, relative) => {
+  const list = []
+  const walk = async (absDir, relDir, prefix) => {
+    let entries
+    try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch { return }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
+      const child = `${relDir}/${entry.name}`
+      if (entry.isDirectory()) await walk(path.join(absDir, entry.name), child, `${prefix}${entry.name}/`)
+      else if (entry.isFile()) {
+        const info = await fsp.lstat(path.join(absDir, entry.name)).catch(() => null)
+        if (info?.isFile()) list.push({ path: child, entry: `${prefix}${entry.name}`, ...statOf(info) })
+      }
+    }
+  }
+  await walk(absolute, relative, '')
+  return list
+}
+
 /**
  * Walks the vault as the tree and sync see it: note files by logical path, story folders with all their files,
  * existing archives. A linked folder is read from its locations (the vault-root folder of that name is hidden and
@@ -182,24 +203,6 @@ const scanVault = async (root, locator = null) => {
   const archives = new Set()
   /** Notes found in two locations of one linked folder: the first location wins, as in the tree. */
   const duplicates = []
-  const collectStory = async (absolute) => {
-    const list = []
-    const walk = async (absDir, relDir, prefix) => {
-      let entries
-      try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch { return }
-      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-      for (const entry of entries) {
-        if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
-        const child = `${relDir}/${entry.name}`
-        if (entry.isDirectory()) await walk(path.join(absDir, entry.name), child, `${prefix}${entry.name}/`)
-        else if (entry.isFile()) {
-          const info = await fsp.lstat(path.join(absDir, entry.name)).catch(() => null)
-          if (info?.isFile()) list.push({ path: child, entry: `${prefix}${entry.name}`, ...statOf(info) })
-        }
-      }
-    }
-    return { walk, list }
-  }
   const walkDir = async (relDir, directories) => {
     if (relDir && loc.offlineUnder(relDir)) return
     const sources = (relDir && loc.exact(relDir)) || directories
@@ -217,9 +220,7 @@ const scanVault = async (root, locator = null) => {
           if (/\.story$/iu.test(entry.name) && entry.name.length > '.story'.length) {
             // The first location that has it, as in the tree.
             if (stories.has(relative) || files.has(relative)) { duplicates.push(relative); continue }
-            const story = await collectStory(absolute)
-            await story.walk(absolute, relative, '')
-            stories.set(relative, story.list)
+            stories.set(relative, await storyFiles(absolute, relative))
           } else {
             if (!subdirs.has(entry.name)) subdirs.set(entry.name, [])
             subdirs.get(entry.name).push(absolute)
@@ -1481,6 +1482,8 @@ module.exports = {
   sleepTick,
   splitStem,
   statOf,
+  storyFiles,
+  temporaryBeside,
   underPrefix,
   vaultsInUse,
   worksheetsOfFamd,
