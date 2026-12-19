@@ -91,11 +91,18 @@ const personalModelState = async (): Promise<InkPersonalModelState | null> => {
   }
 }
 
+/**
+ * A fitted style is used only when it read lines it was not fitted to better than the default. Earlier versions also kept
+ * one after a tie or without a measurement; those stay stored with the taught lines and wait for the next fit.
+ */
+const styleHelps = (profile: InkPersonalProfile) => (
+  profile.errorBefore !== null && profile.errorAfter !== null && profile.errorAfter < profile.errorBefore)
+
 const applyProfile = (profile: InkPersonalProfile | null, model: InkPersonalModelState | null, version: string) => {
   const enabled = profile?.enabled ?? true
   setInkPersonalVocabulary('de', enabled ? profile?.vocabulary.de ?? [] : [])
   setInkPersonalVocabulary('en', enabled ? profile?.vocabulary.en ?? [] : [])
-  setInkPersonalStyle(enabled && profile?.style && profile.modelVersion === version ? profile.style : null)
+  setInkPersonalStyle(enabled && profile?.style && styleHelps(profile) && profile.modelVersion === version ? profile.style : null)
   setInkPersonalModelInstalled(enabled && Boolean(model?.installed && model.compatible))
 }
 
@@ -423,7 +430,7 @@ export const inkPersonalizationSummary = async (): Promise<InkPersonalizationSum
     corrections: samples.filter((sample) => sample.origin === 'correction').length,
     prompts: samples.filter((sample) => sample.origin === 'prompt').length,
     enabled: profile?.enabled ?? true,
-    style: profile?.style ?? null,
+    style: profile?.style && styleHelps(profile) ? profile.style : null,
     vocabulary: (profile?.vocabulary.de.length ?? 0) + (profile?.vocabulary.en.length ?? 0),
     errorBefore: profile?.errorBefore ?? null,
     errorAfter: profile?.errorAfter ?? null,

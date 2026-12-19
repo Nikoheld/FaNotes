@@ -33,7 +33,7 @@ const handwriting = (text, seed) => {
 }
 
 const model = startInkModel(root)
-const server = await createServer({ root, logLevel: 'error', server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 5361) } })
+const server = await createServer({ root, logLevel: 'error', server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 5361), strictPort: false } })
 await server.listen()
 const browser = await chromium.launch({ ...(chromiumPath ? { executablePath: chromiumPath } : {}), args: ['--no-sandbox', '--disable-gpu'] })
 try {
