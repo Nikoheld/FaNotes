@@ -1,0 +1,103 @@
+// Shared harness for the text-box checks that drive the real desktop app (Electron under Xvfb) over CDP with a synthetic vault:
+// handwriting notes (.famd) with text boxes, restart, stored boxes read back from disk. Needs a built renderer (`vite build`),
+// xvfb-run and playwright-core (PLAYWRIGHT_CORE). Returns null (with a message) when one of them is missing.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const require = createRequire(import.meta.url)
+const { serializeFamd, emptyFamdPayload, parseFamd } = require('../../electron/famd.cjs')
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const at = '2026-11-01T00:00:00.000Z'
+
+export const paragraph = (n) => `Absatz ${n}: Der schnelle braune Fuchs springt über den faulen Hund.`
+
+/** `notes`: { Name: { body, boxes, paperStyle? } } written as Name.famd; `md`: { 'Name.md': text } written as plain notes. */
+export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) {
+  const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
+  const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
+  let playwright = null
+  if (process.env.FANOTES_SKIP_BROWSER !== '1') {
+    try { playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { playwright = null }
+  }
+  const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
+    : !xvfb ? 'no xvfb-run'
+      : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
+        : !fs.existsSync(executable) ? 'no electron'
+          : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
+  if (missing) { console.log(`${label}: skipped (${missing})`); return null }
+
+  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tb-'))
+  const home = path.join(temporary, 'home')
+  const configHome = path.join(temporary, 'config')
+  const runtime = path.join(temporary, 'runtime')
+  const vault = path.join(home, 'Notizen')
+  const userData = path.join(configHome, 'FaNotes')
+  for (const directory of [home, configHome, runtime, vault, userData]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(path.join(vault, 'Anfang.md'), '# Anfang\n\nDie Notiz, die beim Start offen ist.\n')
+  for (const [name, text] of Object.entries(md)) fs.writeFileSync(path.join(vault, name), text)
+  for (const [name, note] of Object.entries(notes)) {
+    fs.writeFileSync(path.join(vault, `${name}.famd`), serializeFamd(note.body, { ...emptyFamdPayload(at), paperStyle: note.paperStyle ?? 'lines', textFields: note.boxes ?? [] }))
+  }
+  fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
+    version: 3,
+    vaultPath: vault,
+    settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, ...settings },
+    onboarding: { version: 1, completed: true },
+  }, null, 2)}\n`, { mode: 0o600 })
+
+  const app = { page: null, browser: null, child: null, output: '', pageErrors: [], vault, temporary, sleep, playwright }
+  app.launch = async () => {
+    const port = 19_300 + Math.floor(Math.random() * 600)
+    app.output = ''
+    app.child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x900x24', executable, root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
+      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome, XDG_RUNTIME_DIR: runtime },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    })
+    app.child.stdout.on('data', (chunk) => { app.output += chunk })
+    app.child.stderr.on('data', (chunk) => { app.output += chunk })
+    app.browser = null
+    for (let tries = 0; tries < 240 && !app.browser; tries += 1) {
+      try { app.browser = await playwright.chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+      if (app.child.exitCode !== null) throw new Error(`Electron exited (${app.child.exitCode}): ${app.output.slice(-600)}`)
+    }
+    assert.ok(app.browser, 'Electron did not open a debugging port')
+    app.page = null
+    for (let tries = 0; tries < 120 && !app.page; tries += 1) {
+      app.page = app.browser.contexts().flatMap((context) => context.pages()).find((candidate) => !/^devtools|ocr-host|recognition\.html|fanotes-note-export/u.test(candidate.url())) ?? null
+      if (!app.page) await sleep(250)
+    }
+    assert.ok(app.page, 'no renderer page')
+    app.page.on('pageerror', (error) => app.pageErrors.push(String(error)))
+    if (process.env.FANOTES_TEST_CONSOLE) app.page.on('console', (message) => console.log('[page]', message.text()))
+    await app.page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
+    await sleep(1200)
+    await app.page.locator('button', { hasText: /^OK$/ }).first().click({ timeout: 2000 }).catch(() => {})
+  }
+  app.quit = async () => {
+    try { await app.browser?.close() } catch { /* already gone */ }
+    try { process.kill(-app.child.pid, 'SIGTERM') } catch { /* already gone */ }
+    await sleep(1500)
+  }
+  app.cleanup = () => fs.rmSync(temporary, { recursive: true, force: true })
+  /** The boxes stored in `Name.famd` right now. */
+  app.storedFields = (name) => parseFamd(fs.readFileSync(path.join(vault, `${name}.famd`), 'utf8')).payload?.textFields ?? []
+  /** Opens `Name.famd` and waits for `count` laid-out boxes. */
+  app.openNote = async (name, count) => {
+    await app.page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().click()
+    await app.page.locator('.cm-content').first().waitFor({ timeout: 30_000 })
+    if (count) {
+      await app.page.waitForFunction((want) => document.querySelectorAll('.note-text-field').length >= want && [...document.querySelectorAll('.note-text-field')].every((f) => getComputedStyle(f).opacity !== '0'), count, { timeout: 60_000 })
+    }
+    await sleep(800)
+  }
+  await app.launch()
+  return app
+}

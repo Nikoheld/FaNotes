@@ -10,9 +10,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { enterBox } from './lib/text-box-keyboard.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
+  // Worktrees share node_modules/.vite; a server of another one can make this page fail to load. FANOTES_VITE_CACHE=<dir> gives a private cache.
+  ...(process.env.FANOTES_VITE_CACHE ? { cacheDir: process.env.FANOTES_VITE_CACHE } : {}),
   root,
   appType: 'spa',
   logLevel: 'error',
@@ -443,9 +446,14 @@ const openBox = async (selector) => {
   else await page.locator(selector).first().click()
 }
 const boxes = () => page.evaluate(() => [...document.querySelectorAll('[data-note-text-field]')].map((node) => {
-  const rect = node.getBoundingClientRect()
   const wrap = node.closest('.note-text-field')
-  return { id: node.getAttribute('data-note-text-field'), value: node.value, x: rect.x, y: rect.y, w: rect.width, h: rect.height, font: parseFloat(getComputedStyle(node).fontSize), weight: getComputedStyle(node).fontWeight, color: getComputedStyle(node).color, selected: wrap.classList.contains('is-selected'), focused: document.activeElement === node }
+  // What edits the box: the note editor while it is open (the textarea only mirrors the text then).
+  const editor = wrap.querySelector('.note-text-field-editor')
+  const shown = editor ?? node
+  const rect = shown.getBoundingClientRect()
+  const style = getComputedStyle(shown)
+  const value = editor?.querySelector('.cm-content')?.cmTile?.view?.state.doc.toString() ?? node.value
+  return { id: node.getAttribute('data-note-text-field'), value, x: rect.x, y: rect.y, w: rect.width, h: rect.height, font: parseFloat(style.fontSize), weight: style.fontWeight, color: style.color, selected: wrap.classList.contains('is-selected'), focused: shown.contains(document.activeElement) }
 }))
 const pageRect = (n) => page.evaluate((index) => {
   const rect = document.querySelector(`[data-pdf-page="${index}"]`).getBoundingClientRect()
@@ -502,6 +510,8 @@ try {
   await chooser.setFiles(pdfPath)
   await page.waitForSelector('[data-pdf-page="2"]', { timeout: 40_000 }).catch(async (e) => { await page.screenshot({ path: '/srv/agents/fanotes/.site-redesign-tools/pdftext/fail.png' }); throw e })
   await settle(2500)
+  // A box opened before the editor has loaded is edited in a plain field; on a busy computer the development server is that slow.
+  await page.evaluate(async () => { await (await import('/src/lib/noteTextFieldEditors.ts')).loadNoteTextFieldEditor() })
 
   // zoom in once so placement is checked on a zoomed sheet
   await page.locator('button[aria-label="Zoom in"]').last().click()
@@ -572,12 +582,15 @@ try {
   if (!(await sizeRange.isVisible())) await sizeMenu.click()
   await sizeRange.fill('28')
   await page.keyboard.press('Escape').catch(() => {})
-  await page.locator('[data-note-text-field]').filter({ hasText: '' }).evaluateAll((nodes) => { const n = nodes.find((x) => x.value === 'Seite zwei'); n?.focus() })
+  await enterBox(page, (await boxes()).find((item) => item.value === 'Seite zwei').id)
+  await page.keyboard.press('Control+End')
+  // Like in a note: with nothing selected, Ctrl+B makes what is typed next bold (a plain field used to insert a placeholder).
   await page.keyboard.press('Control+b')
+  await page.keyboard.type('fett')
   await settle()
   list = await boxes()
-  const styledBox = list.find((item) => item.value === 'Seite zwei**fetter Text**')
-  assert.ok(styledBox, 'Ctrl+B wraps the (empty) selection in Markdown bold, with a placeholder')
+  const styledBox = list.find((item) => item.value === 'Seite zwei**fett**')
+  assert.ok(styledBox, `Ctrl+B makes the text typed next bold (${JSON.stringify(list.map((item) => item.value))})`)
   assert.equal(styledBox.focused, true, 'toolbar buttons do not steal focus from the text')
   assert.equal(styledBox.weight, '400', 'Markdown bold does not set the whole-box bold flag')
   assert.equal(styledBox.color, 'rgb(37, 99, 201)')
@@ -626,7 +639,9 @@ try {
   // 7. typing never fires sheet shortcuts ('[' and ']' rotate the sheet)
   await page.keyboard.type('[]0')
   await settle()
-  assert.ok((await boxes()).some((item) => item.value.includes('[]0')), 'tool/view keys type text instead of firing')
+  const typedBox = (await boxes()).find((item) => item.value.includes('[]0'))
+  assert.ok(typedBox, 'tool/view keys type text instead of firing')
+  assert.match(typedBox.value, /^Seite zwei\*\*fett/u, 'next to the bold text')
   assert.equal(await page.evaluate(() => document.querySelector('.unified-paper')?.className.includes('is-view-rotated') ?? false), false)
 
   await page.keyboard.press('Escape')
@@ -637,15 +652,14 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
   await page.locator('.file-tree__entry-button', { hasText: 'Textfelder' }).first().click()
-  await page.waitForSelector('[data-note-text-field]', { timeout: 60_000 })
+  await page.waitForSelector('[data-note-text-field]', { state: 'attached', timeout: 60_000 })
   await settle(1000)
   list = await boxes()
   assert.equal(list.length, 2, 'both boxes survive a reload')
   assert.ok(list.some((item) => item.value.startsWith('Grüße äöü Größ')))
   const reloaded = list.find((item) => item.value.startsWith('Seite zwei'))
   assert.ok(reloaded, 'edited text is saved')
-  // The placeholder was still selected when '[]0' was typed in step 7, so it replaced it inside the bold markers.
-  assert.equal(reloaded.value, 'Seite zwei**[]0**', 'Markdown bold survives the reload')
+  assert.equal(reloaded.value, typedBox.value, 'the text with its Markdown bold survives the reload unchanged')
   assert.equal(reloaded.color, 'rgb(37, 99, 201)', 'colour survives the reload')
   assert.equal(await page.evaluate(() => typeof window.fanotes.mergeNoteTextFields), 'function', 'the app saves boxes through the per-box merge')
 
@@ -656,6 +670,23 @@ try {
     return event.defaultPrevented
   })
   assert.equal(await idleGuard(), false, 'nothing unsaved: closing the tab does not ask')
+  // The pause after typing (650 ms) never ends here, so only hiding the page can have saved the box, however slow the computer is.
+  await page.evaluate(() => {
+    const real = window.setTimeout
+    window.__heldPauses = 0
+    window.__realSetTimeout = real
+    window.setTimeout = (run, ms, ...rest) => {
+      if (ms === 650) window.__heldPauses += 1
+      return real(run, ms === 650 ? 600_000 : ms, ...rest)
+    }
+  })
+  const storedEndsWith = async (end) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await storedBoxes()).some((item) => item.text.endsWith(end))) return true
+      await settle(50)
+    }
+    return false
+  }
   await openBox('[data-note-text-field]')
   await page.keyboard.press('Control+End')
   await page.keyboard.type(' +x')
@@ -664,13 +695,12 @@ try {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
     document.dispatchEvent(new Event('visibilitychange'))
   })
-  await settle(250)
-  assert.ok((await storedBoxes()).some((item) => item.text.endsWith(' +x')), 'hiding the page saves the box without waiting for the pause')
+  assert.ok(await storedEndsWith(' +x'), 'hiding the page saves the box without waiting for the pause')
   await page.evaluate(() => { delete document.visibilityState })
   await page.keyboard.type('!')
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
-  await settle(250)
-  assert.ok((await storedBoxes()).some((item) => item.text.endsWith(' +x!')), 'pagehide saves the box too')
+  assert.ok(await storedEndsWith(' +x!'), 'pagehide saves the box too')
+  assert.ok(await page.evaluate(() => { window.setTimeout = window.__realSetTimeout; return window.__heldPauses > 0 }), 'the pause after typing was held back')
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow'))) // the synthetic pagehide above did not really leave the page
   await settle(1200)
   assert.equal(await idleGuard(), false, 'once saved the tab closes without asking')
@@ -693,7 +723,7 @@ try {
     await p.goto(base, { waitUntil: 'domcontentloaded' })
     await p.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
     await p.locator('.file-tree__entry-button', { hasText: 'Textfelder' }).first().click()
-    await p.waitForSelector('[data-note-text-field]', { timeout: 60_000 })
+    await p.waitForSelector('[data-note-text-field]', { state: 'attached', timeout: 60_000 })
     await p.waitForTimeout(1200)
   }
   const addBoxIn = async (p, fx, fy, text) => {
@@ -717,8 +747,8 @@ try {
   await addBoxIn(winA, 0.2, 0.45, 'from window A')
   await addBoxIn(winB, 0.6, 0.45, 'from window B')
   await settle(1500)
-  await winA.evaluate(() => { const n = [...document.querySelectorAll('[data-note-text-field]')].find((x) => x.value.startsWith('from window A')); n.focus() })
-  await winA.keyboard.press('End')
+  await enterBox(winA, await winA.evaluate(() => [...document.querySelectorAll('[data-note-text-field]')].find((x) => x.value.startsWith('from window A')).getAttribute('data-note-text-field')))
+  await winA.keyboard.press('Control+End')
   await winA.keyboard.type(' edited')
   await settle(1500)
   await winA.reload({ waitUntil: 'domcontentloaded' })
@@ -726,7 +756,7 @@ try {
   for (const w of [winA, winB]) {
     await w.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
     await w.locator('.file-tree__entry-button', { hasText: 'Textfelder' }).first().click()
-    await w.waitForSelector('[data-note-text-field]', { timeout: 60_000 })
+    await w.waitForSelector('[data-note-text-field]', { state: 'attached', timeout: 60_000 })
     await w.waitForTimeout(1500)
     const values = await valuesIn(w)
     assert.equal(values.length, baseline + 2, `both windows' boxes are present after reload: ${JSON.stringify(values)}`)
@@ -744,6 +774,33 @@ try {
   const reopened = await context.newPage()
   await openNoteIn(reopened)
   assert.ok((await valuesIn(reopened)).includes('typed then closed'), 'text typed right before closing the tab is saved')
+  // 13. another save of the same note that overlaps the save of a box (page statistics, links, backups, annotations) keeps the box.
+  const overlapped = await reopened.evaluate(async (path) => {
+    const api = window.fanotes
+    const { writePageStatsIntoNote, readPageStatsFromNote } = await import('/src/lib/famd.ts')
+    const withStats = writePageStatsIntoNote('', { ...readPageStatsFromNote(''), modifiedAt: new Date().toISOString() })
+    const others = {
+      statistics: () => api.writeFile(path.replace(/\.pdf$/iu, '.famd'), withStats),
+      links: () => api.writeNoteLinks(path, []),
+      backups: () => api.writeNoteBackups(path, []),
+      annotations: () => api.writeNoteAnnotations(path, []),
+    }
+    const lost = []
+    for (const [name, other] of Object.entries(others)) {
+      for (const wait of [-1, 0, 1, 2, 4, 30]) {
+        const [field, ...rest] = (await api.readNoteCompanion(path)).textFields
+        const text = `${name} ${wait}`
+        const before = wait === -1 ? other() : null
+        const save = api.mergeNoteTextFields(path, { upserts: [{ ...field, text, updatedAt: Date.now() }], deletes: [] })
+        if (wait > 0) await new Promise((done) => setTimeout(done, wait))
+        await Promise.all([save, before ?? other()])
+        const now = (await api.readNoteCompanion(path)).textFields
+        if (now.find((item) => item.id === field.id)?.text !== text || now.length !== rest.length + 1) lost.push(`${text}: ${JSON.stringify(now.map((item) => item.text))}`)
+      }
+    }
+    return lost
+  }, await noteOnDisk())
+  assert.deepEqual(overlapped, [], 'an overlapping save of the same note never takes a box back')
   await reopened.close()
   assert.deepEqual(pageErrors, [], 'no page errors')
   console.log('pdf text box browser check ok')
