@@ -10,7 +10,11 @@ import { createServer } from 'node:net'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile, spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+
+const fanoteStore = createRequire(import.meta.url)('../electron/fanote-store.cjs')
+const { serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
 
 const PARTS = 4
 const HERE = fileURLToPath(import.meta.url)
@@ -812,6 +816,29 @@ await check('with the real importer', async () => {
   assert.equal(left.filter((name) => name.endsWith('.md')).length, 0)
   assert.equal(left.filter((name) => name.endsWith('.bin')).length, 30)
   assert.equal(other.statusFile().heldDeletions.count, 30)
+})
+
+await check('handwriting and side pages that come after their PDF was converted go into its archive', async () => {
+  if (!sync.bundledImporter) { console.log('       the importer is not in this tree: skipped'); return }
+  const account = await makeAccount()
+  await convertAccount(account)
+  const nas = await folderOf(account, { importer: sync.bundledImporter })
+  const at = Date.now() - 60_000
+  const pdf = (seed) => Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(5000, seed), Buffer.from('\n%%EOF\n')])
+  for (const name of ['one', 'two', 'three']) nas.write(`${name}.pdf`, pdf(name), at)
+  await until(nas, async () => ['one', 'two', 'three'].every((name) => nas.has(`${name}.fanote`)), 'converted')
+  const entries = async (name) => (await fanoteStore.readFanoteFile(nas.at(name))).archive.names
+  // What an import wrote counts as quiet after 15 s.
+  for (const name of ['one', 'two', 'three']) fs.utimesSync(nas.at(`${name}.fanote`), new Date(at), new Date(at))
+  nas.write('.fanotes/pdf-side/two.pdf.famd', serializeFamd('', { ink: { version: 1, strokes: [] } }), at)
+  await until(nas, async () => (await entries('two.fanote')).includes('side-pages.famd'), 'side pages alone start a run')
+  nas.write('one.famd', serializeFamd('', { pdfFrame: 2, ink: { version: 1, strokes: [] } }), at)
+  nas.write('three.famd', serializeFamd('', { ink: { version: 1, strokes: [] } }), at)
+  await until(nas, async () => (await entries('one.fanote')).includes('note.famd'), 'handwriting')
+  await until(nas, async () => (await inAccount(account)).includes('three.famd'), 'what is not certain syncs as it is')
+  await until(nas, async () => !(await inAccount(account)).some((name) => /(?:one|two)\.(?:pdf\.)?famd$/u.test(name)), 'the loose ones are gone')
+  assert.deepEqual((await inAccount(account)).sort(), ['one.fanote', 'three.famd', 'three.fanote', 'two.fanote'])
+  assert.deepEqual(await entries('three.fanote'), ['document.pdf', 'preview.pdf'])
 })
 
 await check('another account on the same folder is refused', async () => {

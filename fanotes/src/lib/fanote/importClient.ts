@@ -261,8 +261,8 @@ export class OldNotesImporter {
       if (done.imported || done.duplicates) this.options.onImported?.({ ...done, conflicts: 0, renamed: [], reread: [], left: [], backup: null })
       return
     }
-    // An empty note is nothing to look at: Settings names it.
-    const fresh = left.filter((note) => !SILENT.has(note.reason) && note.reason !== 'empty' && !this.announced.has(`${note.path}\0${note.reason}`))
+    // An empty note is nothing to look at, and another device may know where handwriting belongs: Settings names them.
+    const fresh = left.filter((note) => !SILENT.has(note.reason) && note.reason !== 'empty' && note.reason !== 'unclear' && !this.announced.has(`${note.path}\0${note.reason}`))
     for (const note of fresh) this.announced.add(`${note.path}\0${note.reason}`)
     if (done.imported || done.duplicates || fresh.length) this.options.onImported?.({ ...done, left: fresh })
   }

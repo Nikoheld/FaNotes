@@ -1058,6 +1058,25 @@ every entry against the hash of its original → log line → originals removed,
 goes to `<backup>/superseded/`. So a kill, a full disk or a lock leaves the originals or a verified archive, and the next
 run finishes what was cut short.
 
+**What comes meanwhile.** Right before the archive is written, and again before the originals go, the importer looks for
+files that belong to the note and were not there when it was read: its `.famd`, side pages, pictures, scenes, also the
+PDF or Markdown of a lone `.famd` (`arrivedFile`, the conversion of 11.3 uses the same). If there is one, the note stays
+loose and the next run imports it whole.
+
+**What an import left behind.** A lone `X.famd`, or `.fanotes/pdf-side/.../X.pdf.famd` whose PDF is not loose any more, goes
+into the archive of its note (`joinFor`) when that is certain, which needs all of these:
+
+- this device's import logs or journal say that `X.pdf` or `X.md` of exactly this folder and name went into that archive;
+- the archive still holds the same PDF (by hash), or the `.famd` repeats its text;
+- it has no such entry yet;
+- handwriting on a PDF also has to say so (`pdfFrame`), or was begun (`ink.createdAt`) while that import ran.
+
+The entry is added and everything else in the archive stays; the preview counts as old. An open note is saved before and
+read again after. The loose file goes into the backup like any old file, and "convert back" restores it. When it is not
+certain, the file stays as it is: `X.famd` beside a note without handwriting is listed in Settings as unclear (without
+a notice; under another name it is imported), side pages stay silently. Beside a note that has other handwriting, `X.famd` is a
+page of its own, `X (Handschrift).fanote`.
+
 **Names** depend only on the files, never on the device (every client's importer must use the same):
 
 - `X.fanote` goes to `X.md`, else `.markdown`, else a lone `.famd`, else the PDF, else the project. Stems that differ

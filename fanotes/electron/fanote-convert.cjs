@@ -22,10 +22,10 @@ const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
-  BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, SHARED_INBOX,
-  abs, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
+  BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
+  abs, arrivedFile, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
   listDirFiles, markerIds, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
-  sleepTick, splitStem, statOf, storyFiles, temporaryBeside, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  sidePagesOf, sleepTick, splitStem, statOf, temporaryBeside, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
 
 const { core } = store
@@ -41,8 +41,6 @@ const OPEN_STATES = new Set(['planned', 'written', 'verified'])
 /** Tries per note (within one run and across runs) before it stays in the legacy format until "Erneut prüfen". */
 const MAX_ATTEMPTS = 3
 
-const MAIN_EXTENSIONS = ['.md', '.markdown', '.pdf']
-
 /** Which of the notes of one name (`mains`: Markdown first, the PDF last) the `.famd` belongs to; -1 without any. */
 const companionOwnerOf = async (loc, mains, famdPath) => {
   const markdown = mains.findIndex((main) => !/\.pdf$/iu.test(main))
@@ -52,12 +50,6 @@ const companionOwnerOf = async (loc, mains, famdPath) => {
     if (famdMirrorsMarkdown(famdText, markdownText)) return markdown
   }
   return mains.length - 1
-}
-
-/** Where the blank side pages of a PDF note may be. */
-const sidePagesOf = (main) => {
-  const { dir, name } = layout.splitPath(main)
-  return [...new Set([`${layout.PDF_SIDE_PREFIX}${main}.famd`, `${layout.PDF_SIDE_PREFIX}${dir}${name.slice(0, name.lastIndexOf('.'))}.pdf.famd`])]
 }
 
 /**
@@ -551,34 +543,9 @@ const createConverter = (config = {}) => {
     const loc = await locatorFor(root)
     const known = new Set(Object.keys(item.legacy))
     const has = async (relative) => (await fsp.lstat(await loc.physical(relative, item.mainPath)).catch(() => null))?.isFile() === true
-    if (item.kind === 'story') return (await storyFiles(await loc.physical(item.mainPath), item.mainPath)).find((file) => !known.has(file.path))?.path ?? null
-    const { dir, stem } = splitStem(item.mainPath)
     const claimedBy = (relative) => journal.items.find((other) => other !== item && !FINAL_STATES.has(other.state) && other.legacy[relative] !== undefined)
-    const mains = []
-    for (const extension of MAIN_EXTENSIONS) {
-      // `X.PDF` is this note itself, also on a drive where `X.pdf` finds it.
-      if (item.mainPath.slice(dir.length + stem.length).toLowerCase() === extension) mains.push(item.mainPath)
-      else if (await has(`${dir}${stem}${extension}`)) mains.push(`${dir}${stem}${extension}`)
-    }
-    if (item.kind === 'famd') return mains[0] ?? null
-    const famd = `${dir}${stem}.famd`
-    const claim = claimedBy(famd)
-    if (!known.has(famd) && (!claim || plannedPage(claim, item)) && await has(famd) && mains[await companionOwnerOf(loc, mains, famd)] === item.mainPath) return famd
-    if (item.kind === 'pdf' && !item.entries[layout.ENTRY.sidePages]) for (const side of sidePagesOf(item.mainPath)) if (await has(side)) return side
-    let text = ''
-    const listed = []
-    for (const entry of [layout.ENTRY.noteMd, layout.ENTRY.noteFamd]) {
-      if (!item.entries[entry]) continue
-      const body = await fsp.readFile(await loc.physical(item.entries[entry], item.mainPath), 'utf8').catch(() => '')
-      text += `\n${body}`
-      if (entry === layout.ENTRY.noteFamd) listed.push(...worksheetsOfFamd(body))
-    }
-    const ids = markerIds(text, listed)
-    for (const [folder, wanted] of [['worksheets', ids.worksheets], ['assets', ids.ink]]) {
-      if (!wanted.length) continue
-      for (const file of await listDirFiles(root, `${INTERNAL}/${folder}`)) if (wanted.includes(idOfFile(file.name)) && !known.has(file.path)) return file.path
-    }
-    return null
+    const mayTake = (famd) => { const claim = claimedBy(famd); return !claim || plannedPage(claim, item) }
+    return arrivedFile({ root, loc, kind: item.kind, mainPath: item.mainPath, entries: item.entries, known, has, ownerOf: companionOwnerOf, mayTake })
   }
 
   /**

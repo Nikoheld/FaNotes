@@ -2563,6 +2563,7 @@
   "Die Notiz ist keine sichere reguläre Datei.": "La nota non è un file regolare sicuro.",
   "Die Notiz ist länger als der Kontext des Modells. Wähle ein Modell mit größerem Kontext, erhöhe dort die Kontextlänge oder bearbeite einen kleineren Teil.": "La nota supera il contesto del modello. Scegli un modello con un contesto più ampio, aumenta lì la lunghezza del contesto o elabora una parte più piccola.",
   "Die Notiz ist leer. Sie wird umgewandelt, sobald etwas darin steht.": "La nota è vuota. Verrà convertita appena conterrà qualcosa.",
+  "Es ist unklar, ob diese Handschrift zur Notiz mit demselben Namen gehört. Unter einem neuen Namen wird sie umgewandelt.": "Non è chiaro se questa scrittura a mano appartenga alla nota con lo stesso nome. Con un nuovo nome verrà convertita.",
   "Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.": "La nota non è più aperta. Aprila ed esporta di nuovo.",
   "Die Notiz ist zu groß für ein Backup (mehr als 2 Millionen Zeichen). Es wurde kein Backup gespeichert.": "La nota è troppo grande per un backup (più di 2 milioni di caratteri). Nessun backup è stato salvato.",
   "Die Notiz ist zu groß.": "La nota è troppo grande.",
