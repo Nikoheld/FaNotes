@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, quit, root, showSheetMiddle, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -166,6 +166,7 @@ const exportSession = async () => {
       // --- Typed note: PDF and Word ---
       await openFile(page, 'Text')
       await until(() => page.locator('.sheet-image.is-floating img').first().evaluate((img) => img.complete && img.naturalWidth > 0).catch(() => false), 'float image loaded')
+      await showSheetMiddle(page)
       await until(() => page.locator('.worksheet-pdf-page canvas').count().then((n) => n > 0), 'pdf worksheet shown')
       await sleep(800)
       // The line the picture sits beside on screen.

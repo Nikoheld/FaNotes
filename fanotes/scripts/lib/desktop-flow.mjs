@@ -188,6 +188,20 @@ export const openFile = async (page, name, folder = null) => {
   await row.click({ timeout: 10_000 })
 }
 
+/**
+ * Scrolls to the middle of the sheet. A written note opens at its top; a check that draws, drags or clicks at fixed heights
+ * of the sheet calls this first, so that all of them are inside the window.
+ */
+export const showSheetMiddle = async (page) => {
+  await page.evaluate(() => {
+    const view = document.querySelector('.paper-view')
+    const sheet = view.querySelector('.unified-paper').getBoundingClientRect()
+    const box = view.getBoundingClientRect()
+    view.scrollTop += (sheet.top + sheet.bottom) / 2 - (box.top + box.bottom) / 2
+  })
+  await sleep(300)
+}
+
 export const waitPdfRendered = (page, pageNumber = 1) => page.waitForFunction((number) => [...document.querySelectorAll(`[data-pdf-page="${number}"] canvas`)].some((canvas) => canvas.width > 0), pageNumber, { timeout: 60_000 })
 
 /** Dismisses the first-run diagnostics notice so it never covers a click target. */

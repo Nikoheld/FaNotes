@@ -1,6 +1,7 @@
 // Scroll position of long notes comes back after a tab switch, an app restart and a closed and
 // reopened tab (real desktop app, Electron under Xvfb). Images load late and change the height of the sheet; the ink
-// note has 220 strokes. What the user sees (the text line at the top edge and its offset) must be the same.
+// note has 220 strokes. A written note opened for the first time shows the top of its sheet, a PDF its first page, fitted to the width.
+// What the user sees (the text line at the top edge and its offset) must be the same.
 // Needs a built renderer (`vite build`), Xvfb and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
 // Set NOTE_SCROLL_SHOTS=<dir> to keep screenshots. Synthetic vaults only.
 import './lib/test-run.cjs'
@@ -16,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { convertFixtureVault } = await import('./lib/fanote-fixture.mjs')
+const { plainPdf } = await import('./lib/pdf-mark-fixtures.mjs')
 const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
 const xvfb = spawnSync('sh', ['-c', 'command -v Xvfb'], { encoding: 'utf8' }).stdout.trim()
 let playwright = null
@@ -193,14 +195,26 @@ const clickVisibleLine = async (page, n) => {
 const togglePen = async (page) => { await page.keyboard.press('Control+d'); await sleep(900) }
 
 
+/** Where the sheet stands in its view: the distance of its top from the top of the view, and of its middle from the middle. */
+const placed = (page, pane = '.unified-note-view') => page.evaluate((selector) => {
+  const view = [...document.querySelectorAll(selector)].at(-1)
+  const box = view?.getBoundingClientRect()
+  const sheet = view?.querySelector('.unified-paper')?.getBoundingClientRect()
+  return box && sheet ? { top: Math.round(sheet.top - box.top), middle: Math.round((sheet.top + sheet.bottom) / 2 - (box.top + box.bottom) / 2), sheet: Math.round(sheet.height), view: Math.round(box.height) } : null
+}, pane)
+/** The sheet starts just below the top edge of the view, and is taller than the view. */
+const atTop = (value) => Boolean(value) && value.sheet > value.view && value.top >= 0 && value.top <= 60
+
 let app = null
 try {
   const profile = await makeProfile('scroll', [], (p) => {
     for (let i = 0; i < 3; i += 1) fs.writeFileSync(path.join(p.vault, `bild-${i}.png`), png(640, 320 + i * 60, [[200, 60, 60], [60, 160, 90], [70, 90, 200]][i]))
     fs.writeFileSync(path.join(p.vault, 'Bilder.md'), withImages('Bilder', 70))
     fs.writeFileSync(path.join(p.vault, 'Skizze.famd'), serializeFamd(withImages('Skizze', 40), inkNote()))
+    fs.writeFileSync(path.join(p.vault, 'Lang.md'), withImages('Lang', 40).replace(/!\[[^\n]*\n\n/gu, ''))
     fs.writeFileSync(path.join(p.vault, 'Andere.md'), `# Andere\n\n${paragraph('Andere', 1)}\n`)
   })
+  fs.writeFileSync(path.join(profile.vault, 'Druck.pdf'), await plainPdf())
   app = await launch(profile)
   let page = app.page
   const imagesLoaded = (p) => p.waitForFunction(() => { const imgs = [...document.querySelectorAll('.cm-content img')].filter((img) => !img.getAttribute('aria-hidden')); return imgs.length === 0 || imgs.every((img) => img.complete) }, null, { timeout: 20_000 }).catch(() => {})
@@ -212,6 +226,9 @@ try {
     await openFromTree(page, stem, marker)
     await imagesLoaded(page)
     if (pen && !(await state(page)).pen) await togglePen(page)
+    const first = await placed(page)
+    ok(`first opening: ${stem} shows the top of its sheet`, atTop(first), JSON.stringify(first))
+    await shot(page, `${stem}-first`)
     const imageCount = await page.evaluate(() => [...document.querySelectorAll('.cm-content img')].filter((img) => !img.getAttribute('aria-hidden')).length)
     await scrollDown(page, pen ? 900 : 2200)
     saved[stem] = await state(page)
@@ -219,6 +236,17 @@ try {
     ok(`setup: ${stem} shows images in the text`, imageCount > 0, String(imageCount))
     await shot(page, `${stem}-before`)
   }
+  // A PDF is placed by its own fit to the width, not by the camera of the sheets: its first page starts at the top edge.
+  await page.locator('.file-tree__row', { hasText: 'Druck' }).first().locator('.file-tree__entry-button').click()
+  await page.waitForFunction(() => document.querySelector('.unified-paper.is-pdf-note [data-pdf-page] canvas'), null, { timeout: 30_000 })
+  await sleep(1500)
+  const print = await page.evaluate(() => {
+    const view = document.querySelector('.unified-note-view').getBoundingClientRect()
+    const sheet = document.querySelector('.unified-paper.is-pdf-note [data-pdf-page]').getBoundingClientRect()
+    return { top: Math.round(sheet.top - view.top), page: Math.round(sheet.height), view: Math.round(view.height) }
+  })
+  ok('first opening: a PDF shows its first page from the top, as before', print.top >= 0 && print.top <= 40, JSON.stringify(print))
+  await shot(page, 'Druck-first')
   await openFromTree(page, 'Andere', 'Andere Absatz')
   for (const [stem, marker, pen] of scenarios) {
     await switchTab(page, stem, marker)
@@ -250,6 +278,73 @@ try {
     const reopened = await state(page)
     ok('closed and reopened: Bilder is back at its position', same(reopened, saved.Bilder), `${JSON.stringify(reopened)} vs ${JSON.stringify(saved.Bilder)}`)
   }
+  // The second note of a split view has a place of its own: first its top, the other note stays where it was.
+  {
+    const before = await state(page)
+    await page.locator('.file-tree__row', { hasText: 'Lang' }).first().click({ button: 'right' })
+    await page.locator('[role="menuitem"], .context-menu button', { hasText: 'Rechts öffnen' }).first().click()
+    await page.waitForFunction(() => document.querySelectorAll('.unified-note-view').length > 1, null, { timeout: 20_000 })
+    await sleep(2000)
+    const side = await placed(page)
+    ok('split view: the second note shows the top of its sheet', atTop(side), JSON.stringify(side))
+    const main = await state(page)
+    ok('split view: the first note stays at its text line', main.topLine === before.topLine, `${JSON.stringify(main)} vs ${JSON.stringify(before)}`)
+    await shot(page, 'split')
+  }
+  await app.quit()
+
+  // Jumps into a note go to their target, whether the note was never opened or remembers another place.
+  const jumps = await makeProfile('jumps', [], (p) => {
+    const chapters = (title, extra = {}) => `# ${title}\n\n${Array.from({ length: 40 }, (_, i) => `## ${title} Kapitel ${i + 1}\n\n${paragraph(title, i + 1)}${extra[i + 1] ?? ''}`).join('\n\n')}\n`
+    fs.writeFileSync(path.join(p.vault, 'Verweis.md'), '# Verweis\n\nZum Ziel: [[Sprung#Sprung Kapitel 30]]\n\nEnde.\n')
+    fs.writeFileSync(path.join(p.vault, 'Sprung.md'), chapters('Sprung'))
+    fs.writeFileSync(path.join(p.vault, 'Umriss.md'), chapters('Umriss'))
+    fs.writeFileSync(path.join(p.vault, 'Fund.md'), chapters('Fund', { 28: ' Zitronenfalter.' }))
+  })
+  app = await launch(jumps)
+  page = app.page
+  /** The line with `text` is inside the window and stays there. */
+  const landed = async (text) => {
+    const where = () => page.evaluate((wanted) => {
+      const view = document.querySelector('.paper-view').getBoundingClientRect()
+      const line = [...document.querySelectorAll('.cm-line')].find((candidate) => candidate.textContent.includes(wanted))?.getBoundingClientRect()
+      return { line: line ? Math.round(line.top - view.top) : null, view: Math.round(view.height) }
+    }, text)
+    const inside = (at) => at.line !== null && at.line >= 0 && at.line < at.view - 20
+    await until(async () => inside(await where()), 6000)
+    await sleep(2000)
+    const at = await where()
+    return { pass: inside(at), at: JSON.stringify(at) }
+  }
+  const followLink = async () => {
+    await page.locator('.file-tree__row', { hasText: 'Verweis' }).first().locator('.file-tree__entry-button').click()
+    await page.locator('.cm-line', { hasText: 'Ende.' }).click()
+    await page.locator('.cm-content .cm-live-link', { hasText: 'Kapitel 30' }).first().click({ modifiers: ['Control'] })
+    return landed('Sprung Kapitel 30')
+  }
+  const linked = await followLink()
+  ok('a link to a heading lands there in a note never opened before', linked.pass, linked.at)
+  await shot(page, 'jump-link')
+  await page.mouse.move(700, 450)
+  await page.mouse.wheel(0, -30_000)
+  await sleep(1500)
+  const left = await state(page)
+  const again = await followLink()
+  ok('a link to a heading lands there in a note that remembers another place', again.pass && !left.topLine.includes('Kapitel 30'), `${again.at}, remembered: ${JSON.stringify(left)}`)
+  await openFromTree(page, 'Umriss', 'Umriss Kapitel')
+  await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
+  await page.locator('.editor-more-menu button', { hasText: 'Gliederung anzeigen' }).click()
+  await page.locator('.outline-list button', { hasText: 'Umriss Kapitel 27' }).click()
+  const outlined = await landed('Umriss Kapitel 27')
+  ok('an entry of the outline lands at its heading', outlined.pass, outlined.at)
+  await shot(page, 'jump-outline')
+  await page.keyboard.press('Control+Shift+F')
+  await page.locator('.search-panel input').fill('Zitronenfalter')
+  await page.locator('.search-results button', { hasText: 'Fund' }).first().click({ timeout: 15_000 })
+  await page.locator('.cm-content', { hasText: 'Fund' }).waitFor({ timeout: 20_000 })
+  const found = await landed('Zitronenfalter')
+  ok('a search hit lands at the words it found', found.pass, found.at)
+  await shot(page, 'jump-search')
   await app.quit()
   app = null
 } catch (error) {

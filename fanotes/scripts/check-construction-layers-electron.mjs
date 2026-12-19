@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
-import { captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop } from './lib/desktop-flow.mjs'
+import { captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, showSheetMiddle, sleep, stop } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -74,6 +74,7 @@ const open = async () => {
   await page.locator('.file-tree__row', { hasText: 'Ebenen' }).first().click()
   await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 60_000 })
   await sleep(2500)
+  await showSheetMiddle(page)
   if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
     await page.keyboard.press('Control+d')
     await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
