@@ -59,7 +59,9 @@ const runOnce = () => {
   // A fresh quotes array every parent render used to dispose the painter and
   // leave the replacement with no page, so every PDF opened as a white sheet.
   assert.match(pdfView, /quotesRef\.current/)
-  assert.match(pdfView, /const paintTextLayer = useCallback\(async \(info: PdfBasePaintInfo\) => \{[\s\S]*?\}, \[number\]\)/)
+  assert.match(pdfView, /const paintTextLayer = useCallback\(async \(info: PdfBasePaintInfo\) => \{[\s\S]*?\n  \}, \[drawMarks, number\]\)/)
+  // `drawMarks` never changes, so it does not rebuild the painter either.
+  assert.match(pdfView, /const drawMarks = useCallback\(\(\) => \{(?:(?!\n  \}, \[)[\s\S])*\n  \}, \[\]\)/)
   assert.match(pdfView, /if \(loadedPage\) \{\s*painter\.setPage\(loadedPage, rotationRef\.current\)/)
   const painter = readFileSync(join(root, 'src/lib/pdfPagePainter.ts'), 'utf8')
   assert.match(painter, /canvas\.style\.width = `\$\{box\.cssWidth\.toFixed\(2\)\}px`/)
