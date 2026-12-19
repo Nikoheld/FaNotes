@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { paperAndText, pngPixels } from './lib/png-pixels.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const app = path.resolve(here, '..')
@@ -188,6 +189,11 @@ try {
     assert.equal(await page.locator('.vw-page').count() >= 4, true, 'three PDF pages and a side page')
     assert.ok(await inkPixels(page) > 3000, 'pdf ink')
     assert.ok(await inkPixels(page, '.vw-base') > 0)
+    // The highlight blends with the page, like in the app: black letters stay black under it.
+    const mark = page.locator('.vw-page .vw-pdf-marks polygon').first()
+    await mark.scrollIntoViewIfNeeded()
+    const marked = paperAndText(pngPixels(await mark.screenshot()))
+    assert.ok(marked.contrast > 7 && marked.paper[2] < 200, `marked text ${JSON.stringify(marked)}`)
     await page.click('[data-mode="preview"]')
     await page.waitForTimeout(800)
     assert.ok(await page.evaluate(() => document.querySelector('[data-pages]').textContent.length >= 0))

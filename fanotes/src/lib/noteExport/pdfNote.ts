@@ -10,6 +10,7 @@
  */
 import { PDFDocument, type PDFImage } from 'pdf-lib'
 import { unrotatePagePoint } from '../pdfSidePages'
+import { PDF_MARK_DEFAULT_FILL, pdfMarkLook, toneBoxOf, type PdfPageTones } from '../pdfMarkPaint'
 import { pdfMarkPieces } from '../pdfMarkGeometry'
 import type { PdfTextMark } from '../pdfTextMarks'
 import type { PaperStyle } from '../../types'
@@ -82,6 +83,8 @@ export type AnnotatedPdfInput = {
   snapshot: PdfNoteMarksSnapshot | null
   marks: readonly PdfTextMark[]
   pageText?: PdfPageTextSource
+  /** Brightness of a page without its own /Rotate: highlights on dark paper are painted differently. */
+  pageTones?: (pageNumber: number) => Promise<PdfPageTones | null>
   loadFont: FontFileLoader
   /** Draw the ruling on side pages. */
   paperBackground?: boolean
@@ -114,8 +117,6 @@ const affineText = (matrix: Affine) => matrix.map(fmt3).join(' ')
 
 const hasInk = (snapshot: PdfNoteMarksSnapshot | null) => Boolean(snapshot && (snapshot.strokes.length || snapshot.fields.length))
 
-/** Marked highlight colour of the text layer (`.pdf-anchored-mark`). */
-const MARK_FILL: [number, number, number] = [1, 214 / 255, 90 / 255]
 const MARK_LINE: [number, number, number] = [196 / 255, 138 / 255, 18 / 255]
 
 export type AnnotatedPdfResult = {
@@ -334,6 +335,14 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       } catch {
         items = []
       }
+      let tones: PdfPageTones | null = null
+      if (pageMarks.some((mark) => mark.kind !== 'underline')) {
+        try {
+          tones = await input.pageTones?.(number) ?? null
+        } catch {
+          tones = null
+        }
+      }
       for (const piece of pdfMarkPieces(items, pageMarks)) {
         const item = items[piece.item]
         if (!item?.str.trim()) continue
@@ -343,7 +352,8 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
         const height = item.height > 0 ? item.height : yl
         const ux = [ta / xl, tb / xl]
         const uy = [tc / yl, td / yl]
-        const corner = (along: number, up: number) => `${fmt3(te + ux[0] * along + uy[0] * up)} ${fmt3(tf + ux[1] * along + uy[1] * up)}`
+        const point = (along: number, up: number): [number, number] => [te + ux[0] * along + uy[0] * up, tf + ux[1] * along + uy[1] * up]
+        const corner = (along: number, up: number) => point(along, up).map(fmt3).join(' ')
         const left = item.width * piece.start
         const right = item.width * piece.end
         const tint = piece.color ? parseInkColor(piece.color) : null
@@ -351,7 +361,9 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
           const line = tint ? tint.map((value) => value * 0.7) as [number, number, number] : MARK_LINE
           surface.push(`q ${rgbOperands(line)} RG ${fmt3(Math.max(0.6, height * 0.07))} w ${corner(left, -height * 0.14)} m ${corner(right, -height * 0.14)} l S Q`)
         } else {
-          surface.push(`q /${surface.gs(0.55, 'Multiply')} gs ${rgbOperands(tint ?? MARK_FILL)} rg ${corner(left, -height * 0.22)} m ${corner(right, -height * 0.22)} l ${corner(right, height * 0.95)} l ${corner(left, height * 0.95)} l h f Q`)
+          const look = pdfMarkLook(tones, toneBoxOf([point(left, -height * 0.22), point(right, -height * 0.22), point(right, height * 0.95), point(left, height * 0.95)]
+            .map(([x, y]) => [(x - crop.x) / crop.width, 1 - (y - crop.y) / crop.height] as const)))
+          surface.push(`q /${surface.gs(look.alpha, look.blend === 'screen' ? 'Screen' : 'Multiply')} gs ${rgbOperands(tint ?? parseInkColor(PDF_MARK_DEFAULT_FILL))} rg ${corner(left, -height * 0.22)} m ${corner(right, -height * 0.22)} l ${corner(right, height * 0.95)} l ${corner(left, height * 0.95)} l h f Q`)
         }
       }
     }

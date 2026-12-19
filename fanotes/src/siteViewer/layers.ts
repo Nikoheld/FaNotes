@@ -1,6 +1,7 @@
 // The marks that sit on a page next to the ink: typed text boxes, study annotations, placed links, pictures and PDF
 // text marks. Everything is built with DOM calls (no HTML strings), in the page's own layout pixels; the page scales
 // the whole layer, so a box keeps its place at every zoom.
+import { PDF_MARK_DEFAULT_FILL, pdfMarkLook, toneBoxOf, type PdfMarkLook, type PdfPageTones } from '../lib/pdfMarkPaint'
 import { stampById } from '../../electron/noteAnnotation.mjs'
 import { NOTE_TEXT_FIELD_REFERENCE_PAGE_WIDTH, noteTextFieldYOnSheet, type NoteTextField } from '../lib/noteTextField'
 import type { NoteLinkRecord } from '../lib/noteLink'
@@ -260,26 +261,40 @@ const darken = (hex: string) => {
   return `#${channel(0)}${channel(2)}${channel(4)}`
 }
 
-/** Marks the PDF text layer shows: highlights and underlines anchored to quoted text. `rects` are polygons in layout px. */
-export const buildPdfMarkLayer = (
+/**
+ * Highlights and underlines anchored to quoted text, as drawings that fill the page. They go between the page bitmap
+ * and the layer: the layer is scaled with a transform, and a colour inside it would not blend with the page.
+ * `points` are in layout px.
+ */
+export const buildPdfMarkLayers = (
   shapes: ReadonlyArray<{ kind: 'highlight' | 'underline'; color?: string; points: Array<[number, number]> }>,
   geometry: PageGeometry,
-): SVGElement | null => {
-  if (!shapes.length) return null
-  const svg = svgElement('svg', { class: 'vw-pdf-marks', viewBox: `0 0 ${geometry.width} ${geometry.height}`, width: geometry.width, height: geometry.height })
-  svg.setAttribute('aria-hidden', 'true')
+  tones: PdfPageTones | null,
+): SVGElement[] => {
+  const layers = new Map<PdfMarkLook | null, SVGElement>()
+  const layerOf = (look: PdfMarkLook | null) => {
+    const known = layers.get(look)
+    if (known) return known
+    const svg = svgElement('svg', { class: 'vw-pdf-marks', viewBox: `0 0 ${geometry.width} ${geometry.height}`, preserveAspectRatio: 'none' })
+    svg.setAttribute('aria-hidden', 'true')
+    if (look) {
+      // The page's policy forbids a style attribute set as text; the CSSOM is allowed.
+      svg.style.mixBlendMode = look.blend
+      svg.style.opacity = String(look.alpha)
+    }
+    layers.set(look, svg)
+    return svg
+  }
   for (const shape of shapes) {
     if (shape.kind === 'underline') {
       const [a, b] = [shape.points[0], shape.points[1]]
-      svg.append(svgElement('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: shape.color ? darken(shape.color) : '#c48a12', 'stroke-width': 1.6 }))
+      layerOf(null).append(svgElement('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: shape.color ? darken(shape.color) : '#c48a12', 'stroke-width': 1.6 }))
     } else {
-      const polygon = svgElement('polygon', { points: shape.points.map(([x, y]) => `${x},${y}`).join(' '), fill: shape.color ?? '#ffd65a', 'fill-opacity': 0.55 })
-      // The page's policy forbids a style attribute set as text; the CSSOM is allowed.
-      polygon.style.mixBlendMode = 'multiply'
-      svg.append(polygon)
+      const look = pdfMarkLook(tones, toneBoxOf(shape.points.map(([x, y]) => [x / geometry.width, y / geometry.height] as const)))
+      layerOf(look).append(svgElement('polygon', { points: shape.points.map(([x, y]) => `${x},${y}`).join(' '), fill: shape.color ?? PDF_MARK_DEFAULT_FILL }))
     }
   }
-  return svg
+  return [...layers.values()]
 }
 
 /** A picture placed on the sheet (a pasted worksheet picture): x and width are fractions of the page width, y is in page widths (`top` replaces it when a section unfold moved the picture). */

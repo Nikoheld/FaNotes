@@ -4,10 +4,11 @@ import { annotationsHaveContent } from '../../electron/noteAnnotation.mjs'
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import { savedPdfSheetFrame, type PdfSheetFrame } from '../lib/pdfInkSheet'
 import { pdfMarkPieces } from '../lib/pdfMarkGeometry'
+import { readPdfPageTones } from '../lib/pdfMarkPaint'
 import { isPaperStyle } from '../lib/paperStyles'
 import type { PaperStyle } from '../types'
 import { Box, dpr, type PageItem } from './box'
-import { buildAnnotations, buildFloatingPicture, buildNoteLinks, buildPdfMarkLayer, buildSandboxedHtml, buildTextFields, type RenderInline } from './layers'
+import { buildAnnotations, buildFloatingPicture, buildNoteLinks, buildPdfMarkLayers, buildSandboxedHtml, buildTextFields, type RenderInline } from './layers'
 import { cleanHtml, imageSourcesOf, isSafeImageData, placeWorksheetMarkers, prepareText, renderText, sheetImageSource, worksheetMarkerIds } from './markdown'
 import { ENTRY_CAPS, sniffImage, type PictureInfo, type ViewerNote } from './note'
 import { openPdf, pageAspect, paintPdfPage, pdfPageBlob, type PdfDocument, type PdfPage, type PdfPainter } from './pdf'
@@ -478,7 +479,7 @@ export const buildPdfRows = async (ctx: PageContext, bytes: Uint8Array): Promise
     let painter: PdfPainter | null = null
     let stale = true
     let markDone = false
-    const paintMarks = async () => {
+    const paintMarks = async (painted: Promise<boolean>) => {
       if (markDone) return
       markDone = true
       const marks = marksByPage.get(number)
@@ -504,8 +505,14 @@ export const buildPdfRows = async (ctx: PageContext, bytes: Uint8Array): Promise
             ? { kind: 'underline', color: piece.color, points: [corner(left, -itemHeight * 0.14), corner(right, -itemHeight * 0.14)] }
             : { kind: 'highlight', color: piece.color, points: [corner(left, -itemHeight * 0.22), corner(right, -itemHeight * 0.22), corner(right, itemHeight * 0.95), corner(left, itemHeight * 0.95)] })
         }
-        const svg = buildPdfMarkLayer(shapes, geometry)
-        if (svg) overlay.prepend(svg as unknown as Node as HTMLElement)
+        // The painted page tells light paper from dark.
+        if (!await painted) {
+          // Cancelled by the next zoom step: that paint draws the marks.
+          markDone = false
+          return
+        }
+        const tones = readPdfPageTones([{ canvas: box.base }], geometry.height / geometry.width)
+        box.base.after(...buildPdfMarkLayers(shapes, geometry, tones))
       } catch {
         // Marks are an extra; the page still shows.
       }
@@ -523,7 +530,7 @@ export const buildPdfRows = async (ctx: PageContext, bytes: Uint8Array): Promise
         stale = false
         painter?.cancel()
         painter = paintPdfPage(box.base, info.page, box.cssWidth, dpr(), rotation)
-        void paintMarks()
+        void paintMarks(painter.done)
         cachedStrokes ??= pageStrokes()
         if (cachedStrokes.length) paintStrokes(box.ink, cachedStrokes, box.cssWidth, box.cssHeight, dpr(), W, INK_SMOOTHING)
         if (side) {

@@ -191,6 +191,38 @@ try {
     assert.ok(pieces.length <= 1)
   }
 
+  // 11. The look of a highlight follows the paper under it, in every painter.
+  {
+    const paint = await server.ssrLoadModule('/src/lib/pdfMarkPaint.ts')
+    const { colorDistance, contrast } = await import('./lib/png-pixels.mjs')
+    // Top half dark with light letters, bottom half light with dark letters.
+    const [w, h] = [40, 40]
+    const pixels = Array.from({ length: w * h }, (_, i) => {
+      const letter = i % 5 < 2
+      const value = (Math.floor(i / w) < h / 2) !== letter ? 24 : 250
+      return [value, value, value, 255]
+    }).flat()
+    const tones = paint.tonesOfPixels(pixels, w, h)
+    assert.equal(paint.pdfMarkLook(tones, { left: 0.1, top: 0.1, width: 0.5, height: 0.2 }), paint.PDF_MARK_ON_DARK)
+    assert.equal(paint.pdfMarkLook(tones, { left: 0.1, top: 0.7, width: 0.5, height: 0.2 }), paint.PDF_MARK_ON_LIGHT)
+    assert.equal(paint.pdfMarkLook(tones, { left: 1.2, top: -3, width: 0, height: 0 }), paint.PDF_MARK_ON_DARK, 'a box beside the page reads its edge')
+    assert.equal(paint.pdfMarkLook(null, { left: 0, top: 0, width: 1, height: 1 }), paint.PDF_MARK_ON_LIGHT)
+    assert.deepEqual(paint.toneBoxOf([[0.5, 0.2], [0.1, 0.4]]), { left: 0.1, top: 0.2, width: 0.4, height: 0.2 })
+    const mix = (look, hex, under) => under.map((b, i) => {
+      const c = Number.parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16)
+      return (1 - look.alpha) * b + look.alpha * (look.blend === 'multiply' ? c * b / 255 : 255 - (255 - c) * (255 - b) / 255)
+    })
+    const [black, white] = [[0, 0, 0], [255, 255, 255]]
+    for (const hex of m.PDF_MARK_COLORS) {
+      assert.ok(contrast(mix(paint.PDF_MARK_ON_LIGHT, hex, white), mix(paint.PDF_MARK_ON_LIGHT, hex, black)) >= 7, `${hex} on white`)
+      for (const grey of [0, 24, 40]) {
+        const paper = mix(paint.PDF_MARK_ON_DARK, hex, [grey, grey, grey])
+        assert.ok(contrast(paper, mix(paint.PDF_MARK_ON_DARK, hex, white)) >= 7, `${hex} on grey ${grey}`)
+        assert.ok(colorDistance(paper, [grey, grey, grey]) > 15, `${hex} shows on grey ${grey}`)
+      }
+    }
+  }
+
   console.log('pdf-mark-exact: ok')
 } finally {
   rmSync(scratch, { recursive: true, force: true })
