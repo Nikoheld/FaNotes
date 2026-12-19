@@ -6543,7 +6543,8 @@ function registerIpcHandlers() {
     const restoredToken = await trashUndo.restore(
       trashUndoDir(),
       token,
-      async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
+      // The trashed files themselves: never into the working copy of an archive that has the name.
+      async (relativePath) => (await resolveVaultPathPhysical(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
       async (meta, restoredPaths) => {
         const root = await assertCurrentVaultRoot()
         // Restored copies carry a new mtime: bring the OCR sidecars' size/mtime in line with them.

@@ -328,6 +328,12 @@ await test('undo of the import of a note that was drawn in since: the handwritin
   assert.equal(famd.parseFamd(await fsp.readFile(at(root, 'Bio.famd'), 'utf8')).payload.ink.strokes.length, 2)
 })
 
+await test('the conversion of 11.3 leaves such a file to the importer too', async () => {
+  const root = await typed(null, handwriting(['a'], EARLY), { 'Neu.md': utf8('neu\n') })
+  await createConverter({ now: () => NOW }).convertVault(root, { exclude: [] })
+  assert.deepEqual(await visible(root), ['Fach/Bio.famd', 'Fach/Bio.fanote', 'Neu.fanote'])
+})
+
 // Killed at every point ---------------------------------------------------------------------------------------------------
 const buildAll = async () => vaultOf({
   'Ohne.fanote': await archive({ 'note.md': utf8(TEXT) }), 'Ohne.famd': handwriting(['a'], EARLY),

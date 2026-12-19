@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 
-const { connect, createProfile, createReporter, dismissNotices, launch, openFile, quit, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
+const { connect, createProfile, createReporter, dismissNotices, launch, makePdf, openFile, quit, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
 const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')
 const famd = require('../electron/famd.cjs')
@@ -199,6 +199,38 @@ try {
   ok('repair: the next stroke goes into the archive', Boolean(drawn) && onlyArchives(drawn), JSON.stringify(drawn ?? await filesOf(broken)))
   await third.quit()
 } catch (error) { await stopped('repair', third, error) } finally { await third.stop(); broken.dispose() }
+
+// 4: where the import does not run (here: the format is switched off), the loose file goes with its note -------------------------
+const waiting = createProfile('fanotes-typed-ink-d-', { experimentalFanoteFormat: false })
+const inVault = (name) => path.join(waiting.vault, ...name.split('/'))
+for (const folder of ['Kurs', 'Ziel']) fs.mkdirSync(inVault(folder))
+fs.writeFileSync(inVault('Kurs/Lose.fanote'), await archive('Lose', body('Lose'), null))
+fs.writeFileSync(inVault('Kurs/Lose.famd'), companion(body('Lose'), [stroke('a', 0.2)], EARLY))
+// A PDF note with handwriting, and a loose text of the same name.
+fs.writeFileSync(inVault('Kurs/Blatt.fanote'), (await store.core.writeFanote({
+  kind: 'pdf', title: 'Blatt', created: '2026-12-03T08:00:00.000Z', modified: '2026-12-03T08:00:00.000Z', generator: store.generatorFor('2026.12.1'),
+  entries: new Map([['document.pdf', makePdf()], ['note.famd', Buffer.from(companion('', [stroke('a', 0.2)], EARLY))], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+})).bytes)
+fs.writeFileSync(inVault('Kurs/Blatt.md'), '# Blatt\n\nText\n')
+const fourth = session(waiting)
+try {
+  await fourth.start()
+  const call = (name, ...values) => fourth.page.evaluate(([method, args]) => window.fanotes[method](...args), [name, values])
+  const inkOf = async (note) => { const ink = await call('readFamdInk', note).catch(() => null); return ink ? (typeof ink.drawingJson === 'string' ? JSON.parse(ink.drawingJson) : ink).strokes.length : 0 }
+  ok('loose: the app shows it with the note', await inkOf('Kurs/Lose.md') === 1)
+  await call('renameEntry', 'Kurs/Lose.md', 'Anders')
+  await call('moveEntry', 'Kurs/Anders.md', 'Ziel')
+  ok('loose: rename and move take it along', fs.readdirSync(inVault('Ziel')).sort().join() === 'Anders.famd,Anders.fanote' && await inkOf('Ziel/Anders.md') === 1, fs.readdirSync(inVault('Ziel')).join())
+  const token = await call('trashEntry', 'Ziel/Anders.md')
+  const emptied = fs.readdirSync(inVault('Ziel')).join()
+  await call('restoreTrashed', token)
+  ok('loose: delete and undo too', emptied === '' && fs.readdirSync(inVault('Ziel')).sort().join() === 'Anders.famd,Anders.fanote', `${emptied} | ${fs.readdirSync(inVault('Ziel')).join()}`)
+  ok('a PDF note has its handwriting', await inkOf('Kurs/Blatt.pdf') === 1)
+  await call('renameEntry', 'Kurs/Blatt.md', 'Text zum Blatt')
+  await call('trashEntry', 'Kurs/Text zum Blatt.md')
+  ok('rename and delete of a text of the same name leave it there', await inkOf('Kurs/Blatt.pdf') === 1 && !fs.existsSync(inVault('Kurs/Text zum Blatt.famd')), fs.readdirSync(inVault('Kurs')).join())
+  await fourth.quit()
+} catch (error) { await stopped('loose', fourth, error) } finally { await fourth.stop(); waiting.dispose() }
 
 console.log(`handwriting of typed notes in the app: ${failed() ? `${failed()} failed` : 'ok'}`)
 process.exit(failed() ? 1 : 0)

@@ -230,7 +230,9 @@ the legacy extension of its kind.
 | `story` | `A/X.fanote` | `A/X.story` (a folder) | the entries, `A/X.story/scenes/1.md` = entry `scenes/1.md` |
 
 The companion of a markdown or PDF note keeps its logical path `A/X.famd` (entry `note.famd`), and PDF side pages
-keep `.fanotes/pdf-side/A/X.pdf.famd` (entry `side-pages.famd`).
+keep `.fanotes/pdf-side/A/X.pdf.famd` (entry `side-pages.famd`). `A/X.famd` fits every markdown archive, also one with a
+`legacyExtension` and one without a `note.famd` yet (the first drawing makes it). It is a part of the note: rename, move
+and delete act on the archive by its main path only. A loose `A/X.md` hides the archive with its handwriting.
 
 Consequences:
 
@@ -1066,6 +1068,24 @@ run finishes what was cut short.
   other notes do not follow, also as with a rename.
 - Other content beside an archive of the same kind: `X (Konflikt alte Datei <hash> <YYYY-MM-DD HH-MM>).fanote`. The hash
   is the first 8 hex digits over the old files (sorted `entry NUL sha256 LF`), the date is the archive's `created` in UTC.
+
+**Handwriting beside the archive of a typed note.** Up to 2026.12.1 the desktop did not find `note.famd` in markdown
+archives and wrote ink, text boxes, marks and links to a loose `X.famd` beside `X.fanote`. Such a file is never a page of
+its own ("Handschrift"); it goes into the archive (`electron/fanote-companion.cjs`, the same result on every device):
+
+- The archive has no `note.famd`: the loose one goes in, with its pictures.
+- The same content: the archive is not written.
+- The newer of the two (time of payload and ink) still has every stroke of the older one (by stroke id), and no box or
+  mark of both differs: one `note.famd` with the boxes, marks and links of both; a deleted box stays deleted.
+- Anything else: the newer one is the note's handwriting and the older version stays beside it as
+  `X (Konflikt alte Datei <hash> <date>).fanote` (hash of its `.famd`). An unreadable `note.famd` counts as older.
+- The loose file has another text and neither the drawing nor the text ties it to the note: it also stays as such a copy.
+
+Order: backup, conflict copy, archive (compare-and-swap on its hash, read back), log, then the loose file goes. A killed
+run is repeated and ends the same. These entries are marked `companion` in the log and are not a run of the undo journal:
+undoing one alone would take the archive with the text. Beside a damaged archive, one of a newer version, or a shared
+one, the file stays; until it is in the archive the app shows and writes the loose file, and rename, move and delete
+take it along.
 
 **Left as they are:** shares and `Mit mir geteilt` (never listed); notes that are open, written in the last 15 s,
 changing or locked, or that miss a part the sync could not bring (tried again after 16 s, 32 s, ..., then with the next
