@@ -324,6 +324,47 @@ await test('the first edit after a pack is written down at once, not some second
   assert.equal((await recordOf(a)).dirty, true)
 })
 
+await test('an edit two callers notice at once is on the disk when either of them returns', async () => {
+  const a = await opened()
+  const rename = fsp.rename
+  let writing = false
+  fsp.rename = async (from, to) => {
+    if (to.endsWith('session.json')) { writing = true; await new Promise((resolve) => setTimeout(resolve, 300)) }
+    return rename(from, to)
+  }
+  let recorded
+  try {
+    // The timer notices the removal first and is still writing it down when the editor reports it.
+    await fsp.unlink(a.entry(PICTURE))
+    const timer = a.sessions.markEdited(a.file)
+    while (!writing) await new Promise((resolve) => setImmediate(resolve))
+    await a.sessions.markEdited(a.file)
+    recorded = await recordOf(a)
+    await timer
+  } finally { fsp.rename = rename }
+  assert.equal(recorded.dirty, true)
+  assert.equal(PICTURE in recorded.unpacked, false)
+})
+
+await test('a slow write of session.json never ends up over a newer one', async () => {
+  const a = await opened()
+  const rename = fsp.rename
+  let slow = true
+  fsp.rename = async (from, to) => {
+    if (to.endsWith('session.json') && slow) { slow = false; await new Promise((resolve) => setTimeout(resolve, 300)) }
+    return rename(from, to)
+  }
+  try {
+    await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+    const first = a.sessions.markEdited(a.file)
+    while (slow) await new Promise((resolve) => setImmediate(resolve))
+    await fsp.unlink(a.entry(PICTURE))
+    await Promise.all([first, a.sessions.markEdited(a.file)])
+  } finally { fsp.rename = rename }
+  const { unpacked } = await recordOf(a)
+  assert.equal(PICTURE in unpacked || FAMD in unpacked, false)
+})
+
 for (const name of [PICTURE, SIDE, FAMD]) {
   await test(`${name} removed, then killed at once: it stays removed`, async () => {
     const a = await opened()

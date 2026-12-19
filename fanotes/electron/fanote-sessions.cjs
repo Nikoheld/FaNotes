@@ -566,7 +566,33 @@ class FanoteSessions {
     }
   }
 
-  async persist(session, directory = session.directory) {
+  /**
+   * Writes session.json. One write after the other, each with the session as it is then: two at once could leave the
+   * older record on the disk.
+   */
+  persist(session, directory = session.directory) {
+    const writing = (session.writing ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const due = session.recordDue
+      session.recordDue = false
+      try {
+        await this.writeRecord(session, directory)
+      } catch (error) {
+        session.recordDue = due || session.recordDue
+        throw error
+      }
+    })
+    session.writing = writing
+    writing.catch(() => {})
+    return writing
+  }
+
+  /** Waits until everything that must not be lost with the app (`recordDue`) is in session.json, whoever noticed it. */
+  async recorded(session) {
+    await session.writing?.catch(() => {})
+    if (session.recordDue) await this.persist(session).catch(() => {})
+  }
+
+  async writeRecord(session, directory) {
     const record = {
       v: SESSION_VERSION,
       archivePath: session.archivePath,
@@ -601,22 +627,26 @@ class FanoteSessions {
   /** Notes a change in the working copy. Called after editor writes; the tick also finds changes by itself. */
   async refreshDirty(session) {
     const state = await walkFiles(session.entriesDir)
-    if (sameFileState(state, session.fileState)) return session.dirty
+    if (sameFileState(state, session.fileState)) {
+      await this.recorded(session)
+      return session.dirty
+    }
     const alreadyDirty = session.dirty
     if (!alreadyDirty) {
       session.dirty = true
       session.firstDirtyAt = this.now()
+      session.recordDue = true
     }
     // Saved or removed: no power cut can damage it any more, and it is never judged by what was unpacked. That is
     // written down at once (once for every file). saveEntry and removeEntry already did so; this catches every other writer.
-    const forgotten = this.forgetUnpacked(session, (name, stamp) => writtenSince(stamp, state.get(name)))
+    this.forgetUnpacked(session, (name, stamp) => writtenSince(stamp, state.get(name)))
     session.lastEditAt = this.now()
     session.fileState = fileStateObject(state)
     // Only the change from clean to dirty has to reach the disk at once (a crash then finds the unpacked edits). Further
     // edits of a copy that is already marked dirty only move the file state, which a restart recomputes: they are
     // written at most every few seconds instead of with every autosave (an fsync'd write per keystroke burst).
-    if (alreadyDirty && !forgotten && this.now() - (session.persistedAt ?? 0) < this.timings.persistEditsMs) return true
-    await this.persist(session).catch(() => {})
+    if (this.now() - (session.persistedAt ?? 0) < this.timings.persistEditsMs) await this.recorded(session)
+    else await this.persist(session).catch(() => {})
     return true
   }
 
@@ -626,6 +656,7 @@ class FanoteSessions {
     if (!names.length) return false
     session.unpacked = { ...session.unpacked }
     for (const name of names) delete session.unpacked[name]
+    session.recordDue = true
     return true
   }
 
@@ -637,7 +668,10 @@ class FanoteSessions {
     const result = await this.withLock(archivePath, async () => {
       const written = await operation()
       const session = this.get(archivePath)
-      if (session && this.forgetUnpacked(session, (entry) => entry === name)) await this.persist(session).catch(() => {})
+      if (session) {
+        this.forgetUnpacked(session, (entry) => entry === name)
+        await this.recorded(session)
+      }
       return written
     })
     await this.markEdited(archivePath).catch(() => {})
@@ -651,7 +685,10 @@ class FanoteSessions {
   removeEntry(archivePath, name, operation) {
     return this.withLock(archivePath, async () => {
       const session = this.get(archivePath)
-      if (session && this.forgetUnpacked(session, (entry) => entry === name)) await this.persist(session).catch(() => {})
+      if (session) {
+        this.forgetUnpacked(session, (entry) => entry === name)
+        await this.recorded(session)
+      }
       try {
         return await operation()
       } finally {
