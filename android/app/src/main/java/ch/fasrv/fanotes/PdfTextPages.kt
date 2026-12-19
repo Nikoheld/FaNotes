@@ -49,6 +49,9 @@ internal class PdfTextPages(private val tempDir: () -> File) {
     /** Called on the main thread once a PDF is open, so pending geometry can be asked for again. */
     var onOpened: () -> Unit = {}
 
+    /** The device can read PDF text, but not this PDF: it is empty or damaged, or the password is wrong. */
+    val unreadable: Boolean get() = failed && PdfTextLayer.api() != PdfTextApi.NONE
+
     /** The API this device offers; [PdfTextApi.NONE] when there is no on-page text here. */
     val api: PdfTextApi get() = if (failed) PdfTextApi.NONE else PdfTextLayer.api()
 
@@ -228,10 +231,10 @@ internal class PdfTextPages(private val tempDir: () -> File) {
             return PdfTextPick(page, start, end, picked, rects, text)
         }
 
-        /** The word under [point], widened from the character the system finds there. */
+        /** The word under [point]: asked at one point the system answers with the word, between two close points often with nothing. */
         fun pickWord(page: Int, point: Point): PdfTextPick? {
             val text = text(page) ?: return null
-            val tiny = pick(page, Point(point.x - 1, point.y), Point(point.x + 1, point.y)) ?: return null
+            val tiny = pick(page, point, point) ?: pick(page, Point(point.x - 1, point.y), Point(point.x + 1, point.y)) ?: return null
             val word = ch.fasrv.fanotes.desk.pdfWordAlignedRange(text, tiny.start, maxOf(tiny.end, tiny.start + 1)) ?: return tiny
             val boxes = rangeBoxes(page, listOf(word), text).firstOrNull() ?: return tiny
             return PdfTextPick(page, word.first, word.last + 1, text.substring(word.first, word.last + 1), boxes.rects, text)
