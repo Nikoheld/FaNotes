@@ -1027,6 +1027,7 @@ export function NoteTextFieldLayer({
                 </button>
               )}
               <textarea
+                key="text"
                 data-note-text-field={field.id}
                 data-form-field={form.kind}
                 data-form-fixed={fixed ? 'true' : undefined}
@@ -1131,7 +1132,9 @@ export function NoteTextFieldLayer({
                 />
               </div>
             )}
+            {/* The same key as in a form field: a new one is drawn as a plain box until it is measured, and keeps its input and the keyboard. */}
             <textarea
+              key="text"
               data-note-text-field={field.id}
               data-snapshot={empty || editing ? undefined : 'hide'}
               value={field.text}

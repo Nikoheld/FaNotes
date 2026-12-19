@@ -580,11 +580,13 @@ try {
   await page.keyboard.press('Escape').catch(() => {})
   await enterBox(page, (await boxes()).find((item) => item.value === 'Seite zwei').id)
   await page.keyboard.press('Control+End')
+  // Like in a note: with nothing selected, Ctrl+B makes what is typed next bold (a plain field used to insert a placeholder).
   await page.keyboard.press('Control+b')
+  await page.keyboard.type('fett')
   await settle()
   list = await boxes()
-  const styledBox = list.find((item) => item.value === 'Seite zwei**fetter Text**')
-  assert.ok(styledBox, 'Ctrl+B wraps the (empty) selection in Markdown bold, with a placeholder')
+  const styledBox = list.find((item) => item.value === 'Seite zwei**fett**')
+  assert.ok(styledBox, `Ctrl+B makes the text typed next bold (${JSON.stringify(list.map((item) => item.value))})`)
   assert.equal(styledBox.focused, true, 'toolbar buttons do not steal focus from the text')
   assert.equal(styledBox.weight, '400', 'Markdown bold does not set the whole-box bold flag')
   assert.equal(styledBox.color, 'rgb(37, 99, 201)')
@@ -633,7 +635,9 @@ try {
   // 7. typing never fires sheet shortcuts ('[' and ']' rotate the sheet)
   await page.keyboard.type('[]0')
   await settle()
-  assert.ok((await boxes()).some((item) => item.value.includes('[]0')), 'tool/view keys type text instead of firing')
+  const typedBox = (await boxes()).find((item) => item.value.includes('[]0'))
+  assert.ok(typedBox, 'tool/view keys type text instead of firing')
+  assert.match(typedBox.value, /^Seite zwei\*\*fett/u, 'next to the bold text')
   assert.equal(await page.evaluate(() => document.querySelector('.unified-paper')?.className.includes('is-view-rotated') ?? false), false)
 
   await page.keyboard.press('Escape')
@@ -651,8 +655,7 @@ try {
   assert.ok(list.some((item) => item.value.startsWith('Grüße äöü Größ')))
   const reloaded = list.find((item) => item.value.startsWith('Seite zwei'))
   assert.ok(reloaded, 'edited text is saved')
-  // The placeholder was still selected when '[]0' was typed in step 7, so it replaced it inside the bold markers.
-  assert.equal(reloaded.value, 'Seite zwei**[]0**', 'Markdown bold survives the reload')
+  assert.equal(reloaded.value, typedBox.value, 'the text with its Markdown bold survives the reload unchanged')
   assert.equal(reloaded.color, 'rgb(37, 99, 201)', 'colour survives the reload')
   assert.equal(await page.evaluate(() => typeof window.fanotes.mergeNoteTextFields), 'function', 'the app saves boxes through the per-box merge')
 
