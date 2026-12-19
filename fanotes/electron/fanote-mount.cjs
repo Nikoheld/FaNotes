@@ -47,11 +47,14 @@ const logicalTreeEntry = (entry, summary) => {
 /**
  * Replaces `.fanote` file entries of one directory listing by their logical entries. A logical name that a real
  * legacy file of the same directory already uses stays an archive entry (extension `fanote`): the legacy file wins
- * its path until the straggler is converted (11.4).
+ * its path until the straggler is converted (11.4). Both are marked, so the sidebar can tell them apart without
+ * showing `X.fanote`: `besideOldFile` on the archive, `oldFile` on the legacy file.
  * `absoluteOf(entry)` gives the archive's absolute path.
  */
 const mapTreeEntries = async (entries, absoluteOf) => {
   const taken = new Set(entries.filter((entry) => entry.kind === 'file' && entry.extension !== 'fanote').map((entry) => entry.name.normalize('NFC').toLowerCase()))
+  const loose = new Set(taken)
+  const doubled = new Set()
   // Story folders are listed as files with extension "story".
   const result = []
   for (const entry of entries) {
@@ -61,6 +64,11 @@ const mapTreeEntries = async (entries, absoluteOf) => {
     }
     const summary = await store.peekFanote(await absoluteOf(entry))
     const mapped = logicalTreeEntry(entry, summary)
+    if (mapped && loose.has(mapped.name.normalize('NFC').toLowerCase())) {
+      doubled.add(mapped.name.normalize('NFC').toLowerCase())
+      result.push({ ...entry, archivePath: entry.relativePath, besideOldFile: true })
+      continue
+    }
     if (!mapped || taken.has(mapped.name.normalize('NFC').toLowerCase())) {
       result.push({ ...entry, archivePath: entry.relativePath, ...(summary?.error ? { fanoteError: summary.error } : summary?.readOnly ? { fanoteReadOnly: true } : {}) })
       continue
@@ -68,7 +76,7 @@ const mapTreeEntries = async (entries, absoluteOf) => {
     taken.add(mapped.name.normalize('NFC').toLowerCase())
     result.push(mapped)
   }
-  return result
+  return doubled.size ? result.map((entry) => (entry.kind === 'file' && !entry.archivePath && doubled.has(entry.name.normalize('NFC').toLowerCase()) ? { ...entry, oldFile: true } : entry)) : result
 }
 
 const entryNameOf = (session, absolutePath) => path.relative(session.entriesDir, absolutePath).split(path.sep).join('/')
