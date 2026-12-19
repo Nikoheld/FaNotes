@@ -72,6 +72,8 @@ const foldName = (value: string) => [...value.normalize('NFC')].map(foldChar).jo
 type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string; held?: Record<string, { revision: number; rel: string }>
   /** Files written as a copy because their name was taken under another spelling: per file id the revision, the copy's path and the hash written. */
   copies?: Record<string, { revision: number; path: string; sha256: string }>
+  /** The copy made of this device's own version when both sides changed a file: per file id the shared revision, the local hash copied and the copy's path. Not made again while the shared file cannot be written. */
+  kept?: Record<string, { revision: number; localSha: string; path: string }>
 }
 type PersistedShares = { v: 1; accountId: string; shares: Record<string, ShareLocal> }
 
@@ -773,6 +775,7 @@ export class UserShareManager {
       if (remote.deleted) {
         if (local.held?.[remote.id]) delete local.held[remote.id]
         if (local.copies?.[remote.id]) delete local.copies[remote.id]
+        if (local.kept?.[remote.id]) delete local.kept[remote.id]
         if (base && this.isOtherNote(entry, base.rel)) continue
         if (base) {
           const path = this.pathFor(dir, base.rel)
@@ -854,12 +857,17 @@ export class UserShareManager {
         }
         if (!base || currentHash !== base.sha256) {
           // Both sides changed it: the shared version takes the path, the local one is kept next to it.
-          const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
-          const kept = await tryWrite(copy, await host.read(path), existing.mtimeMs)
-          if (!kept) { hold(); continue }
-          byPath.set(copy, existing)
-          track(copy)
-          written.push(copy)
+          const made = local.kept?.[remote.id]
+          // Already made for this revision and this local version (the shared file could not be written before): once is enough.
+          if (!(made && made.revision === download.revision && made.localSha === currentHash && byPath.has(made.path))) {
+            const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
+            const kept = await tryWrite(copy, await host.read(path), existing.mtimeMs)
+            if (!kept) { hold(); continue }
+            byPath.set(copy, existing)
+            track(copy)
+            written.push(copy)
+            local.kept = { ...(local.kept ?? {}), [remote.id]: { revision: download.revision, localSha: currentHash, path: copy } }
+          }
         }
       }
       const result = await tryWrite(path, plain, mtime)
@@ -871,6 +879,7 @@ export class UserShareManager {
       // Only now, with the file written and recorded, is it no longer held.
       delete local.held?.[remote.id]
       delete local.copies?.[remote.id]
+      delete local.kept?.[remote.id]
     }
     if (!deferred) local.cursor = Math.max(local.cursor, page.rev)
     this.showHeld(entry.view.id, Object.keys(local.held ?? {}).length)

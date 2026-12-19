@@ -91,8 +91,11 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
     async read(path) { if (!files.has(path)) throw new Error(`missing ${path}`); return files.get(path).bytes },
     /** Test switches: names a system refuses (trailing dot or space), and writes that fail a given number of times (a full disk). */
     refuseOddNames: false,
+    /** A path that cannot be written while set (a file open in another program, read-only). */
+    lockedPath: '',
     failWrites: 0,
     async write(path, bytes, mtimeMs) {
+      if (self.lockedPath && path === self.lockedPath) throw new Error(`EBUSY: ${path} is locked`)
       if (self.refuseOddNames && /[. ]$/u.test(path)) throw new Error(`EINVAL: invalid name ${path}`)
       if (self.failWrites > 0) { self.failWrites -= 1; throw new Error('ENOSPC: no space left on device') }
       files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || (clock += 1000) })
@@ -832,6 +835,25 @@ try {
     anna.host.refuseOddNames = false
     anna.engine.notifyLocalChange()
     await until(() => anna.host.text('Pr/Ende.') === 'UNSCHREIBBAR', 'and arrives once it can be written')
+    // Both sides changed a file and the shared version cannot be written (open in another program): the copy of the local
+    // version is made once, not with every pull; when the file is writable the shared version is at its path.
+    const notePath = `Pr/${NFC('Prüfung')}.md`
+    anna.host.lockedPath = notePath
+    anna.host.put(notePath, 'Prüfung Text, Besitzer')
+    ben.host.put(`${dirB}/${NFC('Prüfung')}.md`, 'Prüfung Text, Freund')
+    ben.engine.notifyLocalChange()
+    anna.engine.notifyLocalChange()
+    const mdCopies = () => [...anna.host.files.keys()].filter((path) => NFC(path).startsWith(`Pr/${NFC('Prüfung')} (Konflikt`) && path.endsWith('.md'))
+    await until(() => mdCopies().length === 1, 'a copy of the local version is made')
+    for (let again = 0; again < 3; again += 1) { await sleep(1800); anna.engine.notifyLocalChange() }
+    await sleep(2500)
+    assert.equal(mdCopies().length, 1, 'several pulls while the file is locked make one copy')
+    assert.equal(anna.host.text(notePath), 'Prüfung Text, Besitzer', 'the locked file is untouched')
+    anna.host.lockedPath = ''
+    anna.engine.notifyLocalChange()
+    await until(() => anna.host.text(notePath) === 'Prüfung Text, Freund', 'the shared version is at its path once it is writable')
+    assert.equal(mdCopies().length, 1, 'still exactly one copy')
+    assert.equal(anna.host.text(mdCopies()[0]), 'Prüfung Text, Besitzer', 'and nothing of the local version is lost')
     await restarted.remove(id)
     await until(() => ben.shares.getState().shares.length === 0, 'the case test share is removed')
   }
