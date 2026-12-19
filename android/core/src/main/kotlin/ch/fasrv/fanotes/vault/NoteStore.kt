@@ -1234,13 +1234,20 @@ class NoteStore(
         }
         fanote?.closeUnder(normalized)
         val bundle = trashBundle(id)
-        if (io.exists(bundle) || io.exists(TRASH_INDEX) && readTrashIndex(io).any { it.id == id }) {
+        if (io.exists(bundle) || io.exists(TRASH_INDEX) && readTrashItems(io).any { it.id == id }) {
             throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
         }
         val folder = isDirectory(normalized)
+        val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
         io.mkdir(bundle)
-        // A failure half way (an asset that cannot move, a full disk for the index) puts every moved file back: an entry
-        // is either completely in the trash and listed, or completely where it was.
+        try {
+            writeTrashMeta(io, item)
+        } catch (failure: Throwable) {
+            runCatching { io.delete(bundle) }
+            throw failure
+        }
+        // A failure half way (an asset that cannot move, a full disk for the index) puts every moved file back. The bundle
+        // is deleted only when it holds nothing any more: a file that could not go back stays in the trash, listed there.
         val moved = ArrayList<Pair<String, String>>()
         try {
             if (folder) {
@@ -1257,12 +1264,13 @@ class NoteStore(
                 if (files.isEmpty()) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
                 moveAside(files + referencedAssets(files) + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
             }
-            val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
-            writeTrashIndex(io, readTrashIndex(io) + item)
+            addToTrashIndex(io, item)
             return item
         } catch (failure: Throwable) {
             for ((from, to) in moved.asReversed()) runCatching { if (io.exists(to) && !io.exists(from)) io.move(to, from) }
-            runCatching { if (io.exists(bundle)) io.delete(bundle) }
+            val prefix = "$bundle/"
+            val left = runCatching { io.walkFiles().any { it.path.startsWith(prefix) && it.path != prefix + TRASH_META } }.getOrDefault(true)
+            if (!left) runCatching { io.delete(bundle) } else runCatching { addToTrashIndex(io, item) }
             throw failure
         }
     }
@@ -1271,10 +1279,10 @@ class NoteStore(
 
     /** Puts the entry back. A taken name becomes `Name 2`. Returns the restored path. */
     fun restoreTrash(id: String): String {
-        val items = readTrashIndex(io)
+        val items = readTrashItems(io)
         val item = items.find { it.id == id } ?: throw IllegalArgumentException("Der Eintrag ist nicht mehr im Papierkorb.")
         val bundle = trashBundle(id)
-        val files = io.walkFiles().map { it.path }.filter { it.startsWith("$bundle/") }.map { it.removePrefix("$bundle/") }.sorted()
+        val files = io.walkFiles().map { it.path }.filter { it.startsWith("$bundle/") }.map { it.removePrefix("$bundle/") }.filter { it != TRASH_META }.sorted()
         val restored = restoredVaultPath(item.path, item.folder) { io.exists(it) }
         if (files.isEmpty()) {
             if (!item.folder) throw IllegalArgumentException("Der Papierkorb-Eintrag ist leer.")
@@ -1298,11 +1306,11 @@ class NoteStore(
     fun purgeTrash(id: String) {
         val bundle = trashBundle(id)
         if (io.exists(bundle)) io.delete(bundle)
-        writeTrashIndex(io, readTrashIndex(io).filter { it.id != id })
+        writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
     }
 
     fun emptyTrash() {
-        for (item in readTrashIndex(io)) {
+        for (item in readTrashItems(io)) {
             val bundle = trashBundle(item.id)
             if (io.exists(bundle)) io.delete(bundle)
         }

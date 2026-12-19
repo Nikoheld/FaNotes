@@ -37,6 +37,7 @@
     "check:daily-note-removed": "node scripts/check-daily-note-removed-electron.mjs",
     "check:trash-sidebar": "node scripts/check-trash-sidebar-electron.mjs",
     "check:trash-live": "node scripts/check-trash-live-electron.mjs",
+    "check:trash-sync-live": "node scripts/check-trash-sync-live-electron.mjs",
     "check:toolbar-drag": "node scripts/check-toolbar-drag-electron.mjs",
     "check:vault-watch": "node scripts/check-vault-watch.cjs",
     "check:new-folder-visible": "node scripts/check-new-folder-visible.mjs",

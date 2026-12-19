@@ -19,7 +19,7 @@ if (process.env.FANOTES_TEST_EXTERNAL) {
 }
 
 // With FANOTES_TEST_TRASH=<file> the system trash can be made to fail: the file holds { "mode": "reject" | "half", "match": "<part of
-// the path>" }. `reject` refuses and leaves the file (locked file, no trash on that drive); `half` really moves the file and
+// the path>" }. `reject` refuses and leaves the file (locked file, no trash on that drive); `vanish` renames `from` to `to` and refuses; `half` really moves the file and
 // then reports an error anyway.
 if (process.env.FANOTES_TEST_TRASH) {
   const realTrash = shell.trashItem.bind(shell)
@@ -28,6 +28,8 @@ if (process.env.FANOTES_TEST_TRASH) {
     try { rule = JSON.parse(fs.readFileSync(process.env.FANOTES_TEST_TRASH, 'utf8')) } catch { /* no rule: the real trash */ }
     if (rule?.match && String(target).includes(rule.match)) {
       if (rule.mode === 'half') await realTrash(target)
+      // `vanish`: the drive of a linked folder goes away at this moment (rename), and the trash fails.
+      if (rule.mode === 'vanish') fs.renameSync(rule.from, rule.to)
       throw new Error(`Test: the trash refused ${path.basename(String(target))}`)
     }
     return realTrash(target)

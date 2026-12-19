@@ -241,6 +241,64 @@ class NoteTrashTest {
         assertTrue(noteNames(plain).contains("Halb"))
     }
 
+    private fun noteWithInk(store: NoteStore, title: String): String {
+        val path = store.createMarkdown("", title)
+        val note = store.readNote(path)
+        val session = ch.fasrv.fanotes.ink.InkSession(note.document)
+        session.beginStroke()
+        session.addSample(StrokePoint(0.2, 0.3, 1.0, 0.8, 0.0, 0.0, "pen"))
+        session.endStroke(ch.fasrv.fanotes.ink.StrokeStyle(color = "#2457d6"), "2026-12-19T12:00:00.000Z")
+        store.save(note, session.document, "Wichtig\n")
+        return path
+    }
+
+    @Test
+    fun aRollbackThatCannotMoveBackNeverDeletesTheOnlyCopy() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-noback"))
+        val path = noteWithInk(NoteStore(directory), "Einzig")
+        var moves = 0
+        // The first move works, the second (the ink asset) fails, and so does every move back.
+        val failing = object : VaultIo by directory {
+            override fun move(from: String, to: String) {
+                moves += 1
+                if (moves >= 2) throw java.io.IOException("Test: provider gone")
+                directory.move(from, to)
+            }
+        }
+        assertFailsWith<java.io.IOException> { NoteStore(failing).trashEntry(path, "stay-1", "2026-12-19T10:00:00.000Z") }
+        val plain = NoteStore(directory)
+        assertEquals(listOf("stay-1"), plain.listTrash().map { it.id }, "the note is listed in the trash")
+        assertTrue(directory.exists(".fanotes/trash/stay-1/$path"), "the only copy is still in the bundle")
+        val restored = plain.restoreTrash("stay-1")
+        assertTrue(plain.readNote(restored).markdown.contains("Wichtig"))
+    }
+
+    @Test
+    fun aTrashKilledBetweenTheMovesAndTheIndexIsListedAgain() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-kill"))
+        val path = noteWithInk(NoteStore(directory), "Abgebrochen")
+        var moves = 0
+        // The process dies after the moves: no index entry, no rollback.
+        val killed = object : VaultIo by directory {
+            override fun write(path: String, bytes: ByteArray) {
+                if (path == TRASH_INDEX) throw java.io.IOException("Test: killed")
+                directory.write(path, bytes)
+            }
+            override fun move(from: String, to: String) {
+                if (moves >= 0 && directory.exists(TRASH_ROOT) && moves++ >= 2) throw java.io.IOException("Test: killed")
+                directory.move(from, to)
+            }
+        }
+        assertFailsWith<java.io.IOException> { NoteStore(killed).trashEntry(path, "kill-1", "2026-12-19T10:00:00.000Z") }
+        assertFalse(directory.exists(TRASH_INDEX), "the index was never written")
+        val next = NoteStore(directory)
+        assertEquals(listOf("kill-1"), next.listTrash().map { it.id })
+        assertEquals(path, next.listTrash().single().path)
+        val restored = next.restoreTrash("kill-1")
+        assertTrue(next.readNote(restored).markdown.contains("Wichtig"))
+        assertTrue(next.listTrash().isEmpty())
+    }
+
     private fun vault(name: String): Pair<DirectoryVault, NoteStore> {
         val directory = DirectoryVault(Files.createTempDirectory(name))
         return directory to NoteStore(directory)

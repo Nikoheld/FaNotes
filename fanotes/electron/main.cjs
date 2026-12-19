@@ -1030,6 +1030,8 @@ let currentVaultGeneration = 0
 let historyPrunedGeneration = -1
 let validatedVaultGeneration = -1
 let validatedVaultAt = 0
+// Device and inode of the vault root, read when the vault was opened: a mount point that is empty because its drive went away has another one.
+let vaultRootIdentity = null
 let welcomeNoteUpgradeGeneration = -1
 let currentSettings = { ...DEFAULT_SETTINGS }
 
@@ -1498,10 +1500,17 @@ function setCurrentVaultPath(nextVaultPath) {
     currentVaultGeneration += 1
     validatedVaultGeneration = -1
     validatedVaultAt = 0
+    vaultRootIdentity = null
     // The sidecars follow the open vault (after the caller finished switching the settings too).
     if (app.isReady()) setImmediate(() => { void applyOsSearch() })
   }
   currentVaultPath = nextVaultPath
+  if (nextVaultPath && !vaultRootIdentity) {
+    const generation = currentVaultGeneration
+    void fsp.stat(nextVaultPath, { bigint: true }).then((info) => {
+      if (generation === currentVaultGeneration && !vaultRootIdentity) vaultRootIdentity = `${info.dev}:${info.ino}`
+    }).catch(() => {})
+  }
   if (nextVaultPath) lastKnownVaultPath = nextVaultPath
   if (['linux', 'win32'].includes(process.platform)) {
     const timer = setTimeout(() => { void assertCurrentVaultRoot().then(root => require('./handwriting-learning.cjs').request(root, app.getPath('userData'), 'scan')).catch(() => {}) }, 12000)
@@ -2478,6 +2487,35 @@ function rememberFolderLocationMap(vault, map) {
   folderLocations.writeMap(store, vault, map)
   folderLocations.saveStore(app.getPath('userData'), store)
   folderLocationStore = store
+}
+
+/**
+ * Whether an entry that could not be found is CERTAINLY gone, not just out of reach: the vault root is the very folder
+ * that was opened (not an empty mount point where a drive used to be), and the folder holding the entry, with every linked
+ * place above it, answers. Never trusts the root lease. When in doubt: false (keep the row, no sync delete, show the error).
+ */
+async function entryCertainlyMissing(logical) {
+  if (!currentVaultPath || !vaultRootIdentity) return false
+  let root
+  try {
+    const info = await fsp.stat(currentVaultPath, { bigint: true })
+    if (!info.isDirectory() || `${info.dev}:${info.ino}` !== vaultRootIdentity) return false
+    root = await assertCurrentVaultRoot()
+  } catch { return false }
+  const map = folderLocationMap(root)
+  const segments = String(logical).split('/').filter(Boolean)
+  if (!segments.length) return false
+  for (let depth = 1; depth < segments.length; depth += 1) {
+    const places = folderLocations.exactPaths(map, segments.slice(0, depth).join('/'))
+    for (const place of places || []) {
+      if (!(await fsp.lstat(place).then((info) => info.isDirectory(), () => false))) return false
+    }
+  }
+  const parent = segments.slice(0, -1).join('/')
+  if (parent) {
+    try { await resolveVaultPath(parent, { expected: 'directory' }) } catch { return false }
+  }
+  return true
 }
 
 async function assertCurrentVaultRoot() {
@@ -5739,21 +5777,7 @@ function registerIpcHandlers() {
     } catch (error) {
       if (error?.code !== 'ENOENT') return false
     }
-    // Gone only when every place that could hold it answers: a linked folder on a drive that is not there is not "missing".
-    const root = await assertCurrentVaultRoot()
-    const map = folderLocationMap(root)
-    const segments = logical.split('/')
-    for (let depth = 1; depth < segments.length; depth += 1) {
-      const places = folderLocations.exactPaths(map, segments.slice(0, depth).join('/'))
-      for (const place of places || []) {
-        if (!(await fsp.lstat(place).then((info) => info.isDirectory(), () => false))) return false
-      }
-    }
-    const parent = segments.slice(0, -1).join('/')
-    if (parent) {
-      try { await resolveVaultPath(parent, { expected: 'directory' }) } catch { return false }
-    }
-    return true
+    return entryCertainlyMissing(logical)
   })
 
   handle(IPC.readFile, async (_event, relativePath) => {
@@ -6502,63 +6526,49 @@ function registerIpcHandlers() {
       try {
         await shell.trashItem(target)
       } catch (trashError) {
-        if (await fsp.lstat(target).then(() => true, () => false)) throw trashError
+        // Only a certain absence counts as trashed: ENOENT, from a vault root that is still the opened one, in folders that answer.
+        // A drive that vanished, an I/O error, a locked file: the entry may still be there, so the error stands.
+        const gone = await fsp.lstat(target).then(() => false, (error) => error?.code === 'ENOENT')
+        if (!gone || !(await entryCertainlyMissing(trashedFileRelativePath))) throw trashError
         console.warn('FaNotes: Papierkorb meldete einen Fehler, die Datei ist trotzdem weg:', trashError?.message ?? trashError)
       }
       // From here on the entry is gone. Nothing below may fail the call: the window must hear that it is trashed
       // (it drops the row, marks the sync delete and keeps the undo), whatever clean-up after it throws.
-      try {
-        discardTreeCache(root)
-        if (trashedInfo.isDirectory()) {
-          const map = folderLocationMap(root)
-          const forgotten = folderLocations.forgetMap(map, trashedRelativePath)
-          if (forgotten !== map) rememberFolderLocationMap(root, forgotten)
-        }
-        mutationBarrier.invalidateQueuedWrites()
-        if (trashedInfo.isFile() && !archived) await trashNoteCompanions(trashedRelativePath)
-        if (!archived) await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory())
-        // The history is dropped with the note only when the undo snapshot above holds a copy of it.
-        if (undoToken) {
-          try {
-            const { removeNoteHistory } = require('./note-history.cjs')
-            const owned = trashedInfo.isDirectory() ? [trashedRelativePath] : [trashedRelativePath, ...companionPaths(trashedRelativePath), ...(archived ? [trashedFileRelativePath] : [])]
-            for (const entry of owned) await removeNoteHistory(root, entry, trashedInfo.isDirectory())
-          } catch (error) {
-            console.warn('FaNotes: Verlauf konnte nicht aufgeräumt werden:', error?.message ?? error)
-          }
-        }
-        try {
-          await mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-            let changed = false
-            for (const candidate of [...colors.keys()]) {
-              if (candidate !== trashedRelativePath && !candidate.startsWith(`${trashedRelativePath}/`)) continue
-              colors.delete(candidate)
-              changed = true
-            }
-            return changed
-          })
-        } catch (error) {
-          console.warn('Ordnerfarben konnten nach dem Löschen nicht bereinigt werden:', error?.message ?? error)
-        }
-        try {
-          await mutateFileColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, trashedRelativePath, null))
-        } catch (error) {
-          console.warn('Dokumentfarben konnten nach dem Löschen nicht bereinigt werden:', error?.message ?? error)
-        }
-        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, trashedRelativePath, null)).catch((error) => {
-          console.warn('Fächerzuordnung konnte nach dem Löschen nicht nachgeführt werden:', error?.message ?? error)
-        })
-        await rewritePdfOcrSidecars(root, trashedRelativePath, null).catch((error) => {
-          console.warn('FaNotes: PDF-Texterkennung konnte nicht gelöscht werden:', error?.message ?? error)
-        })
-        await rewritePageTextSidecars(root, trashedRelativePath, null).catch((error) => {
-          console.warn('FaNotes: Seitentext konnte nicht nachgeführt werden:', error?.message ?? error)
-        })
-
-      } catch (cleanupError) {
-        console.warn('FaNotes: Aufräumen nach dem Löschen unvollständig:', cleanupError?.message ?? cleanupError)
-        try { discardTreeCache(root) } catch { /* best effort */ }
+      // Every clean-up step has its own catch: one that fails must not skip the others (a companion that stays behind,
+      // the ink of a note, would show up in a new note of the same name).
+      const cleanup = async (label, fn) => {
+        try { await fn() } catch (error) { console.warn(`FaNotes: Aufräumen nach dem Löschen (${label}) fehlgeschlagen:`, error?.message ?? error) }
       }
+      await cleanup('cache', async () => { discardTreeCache(root) })
+      await cleanup('folder links', async () => {
+        if (!trashedInfo.isDirectory()) return
+        const map = folderLocationMap(root)
+        const forgotten = folderLocations.forgetMap(map, trashedRelativePath)
+        if (forgotten !== map) rememberFolderLocationMap(root, forgotten)
+      })
+      await cleanup('queued writes', async () => { mutationBarrier.invalidateQueuedWrites() })
+      await cleanup('companions', async () => { if (trashedInfo.isFile() && !archived) await trashNoteCompanions(trashedRelativePath) })
+      await cleanup('side pages', async () => { if (!archived) await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory()) })
+      // The history is dropped with the note only when the undo snapshot above holds a copy of it.
+      await cleanup('history', async () => {
+        if (!undoToken) return
+        const { removeNoteHistory } = require('./note-history.cjs')
+        const owned = trashedInfo.isDirectory() ? [trashedRelativePath] : [trashedRelativePath, ...companionPaths(trashedRelativePath), ...(archived ? [trashedFileRelativePath] : [])]
+        for (const entry of owned) await removeNoteHistory(root, entry, trashedInfo.isDirectory())
+      })
+      await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => {
+        let changed = false
+        for (const candidate of [...colors.keys()]) {
+          if (candidate !== trashedRelativePath && !candidate.startsWith(`${trashedRelativePath}/`)) continue
+          colors.delete(candidate)
+          changed = true
+        }
+        return changed
+      }))
+      await cleanup('file colours', () => mutateFileColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, trashedRelativePath, null)))
+      await cleanup('subjects', () => mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, trashedRelativePath, null)))
+      await cleanup('PDF text', () => rewritePdfOcrSidecars(root, trashedRelativePath, null))
+      await cleanup('page text', () => rewritePageTextSidecars(root, trashedRelativePath, null))
       return undoToken
     } finally {
       mutationBarrier.release()

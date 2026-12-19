@@ -220,15 +220,73 @@ fun trashVaultFile(io: VaultIo, path: String, id: String, now: String): TrashIte
     val bundle = trashBundle(id)
     if (io.exists(bundle)) throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
     val parent = normalized.substringBeforeLast('/', "")
+    val item = TrashItem(id, normalized, false, now, titleOf(normalized))
+    io.mkdir(bundle)
+    try {
+        writeTrashMeta(io, item)
+    } catch (failure: Throwable) {
+        runCatching { io.delete(bundle) }
+        throw failure
+    }
     io.mkdir(if (parent.isEmpty()) bundle else "$bundle/$parent")
     io.move(normalized, "$bundle/$normalized")
-    val item = TrashItem(id, normalized, false, now, titleOf(normalized))
-    writeTrashIndex(io, readTrashIndex(io) + item)
+    addToTrashIndex(io, item)
     return item
 }
 
+/** Written into a bundle before anything moves in, so a bundle can always be listed again, whatever happened to the index. */
+const val TRASH_META = ".trash-item.json"
+
+fun writeTrashMeta(io: VaultIo, item: TrashItem) {
+    val obj = JsonValue.Obj().apply {
+        put("id", jsonString(item.id))
+        put("path", jsonString(item.path))
+        put("folder", jsonBool(item.folder))
+        put("deletedAt", jsonString(item.deletedAt))
+        put("name", jsonString(item.name))
+    }
+    io.write("${trashBundle(item.id)}/$TRASH_META", obj.stringify().encodeToByteArray())
+}
+
+private fun readTrashMeta(io: VaultIo, id: String): TrashItem? {
+    val raw = runCatching { io.read("${trashBundle(id)}/$TRASH_META")?.decodeToString() }.getOrNull() ?: return null
+    val obj = runCatching { parseJson(raw) as? JsonValue.Obj }.getOrNull() ?: return null
+    val path = obj.string("path")?.replace('\\', '/')?.trim('/') ?: return null
+    if (obj.string("id") != id || path.isEmpty()) return null
+    return TrashItem(id, path, obj.bool("folder") == true, obj.string("deletedAt").orEmpty(), obj.string("name").orEmpty().ifBlank { titleOf(path) })
+}
+
+/**
+ * The index, plus every bundle that holds files but has no index entry: a trash that was killed (or whose index write
+ * failed) between the moves and the index. Such a note is listed again, so it can be restored, and put into the index.
+ */
+fun readTrashItems(io: VaultIo): List<TrashItem> {
+    val indexed = readTrashIndex(io)
+    val known = indexed.map { it.id }.toSet()
+    val bundles = runCatching { io.list(TRASH_ROOT) }.getOrDefault(emptyList())
+        .filter { it.directory }
+        .map { it.path.substringAfterLast('/') }
+        .filter { it !in known && TRASH_ID.matches(it) }
+    if (bundles.isEmpty()) return indexed
+    val files = runCatching { io.walkFiles().map { it.path } }.getOrNull() ?: return indexed
+    val found = bundles.mapNotNull { id ->
+        val prefix = "${trashBundle(id)}/"
+        if (files.none { it.startsWith(prefix) && it != prefix + TRASH_META }) return@mapNotNull null
+        readTrashMeta(io, id)
+    }
+    if (found.isEmpty()) return indexed
+    val all = indexed + found
+    runCatching { writeTrashIndex(io, all) }
+    return all
+}
+
+/** Adds one entry to the index; an entry of the same id (a recovered bundle) is replaced, not doubled. */
+fun addToTrashIndex(io: VaultIo, item: TrashItem) {
+    writeTrashIndex(io, readTrashIndex(io).filter { it.id != item.id } + item)
+}
+
 /** Newest first. */
-fun listTrashItems(io: VaultIo): List<TrashItem> = readTrashIndex(io).asReversed()
+fun listTrashItems(io: VaultIo): List<TrashItem> = readTrashItems(io).asReversed()
 
 /**
  * The configured date, optionally plus `HH:mm`.

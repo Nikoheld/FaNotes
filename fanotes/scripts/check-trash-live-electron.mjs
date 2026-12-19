@@ -163,6 +163,14 @@ try {
   fs.renameSync(external, away)
   ok('entryMissing: a file in a linked folder whose drive is away is NOT missing', (await missing('Extern/Fern.md')) === false)
   fs.renameSync(away, external)
+  // The vault root itself on a mount that has gone: an empty folder at the same path (another device and inode).
+  const vaultAway = `${profile.vault}-away`
+  fs.renameSync(profile.vault, vaultAway)
+  fs.mkdirSync(profile.vault)
+  ok('entryMissing: an empty mount point at the vault path is NOT missing', (await missing('Fest.md')) === false)
+  fs.rmdirSync(profile.vault)
+  fs.renameSync(vaultAway, profile.vault)
+  ok('entryMissing: with the real vault back a removed note is missing again', (await missing('Geist.md')) === true)
   await shot(page, '11-drive-away')
 } catch (error) {
   ok('script ran to the end', false, error?.stack ?? error)

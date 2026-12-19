@@ -6231,6 +6231,9 @@ export default function App({ startupBootstrap }: AppProps) {
         void (async () => {
           const listed = await refreshTree().catch(() => null)
           if (!listed || session !== vaultSessionGenerationRef.current || treeHasPath(listed, path)) return
+          // A folder on a drive that is gone is simply missing from the listing. Only the main process can tell a file that is
+          // certainly gone from one that is out of reach; in doubt the row stays, nothing is deleted on the server, the error stands.
+          if (!(await window.fanotes.entryMissing(path).catch(() => false))) return
           syncEngine.markDeleted(syncPath)
           setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
           setActivePath((current) => (current && (current === path || current.startsWith(`${path}/`)) ? null : current))
