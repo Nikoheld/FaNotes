@@ -194,6 +194,23 @@ try {
     await mark.scrollIntoViewIfNeeded()
     const marked = paperAndText(pngPixels(await mark.screenshot()))
     assert.ok(marked.contrast > 7 && marked.paper[2] < 200, `marked text ${JSON.stringify(marked)}`)
+    // Zoom steps that cancel the first paint do not lose the marks.
+    const hurried = await desktop.newPage()
+    await hurried.goto(`${base}/viewer/`)
+    await hurried.evaluate(() => {
+      new MutationObserver((_changes, observer) => {
+        if (!document.querySelector('.vw-page')) return
+        observer.disconnect()
+        let left = 6
+        const step = () => { document.querySelector(`[data-zoom="${left % 2 ? 'out' : 'in'}"]`)?.click(); left -= 1; if (left) setTimeout(step, 15) }
+        step()
+      }).observe(document.body, { childList: true, subtree: true })
+    })
+    await hurried.setInputFiles('#file', path.join(fixtures, 'pdf-note.fanote'))
+    await hurried.waitForFunction(() => document.querySelectorAll('.vw-pdf-marks polygon').length > 0, null, { timeout: 15000 })
+    await hurried.waitForTimeout(400)
+    assert.equal(await hurried.locator('.vw-pdf-marks polygon').count(), 1, 'the mark is drawn once')
+    await hurried.close()
     await page.click('[data-mode="preview"]')
     await page.waitForTimeout(800)
     assert.ok(await page.evaluate(() => document.querySelector('[data-pages]').textContent.length >= 0))

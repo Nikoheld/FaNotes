@@ -479,7 +479,7 @@ export const buildPdfRows = async (ctx: PageContext, bytes: Uint8Array): Promise
     let painter: PdfPainter | null = null
     let stale = true
     let markDone = false
-    const paintMarks = async (painted: Promise<boolean>) => {
+    const paintMarks = async () => {
       if (markDone) return
       markDone = true
       const marks = marksByPage.get(number)
@@ -506,10 +506,14 @@ export const buildPdfRows = async (ctx: PageContext, bytes: Uint8Array): Promise
             : { kind: 'highlight', color: piece.color, points: [corner(left, -itemHeight * 0.22), corner(right, -itemHeight * 0.22), corner(right, itemHeight * 0.95), corner(left, itemHeight * 0.95)] })
         }
         // The painted page tells light paper from dark.
-        if (!await painted) {
-          // Cancelled by the next zoom step: that paint draws the marks.
-          markDone = false
-          return
+        let used = painter
+        while (used && !await used.done) {
+          // Cancelled by a zoom step: wait for the paint that replaced it. Released or failed: the next paint asks again.
+          if (painter === used) {
+            markDone = false
+            return
+          }
+          used = painter
         }
         const tones = readPdfPageTones([{ canvas: box.base }], geometry.height / geometry.width)
         box.base.after(...buildPdfMarkLayers(shapes, geometry, tones))
@@ -530,7 +534,7 @@ export const buildPdfRows = async (ctx: PageContext, bytes: Uint8Array): Promise
         stale = false
         painter?.cancel()
         painter = paintPdfPage(box.base, info.page, box.cssWidth, dpr(), rotation)
-        void paintMarks(painter.done)
+        void paintMarks()
         cachedStrokes ??= pageStrokes()
         if (cachedStrokes.length) paintStrokes(box.ink, cachedStrokes, box.cssWidth, box.cssHeight, dpr(), W, INK_SMOOTHING)
         if (side) {
