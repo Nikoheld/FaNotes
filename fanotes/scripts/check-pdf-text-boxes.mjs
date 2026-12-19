@@ -772,6 +772,33 @@ try {
   const reopened = await context.newPage()
   await openNoteIn(reopened)
   assert.ok((await valuesIn(reopened)).includes('typed then closed'), 'text typed right before closing the tab is saved')
+  // 13. another save of the same note that overlaps the save of a box (page statistics, links, backups, annotations) keeps the box.
+  const overlapped = await reopened.evaluate(async (path) => {
+    const api = window.fanotes
+    const { writePageStatsIntoNote, readPageStatsFromNote } = await import('/src/lib/famd.ts')
+    const withStats = writePageStatsIntoNote('', { ...readPageStatsFromNote(''), modifiedAt: new Date().toISOString() })
+    const others = {
+      statistics: () => api.writeFile(path.replace(/\.pdf$/iu, '.famd'), withStats),
+      links: () => api.writeNoteLinks(path, []),
+      backups: () => api.writeNoteBackups(path, []),
+      annotations: () => api.writeNoteAnnotations(path, []),
+    }
+    const lost = []
+    for (const [name, other] of Object.entries(others)) {
+      for (const wait of [-1, 0, 1, 2, 4, 30]) {
+        const [field, ...rest] = (await api.readNoteCompanion(path)).textFields
+        const text = `${name} ${wait}`
+        const before = wait === -1 ? other() : null
+        const save = api.mergeNoteTextFields(path, { upserts: [{ ...field, text, updatedAt: Date.now() }], deletes: [] })
+        if (wait > 0) await new Promise((done) => setTimeout(done, wait))
+        await Promise.all([save, before ?? other()])
+        const now = (await api.readNoteCompanion(path)).textFields
+        if (now.find((item) => item.id === field.id)?.text !== text || now.length !== rest.length + 1) lost.push(`${text}: ${JSON.stringify(now.map((item) => item.text))}`)
+      }
+    }
+    return lost
+  }, await noteOnDisk())
+  assert.deepEqual(overlapped, [], 'an overlapping save of the same note never takes a box back')
   await reopened.close()
   assert.deepEqual(pageErrors, [], 'no page errors')
   console.log('pdf text box browser check ok')
