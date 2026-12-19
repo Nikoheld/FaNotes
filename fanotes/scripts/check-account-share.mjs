@@ -836,25 +836,49 @@ try {
     anna.engine.notifyLocalChange()
     await until(() => anna.host.text('Pr/Ende.') === 'UNSCHREIBBAR', 'and arrives once it can be written')
     // Both sides changed a file and the shared version cannot be written (open in another program): the copy of the local
-    // version is made once, not with every pull; when the file is writable the shared version is at its path.
+    // version is made once, not with every pull, not again after a restart; text the person writes meanwhile is kept too;
+    // when the file is writable the shared version is at its path and the record is gone.
     const notePath = `Pr/${NFC('Prüfung')}.md`
+    const mdCopies = () => [...anna.host.files.keys()].filter((path) => NFC(path).startsWith(`Pr/${NFC('Prüfung')} (Konflikt`) && path.endsWith('.md'))
+    const copyTexts = () => mdCopies().map((path) => anna.host.text(path)).sort()
+    const pulls = async (times) => { for (let again = 0; again < times; again += 1) { anna.engine.notifyLocalChange(); await sleep(1900) } }
     anna.host.lockedPath = notePath
-    anna.host.put(notePath, 'Prüfung Text, Besitzer')
-    ben.host.put(`${dirB}/${NFC('Prüfung')}.md`, 'Prüfung Text, Freund')
+    anna.host.put(notePath, 'O1')
+    ben.host.put(`${dirB}/${NFC('Prüfung')}.md`, 'F1')
     ben.engine.notifyLocalChange()
     anna.engine.notifyLocalChange()
-    const mdCopies = () => [...anna.host.files.keys()].filter((path) => NFC(path).startsWith(`Pr/${NFC('Prüfung')} (Konflikt`) && path.endsWith('.md'))
     await until(() => mdCopies().length === 1, 'a copy of the local version is made')
-    for (let again = 0; again < 3; again += 1) { await sleep(1800); anna.engine.notifyLocalChange() }
-    await sleep(2500)
-    assert.equal(mdCopies().length, 1, 'several pulls while the file is locked make one copy')
-    assert.equal(anna.host.text(notePath), 'Prüfung Text, Besitzer', 'the locked file is untouched')
+    await pulls(3)
+    assert.deepEqual(copyTexts(), ['O1'], 'several pulls while the file is locked make one copy')
+    assert.equal(anna.host.text(notePath), 'O1', 'the locked file is untouched')
+    // A restart between two pulls makes no second copy.
+    anna.shares.dispose()
+    const again = new (anna.shares.constructor)(anna.engine, new SyncApi(ORIGIN))
+    again.attach(anna.host, anna.hooks)
+    anna.shares = again
+    again.start()
+    await until(() => again.getState().ready, 'the manager is back')
+    await pulls(2)
+    assert.deepEqual(copyTexts(), ['O1'], 'a restart does not make a second copy')
+    // The person writes on: that text is kept as well (a new copy); a newer shared version meanwhile adds none.
+    anna.host.put(notePath, 'O2')
+    await pulls(2)
+    assert.deepEqual(copyTexts(), ['O1', 'O2'], 'text written while the file is held is kept too')
+    ben.host.put(`${dirB}/${NFC('Prüfung')}.md`, 'F2')
+    ben.engine.notifyLocalChange()
+    await pulls(3)
+    assert.deepEqual(copyTexts(), ['O1', 'O2'], 'a newer shared revision makes no extra copy of the same text')
+    // The copy of the current text is deleted by the person: the text has no copy any more, so one is written again before anything is overwritten.
+    anna.host.files.delete(mdCopies().find((path) => anna.host.text(path) === 'O2'))
+    await pulls(2)
+    assert.deepEqual(copyTexts(), ['O1', 'O2'], 'a local text without any copy gets one again')
     anna.host.lockedPath = ''
     anna.engine.notifyLocalChange()
-    await until(() => anna.host.text(notePath) === 'Prüfung Text, Freund', 'the shared version is at its path once it is writable')
-    assert.equal(mdCopies().length, 1, 'still exactly one copy')
-    assert.equal(anna.host.text(mdCopies()[0]), 'Prüfung Text, Besitzer', 'and nothing of the local version is lost')
-    await restarted.remove(id)
+    await until(() => anna.host.text(notePath) === 'F2', 'the shared version is at its path once it is writable')
+    await sleep(2500)
+    assert.deepEqual(copyTexts(), ['O1', 'O2'], 'exactly the copies of what was written, nothing lost')
+    assert.equal(Object.keys(again.persisted.shares[id].kept ?? {}).length, 0, 'the record is gone')
+    await again.remove(id)
     await until(() => ben.shares.getState().shares.length === 0, 'the case test share is removed')
   }
 

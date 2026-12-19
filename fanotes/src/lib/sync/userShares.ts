@@ -858,8 +858,10 @@ export class UserShareManager {
         if (!base || currentHash !== base.sha256) {
           // Both sides changed it: the shared version takes the path, the local one is kept next to it.
           const made = local.kept?.[remote.id]
-          // Already made for this revision and this local version (the shared file could not be written before): once is enough.
-          if (!(made && made.revision === download.revision && made.localSha === currentHash && byPath.has(made.path))) {
+          // A copy of exactly this local text was made before (the shared file could not be written then): once is enough, whatever
+          // shared revision it was made for. If it is gone or does not hold this text, the local text has no copy: write one again.
+          const copyHolds = made && byPath.has(made.path) && await this.hashOf(made.path).catch(() => '') === currentHash
+          if (!copyHolds) {
             const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
             const kept = await tryWrite(copy, await host.read(path), existing.mtimeMs)
             if (!kept) { hold(); continue }
