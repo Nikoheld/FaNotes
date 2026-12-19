@@ -825,18 +825,30 @@ export class PublicShareLive {
     return () => { set.delete(wake) }
   }
 
-  /** The live note for the editor. `localText` is the editor's text: what it has beyond the basis is merged in. */
-  async openLive(path: string, localText: string, options: { text?: boolean } = {}): Promise<LiveOpenOutcome> {
+  /**
+   * The live note for the editor. `read(path)` returns the text of exactly that note (null: not known, nothing is merged and the
+   * join is given up). What the editor has beyond the basis is merged in. `signal` says the join was given up: nothing
+   * is written then. The caller joins again.
+   */
+  async openLive(path: string, read: (path: string) => string | null, options: { text?: boolean; signal?: AbortSignal } = {}): Promise<LiveOpenOutcome> {
     await this.loaded
     const binding = this.bindingFor(path)
     if (!binding) return { note: null, reason: 'unavailable' }
+    const gaveUp = () => Boolean(options.signal?.aborted) || this.bindingFor(path) !== binding
+    const aborted: LiveOpenOutcome = { note: null, reason: 'aborted' }
     const session = this.ensureSession(binding)
     if (session.opening) await session.opening
+    if (gaveUp()) return aborted
     if (!session.note) return { note: null, reason: 'offline' }
     // A view without a text editor (a PDF note: its text is the .famd body with the text marks): the file stays
     // this module's, saves arrive through noteSaved, and the board binds the ink.
-    if (options.text === false) return { note: session.note }
+    if (options.text === false) { session.note.path = path; return { note: session.note } }
+    // Read after everything that waited above: text typed until now is part of it.
+    const localText = read(path)
+    if (localText === null) return aborted
     this.mergeLocal(session, visibleText(localText))
+    session.note.openedWith = localText
+    session.note.path = path
     // Attachments of a note that closed meanwhile were never released (release() matches the current note).
     if (session.attachedNote !== session.note) {
       session.attached = 0

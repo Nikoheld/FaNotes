@@ -191,7 +191,11 @@ read its contents through the format core.
   - Joiners create notes from the downloaded parts (`createPdfNoteFromBytes`, `placedExtension`). After migration
     they write `.fanote`.
 - **User shares** (`user-shares.mjs`, `userShares.ts`) are end to end encrypted. A note share uploads the note's
-  family (`noteFamily`: `.md`, `.famd`, `.pdf`), at most 50 MiB per file. See decision 0.5.
+  family (`noteFamily`: `.md` or `.pdf` itself and its `.famd` ink companion; never the other note with the same
+  name), at most 50 MiB per file. A converted note's family is its one `.fanote` archive (decided by the
+  `archivePath` in the encrypted share title); a `.pdf` or `.md` next to it is another note and stays out, in both
+  directions: an incoming file outside the family is never written, and the owner deleting or renaming one never
+  removes the friend's copy. See decision 0.5.
 - **Live editing** (Yjs, `live-relay.mjs`, `share-live.mjs`, `collab/`) works on the text, ink and fields, not on
   files. The persistence hooks (`readFile`/`writeFile`, `sharedNotePage.ts` `readPage`/`writePage`) then write
   through the working copy (7.1).
@@ -711,7 +715,10 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
   once their vault has migrated, legacy files before.
 - **User shares, v1:** shares stay legacy (0.1). The conversion never touches a shared root or `Mit mir geteilt/`, and
   a share never sends the delete of a legacy file that a local archive of the same stem replaced (the other side
-  would lose the note). The design below is for a later version.
+  would lose the note). A note that was converted before it was shared has only its archive on disk (the tree names
+  it `X.md`): the share family of a note therefore includes `X.fanote`, so the archive itself is shared and both
+  sides' edits travel as whole archives (2026-12-18; before that such a share was empty). The design below is for a
+  later version.
 - **User shares, later:** decision 0.5. The share family becomes `{X.fanote}` once both accounts have migrated; until then
   the owner's app sends the legacy family and converts the recipient's edits back. The server cannot convert
   (ciphertext only); every share object carries `formats.fanote = { owner, recipient, wire }`, and `wire` is
