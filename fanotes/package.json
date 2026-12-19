@@ -197,6 +197,7 @@
     "check:large-pdf-perf": "node scripts/check-large-pdf-perf.mjs",
     "check:tth-flow": "node scripts/check-tth-flow.mjs",
     "check:ai-actions-flow": "node scripts/check-ai-actions-flow.mjs",
+    "check:ai-area": "node scripts/check-ai-area-electron.mjs",
     "check:ai-menu-overlap": "node scripts/check-ai-menu-overlap-electron.mjs",
     "check:ai-construct": "node scripts/check-ai-construct.mjs",
     "check:ai-construct-guards": "node scripts/check-ai-construct-guards.mjs",

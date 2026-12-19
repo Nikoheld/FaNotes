@@ -29,7 +29,8 @@ function listedModel(key, displayName, meta) {
     maxContextLength: positiveNumber(meta.maxContextLength),
     loadedContextLength: positiveNumber(meta.loadedContextLength),
     type: meta.type ?? 'llm',
-    vision: meta.vision === true,
+    // undefined: the endpoint does not say; the server then decides about a picture.
+    vision: meta.vision === undefined ? undefined : meta.vision === true,
     description: meta.description ? cleanText(String(meta.description), 1200) : null,
   }
 }
@@ -82,7 +83,7 @@ export function parseOpenAiModels(data) {
   return data.data.flatMap((entry) => {
     if (!isObject(entry) || typeof entry.id !== 'string' || !entry.id.trim()) return []
     if (/embed/iu.test(entry.id)) return []
-    return [listedModel(entry.id, entry.id, { loaded: true, vision: false, type: 'llm' })]
+    return [listedModel(entry.id, entry.id, { loaded: true, type: 'llm' })]
   })
 }
 
