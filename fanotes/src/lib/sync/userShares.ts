@@ -58,13 +58,21 @@ export type UserSharesState = {
 /** `own`: this device uploaded that version (so a later live session must treat it as its user's text, not as the other side's). */
 type FileBase = { rel: string; revision: number; sha256: string; size: number; mtimeMs: number; own?: boolean }
 /** One key for a file name: Unicode form and case folded away (as the importer's `fold`), so "x.pdf", "X.pdf" and an NFD "Prüfung.pdf" are the same name. */
-const foldName = (value: string) => value.normalize('NFC').toLowerCase()
+const foldChar = (char: string) => {
+  // Upper case, then lower case, where the upper case is one character: dotless ı and long ſ fold to i and s, while ß and SS stay different (as on Windows).
+  const upper = char.toUpperCase()
+  return [...upper].length === 1 ? upper.toLowerCase() : char.toLowerCase()
+}
+const foldName = (value: string) => [...value.normalize('NFC')].map(foldChar).join('')
 
 /**
  * `held`: files of the share that were not taken over because the owner has another note of that name; kept by id with
  * the revision seen and the share-relative path, looked at again on every pull (the path may be free later).
  */
-type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string; held?: Record<string, { revision: number; rel: string }> }
+type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string; held?: Record<string, { revision: number; rel: string }>
+  /** Files written as a copy because their name was taken under another spelling: per file id the revision, the copy's path and the hash written. */
+  copies?: Record<string, { revision: number; path: string; sha256: string }>
+}
 type PersistedShares = { v: 1; accountId: string; shares: Record<string, ShareLocal> }
 
 export type UserShareHooks = {
@@ -761,9 +769,10 @@ export class UserShareManager {
     for (const remote of pending) {
       const base = local.files[remote.id]
       if (base && base.revision >= remote.revision) continue
-      if (remote.retry !== undefined && takenBy(this.pathFor(dir, remote.retry)).length) continue
+      if (remote.retry !== undefined && !base && takenBy(this.pathFor(dir, remote.retry)).length) continue
       if (remote.deleted) {
         if (local.held?.[remote.id]) delete local.held[remote.id]
+        if (local.copies?.[remote.id]) delete local.copies[remote.id]
         if (base && this.isOtherNote(entry, base.rel)) continue
         if (base) {
           const path = this.pathFor(dir, base.rel)
@@ -785,17 +794,21 @@ export class UserShareManager {
       }
       if (base && this.livePaths.has(`${entry.view.id}\n${this.pathFor(dir, base.rel)}`)) { deferred = true; continue }
       const download = await this.api.shareDownload(session, entry.view.id, remote.id)
-      if ('deleted' in download) { if (local.held?.[remote.id]) delete local.held[remote.id]; continue }
+      if ('deleted' in download) { delete local.held?.[remote.id]; delete local.copies?.[remote.id]; continue }
       const meta = await decryptMeta(entry.keys, remote.id, download.meta)
       if (!relIsSafe(meta.path) || (await fileIdFor(entry.keys, meta.path)) !== remote.id) continue
       // The owner's own other note with the same name is not this share's: a friend's old copy never overwrites it
       // (it stays in the share and on the friend's side, and is looked at again on every pull). A file with nothing of
       // the owner's at its name, in any spelling, arrives.
+      const hold = () => { local.held = { ...(local.held ?? {}), [remote.id]: { revision: download.revision, rel: meta.path } } }
       if (this.isOtherNote(entry, meta.path) && takenBy(this.pathFor(dir, meta.path)).length) {
-        local.held = { ...(local.held ?? {}), [remote.id]: { revision: download.revision, rel: meta.path } }
+        hold()
         continue
       }
-      if (local.held?.[remote.id]) delete local.held[remote.id]
+      const copyRecord = local.copies?.[remote.id]
+      // A copy that was written for exactly this revision is not written again (a page that is read again, another file of
+      // the page that waits).
+      if (copyRecord && copyRecord.revision >= download.revision && !(local.files[remote.id])) continue
       const plain = await decryptBytes(entry.keys, remote.id, download.blob)
       if (await sha256Hex(plain) !== meta.sha256) throw new Error('Eine geteilte Datei ist beschädigt angekommen.')
       const path = this.pathFor(dir, meta.path)
@@ -803,15 +816,30 @@ export class UserShareManager {
       // A note that is open for live editing is the live state's to write: the shared file will
       // match it once the session ends, and a pull now would only produce a conflict copy.
       if (this.livePaths.has(`${entry.view.id}\n${path}`)) { deferred = true; continue }
+      const mtime = meta.mtimeMs || (this.hooks.now?.() ?? Date.now())
+      // A file that cannot be written (a name the system refuses, a full disk) does not stop the others: it is kept as held
+      // (shown quietly in the share list) and tried again on the next pull.
+      const tryWrite = async (target: string, bytes: Uint8Array, at: number) => {
+        try { return await host.write(target, bytes, at) } catch (error) {
+          console.warn('[shares] a shared file could not be written', error instanceof Error ? error.message : error)
+          return null
+        }
+      }
       const existing = byPath.get(path)
       if (!existing && takenBy(path).length) {
         // The name is taken under another spelling (case or Unicode form): never written over. What arrived becomes a
-        // conflict copy like any file both sides changed, and is not tracked as the shared file.
-        const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
-        const result = await host.write(copy, plain, meta.mtimeMs || (this.hooks.now?.() ?? Date.now()))
-        byPath.set(copy, result)
-        track(copy)
-        written.push(copy)
+        // conflict copy like any file both sides changed. One record per file: the same revision is not copied again, a
+        // newer one replaces the earlier copy only while that is exactly as written; a copy somebody worked on is left alone.
+        let target = ''
+        if (copyRecord && byPath.has(copyRecord.path) && !this.hooks.isPathBusy?.(copyRecord.path) && await this.hashOf(copyRecord.path).catch(() => '') === copyRecord.sha256) target = copyRecord.path
+        else target = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
+        const result = await tryWrite(target, plain, mtime)
+        if (!result) { hold(); continue }
+        if (!byPath.has(target)) track(target)
+        byPath.set(target, result)
+        written.push(target)
+        local.copies = { ...(local.copies ?? {}), [remote.id]: { revision: download.revision, path: target, sha256: meta.sha256 } }
+        delete local.held?.[remote.id]
         continue
       }
       if (existing) {
@@ -820,22 +848,29 @@ export class UserShareManager {
         const currentHash = await this.hashOf(path)
         if (currentHash === meta.sha256) {
           local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: existing.size, mtimeMs: existing.mtimeMs }
+          delete local.held?.[remote.id]
+          delete local.copies?.[remote.id]
           continue
         }
         if (!base || currentHash !== base.sha256) {
           // Both sides changed it: the shared version takes the path, the local one is kept next to it.
           const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
-          await host.write(copy, await host.read(path), existing.mtimeMs)
+          const kept = await tryWrite(copy, await host.read(path), existing.mtimeMs)
+          if (!kept) { hold(); continue }
           byPath.set(copy, existing)
           track(copy)
           written.push(copy)
         }
       }
-      const result = await host.write(path, plain, meta.mtimeMs || (this.hooks.now?.() ?? Date.now()))
+      const result = await tryWrite(path, plain, mtime)
+      if (!result) { hold(); continue }
       if (!byPath.has(path)) track(path)
       byPath.set(path, result)
       written.push(path)
       local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: result.size, mtimeMs: result.mtimeMs }
+      // Only now, with the file written and recorded, is it no longer held.
+      delete local.held?.[remote.id]
+      delete local.copies?.[remote.id]
     }
     if (!deferred) local.cursor = Math.max(local.cursor, page.rev)
     this.showHeld(entry.view.id, Object.keys(local.held ?? {}).length)
@@ -875,6 +910,7 @@ export class UserShareManager {
     const oversized: string[] = []
     const files = this.listLocal(entry, scan, maxBytes, oversized)
     let conflicted = false
+    const copyHashes = new Map(Object.values(local.copies ?? {}).map((copy) => [copy.path, copy.sha256]))
     for (const [rel, file] of files) {
       if (stale()) return false
       const fileId = await fileIdFor(entry.keys, rel)
@@ -884,6 +920,9 @@ export class UserShareManager {
       if (this.hooks.isPathBusy?.(path)) continue
       const bytes = await host.read(path)
       const sha = await sha256Hex(bytes)
+      // A copy this device wrote for a file whose name was taken under another spelling is not its own file until somebody
+      // changes it: it is not sent back (the owner would get a duplicate of their own).
+      if (copyHashes.get(path) === sha) continue
       if (base && base.sha256 === sha) {
         local.files[fileId] = { ...base, size: file.size, mtimeMs: file.mtimeMs }
         continue

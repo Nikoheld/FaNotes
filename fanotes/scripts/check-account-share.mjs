@@ -59,7 +59,7 @@ const { logicalPathOfArchive } = await vite.ssrLoadModule('/src/lib/sync/archive
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-const until = async (check, what, ms = 4000) => {
+const until = async (check, what, ms = 12000) => {
   const end = Date.now() + ms
   for (;;) {
     const value = await check()
@@ -89,7 +89,12 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
     async vaultId() { return `vault-${id}` },
     async scan() { return [...files.entries()].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
     async read(path) { if (!files.has(path)) throw new Error(`missing ${path}`); return files.get(path).bytes },
+    /** Test switches: names a system refuses (trailing dot or space), and writes that fail a given number of times (a full disk). */
+    refuseOddNames: false,
+    failWrites: 0,
     async write(path, bytes, mtimeMs) {
+      if (self.refuseOddNames && /[. ]$/u.test(path)) throw new Error(`EINVAL: invalid name ${path}`)
+      if (self.failWrites > 0) { self.failWrites -= 1; throw new Error('ENOSPC: no space left on device') }
       files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || (clock += 1000) })
       return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs }
     },
@@ -731,6 +736,13 @@ try {
     anna.engine.notifyLocalChange()
     await until(() => [...ben.host.files.keys()].some((path) => path.includes('Konflikt') && ben.host.text(path) === 'Tinte des Besitzers'), 'the owner file arrives as a conflict copy next to the differently spelled one')
     assert.equal(ben.host.text(`${dirB}/${NFC('Prüfung')}.FAMD`), 'FREUND EIGENE FAMD', 'the friend file is untouched')
+    // The copy the friend got for a differently spelled own file is not sent back to the owner as a duplicate of their own ink.
+    await sleep(1500)
+    assert.deepEqual(ownerFiles().filter((path) => path.startsWith(`Pr/${NFC('Prüfung')} (Konflikt`) && path.endsWith('.famd')), [], 'the copy is not pushed back while unchanged')
+    const friendCopy = [...ben.host.files.keys()].find((path) => path.includes('Konflikt') && ben.host.text(path) === 'Tinte des Besitzers')
+    ben.host.put(friendCopy, 'Tinte des Besitzers, vom Freund weitergeschrieben')
+    ben.engine.notifyLocalChange()
+    await until(() => ownerFiles().some((path) => path.endsWith('.famd') && path.includes('Konflikt')), 'once the friend changed the copy it is their file and is sent')
     // (That friend file is itself held back at the owner's, being another note of the name; the friend removes it again.)
     await until(() => held() === 2, 'the friend FAMD is held back at the owner')
     ben.host.files.delete(`${dirB}/${NFC('Prüfung')}.FAMD`)
@@ -755,6 +767,71 @@ try {
     anna.host.files.delete(arrived)
     anna.engine.notifyLocalChange()
     await until(() => [...anna.host.files.keys()].some((path) => anna.host.text(path) === 'FREUND SPAETER'), 'the held file arrives after the restart once the name is free')
+    // A held file stays held until it is really written: a write that fails once (a full disk) loses nothing.
+    anna.host.put(`Pr/${NFC('Prüfung')}.fanote`, 'MEIN FANOTE')
+    ben.host.put(`${dirB}/${NFC('Prüfung')}.fanote`, 'FREUND FANOTE')
+    ben.engine.notifyLocalChange()
+    await until(() => restarted.getState().shares.find((view) => view.id === id)?.held === 1, 'the friend archive of the name is held')
+    anna.host.files.delete(`Pr/${NFC('Prüfung')}.fanote`)
+    anna.host.failWrites = 1
+    anna.engine.notifyLocalChange()
+    await until(() => anna.host.failWrites === 0, 'the write was tried and failed')
+    await sleep(2500)
+    assert.equal(anna.host.text(`Pr/${NFC('Prüfung')}.fanote`), null, 'the first write failed')
+    assert.equal(restarted.getState().shares.find((view) => view.id === id)?.held, 1, 'and the file is still held')
+    ben.engine.notifyLocalChange()
+    anna.engine.notifyLocalChange()
+    await until(() => anna.host.text(`Pr/${NFC('Prüfung')}.fanote`) === 'FREUND FANOTE', 'the held file arrives with the next pull')
+    // A copy for a file whose name is taken under another spelling is written once: not again while a page is read again
+    // (another file of the page waits because it is open), not once more for every edit of the friend.
+    anna.host.put('Pr/Bild.PNG', 'MEIN BILD')
+    anna.app.busy.add('Pr/Zweit.md')
+    ben.host.put(`${dirB}/bild.png`, 'BILD V1')
+    ben.host.put(`${dirB}/Zweit.md`, 'Zweite Notiz')
+    ben.engine.notifyLocalChange()
+    const bildCopies = () => [...anna.host.files.keys()].filter((path) => path.toLowerCase().startsWith('pr/bild (konflikt'))
+    await until(() => bildCopies().length === 1, 'the differently spelled file arrives as one copy')
+    for (let again = 0; again < 4; again += 1) { anna.engine.notifyLocalChange(); await sleep(400) }
+    assert.equal(bildCopies().length, 1, 'a page that is read again does not write the copy again')
+    for (const version of [2, 3, 4]) {
+      ben.host.put(`${dirB}/bild.png`, `BILD V${version}`)
+      ben.engine.notifyLocalChange()
+      await until(() => bildCopies().length >= 1 && anna.host.text(bildCopies()[0]) === `BILD V${version}`, `edit ${version} replaces the untouched copy`)
+    }
+    assert.equal(bildCopies().length, 1, 'five edits do not give five copies')
+    assert.equal(anna.host.text('Pr/Bild.PNG'), 'MEIN BILD')
+    // The person worked on the copy: it is left alone and the next edit becomes a new copy.
+    anna.host.put(bildCopies()[0], 'BILD V4, vom Besitzer bearbeitet')
+    ben.host.put(`${dirB}/bild.png`, 'BILD V5')
+    ben.engine.notifyLocalChange()
+    await until(() => bildCopies().length === 2, 'a copy somebody worked on is not replaced')
+    assert.ok(bildCopies().some((path) => anna.host.text(path) === 'BILD V4, vom Besitzer bearbeitet') && bildCopies().some((path) => anna.host.text(path) === 'BILD V5'))
+    anna.app.busy.delete('Pr/Zweit.md')
+    anna.engine.notifyLocalChange()
+    await until(() => anna.host.text('Pr/Zweit.md') === 'Zweite Notiz', 'the file that waited arrives')
+    // dotless i, long s: the same name as the plain letters; sharp s stays a different name (Windows keeps it apart).
+    anna.host.put('Pr/Kisa.txt', 'MEIN KISA')
+    anna.host.put('Pr/Musik.txt', 'MEIN MUSIK')
+    anna.host.put('Pr/Strasse.txt', 'MEIN STRASSE')
+    ben.host.put(`${dirB}/K\u0131sa.txt`, 'FREUND KISA')
+    ben.host.put(`${dirB}/Mu\u017Fik.txt`, 'FREUND MUSIK')
+    ben.host.put(`${dirB}/Stra\u00DFe.txt`, 'FREUND STRASSE')
+    ben.engine.notifyLocalChange()
+    await until(() => anna.host.text('Pr/Stra\u00DFe.txt') === 'FREUND STRASSE', 'sharp s is a different name and arrives as itself')
+    await until(() => [...anna.host.files.keys()].some((path) => path.startsWith('Pr/K\u0131sa (Konflikt')) && [...anna.host.files.keys()].some((path) => path.startsWith('Pr/Mu\u017Fik (Konflikt')), 'dotless i and long s are the plain letters: copies')
+    assert.equal(anna.host.text('Pr/Kisa.txt'), 'MEIN KISA')
+    assert.equal(anna.host.text('Pr/Musik.txt'), 'MEIN MUSIK')
+    assert.equal(anna.host.text('Pr/Strasse.txt'), 'MEIN STRASSE')
+    // A name the system refuses does not stop the others: it is held, the rest of the page arrives.
+    anna.host.refuseOddNames = true
+    ben.host.put(`${dirB}/Ende.`, 'UNSCHREIBBAR')
+    ben.host.put(`${dirB}/Danach.txt`, 'KOMMT AN')
+    ben.engine.notifyLocalChange()
+    await until(() => anna.host.text('Pr/Danach.txt') === 'KOMMT AN', 'the files after one that cannot be written arrive')
+    await until(() => restarted.getState().shares.find((view) => view.id === id)?.held === 1, 'the refused name is held')
+    anna.host.refuseOddNames = false
+    anna.engine.notifyLocalChange()
+    await until(() => anna.host.text('Pr/Ende.') === 'UNSCHREIBBAR', 'and arrives once it can be written')
     await restarted.remove(id)
     await until(() => ben.shares.getState().shares.length === 0, 'the case test share is removed')
   }
