@@ -206,7 +206,7 @@ fun parseExpandedFolders(raw: String?): Set<String> {
 
 data class Breadcrumb(val label: String, val path: String, val isNote: Boolean)
 
-private val NOTE_EXTENSION = Regex("\\.(md|markdown|famd|pdf)$", RegexOption.IGNORE_CASE)
+private val NOTE_EXTENSION = Regex("\\.(md|markdown|famd|pdf|fanote)$", RegexOption.IGNORE_CASE)
 
 /** Breadcrumb trail: each folder, then the note with its extension stripped. */
 fun breadcrumbsFor(path: String): List<Breadcrumb> {
