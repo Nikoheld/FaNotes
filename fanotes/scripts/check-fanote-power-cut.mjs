@@ -346,6 +346,22 @@ await test('an edit two callers notice at once is on the disk when either of the
   assert.equal(PICTURE in recorded.unpacked, false)
 })
 
+await test('a picture removed while the note is written, then killed: it stays removed', async () => {
+  const a = await opened()
+  await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+  await a.sessions.markEdited(a.file)
+  const rename = fsp.rename
+  fsp.rename = async (from, to) => { await rename(from, to); if (to === a.file) await fsp.unlink(a.entry(PICTURE)) }
+  try { await a.sessions.pack(a.file) } finally { fsp.rename = rename }
+  await a.sessions.markEdited(a.file)
+  assert.equal(PICTURE in (await recordOf(a)).unpacked, false)
+  await a.restart().recoverAll()
+  const after = await hashes(a.file)
+  assert.equal(PICTURE in after, false)
+  assert.equal(after[FAMD], sha(utf8('{"v":1,"new":"stroke"}')))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
 await test('a slow write of session.json never ends up over a newer one', async () => {
   const a = await opened()
   const rename = fsp.rename

@@ -627,19 +627,19 @@ class FanoteSessions {
   /** Notes a change in the working copy. Called after editor writes; the tick also finds changes by itself. */
   async refreshDirty(session) {
     const state = await walkFiles(session.entriesDir)
+    // Saved or removed: no power cut can damage it any more, and it is never judged by what was unpacked. That is
+    // written down at once (once for every file). saveEntry and removeEntry already did so; this catches every other
+    // writer, also when a pack that just ended took the change into the file state.
+    this.forgetUnpacked(session, (name, stamp) => writtenSince(stamp, state.get(name)))
     if (sameFileState(state, session.fileState)) {
       await this.recorded(session)
       return session.dirty
     }
-    const alreadyDirty = session.dirty
-    if (!alreadyDirty) {
+    if (!session.dirty) {
       session.dirty = true
       session.firstDirtyAt = this.now()
       session.recordDue = true
     }
-    // Saved or removed: no power cut can damage it any more, and it is never judged by what was unpacked. That is
-    // written down at once (once for every file). saveEntry and removeEntry already did so; this catches every other writer.
-    this.forgetUnpacked(session, (name, stamp) => writtenSince(stamp, state.get(name)))
     session.lastEditAt = this.now()
     session.fileState = fileStateObject(state)
     // Only the change from clean to dirty has to reach the disk at once (a crash then finds the unpacked edits). Further
