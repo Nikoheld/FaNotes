@@ -294,6 +294,7 @@ class FanoteTabletTest {
     @Test
     fun aNoteOpenInTheEditorIsNotConvertedUnderIt() {
         graph.fanoteBusyWaitMs = 0
+        graph.fanoteQuietMs = 0
         flag(true)
         put("Bio/Zelle.md", "# Zelle\n\nalt\n".toByteArray())
         put("Bio/Andere.md", "# Andere\n".toByteArray())
