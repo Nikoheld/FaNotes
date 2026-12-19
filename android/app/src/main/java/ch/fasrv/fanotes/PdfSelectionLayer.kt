@@ -140,7 +140,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
     fun arm(enabled: Boolean) {
         if (enabled && !available) {
-            onNotice(NO_TEXT_NOTICE)
+            onNotice(if (pages.unreadable) UNREADABLE_NOTICE else NO_TEXT_NOTICE)
             armed = false
             return
         }
@@ -616,6 +616,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         private const val HANDLE_HIT_DP = 28f
         private const val WORD_BOX_LIMIT = 600
         const val FULL_NOTICE = "In einer Notiz sind höchstens 300 Markierungen möglich. Entferne zuerst einige."
+        const val UNREADABLE_NOTICE = "Das PDF konnte nicht gelesen werden."
         const val NO_TEXT_NOTICE = "Auf diesem Gerät fehlt die PDF-Textfunktion (Android 15 oder das Systemupdate mit der PDF-Erweiterung). Markiere mit dem Textmarker."
     }
 }

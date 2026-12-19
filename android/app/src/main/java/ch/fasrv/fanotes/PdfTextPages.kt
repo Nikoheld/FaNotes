@@ -49,6 +49,9 @@ internal class PdfTextPages(private val tempDir: () -> File) {
     /** Called on the main thread once a PDF is open, so pending geometry can be asked for again. */
     var onOpened: () -> Unit = {}
 
+    /** The device can read PDF text, but not this PDF: it is empty or damaged, or the password is wrong. */
+    val unreadable: Boolean get() = failed && PdfTextLayer.api() != PdfTextApi.NONE
+
     /** The API this device offers; [PdfTextApi.NONE] when there is no on-page text here. */
     val api: PdfTextApi get() = if (failed) PdfTextApi.NONE else PdfTextLayer.api()
 
