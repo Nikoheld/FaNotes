@@ -11,6 +11,9 @@ on:
       - 'fanotes/src/lib/pdfMarkEdit.ts'
       - 'fanotes/src/lib/pdfMarkGeometry.ts'
       - 'fanotes/src/lib/pdfMarkErase.ts'
+      - 'fanotes/src/lib/pdfMarkLayer.ts'
+      - 'fanotes/src/lib/pdfMarkPaint.ts'
+      - 'fanotes/src/lib/pdfCamera.ts'
       - 'fanotes/src/lib/pdfTextSelection.ts'
       - 'fanotes/src/components/PdfNoteView.tsx'
       - 'fanotes/src/components/usePdfMarkTools.tsx'
@@ -18,6 +21,8 @@ on:
       - 'fanotes/src/siteViewer/**'
       - 'fanotes/scripts/check-pdf-mark-exact.mjs'
       - 'fanotes/scripts/check-pdf-mark-exact-electron.mjs'
+      - 'fanotes/scripts/check-pdf-mark-look-electron.mjs'
+      - 'fanotes/scripts/lib/png-pixels.mjs'
       - 'fanotes/scripts/lib/pdf-mark-*.mjs'
       - 'fanotes/scripts/fixtures/pdf-marks/**'
       - '.github/workflows/pdf-text-marks.yml'
@@ -67,4 +72,6 @@ jobs:
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Desktop app (real mouse drags)
-        run: npm run check:pdf-mark-exact-electron
+        run: |
+          npm run check:pdf-mark-exact-electron
+          npm run check:pdf-mark-look-electron

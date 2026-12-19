@@ -87,3 +87,13 @@ export const pdfPageTopScrollTop = (
   page: { top: number },
   gutter = PDF_FIT_GUTTER,
 ) => Math.max(0, Math.round((scroller.scrollTop + page.top - scrollerTop - gutter) * 100) / 100)
+
+/** The scroll offset itself, or the one that closes empty room between the view's top and the first page. */
+export const pdfScrollTopWithoutGap = (
+  scroller: { scrollTop: number },
+  scrollerTop: number,
+  firstPage: { top: number; height: number },
+  gutter = PDF_FIT_GUTTER,
+) => (firstPage.height > 0 && firstPage.top - scrollerTop > gutter + 1
+  ? pdfPageTopScrollTop(scroller, scrollerTop, firstPage, gutter)
+  : scroller.scrollTop)

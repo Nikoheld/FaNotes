@@ -228,6 +228,15 @@ await test('annotated PDF note: original pages and text stay, ink lands on the m
   assert.ok(two.stroke >= 1, 'ink on page 2')
   assert.equal(one.stroke, 0, 'no ink on page 1')
   assert.ok(one.fill >= 1, 'highlight fill on page 1')
+  // The highlight multiplies with light paper; on a dark page it is screened, so white letters stay white.
+  const blends = async (file) => {
+    const states = (await pdfLib.PDFDocument.load(file)).getPage(0).node.Resources().lookup(pdfLib.PDFName.of('ExtGState'), pdfLib.PDFDict)
+    return states.keys().map((key) => String(states.lookup(key, pdfLib.PDFDict).get(pdfLib.PDFName.of('BM')))).filter((name) => name !== 'undefined')
+  }
+  assert.deepEqual(await blends(bytes), ['/Multiply'])
+  const darkTones = async () => ({ width: 2, height: 2, luma: new Uint8Array(4).fill(20) })
+  assert.deepEqual(await blends(await exportAnnotatedPdfNote({ original, snapshot, marks, pageText: pageText2, pageTones: darkTones, loadFont })), ['/Screen'])
+  assert.deepEqual(await blends(await exportAnnotatedPdfNote({ original, snapshot, marks, pageText: pageText2, pageTones: async () => { throw new Error('no canvas') }, loadFont })), ['/Multiply'], 'an unreadable page is taken as light')
   // Ink at the right place: the stroke's first point is 200 px below the top of page 2.
   const doc = await pdfLib.PDFDocument.load(bytes)
   assert.equal(doc.getPageCount(), 2)

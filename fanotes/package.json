@@ -138,6 +138,7 @@
     "check:pdf-important-marks": "node scripts/check-pdf-important-marks.mjs",
     "check:pdf-mark-exact": "node scripts/check-pdf-mark-exact.mjs",
     "check:pdf-mark-exact-electron": "node scripts/check-pdf-mark-exact-electron.mjs",
+    "check:pdf-mark-look-electron": "node scripts/check-pdf-mark-look-electron.mjs",
     "check:note-popout": "node scripts/check-note-popout.mjs",
     "check:note-popout-electron": "node scripts/check-note-popout-electron.mjs",
     "check:profile": "node scripts/check-profile.mjs",
