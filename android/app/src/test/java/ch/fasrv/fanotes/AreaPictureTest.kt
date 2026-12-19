@@ -182,34 +182,70 @@ class AreaPictureTest {
         assertTrue("without the selection's frame, difference $off", off < 8.0)
     }
 
-    @Test fun aPdfPageIsRenderedForThePictureAndSitsWhereTheWindowShowsIt() {
-        val source = object : PdfPageSource {
-            val widths = java.util.Collections.synchronizedList(ArrayList<Int>())
-            override fun render(index: Int, width: Int, obtain: (Int, Int) -> Bitmap?): Bitmap? {
-                widths += width
-                val bitmap = obtain(width, (width * 842L / 595L).toInt()) ?: return null
-                bitmap.eraseColor(Color.WHITE)
-                // "Print": thin bars all over the page, so a page shifted by a few pixels is noticed.
-                val paint = Paint().apply { color = Color.BLACK }
-                val unit = width / 100f
-                for (row in 0 until 60) for (word in 0 until 9) canvas(bitmap).drawRect((6 + word * 10) * unit, (5 + row * 2.2f) * unit, (12 + word * 10 + row % 3) * unit, (6 + row * 2.2f) * unit, paint)
-                return bitmap
-            }
-            private fun canvas(bitmap: Bitmap) = Canvas(bitmap)
-            override fun close() = Unit
+    /** A "printed" page: thin bars all over it, so a page shifted by a few pixels is noticed. [draws] false: that width fails. */
+    private class PrintedPage(private val draws: (Int) -> Boolean = { true }) : PdfPageSource {
+        val widths: MutableList<Int> = java.util.Collections.synchronizedList(ArrayList<Int>())
+        override fun render(index: Int, width: Int, obtain: (Int, Int) -> Bitmap?): Bitmap? {
+            widths += width
+            if (!draws(width)) return null
+            val bitmap = obtain(width, (width * 842L / 595L).toInt()) ?: return null
+            bitmap.eraseColor(Color.WHITE)
+            val canvas = Canvas(bitmap)
+            val paint = Paint().apply { color = Color.BLACK }
+            val unit = width / 100f
+            for (row in 0 until 60) for (word in 0 until 9) canvas.drawRect((6 + word * 10) * unit, (5 + row * 2.2f) * unit, (12 + word * 10 + row % 3) * unit, (6 + row * 2.2f) * unit, paint)
+            return bitmap
         }
+        override fun close() = Unit
+    }
+
+    /** A note on the PDF page of [source], drawn until the window shows the page at least [shownFrom] px wide. */
+    private fun pdfSetup(source: PdfPageSource, shownFrom: Int): Pair<Setup, PdfPageStore> {
         val store = PdfPageStore(source, listOf(842.0 / 595.0), 64L shl 20)
         val setup = setup(style = "blank") { page ->
             page.ink.backdrop = listOf(BackdropSlice(topPagePx = 18f, heightPagePx = 820f * 842f / 595f, widthPagePx = 820f, bitmap = null, page = 1, leftPagePx = 40f, pdf = store))
         }
-        screen(setup)
-        val until = System.currentTimeMillis() + 10_000
-        while (store.bitmap(0) == null) { assertTrue("the page is drawn", System.currentTimeMillis() < until); screen(setup); shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        val until = System.currentTimeMillis() + 20_000
+        while (true) {
+            screen(setup)
+            if ((store.bitmap(0)?.width ?: 0) >= shownFrom) return setup to store
+            assertTrue("the page is drawn", System.currentTimeMillis() < until)
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+    }
+
+    // The window first shows a page as a rough placeholder; compare with it only once the sharp page is there.
+    private val sharp = 800
+
+    @Test fun aPdfPageIsRenderedForThePictureAndSitsWhereTheWindowShowsIt() {
+        val source = PrintedPage()
+        val (setup, store) = pdfSetup(source, sharp)
         source.widths.clear()
         val image = check("pdf", setup, tolerance = 14.0)
         assertTrue("the print is in the picture", count(image) { Color.red(it) < 60 && Color.blue(it) < 60 } > image.width * image.height / 12)
         assertTrue("rendered again, wider than the window: ${source.widths}", source.widths.any { it > width })
         store.close()
+    }
+
+    @Test fun whileTheWindowShowsARoughPageThePictureIsStillTheSharpPage() {
+        val (good, goodStore) = pdfSetup(PrintedPage(), sharp)
+        val window = screen(good)
+        val area = boxOf(window, isRed)
+        // The sharp page of the window never arrives here: only the placeholder and the page for the picture are drawn.
+        val (rough, roughStore) = pdfSetup(PrintedPage { it < 400 || it > width + 200 }, 1)
+        val shown = screen(rough)
+        assertTrue("the window shows the placeholder", roughStore.bitmap(0)!!.width < 400)
+        assertEquals("the ink is at the same place", area, boxOf(shown, isRed))
+        drag(rough, area)
+        val image = sent(waitPicture(rough))
+        val off = difference(image, window, area)
+        assertTrue("the picture is the sharp page at the same place, difference $off", off < 14.0)
+        val blurred = difference(image, shown, area)
+        assertTrue("which the rough window does not show yet, difference $blurred", blurred > 20.0)
+        println("area picture: sharp window $off, rough window $blurred")
+        goodStore.close()
+        roughStore.close()
     }
 
     @Test fun aTapAndASecondFingerSelectNothingAndEscapeEnds() {
