@@ -107,7 +107,8 @@ export function useNoteInsert(app: NoteInsertApp): {
     let calm = 0
     await until(() => {
       const paper = appRef.current.paperRef.current
-      const loading = Boolean(paper?.querySelector('.worksheet-skeleton, .pdf-note-status')) || Boolean(appRef.current.boardRef.current && !appRef.current.boardRef.current.historyDepth())
+      // Blocks without `has-worksheet` on the sheet stand lower for a moment (styles.css: the writing room below the text).
+      const loading = Boolean(paper?.querySelector('.worksheet-skeleton, .pdf-note-status')) || Boolean(paper?.querySelector('.worksheet-layer') && !paper.classList.contains('has-worksheet')) || Boolean(appRef.current.boardRef.current && !appRef.current.boardRef.current.historyDepth())
       const now = `${paper?.offsetHeight}:${paper?.offsetWidth}:${paper?.querySelectorAll('.worksheet-layer, .note-text-field').length}`
       calm = !loading && now === last ? calm + 1 : 0
       last = now
@@ -218,14 +219,17 @@ export function useNoteInsert(app: NoteInsertApp): {
     const { anchor } = result.info
     if (anchor?.kind === 'flow') await until(() => Boolean(appRef.current.paperRef.current?.querySelector(`.worksheet-layer[data-worksheet-id="${CSS.escape(anchor.id)}"]`)), 5_000)
     await settled()
-    const paper = appRef.current.paperRef.current
-    const real = paper && anchor && appRef.current.path === target.path ? measureAnchor(paper, anchor) : null
-    if (anchor && real !== null && Math.abs(real - anchor.y) > 0.5) {
-      const answer = await window.fanotes.noteInsert!.adjust(result.stepId, real - anchor.y)
-      if (answer.ok && await appRef.current.save()) {
-        await appRef.current.show(target.path, answer.value.text)
-        await settled()
-      }
+    // Measured again after a correction: a sheet that was still moving the first time is put right by the second.
+    let planned = anchor?.y ?? 0
+    for (let round = 0; anchor && round < 3; round += 1) {
+      const paper = appRef.current.paperRef.current
+      const real = paper && appRef.current.path === target.path ? measureAnchor(paper, anchor) : null
+      if (real === null || Math.abs(real - planned) <= 0.5) break
+      const answer = await window.fanotes.noteInsert!.adjust(result.stepId, real - planned)
+      if (!answer.ok || !await appRef.current.save()) break
+      planned = real
+      await appRef.current.show(target.path, answer.value.text)
+      await settled()
     }
     if (anchor?.kind === 'text' && !appRef.current.inkOpen) appRef.current.editorRef.current?.showLine(result.text.slice(0, anchor.offset).split('\n').length)
   }, [settled])
