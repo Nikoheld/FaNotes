@@ -98,6 +98,9 @@ let failure = null
 try {
   // ── 0. A short note has the same table ────────────────────────────────────────────────────────
   await app.openNote('Kurz', 0)
+  // It opens with the caret in front of the table, which shows the source; the table is drawn once the caret is elsewhere.
+  await page.locator('.markdown-editor .cm-line').first().click()
+  await page.keyboard.press('Control+End')
   await page.locator('.markdown-editor td').first().click()
   await page.keyboard.type('X')
   await sleep(2500)

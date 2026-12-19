@@ -1278,10 +1278,10 @@ const enterTableByArrow = (direction: 1 | -1) => (view: EditorView) => {
   return focusTableCell(view, block.from, direction === 1 ? 0 : 'last', 0)
 }
 
-/** Embedded editors only: true from opening on a table cell until the selection is set again. */
 /** True in the editor of a text box. */
 const embeddedFacet = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) })
 
+/** Embedded editors only: true from opening on a table cell until the selection is set again. */
 const tableEntryField = StateField.define<boolean>({
   create: () => false,
   update: (value, transaction) => value && !transaction.selection,

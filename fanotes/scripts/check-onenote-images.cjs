@@ -66,8 +66,10 @@ void (async () => {
     assert.match(editor, /class ImageWidget extends WidgetType/u)
     // The widget reads through readVaultImageUrl (since #1457), which tries every imageCandidates() path.
     assert.match(editor, /readVaultImageUrl\(this\.source, this\.notePath\)/u)
-    assert.match(editor, /imageCandidates\(relative, notePath\)/u)
-    assert.match(editor, /readAssetDataUrl\(candidate\)/u)
+    const images = await fsp.readFile(path.join(__dirname, '..', 'src', 'lib', 'vaultImages.ts'), 'utf8')
+    assert.match(editor, /import \{[^}]*\breadVaultImageUrl\b[^}]*\} from '\.\.\/lib\/vaultImages'/u)
+    assert.match(images, /imageCandidates\(relative, notePath\)/u)
+    assert.match(images, /readAssetDataUrl\(candidate\)/u)
     const pattern = /^\s*!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/u
     assert.ok(pattern.test(references[0][0]))
   } finally {

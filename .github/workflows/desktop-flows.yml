@@ -21,6 +21,8 @@ on:
       - 'fanotes/scripts/check-section-shrink-drag-electron.mjs'
       - 'fanotes/scripts/check-section-pictures-electron.mjs'
       - 'fanotes/scripts/check-section-text-fields-electron.mjs'
+      - 'fanotes/scripts/check-text-box-*.mjs'
+      - 'fanotes/scripts/lib/text-box-app.mjs'
       - 'fanotes/scripts/check-section-width-devices-electron.mjs'
       - 'fanotes/scripts/check-sync-stop-desktop.mjs'
       - 'fanotes/scripts/check-sync-arrival-desktop.mjs'

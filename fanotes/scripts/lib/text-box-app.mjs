@@ -1,6 +1,7 @@
 // Shared harness for the text-box checks that drive the real desktop app (Electron under Xvfb) over CDP with a synthetic vault:
 // handwriting notes (.famd) with text boxes, restart, stored boxes read back from disk. Needs a built renderer (`vite build`),
 // xvfb-run and playwright-core (PLAYWRIGHT_CORE). Returns null (with a message) when one of them is missing.
+import './test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
