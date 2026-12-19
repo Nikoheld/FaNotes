@@ -15,10 +15,12 @@ import { boxWithKeyboard, openBoxText } from './lib/text-box-keyboard.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
+  // Worktrees share node_modules/.vite; a server of another one can make this page fail to load. FANOTES_VITE_CACHE=<dir> gives a private cache.
+  ...(process.env.FANOTES_VITE_CACHE ? { cacheDir: process.env.FANOTES_VITE_CACHE } : {}),
   root,
   appType: 'spa',
   logLevel: 'error',
-  server: { host: '127.0.0.1', port: 0, fs: { strict: false } },
+  server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 0), fs: { strict: false } },
 })
 await server.listen()
 
@@ -255,7 +257,7 @@ try {
   assert.equal(exported.raw, false, 'the export never shows the raw Markdown')
   assert.equal(exported.view, 'block')
   assert.equal(exported.h1, 'Titel')
-  assert.equal(exported.strong, '700')
+  assert.equal(exported.strong, '750', 'bold has the weight of bold in a note')
   assert.equal(exported.bullet, 'disc')
   assert.equal(exported.task, 'none')
 

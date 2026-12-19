@@ -14,6 +14,8 @@ import { enterBox } from './lib/text-box-keyboard.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
+  // Worktrees share node_modules/.vite; a server of another one can make this page fail to load. FANOTES_VITE_CACHE=<dir> gives a private cache.
+  ...(process.env.FANOTES_VITE_CACHE ? { cacheDir: process.env.FANOTES_VITE_CACHE } : {}),
   root,
   appType: 'spa',
   logLevel: 'error',
@@ -666,6 +668,23 @@ try {
     return event.defaultPrevented
   })
   assert.equal(await idleGuard(), false, 'nothing unsaved: closing the tab does not ask')
+  // The pause after typing (650 ms) never ends here, so only hiding the page can have saved the box, however slow the computer is.
+  await page.evaluate(() => {
+    const real = window.setTimeout
+    window.__heldPauses = 0
+    window.__realSetTimeout = real
+    window.setTimeout = (run, ms, ...rest) => {
+      if (ms === 650) window.__heldPauses += 1
+      return real(run, ms === 650 ? 600_000 : ms, ...rest)
+    }
+  })
+  const storedEndsWith = async (end) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await storedBoxes()).some((item) => item.text.endsWith(end))) return true
+      await settle(50)
+    }
+    return false
+  }
   await openBox('[data-note-text-field]')
   await page.keyboard.press('Control+End')
   await page.keyboard.type(' +x')
@@ -674,13 +693,12 @@ try {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
     document.dispatchEvent(new Event('visibilitychange'))
   })
-  await settle(250)
-  assert.ok((await storedBoxes()).some((item) => item.text.endsWith(' +x')), 'hiding the page saves the box without waiting for the pause')
+  assert.ok(await storedEndsWith(' +x'), 'hiding the page saves the box without waiting for the pause')
   await page.evaluate(() => { delete document.visibilityState })
   await page.keyboard.type('!')
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
-  await settle(250)
-  assert.ok((await storedBoxes()).some((item) => item.text.endsWith(' +x!')), 'pagehide saves the box too')
+  assert.ok(await storedEndsWith(' +x!'), 'pagehide saves the box too')
+  assert.ok(await page.evaluate(() => { window.setTimeout = window.__realSetTimeout; return window.__heldPauses > 0 }), 'the pause after typing was held back')
   await page.evaluate(() => window.dispatchEvent(new Event('pageshow'))) // the synthetic pagehide above did not really leave the page
   await settle(1200)
   assert.equal(await idleGuard(), false, 'once saved the tab closes without asking')

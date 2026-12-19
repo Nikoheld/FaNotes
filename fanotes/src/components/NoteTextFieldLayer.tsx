@@ -1142,7 +1142,7 @@ export function NoteTextFieldLayer({
             <textarea
               key="text"
               data-note-text-field={field.id}
-              data-snapshot={empty || editing ? undefined : 'hide'}
+              data-snapshot={empty ? undefined : 'hide'}
               value={field.text}
               rows={1}
               maxLength={NOTE_TEXT_FIELD_MAX_CHARS}
