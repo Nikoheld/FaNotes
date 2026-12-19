@@ -1020,6 +1020,8 @@ have none. With sync, a cycle runs right before, and none during a batch. The pe
 account: it is asked again, with the list of shares, once the sync is quiet and right before each batch. The batch names
 its vault, and main refuses it when another one is open. The shares are asked for whenever somebody is signed in, also
 with the sync off; with an unknown list nothing is imported, and it is asked for again after 16 s, 32 s, ....
+The sync stands still during a batch, so the list is only read there (no share is synced), for at most 10 s; a list
+read in the last 10 s counts unless a share changed.
 
 **One note.** Read whole, twice looked at (same size and time) → backup → archive written under a new name → read back,
 every entry against the hash of its original → log line → originals removed, all or none: hashed in place, renamed into
@@ -1035,16 +1037,18 @@ run finishes what was cut short.
   then `X (PDF 2).fanote`. `X.famd` belongs to the Markdown it mirrors, else to the PDF, else to the Markdown.
 - Old files whose content an archive of this note holds already (also with other line endings, or a `.famd` that
   differs only in `updatedAt`/`pageStats`): no new archive, they are only removed.
-- A note with a labelled name has a new path (`X.pdf` is now `X (PDF).pdf`): open tabs, history, pins and tags follow as
-  with a rename. Links in other notes do not, also as with a rename.
+- A note with a labelled name has a new path (`X.pdf` is now `X (PDF).pdf`): open tabs, history, colour, pins and tags follow
+  as with a rename, but only those of its own files: an `X.famd` that belongs to the Markdown keeps its history. Links in
+  other notes do not follow, also as with a rename.
 - Other content beside an archive of the same kind: `X (Konflikt alte Datei <hash> <YYYY-MM-DD HH-MM>).fanote`. The hash
   is the first 8 hex digits over the old files (sorted `entry NUL sha256 LF`), the date is the archive's `created` in UTC.
 
 **Left as they are:** shares and `Mit mir geteilt` (never listed); notes that are open, written in the last 15 s,
 changing or locked, or that miss a part the sync could not bring (tried again after 16 s, 32 s, ..., then with the next
 trigger); notes in an unreachable linked folder; notes the user converted back (until asked); and,
-named once and listed in Settings: damaged or empty files (an empty `.md` counts unless its `.famd` has no text
-either), incomplete PDFs (no end mark), unreadable files, projects with links or unreadable folders, read-only folders, notes above the size limit, file names an archive cannot hold.
+named once and listed in Settings: damaged files (also an empty `.md` whose `.famd` has text: it lost its own), incomplete PDFs (no end mark), unreadable files, projects with links or unreadable folders, read-only folders,
+notes above the size limit, file names an archive cannot hold. An empty `.md` is listed as empty, without a notice, and
+is imported once something is in it.
 
 **What the user sees.** The sidebar and open notes are read again first, then one notice of at most two short sentences
 appears. It stays until it is closed when there is something to look at: "Konflikt" versions and notes that stay old.

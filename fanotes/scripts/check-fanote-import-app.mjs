@@ -48,7 +48,10 @@ const record = (page) => page.evaluate(() => {
 const toasts = (page) => page.evaluate(() => window.__toasts)
 const importToast = (page) => until(async () => (await toasts(page)).find((item) => /ältere Notiz|alte Kopie/u.test(item.text)) ?? null, 'the import notice', 90_000, 200)
 
+/** `node check-fanote-import-app.mjs tabs` runs one part. */
+const only = process.argv[2] || null
 const run = async (name, settings, body) => {
+  if (only && name !== only) return
   const profile = createProfile(`fanotes-import-app-${name}-`, settings)
   const state = { app: null, browser: null, page: null, profile, put: writer(profile) }
   state.start = async () => {
@@ -78,7 +81,7 @@ for (const theme of ['light', 'dark']) {
     state.put('Biologie/Leer.fanote', await archive('Leer', '# Leer\n\nneu\n'))
     state.put('Biologie/Leer.md', '')
     const notice = await importToast(page)
-    ok(`${theme}: the notice is two short sentences`, notice.text === '4 ältere Notizen übernommen. 3 brauchen einen Blick.', notice.text)
+    ok(`${theme}: the notice is two short sentences`, notice.text === '4 ältere Notizen übernommen. 2 brauchen einen Blick.', notice.text)
     const names = notice.rows.map(([, label]) => label)
     ok(`${theme}: no .fanote name in the sidebar when the notice appears`, notice.rows.length > 0 && names.every((label) => !/\.fanote/iu.test(label)), JSON.stringify(names))
     ok(`${theme}: every note is there once, the Konflikt version under its own name, the old file marked as one`,
@@ -98,7 +101,9 @@ for (const theme of ['light', 'dark']) {
     const list = page.locator('.fanote-format-devices', { hasText: 'brauchen einen Blick' }).first()
     await list.waitFor({ state: 'visible', timeout: 15_000 })
     const text = await list.innerText()
-    ok(`${theme}: Settings lists all three with the reason`, /Zelle \(Konflikt .+\nAlte Fassung einer Notiz/u.test(text) && /Kraft\.famd\nBleibt im alten Format/u.test(text) && /Leer\.md\nBleibt im alten Format/u.test(text) && await list.locator('li').count() === 3, text)
+    ok(`${theme}: Settings lists both with the reason`, /Zelle \(Konflikt .+\nAlte Fassung einer Notiz/u.test(text) && /Kraft\.famd\nBleibt im alten Format/u.test(text) && await list.locator('li').count() === 2, text)
+    const empty = await page.locator('.fanote-format-devices', { hasText: 'noch leer' }).first().innerText().catch(() => '')
+    ok(`${theme}: and the empty note by itself, in plain words`, /Leer\.md\nDie Notiz ist leer\. Sie wird umgewandelt, sobald etwas darin steht\./u.test(empty), empty)
     ok(`${theme}: the folder of the originals opens from there`, await page.locator('.fanote-format-backups button', { hasText: 'Ordner öffnen' }).count() === 1)
     await sleep(400)
     await shot(page, `settings-${theme}`)
@@ -116,6 +121,12 @@ await run('tabs', { experimentalFanoteFormat: false }, async (state) => {
   await quit(state.app, page)
   await stop(state.app, state.browser).catch(() => undefined)
   state.put('Reise/Plan.md', '# Plan\n\nText\n')
+  state.put('Reise/Plan.famd', '# Plan\n\nText\n')
+  // What is kept by path: the history of all three files, and the colour of the PDF.
+  const history = (await import('../electron/note-history.cjs')).default
+  for (const name of ['Plan.md', 'Plan.famd', 'Plan.pdf']) await history.recordNoteHistorySnapshot(state.profile.vault, `Reise/${name}`, 'früher\n', { force: true })
+  const colors = path.join(state.profile.vault, '.fanotes', 'file-colors.json')
+  fs.writeFileSync(colors, JSON.stringify({ version: 1, colors: { 'Reise/Plan.pdf': '#ff0000' } }))
   const config = path.join(state.profile.userData, 'config.json')
   const value = JSON.parse(fs.readFileSync(config, 'utf8'))
   value.settings.experimentalFanoteFormat = true
@@ -123,6 +134,11 @@ await run('tabs', { experimentalFanoteFormat: false }, async (state) => {
   page = await state.start()
   const followed = await until(async () => { const open = await tabs(); return open.includes('Reise/Plan (PDF).pdf') && !open.includes('Reise/Plan.pdf') }, 'the tab under its new name', 60_000, 300).catch(() => false)
   ok('tabs: the tab of Plan.pdf follows to Plan (PDF).pdf', Boolean(followed), JSON.stringify(await tabs()))
+  const kept = []
+  for (const name of ['Plan.md', 'Plan.famd', 'Plan.pdf', 'Plan (PDF).pdf', 'Plan (PDF).famd']) if ((await history.historyFoldersFor(state.profile.vault, `Reise/${name}`)).length) kept.push(name)
+  ok('tabs: the history of the PDF follows, that of Plan.famd stays with the text note', kept.join() === 'Plan.md,Plan.famd,Plan (PDF).pdf', kept.join())
+  const color = await until(() => { const text = fs.readFileSync(colors, 'utf8'); return text.includes('Plan (PDF).pdf') && !text.includes('Reise/Plan.pdf') }, 'the colour', 10_000).catch(() => false)
+  ok('tabs: its colour follows', Boolean(color), fs.readFileSync(colors, 'utf8'))
 })
 
 const bad = failed()

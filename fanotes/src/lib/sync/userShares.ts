@@ -72,6 +72,9 @@ export type UserShareHooks = {
 
 const LOCAL_DEBOUNCE_MS = 1_500
 const SAFETY_REFRESH_MS = 90_000
+/** `sharedRoots`: how long the server may take, and how long its answer counts. */
+const ROOTS_TIMEOUT_MS = 10_000
+const ROOTS_FRESH_MS = 10_000
 /** How often an open list of shares asks the server while the push channel is down. */
 const WATCH_POLL_MS = 5_000
 const RECONNECT_MIN_MS = 1_000
@@ -442,6 +445,7 @@ export class UserShareManager {
   // ── Refresh ─────────────────────────────────────────────────────────────
 
   refresh(): Promise<void> {
+    this.forgetRoots()
     if (this.refreshing) {
       this.refreshAgain = true
       return this.refreshing
@@ -511,9 +515,6 @@ export class UserShareManager {
     }
   }
 
-  /** Counts the listings the server answered and this account took over. */
-  private listings = 0
-
   private async doRefresh() {
     const session = this.session
     if (!session || !this.identity) return
@@ -537,7 +538,6 @@ export class UserShareManager {
       this.opened = next
       const views = [...next.values()].map((entry) => entry.view)
       this.set({ shares: views, blocked: listing.blocked.map((entry) => entry.username), error: null })
-      this.listings += 1
 
       // Shares that disappeared or ended: drop the local copy now.
       const removedFiles: string[] = []
@@ -1099,6 +1099,7 @@ export class UserShareManager {
     const shareKey = newShareKey()
     const keys = await deriveShareKeys(shareKey)
     const name = options.kind === 'note' ? stripNoteExtension(basename(options.path)) : basename(options.path)
+    this.forgetRoots()
     const created = await this.api.createShare(session, {
       recipient: recipient.username,
       kind: options.kind,
@@ -1107,6 +1108,7 @@ export class UserShareManager {
       ownerKeyWrap: await wrapShareKey(shareKey, identity.publicKey),
       nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path }),
     })
+    this.forgetRoots()
     shareKey.fill(0)
     // Left over when this fails: the old entry stays in the list and can be removed there.
     if (options.replaces) await this.api.removeShare(session, options.replaces).catch(() => undefined)
@@ -1175,29 +1177,58 @@ export class UserShareManager {
     return rels.length ? this.pathFor(local.localRoot, rels[0]) : null
   }
 
+  /** The last answer of `sharedRoots`, and a count that goes up whenever a share may have changed. */
+  private roots: { at: number; generation: number; vaultId: string | null; paths: string[] } | null = null
+  private rootsEpoch = 0
+  private forgetRoots() {
+    this.roots = null
+    this.rootsEpoch += 1
+  }
+
   /**
-   * The vault paths that take part in a share (the owner's shared notes and folders, received shares), fresh from the
-   * server. Null when that is not known for sure (not loaded, a share this device cannot open): the .fanote
-   * conversion then waits, because a shared note must stay in the legacy format (docs/FANOTE_FORMAT.md 9).
+   * The vault paths that take part in a share (the owner's shared notes and folders, received shares), as the server
+   * knows them. Null when that is not known for sure (not loaded, no answer within 10 s, a share this device cannot
+   * open): nothing is converted or imported then, because a shared note must stay in the legacy format
+   * (docs/FANOTE_FORMAT.md 9). Only the listing: the sync can stand still for it, so no share is synced here. An
+   * answer counts for 10 s, unless this app changed a share or heard of a change.
    */
   async sharedRoots(): Promise<string[] | null> {
     if (!this.session) return this.engine.getSession() ? null : []
     // This account and this vault: both change here and in the engine one after the other. Without a username there are no shares.
     const current = () => Boolean(this.session) && this.session?.accountId === this.engine.getSession()?.accountId
       && (!this.identity || this.vaultId === this.engine.getState().vaultId)
-    if (!current()) return null
-    const before = this.listings
-    await this.refresh()
-    // No answer (offline, signed out meanwhile, another account or vault): the old list says nothing about now.
-    if (this.snapshot.error || !current() || (this.identity && this.listings === before)) return null
-    const roots: string[] = []
-    for (const share of this.snapshot.shares) {
-      if (share.role === 'owner') {
-        if (!share.sourcePath) return null
-        roots.push(share.sourcePath)
-      } else if (share.localRoot) roots.push(share.localRoot)
+    if (!current() || this.startFailed) return null
+    if (!this.identity) return this.snapshot.error ? null : []
+    // Where the received shares are in this vault; not read yet right after the start.
+    if (this.persisted?.accountId !== this.session.accountId) return null
+    if (this.roots && this.roots.generation === this.generation && this.roots.vaultId === this.vaultId && Date.now() - this.roots.at < ROOTS_FRESH_MS) return this.roots.paths
+    // Asked once more when a share changed while the answer was on its way.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { generation, rootsEpoch } = this
+      const paths = await this.listRoots(this.session).catch(() => null)
+      if (!paths || generation !== this.generation || !current()) return null
+      if (rootsEpoch !== this.rootsEpoch) continue
+      this.roots = { at: Date.now(), generation, vaultId: this.vaultId, paths }
+      return paths
     }
-    return roots
+    return null
+  }
+
+  private async listRoots(session: SyncSession): Promise<string[] | null> {
+    const listing = await this.api.listShares(session, { timeoutMs: ROOTS_TIMEOUT_MS })
+    const paths: string[] = []
+    for (const raw of [...listing.outgoing, ...listing.incoming]) {
+      if (raw.role === 'owner') {
+        const { sourcePath } = (await this.open(raw)).view
+        if (!sourcePath) return null
+        paths.push(sourcePath)
+      } else {
+        // Not stored here yet: it will be under "Mit mir geteilt", which is never imported.
+        const localRoot = this.persisted?.shares[raw.id]?.localRoot
+        if (localRoot) paths.push(localRoot)
+      }
+    }
+    return paths
   }
 
   /** The shares of one vault path, for the share dialog. */

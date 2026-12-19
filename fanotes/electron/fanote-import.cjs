@@ -583,7 +583,9 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *   withNoteLock(paths, op)       runs `op` while nobody else of this program writes these paths
  *   isCurrentVault(root)          -> boolean, before every note: false stops the run (the app opened another vault)
  *   onWriting(root, paths)        before an archive appears in the vault: its name and the path the app shows it under
- *   onRenamed(root, from, to)     a note got another name (`X.pdf` beside `X.md`: `X (PDF).pdf`): what is kept by path follows
+ *   onRenamed(root, moves)        a note got another name (`X.pdf` beside `X.md`: `X (PDF).pdf`): what is kept by path
+ *                                 follows. `moves`: [{ from, to }], the note first, then its .famd, only if it is this
+ *                                 note's own: beside `X.md` the `X.famd` belongs to the text note and stays
  *   beforeRun(root)               first step of a run that may work on this vault, with the vault held
  *   onImported(root, result)      after a run that imported something or left something
  *   backupFolder(root)            -> absolute folder of the originals (default `.fanotes/legacy-backup` in the vault)
@@ -745,8 +747,8 @@ const createImporter = (config = {}) => {
       text += `\n${body}`
       if (file.entry !== layout.ENTRY.noteMd) payloadWorksheets.push(...worksheetsOfFamd(body))
     }
-    // An empty .md says nothing by itself, or lost its text. Beside handwriting whose own text is empty too, it is right.
-    if (kind === 'markdown' && !files[0].bytes.length && !(files[1] && famdBodyIsEmpty(files[1].bytes))) return { problem: 'damaged' }
+    // An empty .md says nothing by itself; beside a .famd with text it lost its own. Beside handwriting without text it is right.
+    if (kind === 'markdown' && !files[0].bytes.length && !(files[1] && famdBodyIsEmpty(files[1].bytes))) return { problem: files[1] ? 'damaged' : 'empty' }
     const ids = markerIds(text, payloadWorksheets)
     // A part of this note is excluded by itself (the sync could not bring it yet): the note waits for it.
     const parts = new Set([...ids.worksheets, ...ids.ink])
@@ -1157,7 +1159,10 @@ const createImporter = (config = {}) => {
       const logical = layout.logicalPathFor(item.target, family.kind, item.legacyExtension)
       const reread = logical === family.main.path || target.conflict || target.covered ? await archiveOfPath(ctx, family, item).catch(() => null) : null
       const renamed = reread || target.conflict || !logical || logical === family.main.path ? null : { from: family.main.path, to: logical }
-      if (renamed) await Promise.resolve(cfg.onRenamed(ctx.root, renamed.from, renamed.to)).catch(() => {})
+      if (renamed) {
+        const own = family.famd && family.famd !== family.main ? [{ from: family.famd.path, to: renamed.to.replace(/\.[^./]+$/u, '.famd') }] : []
+        await Promise.resolve().then(() => cfg.onRenamed(ctx.root, [renamed, ...own])).catch(() => {})
+      }
       return { outcome: target.covered ? 'duplicate' : 'imported', conflict: Boolean(target.conflict), renamed, reread: target.covered || target.conflict ? reread : null }
     } catch (error) {
       // Another writer took the name between the look and the write.

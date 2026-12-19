@@ -3716,6 +3716,21 @@ async function relocateNoteWithCompanions(root, oldRelativePath, nextRelativePat
   }
 }
 
+/**
+ * The import gave a note another name: its history and its colour follow. Only the files in `moves`: unlike after a
+ * rename, the `.famd` of the same name can belong to the note beside it.
+ */
+async function followImportedNote(root, moves) {
+  const { relocateNoteHistory } = require('./note-history.cjs')
+  for (const { from, to } of moves) await relocateNoteHistory(root, from, to)
+  if (root !== currentVaultPath) return
+  try {
+    await mutateFileColors(root, currentVaultGeneration, (colors) => moves.map(({ from, to }) => retargetColorEntries(colors, from, to)).some(Boolean))
+  } catch (error) {
+    console.warn('Dokumentfarben konnten nach der Übernahme nicht verschoben werden:', error?.message ?? error)
+  }
+}
+
 /** Version history follows a renamed or moved note (and its `.famd`/prose companions) or every note of a folder. */
 async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDirectory) {
   try {
@@ -8773,7 +8788,7 @@ function registerIpcHandlers() {
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       isCurrentVault: (root) => root === currentVaultPath,
       onWriting: (root, paths) => importerFiles.add(root, paths),
-      onRenamed: (root, from, to) => relocateHistoryFor(root, from, to, false),
+      onRenamed: (root, moves) => followImportedNote(root, moves),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
       appVersion: app.getVersion(),

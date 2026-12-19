@@ -1401,7 +1401,7 @@ export type FanoteConvertHostApi = {
 }
 
 /** An old-format note that stays as it is, and why. */
-export type FanoteImportLeft = { path: string; reason: 'damaged' | 'incomplete' | 'unreadable' | 'too-large' | 'read-only' | 'unsupported-name' | 'no-name' | 'failed' | 'busy' | 'changed' | 'locked' | 'offline' | 'converted-back' }
+export type FanoteImportLeft = { path: string; reason: 'damaged' | 'empty' | 'incomplete' | 'unreadable' | 'too-large' | 'read-only' | 'unsupported-name' | 'no-name' | 'failed' | 'busy' | 'changed' | 'locked' | 'offline' | 'converted-back' }
 export type FanoteImportResult = {
   imported: number
   /** Of `imported`, those that stand beside their note as a "Konflikt" archive. */

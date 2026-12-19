@@ -6,7 +6,8 @@ import type { OldNotesImport } from './importClient'
 /** Why a note stays in the old format, in plain words. */
 export const leftReason = (reason: FanoteImportLeft['reason']): string => {
   switch (reason) {
-    case 'damaged': return uiText('Die Datei ist beschädigt oder leer.', 'The file is damaged or empty.')
+    case 'damaged': return uiText('Die Datei ist beschädigt.', 'The file is damaged.')
+    case 'empty': return uiText('Die Notiz ist leer. Sie wird umgewandelt, sobald etwas darin steht.', 'The note is empty. It is converted once something is in it.')
     case 'incomplete': return uiText('Die PDF-Datei ist nicht vollständig.', 'The PDF file is not complete.')
     case 'too-large': return uiText('Die Notiz ist zu groß.', 'The note is too large.')
     case 'read-only': return uiText('Der Ordner ist schreibgeschützt.', 'The folder is read-only.')

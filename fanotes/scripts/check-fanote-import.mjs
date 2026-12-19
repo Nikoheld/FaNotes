@@ -286,7 +286,7 @@ await test('damaged, empty, unreadable and too large notes stay byte for byte, a
   const result = await importAll(root, {}, { maxArchiveBytes: 50_000 })
   assert.deepEqual(leftOf(result), {
     'Kaputt.md': 'damaged', 'Alleinleer.famd': 'damaged', 'Nullen.famd': 'damaged', 'Leerpdf.pdf': 'damaged', 'Kein.pdf': 'damaged', 'Latin.md': 'damaged', 'Gross.md': 'too-large', 'Roman.story': 'damaged', 'Defekt.story': 'damaged',
-    // An empty companion belongs to a note of its stem: the Markdown of the same name stays with it.
+    // An empty companion belongs to a note of its stem: the Markdown of the same name stays with it. A .famd of 0 bytes is broken.
     'Leer.md': 'damaged',
   })
   const after = await snapshot(root)
@@ -466,16 +466,16 @@ await test('never beside the conversion: one run per vault, an unfinished conver
 await test('an empty .md stays and is listed; with handwriting that has no text either it is a whole note', async () => {
   const root = await empty({ 'Leer.md': '', 'Nur Tinte.md': '', 'Nur Tinte.famd': famdFor('', { ink: ink(3) }), 'Text weg.md': '', 'Text weg.famd': famdFor('hier stand etwas\n', { ink: ink(4) }) })
   const result = await importAll(root)
-  assert.deepEqual(leftOf(result), { 'Leer.md': 'damaged', 'Text weg.md': 'damaged' })
+  assert.deepEqual(leftOf(result), { 'Leer.md': 'empty', 'Text weg.md': 'damaged' })
   assert.deepEqual(await visible(root), ['Leer.md', 'Nur Tinte.fanote', 'Text weg.famd', 'Text weg.md'])
 })
 
 await test('the result names conflict versions, removed copies and notes that got another name', async () => {
   const moved = []
   const root = await empty({ 'X.md': 'x\n', 'X.pdf': fakePdf(300, 1), 'A.md': 'eins\n' })
-  const first = await importAll(root, { onRenamed: async (_root, from, to) => moved.push([from, to]) })
+  const first = await importAll(root, { onRenamed: async (_root, moves) => moved.push(...moves) })
   assert.deepEqual([first.imported, first.conflicts, first.duplicates, first.renamed], [3, 0, 0, [{ from: 'X.pdf', to: 'X (PDF).pdf' }]])
-  assert.deepEqual(moved, [['X.pdf', 'X (PDF).pdf']])
+  assert.deepEqual(moved, [{ from: 'X.pdf', to: 'X (PDF).pdf' }])
   await write(root, 'A.md', utf8('zwei\n'), 2)
   await write(root, 'X.md', utf8('x\n'), 2)
   const second = await importAll(root)
@@ -493,6 +493,41 @@ await test('the result names conflict versions, removed copies and notes that go
   assert.equal(removed, 2)
   await fsp.rm(at(root, conflict))
   assert.deepEqual(await told(), [[], 2])
+})
+
+await test('a shared note stays as it is, plain or converted: the share names its path in the old format', async () => {
+  const root = await empty({ 'X.md': 'alt\n', 'Plain.md': 'p\n', 'Plain.famd': famdFor('p\n', { ink: ink(2) }), 'Frei.md': 'f\n' })
+  await importAll(root, {}, { exclude: ['Plain.md', 'Frei.md'] })
+  await write(root, 'X.md', utf8('neu\n'), 2)
+  await write(root, 'X.pdf', fakePdf(300, 1), 2)
+  const shared = async () => Object.fromEntries(Object.entries(await snapshot(root)).filter(([file]) => /^(X|Plain)\./u.test(file)))
+  const before = await shared()
+  // X is shared as X.fanote: the app names it X.md, and that is the path in the share.
+  await importAll(root, {}, { exclude: ['X.md', 'Plain.md'] })
+  assert.deepEqual(await shared(), before)
+  assert.equal(Object.keys(before).length, 5)
+  assert.deepEqual(await visible(root), ['Frei.fanote', 'Plain.famd', 'Plain.md', 'X.fanote', 'X.md', 'X.pdf'])
+})
+
+await test('only what belongs to the renamed note moves along: the .famd beside X.md is the text note\'s', async () => {
+  const history = require('../electron/note-history.cjs')
+  const follow = { onRenamed: async (root, moves) => { for (const { from, to } of moves) await history.relocateNoteHistory(root, from, to) } }
+  const kept = async (root, names) => { const found = []; for (const name of names) if ((await history.historyFoldersFor(root, name)).length) found.push(name); return found }
+  const names = ['X.md', 'X.famd', 'X.pdf', 'X (PDF).pdf', 'X (PDF).famd']
+  const seed = async (root, list) => { for (const name of list) await history.recordNoteHistorySnapshot(root, name, 'früher\n', { force: true }) }
+  const shared = await empty({ 'X.md': 'x\n', 'X.famd': famdFor('x\n', { ink: ink(1) }), 'X.pdf': fakePdf(300, 1) })
+  await seed(shared, ['X.md', 'X.famd', 'X.pdf'])
+  assert.deepEqual(await kept(shared, names), ['X.md', 'X.famd', 'X.pdf'])
+  await importAll(shared, follow)
+  assert.deepEqual(await kept(shared, names), ['X.md', 'X.famd', 'X (PDF).pdf'])
+  // The PDF's own .famd: X.fanote is another kind of note already.
+  const own = await empty({ 'X.md': 'x\n' })
+  await importAll(own)
+  await write(own, 'X.pdf', fakePdf(300, 1), 2)
+  await write(own, 'X.famd', utf8(famdFor('', { ink: ink(1) })), 2)
+  await seed(own, ['X.famd', 'X.pdf'])
+  await importAll(own, follow)
+  assert.deepEqual(await kept(own, names), ['X (PDF).pdf', 'X (PDF).famd'])
 })
 
 await test('every archive is named before it appears, so the watcher can tell it from a file that came from outside', async () => {

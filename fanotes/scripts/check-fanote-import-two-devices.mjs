@@ -399,20 +399,77 @@ await test('a share list that is not loaded yet at the start: the import tries a
   assert.deepEqual(notes(A.root), ['X.md', 'Y.fanote'])
 })
 
-await test('the share list counts only when the server answered for the account and the vault that are open now', async () => {
+await test('the share list: for this account and vault only, one light request for many batches, asked again after a change', async () => {
   const { UserShareManager } = await vite.ssrLoadModule('/src/lib/sync/userShares.ts')
-  const ask = (own, current, refresh, vault = 'v') => {
-    const manager = Object.assign(Object.create(UserShareManager.prototype), { session: own, identity: {}, vaultId: 'v', listings: 0, snapshot: { error: null, shares: [{ role: 'owner', sourcePath: 'X.md' }] }, engine: { getSession: () => current, getState: () => ({ vaultId: vault }) } })
-    manager.refresh = async () => { if (refresh) manager.listings += 1 }
-    return manager.sharedRoots()
-  }
   const one = { accountId: 'eins' }
-  assert.deepEqual(await ask(one, one, true), ['X.md'])
-  assert.equal(await ask(one, one, false), null, 'no answer: signed out by the server, or another account meanwhile')
-  assert.equal(await ask(one, { accountId: 'zwei' }, true), null, 'the list of another account')
-  assert.equal(await ask(one, one, true, 'w'), null, 'the list of the vault that was open before: received shares have another place there')
-  assert.deepEqual(await ask(null, null, true), [])
-  assert.equal(await ask(null, one, true), null)
+  const make = ({ own = one, current = one, vault = 'v', answer = async () => {} } = {}) => {
+    const asked = []
+    const manager = new UserShareManager()
+    const raw = { id: 's', role: 'owner' }
+    Object.assign(manager, {
+      session: own, identity: {}, vaultId: 'v', persisted: { v: 1, accountId: 'eins', shares: { r: { cursor: 0, files: {}, localRoot: 'Mit mir geteilt/A/B' } } },
+      engine: { getSession: () => current, getState: () => ({ vaultId: vault }) },
+      api: { listShares: async (_session, options) => { asked.push(options); await answer(manager); return { outgoing: [raw], incoming: [{ id: 'r', role: 'recipient' }, { id: 'neu', role: 'recipient' }], blocked: [] } } },
+      open: async () => ({ view: { sourcePath: 'X.md' } }),
+      syncShare: () => assert.fail('no share is synced for the list'),
+      doRefresh: async () => {},
+    })
+    return { manager, asked }
+  }
+  const roots = ['X.md', 'Mit mir geteilt/A/B']
+  const many = make()
+  for (let batch = 0; batch < 100; batch += 1) assert.deepEqual(await many.manager.sharedRoots(), roots)
+  assert.equal(many.asked.length, 1, '5000 notes are not 100 requests')
+  assert.ok(many.asked[0].timeoutMs <= 10_000)
+  await many.manager.refresh() // a share changed here, or the server told of one
+  await many.manager.sharedRoots()
+  assert.equal(many.asked.length, 2)
+  const real = Date.now
+  try { Date.now = () => real() + 10_001; await many.manager.sharedRoots() } finally { Date.now = real }
+  assert.equal(many.asked.length, 3, 'an old answer does not count')
+  many.manager.vaultId = 'w'
+  assert.equal(await many.manager.sharedRoots(), null, 'another vault: the last answer is not used')
+
+  let changed = false
+  const during = make({ answer: async (manager) => { if (!changed) { changed = true; await manager.refresh() } } })
+  assert.deepEqual(await during.manager.sharedRoots(), roots)
+  assert.equal(during.asked.length, 2, 'a share changed while the answer was on its way')
+
+  assert.equal(await make({ answer: async () => { throw new Error('offline') } }).manager.sharedRoots(), null)
+  assert.equal(await make({ current: { accountId: 'zwei' } }).manager.sharedRoots(), null, 'the list of another account')
+  assert.equal(await make({ vault: 'w' }).manager.sharedRoots(), null, 'the vault that was open before: received shares have another place there')
+  assert.deepEqual(await make({ own: null, current: null }).manager.sharedRoots(), [])
+  assert.equal(await make({ own: null }).manager.sharedRoots(), null)
+  const failed = make()
+  failed.manager.startFailed = true
+  assert.equal(await failed.manager.sharedRoots(), null, 'the start did not get through')
+})
+
+await test('a server that does not answer does not hold the sync: the import gives up soon and tries again', async () => {
+  const { A } = await pair('silent-server')
+  let asked = 0
+  Object.assign(A.importer.options, { askMs: 100, sharedRoots: () => { asked += 1; return asked === 1 ? Promise.resolve([]) : new Promise(() => {}) } })
+  loose(A, { 'Mathe.md': LOOSE['Mathe.md'] })
+  const outcome = await Promise.race([A.importer.run(), new Promise((resolve) => setTimeout(resolve, 5_000, { waiting: 'still holding the sync' }))])
+  assert.deepEqual([outcome.waiting, asked], ['shares', 2])
+  assert.deepEqual(notes(A.root), ['Mathe.md'])
+  await syncOk(A, 'the sync goes on')
+})
+
+await test('an empty note: no notice, listed as empty, and the next pass takes it once something is in it', async () => {
+  const { importNotice, leftReason } = await vite.ssrLoadModule('/src/lib/fanote/importNotice.ts')
+  const A = createDevice('empty-note')
+  await A.engine.start()
+  put(A.root, 'Leer.md', '')
+  assert.equal((await A.importer.run()).waiting, null)
+  assert.deepEqual([A.notices.length, A.importer.getLeft()], [0, [{ path: 'Leer.md', reason: 'empty' }]])
+  assert.match(leftReason('empty'), /empty.+converted once something is in it/u)
+  put(A.root, 'Y.md', 'voll\n')
+  await A.importer.run()
+  assert.deepEqual(A.notices.map((notice) => importNotice(notice)), [{ text: '1 older note converted.', stays: false }], 'the empty one does not count')
+  put(A.root, 'Leer.md', 'jetzt steht etwas da\n')
+  await A.importer.run()
+  assert.deepEqual([notes(A.root), A.importer.getLeft()], [['Leer.fanote', 'Y.fanote'], []])
 })
 
 const meanwhile = (device, change) => {

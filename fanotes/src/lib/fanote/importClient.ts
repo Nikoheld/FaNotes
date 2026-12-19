@@ -70,6 +70,12 @@ export type OldNotesOutcome = OldNotesImport & {
   waiting: 'conversion-open' | 'other-vault' | 'not-allowed' | 'sync' | 'shares' | 'disabled' | null
 }
 
+/** How long the questions right before a batch may take. */
+const ASK_MS = 10_000
+const within = <T, F>(ms: number, answer: Promise<T>, otherwise: F): Promise<T | F> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([answer, new Promise<F>((resolve) => { timer = setTimeout(() => resolve(otherwise), ms) })]).finally(() => clearTimeout(timer))
+}
 /** Reasons that pass by themselves: tried again soon, each time after twice the wait, then left to the next trigger. */
 const PASSING = new Set(['busy', 'changed', 'locked'])
 const TRIES = 5
@@ -85,6 +91,7 @@ export type OldNotesImporterOptions = {
   /** Called once per import that did something, or that found notes which cannot be imported (each note once). */
   onImported?: (result: OldNotesImport) => void
   busyAgainMs?: number
+  askMs?: number
 }
 
 export class OldNotesImporter {
@@ -179,8 +186,9 @@ export class OldNotesImporter {
       await engine.whileQuiet(async () => {
         // Asked here and not before: waiting for the sync can take long, and meanwhile the user can open another vault,
         // sign in to another account, convert this one back or share a note.
-        const now = await oldNotesMayBeImported(engine)
-        const roots = now.allowed ? await this.sharedRoots(target) : null
+        // The sync stands still meanwhile, so a server that does not answer soon counts as "not known".
+        const [now, roots] = await within(this.options.askMs ?? ASK_MS, Promise.all([oldNotesMayBeImported(engine), this.sharedRoots(target)]), [null, null])
+        if (!now) { outcome.waiting = 'shares'; return }
         if (!now.allowed || now.synced !== permission.synced || !isTarget(engine, target)) { outcome.waiting = 'not-allowed'; return }
         if (!roots) { outcome.waiting = 'shares'; return }
         // A file the sync could not transfer (listed there with its reason): the note it belongs to or is shown in waits.
@@ -253,7 +261,8 @@ export class OldNotesImporter {
       if (done.imported || done.duplicates) this.options.onImported?.({ ...done, conflicts: 0, renamed: [], reread: [], left: [], backup: null })
       return
     }
-    const fresh = left.filter((note) => !SILENT.has(note.reason) && !this.announced.has(`${note.path}\0${note.reason}`))
+    // An empty note is nothing to look at: Settings names it.
+    const fresh = left.filter((note) => !SILENT.has(note.reason) && note.reason !== 'empty' && !this.announced.has(`${note.path}\0${note.reason}`))
     for (const note of fresh) this.announced.add(`${note.path}\0${note.reason}`)
     if (done.imported || done.duplicates || fresh.length) this.options.onImported?.({ ...done, left: fresh })
   }
