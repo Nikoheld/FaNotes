@@ -72,16 +72,17 @@ assert.equal(tab('- eins|', true), null, 'nothing to outdent')
 
 // Empty lines are shown: count the empty lines the rendering has.
 const gaps = (text) => (renderToStaticMarkup(createElement(NoteTextFieldMarkdown, { text, onToggleTask: () => {}, onOpenLink: () => {} })).match(/note-text-md-gap/gu) ?? []).length
-assert.equal(gaps('a\n\nb'), 0, 'one blank line is the ordinary gap between two blocks')
-assert.equal(gaps('a\n\n\nb'), 1, 'two blank lines show one empty line more')
-assert.equal(gaps('a\n\n\n\n\nb'), 3, 'five blank lines')
+// Every blank line is one empty line, like in the editor of a note (blocks have no margin), so a box keeps its height when it opens.
+assert.equal(gaps('a\n\nb'), 1, 'one blank line is one empty line')
+assert.equal(gaps('a\n\n\nb'), 2, 'two blank lines show two empty lines')
+assert.equal(gaps('a\n\n\n\n\nb'), 4, 'five blank lines')
 assert.equal(gaps('a\n'), 1, 'a trailing empty line (the caret line after Enter) shows')
 assert.equal(gaps('a\n\n\n'), 3, 'trailing empty lines show')
 assert.equal(gaps('\n\na'), 2, 'leading empty lines show')
 assert.equal(gaps('a\nb'), 0, 'no blank line, nothing added')
 assert.equal(gaps('- a\n\n\n- b'), 0, 'inside a list nothing is added (one loose list)')
 assert.equal(gaps('```\na\n\n\nb\n```'), 0, 'a code block keeps its own empty lines')
-assert.equal(gaps('- eins\n- zwei\n\n\nText'), 1, 'after a list')
+assert.equal(gaps('- eins\n- zwei\n\n\nText'), 2, 'after a list')
 console.log('ok text field key commands and empty lines (logic)')
 
 // Stored text is the Markdown itself: same string out of the .famd as went in, line breaks and empty lines intact.

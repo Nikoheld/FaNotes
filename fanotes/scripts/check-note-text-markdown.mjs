@@ -69,8 +69,9 @@ assert.doesNotMatch(html, /<input/u, 'task boxes are toggle buttons, not disable
 const legacy = render('Zeile eins\nZeile zwei\n    eingerückt\n<b>nicht fett</b> & 3 < 4')
 assert.match(legacy, /Zeile eins<br\/>\s*Zeile zwei<br\/>/u, 'a single line break stays a line break')
 assert.doesNotMatch(legacy, /<pre/u, 'indentation never makes a code block')
-assert.doesNotMatch(legacy, /<b>/u, 'raw HTML is never interpreted')
-assert.match(legacy, /&lt;b&gt;nicht fett&lt;\/b&gt; &amp; 3 &lt; 4/u, 'raw HTML stays visible as text')
+// A box shows the inline HTML tags a note shows (<b> <i> <u> <mark> <sub> <sup> <s>) as styled text; any other tag stays visible text.
+assert.match(legacy, /<(strong|b)>nicht fett<\/(strong|b)> &amp; 3 &lt; 4/u, 'a <b> tag is bold, like in a note')
+assert.doesNotMatch(render('<script>x</script> <div>y</div>'), /<script|<div/u, 'other raw HTML is never interpreted')
 const unsafe = render('[x](javascript:alert(1)) ![bild](https://example.org/a.png)')
 assert.doesNotMatch(unsafe, /javascript:/u)
 assert.doesNotMatch(unsafe, /<img/u, 'text boxes never load images')
