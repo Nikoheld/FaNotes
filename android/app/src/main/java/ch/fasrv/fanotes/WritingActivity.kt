@@ -252,15 +252,17 @@ class StoryBridge(private val vault: VaultIo, private val onSaved: () -> Unit, p
 
     @JavascriptInterface fun readFile(path: String): String = guard {
         val clean = normalize(path)
-        require(clean.endsWith(".md", ignoreCase = true) || clean.endsWith(".markdown", ignoreCase = true)) { "Nur Notizen können verknüpft werden." }
-        (vault.read(clean) ?: error("Die Notiz wurde nicht gefunden.")).toString(Charsets.UTF_8)
+        require(ch.fasrv.fanotes.vault.isMarkdownFile(clean)) { "Nur Notizen können verknüpft werden." }
+        // The story names the note by its text path, on every device; after the conversion the text is in the archive.
+        val converted = ch.fasrv.fanotes.vault.convertedPathOf(vault, clean)
+        val text = if (converted != null) ch.fasrv.fanotes.vault.fanoteNoteText(vault, converted, 64L * 1024 * 1024) else vault.read(clean)?.toString(Charsets.UTF_8)
+        text ?: error("Die Notiz wurde nicht gefunden.")
     }
 
     @JavascriptInterface fun listNotes(): String = guard {
-        JSONArray(vault.walkFiles()
-            .filter { (it.path.endsWith(".md", true) || it.path.endsWith(".markdown", true)) && !it.path.split('/').any { part -> part.startsWith('.') } && !it.path.contains(".story/") }
+        JSONArray(ch.fasrv.fanotes.vault.markdownNoteFiles(vault)
             .take(20_000)
-            .map { JSONObject().put("path", it.path).put("name", it.path.substringAfterLast('/').substringBeforeLast('.')) })
+            .map { JSONObject().put("path", it.textPath).put("name", ch.fasrv.fanotes.vault.titleOf(it.textPath)) })
     }
 
     /** An export (PDF, DOCX, EPUB…) is written next to the story folder under a free name. */

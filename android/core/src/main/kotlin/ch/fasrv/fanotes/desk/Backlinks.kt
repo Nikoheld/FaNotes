@@ -1,5 +1,8 @@
 package ch.fasrv.fanotes.desk
 
+import ch.fasrv.fanotes.vault.NOTE_ENDINGS
+import ch.fasrv.fanotes.vault.noteEndingOf
+import ch.fasrv.fanotes.vault.withoutNoteEnding
 import java.util.Locale
 
 /**
@@ -100,20 +103,19 @@ fun wikilinkTargets(markdown: String): List<String> {
     return found.toList()
 }
 
-private val NOTE_EXT = Regex("""\.(md|markdown|pdf)$""", RegexOption.IGNORE_CASE)
-
 /**
  * A wiki target names this note by title (`[[Algebra]]`, `[[Algebra.md]]`)
- * or by vault path (`[[Mathe/Algebra]]`). A path does not match a different
- * folder that happens to use the same title.
+ * or by vault path (`[[Mathe/Algebra]]`). The ending does not count: it says in which
+ * form the note was stored when the link was written. A path does not match a different
+ * folder that happens to use the same title. The same rule as the desktop's `backlinks.ts`
+ * (`wiki-link-vectors.json` checks both).
  */
 fun wikiTargetMatchesNote(target: String, path: String): Boolean {
     val link = target.trim().replace('\\', '/').trim('/')
     val note = path.trim().replace('\\', '/').trim('/')
     if (link.isEmpty() || note.isEmpty()) return false
-    val linkBare = NOTE_EXT.replace(link, "").lowercase(GERMAN)
-    val noteBare = NOTE_EXT.replace(note, "").lowercase(GERMAN)
-    if (link.contains('/')) return linkBare == noteBare
+    val linkBare = withoutNoteEnding(link).lowercase(GERMAN)
+    if (link.contains('/')) return linkBare == withoutNoteEnding(note).lowercase(GERMAN)
     return linkBare == titleFromPath(note).lowercase(GERMAN)
 }
 
@@ -128,29 +130,37 @@ fun backlinksFor(path: String, notes: List<Pair<String, String>>): List<Backlink
 }
 
 /**
- * The note a wiki target opens. An exact path wins. Otherwise the file whose
- * title matches, preferring a note in the same folder as the source.
+ * The note a wiki target opens, in whichever form it is stored ([NOTE_ENDINGS]). An exact vault path wins.
+ * Otherwise the note whose title matches, preferring the folder of the source, then the shortest path. Of one
+ * note in several forms the converted one opens. A link that names a `.pdf` means the PDF when there is one,
+ * any other ending a text note before a PDF of the same name.
  */
 fun resolveWikiTarget(target: String, paths: List<String>, sourcePath: String? = null): String? {
-    val trimmed = target.trim()
-    if (trimmed.isEmpty()) return null
-    val withExtension = if (trimmed.lowercase(GERMAN).endsWith(".md") || trimmed.lowercase(GERMAN).endsWith(".markdown") || trimmed.lowercase(GERMAN).endsWith(".pdf")) {
-        trimmed
-    } else {
-        "$trimmed.md"
-    }
-    paths.firstOrNull { it == trimmed || it == withExtension }?.let { return it }
-    val wanted = trimmed.lowercase(GERMAN)
-    val matches = paths.filter { titleFromPath(it).lowercase(GERMAN) == wanted }
-    if (matches.isEmpty()) return null
+    val link = target.trim().replace('\\', '/').trim('/')
+    if (link.isEmpty()) return null
+    val named = noteEndingOf(link)
+    val bare = withoutNoteEnding(link)
+    val forms = if (named == ".pdf") listOf(named) + (NOTE_ENDINGS - named) else NOTE_ENDINGS
+    val best = { found: List<String> -> found.minByOrNull { forms.indexOf(noteEndingOf(it)) } }
+    val notes = paths.filter { noteEndingOf(it).isNotEmpty() }
+    // A story or a file is named in full.
+    paths.firstOrNull { it == link && noteEndingOf(it).isEmpty() }?.let { return it }
+    best(notes.filter { withoutNoteEnding(it) == bare })?.let { return it }
+    val wanted = bare.lowercase(GERMAN)
+    if (link.contains('/')) return best(notes.filter { withoutNoteEnding(it).lowercase(GERMAN) == wanted })
+    val titled = notes.filter { titleFromPath(it).lowercase(GERMAN) == wanted }
+    val preferred = when (named) {
+        "" -> titled
+        ".pdf" -> titled.filter { noteEndingOf(it) == ".pdf" }
+        else -> titled.filter { noteEndingOf(it) != ".pdf" }
+    }.ifEmpty { titled }
     val folder = sourcePath?.substringBeforeLast('/', "").orEmpty()
-    return matches.firstOrNull { it.substringBeforeLast('/', "") == folder } ?: matches.minBy { it.length }
+    best(preferred.filter { it.substringBeforeLast('/', "") == folder })?.let { return it }
+    val nearest = preferred.minByOrNull { withoutNoteEnding(it).length } ?: return null
+    return best(preferred.filter { withoutNoteEnding(it) == withoutNoteEnding(nearest) })
 }
 
-private fun titleFromPath(path: String): String {
-    val name = path.substringAfterLast('/')
-    return name.replace(Regex("""\.(md|markdown|pdf)$""", RegexOption.IGNORE_CASE), "").ifEmpty { path }
-}
+private fun titleFromPath(path: String): String = withoutNoteEnding(path.substringAfterLast('/')).ifEmpty { path }
 
 /** Index in [text] of a German case match. `İ` lowercases to two units, so the folded index is not the original one. */
 private fun localeIndex(text: String, needle: String): Int {

@@ -122,14 +122,14 @@ fun createShareOwnerKey(random: java.util.Random = SecureRandom()): String {
 
 private fun ownerHeader(ownerKey: String) = if (isShareOwnerKey(ownerKey)) mapOf(SHARE_OWNER_HEADER to ownerKey) else emptyMap()
 
-/** Title the viewer shows: the first Markdown heading, else the file name without `.md`. */
+/** Title the viewer shows: the first Markdown heading, else the file name without its ending. */
 fun shareNoteTitle(path: String, content: String): String {
     for (line in content.lineSequence()) {
         val heading = Regex("^#{1,6}\\s+(.+?)\\s*$").find(line)
         if (heading != null) return heading.groupValues[1].trim()
     }
     val base = path.replace('\\', '/').trim('/').substringAfterLast('/').ifEmpty { path }
-    return base.replace(Regex("\\.(md|markdown)$", RegexOption.IGNORE_CASE), "")
+    return ch.fasrv.fanotes.vault.withoutNoteEnding(base)
 }
 
 private fun unit(value: Double) = (value.coerceIn(-0.25, 1.25) * 10000).roundToInt() / 10000.0
@@ -417,7 +417,7 @@ fun liveSharesFor(shares: List<ShareLinkRecord>, notePath: String): List<ShareLi
     val path = notePath.trim('/')
     return shares.filter { share ->
         !share.stopped && share.mode == ShareMode.LIVE &&
-            (share.rootPath.trim('/') == path || (share.kind == "folder" && path.startsWith(share.rootPath.trim('/') + "/")))
+            (ch.fasrv.fanotes.vault.isSameNoteConverted(share.rootPath.trim('/'), path) || (share.kind == "folder" && path.startsWith(share.rootPath.trim('/') + "/")))
     }
 }
 

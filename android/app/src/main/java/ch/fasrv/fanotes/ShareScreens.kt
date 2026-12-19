@@ -62,7 +62,7 @@ fun ShareDialogHost(model: FaNotesViewModel) {
         title = { Text(ui(if (current.isFolder) "Ordner teilen" else "Notiz teilen")) },
         text = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(current.rootPath.substringAfterLast('/').ifEmpty { current.rootPath }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(if (current.isFolder) current.rootPath.substringAfterLast('/').ifEmpty { current.rootPath } else ch.fasrv.fanotes.vault.titleOf(current.rootPath), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 val created = current.created
                 if (created == null) {
                     ModeRow("Kopie", "Der Stand von jetzt. Spätere Änderungen erscheinen nicht im Link.", mode == ShareMode.COPY) { mode = ShareMode.COPY }

@@ -442,6 +442,15 @@ class NoteStore(
         return readFanoteNoteSnapshot(io, normalized, limit) ?: readNote(normalized, limit)
     }
 
+    /**
+     * The text of a `.fanote` alone, for scans over the whole vault (flashcards): the ink is not parsed. An open note
+     * is read from its working copy, which is newer than its archive.
+     */
+    fun peekFanoteText(path: String, limit: Long): String? {
+        val normalized = normalize(path)
+        return if (fanote?.sessionIfOpen(normalized) != null) readNote(normalized).markdown else fanoteNoteText(io, normalized, limit)
+    }
+
     fun readNote(path: String, limit: Long = noteReadLimit()): OpenNote {
         val normalized = normalize(path)
         if (isFanotePath(normalized)) return readFanoteNote(normalized, limit)
@@ -1561,7 +1570,7 @@ fun extensionOf(path: String): String {
     return if (dot <= 0) "" else name.substring(dot).lowercase()
 }
 
-fun titleOf(path: String): String = path.substringAfterLast('/').replace(Regex("""\.(md|markdown|famd|pdf|fanote)$""", RegexOption.IGNORE_CASE), "")
+fun titleOf(path: String): String = withoutNoteEnding(path.substringAfterLast('/'))
 
 private val untitledNoteTitle = Regex("""^Untitled(?: note)?(?: (\d+))?$""")
 private val conflictNoteTitle = Regex("""^(.*?) \(Konflikt (.+) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})\)$""")

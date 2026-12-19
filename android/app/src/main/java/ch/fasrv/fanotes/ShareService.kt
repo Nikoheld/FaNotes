@@ -114,6 +114,25 @@ internal fun applyOverviewFetch(current: ProfileState, result: Result<PublicProf
 internal fun keepTypedUsername(result: ProfileState, current: ProfileState): ProfileState = result.copy(username = current.username)
 
 /**
+ * The notes below [rootPath]: the note itself, or every Markdown note of the folder, converted ones too. What is
+ * sent is the text and the handwriting, never the archive, under the path the note has on every device (`X.md`).
+ */
+internal fun shareNotesOf(vault: ch.fasrv.fanotes.vault.VaultIo, store: ch.fasrv.fanotes.vault.NoteStore, rootPath: String, isFolder: Boolean): List<ShareNote> {
+    if (!isFolder) return listOfNotNull(runCatching { shareNoteOf(store, rootPath, rootPath) }.getOrNull())
+    val prefix = rootPath.trim('/') + "/"
+    return ch.fasrv.fanotes.vault.markdownNoteFiles(vault, vault.walkFiles().filter { it.path.startsWith(prefix) })
+        .sortedBy { it.textPath }
+        .take(SHARE_MAX_NOTES + 1)
+        .mapNotNull { file -> runCatching { shareNoteOf(store, file.path, file.textPath) }.getOrNull() }
+}
+
+private fun shareNoteOf(store: ch.fasrv.fanotes.vault.NoteStore, file: String, path: String): ShareNote {
+    val open = store.peekNote(file)
+    val markdown = open.markdown.replace(Regex("<!--\\s*fanotes-ink:[a-zA-Z0-9_-]+\\s*-->\\n?"), "").trimEnd() + "\n"
+    return shareNoteFrom(path, markdown, open.document, open.payload)
+}
+
+/**
  * Note links and the public profile, on top of the pure code in `ch.fasrv.fanotes.share`. Links are listed in a
  * private preferences file of this device: the server cannot list them (the link id is the capability).
  */
@@ -153,26 +172,7 @@ class ShareService(context: Context, private val graph: AppGraph) {
         dialog.value = null
     }
 
-    /** The notes below [rootPath]: the note itself, or every Markdown note of the folder. */
-    private fun collectNotes(rootPath: String, isFolder: Boolean): List<ShareNote> {
-        val paths = if (!isFolder) {
-            listOf(rootPath)
-        } else {
-            val prefix = rootPath.trim('/') + "/"
-            graph.vault.walkFiles()
-                .filter { !it.directory && !it.path.startsWith(".") && it.path.startsWith(prefix) && (it.path.endsWith(".md", true) || it.path.endsWith(".markdown", true)) }
-                .map { it.path }
-                .sorted()
-                .take(SHARE_MAX_NOTES + 1)
-        }
-        return paths.mapNotNull { path -> runCatching { noteFor(path) }.getOrNull() }
-    }
-
-    private fun noteFor(path: String): ShareNote {
-        val open = graph.store.readNote(path)
-        val markdown = open.markdown.replace(Regex("<!--\\s*fanotes-ink:[a-zA-Z0-9_-]+\\s*-->\\n?"), "").trimEnd() + "\n"
-        return shareNoteFrom(path, markdown, open.document, open.payload)
-    }
+    private fun collectNotes(rootPath: String, isFolder: Boolean) = shareNotesOf(graph.vault, graph.store, rootPath, isFolder)
 
     fun publish(mode: ShareMode) {
         val state = dialog.value ?: return
@@ -180,8 +180,9 @@ class ShareService(context: Context, private val graph: AppGraph) {
         dialog.value = state.copy(busy = true, error = null, created = null)
         scope.launch {
             val next = try {
-                val notes = collectNotes(state.rootPath, state.isFolder)
-                val record = publishShare(transport, createShareId(), mode, state.rootPath, notes, isoNow(), ownerKey = createShareOwnerKey())
+                val root = if (state.isFolder) state.rootPath else ch.fasrv.fanotes.vault.notePathOutside(graph.vault, state.rootPath)
+                val notes = collectNotes(root, state.isFolder)
+                val record = publishShare(transport, createShareId(), mode, root, notes, isoNow(), ownerKey = createShareOwnerKey())
                 saveShares(rememberShare(shares.value, record))
                 state.copy(busy = false, created = record)
             } catch (error: ShareException) {
@@ -348,15 +349,8 @@ class ShareService(context: Context, private val graph: AppGraph) {
     /** Counts and dates of every Markdown note. Only the page statistics are read, never the text. */
     private fun loadNotes(): List<ProfileNoteSource> {
         val out = ArrayList<ProfileNoteSource>()
-        for (entry in graph.vault.walkFiles()) {
-            if (entry.directory || entry.path.startsWith(".")) continue
-            if (!(entry.path.endsWith(".md", true) || entry.path.endsWith(".markdown", true))) continue
-            val famd = companionPath(entry.path, FAMD_EXTENSION)
-            val stats = runCatching {
-                graph.vault.readHead(famd, 24 * 1024 * 1024)?.takeIf { it.complete }?.bytes?.decodeToString()
-                    ?.let { ch.fasrv.fanotes.famd.parseFamd(it, unpackPoints = false).payload?.obj("pageStats") }
-                    ?.let { ch.fasrv.fanotes.desk.parsePageStats(it) }
-            }.getOrNull()
+        for (note in ch.fasrv.fanotes.vault.markdownNoteFiles(graph.vault)) {
+            val stats = ch.fasrv.fanotes.vault.pageStatsOf(graph.vault, note)?.let { ch.fasrv.fanotes.desk.parsePageStats(it) }
             out += ProfileNoteSource(
                 createdAt = stats?.createdAt,
                 modifiedAt = stats?.modifiedAt,
