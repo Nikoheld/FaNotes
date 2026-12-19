@@ -904,13 +904,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .note-text-field-render h3 { padding-top: .45em; font-size: 1.28em; line-height: 1.35; }
 .note-text-field-render h4 { padding-top: .35em; font-size: 1.1em; line-height: 1.4; }
 .note-text-field-render :is(h5, h6) { padding-top: .25em; font-size: 1em; line-height: 1.45; }
-.note-text-field-render :is(ul, ol) { padding-left: 1.35em; }
+.note-text-field-render ul { padding-left: .76em; }
+.note-text-field-render ol { padding-left: 1.2em; }
+/* Room for numbers of two digits. */
+.note-text-field-render ol:is([start], :has(> li:nth-child(10))) { padding-left: 1.85em; }
 .note-text-field-render ul { list-style-type: disc; }
 .note-text-field-render ol { list-style-type: decimal; }
 .note-text-field-render li::marker { color: var(--tf-accent); font-family: var(--ui-font); font-weight: 800; }
 .note-text-field-render ol > li::marker { font-variant-numeric: tabular-nums; font-weight: 650; }
 .note-text-field-render li > p { margin: 0; }
-.note-text-field-render li.note-text-md-task { list-style-type: none; margin-left: -1.2em; }
+.note-text-field-render li.note-text-md-task { list-style-type: none; margin-left: -.76em; }
 .note-text-field-render li.note-text-md-task > p:first-of-type { display: inline; }
 .note-text-field-render li.note-text-md-task.is-done { color: color-mix(in srgb, var(--tf-ink, #20222b) 62%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--tf-ink, #20222b) 45%, transparent); }
 .note-text-md-check {
@@ -919,7 +922,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   box-sizing: border-box;
   width: .95em;
   height: .95em;
-  margin: 0 .3em 0 0;
+  margin: 0 .1em 0 0;
   padding: 0;
   vertical-align: -.12em;
   border: 1.5px solid currentColor;

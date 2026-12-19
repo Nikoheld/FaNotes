@@ -195,6 +195,8 @@ try {
   await chooser.setFiles(pdfPath)
   await page.waitForSelector('[data-pdf-page="1"]', { timeout: 40_000 })
   await settle(2500)
+  // A box opened before the editor has loaded is edited in a plain field; on a busy computer the development server is that slow.
+  await page.evaluate(async () => { await (await import('/src/lib/noteTextFieldEditors.ts')).loadNoteTextFieldEditor() })
 
   await page.locator(TOOL).click()
   await page.waitForSelector('[data-pdf-page="1"]', { timeout: 20_000 })
@@ -236,8 +238,36 @@ try {
   assert.equal(now.selected, false, 'a tick does not start an edit')
 
   // the export clone carries the rendering even while the box is being edited
+  /** Where the words stand in the box, in px from its corner. */
+  const places = (within) => page.evaluate(([within, words]) => {
+    const root = document.querySelector(within)
+    const corner = root.closest('.note-text-field').getBoundingClientRect()
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    const found = {}
+    while (walker.nextNode()) {
+      const word = words.find((item) => walker.currentNode.data.includes(item))
+      if (!word || word in found) continue
+      const range = document.createRange()
+      const at = walker.currentNode.data.indexOf(word)
+      range.setStart(walker.currentNode, at)
+      range.setEnd(walker.currentNode, at + word.length)
+      const rect = range.getBoundingClientRect()
+      found[word] = { x: rect.x - corner.x, y: rect.y - corner.y }
+    }
+    return found
+  }, [within, ['Titel', 'fett', 'Punkt', 'Aufgabe', 'eins', 'zwei']])
+  const atRest = await places('.note-text-field-render')
   await page.locator('.note-text-field-render h1').click()
   await settle()
+  // The caret's own line shows its Markdown signs, as in a note; the others stand exactly where they stood.
+  await page.keyboard.press('Control+End')
+  await settle()
+  const whileOpen = await places('.note-text-field-editor .cm-content')
+  for (const [word, place] of Object.entries(atRest)) {
+    assert.ok(whileOpen[word], `"${word}" is shown while editing`)
+    assert.ok(Math.abs(whileOpen[word].x - place.x) <= 3 && Math.abs(whileOpen[word].y - place.y) <= 3, `"${word}" does not move when the box opens: ${JSON.stringify(place)} -> ${JSON.stringify(whileOpen[word])}`)
+  }
+  assert.equal(Object.keys(atRest).length, 6, JSON.stringify(atRest))
   now = await state()
   assert.equal(now.selected && now.focused && now.areaVisible, true, 'a click on the text opens the editor')
   const exported = await page.evaluate(async () => {
@@ -327,11 +357,18 @@ try {
   assert.equal(await clickCaret({ x: formula.x + formula.width - 2, y: formula.y + formula.height / 2 }), clickable.indexOf('2$') + 2, 'right half of a formula')
   // zoomed sheet
   const widthBefore = box.width
-  await page.mouse.move(box.x + 20, box.y + 20)
+  // The middle of the box: its top may have scrolled under the toolbar, and the wheel zooms only over the sheet.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.keyboard.down('Control')
   await page.mouse.wheel(0, -240)
   await page.keyboard.up('Control')
-  await settle(1500)
+  // The sheet has grown and stays at one width; on a busy computer that takes longer than any fixed pause.
+  await page.waitForFunction((before) => {
+    const width = document.querySelector('.note-text-field-render').getBoundingClientRect().width
+    const last = window.__zoomWidth
+    if (last?.width !== width) { window.__zoomWidth = { width, since: performance.now() }; return false }
+    return width > before * 1.05 && performance.now() - last.since > 800
+  }, widthBefore, { timeout: 20_000, polling: 100 }).catch(() => undefined)
   const zoomed = await page.locator('.note-text-field-render').boundingBox()
   assert.ok(zoomed.width > widthBefore * 1.05, `the sheet zoomed in (${widthBefore} -> ${zoomed.width})`)
   await page.locator('.note-text-field-render').scrollIntoViewIfNeeded()

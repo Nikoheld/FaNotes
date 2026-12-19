@@ -510,6 +510,8 @@ try {
   await chooser.setFiles(pdfPath)
   await page.waitForSelector('[data-pdf-page="2"]', { timeout: 40_000 }).catch(async (e) => { await page.screenshot({ path: '/srv/agents/fanotes/.site-redesign-tools/pdftext/fail.png' }); throw e })
   await settle(2500)
+  // A box opened before the editor has loaded is edited in a plain field; on a busy computer the development server is that slow.
+  await page.evaluate(async () => { await (await import('/src/lib/noteTextFieldEditors.ts')).loadNoteTextFieldEditor() })
 
   // zoom in once so placement is checked on a zoomed sheet
   await page.locator('button[aria-label="Zoom in"]').last().click()
