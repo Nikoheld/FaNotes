@@ -108,24 +108,24 @@ const recognizeNeural = async (page: Page, strokes: Stroke[]) => {
 const recognize = async (page: Page & { mode: Preference; lastMode: Mode }) => {
   const { loaded, recognition } = await loadAll()
   const strokes = page.strokes
-  let resolvedMode: Mode
-  let recognized: RecognitionToken[]
-  let value: string
-  let automatic: AutomaticRecognitionResult | null = null
-  if (page.mode === 'auto') {
-    automatic = recognition.recognizeAutomaticExpression(strokes, loaded.model, loaded.labels, loaded.layoutExamples, page.language, page.lastMode)
-    resolvedMode = automatic.mode as Mode
-    recognized = automatic.tokens
-    value = automatic.value
-  } else {
-    resolvedMode = page.mode
-    recognized = page.mode === 'math'
-      ? recognition.recognizeMathDocument(strokes, loaded.model, loaded.labels, loaded.layoutExamples, page.language)
-      : recognition.recognizeExpression(strokes, loaded.model, loaded.labels, page.mode, loaded.layoutExamples, page.language)
-    value = page.mode === 'math'
-      ? recognition.recognizedLatex(recognized, loaded.layoutExamples)
-      : recognition.recognizedSentence(recognized)
+  let resolvedMode: Mode = page.mode === 'math' ? 'math' : 'text'
+  let recognized: RecognitionToken[] = []
+  let value = ''
+  let automatic = null as AutomaticRecognitionResult | null
+  // The glyph recognizer costs more than linear in the strokes of a page (minutes for thousands), so it reads the page in
+  // bands (as on the desktop), and a text conversion that the line model reads skips it. No timer yield: a headless WebView
+  // may throttle timers (see `transcribe`).
+  const runClassic = async () => {
+    const { recognizeClassicPage } = await import('../lib/pageRecognition')
+    const { createRecognitionGate } = await import('../lib/recognitionGate')
+    const classic = await recognizeClassicPage(recognition, loaded, strokes, page.height, page.mode, page.language, page.lastMode, createRecognitionGate({ sliceMs: Infinity }))
+    resolvedMode = classic.mode
+    recognized = classic.tokens
+    value = classic.value
+    automatic = classic.automatic
   }
+  const inkFirst = page.mode === 'text' && page.neural
+  if (!inkFirst) await runClassic()
   let confidence = automatic?.confidence ?? averageConfidence(recognized)
   let reason = automatic?.reason ?? ''
   let engineName: 'glyphenwerk' | 'fanotes-ink' = 'glyphenwerk'
@@ -150,7 +150,15 @@ const recognize = async (page: Page & { mode: Preference; lastMode: Mode }) => {
     } catch (error) {
       // The classic glyph result stays, as on the desktop.
       neuralError = error instanceof Error ? error.message : String(error)
+      // Cancelled by the app (it refuses further model calls): do not start the slow fallback.
+      if (/abgebrochen/u.test(neuralError)) throw error
     }
+  }
+  if (inkFirst && engineName === 'glyphenwerk') {
+    // The line model gave nothing for the text conversion: the glyph recognizer reads the page after all.
+    await runClassic()
+    confidence = averageConfidence(recognized)
+    reason = ''
   }
   return { mode: resolvedMode, value, confidence, reason, engine: engineName, neuralError }
 }

@@ -25,9 +25,6 @@ import ch.fasrv.fanotes.desk.SearchHit
 import ch.fasrv.fanotes.desk.SubjectBook
 import ch.fasrv.fanotes.desk.applyReview
 import ch.fasrv.fanotes.desk.cardsFromMarkdown
-import ch.fasrv.fanotes.desk.NOT_A_DAILY_NOTE
-import ch.fasrv.fanotes.desk.dailyNotePath
-import ch.fasrv.fanotes.desk.shiftDailyNote
 import ch.fasrv.fanotes.desk.emptyCalendar
 import ch.fasrv.fanotes.desk.loadCalendarMarkdown
 import ch.fasrv.fanotes.desk.loadHomeworkMarkdown
@@ -1061,10 +1058,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 lines = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
                     PdfTextLayer.read(api, descriptor, maxPages, ::openNotePdf)?.map { ch.fasrv.fanotes.study.linesFromRuns(it) }
                 }
-            } catch (_: LinkageError) {
-                // The system does not have the class or method after all (a build without the extension). Remember it.
-                PdfTextLayer.markMissing()
-                api = ch.fasrv.fanotes.study.PdfTextApi.NONE
+            } catch (error: LinkageError) {
+                // The system does not have the class or method after all (a build without the extension).
+                if (PdfTextLayer.notice(error)) api = ch.fasrv.fanotes.study.PdfTextApi.NONE
             } catch (_: Exception) {
                 lines = null
             } finally {
@@ -4805,10 +4801,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Desktop "Auswahl markieren" from an on-page selection; [nth] pins one occurrence of the quote. */
-    fun markPdfText(page: Int, quote: String, kind: String, nth: Int?) {
+    fun markPdfText(page: Int, anchor: ch.fasrv.fanotes.desk.PdfSelectionAnchor, kind: String, color: String?) {
         if (open.value?.kind != NoteKind.PDF) return
         val marks = readPdfMarks(markdown.value)
-        val next = addPdfMark(marks, page, quote, kind, nth)
+        val next = addPdfMark(marks, page, anchor.quote, kind, anchor.nth, color, anchor.pre, anchor.post)
         if (next != marks) {
             pdfMarkHistory().record(marks, next, session.undoStamp, android.os.SystemClock.uptimeMillis())
             updateMarkdown(writePdfMarks(markdown.value, next))
@@ -6420,38 +6416,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         return ch.fasrv.fanotes.desk.defaultNoteParent(deskSettings.value["default-folder"], folders)
     }
 
-    /** One calendar day from the open daily note. A file that is not one stays put. */
-    fun openAdjacentDaily(days: Int) {
-        val folder = deskSettings.value["daily-folder"].orEmpty().ifBlank { "Tagesnotizen" }
-        val pattern = deskSettings.value["date-format"].orEmpty().ifBlank { "YYYY-MM-DD" }
-        val path = open.value?.path
-        val day = if (path.isNullOrBlank()) null else shiftDailyNote(path, folder, pattern, days)
-        if (day == null) {
-            message.value = NOT_A_DAILY_NOTE
-            return
-        }
-        openDaily(day)
-    }
-
-    fun openDaily(day: java.time.LocalDate = java.time.LocalDate.now()) {
-        val folder = deskSettings.value["daily-folder"].orEmpty().ifBlank { "Tagesnotizen" }
-        val pattern = deskSettings.value["date-format"].orEmpty().ifBlank { "YYYY-MM-DD" }
-        val path = dailyNotePath(folder, day, pattern)
-        val title = path.substringAfterLast('/').removeSuffix(".md")
-        viewModelScope.launch {
-            val exists = withContext(Dispatchers.IO) { graph.vault.exists(path) }
-            if (!exists) {
-                val created = withContext(Dispatchers.IO) { graph.store.createMarkdown(folder, title, paper = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).paper) }
-                val note = withContext(Dispatchers.IO) { graph.store.readNote(created) }
-                withContext(Dispatchers.IO) { graph.store.save(note, note.document, "# $title\n") }
-            }
-            refreshTree()
-            openPath(path, force = true)
-            destination.value = "notes"
-            message.value = ch.fasrv.fanotes.desk.dailyNoteStatus(!exists, title)
-        }
-    }
-
     fun reviewFlashcard(cardId: String, grade: String) {
         val today = java.time.LocalDate.now().toString()
         if (ch.fasrv.fanotes.desk.storedCardsUnreadable(markdown.value)) {
@@ -7345,7 +7309,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             closedTabs = closedTabs.value,
             trail = noteTrail.value,
             pinned = pinnedTabs.value,
-            dailyFolder = deskSettings.value["daily-folder"].orEmpty().ifBlank { "Tagesnotizen" },
             glyphLabels = glyphSamples.value.map { it.label },
             installedAddons = installedAddons.value,
         )
@@ -7391,9 +7354,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 insertStudyTemplate(ch.fasrv.fanotes.study.StudyKind.CRYPTO, ch.fasrv.fanotes.study.crypto.CRYPTO_COMMANDS[id])
             "homework" -> showDestination("tasks")
             "calendar" -> showDestination("calendar")
-            "daily" -> openDaily()
-            "daily-previous" -> openAdjacentDaily(-1)
-            "daily-next" -> openAdjacentDaily(1)
             "duplicate-note" -> duplicateNote()
             "insert-date" -> insertDateStamp(false)
             "insert-date-time" -> insertDateStamp(true)

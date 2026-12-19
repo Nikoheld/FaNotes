@@ -76,7 +76,7 @@ val AI_ACT_ACTIONS: List<AiActDef> = listOf(
     AiActDef("translate", AiActGroup.REWRITE, AiActKind.EDIT, "Übersetzen", "In eine andere Sprache, Format bleibt", temperature = 0.1, option = LANGUAGES,
         task = "Translate the text into {option}. Keep names, code, formulas, URLs and link targets unchanged. Translate link labels and headings, not the Markdown around them."),
     AiActDef("explain", AiActGroup.UNDERSTAND, AiActKind.ANSWER, "Erklären", "Kern zuerst, dann Beispiel", temperature = 0.3,
-        task = "Explain the material to a student. Start with the core idea in one sentence, then add details or a short example if they help. If the material is a task or a question, solve or answer it with the result first. Do not correct or rewrite the material. At most 120 words."),
+        task = "Explain the material to a student. Start with the core idea in one sentence, then add details or a short example if they help. If the material is a question, answer it first. If it is a task, explain what it asks and which idea leads to the solution, without working it out in full. Do not correct or rewrite the material. At most 150 words."),
     AiActDef("summarize", AiActGroup.UNDERSTAND, AiActKind.INSERT, "Zusammenfassen", "Kurz und mit allen Kernpunkten", temperature = 0.2,
         task = "Summarize the material in its own language in 3 to 6 short bullet points, fewer for short material (one sentence for a very short one). Cover every key point; add nothing that is not in the material and do not comment on it."),
     AiActDef("ask", AiActGroup.UNDERSTAND, AiActKind.ANSWER, "Frage stellen", "Eine Frage zu Auswahl oder Notiz", temperature = 0.2, needsInput = true,

@@ -131,6 +131,7 @@
   "Der {c1}-Dateiname ist ungültig.": "Le nom de fichier {c1} n’est pas valide.",
   "Der {c1}-Typ des Delta-Updates ist ungültig.": "Le type {c1} de la mise à jour delta n’est pas valide.",
   "Der Befehl \"{p1}\" darf von Add-ons nicht ausgeführt werden.": "La commande « {p1} » ne peut pas être exécutée par des add-ons.",
+  "Der Befehl \"{p1}\" ist nicht mehr verfügbar: Die Tagesnotiz wurde aus FaNotes entfernt.": "La commande « {p1} » n’est plus disponible : la note quotidienne a été retirée de FaNotes.",
   "Der Bildspeicher dieser Notiz ist voll ({p1} von {p2} MB). Entferne zuerst ein Bild.": "Le stockage d’images de cette note est plein ({p1} sur {p2} MB). Retire d’abord une image.",
   "Der Block enthält Daten, die FaNotes nicht vollständig übernehmen würde: {p1}. Bearbeite den Text direkt.": "Le bloc contient des données que FaNotes ne reprendrait pas entièrement : {p1}. Modifie le texte directement.",
   "Der Block ist kein gültiges JSON ({c1}).": "Le bloc n’est pas un JSON valide ({c1}).",

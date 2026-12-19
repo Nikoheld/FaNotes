@@ -13,7 +13,7 @@ export const SETTINGS_PAGE_KEYS: Partial<Record<SettingsPageId, ReadonlyArray<ke
   editor: ['readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'showWordCount', 'toolbarPosition', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'pdfFormFields', 'showOutline'],
   accessibility: ['reduceMotion', 'sidebarWidth', 'rightPanelWidth'],
   drawing: ['paperStyle', 'paperSquareMm', 'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees', 'recognitionMode', 'recognitionLanguage', 'marginTranscript', 'keepDrawingAfterInsert', 'experimentalHandwritingToText'],
-  files: ['autosaveDelay', 'defaultFolder', 'dailyNotesFolder', 'dateFormat', 'experimentalNoteBackup'],
+  files: ['autosaveDelay', 'defaultFolder', 'dateFormat', 'experimentalNoteBackup'],
   addons: ['addonSource', 'addonsAutoUpdate'],
   updates: ['updateChannel', 'autoCheckUpdates', 'autoDownloadUpdates', 'installUpdatesOnQuit', 'backgroundUpdates'],
   experimental: ['experimentalHandwritingToText'],

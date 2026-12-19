@@ -123,7 +123,6 @@ val RIBBON_PRIMARY = listOf(
 
 /** Extra tools behind Werkzeuge. GlyphenWerk stays out. */
 val RIBBON_TOOLS = listOf(
-    RibbonItem("daily", "Tagesnotiz"),
     RibbonItem("overview", "Übersicht"),
     RibbonItem("cards", "Karten"),
     RibbonItem("books", "Fachbuch"),

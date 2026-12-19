@@ -77,7 +77,6 @@ export type CalendarViewProps = {
   reloadToken?: number
   onClose: () => void
   onOpenNote?: (path: string) => void | Promise<unknown>
-  onOpenDaily?: (date: Date) => void | Promise<unknown>
   /** A Kanti+ lesson was clicked: open (or create) the note of that day in the subject's folder. `when` is `YYYY-MM-DDTHH:mm`. */
   onOpenLesson?: (subject: string, when: string, courseId?: string) => void | Promise<unknown>
   /** An exam's card opens its revision note (subject folder) instead of a lesson note. */
@@ -140,7 +139,6 @@ const COPY = {
     notes: 'Notizen',
     note: 'Notizpfad',
     openNote: 'Notiz öffnen',
-    daily: 'Tagesnotiz',
     repeat: 'Wiederholen',
     until: 'Bis',
     start: 'Beginn',
@@ -211,7 +209,6 @@ const COPY = {
     notes: 'Notes',
     note: 'Note path',
     openNote: 'Open note',
-    daily: 'Daily note',
     repeat: 'Repeat',
     until: 'Until',
     start: 'Start',
@@ -258,7 +255,7 @@ const minutesFromPointer = (column: HTMLElement, clientY: number) => {
 // Wall-clock minutes: on a day the clocks change, 90 minutes after midnight is still 01:30 on the clock.
 const atMinutes = (day: Date, minutes: number) => addWallMinutes(startOfDay(day), minutes)
 
-export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily, onOpenLesson, onOpenExam, focusDay = null }: CalendarViewProps) {
+export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesson, onOpenExam, focusDay = null }: CalendarViewProps) {
   const copy = text()
   const [document, setDocument] = useState<CalendarDocument>(emptyCalendarDocument)
   const [loading, setLoading] = useState(true)
@@ -876,13 +873,13 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
         ) : view === 'month' ? (
           <MonthGrid copy={copy} cursor={cursor} days={range.days} now={now} occurrences={occurrences} calendars={viewDocument.calendars} onOpen={openOccurrence} onSelectDay={(day) => { setCursor(day); setView('day') }} onCreate={(day) => openComposer(day, addDays(day, 1), true)} />
         ) : view === 'agenda' ? (
-          <Agenda copy={copy} days={range.days} occurrences={occurrences} calendars={viewDocument.calendars} onOpen={openOccurrence} onDaily={onOpenDaily} />
+          <Agenda copy={copy} days={range.days} occurrences={occurrences} calendars={viewDocument.calendars} onOpen={openOccurrence} />
         ) : (
           <div className="cal-grid">
             <div className="cal-dayheads" style={{ gridTemplateColumns: `56px repeat(${range.days.length}, minmax(0, 1fr))` }}>
               <span />
               {range.days.map((day) => (
-                <button key={dateKey(day)} type="button" className={sameDay(day, now) ? 'is-today' : ''} onClick={() => { setCursor(day); void onOpenDaily?.(day) }}>
+                <button key={dateKey(day)} type="button" className={sameDay(day, now) ? 'is-today' : ''} onClick={() => setCursor(day)}>
                   <small>{copy.weekdays[(day.getDay() + 6) % 7]}</small>
                   <b>{day.getDate()}</b>
                 </button>
@@ -1056,14 +1053,13 @@ function MonthGrid({
 }
 
 function Agenda({
-  copy, days, occurrences, calendars, onOpen, onDaily,
+  copy, days, occurrences, calendars, onOpen,
 }: {
   copy: Copy
   days: Date[]
   occurrences: CalendarOccurrence[]
   calendars: CalendarDocument['calendars']
   onOpen: (occurrence: CalendarOccurrence) => void
-  onDaily?: (date: Date) => void | Promise<unknown>
 }) {
   const groups = days
     .map((day) => ({ day, items: occurrences.filter((item) => occurrenceOnDay(item, day) && dateKey(item.start) === dateKey(day)) }))
@@ -1075,7 +1071,6 @@ function Agenda({
         <section key={dateKey(group.day)}>
           <header>
             <b>{dayLabel(group.day, 'long')}</b>
-            <button type="button" onClick={() => void onDaily?.(group.day)}>{copy.daily}</button>
           </header>
           {group.items.map((item) => {
             const calendar = calendarById({ version: 1, calendars, events: [] }, item.event.calendarId)

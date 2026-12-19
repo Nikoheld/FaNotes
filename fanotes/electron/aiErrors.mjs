@@ -41,6 +41,7 @@ export const AI_ERROR_TEXTS = Object.freeze({
   cancelled: { default: { de: 'Die Anfrage wurde abgebrochen.', en: 'The request was cancelled.' } },
   contextTooLong: { default: { de: 'Die Notiz ist länger als der Kontext des Modells. Wähle ein Modell mit größerem Kontext, erhöhe dort die Kontextlänge oder bearbeite einen kleineren Teil.', en: 'The note is longer than the model’s context. Choose a model with a larger context, raise the context length there, or process a smaller part.' } },
   notVision: { default: { de: 'Das gewählte Modell kann keine Bilder lesen. Wähle ein Modell mit Bildunterstützung (Vision) oder markiere Text statt Handschrift.', en: 'The selected model cannot read images. Choose a model with image support (vision) or select text instead of handwriting.' } },
+  badImage: { default: { de: 'Das Bild ist zu groß oder unlesbar und wurde nicht gesendet. Wähle einen kleineren Bereich.', en: 'The picture is too large or unreadable and was not sent. Select a smaller area.' } },
   badResponse: { default: { de: 'Der Anbieter hat keine gültige Antwort geliefert.', en: 'The provider did not return a valid response.' } },
   empty: { default: { de: 'Der Anbieter hat keine Antwort geliefert.', en: 'The provider did not return an answer.' } },
   reasoningOnly: { default: { de: 'Das Modell hat seine ganze Antwortlänge zum Nachdenken verbraucht. Wähle ein Modell ohne langes Nachdenken oder erhöhe dort das Token-Limit.', en: 'The model used its whole answer length for thinking. Choose a model without long thinking or raise its token limit.' } },
@@ -57,6 +58,7 @@ export const AI_ERROR_TEXTS = Object.freeze({
   },
   cliMissing: { default: { de: 'Das Programm dieses Anbieters ist nicht installiert. Installiere es und melde dich dort an.', en: 'The provider’s command line tool is not installed. Install it and sign in there.' } },
   cliLoggedOut: { default: { de: 'Du bist bei diesem Anbieter nicht angemeldet. Klicke bei den AI-Anbietern auf „Anmelden“.', en: 'You are not signed in with this provider. Click “Sign in” in the AI providers.' } },
+  cliUntrusted: { default: { de: 'Die Gemini CLI startet nicht, weil sie dem Arbeitsordner von FaNotes nicht vertraut. Aktualisiere die Gemini CLI und versuche es noch einmal.', en: 'The Gemini CLI does not start because it does not trust FaNotes’ working folder. Update the Gemini CLI and try again.' } },
   cliFailed: { default: { de: 'Das Programm dieses Anbieters hat die Anfrage nicht beantwortet. Prüfe, ob es sich im Terminal starten lässt.', en: 'The provider’s command line tool did not answer the request. Check that it starts in a terminal.' } },
   http: { default: { de: 'Der Anbieter hat die Anfrage abgelehnt.', en: 'The provider rejected the request.' } },
 })
