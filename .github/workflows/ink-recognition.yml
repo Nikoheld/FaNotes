@@ -25,6 +25,7 @@ on:
       - 'fanotes/scripts/bench-recognition.mjs'
       - 'fanotes/scripts/lib/ink-recognition-runtime.mjs'
       - 'fanotes/scripts/lib/recognition-bench-pages.mjs'
+      - 'fanotes/scripts/lib/ink-marks-pages.mjs'
       - 'fanotes/scripts/fixtures/recognition-bench-*'
       - 'fanotes/scripts/fixtures/ink-*'
       - '.github/workflows/ink-recognition.yml'

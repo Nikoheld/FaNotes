@@ -58,6 +58,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['Piktogramm {p1} auf Seite platzieren', 'Place pictogram {p1} on the page'],
   ['{n1} Handschrift', '{n1} handwriting'],
   ['{n1} Zeichnung', '{n1} drawing'],
+  ['{n1} durchgestrichene Wörter ausgelassen', '{n1} crossed-out words left out'],
   ['{n1} Striche im ausgewählten Bereich', '{n1} strokes in the selected area'],
   ['{n1}% sicher · erkannt durch {c2}', '{n1}% confident · detected by {c2}'],
   ['Durch Wortkontext „{p1}“ gewählt', 'Chosen by word context “{p1}”'],

@@ -64,6 +64,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useToolbarSurface } from '../lib/toolbar/layout'
+import { ConversionLeftOut } from './ConversionLeftOut'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
 import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
@@ -2343,6 +2344,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [recognizedMode, setRecognizedMode] = useState<RecognitionMode>(
     settings.recognitionMode === 'auto' ? settings.lastRecognitionMode : settings.recognitionMode,
   )
+  const [conversionLeftOut, setConversionLeftOut] = useState({ words: 0, drawing: false })
   const [automaticResult, setAutomaticResult] = useState<Pick<AutomaticRecognitionResult, 'confidence' | 'reason' | 'textScore' | 'mathScore'> | null>(null)
   const [tokens, setTokens] = useState<RecognitionToken[]>([])
   const [correction, setCorrection] = useState('')
@@ -10071,6 +10073,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const recognize = useCallback(async (
     requestedMode: RecognitionPreference = mode,
     scopedStrokes?: InkStroke[],
+    readEverything = false,
   ) => {
     if (!settings.experimentalHandwritingToText) {
       setNotice({ kind: 'info', text: 'Handschrift zu Text ist experimentell und in den Einstellungen ausgeschaltet.' })
@@ -10231,6 +10234,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               cooperative: true,
               isCancelled: runCancelled,
               onProgress: reportProgress,
+              readEverything,
               // Leave cores for the pen, the painting and the rest of the machine.
               threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
             },
@@ -10325,6 +10329,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // sequence.
       setTokens(enhancedMathUsed || qwenVisionUsed ? [] : recognized)
       setWholeFormulaResult(enhancedMathUsed)
+      const leftOut = inkConversionRef.current?.result.leftOut
+      setConversionLeftOut({ words: leftOut?.words.length ?? 0, drawing: Boolean(leftOut?.drawing.length) })
       setCorrection(value)
       setConversionOpen(true)
     } catch (error) {
@@ -14188,6 +14194,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
               <ConversionTokenStrip tokens={tokens} onPick={updateToken} />
             </>}
+
+            {!isRecognizing && activeMode === 'text' && <ConversionLeftOut {...conversionLeftOut} onInclude={() => void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current, true)} />}
 
             <label className="lw-correction-field">
               <span>{activeMode === 'math' ? 'LaTeX prüfen oder korrigieren' : 'Text prüfen oder korrigieren'}</span>

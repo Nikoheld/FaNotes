@@ -13,6 +13,7 @@
 //   CONVERT_MODE=text      recognition mode setting (text | auto)
 //   CONVERT_MEASURE=1      only measure and print (CONVERT_REPORT=<file> writes the numbers), no assertions (baseline runs)
 //   CONVERT_LIMIT_MS=250   limit for the longest block on a reference-speed machine
+//  4. The same page again reads nothing twice.  5. Crossed-out words that were left out are named, and one press reads them.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -21,9 +22,12 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
 import { buildConvertPage } from './lib/convert-page-fixture.mjs'
 import { installBlockMonitor, readBlockMonitor, referenceLoopMs, resetBlockMonitor } from './lib/convert-page-probe.mjs'
+import { markedPages } from './lib/ink-marks-pages.mjs'
 import { diffProcesses, snapshotProcesses } from './lib/process-cpu.mjs'
 
 const require = createRequire(import.meta.url)
+/** A page on which the app finds all three crossed-out words. */
+const STRUCK_PAGE = 'crossed-out words/tst_UPV_W33/0'
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : !xvfb ? 'no xvfb-run'
@@ -62,6 +66,9 @@ const writeNote = (name, strokes, width, height) => {
 const notePath = writeNote('Seite', sheet.strokes, sheet.sourceWidth, sheet.sourceHeight)
 const small = buildConvertPage(40, 'dense')
 const otherPath = writeNote('Zweite', small.strokes, small.sourceWidth, small.sourceHeight)
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'fixtures', name), 'utf8'))
+const struck = markedPages(fixture('recognition-bench-ink.json'), fixture('ink-recognition-cases.json')).find((entry) => entry.id === STRUCK_PAGE)
+const struckPath = writeNote('Gestrichen', struck.strokes.map((stroke) => ({ ...small.strokes[0], ...stroke })), struck.width, struck.height)
 const { parseFamd } = require('../electron/famd.cjs')
 // The app may rewrite the file when it opens it; what must never change is the ink.
 const inkOf = () => JSON.stringify(parseFamd(fs.readFileSync(notePath, 'utf8')).payload.ink.strokes)
@@ -188,6 +195,24 @@ try {
   report.againMonitor = await readBlockMonitor(page)
   check(`the same page converts again from what was read before (${report.againMs} ms, first time ${report.convertMs} ms)`, report.againMs < Math.max(4_000 * slowdown, report.convertMs * 0.4))
   check('and the text is the same', (await panelText()) === text)
+
+  // ── 5. What was left out is said, and one press reads it too ──
+  const waitForText = async (before) => {
+    await page.waitForFunction((old) => { const value = document.querySelector('.lw-conversion-panel textarea')?.value; return Boolean(value) && value !== old && !document.querySelector('[data-testid="conversion-progress"]') }, before, { timeout: 120_000 }).catch(() => {})
+    return panelText()
+  }
+  const inkBefore = JSON.stringify(parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.map((stroke) => stroke.id))
+  await openNote('Gestrichen')
+  await startConversion()
+  const without = await waitForText('')
+  const note = page.locator('[data-testid="conversion-left-out"]')
+  const said = await note.innerText({ timeout: 5_000 }).catch(() => '')
+  check('the panel says how many crossed-out words it left out', /3 durchgestrichene Wörter ausgelassen/u.test(said), said)
+  if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'conversion-left-out.png') })
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const everything = await waitForText(without)
+  check('one press reads them too, and the note goes away', everything.length > without.length && await note.count() === 0, JSON.stringify({ without, everything }))
+  check('the crossed-out ink is still on the page', JSON.stringify(parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.map((stroke) => stroke.id)) === inkBefore)
   }
 } finally {
   await stop(app, browser)

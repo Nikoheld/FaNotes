@@ -26,7 +26,7 @@ import {
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
 import { createRecognitionGate, type RecognitionGate } from './recognitionGate'
 import { recognitionBands } from './recognitionBands'
-import { crossedOutStrokes, figureStrokes, repairInkLines, typicalLineHeight, wholeFigures, type InkBox } from './inkLineRepair'
+import { crossedOutWords, figureStrokes, repairInkLines, farTallerStrokes, typicalLineHeight, type InkBox, type PenTime } from './inkLineRepair'
 import { lowestConfidence, wordsWithConfidence, wordWith } from './inkLetterEvidence'
 import { withWordGapSpaces } from './inkWordGaps'
 import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
@@ -251,6 +251,8 @@ export type InkRecognitionResult = {
   personalized: boolean
   wordCount: number
   knownWordRatio: number
+  /** Ink that was not read: the strokes of each crossed-out word, and those of drawings. `readEverything` reads them too. */
+  leftOut: { words: number[][]; drawing: number[] }
   /** Typical line height of the page in source pixels; reused when lines become training data. */
   referenceHeight: number
   timings: { totalMs: number; inferenceMs: number; decodeMs: number; inferCalls?: number; cachedLines?: number }
@@ -270,6 +272,8 @@ export type InkRecognitionOptions = {
   threads?: number
   /** Work in slices and give the event loop back between them (the page conversion). Off: one uninterrupted run. */
   cooperative?: boolean
+  /** Reads crossed-out words and drawings as text too (see `leftOut` of the result). */
+  readEverything?: boolean
 }
 
 type DecodedChar = {
@@ -600,42 +604,62 @@ const pageBox = (stroke: Stroke, sourceWidth: number, sourceHeight: number): Ink
 
 /**
  * Groups the strokes `indexes` into text lines: the grouper's lines, repaired (see inkLineRepair). Strokes of a drawing
- * are in no line. They are not read; the ink itself is never touched.
+ * are in no line but in `drawing`. They are not read; the ink itself is never touched. Yields between the long steps.
  */
-const groupStrokes = (strokes: Stroke[], indexes: readonly number[], sourceWidth: number, sourceHeight: number): GroupedLine[] => {
+function* groupingSteps(strokes: Stroke[], indexes: readonly number[], sourceWidth: number, sourceHeight: number, drawing: number[] | null): Generator<void, GroupedLine[], void> {
   const boxes = indexes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight))
   let lines = groupPacked(strokes, indexes, sourceWidth, sourceHeight)
-  const lineHeight = typicalLineHeight(lines)
-  const seeds = figureStrokes(boxes, lineHeight)
-  if (seeds.length) {
-    const figures = new Set(wholeFigures(indexes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)), boxes, seeds, lineHeight))
-    const text = indexes.map((_, at) => at).filter((at) => !figures.has(at))
-    if (figures.size && text.length) {
+  if (drawing) {
+    let lineHeight = typicalLineHeight(lines)
+    // The lines of a grid can tie all its rows into one tall "line": then measure the writing without them.
+    const tall = new Set(farTallerStrokes(boxes, lineHeight))
+    if (tall.size) {
+      yield
+      lineHeight = Math.min(lineHeight, typicalLineHeight(groupPacked(strokes, indexes.filter((_, at) => !tall.has(at)), sourceWidth, sourceHeight)))
+    }
+    yield
+    const figures = new Set(figureStrokes(indexes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)), boxes, lineHeight))
+    if (figures.size) {
+      yield
+      const text = indexes.map((_, at) => at).filter((at) => !figures.has(at))
       lines = groupPacked(strokes, text.map((at) => indexes[at]), sourceWidth, sourceHeight)
         .map((line) => ({ ...line, strokes: line.strokes.map((at) => text[at]) }))
+      drawing.push(...[...figures].map((at) => indexes[at]))
     }
   }
+  yield
   return repairInkLines(boxes, lines).map((line) => ({ ...line, strokes: line.strokes.map((at) => indexes[at]) }))
 }
 
-/** Groups page strokes into recognition lines (indexes into `strokes`). */
-export const groupInkLines = (strokes: Stroke[], sourceWidth: number, sourceHeight: number) => {
+/** Groups page strokes into recognition lines (indexes into `strokes`). Strokes of drawings go to `drawing`; null: there are none. */
+export const groupInkLines = (strokes: Stroke[], sourceWidth: number, sourceHeight: number, drawing: number[] | null = []): GroupedLine[] => {
   ensureRecogWasm()
   const usable = usableStrokeIndexes(strokes)
-  return usable.length ? groupStrokes(strokes, usable, sourceWidth, sourceHeight) : []
+  if (!usable.length) return []
+  const steps = groupingSteps(strokes, usable, sourceWidth, sourceHeight, drawing)
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+  }
 }
 
 /**
  * `groupInkLines` for a big page: the strokes are grouped one band of the page at a time (see recognitionBands), so no single
  * call runs long and the cost grows with the page, not with its square. A page of at most GROUP_BAND_STROKES strokes is one band.
  */
-const groupInkLinesInBands = async (strokes: Stroke[], sourceWidth: number, sourceHeight: number, gate: RecognitionGate) => {
+const groupInkLinesInBands = async (strokes: Stroke[], sourceWidth: number, sourceHeight: number, gate: RecognitionGate, drawing: number[] | null) => {
   ensureRecogWasm()
   const usable = usableStrokeIndexes(strokes)
   const grouped: GroupedLine[] = []
   for (const band of recognitionBands(strokes, usable, sourceHeight, GROUP_BAND_STROKES)) {
-    await gate()
-    grouped.push(...groupStrokes(strokes, band, sourceWidth, sourceHeight))
+    const steps = groupingSteps(strokes, band, sourceWidth, sourceHeight, drawing)
+    for (;;) {
+      await gate()
+      const step = steps.next()
+      if (!step.done) continue
+      grouped.push(...step.value)
+      break
+    }
   }
   return grouped
 }
@@ -841,6 +865,32 @@ const lineBox = (line: GroupedLine, sourceWidth: number, sourceHeight: number): 
   Math.max(0, (line.maxY - line.minY) / sourceHeight),
 ]
 
+const penTime = (stroke: Stroke): PenTime => [stroke.points[0].t, stroke.points[stroke.points.length - 1].t]
+
+/** `line` without its crossed-out words, which go to `words`. Null when nothing else is in it. */
+export const withoutCrossedOut = (strokes: Stroke[], line: GroupedLine, sourceWidth: number, sourceHeight: number, words: number[][]): GroupedLine | null => {
+  const boxes = line.strokes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight))
+  const found = crossedOutWords(
+    line.strokes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)),
+    boxes,
+    line.strokes.map((index) => penTime(strokes[index])),
+    { ...line, strokes: line.strokes.map((_, at) => at) },
+  )
+  if (!found.length) return line
+  words.push(...found.map((word) => word.map((at) => line.strokes[at])))
+  const struck = new Set(found.flat())
+  const kept = line.strokes.map((_, at) => at).filter((at) => !struck.has(at))
+  if (!kept.length) return null
+  return {
+    ...line,
+    strokes: kept.map((at) => line.strokes[at]),
+    minX: Math.min(...kept.map((at) => boxes[at].left)),
+    minY: Math.min(...kept.map((at) => boxes[at].top)),
+    maxX: Math.max(...kept.map((at) => boxes[at].right)),
+    maxY: Math.max(...kept.map((at) => boxes[at].bottom)),
+  }
+}
+
 /**
  * Recognizes all text lines in `strokes` (normalized page coordinates of a
  * `sourceWidth × sourceHeight` page). Desktop only; throws elsewhere.
@@ -867,7 +917,8 @@ export async function recognizeInk(
   const usePersonalModel = (options.personal ?? true) && personalModelInstalled
   const threads = options.threads ? Math.max(1, Math.min(4, Math.floor(options.threads))) : effectiveOcrThreadCount(4)
   const inferCallsBefore = inferCallCount
-  const grouped = await groupInkLinesInBands(strokes, sourceWidth, sourceHeight, gate)
+  const leftOut: InkRecognitionResult['leftOut'] = { words: [], drawing: [] }
+  const grouped = await groupInkLinesInBands(strokes, sourceWidth, sourceHeight, gate, options.readEverything ? null : leftOut.drawing)
   const reference = median(grouped.filter((line) => line.strokes.length >= 2).map((line) => line.maxY - line.minY))
   const lines: InkLine[] = []
   let inferenceMs = 0
@@ -887,20 +938,14 @@ export async function recognizeInk(
     open = null
   }
   let doneLines = 0
-  for (const line of grouped) {
+  for (const whole of grouped) {
     remember()
     await gate()
     options.onProgress?.(doneLines, grouped.length)
     doneLines += 1
-    // Crossed-out words stay in the line (its strokes, its box) and are not read.
-    const struck = new Set(crossedOutStrokes(
-      line.strokes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)),
-      line.strokes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight)),
-      { ...line, strokes: line.strokes.map((_, at) => at) },
-    ))
-    const readable = struck.size ? line.strokes.filter((_, at) => !struck.has(at)) : line.strokes
-    if (!readable.length) continue
-    const packed = packStrokes(strokes, readable, sourceWidth, sourceHeight)
+    const line = options.readEverything ? whole : withoutCrossedOut(strokes, whole, sourceWidth, sourceHeight, leftOut.words)
+    if (!line) continue
+    const packed = packStrokes(strokes, line.strokes, sourceWidth, sourceHeight)
     const cacheKey = options.debug ? '' : `${settingsKey}|${inkLineFingerprint(packed)}`
     const cached = cacheKey ? lineCache.get(cacheKey) : undefined
     if (cached) {
@@ -1668,6 +1713,7 @@ export async function recognizeInk(
     personalized: personal,
     wordCount: words,
     knownWordRatio: knownWords / Math.max(1, words),
+    leftOut,
     referenceHeight: reference,
     timings: { totalMs: performance.now() - started, inferenceMs, decodeMs, inferCalls: inferCallCount - inferCallsBefore, cachedLines },
   }

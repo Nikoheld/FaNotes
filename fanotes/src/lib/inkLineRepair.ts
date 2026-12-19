@@ -3,14 +3,16 @@
  *
  * The grouper measures everything with one text size per call. That is right for an even page and wrong in four cases that
  * caused most of the reading errors:
- *  - a drawing beside the writing swallows the lines at its height (`splitFigures`, before the grouping),
- *  - two tightly written lines joined by a descender are read as one (`splitStackedLines`),
+ *  - a drawing beside the writing swallows the lines at its height (`figureStrokes`, before the grouping),
+ *  - two tightly written lines joined by a descender are read as one (`splitStacked`),
  *  - a line whose level wanders, or a heading far larger than the rest, falls apart into neighbours (`joinPieces`),
  *  - single pen pieces inside a line stay behind as a "line" of their own (`joinPieces`).
- * Two more keep text out of the reading or in its order: crossed-out words (`crossedOutStrokes`) and columns
+ * Two more keep text out of the reading or in its order: crossed-out words (`crossedOutWords`) and columns
  * (`inReadingOrder`).
  * Every rule compares a line with the ink right beside it, never with the page. A line none of them applies to is returned
  * as it came. Only indexes are regrouped: no stroke is changed, added or dropped.
+ * When in doubt, ink is text: a word too many in the result is seen at once, a missing one is not. What the rules leave out
+ * is reported with the result, and can be read after all.
  */
 
 export type InkBox = { left: number; top: number; right: number; bottom: number }
@@ -63,51 +65,145 @@ export const typicalLineHeight = (lines: readonly LineGroup[]) => {
   return 0
 }
 
+/**
+ * Strokes four times as tall as nearly all others, when `lineHeight` is so large that they may have set it. Empty when
+ * there are many: then they are the writing.
+ */
+export const farTallerStrokes = (boxes: readonly InkBox[], lineHeight: number) => {
+  const limit = Math.max(4, quantile(boxes.map(height), 0.9) * 4)
+  if (lineHeight < limit) return []
+  const tall = boxes.flatMap((box, index) => (height(box) > limit ? [index] : []))
+  return tall.length * 10 <= boxes.length ? tall : []
+}
+
 // ---- Drawings ------------------------------------------------------------------------------------
 
-/** A curve or frame this many lines wide and high, or an axis this many lines tall, is not a letter. */
+/** A curve or frame this many lines wide and high, or an axis this many lines tall, is not a letter of the text. */
 const FIGURE_SIZE = 2.6
 const AXIS_HEIGHT = 3.2
 /** A stroke this many lines long that touches a figure (its other axis, a frame) belongs to it. */
 const FIGURE_PART = 1.6
+/** A connected figure is at least this many lines wide or high. Smaller ones may be a large letter of a heading. */
+const FIGURE_EXTENT = 7
+/** A pen path that turns up and down more often than this is joined writing, however large it is. */
+const FIGURE_TURNS = 4
 
-const touches = (first: Path, second: Path, reach: number) => {
-  const step = Math.max(1, Math.floor(first.length / 48))
-  for (let at = 0; at < first.length; at += step) {
-    const point = first[at]
-    for (let index = 0; index < second.length; index += 1) {
-      const from = second[Math.max(0, index - 1)]
-      const to = second[index]
-      const [dx, dy] = [to.x - from.x, to.y - from.y]
-      const length = dx * dx + dy * dy
-      const along = length > 0 ? Math.max(0, Math.min(1, ((point.x - from.x) * dx + (point.y - from.y) * dy) / length)) : 0
-      if (Math.hypot(point.x - from.x - along * dx, point.y - from.y - along * dy) <= reach) return true
-    }
+/** How often a path changes between going up and going down, counting only moves of at least `amplitude`. */
+const verticalTurns = (path: Path, amplitude: number) => {
+  let turns = 0
+  let direction = 0
+  let extreme = path[0]?.y ?? 0
+  for (const { y } of path) {
+    if (direction >= 0 && y > extreme) { extreme = y; if (!direction) direction = 1 }
+    else if (direction <= 0 && y < extreme) { extreme = y; if (!direction) direction = -1 }
+    else if (Math.abs(y - extreme) >= amplitude) { direction = -direction; extreme = y; turns += 1 }
   }
-  return false
+  return turns
 }
 
-/** Strokes far too large for the writing of a page whose lines are `lineHeight` tall. Usually none. */
-export const figureStrokes = (boxes: readonly InkBox[], lineHeight: number) => boxes.flatMap((box, index) => (
-  (height(box) > lineHeight * FIGURE_SIZE && width(box) > lineHeight * FIGURE_SIZE)
-  || (height(box) > lineHeight * AXIS_HEIGHT && width(box) < lineHeight * 0.5)
-    ? [index] : []))
+/** Points of `paths` at most `reach` apart, in square cells of that size: finds ink near a point without comparing pairs. */
+const inkGrid = (paths: readonly Path[], members: readonly number[], reach: number) => {
+  const cells = new Map<string, Array<{ x: number; y: number; owner: number }>>()
+  const cell = (value: number) => Math.floor(value / reach)
+  for (const owner of members) {
+    const path = paths[owner]
+    for (let index = 0; index < path.length; index += 1) {
+      const from = path[Math.max(0, index - 1)]
+      const to = path[index]
+      const steps = Math.min(4_000, Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / reach)))
+      for (let step = 1; step <= steps; step += 1) {
+        const point = { x: from.x + ((to.x - from.x) * step) / steps, y: from.y + ((to.y - from.y) * step) / steps, owner }
+        const key = `${cell(point.x)},${cell(point.y)}`
+        const list = cells.get(key)
+        // One point of a stroke per cell is enough to find it there.
+        if (!list) cells.set(key, [point])
+        else if (!list.some((other) => other.owner === owner)) list.push(point)
+      }
+    }
+  }
+  /** The members with ink about `reach` from `path`. */
+  return (path: Path) => {
+    const found = new Set<number>()
+    let last = ''
+    for (const point of path) {
+      const [column, row] = [cell(point.x), cell(point.y)]
+      const key = `${column},${row}`
+      if (key === last) continue
+      last = key
+      for (let x = column - 1; x <= column + 1; x += 1) {
+        for (let y = row - 1; y <= row + 1; y += 1) {
+          for (const other of cells.get(`${x},${y}`) ?? []) if (Math.hypot(other.x - point.x, other.y - point.y) <= reach * 1.5) found.add(other.owner)
+        }
+      }
+    }
+    return found
+  }
+}
 
 /**
- * The strokes of the drawn figures (graphs, frames, long arrows) around `seeds`, so the writing can be grouped without
- * them. `paths` are page pixels. Empty when they would be a good part of the page: then it is large writing.
+ * The strokes of drawn figures (graphs, frames, long arrows) beside the writing of a page whose lines are `lineHeight` tall,
+ * so the writing can be grouped without them. `paths` are page pixels. Only what is clearly no letter: connected, far larger
+ * than the lines, and with at least two lines of writing at its height. Empty when the figures would be a good part of the
+ * page: then it is large writing.
  */
-export const wholeFigures = (paths: readonly Path[], boxes: readonly InkBox[], seeds: readonly number[], lineHeight: number) => {
+export const figureStrokes = (paths: readonly Path[], boxes: readonly InkBox[], lineHeight: number): number[] => {
+  const drawn = (index: number) => verticalTurns(paths[index], lineHeight * 0.3) <= FIGURE_TURNS
+  const seeds = boxes.flatMap((box, index) => (
+    ((height(box) > lineHeight * FIGURE_SIZE && width(box) > lineHeight * FIGURE_SIZE)
+    || (height(box) > lineHeight * AXIS_HEIGHT && width(box) < lineHeight * 0.5)) && drawn(index)
+      ? [index] : []))
   if (!seeds.length || seeds.length * 4 > boxes.length) return []
-  const figures = new Set(seeds)
+  const near = inkGrid(paths, seeds, lineHeight * 0.25)
+  // Which seed every stroke of a figure hangs on; the seeds themselves are joined where they touch.
+  const parent = new Map(seeds.map((index) => [index, index]))
+  const root = (index: number): number => { let at = index; while (parent.get(at) !== at) at = parent.get(at) as number; return at }
+  for (const seed of seeds) for (const other of near(paths[seed])) parent.set(root(other), root(seed))
+  const figures = new Map<number, number[]>()
+  const put = (figure: number, index: number) => { const list = figures.get(figure); if (list) list.push(index); else figures.set(figure, [index]) }
+  for (const seed of seeds) put(root(seed), seed)
+  const isSeed = new Set(seeds)
   boxes.forEach((box, index) => {
-    if (figures.has(index)) return
-    const long = Math.max(width(box), height(box)) >= lineHeight * FIGURE_PART
-    // A joined word is long as well, but lies beside a figure, not on its line. A tick or an arrow head sits on it.
-    const tick = width(box) < lineHeight * 0.6 && height(box) < lineHeight * 0.6
-    if ((long || tick) && seeds.some((figure) => touches(paths[index], paths[figure], lineHeight * (long ? 0.25 : 0.06)))) figures.add(index)
+    // Its other axis or a side of a frame. Anything shorter, or written with many turns, may be a letter that touches a curve.
+    if (isSeed.has(index) || Math.max(width(box), height(box)) < lineHeight * FIGURE_PART || !drawn(index)) return
+    const [touched] = near(paths[index])
+    if (touched !== undefined) put(root(touched), index)
   })
-  return [...figures].sort((first, second) => first - second)
+  const kept: number[] = []
+  for (const members of figures.values()) {
+    const box = enclosing(boxes, members)
+    if (Math.max(box.maxX - box.minX, box.maxY - box.minY) < lineHeight * FIGURE_EXTENT) continue
+    const inFigure = new Set(members)
+    const beside = boxes.map((other, index) => ({ other, index }))
+      .filter(({ other, index }) => !inFigure.has(index) && !isSeed.has(index) && centerY(other) > box.minY && centerY(other) < box.maxY && height(other) > lineHeight * 0.15)
+    if (rowsOf(beside.map(({ other }) => centerY(other)), lineHeight) >= 2) kept.push(...members)
+  }
+  // Small strokes right on the figure and away from all writing: an arrow head, a tick of an axis.
+  if (!kept.length) return []
+  const figure = new Set(kept)
+  const small = (box: InkBox) => width(box) < lineHeight * 0.6 && height(box) < lineHeight * 0.6
+  const onFigure = inkGrid(paths, kept, lineHeight * 0.05)
+  const ticks = boxes.flatMap((box, index) => (!figure.has(index) && small(box) && onFigure(paths[index]).size ? [index] : []))
+  for (const tick of ticks) {
+    const reach = lineHeight * 0.5
+    const alone = boxes.every((other, index) => index === tick || figure.has(index)
+      || other.left > boxes[tick].right + reach || other.right < boxes[tick].left - reach
+      || other.top > boxes[tick].bottom + reach || other.bottom < boxes[tick].top - reach)
+    if (alone) kept.push(tick)
+  }
+  return kept.sort((first, second) => first - second)
+}
+
+/** Number of text rows with at least four strokes among the stroke centres `levels`. */
+const rowsOf = (levels: number[], lineHeight: number) => {
+  const sorted = [...levels].sort((first, second) => first - second)
+  let rows = 0
+  for (let at = 0; at + 3 < sorted.length;) {
+    if (sorted[at + 3] - sorted[at] > lineHeight * 0.6) { at += 1; continue }
+    rows += 1
+    const end = sorted[at] + lineHeight
+    while (at < sorted.length && sorted[at] < end) at += 1
+  }
+  return rows
 }
 
 // ---- Two lines read as one -----------------------------------------------------------------------
@@ -275,51 +371,89 @@ const joinPieces = (boxes: readonly InkBox[], lines: LineGroup[]): LineGroup[] =
 
 // ---- Crossed-out words ---------------------------------------------------------------------------
 
-/** A line through a word crosses its letters at least this often (the bar of `tt` crosses twice). */
-const STRIKE_CROSSINGS = 4
-
-const crossings = (bar: Path, other: Path) => {
-  let found = 0
-  const side = (a: Path[number], b: Path[number], c: Path[number]) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-  for (let at = 1; at < other.length; at += 1) {
-    const [from, to] = [other[at - 1], other[at]]
-    for (let index = 1; index < bar.length; index += 1) {
-      const [left, right] = [bar[index - 1], bar[index]]
-      if (Math.max(from.x, to.x) < Math.min(left.x, right.x) || Math.min(from.x, to.x) > Math.max(left.x, right.x)) continue
-      if (side(left, right, from) * side(left, right, to) < 0 && side(from, to, left) * side(from, to, right) <= 0) { found += 1; break }
-    }
-  }
-  return found
-}
+/** When a stroke was written: its first and its last moment. */
+export type PenTime = readonly [from: number, to: number]
+/** Ink must reach this far above and below a strike, in letter heights. An underline or a ruled line has ink on one side. */
+const STRIKE_INSIDE = 0.25
+/** Measured: strikes lie at 0.40 to 0.54 of the letter height (19 of 20 above 0.67), underlines drawn too high at 0.71 and below. */
+const STRIKE_DEPTH = [0.22, 0.62] as const
+/** A strike runs through at least this many letter parts next to each other (the bar of `tt` through two). */
+const STRIKE_PARTS = 4
 
 /**
- * The strokes of crossed-out words in `line`, with the bars through them: a long flat stroke that crosses several letters
- * at half their height. An underline crosses at most descenders, a hyphen or a fraction bar crosses nothing.
+ * The crossed-out words of `line`, each with the bars through it: a long flat stroke drawn after the letters, with ink above
+ * and below it along its whole way. A line drawn before the letters is a ruled line. So is every line when the times of the
+ * strokes do not say which came first: copied, imported or older ink keeps all its words.
  */
-export const crossedOutStrokes = (paths: readonly Path[], boxes: readonly InkBox[], line: LineGroup): number[] => {
+export const crossedOutWords = (paths: readonly Path[], boxes: readonly InkBox[], times: readonly PenTime[], line: LineGroup): number[][] => {
   const unit = strokeUnit(line.strokes.map((index) => boxes[index]))
-  const struck = new Set<number>()
-  for (const bar of line.strokes) {
+  const flat = (box: InkBox) => width(box) >= unit * 1.5 && height(box) <= width(box) * 0.35 && height(box) <= unit
+  const covered = (letter: InkBox, box: InkBox) => Math.min(letter.right, box.right) - Math.max(letter.left, box.left) >= Math.max(0.1, width(letter) * 0.6)
+  const before = (letter: number, bar: number) => letter < bar && times[letter][1] < times[bar][0]
+  const bars = line.strokes.filter((index) => flat(boxes[index]) && verticalTurns(paths[index], unit * 0.4) <= 2)
+  const words: number[][] = []
+  for (const bar of bars) {
+    if (words.some((word) => word.includes(bar))) continue
     const box = boxes[bar]
-    if (width(box) < unit * 1.5 || height(box) > width(box) * 0.35 || height(box) > unit) continue
-    const word = line.strokes.filter((index) => {
-      const letter = boxes[index]
-      const inside = Math.min(letter.right, box.right) - Math.max(letter.left, box.left)
-      return index !== bar && inside >= Math.max(0.1, width(letter) * 0.6)
-    })
-    const letters = word.filter((index) => height(boxes[index]) >= unit * 0.5 && height(boxes[index]) > width(boxes[index]) * 0.25)
-    const crossed = letters.map((index) => ({ index, times: crossings(paths[bar], paths[index]) })).filter((entry) => entry.times > 0)
-    if (crossed.reduce((sum, entry) => sum + entry.times, 0) < STRIKE_CROSSINGS || crossed.length * 2 < letters.length) continue
-    // Half their height: the bar runs through the middle of the crossed letters, not along their top or foot.
-    const depth = quantile(crossed.map((entry) => (centerY(box) - boxes[entry.index].top) / Math.max(1, height(boxes[entry.index]))), 0.5)
-    if (depth < 0.2 || depth > 0.85) continue
-    struck.add(bar)
-    for (const index of word) struck.add(index)
+    const level = centerY(box)
+    const near = line.strokes.filter((index) => index !== bar && !bars.includes(index) && before(index, bar) && covered(boxes[index], box))
+    // The letters the bar runs through, and their dots. A correction written above them is neither.
+    const letters = near.filter((index) => boxes[index].top < level && boxes[index].bottom > level)
+    if (!letters.length) continue
+    const word = [...letters, ...near.filter((index) => !letters.includes(index) && Math.max(height(boxes[index]), width(boxes[index])) < unit * 0.35
+      && letters.some((letter) => boxes[index].right > boxes[letter].left - unit * 0.1 && boxes[index].left < boxes[letter].right + unit * 0.1
+        && boxes[index].bottom > boxes[letter].top - unit * 0.5 && boxes[index].top < boxes[letter].bottom))]
+    // Letters that stand right on the bar or hang right under it speak against a strike.
+    const beside = near.filter((index) => !letters.includes(index) && height(boxes[index]) >= unit * 0.2
+      && boxes[index].bottom > level - unit * 0.6 && boxes[index].top < level + unit * 0.6)
+    // Columns as wide as half a letter: how far the ink reaches above and below the bar in each.
+    const size = unit * 0.5
+    const columns = new Map<number, { top: number; bottom: number }>()
+    for (const index of [...letters, ...beside]) {
+      const path = paths[index]
+      path.forEach((point, at) => {
+        const from = path[Math.max(0, at - 1)]
+        const steps = Math.max(1, Math.ceil(Math.abs(point.x - from.x) / size))
+        for (let step = 1; step <= steps; step += 1) {
+          const x = from.x + ((point.x - from.x) * step) / steps
+          const y = from.y + ((point.y - from.y) * step) / steps
+          if (x < box.left || x > box.right) continue
+          const key = Math.floor((x - box.left) / size)
+          const column = columns.get(key)
+          if (!column) columns.set(key, { top: y, bottom: y })
+          else { column.top = Math.min(column.top, y); column.bottom = Math.max(column.bottom, y) }
+        }
+      })
+    }
+    const inked = [...columns].map(([key, column]) => ({ ...column, level: levelAt(paths[bar], box.left + (key + 0.5) * size) }))
+    const body = quantile(inked.map((column) => column.bottom - column.top), 0.5)
+    const through = inked.filter((column) => column.level - column.top >= body * STRIKE_INSIDE && column.bottom - column.level >= body * STRIKE_INSIDE)
+    if (through.length < STRIKE_PARTS || through.length < inked.length * 0.6) continue
+    const depth = quantile(inked.map((column) => (column.level - column.top) / Math.max(1, column.bottom - column.top)), 0.5)
+    if (depth < STRIKE_DEPTH[0] || depth > STRIKE_DEPTH[1]) continue
+    // The second bar of a word that was crossed out twice lies higher or lower.
+    const others = bars.filter((index) => index !== bar && before(word[0], index) && covered(boxes[index], box) && Math.abs(centerY(boxes[index]) - level) < unit * 0.6
+      && word.every((letter) => before(letter, index)))
+    const known = words.find((entry) => entry.some((index) => word.includes(index)))
+    const found = [bar, ...others, ...word]
+    if (known) known.push(...found.filter((index) => !known.includes(index)))
+    else words.push(found)
   }
-  return [...struck]
+  return words
+}
+
+/** Height of a flat path at `x`. */
+const levelAt = (path: Path, x: number) => {
+  let best = path[0]
+  for (const point of path) if (Math.abs(point.x - x) < Math.abs(best.x - x)) best = point
+  return best.y
 }
 
 // ---- Reading order -------------------------------------------------------------------------------
+
+/** How much of the lower of two lines is at the height of the other: 0 to 1. */
+const sharedHeight = (first: LineGroup, second: LineGroup) => (
+  Math.min(first.maxY, second.maxY) - Math.max(first.minY, second.minY)) / Math.max(1, Math.min(first.maxY - first.minY, second.maxY - second.minY))
 
 /**
  * Top to bottom, parts of one row left to right. Parts are in one row when they stand side by side and share half of their
@@ -330,8 +464,7 @@ const byRows = (lines: LineGroup[]) => {
   for (const line of [...lines].sort((first, second) => first.minY + first.maxY - second.minY - second.maxY)) {
     const row = rows.at(-1)
     const beside = row?.every((other) => {
-      const shared = Math.min(line.maxY, other.maxY) - Math.max(line.minY, other.minY)
-      return (line.minX > other.maxX || other.minX > line.maxX) && shared >= Math.min(line.maxY - line.minY, other.maxY - other.minY) * 0.5
+      return (line.minX > other.maxX || other.minX > line.maxX) && sharedHeight(line, other) >= 0.5
     })
     if (row && beside) row.push(line)
     else rows.push([line])
@@ -341,9 +474,12 @@ const byRows = (lines: LineGroup[]) => {
 
 /**
  * Two columns are read one after the other, a table row by row. Both look the same on the page; the pen knows: whoever
- * writes columns finishes one before the other. Columns need two lines each and a gap no line reaches across.
+ * writes columns finishes one before the other. Columns need two lines each and a gap nothing reaches across. A word list
+ * may be filled in column by column too, and is still read by rows: inside a drawn grid, or when it is single words that
+ * stand level. Running text stands level on lined paper as well, and stays in columns.
+ * `rules` are the long flat strokes of the page, such as the lines of a grid.
  */
-export const inReadingOrder = (lines: LineGroup[]): LineGroup[] => {
+export const inReadingOrder = (boxes: readonly InkBox[], lines: LineGroup[], rules: readonly InkBox[] = []): LineGroup[] => {
   if (lines.length < 4) return byRows(lines)
   const byLeft = [...lines].sort((first, second) => first.minX - second.minX)
   let right = byLeft[0].maxX
@@ -354,17 +490,40 @@ export const inReadingOrder = (lines: LineGroup[]): LineGroup[] => {
       const written = (side: LineGroup[]) => side.map((line) => quantile(line.strokes, 0.5))
       const apart = Math.max(...written(left)) < Math.min(...written(rest)) || Math.max(...written(rest)) < Math.min(...written(left))
       // Side by side, not a paragraph at the left and another one further down at the right.
-      const overlap = Math.min(Math.max(...left.map((line) => line.maxY)), Math.max(...rest.map((line) => line.maxY)))
-        - Math.max(Math.min(...left.map((line) => line.minY)), Math.min(...rest.map((line) => line.minY)))
-      if (apart && overlap > 0) return [...inReadingOrder(left), ...inReadingOrder(rest)]
+      const top = Math.max(Math.min(...left.map((line) => line.minY)), Math.min(...rest.map((line) => line.minY)))
+      const bottom = Math.min(Math.max(...left.map((line) => line.maxY)), Math.max(...rest.map((line) => line.maxY)))
+      const ruled = rules.some((rule) => rule.left < right && rule.right > next.minX && rule.bottom > top && rule.top < bottom)
+      if (apart && bottom > top && !ruled && !isWordList(boxes, left, rest)) return [...inReadingOrder(boxes, left, rules), ...inReadingOrder(boxes, rest, rules)]
     }
     right = Math.max(right, next.maxX)
   }
   return byRows(lines)
 }
 
+/** Number of words in a line: its parts with a gap of more than half a letter height between them. */
+const wordCount = (boxes: readonly InkBox[], line: LineGroup) => {
+  const gap = strokeUnit(line.strokes.map((index) => boxes[index])) * 0.6
+  let words = 0
+  let right = -Infinity
+  for (const index of [...line.strokes].sort((first, second) => boxes[first].left - boxes[second].left)) {
+    if (boxes[index].left > right + gap) words += 1
+    right = Math.max(right, boxes[index].right)
+  }
+  return words
+}
+
+/** At least three common rows, entries of at most two words, and single words in one column: `der Hund | dog`. */
+const isWordList = (boxes: readonly InkBox[], left: readonly LineGroup[], right: readonly LineGroup[]) => {
+  const [few, many] = left.length <= right.length ? [left, right] : [right, left]
+  const level = few.filter((line) => many.some((other) => sharedHeight(line, other) >= 0.5)).length
+  if (level < 3 || level * 3 < few.length * 2) return false
+  const most = (side: readonly LineGroup[], words: number) => side.filter((line) => wordCount(boxes, line) <= words).length * 3 >= side.length * 2
+  return most(left, 2) && most(right, 2) && (most(left, 1) || most(right, 1))
+}
+
 export const repairInkLines = (boxes: readonly InkBox[], lines: LineGroup[]): LineGroup[] => {
   const lineHeight = typicalLineHeight(lines)
   const split = lines.flatMap((line) => splitStacked(boxes, line, lineHeight))
-  return inReadingOrder(settleMarks(boxes, joinPieces(boxes, split)))
+  const rules = boxes.filter((box) => width(box) >= lineHeight * 4 && height(box) <= width(box) * 0.08)
+  return inReadingOrder(boxes, settleMarks(boxes, joinPieces(boxes, split)), rules)
 }

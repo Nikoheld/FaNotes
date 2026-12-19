@@ -100,7 +100,8 @@ const loadAll = async () => {
 const recognizeNeural = async (page: Page, strokes: Stroke[]) => {
   if (!page.neural) return null
   const { recognizeInk } = await ink()
-  return recognizeInk(strokes, page.language, page.width, page.height)
+  // The tablet does not show yet what a conversion leaves out, so it leaves out nothing.
+  return recognizeInk(strokes, page.language, page.width, page.height, { readEverything: true })
 }
 
 /** `recognize` in `DrawingBoard.tsx`: the conversion of a selection or a page. */
