@@ -14,6 +14,9 @@ let worker = null
 let sequence = 0
 const pending = new Map()
 
+/** The worker keeps the process alive only while it writes: the app and scripts end without closing it first. */
+const holdWhileWriting = () => { if (pending.size) worker?.ref(); else worker?.unref() }
+
 function failAll(error) {
   const waiters = [...pending.values()]
   pending.clear()
@@ -28,11 +31,11 @@ function failAll(error) {
 function ensure() {
   if (worker) return worker
   const next = new Worker(path.join(__dirname, 'fanote-zip-worker.cjs'))
-  next.unref()
   next.on('message', (message) => {
     const waiter = pending.get(message?.id)
     if (!waiter) return
     pending.delete(message.id)
+    holdWhileWriting()
     if (message.ok) waiter.resolve(message.result)
     else waiter.reject(Object.assign(new Error(message.message || 'archive write failed'), { code: message.code, fromWorker: true }))
   })
@@ -52,8 +55,10 @@ function ask(payload) {
     pending.set(id, { resolve, reject })
     try {
       ensure().postMessage({ ...payload, id })
+      holdWhileWriting()
     } catch (error) {
       pending.delete(id)
+      holdWhileWriting()
       reject(error)
     }
   })
