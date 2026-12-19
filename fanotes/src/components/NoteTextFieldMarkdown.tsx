@@ -31,6 +31,8 @@ type NoteTextFieldMarkdownProps = {
   notePath?: string
   /** The box's folded headings, as folded in its editor. */
   foldKey?: string
+  /** The box is open: its editor covers this view. Drawn again when it closes (headings may have been folded there). */
+  editing?: boolean
   /** The host opens links to notes and PDF pages (`[[…]]`, relative links) too. */
   vaultLinks?: boolean
 }
@@ -176,4 +178,4 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, notePath, f
 }
 
 /** Re-parses only when the text changes; callers pass callbacks that read current state. */
-export const NoteTextFieldMarkdown = memo(NoteTextFieldMarkdownView, (before, after) => before.text === after.text && before.vaultLinks === after.vaultLinks && before.notePath === after.notePath && before.foldKey === after.foldKey)
+export const NoteTextFieldMarkdown = memo(NoteTextFieldMarkdownView, (before, after) => before.text === after.text && before.vaultLinks === after.vaultLinks && before.notePath === after.notePath && before.foldKey === after.foldKey && before.editing === after.editing)

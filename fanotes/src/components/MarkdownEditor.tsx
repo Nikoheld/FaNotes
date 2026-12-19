@@ -2255,7 +2255,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         // The paper scroller (not .cm-scroller) pans the sheet. "Fixed" gutters
         // are `position: sticky; left: 0` and would ride over the first glyphs
         // (82% white) whenever the zoomed sheet is scrolled sideways.
-        [gutters({ fixed: false }), foldGutter()],
+        gutters({ fixed: false }),
+        // In a box a click on an arrow must not take the keyboard from the text.
+        foldGutter(box ? { domEventHandlers: { mousedown: (_view, _line, event) => { event.preventDefault(); return true } } } : {}),
         drawSelection(),
         caretRest,
         box ? [] : selectionDragAutoScroll,

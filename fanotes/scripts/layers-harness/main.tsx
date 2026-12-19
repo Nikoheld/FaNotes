@@ -96,10 +96,12 @@ function CalendarHost() {
 const TABLE = '| Name | Wert |\n| --- | --- |\n| Alpha | 1 |\n| Beta | 2 |\n'
 const place = (name: string, usual: number) => Number(new URLSearchParams(location.search).get(name) ?? usual)
 function TableHost() {
-  const [note, setNote] = useState(`Vor\n\n${TABLE}\nNach`)
+  // `?text=` replaces the text of the note and of both boxes.
+  const given = new URLSearchParams(location.search).get('text')
+  const [note, setNote] = useState(given ?? `Vor\n\n${TABLE}\nNach`)
   const [fields, setFields] = useState<NoteTextField[]>([
-    { id: 'alone', page: 1, x: place('x', 0.05), y: place('y', 0.1), width: place('w', 0.5), text: TABLE, fontSize: 16 },
-    { id: 'middle', page: 1, x: 0.05, y: 0.5, width: 0.5, text: `Vor\n\n${TABLE}\nNach`, fontSize: 16 },
+    { id: 'alone', page: 1, x: place('x', 0.05), y: place('y', 0.1), width: place('w', 0.5), text: given ?? TABLE, fontSize: 16 },
+    { id: 'middle', page: 1, x: 0.05, y: 0.5, width: 0.5, text: given ?? `Vor\n\n${TABLE}\nNach`, fontSize: 16 },
   ])
   w.__fields = fields
   // What the app does with a typed box: sanitise the list, save after a pause, take the stored list (new stamps) back.
@@ -120,11 +122,11 @@ function TableHost() {
     <div>
       {picked && <NoteTextFieldToolbar field={picked} onStyle={noop} onText={type} onRemove={noop} />}
       <div id="note" className="unified-paper" style={{ position: 'relative', width: 800, height: 400, background: '#fff' }}>
-        <MarkdownEditor content={note} onChange={setNote} onSave={setNote} settings={settings} paperMode />
+        <MarkdownEditor content={note} onChange={setNote} onSave={setNote} settings={settings} paperMode notePath="N.famd" foldKey="h|N.famd" />
       </div>
       <div className="unified-paper" style={{ position: 'relative', width: 800, height: 900, background: '#fff' }}>
         <NoteTextFieldLayer
-          fields={fields} placing={false} pdf={false} settings={{ ...settings, spellcheck: true, autocorrect: true }} noteKey="N.famd" onSelectedChange={setSelected} onFinish={() => flushNoteTextFieldEditors()}
+          fields={fields} placing={false} pdf={false} settings={{ ...settings, spellcheck: true, autocorrect: true }} noteKey="N.famd" foldKey="h|N.famd" onSelectedChange={setSelected} onFinish={() => flushNoteTextFieldEditors()}
           onPlace={noop} onStyle={noop} onRemove={noop} onGeometry={noop}
           onText={type}
         />

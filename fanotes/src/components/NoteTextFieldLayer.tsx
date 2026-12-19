@@ -1176,6 +1176,7 @@ export function NoteTextFieldLayer({
                   onOpenLink={openLink}
                   notePath={noteKey}
                   foldKey={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
+                  editing={editing}
                   vaultLinks={Boolean(onOpenLink)}
                 />
               </div>
