@@ -94,6 +94,7 @@ check-note-backup-roundtrip.mjs
 check-note-everyday.mjs
 check-note-link-back.mjs
 check-note-link-place.mjs
+check-note-popout.mjs
 check-note-link-remove.mjs
 check-note-link-style.mjs
 check-note-outline.mjs

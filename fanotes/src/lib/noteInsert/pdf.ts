@@ -1,6 +1,7 @@
 import { openPdfDocument } from '../pdfDocument'
 import { pdfHasOwnRotation, pdfViewRotation } from '../pdfViewRotation'
-import { spanRangesForQuotes, type PdfTextMark } from '../pdfTextMarks'
+import { pdfMarkPieces } from '../pdfMarkGeometry'
+import type { PdfTextMark } from '../pdfTextMarks'
 import { NoteInsertProblem } from './messages'
 import type { NoteMarkRect } from './api'
 
@@ -37,21 +38,20 @@ export const readPdfFacts = async (bytes: Uint8Array, { legacy = false, marks = 
       if (own.length) {
         const content = await page.getTextContent({ includeMarkedContent: true, disableNormalization: true })
         const items = content.items.filter((item): item is (typeof item & TextItem) => 'str' in item)
-        for (const [index, range] of spanRangesForQuotes(items.map((item) => item.str), own)) {
-          const item = items[index]
-          const length = Math.max(1, item.str.length)
+        for (const piece of pdfMarkPieces(items, own)) {
+          const item = items[piece.item]
           const [a, b, c, d, e, f] = item.transform
           const along = Math.hypot(a, b) || 1
           const up = Math.hypot(c, d) || 1
           const height = item.height || up
           const corner = (advance: number, rise: number) => view.convertToViewportPoint(e + (a / along) * advance + (c / up) * rise, f + (b / along) * advance + (d / up) * rise) as [number, number]
-          const points = [corner(item.width * range.from / length, -height * 0.22), corner(item.width * range.to / length, height * 0.92)]
+          const points = [corner(item.width * piece.start, -height * 0.22), corner(item.width * piece.end, height * 0.92)]
           const left = Math.max(0, Math.min(points[0][0], points[1][0]) / view.width)
           const top = Math.max(0, Math.min(points[0][1], points[1][1]) / view.height)
           const right = Math.min(1, Math.max(points[0][0], points[1][0]) / view.width)
           const bottom = Math.min(1, Math.max(points[0][1], points[1][1]) / view.height)
           // Smaller ones are not stored (worksheet-document.cjs).
-          if (right > left && bottom > top) markRects.push({ page: number, x: left, y: top, width: Math.max(0.004, right - left), height: Math.max(0.004, bottom - top), color: MARK_COLOR })
+          if (right > left && bottom > top) markRects.push({ page: number, x: left, y: top, width: Math.max(0.004, right - left), height: Math.max(0.004, bottom - top), color: piece.color ?? MARK_COLOR })
         }
       }
       page.cleanup()

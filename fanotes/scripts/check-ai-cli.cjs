@@ -24,7 +24,7 @@ const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().sp
 
 const fake = (name, body) => {
   const file = path.join(bin, name)
-  fs.writeFileSync(file, `#!/usr/bin/env node\nconst fs = require('node:fs'), path = require('node:path')\nconst state = ${JSON.stringify(state)}\nconst argv = process.argv.slice(2)\nconst record = (stdin) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: ${JSON.stringify(name)}, argv, stdin, cwd: process.cwd(), files: Object.fromEntries(fs.readdirSync('.').filter((file) => file.startsWith('picture-')).map((file) => [file, fs.readFileSync(file).toString('base64')])), env: { key: process.env.OPENAI_API_KEY ?? null, anthropic: process.env.ANTHROPIC_API_KEY ?? null } }) + '\\n')\nconst mode = () => { try { return fs.readFileSync(path.join(state, ${JSON.stringify(name)} + '.mode'), 'utf8').trim() } catch { return 'ok' } }\nconst loggedIn = () => fs.existsSync(path.join(state, ${JSON.stringify(name)} + '.login'))\n${body}\n`, { mode: 0o755 })
+  fs.writeFileSync(file, `#!/usr/bin/env node\nconst fs = require('node:fs'), path = require('node:path')\nconst state = ${JSON.stringify(state)}\nconst argv = process.argv.slice(2)\nconst record = (stdin) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name: ${JSON.stringify(name)}, argv, stdin, cwd: process.cwd(), files: Object.fromEntries(fs.readdirSync('.').filter((file) => file.startsWith('picture-')).map((file) => [file, fs.readFileSync(file).toString('base64')])), env: { key: process.env.OPENAI_API_KEY ?? null, anthropic: process.env.ANTHROPIC_API_KEY ?? null, trust: process.env.GEMINI_CLI_TRUST_WORKSPACE ?? null, noRelaunch: process.env.GEMINI_CLI_NO_RELAUNCH ?? null }, folderMode: fs.statSync('.').mode & 0o777 }) + '\\n')\nconst mode = () => { try { return fs.readFileSync(path.join(state, ${JSON.stringify(name)} + '.mode'), 'utf8').trim() } catch { return 'ok' } }\nconst loggedIn = () => fs.existsSync(path.join(state, ${JSON.stringify(name)} + '.login'))\n${body}\n`, { mode: 0o755 })
 }
 const setMode = (name, mode) => fs.writeFileSync(path.join(state, `${name}.mode`), mode)
 const setLogin = (name, on) => { const file = path.join(state, `${name}.login`); if (on) fs.writeFileSync(file, '1'); else fs.rmSync(file, { force: true }) }
@@ -53,10 +53,12 @@ function run() {
   if (!loggedIn()) { process.stderr.write('Error: not logged in, run codex login'); process.exit(1) }
   fs.writeFileSync(argv[argv.indexOf('-o') + 1], 'CODEX:' + input.slice(0, 40))
 }`)
+// Like Gemini CLI 0.74.1: a headless run in a folder that is not trusted ends with exit code 55. "old" knows no trust.
 fake('gemini', `
 ${readStdin}
 function run() {
   record(input)
+  if (mode() === 'distrust' || (mode() !== 'old' && process.env.GEMINI_CLI_TRUST_WORKSPACE !== 'true')) { process.stderr.write('Gemini CLI is not running in a trusted directory. To proceed, either use --skip-trust, set the GEMINI_CLI_TRUST_WORKSPACE=true environment variable, or trust this directory in interactive mode.'); process.exit(55) }
   if (mode() === 'server') { process.stdout.write(JSON.stringify({ error: { message: '503 Service Unavailable' } })); process.exit(1) }
   process.stdout.write('Loaded cached credentials.\\n' + JSON.stringify({ response: 'GEMINI:' + input.slice(0, 40), stats: {} }))
 }`)
@@ -137,7 +139,7 @@ const json = (response, status, value) => { response.writeHead(status, { 'Conten
     assert.deepEqual(call.argv.slice(0, 1), ['-p'])
     assert.ok(!call.argv.join(' ').includes('touch') && call.stdin.includes(evil))
   })
-  await t('pictures reach every CLI exactly; nothing is dropped, the file is gone afterwards', async () => {
+  await t('pictures reach Claude Code and Codex exactly, the Gemini CLI refuses them; nothing is dropped, the file is gone afterwards', async () => {
     const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
     const withPicture = { messages: [{ role: 'system', content: 'SYSTEM-RULES' }, { role: 'user', content: evil, images: [`data:image/png;base64,${PNG}`] }] }
     const ask = (provider) => cli.chatWithCli({ provider, model: 'default' }, withPicture, {}, { env: withPath(bin), home: root })
@@ -148,16 +150,55 @@ const json = (response, status, value) => { response.writeHead(status, { 'Conten
     const blocks = JSON.parse(call.stdin).message.content
     assert.deepEqual(blocks[0].source, { type: 'base64', media_type: 'image/png', data: PNG })
     assert.ok(blocks[1].text.includes(evil) && blocks[1].text.includes('SYSTEM-RULES') && !call.argv.join(' ').includes('touch'))
-    for (const provider of ['codexcli', 'geminicli']) {
-      fresh()
-      await ask(provider)
-      ;[call] = calls()
-      assert.deepEqual(call.files, { 'picture-1.png': PNG }, `${provider}: the exact picture lies in the run's own folder`)
-      assert.ok(!fs.existsSync(call.cwd), 'temp working directory removed')
-      if (provider === 'codexcli') assert.equal(call.argv[call.argv.indexOf('-i') + 1], 'picture-1.png')
-      else assert.match(call.argv[1], / @picture-1\.png$/u)
-    }
+    fresh()
+    await ask('codexcli')
+    ;[call] = calls()
+    assert.deepEqual(call.files, { 'picture-1.png': PNG }, "the exact picture lies in the run's own folder")
+    assert.ok(!fs.existsSync(call.cwd), 'temp working directory removed')
+    assert.equal(call.argv[call.argv.indexOf('-i') + 1], 'picture-1.png')
+    // The Gemini CLI would answer without the picture, so it is not even started.
+    fresh()
+    await rejects(ask('geminicli'), 'notVision')
+    assert.equal(calls().length, 0, 'Gemini CLI not started with a picture')
+    assert.deepEqual(['claudecli', 'codexcli', 'geminicli'].map((id) => ai.CAPABILITIES[id].vision), [true, true, false])
     await rejects(cli.chatWithCli({ provider: 'codexcli', model: 'default' }, { messages: [{ role: 'user', content: 'x', images: ['data:image/svg+xml;base64,AA=='] }] }, {}, { env: withPath(bin), home: root }), 'badImage')
+  })
+  await t('Gemini CLI: trusts only its own new private folder in the home, for this run only', async () => {
+    const home = path.join(root, 'gemini-home'), shared = path.join(root, 'shared-tmp')
+    fs.mkdirSync(path.join(home, '.gemini'), { recursive: true }); fs.mkdirSync(shared); fs.chmodSync(shared, 0o1777)
+    const base = path.join(home, '.cache', 'fanotes-cli')
+    const folders = []
+    for (const mode of ['ok', 'old']) {
+      fresh(); setMode('gemini', mode)
+      assert.match((await run('geminicli', 'Mail an anna@example.org', { home, tmpdir: shared })).text, /^GEMINI:/u)
+      const [call] = calls()
+      assert.equal(call.env.trust, 'true')
+      assert.equal(call.env.noRelaunch, 'true', 'one process, so cancel ends the request')
+      assert.equal(path.dirname(call.cwd), fs.realpathSync(base), 'not below the shared temp folder')
+      if (process.platform !== 'win32') assert.equal(call.folderMode, 0o700)
+      assert.ok(!call.argv.some((arg) => /trust/u.test(arg)), 'no flag an older version could reject')
+      assert.ok(call.stdin.includes('anna@example.org'), 'text with @ arrives unchanged')
+      folders.push(call.cwd)
+    }
+    assert.notEqual(folders[0], folders[1], 'a new folder for each run')
+    assert.deepEqual(fs.readdirSync(base), [], 'removed after the run')
+    assert.deepEqual(fs.readdirSync(path.join(home, '.gemini')), [], "nothing is written to the user's Gemini settings")
+    setMode('gemini', 'distrust')
+    await rejects(run('geminicli', 'x', { home, tmpdir: shared }), 'cliUntrusted')
+    assert.deepEqual(fs.readdirSync(base), [], 'removed after a failed run')
+    // What a crashed run left is removed a day later; a run that is still going is not.
+    const crashed = path.join(base, 'fanotes-cli-old'), running = path.join(base, 'fanotes-cli-new')
+    fs.mkdirSync(crashed); fs.mkdirSync(running); const past = new Date(Date.now() - 3 * 86_400_000); fs.utimesSync(crashed, past, past)
+    setMode('gemini', 'ok'); await run('geminicli', 'x', { home, tmpdir: shared })
+    assert.deepEqual(fs.readdirSync(base), ['fanotes-cli-new'])
+    if (process.platform !== 'win32') {
+      // No private place: run untrusted in the temp folder and say what to do.
+      fs.chmodSync(path.join(home, '.cache'), 0o777); fresh()
+      await rejects(run('geminicli', 'x', { home, tmpdir: shared }), 'cliUntrusted')
+      assert.equal(calls()[0].env.trust, null)
+    }
+    fresh(); setLogin('codex', true); await run('codexcli', 'x', { home, tmpdir: shared })
+    assert.equal(calls()[0].env.trust, null, 'only the Gemini CLI gets the variable')
   })
   await t('a model id is passed only when it is valid', async () => {
     fresh(); setLogin('claude', true)
