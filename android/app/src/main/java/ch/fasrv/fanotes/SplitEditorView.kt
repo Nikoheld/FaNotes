@@ -46,7 +46,18 @@ import kotlin.math.abs
  * note: markers hide off the cursor line, and a tap checks a task or folds a
  * details block.
  */
-class SplitEditorView(context: Context) : EditText(context) {
+class SplitEditorView(context: Context, private val embedded: Boolean = false) : EditText(context) {
+    /** Longest text this editor may hold; an edit the app derives from a key (a list mark, a table row) stops there too. */
+    var maxChars: Int = Int.MAX_VALUE
+        set(value) {
+            if (field == value) return
+            field = value
+            filters = if (value == Int.MAX_VALUE) emptyArray() else arrayOf(android.text.InputFilter.LengthFilter(value))
+        }
+    /** Escape with nothing selected, for an editor inside something that can close (a text box on the sheet). */
+    var onEscape: (() -> Unit)? = null
+    private var escapeArmed = false
+    internal var onFocusLeft: () -> Unit = {}
     val spelling = SpellingController(this)
     private var touchX = 0f
     private var touchY = 0f
@@ -135,6 +146,7 @@ class SplitEditorView(context: Context) : EditText(context) {
         setOnFocusChangeListener { _, focused ->
             paintPreview()
             if (!focused) tags?.hide() else tables?.close()
+            if (!focused) onFocusLeft()
         }
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
@@ -159,7 +171,7 @@ class SplitEditorView(context: Context) : EditText(context) {
                         ?: ch.fasrv.fanotes.desk.htmlAutoClose(editBefore, changeStart, changeDeleted, next)?.let {
                             ch.fasrv.fanotes.desk.BracketEdit(it.text, it.selectionStart, it.selectionEnd, emptySet())
                         }
-                    if (bracket != null) {
+                    if (bracket != null && fits(bracket.text)) {
                         writing = true
                         replaceText(next, bracket.text)
                         setSelection(bracket.selectionStart, bracket.selectionEnd)
@@ -173,7 +185,7 @@ class SplitEditorView(context: Context) : EditText(context) {
                     } else {
                         val replacement = ch.fasrv.fanotes.desk.markdownEnterReplacement(editBefore, next)
                             ?: ch.fasrv.fanotes.desk.markdownBackspaceReplacement(editBefore, next)
-                        if (replacement != null) {
+                        if (replacement != null && fits(replacement.text)) {
                             writing = true
                             replaceText(next, replacement.text)
                             setSelection(replacement.cursor.coerceIn(0, replacement.text.length))
@@ -194,7 +206,7 @@ class SplitEditorView(context: Context) : EditText(context) {
                             closedBrackets.clear()
                             closedBrackets.addAll(bracketsOnCursorLine(next, selectionStart, shifted))
                             val corrected = spelling.autocorrectEdit(editBefore, next, changeStart, changeDeleted)
-                            if (corrected != null) {
+                            if (corrected != null && fits(corrected.text)) {
                                 writing = true
                                 replaceText(next, corrected.text)
                                 setSelection(corrected.cursor.coerceIn(0, corrected.text.length))
@@ -274,6 +286,8 @@ class SplitEditorView(context: Context) : EditText(context) {
         paintPreview()
         return true
     }
+
+    private fun fits(next: String): Boolean = next.length <= maxChars || next.length <= (text?.length ?: 0)
 
     /** Replaces only the changed range (A-51): setText re-laid out the note and restarted the keyboard. */
     private fun replaceText(current: String, next: String) {
@@ -419,6 +433,20 @@ class SplitEditorView(context: Context) : EditText(context) {
             }
         }
         if (tags?.onKey(keyCode, event) == true) return true
+        val escape = onEscape
+        if (escape != null && keyCode == KeyEvent.KEYCODE_ESCAPE && !event.isCtrlPressed && !event.isAltPressed &&
+            !event.isMetaPressed && !event.isShiftPressed
+        ) {
+            // Closing on the release keeps the key-up away from the page below; the press that only dropped a
+            // selection does not close.
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                escapeArmed = true
+            } else if (escapeArmed) {
+                escapeArmed = false
+                escape()
+            }
+            return true
+        }
         val historyKey = when (keyCode) {
             KeyEvent.KEYCODE_Z -> "z"
             KeyEvent.KEYCODE_Y -> "y"
@@ -754,7 +782,7 @@ class SplitEditorView(context: Context) : EditText(context) {
     private fun applyTaskToggle() {
         val before = text?.toString().orEmpty()
         val edit = toggleTasksInNote(before, selectionStart, selectionEnd)
-        if (edit.text == before) return
+        if (edit.text == before || !fits(edit.text)) return
         val cursor = selectionEnd.coerceAtLeast(0)
         writing = true
         setText(edit.text)
@@ -770,7 +798,7 @@ class SplitEditorView(context: Context) : EditText(context) {
     }
 
     private fun applyLineEdit(edit: ch.fasrv.fanotes.desk.MarkdownEdit?) {
-        if (writing || edit == null) return
+        if (writing || edit == null || !fits(edit.text)) return
         setText(edit.text)
         setSelection(
             edit.selectionStart.coerceIn(0, edit.text.length),
@@ -781,7 +809,7 @@ class SplitEditorView(context: Context) : EditText(context) {
     private fun indentSelection(outdent: Boolean) {
         if (writing) return
         val edit = indentMarkdownLines(text?.toString().orEmpty(), selectionStart, selectionEnd, outdent)
-        if (edit.text == text?.toString()) return
+        if (edit.text == text?.toString() || !fits(edit.text)) return
         setText(edit.text)
         setSelection(
             edit.selectionStart.coerceIn(0, edit.text.length),
@@ -792,6 +820,7 @@ class SplitEditorView(context: Context) : EditText(context) {
     private fun applyPastedLink(pasted: String?): Boolean {
         if (pasted.isNullOrEmpty() || writing || selectionStart == selectionEnd) return false
         val edit = pasteUrlAsMarkdownLink(text?.toString().orEmpty(), selectionStart, selectionEnd, pasted) ?: return false
+        if (!fits(edit.text)) return false
         val origin = text?.toString().orEmpty()
         val cursor = selectionEnd.coerceAtLeast(0)
         writing = true
@@ -884,6 +913,8 @@ class SplitEditorView(context: Context) : EditText(context) {
                 isFocused,
                 paperImages,
                 imageColumn,
+                // A box adds its line gap instead of stretching the lines, so a table needs no correction there.
+                lineSpacing = if (embedded) 1f else EDITOR_LINE_SPACING_MULT,
             )
             editable.bindPreviewLinkPointer(linkPointer)
         } finally {
@@ -892,11 +923,22 @@ class SplitEditorView(context: Context) : EditText(context) {
         applyGutter()
     }
 
-    private fun foldColumn() = dp(18)
+    /** A box on the sheet has no gutter: its text stands where the drawn box shows it. */
+    private fun foldColumn() = if (embedded) 0 else dp(18)
+
+    /** A box is as tall as its text, so nothing in it may scroll (the caret keys would push the first lines out). */
+    override fun scrollTo(x: Int, y: Int) = if (embedded) super.scrollTo(0, 0) else super.scrollTo(x, y)
+
+    /** Puts the caret where a tap on the drawn box was, in this view's own pixels. */
+    internal fun placeCaretAt(x: Float, y: Float) {
+        if (layout == null) return
+        setSelection(getOffsetForPosition(x, y).coerceIn(0, text?.length ?: 0))
+    }
 
     private fun applyGutter() {
         val gap = dp(4)
         val numbers = if (!showLineNumbers) 0 else lineNumberColumnPx(text?.toString().orEmpty(), textSize, dp(18)) + gap
+        if (embedded) return
         val next = foldColumn() + numbers
         if (next == paddingLeft) return
         setPadding(next, paddingTop, paddingRight, paddingBottom)
@@ -904,7 +946,7 @@ class SplitEditorView(context: Context) : EditText(context) {
 
     override fun onDraw(canvas: Canvas) {
         val layout = layout
-        if (layout != null) {
+        if (layout != null && !embedded) {
             canvas.drawEditorActiveLine(
                 layout,
                 text?.length ?: 0,
@@ -963,7 +1005,7 @@ class SplitEditorView(context: Context) : EditText(context) {
     internal fun applyTableEdit(next: String): Boolean {
         val editable = text ?: return false
         val before = editable.toString()
-        if (before == next) return false
+        if (before == next || !fits(next)) return false
         val change = ch.fasrv.fanotes.desk.minimalReplacement(before, next)
         val caretBefore = selectionEnd.coerceAtLeast(0)
         writing = true

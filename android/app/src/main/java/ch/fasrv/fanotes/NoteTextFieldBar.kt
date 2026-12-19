@@ -17,7 +17,7 @@ import ch.fasrv.fanotes.desk.stepNoteTextFieldFontSize
 
 /**
  * Size, bold and colour controls of the open text field (desktop `NoteTextFieldToolbar`): Schrift kleiner, the size,
- * Schrift grösser, Fett, the six inks and Textfeld entfernen. It floats next to the field at touch size (48 dp), so
+ * Schrift grösser, Fett, the six inks, Tabelle einfügen and Textfeld entfernen. It floats next to the field at touch size (48 dp), so
  * a finger or the pen reaches it without leaving the box. Its buttons never take focus, so the field stays open.
  */
 @SuppressLint("ViewConstructor")
@@ -25,6 +25,7 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
     /** fontSize, whether to set the colour, the colour (null: default ink), bold. */
     var onStyle: (Int?, Boolean, String?, Boolean?) -> Unit = { _, _, _, _ -> }
     var onRemove: () -> Unit = {}
+    var onTable: () -> Unit = {}
 
     /** A button is under a finger or the pen; the field's focus loss then is not a close. */
     var pressed = false
@@ -38,6 +39,7 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
     private val larger = button("a-arrow-up", "Schrift größer")
     private val bold = button("bold", "Fett")
     private val swatches = NOTE_TEXT_FIELD_COLORS.map { color -> color to swatch(color.css, color.label) }
+    private val table = button("table", "Tabelle einfügen")
     private val remove = button("trash-2", "Textfeld entfernen")
     private var field: NoteTextField? = null
     private var appliedOnce = false
@@ -61,11 +63,13 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
         addView(separator())
         swatches.forEach { addView(it.second) }
         addView(separator())
+        addView(table)
         addView(remove)
         smaller.setOnClickListener { field?.let { onStyle(stepNoteTextFieldFontSize(it.fontSize, -1), false, null, null) } }
         larger.setOnClickListener { field?.let { onStyle(stepNoteTextFieldFontSize(it.fontSize, 1), false, null, null) } }
         bold.setOnClickListener { field?.let { onStyle(null, false, null, !it.bold) } }
         swatches.forEach { (color, view) -> view.setOnClickListener { onStyle(null, true, color.value, null) } }
+        table.setOnClickListener { onTable() }
         remove.setOnClickListener { onRemove() }
     }
 
@@ -132,7 +136,7 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
     private fun icon(view: ImageView): PenIconDrawable? = view.drawable as? PenIconDrawable
 
     private fun recolorIcons() {
-        listOf(smaller, larger, remove).forEach { icon(it)?.color = chrome.ink }
+        listOf(smaller, larger, table, remove).forEach { icon(it)?.color = chrome.ink }
         icon(bold)?.color = if (field?.bold == true) chrome.activeInk else chrome.ink
     }
 

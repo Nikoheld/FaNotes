@@ -312,6 +312,8 @@ class InkSurfaceView @JvmOverloads constructor(
     var onPlaceTextField: (ch.fasrv.fanotes.desk.NoteTextField) -> Unit = {}
     var onTextFieldMessage: (String) -> Unit = {}
     var onEditTextField: (String) -> Unit = {}
+    /** Where the last tap that opened a box was, in fractions of its text size from its top left corner. */
+    internal var noteTextTap: NoteTextTap? = null
     /** A tap on a rendered task box of a text field: box id and the task's 1-based source line. */
     var onToggleNoteTextTask: (String, Int) -> Unit = { _, _ -> }
     /** A tap on a web or mail link inside a rendered text field. */
@@ -756,7 +758,7 @@ class InkSurfaceView @JvmOverloads constructor(
     fun noteTextFieldShown(id: String): Boolean = shownNoteTextFields.any { it.id == id }
 
     /** Screen rect of a note text field on show. Null until the sheet has a size, and for a folded box. */
-    fun noteTextFieldScreenRect(id: String, liveText: String? = null): ch.fasrv.fanotes.desk.WorksheetFieldRect? {
+    fun noteTextFieldScreenRect(id: String, liveText: String? = null, contentHeightPx: Float? = null): ch.fasrv.fanotes.desk.WorksheetFieldRect? {
         if (width <= 0 || height <= 0) return null
         val field = shownNoteTextFields.firstOrNull { it.id == id } ?: return null
         val scale = pixelsPerPageUnit()
@@ -768,10 +770,12 @@ class InkSurfaceView @JvmOverloads constructor(
         val density = resources.displayMetrics.density
         val boxWidth = max(96f * density, (span * sheetWidth * scale).toFloat())
         val fontSize = (field.fontSize * scale).toFloat().coerceAtLeast(12f)
-        val shown = liveText ?: field.text
-        val chars = ch.fasrv.fanotes.desk.worksheetCharsPerLine(boxWidth, fontSize, scale)
-        val lines = ch.fasrv.fanotes.desk.wrapBoxLines(shown.ifEmpty { " " }, chars)
-        val canvasHeight = max(38f * density, lines.size * fontSize * 1.35f + 12f * density)
+        val canvasHeight = max(38f * density, contentHeightPx ?: run {
+            val shown = liveText ?: field.text
+            val chars = ch.fasrv.fanotes.desk.worksheetCharsPerLine(boxWidth, fontSize, scale)
+            val lines = ch.fasrv.fanotes.desk.wrapBoxLines(shown.ifEmpty { " " }, chars)
+            lines.size * fontSize * 1.35f + 12f * density
+        })
         val pageWidth = (sheetWidth * scale).toFloat()
         val pageHeight = (sheetHeight * scale).toFloat()
         return ch.fasrv.fanotes.desk.worksheetFieldFrame(
@@ -834,6 +838,9 @@ class InkSurfaceView @JvmOverloads constructor(
                 return true
             }
             if (localX >= 0 && localX <= layout.width && localY >= 0 && localY <= layout.height) {
+                val cell = layout.cells.firstOrNull { it.rect.contains(localX, localY) }
+                val font = noteTextFontPx(field, scale)
+                noteTextTap = NoteTextTap(field.id, localX / font, localY / font, cell)
                 onEditTextField(field.id)
                 return true
             }

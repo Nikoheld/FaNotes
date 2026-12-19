@@ -3832,6 +3832,24 @@ private fun PageSurface(
                 { model.spellingDeclined(it) },
                 { model.declineAutocorrectWord(it) },
             )
+            page.configureNoteField(
+                android.graphics.Color.parseColor(ch.fasrv.fanotes.desk.normalizeAccent(model.deskSettings.value["accent"])),
+            ) { spelling ->
+                spelling.configure(
+                    spellOn,
+                    spellWave,
+                    spellInk,
+                    spellPaper,
+                    spellingEpoch,
+                    { model.spellingAcceptedWords() },
+                    {},
+                    { model.learnSpellingWord(it) },
+                    { model.ignoreSpellingWord(it) },
+                    spellOn && model.deskSettings.value["autocorrect"] != "off",
+                    { model.spellingDeclined(it) },
+                    { model.declineAutocorrectWord(it) },
+                )
+            }
             page.onPasteImage = { name, bytes, mime -> model.importBytes(name, bytes, pdf = false, mime = mime) }
             page.onFollowLink = { target, web, anchor -> openFollowedLink(page.context, model, target, web, anchor) }
             page.onStudyBlock = { kind, from, hash -> model.openStudyBlock(kind, from, hash) }

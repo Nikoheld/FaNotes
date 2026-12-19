@@ -32,7 +32,12 @@ import kotlin.math.max
  * tickable task boxes, inline code on a tint, web links in blue, blocks .45 em apart, line height 1.35, padding
  * .22 em / .4 em. Layouts are cached per box until its text, width, size or style changes.
  */
+internal data class NoteTextTap(val id: String, val x: Float, val y: Float, val cell: NoteTextBoxPainter.Cell?)
+
 internal class NoteTextBoxPainter {
+    /** A drawn table cell: which table of the box, its row (0 is the header) and column. */
+    data class Cell(val rect: RectF, val table: Int, val row: Int, val column: Int)
+
     /** Box-local hit areas: a task's 1-based source line, or an openable link. */
     data class Hit(val rect: RectF, val taskLine: Int = 0, val href: String? = null)
 
@@ -41,6 +46,7 @@ internal class NoteTextBoxPainter {
         val height: Float,
         internal val pieces: List<Piece>,
         val hits: List<Hit>,
+        val cells: List<Cell> = emptyList(),
     )
 
     internal sealed class Piece {
@@ -93,6 +99,8 @@ internal class NoteTextBoxPainter {
         val inner = (widthPx - padX * 2).coerceAtLeast(fontPx * 2)
         val pieces = ArrayList<Piece>()
         val hits = ArrayList<Hit>()
+        val cells = ArrayList<Cell>()
+        var tables = 0
         val color = ink(field)
         paint.color = color
         paint.textSize = fontPx
@@ -189,6 +197,7 @@ internal class NoteTextBoxPainter {
                         val rowHeight = (layouts.maxOfOrNull { it.height } ?: 0) + 0.2f * fontPx
                         layouts.forEachIndexed { column, layout ->
                             val x = padX + column * cell
+                            cells += Cell(RectF(x, y, x + cell, y + rowHeight), tables, rowIndex, column)
                             pieces += Piece.Text(layout, x + cellPad, y + 0.1f * fontPx)
                             linkHits(layout, row[column], x + cellPad, y + 0.1f * fontPx, hits)
                             pieces += Piece.Line(x, y, x + cell, y)
@@ -198,13 +207,14 @@ internal class NoteTextBoxPainter {
                         y += rowHeight
                     }
                     pieces += Piece.Line(padX, y, padX + inner, y)
+                    tables += 1
                     y += if (last) 0f else gap
                 }
             }
         }
         if (blocks.isEmpty()) y += LINE * fontPx
         val height = max(minHeightPx, ceil(y + padY))
-        return BoxLayout(widthPx, height, pieces, hits)
+        return BoxLayout(widthPx, height, pieces, hits, cells)
     }
 
     fun draw(canvas: Canvas, layout: BoxLayout, field: NoteTextField, left: Float, top: Float, density: Float, placeholder: String, fontPx: Float) {
