@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, showSheetMiddle, sleep, stop } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -80,6 +80,7 @@ const waitFor = async (predicate, timeout = 20_000) => {
     await page.locator('.file-tree__row', { hasText: 'Probe' }).first().click()
     await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas') && document.querySelectorAll('.lw-ink-section-height').length, null, { timeout: 90_000 })
     await sleep(2000)
+    await showSheetMiddle(page)
     await page.evaluate(() => { window.__beautifyTest = true; window.__inkExternalTrace = [] })
     const measure = () => page.evaluate(() => {
       const paper = document.querySelector('.paper-view .unified-paper')

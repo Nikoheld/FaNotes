@@ -292,6 +292,60 @@ try {
     await shot(page, 'split')
   }
   await app.quit()
+
+  // Jumps into a note go to their target, whether the note was never opened or remembers another place.
+  const jumps = await makeProfile('jumps', [], (p) => {
+    const chapters = (title, extra = {}) => `# ${title}\n\n${Array.from({ length: 40 }, (_, i) => `## ${title} Kapitel ${i + 1}\n\n${paragraph(title, i + 1)}${extra[i + 1] ?? ''}`).join('\n\n')}\n`
+    fs.writeFileSync(path.join(p.vault, 'Verweis.md'), '# Verweis\n\nZum Ziel: [[Sprung#Sprung Kapitel 30]]\n\nEnde.\n')
+    fs.writeFileSync(path.join(p.vault, 'Sprung.md'), chapters('Sprung'))
+    fs.writeFileSync(path.join(p.vault, 'Umriss.md'), chapters('Umriss'))
+    fs.writeFileSync(path.join(p.vault, 'Fund.md'), chapters('Fund', { 28: ' Zitronenfalter.' }))
+  })
+  app = await launch(jumps)
+  page = app.page
+  /** The line with `text` is inside the window and stays there. */
+  const landed = async (text) => {
+    const where = () => page.evaluate((wanted) => {
+      const view = document.querySelector('.paper-view').getBoundingClientRect()
+      const line = [...document.querySelectorAll('.cm-line')].find((candidate) => candidate.textContent.includes(wanted))?.getBoundingClientRect()
+      return { line: line ? Math.round(line.top - view.top) : null, view: Math.round(view.height) }
+    }, text)
+    const inside = (at) => at.line !== null && at.line >= 0 && at.line < at.view - 20
+    await until(async () => inside(await where()), 6000)
+    await sleep(2000)
+    const at = await where()
+    return { pass: inside(at), at: JSON.stringify(at) }
+  }
+  const followLink = async () => {
+    await page.locator('.file-tree__row', { hasText: 'Verweis' }).first().locator('.file-tree__entry-button').click()
+    await page.locator('.cm-line', { hasText: 'Ende.' }).click()
+    await page.locator('.cm-content .cm-live-link', { hasText: 'Kapitel 30' }).first().click({ modifiers: ['Control'] })
+    return landed('Sprung Kapitel 30')
+  }
+  const linked = await followLink()
+  ok('a link to a heading lands there in a note never opened before', linked.pass, linked.at)
+  await shot(page, 'jump-link')
+  await page.mouse.move(700, 450)
+  await page.mouse.wheel(0, -30_000)
+  await sleep(1500)
+  const left = await state(page)
+  const again = await followLink()
+  ok('a link to a heading lands there in a note that remembers another place', again.pass && !left.topLine.includes('Kapitel 30'), `${again.at}, remembered: ${JSON.stringify(left)}`)
+  await openFromTree(page, 'Umriss', 'Umriss Kapitel')
+  await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
+  await page.locator('.editor-more-menu button', { hasText: 'Gliederung anzeigen' }).click()
+  await page.locator('.outline-list button', { hasText: 'Umriss Kapitel 27' }).click()
+  const outlined = await landed('Umriss Kapitel 27')
+  ok('an entry of the outline lands at its heading', outlined.pass, outlined.at)
+  await shot(page, 'jump-outline')
+  await page.keyboard.press('Control+Shift+F')
+  await page.locator('.search-panel input').fill('Zitronenfalter')
+  await page.locator('.search-results button', { hasText: 'Fund' }).first().click({ timeout: 15_000 })
+  await page.locator('.cm-content', { hasText: 'Fund' }).waitFor({ timeout: 20_000 })
+  const found = await landed('Zitronenfalter')
+  ok('a search hit lands at the words it found', found.pass, found.at)
+  await shot(page, 'jump-search')
+  await app.quit()
   app = null
 } catch (error) {
   results.push(false)
