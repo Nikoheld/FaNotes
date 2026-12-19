@@ -376,6 +376,9 @@ try {
     anna.app.archives.set('Schule/Physik.md', 'Schule/Physik.fanote')
     const archiveId = await anna.shares.share({ path: 'Schule/Physik.md', archivePath: 'Schule/Physik.fanote', kind: 'note', username: '@Ben.K ', permission: 'edit' })
     await until(() => ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.fanote'), 'the archive of a converted note arrives')
+    // The importer asks which paths take part in a share: a shared converted note stays known (its logical path and its archive).
+    const roots = await anna.shares.sharedRoots()
+    assert.ok(roots?.includes('Schule/Physik.md') && roots.includes('Schule/Physik.fanote'), `shared roots of a converted note: ${JSON.stringify(roots)}`)
     assert.deepEqual([...ben.host.files.get('Mit mir geteilt/Anna_F/Physik/Physik.fanote').bytes], [...archive('Kraft')])
     await sleep(1500)
     assert.equal(ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.pdf'), false, 'the PDF note with the same name stays with its owner')
