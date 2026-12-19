@@ -2,7 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { uiText } from '../i18n'
 import { isModalOpen, isTextEntryTarget } from '../lib/keyboardContext'
 import { isPdfNotePath } from '../lib/famd'
-import { measureAnchor } from '../lib/noteInsert/measure'
+import { leastPart } from '../../electron/note-insert/core.mjs'
+import { measureAnchor, textColumn } from '../lib/noteInsert/measure'
 import { NoteInsertProblem, noteInsertMessage } from '../lib/noteInsert/messages'
 import type { InsertPosition, InsertResult, InsertRun } from '../lib/noteInsert/run'
 import { nextInsertStep, withNewStep, type InsertStep, type NoteDepths } from '../lib/noteInsert/steps'
@@ -101,6 +102,9 @@ export function useNoteInsert(app: NoteInsertApp): {
     ink: appRef.current.boardRef.current?.historyDepth() ?? null,
   }), [])
 
+  /** The open sheet now: how much of it the stored ink page covers (0: unknown), and its height. */
+  const sheetNow = useCallback(() => ({ shown: appRef.current.boardRef.current?.storedPageHeight() ?? 0, height: appRef.current.paperRef.current?.offsetHeight ?? 0 }), [])
+
   /** Waits until the sheet stands still: text, pictures and ink of the note as it is on disk are laid out. */
   const settled = useCallback(async () => {
     let last = ''
@@ -160,7 +164,7 @@ export function useNoteInsert(app: NoteInsertApp): {
       const { current } = appRef
       const open = current.path === step.path
       if (open && !await current.save()) throw new NoteInsertProblem('unsaved')
-      const answer = await api[direction](step.id)
+      const answer = await api[direction](step.id, open ? sheetNow() : undefined)
       if (!answer.ok) {
         if (answer.code === 'step-gone') stepsRef.current = stepsRef.current.filter((item) => item.id !== step.id)
         current.toast(noteInsertMessage(answer.code), 'info')
@@ -175,7 +179,7 @@ export function useNoteInsert(app: NoteInsertApp): {
     } catch (problem) {
       appRef.current.toast(noteInsertMessage(problem instanceof NoteInsertProblem ? problem.code : 'failed'), 'error')
     } finally { finishStep() }
-  }, [depths, finishStep, settled])
+  }, [depths, finishStep, settled, sheetNow])
 
   const historyStep = useCallback((direction: 'undo' | 'redo') => {
     const path = appRef.current.path
@@ -221,21 +225,27 @@ export function useNoteInsert(app: NoteInsertApp): {
     await settled()
     // Measured again after a correction: a sheet that was still moving the first time is put right by the second.
     let planned = anchor?.y ?? 0
-    for (let round = 0; anchor && round < 3; round += 1) {
+    let stored = result.info.sheet
+    for (let round = 0; round < 3; round += 1) {
       const paper = appRef.current.paperRef.current
-      const real = paper && appRef.current.path === target.path ? measureAnchor(paper, anchor) : null
-      if (real === null || Math.abs(real - planned) <= 0.5) break
+      if (!paper || appRef.current.path !== target.path) break
+      const real = anchor ? measureAnchor(paper, anchor) : planned
+      // A sheet that became higher than its stored ink page allows for shows the ink in another part than it was planned in.
+      const { shown } = sheetNow()
+      const stretched = Boolean(stored && shown && paper.classList.contains('has-worksheet') && Math.abs(shown - stored * leastPart(textColumn(paper))) > 1.5)
+      if (real === null || (Math.abs(real - planned) <= 0.5 && !stretched)) break
       // Saved before, never after: the sheet just grew, and a pen layer that still has that to save would otherwise write
       // its ink from before the correction over the corrected one.
       if (!await appRef.current.save()) break
-      const answer = await window.fanotes.noteInsert!.adjust(result.stepId, real - planned)
+      const answer = await window.fanotes.noteInsert!.adjust(result.stepId, real - planned, sheetNow())
       if (!answer.ok) break
+      stored = answer.value.sheet
       planned = real
       await appRef.current.show(target.path, answer.value.text)
       await settled()
     }
     if (anchor?.kind === 'text' && !appRef.current.inkOpen) appRef.current.editorRef.current?.showLine(result.text.slice(0, anchor.offset).split('\n').length)
-  }, [settled])
+  }, [settled, sheetNow])
 
   const insert = useCallback(async (source: InsertRun['source'], position: InsertPosition) => {
     if (!request || runRef.current) return
@@ -256,6 +266,7 @@ export function useNoteInsert(app: NoteInsertApp): {
         maxBytes: appRef.current.maxBytes,
         tree: () => appRef.current.tree,
         paper: () => (appRef.current.path === target.path ? appRef.current.paperRef.current : null),
+        shown: () => appRef.current.boardRef.current?.storedPageHeight() ?? null,
         save: () => appRef.current.save(),
         text: () => appRef.current.text(target.path),
         settled,

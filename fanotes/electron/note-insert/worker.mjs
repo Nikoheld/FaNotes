@@ -6,8 +6,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import {
-  LIMITS, NoteInsertError, applyPlaced, linkTargetsIn, movePlacedPart, partFromNote, partIsEmpty, placedWorksheets, planNoteInsert, removePlaced,
-  retargetLinks, worksheetIdsIn,
+  LIMITS, NoteInsertError, applyPlaced, isFlowWorksheet, linkTargetsIn, movePlacedPart, partFromNote, partIsEmpty, placedWorksheets, planNoteInsert, removePlaced,
+  retargetLinks, sheetOf, worksheetIdsIn,
 } from './core.mjs'
 import { applyPages, notePartFromPages, pagesFromNote, partFromPdf, placedPageWorksheets, planPagesInsert, removePages } from './pages.mjs'
 
@@ -184,10 +184,10 @@ const withInkMarker = (body, payload, placed) => {
 }
 const withoutInkMarker = (body, placed) => (placed.inkMarker ? body.replace(`${placed.inkMarker}\n`, '').replace(placed.inkMarker, '') : body)
 
-const insertInto = (target, placed) => {
+const insertInto = (target, placed, shown) => {
   const state = readTarget(target)
   const isPages = placed.kind === 'pages'
-  const next = isPages ? applyPages(state, placed) : applyPlaced(state, placed)
+  const next = isPages ? applyPages(state, placed) : applyPlaced(state, placed, Date.now(), shown)
   const body = withInkMarker(next.body, next.payload, placed)
   const files = writeTarget(target, { body, payload: next.payload })
   const moved = isPages ? state.worksheets.filter((item) => next.moveWorksheet(item) !== item).map(next.moveWorksheet).filter((item) => state.worksheets.find((old) => old.id === item.id).placement.page !== item.placement.page) : []
@@ -220,8 +220,8 @@ const compose = ({ target, options }) => {
   const worksheetIds = new Map(part.worksheets.map((item) => [item.document.id, crypto.randomUUID()]))
   const placed = options.mode === 'pages'
     ? planPagesInsert({ target: { ...state, ratios: options.targetRatios }, part, after: options.after, worksheetIds, frame: options.frame })
-    : planNoteInsert({ target: state, part, geometry: options.geometry, worksheetIds, textBlocks, fontSize: options.fontSize })
-  const result = insertInto(target, placed)
+    : planNoteInsert({ target: state, part, geometry: options.geometry, worksheetIds, textBlocks, fontSize: options.fontSize, flowHeight: options.sourceFlowHeight, textBottom: options.sourceTextBottom })
+  const result = insertInto(target, placed, options.geometry?.shown)
   const original = new Map([...worksheetIds].map(([from, to]) => [to, from]))
   const documents = (options.mode === 'pages' ? placedPageWorksheets(placed) : placedWorksheets(placed, result.payload)).map((document) => ({ document, from: original.get(document.id) }))
   return { result, placed, documents }
@@ -244,6 +244,14 @@ const picture = ({ from }) => {
   return { bytes, extension, htmlSha256 }
 }
 
+/** The blocks below the source's text, for the height they need: a PDF and a picture say it themselves, a web page has it noted. */
+const flowBlocks = () => source.worksheets.filter((item) => isFlowWorksheet(item.document)).map((item) => {
+  const { kind, pageWidth, pageHeight } = item.document
+  return kind === 'html' ? { kind, ratio: pageWidth > 0 && pageHeight > 0 ? pageHeight / pageWidth : 1.5, bytes: null } : { kind, ratio: null, bytes: item.read() }
+})
+/** Px the note's ink page is stored high; null without one. */
+const sheetStored = (payload) => (payload?.ink ? sheetOf(payload.ink).height : null)
+
 const blankPagesOf = ({ options }) => {
   const worksheets = source.worksheets.map((item) => item.document)
   const part = pagesFromNote(partFromNote({ body: source.body, payload: source.payload, worksheets, pane: options.pane, sheetHeight: options.sourceSheetHeight, column: options.column }), options.textBlocks ?? [], options.fontSize)
@@ -261,15 +269,16 @@ const run = async (message) => {
     case 'pdf': return source.pdf()
     case 'blank': return blankPagesOf(message)
     case 'embedded': return embeddedFiles()
+    case 'blocks': return flowBlocks()
     case 'picture': return picture(message)
     case 'compose': {
       const { result, placed, documents } = compose(message)
       const { payload: _payload, ...files } = result
-      return { files, documents, step: encodeStep(placed), info: { id: placed.id, kind: placed.kind, anchor: placed.anchor ?? null, top: placed.top ?? null, after: placed.after ?? null, count: placed.count ?? null, worksheetIds: placed.worksheetIds } }
+      return { files, documents, step: encodeStep(placed), info: { sheet: sheetStored(result.payload), id: placed.id, kind: placed.kind, anchor: placed.anchor ?? null, top: placed.top ?? null, after: placed.after ?? null, count: placed.count ?? null, worksheetIds: placed.worksheetIds } }
     }
     case 'redo': {
       const placed = decodeStep(message.step)
-      const { payload: _payload, ...files } = insertInto(message.target, placed)
+      const { payload: _payload, ...files } = insertInto(message.target, placed, message.sheet?.shown)
       return { files, step: encodeStep(placed) }
     }
     case 'undo': {
@@ -277,7 +286,7 @@ const run = async (message) => {
       const state = readTarget(message.target)
       const pages = placed.kind === 'pages'
       const bare = { ...state, body: withoutInkMarker(state.body, placed) }
-      const next = pages ? removePages(bare, placed, state.worksheets) : removePlaced(bare, placed)
+      const next = pages ? removePages(bare, placed, state.worksheets) : removePlaced(bare, placed, Date.now(), message.sheet)
       const files = writeTarget(message.target, next)
       const own = new Set(placed.worksheetIds)
       const moved = pages ? state.worksheets.filter((item) => !own.has(item.id)).map((item) => [item, next.moveWorksheet(item)]).filter(([old, item]) => old.placement?.page !== item.placement?.page).map(([, item]) => item) : []
@@ -287,11 +296,12 @@ const run = async (message) => {
       // The sheet laid the part out `dy` paper px away from the plan: the same insertion, moved, in one go.
       const placed = decodeStep(message.step)
       const state = readTarget(message.target)
-      const bare = removePlaced({ ...state, body: withoutInkMarker(state.body, placed) }, placed)
+      const bare = removePlaced({ ...state, body: withoutInkMarker(state.body, placed) }, placed, Date.now(), message.sheet)
       const moved = movePlacedPart(placed, message.dy)
+      moved.needed = Math.max(moved.needed, message.sheet?.height ?? 0)
       const files = insertInto({ ...message.target, text: bare.body, companion: writeTarget(message.target, bare).companion }, moved)
       const { payload, ...rest } = files
-      return { files: rest, step: encodeStep(moved), documents: placedWorksheets(moved, payload) }
+      return { files: rest, step: encodeStep(moved), sheet: sheetStored(payload), documents: placedWorksheets(moved, payload) }
     }
     default: throw new Error('Unbekannter Auftrag.')
   }

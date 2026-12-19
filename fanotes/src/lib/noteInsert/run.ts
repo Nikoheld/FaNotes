@@ -6,6 +6,7 @@ import { readPdfMarks } from '../pdfTextMarks'
 import type { NoteInsertInfo, NoteInsertOptions, NoteInsertSource, NoteTextBlock } from './api'
 import { linksFromOtherFolder } from './links'
 import { measureSheet } from './measure'
+import { sourceContentHeight, sourceFlowHeight } from './sheetHeight'
 import { NoteInsertProblem, valueOf } from './messages'
 
 export type InsertPosition = 'current' | 'end'
@@ -21,6 +22,8 @@ export type InsertRun = {
   maxBytes?: number
   tree: () => readonly VaultEntry[]
   paper: () => HTMLElement | null
+  /** Px of the sheet the stored ink page covers now; null without a pen layer. */
+  shown: () => number | null
   /** Every change of the open note on disk; false when that failed. */
   save: () => Promise<boolean>
   /** The open note's text as saved now. */
@@ -76,6 +79,15 @@ export const runNoteInsert = async (run: InsertRun): Promise<InsertResult> => {
     links: linksFromOtherFolder(source.targets, source.noteLinks, source.notePath, run.target.path, run.tree()),
     fontSize: run.settings.editorFontSize,
   }
+  // A sheet with a picture or a page shows its ink by the height of its content, which only a laid-out source tells.
+  const sizeSource = async (pane: number) => {
+    if (source.kind !== 'note' || options.sourceSheetHeight !== undefined) return
+    const typed = Boolean(source.body.replace(/<!--[^>]*-->/gu, '').trim())
+    const laid = typed ? options.textBlocks ?? await blocks(PLAIN_BOX) : []
+    options.sourceTextBottom = Math.max(0, ...laid.map((block) => block.top + block.height))
+    options.sourceFlowHeight = source.hasFlow ? await sourceFlowHeight(valueOf(await api.sourceBlocks(source.sessionId)), pane, run.cancelled) : 0
+    options.sourceSheetHeight = sourceContentHeight(options.sourceTextBottom, options.sourceFlowHeight)
+  }
   let sourcePdf: Uint8Array | null = null
   let sourceTurned = false
   if (source.kind === 'pdf') {
@@ -101,7 +113,8 @@ export const runNoteInsert = async (run: InsertRun): Promise<InsertResult> => {
       if (!paper) throw new NoteInsertProblem('switched')
       const hasBlocks = worksheetIdsIn(text).length > 0 && Boolean(paper.querySelector('.worksheet-layer:not(.is-floating)'))
       if (hasBlocks && source.kind === 'note' && !options.textBlocks) options.textBlocks = await blocks(PLAIN_BOX)
-      const geometry = measureSheet(paper, insertionOffset(text))
+      if (worksheetIdsIn(source.body).length || worksheetIdsIn(text).length) await sizeSource(paper.offsetWidth)
+      const geometry = measureSheet(paper, insertionOffset(text), run.shown())
       if (!geometry) throw new NoteInsertProblem('switched')
       step(0.35)
       const answer = await api.apply({ sessionId: source.sessionId, notePath: run.target.path, text, options: { ...options, geometry }, maxBytes: run.maxBytes })
@@ -131,7 +144,8 @@ export const runNoteInsert = async (run: InsertRun): Promise<InsertResult> => {
         bytes = await insertPagesOffThread(current, { source: sourcePdf, unturned: source.frame === 1 && sourceTurned }, options.after)
       } else {
         options.textBlocks ??= await blocks(PLAIN_BOX)
-        const pages = valueOf(await api.blankPages(source.sessionId, { pane: 900, column, textBlocks: options.textBlocks, fontSize: run.settings.editorFontSize }))
+        if (worksheetIdsIn(source.body).length) await sizeSource(900)
+        const pages = valueOf(await api.blankPages(source.sessionId, { pane: 900, column, sourceSheetHeight: options.sourceSheetHeight, textBlocks: options.textBlocks, fontSize: run.settings.editorFontSize }))
         options.geometry = { pane: 900, column, sheetHeight: 0, lineHeight: 0, textBottom: 0, contentBottom: 0 }
         bytes = await insertPagesOffThread(current, { blank: pages.blank, ruling: source.paperStyle ?? 'blank', square: run.square }, options.after)
       }

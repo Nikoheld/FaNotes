@@ -19,6 +19,7 @@ const CHANNELS = Object.freeze({
   sourcePdf: 'fanotes:note-insert-source-pdf',
   blankPages: 'fanotes:note-insert-blank-pages',
   sourcePictures: 'fanotes:note-insert-source-pictures',
+  sourceBlocks: 'fanotes:note-insert-source-blocks',
   apply: 'fanotes:note-insert-apply',
   adjust: 'fanotes:note-insert-adjust',
   undo: 'fanotes:note-insert-undo',
@@ -378,7 +379,10 @@ function createNoteInsert(host) {
     }
   }
 
-  const change = async (stepId, op) => {
+  /** What the window says about the open sheet: px the stored ink page covers, px the sheet is high. */
+  const sheetOf = (value) => ({ shown: Math.max(0, Number(value?.shown) || 0), height: Math.min(200_000, Math.max(0, Number(value?.height) || 0)) })
+
+  const change = async (stepId, op, sheet) => {
     const step = stepOf(stepId, op === 'undo' ? 'in' : 'out')
     const thread = new InsertThread()
     try {
@@ -391,7 +395,7 @@ function createNoteInsert(host) {
         }
         let result
         try {
-          result = await thread.ask(op, { target: forWorker(target), step: step.step })
+          result = await thread.ask(op, { target: forWorker(target), step: step.step, sheet: sheetOf(sheet) })
         } catch (error) {
           if (error?.insertCode === 'changed') throw problem(op === 'undo' ? 'undo-changed' : 'redo-changed')
           throw error
@@ -410,13 +414,13 @@ function createNoteInsert(host) {
     } finally { thread.end() }
   }
 
-  const adjust = async (stepId, dy) => {
+  const adjust = async (stepId, dy, sheet) => {
     const step = stepOf(stepId, 'in')
     if (!Number.isFinite(dy) || Math.abs(dy) > 20_000 || step.pdf) throw problem('failed')
     const thread = new InsertThread()
     try {
       return await withNote(step.notePath, async (target) => {
-        const result = await thread.ask('adjust', { target: forWorker(target), step: step.step, dy })
+        const result = await thread.ask('adjust', { target: forWorker(target), step: step.step, dy, sheet: sheetOf(sheet) })
         const jobs = writeJobs(target, result.files)
         for (const document of result.documents) {
           const previous = target.worksheets.find((item) => item.id === document.id)
@@ -426,7 +430,7 @@ function createNoteInsert(host) {
         await allOrNothing(jobs)
         await finish(target, result.files)
         step.step = result.step
-        return { stepId, text: result.files.text }
+        return { stepId, text: result.files.text, sheet: result.sheet }
       })
     } finally { thread.end() }
   }
@@ -461,10 +465,11 @@ function registerNoteInsertIpc({ handle, host }) {
   answer(CHANNELS.sourcePdf, (_event, sessionId) => inserts.sessionOf(sessionId).thread.ask('pdf'))
   answer(CHANNELS.blankPages, (_event, sessionId, options) => inserts.sessionOf(sessionId).thread.ask('blank', { options }))
   answer(CHANNELS.sourcePictures, (_event, sessionId) => inserts.sessionOf(sessionId).thread.ask('embedded'))
+  answer(CHANNELS.sourceBlocks, (_event, sessionId) => inserts.sessionOf(sessionId).thread.ask('blocks'))
   answer(CHANNELS.apply, (event, request) => inserts.apply(request, event.sender))
-  answer(CHANNELS.adjust, (_event, stepId, dy) => inserts.adjust(stepId, Number(dy)))
-  answer(CHANNELS.undo, (_event, stepId) => inserts.change(stepId, 'undo'))
-  answer(CHANNELS.redo, (_event, stepId) => inserts.change(stepId, 'redo'))
+  answer(CHANNELS.adjust, (_event, stepId, dy, sheet) => inserts.adjust(stepId, Number(dy), sheet))
+  answer(CHANNELS.undo, (_event, stepId, sheet) => inserts.change(stepId, 'undo', sheet))
+  answer(CHANNELS.redo, (_event, stepId, sheet) => inserts.change(stepId, 'redo', sheet))
   answer(CHANNELS.close, (_event, sessionId) => inserts.close(sessionId))
   answer(CHANNELS.forget, (_event, ids) => inserts.forget(ids))
   return inserts

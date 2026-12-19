@@ -38,13 +38,18 @@ const lineOn = (view: EditorView, paper: HTMLElement, offset: number) => {
   return { top, bottom: top + (block.height * view.scaleY) / zoom }
 }
 
+/** Width of the text column in paper px. */
+export const textColumn = (paper: HTMLElement) => {
+  const column = measurePaperFrame(paper)
+  return column.unit / Math.max(0.01, column.zoom)
+}
+
 /** The open sheet of a typed or handwritten note. `textEnd` is where its last written line ends in the text. */
-export const measureSheet = (paper: HTMLElement, textEnd: number): NoteInsertGeometry | null => {
+export const measureSheet = (paper: HTMLElement, textEnd: number, shown: number | null): NoteInsertGeometry | null => {
   const view = editorOf(paper)
   if (!view || !(paper.offsetWidth > 0)) return null
   return withWholeText(view, () => {
     const { rect, zoom } = frameOf(paper)
-    const column = measurePaperFrame(paper)
     const last = lineOn(view, paper, textEnd)
     let contentBottom = textEnd > 0 ? last.bottom : 0
     let flowBottom: number | undefined
@@ -60,11 +65,14 @@ export const measureSheet = (paper: HTMLElement, textEnd: number): NoteInsertGeo
     }
     return {
       pane: paper.offsetWidth,
-      column: column.unit / Math.max(0.01, column.zoom),
+      column: textColumn(paper),
       sheetHeight: paper.offsetHeight,
       lineHeight: view.defaultLineHeight,
       textBottom: last.bottom,
       contentBottom,
+      // styles.css .has-worksheet: such a sheet fills the window but for 64 px.
+      room: Math.max(0, (paper.parentElement?.clientHeight ?? 0) - 64),
+      ...(shown ? { shown } : {}),
       ...(flowBottom === undefined ? {} : { flowBottom }),
     }
   })

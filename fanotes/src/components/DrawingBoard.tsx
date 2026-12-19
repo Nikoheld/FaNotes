@@ -1135,6 +1135,8 @@ export type DrawingBoardHandle = {
   inkBottom: () => number
   /** How many steps the board can take back and bring back; null while its page is still loading. */
   historyDepth: () => { undo: number; redo: number } | null
+  /** Px of the sheet that the page as it is stored covers now; null while it is still loading. */
+  storedPageHeight: () => number | null
 }
 
 /** See `DrawingBoardProps.foreignErase`. Points and radius are client pixels. */
@@ -10035,8 +10037,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     exportPdfNoteMarks,
     finishCanvasExport,
     historyDepth: () => (inkHydratingRef.current || inkLoadPendingRef.current ? null : { undo: undoRef.current.length, redo: redoRef.current.length }),
+    storedPageHeight: () => {
+      const height = resolvePaperElement()?.offsetHeight ?? 0
+      if (inkHydratingRef.current || inkLoadPendingRef.current || !height) return null
+      return height * frameScaleRef.current.y / (baseScaleRef.current.y || 1)
+    },
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
-  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
+  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, resolvePaperElement, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
   // would change the strokes of a gone board and mark its note dirty again.
