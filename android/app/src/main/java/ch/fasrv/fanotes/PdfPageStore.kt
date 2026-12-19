@@ -67,6 +67,37 @@ class PdfPageStore(
         cache.best(page, frame)?.takeIf { !it.isRecycled }
     }
 
+    private class Tones(val from: Int, val tones: ch.fasrv.fanotes.desk.PdfPageTones?)
+    private val tones = HashMap<Int, Tones>()
+    private val tonesAsked = HashSet<Int>()
+
+    /**
+     * Where [page] (0-based) is dark, for its marks. Null until the page is drawn; the views redraw once it is known.
+     * Read on the store's thread from the bitmap that is shown, once, and again when only a rough one was there.
+     */
+    fun tones(page: Int): ch.fasrv.fanotes.desk.PdfPageTones? = synchronized(lock) {
+        val known = tones[page]
+        val width = cache.widest(page)
+        val better = width > 0 && (known == null || (known.from < ch.fasrv.fanotes.desk.PDF_TONE_WIDTH && width > known.from))
+        if (better && !closed && tonesAsked.add(page)) {
+            oneOff += { readTones(page) }
+            lock.notifyAll()
+        }
+        known?.tones
+    }
+
+    /** Store thread only: no bitmap is reused or recycled meanwhile. */
+    private fun readTones(page: Int) {
+        val (width, bitmap) = synchronized(lock) { cache.widest(page) to cache.best(page, frame)?.takeIf { !it.isRecycled } }
+        val read = bitmap?.let(::pageTones)
+        synchronized(lock) {
+            tonesAsked.remove(page)
+            if (bitmap == null) return
+            tones[page] = Tones(width, read)
+            postReady()
+        }
+    }
+
     /**
      * [client] (a view) shows [want] now; [onReady] redraws it when a page it wants is drawn. Called once per frame:
      * it also advances the frame clock the LRU uses to know which bitmaps are no longer drawn.
@@ -296,6 +327,24 @@ class PdfPageStore(
         /** Shown pages live in graphics memory (see [forScreen]); false keeps them as plain bitmaps. */
         @Volatile var HARDWARE_PAGES = true
     }
+}
+
+/** Where a drawn page is dark; null when its pixels cannot be read. */
+internal fun pageTones(page: Bitmap): ch.fasrv.fanotes.desk.PdfPageTones? = try {
+    // A bitmap in graphics memory has to come back before it can be read.
+    val readable = if (android.os.Build.VERSION.SDK_INT >= 26 && page.config == Bitmap.Config.HARDWARE) page.copy(Bitmap.Config.ARGB_8888, false) else page
+    val width = ch.fasrv.fanotes.desk.PDF_TONE_WIDTH
+    val height = (width.toLong() * readable.height / readable.width.coerceAtLeast(1)).toInt().coerceIn(1, ch.fasrv.fanotes.desk.PDF_TONE_HEIGHT_MAX)
+    val small = Bitmap.createScaledBitmap(readable, width, height, true)
+    val pixels = IntArray(width * height)
+    small.getPixels(pixels, 0, width, 0, 0, width, height)
+    if (small !== readable) small.recycle()
+    if (readable !== page) readable.recycle()
+    ch.fasrv.fanotes.desk.tonesOfPixels(pixels, width, height)
+} catch (_: Exception) {
+    null
+} catch (_: OutOfMemoryError) {
+    null
 }
 
 /** What a [PdfPageStore] draws pages from. Called on the store's thread only, one page at a time. */

@@ -169,6 +169,9 @@ const CHANNELS = Object.freeze({
   fanoteConvertRemoved: 'fanotes:fanote-convert-removed',
   fanoteConvertArchives: 'fanotes:fanote-convert-archives',
   fanoteNewNotePolicy: 'fanotes:fanote-new-note-policy',
+  fanoteImportPending: 'fanotes:fanote-import-pending',
+  fanoteImportRun: 'fanotes:fanote-import-run',
+  fanoteImportRemoved: 'fanotes:fanote-import-removed',
   syncVaultId: 'fanotes:sync-vault-id',
   syncScan: 'fanotes:sync-scan',
   syncRead: 'fanotes:sync-read',
@@ -576,6 +579,11 @@ const api = Object.freeze({
     backups: () => invoke(CHANNELS.fanoteConvertBackups),
     deleteBackup: (id) => invoke(CHANNELS.fanoteConvertDeleteBackup, id),
     exportLegacy: (archivePath) => invoke(CHANNELS.fanoteConvertExport, archivePath),
+  },
+  fanoteImport: {
+    pending: (options) => invoke(CHANNELS.fanoteImportPending, options),
+    run: (options) => invoke(CHANNELS.fanoteImportRun, options),
+    removed: (paths, vault) => invoke(CHANNELS.fanoteImportRemoved, paths, vault),
   },
   sync: {
     vaultId: () => invoke(CHANNELS.syncVaultId),

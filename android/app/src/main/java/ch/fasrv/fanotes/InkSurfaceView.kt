@@ -334,6 +334,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 val scale = pixelsPerPageUnit().coerceAtLeast(0.0001f)
                 return android.graphics.PointF((ux - pageLeft) / scale, (uy - pageTop) / scale)
             }
+            override fun pageTones(page: Int) = backdrop.firstOrNull { it.pdf != null }?.pdf?.tones(page - 1)
             override fun selectionView(): View = this@InkSurfaceView
             override fun density() = resources.displayMetrics.density
             override fun accent() = accentColor
