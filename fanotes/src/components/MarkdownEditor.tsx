@@ -864,6 +864,9 @@ const SPAN_CLASSES: Record<FormatKind, string> = {
   link: 'cm-live-link',
 }
 
+/** A table shown as a table, not as its Markdown: the document range it covers. */
+type DrawnTable = { from: number; to: number }
+
 const buildLivePreviewDecorations = (view: EditorView) => {
   const decorations: Range<Decoration>[] = []
   /** Hidden markers: the caret steps over them as one piece. */
@@ -936,6 +939,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
   }
 
   const tableLines = new Set<number>()
+  const tables: DrawnTable[] = []
   for (const block of tableBlocksOf(view.state)) {
     let taken = false
     for (let number = block.startLine; number <= block.endLine && !taken; number += 1) {
@@ -949,6 +953,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
     if (taken || isEditing) continue
     for (let number = block.startLine; number <= block.endLine; number += 1) tableLines.add(number)
     const head = view.state.doc.line(block.startLine)
+    tables.push({ from: block.from, to: block.to })
     decorations.push(Decoration.line({ attributes: { class: 'cm-table-host' } }).range(head.from))
     decorations.push(Decoration.replace({ widget: new TableWidget(block.source, tableWidgetOptions) }).range(head.from, head.to))
     for (let number = block.startLine + 1; number <= block.endLine; number += 1) {
@@ -1082,7 +1087,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
       position = line.to + 1
     }
   }
-  return { decorations: Decoration.set(decorations, true), atomic: Decoration.set(atomic, true) }
+  return { decorations: Decoration.set(decorations, true), atomic: Decoration.set(atomic, true), tables }
 }
 
 /** Word mode: the caret steps over hidden markers in one press; Backspace/Delete remove visible characters. */
@@ -1285,11 +1290,13 @@ const tableEntryField = StateField.define<boolean>({
 const livePreview = ViewPlugin.fromClass(class {
   decorations: DecorationSet
   atomic: DecorationSet
+  tables: DrawnTable[]
 
   constructor(view: EditorView) {
     const built = buildLivePreviewDecorations(view)
     this.decorations = built.decorations
     this.atomic = built.atomic
+    this.tables = built.tables
   }
 
   update(update: ViewUpdate) {
@@ -1300,6 +1307,7 @@ const livePreview = ViewPlugin.fromClass(class {
       const built = buildLivePreviewDecorations(update.view)
       this.decorations = built.decorations
       this.atomic = built.atomic
+      this.tables = built.tables
     }
   }
 }, {
@@ -1318,8 +1326,24 @@ const spellingDecorations = StateField.define<DecorationSet>({
     for (const effect of transaction.effects) if (effect.is(setSpellingDecorations)) next = effect.value
     return next
   },
-  provide: (field) => EditorView.decorations.from(field),
 })
+
+/**
+ * The spelling marks to draw: none on the lines of a drawn table, where they cannot be seen. Every check also writes the language of
+ * each line; in a short text that changes while typing, and a changed mark at the start of a table's line made CodeMirror build the
+ * table anew, which took the keyboard out of the cell being typed in.
+ */
+const drawnSpelling = new WeakMap<EditorView, { all: DecorationSet; tables: DrawnTable[]; shown: DecorationSet }>()
+const spellingOutsideTables = (view: EditorView): DecorationSet => {
+  const all = view.state.field(spellingDecorations, false) ?? Decoration.none
+  const tables = view.plugin(livePreview)?.tables ?? []
+  if (!tables.length) return all
+  const known = drawnSpelling.get(view)
+  if (known && known.all === all && known.tables === tables) return known.shown
+  const shown = tables.reduce((set, table) => set.update({ filterFrom: table.from, filterTo: table.to, filter: (from) => from < table.from || from > table.to }), all)
+  drawnSpelling.set(view, { all, tables, shown })
+  return shown
+}
 
 const LANGUAGE_NAMES = { de: 'Deutsch', en: 'Englisch', fr: 'Französisch' } as const
 
@@ -1458,7 +1482,7 @@ function spellingExtensions(onLanguageDetected: (language: DetectedTextLanguage)
       this.cancelScheduled()
     }
   })
-  return [spellingDecorations, plugin]
+  return [spellingDecorations, EditorView.decorations.of(spellingOutsideTables), plugin]
 }
 
 /** Red squiggle under a misspelled word. Painted in the span's own box so the glyphs stay put. */
@@ -2304,33 +2328,6 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         box ? [
           embeddedFacet.of(true),
           boxTableToolbar,
-          // A cell edit rebuilds the table's DOM in a box (the caret of the text sits in the table): the cell that had
-          // the keyboard gets it back, so typing and Tab go on.
-          ViewPlugin.fromClass(class {
-            cell: { table: number; row: number; column: number } | null = null
-            update(update: ViewUpdate) {
-              const doc = update.view.dom.ownerDocument
-              const active = doc.activeElement
-              if (update.docChanged && active instanceof HTMLElement && update.view.dom.contains(active)) {
-                const cell = active.closest('td, th') as HTMLTableCellElement | null
-                const shell = cell?.closest('.cm-table-shell')
-                if (cell && shell) {
-                  const shells = Array.from(update.view.dom.querySelectorAll('.cm-table-shell'))
-                  this.cell = { table: shells.indexOf(shell), row: (cell.parentElement as HTMLTableRowElement).rowIndex, column: cell.cellIndex }
-                }
-              }
-              if (!this.cell) return
-              const wanted = this.cell
-              const view = update.view
-              window.requestAnimationFrame(() => {
-                this.cell = null
-                const now = view.dom.ownerDocument.activeElement
-                if (!view.dom.isConnected || (now && now !== view.dom.ownerDocument.body)) return
-                const block = tableBlocksOf(view.state)[wanted.table]
-                if (block) focusTableCell(view, block.from, wanted.row, wanted.column)
-              })
-            }
-          }),
           tableEntryField.init(() => Boolean(box.table)),
           placeholder(box.placeholder),
           // Typing and pasting stop at the box's limit; text from outside (a sync merge) is never cut here.

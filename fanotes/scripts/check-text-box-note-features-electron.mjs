@@ -30,7 +30,7 @@ const boxes = Object.entries(TEXTS).map(([key, [x, y, text]]) => ({ id: `tf-${ke
 const app = await startTextBoxApp({
   label: 'text box note features',
   settings: { theme: 'dark' },
-  notes: { Kasten: { body: `# Kasten\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}.`).join('\n\n')}\n`, boxes }, Zweite: { body: `# Zweite\n\n${paragraph(1)}\n` } },
+  notes: { Kurz: { body: TABLE }, Kasten: { body: `# Kasten\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}.`).join('\n\n')}\n`, boxes }, Zweite: { body: `# Zweite\n\n${paragraph(1)}\n` } },
 })
 if (!app) process.exit(0)
 const { page } = app
@@ -96,6 +96,13 @@ const toolbarReachable = () => page.evaluate(() => {
 
 let failure = null
 try {
+  // ── 0. A short note has the same table ────────────────────────────────────────────────────────
+  await app.openNote('Kurz', 0)
+  await page.locator('.markdown-editor td').first().click()
+  await page.keyboard.type('X')
+  await sleep(2500)
+  check('a note that is only a table: the cell keeps the keyboard after the spell check', (await focusedCell()).text?.includes('X'), JSON.stringify(await focusedCell()))
+
   await app.openNote('Kasten', Object.keys(TEXTS).length)
 
   // ── 1. Cells keep the keyboard ────────────────────────────────────────────────────────────────
