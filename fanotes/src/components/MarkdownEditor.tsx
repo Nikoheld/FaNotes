@@ -71,6 +71,7 @@ import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
 import { closeSearchPanel, highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
 import { boxTableToolbar } from '../lib/boxTableToolbar'
+import { cachedVaultImageUrl, imageCacheKey, readVaultImageUrl, rememberImageUrl, vaultImageLine } from '../lib/vaultImages'
 import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
 import { isExternalNotePath } from '../lib/externalNote'
 import { bareUrlsIn } from '../lib/hyperlinks'
@@ -528,46 +529,6 @@ class TextWidget extends WidgetType {
 }
 
 /**
- * Vault pictures already read, by note and source. A data URL loads at once,
- * so a picture in this cache has its size in the note's first frame; read
- * later, it grew its line a frame or two after the note showed and the sheet
- * with all its handwriting jumped by the picture's height.
- */
-const imageUrlCache = new Map<string, string>()
-const IMAGE_URL_CACHE_CHARS = 32 * 1024 * 1024
-let imageUrlCacheChars = 0
-const imageCacheKey = (notePath: string, source: string) => `${notePath}\n${source}`
-const rememberImageUrl = (key: string, url: string) => {
-  const held = imageUrlCache.get(key)
-  if (held !== undefined) {
-    imageUrlCacheChars -= held.length
-    imageUrlCache.delete(key)
-  }
-  if (url.length > IMAGE_URL_CACHE_CHARS / 4) return
-  imageUrlCache.set(key, url)
-  imageUrlCacheChars += url.length
-  for (const [oldest, value] of imageUrlCache) {
-    if (imageUrlCacheChars <= IMAGE_URL_CACHE_CHARS) break
-    imageUrlCache.delete(oldest)
-    imageUrlCacheChars -= value.length
-  }
-}
-const readVaultImageUrl = async (source: string, notePath: string) => {
-  // A file outside the vault: the main process resolves the picture next to the file (relative paths only, picture types only).
-  if (isExternalNotePath(notePath) && window.fanotes.externalFile) return window.fanotes.externalFile.readAsset(notePath, source)
-  let relative = source
-  try { relative = decodeURIComponent(relative) } catch { /* keep the raw path */ }
-  for (const candidate of imageCandidates(relative, notePath)) {
-    try {
-      return await window.fanotes.readAssetDataUrl(candidate)
-    } catch {
-      // The next candidate.
-    }
-  }
-  throw new Error('Bild nicht gefunden')
-}
-
-/**
  * Reads the pictures of a note that is about to open (the open waits for
  * this, capped), so its first frame lays them out at their size.
  */
@@ -581,7 +542,7 @@ export const prepareNoteImages = async (notePath: string, markdown: string) => {
   }
   await Promise.all([...sources].map(async (source) => {
     const key = imageCacheKey(notePath, source)
-    if (imageUrlCache.has(key)) return
+    if (cachedVaultImageUrl(key) !== undefined) return
     try {
       rememberImageUrl(key, await readVaultImageUrl(source, notePath))
     } catch {
@@ -604,7 +565,7 @@ class ImageWidget extends WidgetType {
     image.addEventListener('error', () => { frame.textContent = this.alt || 'Bild nicht gefunden'; frame.classList.add('is-missing'); view.requestMeasure() })
     frame.append(image)
     const key = imageCacheKey(this.notePath, this.source)
-    const cached = imageUrlCache.get(key)
+    const cached = cachedVaultImageUrl(key)
     if (cached !== undefined) {
       // Painted in the frame that lays it out.
       image.decoding = 'sync'
@@ -619,16 +580,6 @@ class ImageWidget extends WidgetType {
     return frame
   }
   ignoreEvent() { return false }
-}
-
-const vaultImageLine = (text: string) => {
-  const match = /^\s*!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/u.exec(text)
-  if (!match) return null
-  const source = match[2]
-  let decoded = source
-  try { decoded = decodeURIComponent(source) } catch { /* keep the raw path */ }
-  if (!isLocalImageSource(decoded)) return null
-  return { alt: match[1], source }
 }
 
 class TaskWidget extends WidgetType {
