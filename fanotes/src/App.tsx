@@ -566,7 +566,7 @@ type NoteTabButtonProps = {
   onDragStart: (path: string) => void
   onDragOver: (path: string, side: 'before' | 'after') => void
   onDrop: (path: string, side: 'before' | 'after') => void
-  onDragEnd: (path: string, dropped: boolean) => void
+  onDragEnd: (path: string) => void
 }
 
 const NOTE_TAB_DRAG_TYPE = 'application/x-fanotes-tab'
@@ -610,7 +610,7 @@ const NoteTabButton = memo(function NoteTabButton({
         event.preventDefault()
         onDrop(path, sideFor(event))
       }}
-      onDragEnd={(event) => onDragEnd(path, event.dataTransfer.dropEffect !== 'none')}
+      onDragEnd={() => onDragEnd(path)}
       onContextMenu={(event) => {
         event.preventDefault()
         onContextMenu(path, event.clientX, event.clientY)
@@ -9973,7 +9973,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     if (tabDrag) moveTab(tabDrag.path, path, side)
                     setTabDrag(null)
                   }}
-                  onDragEnd={(path, dropped) => { setTabDrag(null); if (!dropped) popouts.dropTab(path) }}
+                  onDragEnd={(path) => { setTabDrag(null); popouts.dropTab(path) }}
                 />
               ))}
               {htmlTabs.map((tab) => (

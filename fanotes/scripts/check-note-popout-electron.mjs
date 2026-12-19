@@ -282,6 +282,11 @@ try {
     const displayFile = `${profile.dialogs}.display`
     await until(() => fs.existsSync(displayFile) && fs.statSync(displayFile).size > 0, 'the X display')
     const env = JSON.parse(fs.readFileSync(displayFile, 'utf8'))
+    // What the page saw of the drag tells a mouse that did not arrive from a drop that was not taken.
+    await page.evaluate(() => {
+      window.dragSeen = []
+      for (const type of ['mousedown', 'dragstart', 'dragend']) window.addEventListener(type, (event) => window.dragSeen.push(`${type} ${event.screenX},${event.screenY} ${event.dataTransfer?.dropEffect ?? ''}`), true)
+    })
     const drag = (to) => {
       const [x, y] = [Math.round(box.x + 40), Math.round(box.y + box.height / 2)]
       const steps = Array.from({ length: 12 }, (_, index) => `move ${Math.round(x + (to[0] - x) * (index + 1) / 12)} ${Math.round(y + (to[1] - y) * (index + 1) / 12)}\nsleep 60`)
@@ -292,8 +297,11 @@ try {
     drag([450, 600])
     await sleep(900)
     assert.equal((await popouts()).size, 0)
+    await page.evaluate(() => window.dragSeen.splice(0))
     drag([1200, 500])
-    await popout('Dritte.md')
+    await popout('Dritte.md').catch(async (error) => {
+      throw new Error(`${error.message}; seen: ${JSON.stringify(await page.evaluate(() => window.dragSeen))}; drop point ${JSON.stringify(await page.evaluate(() => window.fanotes.notePopout.dropPoint()))}; windows ${JSON.stringify(await windows())}`)
+    })
     const { bounds } = await windowOf('Dritte')
     assert.ok(bounds.x < 1200 && bounds.x + bounds.width > 1200, `it opens where the tab was dropped (${JSON.stringify(bounds)})`)
     await closeAll()

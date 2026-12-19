@@ -206,7 +206,10 @@ export const useNotePopouts = (host: Host) => {
     publish()
   }, [popOut, publish])
 
-  /** A tab was let go: outside the window the note gets a window of its own there. */
+  /**
+   * A tab was let go: outside the window the note gets a window of its own there. Where it was let go decides, not the
+   * drag's dropEffect: that still says "move" outside when the pointer crossed another tab on its way.
+   */
   const dropTab = useCallback((path: string) => {
     if (!api || !canPopOut(path)) return
     void api.dropPoint().then((at) => { if (at) void popOut(path, { at }) }).catch(() => undefined)

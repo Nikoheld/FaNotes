@@ -145,6 +145,8 @@ export default function NotePopoutWindow() {
     return () => {
       body.classList.remove(themeClass)
       for (const name of names) body.style.removeProperty(name)
+      // Else the next theme would read this one's scheme back.
+      root.style.colorScheme = ''
     }
   }, [theme, cssVars, settings.reduceMotion])
   useEffect(() => { if (given?.uiLanguage) void setUiLanguage(given.uiLanguage) }, [given?.uiLanguage])
