@@ -119,14 +119,18 @@ type Gesture =
  * also suppresses the mousedown whose preventDefault used to stop the browser
  * from starting a selection - so dragging over typed text selected it. This
  * stops the selection from starting at all, drops one that already exists and
- * ends with the gesture.
+ * ends with the gesture. The caret in the box being moved stays: without it the editor takes the start of the
+ * text for its place, and the next key lands there.
  */
-const lockTextSelection = (): (() => void) => {
+const lockTextSelection = (box: Element | null): (() => void) => {
   const stop = (event: Event) => event.preventDefault()
   document.addEventListener('selectstart', stop, true)
   document.addEventListener('dragstart', stop, true)
   document.documentElement.classList.add('is-text-field-gesture')
-  try { window.getSelection()?.removeAllRanges() } catch { /* no selection API */ }
+  try {
+    const selection = window.getSelection()
+    if (!box?.querySelector('.note-text-field-editor')?.contains(selection?.anchorNode ?? null)) selection?.removeAllRanges()
+  } catch { /* no selection API */ }
   return () => {
     document.removeEventListener('selectstart', stop, true)
     document.removeEventListener('dragstart', stop, true)
@@ -311,9 +315,9 @@ export function NoteTextFieldLayer({
   const layerRef = useRef<HTMLDivElement>(null)
   const gestureRef = useRef<Gesture | null>(null)
   const unlockSelectionRef = useRef<(() => void) | null>(null)
-  const beginSelectionLock = () => {
+  const beginSelectionLock = (grip: Element) => {
     unlockSelectionRef.current?.()
-    unlockSelectionRef.current = lockTextSelection()
+    unlockSelectionRef.current = lockTextSelection(grip.closest('.note-text-field'))
   }
   const endSelectionLock = () => {
     unlockSelectionRef.current?.()
@@ -768,7 +772,7 @@ export function NoteTextFieldLayer({
     event.preventDefault()
     event.stopPropagation()
     setSelectedId(field.id)
-    beginSelectionLock()
+    beginSelectionLock(event.currentTarget)
     gestureRef.current = { kind: 'move', id: field.id, grab, moved: false, origin: { page: field.page, side: Boolean(field.side), x: field.x, y: field.y, aspect: field.aspect } }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
@@ -779,7 +783,7 @@ export function NoteTextFieldLayer({
     event.preventDefault()
     event.stopPropagation()
     setSelectedId(field.id)
-    beginSelectionLock()
+    beginSelectionLock(event.currentTarget)
     gestureRef.current = {
       kind: 'resize',
       id: field.id,
@@ -822,6 +826,8 @@ export function NoteTextFieldLayer({
     if (!gesture) return
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     const open = noteTextFieldEditor(gesture.id)
+    // A table cell that has the keyboard keeps it.
+    if (event.currentTarget.closest('.note-text-field')?.querySelector('.note-text-field-editor')?.contains(document.activeElement)) return
     if (open) open.focus()
     else {
       layerRef.current

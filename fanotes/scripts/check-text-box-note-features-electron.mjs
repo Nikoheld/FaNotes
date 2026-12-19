@@ -125,6 +125,14 @@ try {
   await until('undo', () => stored('table') === TABLE || stored('table').trim() === TABLE.trim())
   check('undo takes back the edits of three cells one by one', true)
 
+  const typedCell = (await focusedCell()).text
+  const grip = await field('table').locator('.note-text-field-move').boundingBox()
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(grip.x + grip.width / 2 - 20, grip.y + grip.height / 2 + 16, { steps: 6 })
+  await page.mouse.up()
+  check('moving the box while a cell is typed in leaves the keyboard in the cell', (await focusedCell()).text === typedCell && typedCell !== undefined, JSON.stringify(await focusedCell()))
+
   const reach = await toolbarReachable()
   check('every button of the table toolbar can be clicked', reach.buttons > 5 && !reach.hidden.length, JSON.stringify(reach))
   await shot('table-in-box-dark.png')
