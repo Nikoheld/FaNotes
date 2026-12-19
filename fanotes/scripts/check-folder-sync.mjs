@@ -31,7 +31,7 @@ if (!only && !part && !large) {
   console.log(`folder sync: ${codes.every((code) => code === 0) ? 'all checks passed' : 'FAILED'} (${Math.round((Date.now() - started) / 1000)} s)`)
   process.exit(codes.every((code) => code === 0) ? 0 : 1)
 }
-const { buildCommand, convertAccount, makeAccount, makeDesktop, makeFolder, onShare, ORIGIN, PASSWORD, placeFor, requests, scratch, signIn, sleep, sync, world } = await import('./lib/folder-sync-harness.mjs')
+const { buildCommand, canLink, convertAccount, hasChangeTime, makeAccount, makeDesktop, makeFolder, onShare, ORIGIN, PASSWORD, placeFor, possible, requests, scratch, signIn, skipped, sleep, sync, world } = await import('./lib/folder-sync-harness.mjs')
 
 const results = { passed: 0, failed: [] }
 let position = 0
@@ -110,7 +110,7 @@ const fresh = async (options) => {
 
 await check('temporary and system files stay out', async () => {
   const nas = await fresh()
-  for (const name of ['~$letter.docx', 'film.mp4.part', 'x.crdownload', 'y.tmp', '.DS_Store', '._plain.md', 'Thumbs.db', 'THUMBS.DB', 'desktop.ini', 'Desktop.ini', '#recycle/old.md', '@eaDir/a.md', '$RECYCLE.BIN/b.md', 'sub/.hidden', 'sub/~$x.xlsx', 'a\\b.md', 'con.md', 'what?.md']) nas.write(name, 'junk')
+  for (const name of possible(['~$letter.docx', 'film.mp4.part', 'x.crdownload', 'y.tmp', '.DS_Store', '._plain.md', 'Thumbs.db', 'THUMBS.DB', 'desktop.ini', 'Desktop.ini', '#recycle/old.md', '@eaDir/a.md', '$RECYCLE.BIN/b.md', 'sub/.hidden', 'sub/~$x.xlsx', 'a\\b.md', 'con.md', 'what?.md'])) nas.write(name, 'junk')
   nas.write('sub/real.md', '# real\n')
   assert.equal(await nas.turns(), 'ok')
   assert.deepEqual(await inAccount(shared), ['sub/real.md'])
@@ -152,12 +152,16 @@ await check('a file that grows is left alone until it rests', async () => {
   await nas.turns(2)
   assert.deepEqual(await inAccount(shared), ['slow.bin'])
   assert.equal(shared.desktop.read('slow.bin').length, 2000)
-  // Coarse times: the same size and the same time, but the change time moved.
-  const time = fs.statSync(nas.at('slow.bin')).mtimeMs
-  nas.write('slow.bin', 'data\n'.padEnd(2000, 'y'), time)
-  await nas.turns(3)
-  await shared.desktop.sync()
-  assert.ok(shared.desktop.read('slow.bin').endsWith('y'))
+  // Coarse times: the same size and the same time, but the change time moved. In whole milliseconds, as the service
+  // sees them: a fraction cut off here would change the time.
+  if (await hasChangeTime()) {
+    const time = Math.round(fs.statSync(nas.at('slow.bin')).mtimeMs)
+    nas.write('slow.bin', 'data\n'.padEnd(2000, 'y'), time)
+    assert.equal(Math.round(fs.statSync(nas.at('slow.bin')).mtimeMs), time)
+    await nas.turns(3)
+    await shared.desktop.sync()
+    assert.ok(shared.desktop.read('slow.bin').endsWith('y'))
+  } else skipped('an edit that keeps size and date, since it has no change time of its own')
   // Grows while another device changes it: the version from there waits, nothing is written over the copy under way.
   shared.desktop.write('slow.bin', 'from the laptop')
   await shared.desktop.sync()
@@ -944,7 +948,7 @@ await check('names that cannot sync are counted', async () => {
   await convertAccount(converted)
   const nas = await folderOf(converted, { importer: anyImporter() })
   const pdf = `%PDF-1.4\n${'x'.repeat(3000)}\n%%EOF\n`
-  const names = ['Scan 12:30.pdf', 'x.pdf.', 'CON.pdf', 'what?.pdf', 'dir:1/note.md', ...(onShare ? [] : ['a\\b.pdf'])]
+  const names = possible(['Scan 12:30.pdf', 'x.pdf.', 'CON.pdf', 'what?.pdf', 'dir:1/note.md', 'a\\b.pdf'])
   for (const name of [...names, 'good.bin']) nas.write(name, pdf, Date.now() - 60_000)
   await nas.turns(6)
   assert.deepEqual(nas.statusFile().notSynced, { name: names.length })
@@ -962,8 +966,11 @@ await check('a folder that became a link stops nothing else', async () => {
   nas.write('other.md', '# other\n')
   assert.equal(await nas.turns(), 'ok')
   const away = nas.beside('elsewhere')
-  fs.renameSync(nas.at('Docs'), away)
-  fs.symlinkSync(away, nas.at('Docs'))
+  const linked = canLink()
+  if (linked) {
+    fs.renameSync(nas.at('Docs'), away)
+    fs.symlinkSync(away, nas.at('Docs'))
+  } else skipped('a link in place of a folder; a file in place of one is checked')
   fs.renameSync(nas.at('Plan'), `${away}-2`)
   nas.write('Plan', 'a file now')
   await account.desktop.sync()
@@ -976,11 +983,13 @@ await check('a folder that became a link stops nothing else', async () => {
   assert.equal(names.filter((name) => /^(?:Docs|Plan)\//u.test(name)).length, 10, 'nothing is deleted')
   assert.equal(account.desktop.read('other.md'), '# other, edited\n')
   assert.equal(nas.read('new.md'), '# new\n')
-  assert.equal(fs.readFileSync(path.join(away, 'n1.md'), 'utf8'), '# Note 1\n\nText 1\n', 'nothing is written through the link')
+  if (linked) assert.equal(fs.readFileSync(path.join(away, 'n1.md'), 'utf8'), '# Note 1\n\nText 1\n', 'nothing is written through the link')
   assert.ok(nas.statusFile().notSynced.link >= 1)
   // The folder is back: everything goes on.
-  fs.rmSync(nas.at('Docs'))
-  fs.renameSync(away, nas.at('Docs'))
+  if (linked) {
+    fs.rmSync(nas.at('Docs'))
+    fs.renameSync(away, nas.at('Docs'))
+  }
   nas.remove('Plan')
   fs.renameSync(`${away}-2`, nas.at('Plan'))
   assert.equal(await nas.turns(3), 'ok')

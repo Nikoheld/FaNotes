@@ -55,6 +55,8 @@ function createWriteCapture(describe) {
   const early = new Map()
   return {
     arm() { armed = true },
+    /** A window is being closed: everything is being written right now. */
+    armed: () => armed,
     disarm() { armed = false; failed.clear() },
     started(channel, args) {
       const item = describe(channel, args)
