@@ -717,7 +717,7 @@ export type AiModel = LmStudioModel & {
 export type AiErrorCode =
   | 'unreachable' | 'unauthorized' | 'noCredit' | 'rateLimit' | 'modelMissing' | 'noModel' | 'loadFailed'
   | 'timeout' | 'stalled' | 'cancelled' | 'contextTooLong' | 'notVision' | 'badResponse' | 'empty'
-  | 'reasoningOnly' | 'truncated' | 'serverError' | 'http' | 'tooBig' | 'noModels' | 'badUrl' | 'cliMissing' | 'cliLoggedOut' | 'cliFailed'
+  | 'reasoningOnly' | 'truncated' | 'serverError' | 'http' | 'tooBig' | 'noModels' | 'badUrl' | 'cliMissing' | 'cliLoggedOut' | 'cliUntrusted' | 'cliFailed'
 
 /** What a provider can do; the UI and the callers read this instead of branching on the provider id. */
 export type AiCapabilities = {
