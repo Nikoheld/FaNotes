@@ -420,10 +420,15 @@ try {
     ok('everything goes in: ink, picture and PDF keep their distance to the text', close(target.red - target.line, source.red - source.line) && close(target.picture.y - target.line, source.picture.y - source.line) && close(target.pdf - target.line, source.pdf - source.line), JSON.stringify({ source, target }))
     ok('and what is written on the PDF stays on its spot', Math.abs(target.field?.[0] - 0.25) < 0.004 && Math.abs(target.field?.[1] - 0.4) < 0.004, JSON.stringify(target.field))
     ok('the full note itself is byte for byte as before', JSON.stringify(unchanged) === JSON.stringify(['Alles.md', 'Alles.famd'].map((name) => sha(fs.readFileSync(inVault(name))))))
-    await page.evaluate(() => { document.querySelector('.unified-note-view').scrollTop = 0 })
-    await sleep(500)
+    const scrollNear = (selector, part) => page.evaluate(([what, share]) => {
+      const view = document.querySelector('.unified-note-view')
+      const node = what.startsWith('.') ? document.querySelector(what) : [...document.querySelectorAll('.cm-line')].find((line) => line.textContent.includes(what))
+      view.scrollTop += node.getBoundingClientRect().top - view.getBoundingClientRect().top - view.clientHeight * share
+    }, [selector, part])
+    await scrollNear('Was schon da war', 0.08)
+    await sleep(900)
     await shot(page, '17-everything-inserted')
-    await page.locator('.worksheet-pdf-page').first().evaluate((node) => node.scrollIntoView({ block: 'center' }))
+    await scrollNear('.worksheet-pdf-page', 0.5)
     await sleep(900)
     await shot(page, '18-everything-inserted-pdf')
     await page.locator('.note-text-field', { hasText: 'Auf Blatt zwei' }).scrollIntoViewIfNeeded()
@@ -433,6 +438,17 @@ try {
     await page.locator('.unified-note-view').press('Control+z')
     await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 0), 'all of it taken back', 20_000)
     ok('one undo takes all of it back', full.ink.strokes.length === 3 && payload('Sammlung.famd').ink.strokes.length === 1 && payload('Sammlung.famd').textFields.length === 1 && !text('Sammlung.md').includes('Quelle'))
+    await openFile(page, 'Alles')
+    await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 2), 'the full note again', 20_000)
+    await until(() => page.locator('.note-text-field', { hasText: 'Auf Blatt zwei' }).count(), 'its text boxes')
+    await sleep(900)
+    // Before anything is scrolled or clicked: the PDF stood 110 px lower then than its ink.
+    const opened = await page.evaluate(() => {
+      const paper = document.querySelector('.unified-paper')
+      const frame = paper.getBoundingClientRect()
+      return (document.querySelector('.worksheet-pdf-page').getBoundingClientRect().top - frame.top) / (frame.width / paper.offsetWidth)
+    })
+    ok('opened again, the PDF stands where it was put, beside its ink', close(opened, source.pdf), `${opened} vs ${source.pdf}`)
   })
 
   await section('into a PDF note', async () => {
