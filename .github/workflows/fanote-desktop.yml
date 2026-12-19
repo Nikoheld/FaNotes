@@ -58,6 +58,10 @@ jobs:
         run: node scripts/build-fanote-core.mjs --check
       - name: Working copies
         run: node --expose-gc scripts/check-fanote-sessions.mjs --big
+      - name: Working copies after a power cut
+        run: node scripts/check-fanote-power-cut.mjs
+      - name: A kill at every file operation of a normal sequence
+        run: node scripts/check-fanote-kill.mjs
       - name: Conversion, backup, journal, convert back
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)
