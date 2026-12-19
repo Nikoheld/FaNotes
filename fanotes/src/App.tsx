@@ -140,6 +140,8 @@ import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
 import { syncEngine, type ConflictBusyReason } from './lib/sync/engine'
 import type { ConflictKeep } from './lib/sync/conflicts'
 import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
+import { oldNotesImporter, type OldNotesImport } from './lib/fanote/importClient'
+import { importNotice } from './lib/fanote/importNotice'
 import { syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
@@ -547,7 +549,9 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
 ]
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
 type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareBindings: PublicShareBinding[]; session: number }
-type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; brief?: boolean; action?: { label: string; run: () => void } }
+/** `notice`: a wide box for a sentence or two with a button; `stay`: until it is closed. */
+type ToastNotice = 'notice' | 'stay'
+type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; brief?: boolean; notice?: ToastNotice; action?: { label: string; run: () => void } }
 /** `pending`: the session was opened for a note switch and its saved page has not been read yet (the board takes no stroke into an empty page meanwhile). */
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument> & { pending?: boolean }
 const EMPTY_DRAWING_SESSION: DrawingSession = { key: 0, document: null, path: null }
@@ -1179,10 +1183,16 @@ export default function App({ startupBootstrap }: AppProps) {
   const fanoteFormatOn = settings.experimentalFanoteFormat === true || window.fanotes?.fanoteFormatForced === true
   // The saved settings are in once the bootstrap arrived; before, `settings` are the defaults (review 2, H3).
   const settingsLoaded = bootstrap !== null
+  const showOldNotesImportRef = useRef<((result: OldNotesImport) => Promise<void>) | null>(null)
   useEffect(() => {
     if (!settingsLoaded) return
     // Shared notes stay in the legacy format (docs/FANOTE_FORMAT.md 9): the conversion skips every shared root.
+    oldNotesImporter.attach(window.fanotes?.fanoteImport, syncEngine, {
+      sharedRoots: () => userShares.sharedRoots(),
+      onImported: (result) => { void showOldNotesImportRef.current?.(result) },
+    })
     fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, {
+      importer: oldNotesImporter,
       sharedRoots: () => userShares.sharedRoots(),
       // Only when a pass really converted something new, and naming the device the old-format files came from.
       onStragglers: ({ converted, from }) => {
@@ -2128,7 +2138,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [worksheetSession.documents])
 
-  const toast = useCallback((rawMessage: string, kind: Toast['kind'] = 'info', action?: Toast['action']) => {
+  const toast = useCallback((rawMessage: string, kind: Toast['kind'] = 'info', action?: Toast['action'], notice?: ToastNotice) => {
     const message = kind === 'error' ? sanitizeToastMessage(rawMessage) : rawMessage
     // Error toasts feed the opt-in diagnostics: a hash and a count, never the text itself.
     if (kind === 'error') diagnosticLog.record({ at: Date.now(), kind: 'error', message: `toast-error-${sendDataBodyHash(message)}` })
@@ -2137,7 +2147,13 @@ export default function App({ startupBootstrap }: AppProps) {
     // The same message again (a retry, a repeated save error) replaces the old toast instead of stacking a copy.
     // A trivial hint ("open a note first") lasts about a second and never stacks: the next one replaces it.
     const brief = kind === 'info' && !action && isBriefHint(message)
-    setToasts((current) => [...current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind) && !(brief && item.brief)).slice(-3), { id, kind, message, ...(action ? { action } : {}), ...(brief ? { brief: true } : {}) }])
+    setToasts((current) => {
+      const kept = current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind) && !(brief && item.brief))
+      // The oldest make room, but not one that waits to be closed.
+      const passing = kept.filter((item) => item.notice !== 'stay').slice(-3)
+      return [...kept.filter((item) => item.notice === 'stay' || passing.includes(item)), { id, kind, message, ...(action ? { action } : {}), ...(brief ? { brief: true } : {}), ...(notice ? { notice } : {}) }]
+    })
+    if (notice === 'stay') return
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
   }, [])
 
@@ -2398,6 +2414,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
+      // Old-format files copied into the vault by hand are imported like those a sync brings.
+      fanoteMigration.noteApplied({ written: change.added })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
       if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
@@ -2451,6 +2469,7 @@ export default function App({ startupBootstrap }: AppProps) {
           }
         }
         // A truncated change list must not silently drop entries: derive arrivals from the full tree.
+        for (const entryPath of change.imported ?? []) syncWrittenRef.current.set(entryPath, Date.now())
         const addedPaths = change.truncated ? [...present] : change.added
         const arrived = addedPaths.filter((entryPath) => !known.has(entryPath) && present.has(entryPath) && !tabsRef.current.some((tab) => tab.path === entryPath))
         const fileSet = new Set(collectTreePaths(nextTree, true))
@@ -5843,27 +5862,8 @@ export default function App({ startupBootstrap }: AppProps) {
     setTagIndex((current) => dropPathKeys(current, path))
   }, [updatePinnedNotes])
 
-  const renameEntry = useCallback(async (path: string, nextName: string) => {
-    if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
-    const session = vaultSessionGenerationRef.current
-    const active = activePathRef.current
-    const split = splitPathRef.current
-    if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.flushChanges()
-    if (active && (active === path || active.startsWith(`${path}/`))) {
-      editorRef.current?.flushChanges()
-      if (!await flushDocumentLayers()) {
-        toast('Umbenennen abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
-        return
-      }
-    }
-    vaultStructureRevisionRef.current += 1
-    // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
-    const syncPath = syncPathOfEntry(treeRef.current, path)
-    const nextPath = await window.fanotes.renameEntry(path, nextName)
-    if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
-    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-    if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
-    if (session !== vaultSessionGenerationRef.current) return
+  /** Everything open or remembered under a note's path follows it to its new one (the file is there already). */
+  const followRenamedPath = useCallback(async (path: string, nextPath: string, refresh = true) => {
     remapNotePaperPaths(path, nextPath)
     remapWorkspacePaths(path, nextPath)
     remapPageStats(path, nextPath)
@@ -5891,8 +5891,32 @@ export default function App({ startupBootstrap }: AppProps) {
     setActivePath((current) => current && (current === path || current.startsWith(`${path}/`))
       ? `${nextPath}${current.slice(path.length)}`
       : current)
-    await refreshTree()
+    if (refresh) await refreshTree()
     await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
+  }, [refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
+
+  const renameEntry = useCallback(async (path: string, nextName: string) => {
+    if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
+    const session = vaultSessionGenerationRef.current
+    const active = activePathRef.current
+    const split = splitPathRef.current
+    if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.flushChanges()
+    if (active && (active === path || active.startsWith(`${path}/`))) {
+      editorRef.current?.flushChanges()
+      if (!await flushDocumentLayers()) {
+        toast('Umbenennen abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
+        return
+      }
+    }
+    vaultStructureRevisionRef.current += 1
+    // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
+    const syncPath = syncPathOfEntry(treeRef.current, path)
+    const nextPath = await window.fanotes.renameEntry(path, nextName)
+    if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
+    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
+    if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
+    if (session !== vaultSessionGenerationRef.current) return
+    await followRenamedPath(path, nextPath)
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
     if (/\.(?:md|markdown)$/iu.test(nextPath) && nextPath !== path) {
       const oldStem = stripExtension(fileName(path))
@@ -5912,7 +5936,23 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     return nextPath
-  }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast, updateContentFor])
+  }, [flushDocumentLayers, followRenamedPath, toast, updateContentFor])
+
+  /** After an import of old notes: open notes and the sidebar first, then the notice, so it never speaks of a state the sidebar does not show. */
+  showOldNotesImportRef.current = async (result) => {
+    const session = vaultSessionGenerationRef.current
+    for (const { from, to } of result.renamed) {
+      accountStatsRef.current?.move(from, to)
+      await followRenamedPath(from, to, false).catch(() => undefined)
+    }
+    // Reads the tree again, and open notes whose path belongs to another archive now. The watcher would do it only
+    // after a second, on a network drive after up to two minutes.
+    await applyRemoteChanges({ written: result.reread, removed: [] }).catch(() => undefined)
+    void fanoteMigration.refresh()
+    if (session !== vaultSessionGenerationRef.current) return
+    const { text, stays } = importNotice(result)
+    toast(text, 'info', { label: uiText('Ansehen', 'View'), run: () => openSettings('experimental', 'settings-experimental') }, stays ? 'stay' : 'notice')
+  }
 
   /**
    * An open note whose file was renamed or moved outside FaNotes: the tab, the
@@ -10911,7 +10951,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </div>
       )}
       {!isWeb && isPdfActive && activeTab && window.fanotes.readOfficeSource && <OfficeSourceNotice path={activeTab.path} onReconvert={(source) => void reconvertOffice(source)} />}
-      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}${item.brief ? ' is-brief' : ''}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}{!item.brief && <button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button>}</div>)}</div>
+      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}${item.brief ? ' is-brief' : ''}${item.notice ? ' is-notice' : ''}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}{!item.brief && <button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button>}</div>)}</div>
       {toolbarDialog?.kind === 'customize' && (
         <Suspense fallback={null}>
           <ToolbarCustomizeDialog
