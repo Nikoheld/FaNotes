@@ -8,7 +8,7 @@
 // meanwhile (sync pulled a newer version); what cannot be merged is kept as a conflict copy. Nothing is dropped.
 //
 // Layout of a session directory:
-//   session.json   { v, archivePath, archiveSha256, baseEntries, manifest, fileState, dirty, ... }
+//   session.json   { v, archivePath, archiveSha256, baseEntries, manifest, fileState, unpacked, dirty, ... }
 //   entries/       the note's entries as plain files (zip names, validated by the format core)
 //   base/          small entries as last opened or packed: the merge base
 //
@@ -503,6 +503,8 @@ class FanoteSessions {
         needsRewrite: archive.warnings.length > 0,
         baseEntries,
         fileState: fileStateObject(fileState),
+        // The files as unpacked, not synced: the only ones a power cut can damage (repairLeftover).
+        unpacked: fileStateObject(fileState),
         dirty: false,
         conflictSaved: null,
         firstDirtyAt: 0,
@@ -569,6 +571,7 @@ class FanoteSessions {
       baseEntries: session.baseEntries,
       manifest: session.manifest,
       fileState: session.fileState,
+      unpacked: session.unpacked,
       dirty: session.dirty,
       conflictSaved: session.conflictSaved ?? null,
       openedAt: session.openedAt,
@@ -849,6 +852,12 @@ class FanoteSessions {
     const untouched = (map) => new Map([...map].filter(([name]) => !written.has(name)))
     const editedSince = !sameFileState(untouched(current), untouched(state))
     session.fileState = fileStateObject(current)
+    // Entries taken from the other side were written without a sync as well.
+    session.unpacked = { ...session.unpacked }
+    for (const name of written) {
+      if (current.has(name)) session.unpacked[name] = current.get(name)
+      else delete session.unpacked[name]
+    }
     session.dirty = editedSince
     session.firstDirtyAt = editedSince ? this.now() : 0
     if (editedSince) session.lastEditAt = this.now()
@@ -1307,6 +1316,8 @@ class FanoteSessions {
   async repairLeftover(session, entries, state) {
     const opened = session.baseEntries
     const recorded = asStateMap(session.fileState)
+    // Not in the record of an older version: then nothing but a blank file counts as lost.
+    const unpacked = asStateMap(session.unpacked ?? {})
     const suspects = [...new Set([...Object.keys(opened), ...entries.keys()])]
       .filter((name) => name !== ENTRY.preview && (!entries.has(name) || sha256(entries.get(name)) !== opened[name]))
     if (!suspects.length) return 'sound'
@@ -1336,10 +1347,9 @@ class FanoteSessions {
       const verdict = await judgeEntry({
         name,
         data: entries.get(name) ?? null,
-        opened: name in opened,
         current: state.get(name),
         recorded: recorded.get(name),
-        dirty: session.dirty,
+        unpacked: unpacked.get(name),
         original: () => original(name),
       })
       if (verdict === 'lost') lost.push(name)

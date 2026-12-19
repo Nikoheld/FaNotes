@@ -579,11 +579,13 @@ At start, and before a session reopens, every session directory is checked:
 
 **After a power cut** (or a forced restart) the unpacked files are not trusted. They are not synced one by one when a
 note opens, while `session.json` is, so a file can come back empty, short, zeroed in blocks or missing. Before step 1,
-every entry that is not the one the note was opened with is judged against the file state in `session.json` and the
-archive's entry: remains that hold nothing the original does not hold, in a file no save touched, are no edit. They are
-taken from the archive again, and real edits of other entries are kept and packed. A removed picture is recorded in
-`session.json` at once, so it stays removed. An entry that neither a save nor a power cut explains goes into a
-conflict copy and the archive is not touched. When the note itself is gone too, the working copy stays.
+every entry that is not the one the note was opened with is judged. `session.json` lists the files as they were unpacked
+(`unpacked`: size, time, inode). A save replaces its file, so only a file that still is the unpacked one can be damaged:
+when it holds nothing the original does not hold, it is taken from the archive again. Every other entry is an edit,
+whatever it looks like (a picture with blocks of zeros, text cut short by an undo, statistics the last pack did not
+write), and is kept and packed. A removed picture is recorded in `session.json` at once, so it stays removed. An
+unpacked file with content that neither a save nor a power cut explains goes into a conflict copy and the archive is not
+touched. When the note itself is gone too, the working copy stays.
 
 Recovery of a directory runs under the archive's lock, so a note opened while the start-up recovery runs waits for
 it instead of recovering it a second time. Working copies are kept per vault path; when a vault was moved or

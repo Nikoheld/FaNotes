@@ -29,44 +29,40 @@ const isBlank = (data) => {
 const neverBlank = (name) => [ENTRY.noteFamd, ENTRY.sidePages, ENTRY.documentPdf, ENTRY.preview].includes(name)
   || name.startsWith('pictures/') || name.startsWith('assets/')
 
-/**
- * How much of `original` is left in `data`: 'holes' when blocks of it are zeroed and the rest is the original, 'short'
- * when it is the beginning of the original, null when it holds anything else.
- */
+/** Whether `data` is nothing but what is left of `original`: its beginning, or the whole, with blocks of it zeroed. */
 const remainsOf = (data, original) => {
   const left = view(data)
   const right = view(original)
-  if (left.length > right.length) return null
-  let holes = false
+  if (left.length > right.length) return false
   for (let at = 0; at < left.length; at += BLOCK) {
     const part = left.subarray(at, at + BLOCK)
     if (part.compare(right, at, at + part.length) === 0) continue
     let same = 0
     while (part[same] === right[at + same]) same += 1
-    if (!isBlank(part.subarray(same))) return null
-    holes = true
+    if (!isBlank(part.subarray(same))) return false
   }
-  return holes ? 'holes' : 'short'
+  return true
 }
+
+/** The very file that was unpacked: a save replaces it, so a saved file has another inode or a later time. */
+const isUnpacked = (file, unpacked) => Boolean(file && unpacked) && file.ino === unpacked.ino && file.mtimeMs <= unpacked.mtimeMs
 
 /**
  * What an entry that is not the one the note was opened with is: 'edit', 'lost' (by a power cut) or 'unclear'.
  *  data      its bytes, or null when the file is missing
- *  opened    whether the note had this entry when it was opened or last packed
  *  current   { size, mtimeMs, ino } of the file
  *  recorded  the same from session.json, or undefined when it does not list the file
- *  dirty     session.json says the working copy was edited
+ *  unpacked  the same from when this session unpacked the file itself, without syncing it; undefined for any other file
  *  original  async: the bytes the entry was opened with, or null
+ * Only a file nobody saved since it was unpacked can be lost. Everything else is an edit, whatever it looks like: a
+ * picture with blocks of zeros, text cut short by an undo, or statistics the last pack did not write.
  */
-const judgeEntry = async ({ name, data, opened, current, recorded, dirty, original }) => {
-  if (!data) return recorded ? 'lost' : 'edit'
+const judgeEntry = async ({ name, data, current, recorded, unpacked, original }) => {
+  if (!data) return isUnpacked(recorded, unpacked) ? 'lost' : 'edit'
   if (neverBlank(name) && isBlank(data)) return 'lost'
-  if (!opened || !recorded || current.ino !== recorded.ino || current.mtimeMs > recorded.mtimeMs) return 'edit'
+  if (!isUnpacked(current, unpacked)) return 'edit'
   const source = await original()
-  const remains = source && remainsOf(data, source)
-  if (remains === 'holes') return 'lost'
-  if (current.size === recorded.size) return dirty ? 'edit' : 'unclear'
-  return remains === 'short' || isBlank(data) ? 'lost' : 'unclear'
+  return isBlank(data) || (source && remainsOf(data, source)) ? 'lost' : 'unclear'
 }
 
 module.exports = { isBlank, judgeEntry, remainsOf }

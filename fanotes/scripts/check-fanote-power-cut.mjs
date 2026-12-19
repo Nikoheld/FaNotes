@@ -15,6 +15,7 @@ import path from 'node:path'
 const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')
 const { FanoteSessions } = require('../electron/fanote-sessions.cjs')
+const famd = require('../electron/famd.cjs')
 const { core } = store
 
 const results = []
@@ -199,6 +200,75 @@ await test('an edit saved just before the cut is kept even without its mark', as
   assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
 })
 
+// Normal saves, then the app is killed (no power cut: every file is whole) around each write of session.json. Every
+// save replaces the file, whatever its content has in common with the one before. Never a conflict copy, never a lost
+// edit, and nothing is left for another start.
+const famdText = (updatedAt, strokes) => utf8(famd.serializeFamd('', { updatedAt, ink: { version: 1, strokes } }))
+const STROKES = Array.from({ length: 300 }, (_, index) => ({ id: `s${index}`, points: [[index, 0], [index, 1]] }))
+const START = {
+  ...CONTENT,
+  [FAMD]: famdText('2026-01-01T00:00:00.000Z', STROKES),
+  [SIDE]: famdText('2026-01-01T00:00:00.000Z', STROKES.slice(0, 2)),
+  'files/toggle.json': utf8('{"open":true,"pages":[1,2,3]}'),
+}
+const SAVES = {
+  'only the time of the last change': { [FAMD]: famdText('2026-02-02T00:00:00.000Z', STROKES) },
+  'a stroke': { [FAMD]: famdText('2026-02-02T00:00:00.000Z', [...STROKES, { id: 'new', points: [[0, 0]] }]) },
+  'an undone stroke': { [FAMD]: famdText('2026-01-01T00:00:00.000Z', STROKES.slice(0, -1)) },
+  'content that is the beginning of the one before': { [FAMD]: START[FAMD].slice(0, 5_000), [INK]: CONTENT[INK].slice(0, 4_096) },
+  'a switch turned off': { 'files/toggle.json': utf8('{"open":false}') },
+  'a file emptied on purpose': { 'files/toggle.json': utf8('') },
+  'a picture with blocks of zeros': { [PICTURE]: (() => { const data = new Uint8Array(CONTENT[PICTURE]); data.fill(0, 4_096, 12_288); return data })() },
+  'a new picture': { 'pictures/0f9a1c2e-1111-4222-8333-944455550000.png': utf8('new') },
+  'side pages and handwriting': { [SIDE]: famdText('2026-02-02T00:00:00.000Z', STROKES.slice(0, 1)), [FAMD]: famdText('2026-02-02T00:00:00.000Z', []) },
+}
+const logical = (name, data) => (/\.famd$/u.test(name) ? (() => { try { return famd.famdLogicalText(Buffer.from(data).toString('utf8')) } catch { return sha(data) } })() : sha(data))
+for (const [what, change] of Object.entries(SAVES)) {
+  // `kill` gets the note with the first save on the disk, works on, and returns the session.json the kill leaves.
+  const KILLS = {
+    'before it is marked': async (a, record) => record(),
+    'after it is marked': async (a, record) => { await a.sessions.markEdited(a.file); return record() },
+    'after another save that session.json does not know yet': async (a, record) => {
+      await save(a.entry('files/other.json'), '{}')
+      await a.sessions.markEdited(a.file)
+      const left = await record()
+      for (const [name, data] of Object.entries(change)) await save(a.entry(name), data)
+      await a.sessions.markEdited(a.file)
+      return left
+    },
+    'after the archive was written, before session.json was': async (a, record) => {
+      await a.sessions.markEdited(a.file)
+      const left = await record()
+      await a.sessions.pack(a.file)
+      return left
+    },
+    'after a pack': async (a, record) => { await a.sessions.markEdited(a.file); await a.sessions.pack(a.file); return record() },
+    'after a pack and the same save going back': async (a, record) => {
+      await a.sessions.markEdited(a.file)
+      await a.sessions.pack(a.file)
+      const left = await record()
+      for (const name of Object.keys(change)) if (START[name]) await save(a.entry(name), START[name])
+      a.wanted = { ...START, ...Object.fromEntries(Object.entries(change).filter(([name]) => !START[name])) }
+      return left
+    },
+  }
+  for (const [when, kill] of Object.entries(KILLS)) {
+    await test(`saved ${what}, killed ${when}: kept in the note, nothing beside it`, async () => {
+      const a = await opened(START)
+      a.wanted = { ...START, ...change }
+      const recordFile = path.join(a.session.directory, 'session.json')
+      for (const [name, data] of Object.entries(change)) await save(a.entry(name), data)
+      const left = await kill(a, () => fsp.readFile(recordFile))
+      await fsp.writeFile(recordFile, left)
+      const next = a.restart()
+      await next.recoverAll()
+      assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+      const { archive } = await store.readFanoteFile(a.file)
+      for (const [name, data] of Object.entries(a.wanted)) assert.equal(logical(name, await archive.read(name)), logical(name, data), name)
+      assert.deepEqual(await fsp.readdir(a.work), [])
+    })
+  }
+}
 await test('content nobody can explain is kept beside the note, and the window is told', async () => {
   const a = await opened()
   const info = await fsp.stat(a.entry(PICTURE))
