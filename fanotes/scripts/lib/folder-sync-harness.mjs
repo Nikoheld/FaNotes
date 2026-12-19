@@ -108,6 +108,36 @@ export const sync = await import(pathToFileURL(bundled).href)
 /** The real build, as it is installed. */
 export const buildCommand = async () => path.join(await buildFolderSync(path.join(scratch, 'build')), 'fanotes-folder-sync.mjs')
 
+// ── What a share cannot do ─────────────────────────────────────────────────────────────────────────────────────────
+// Found out on the share itself, and only there: a local run never skips. Whatever is skipped is printed.
+export const skipped = (what) => console.log(`       skipped on this share: ${what}`)
+/** The names the share keeps as they are. Others it refuses, or lists under a short name it made up. */
+export const possible = (names) => {
+  if (!onShare) return names
+  const impossible = names.filter((name, index) => {
+    const place = files(placeFor(`names-${process.pid}-${counter += 1}-${index}`))
+    try { place.write(name, 'x'); return !place.list({ all: true }).includes(name) } catch { return true } finally { fs.rmSync(place.at('.'), { recursive: true, force: true }) }
+  })
+  if (impossible.length) skipped(`names it cannot hold: ${impossible.map((name) => JSON.stringify(name)).join(', ')}`)
+  return names.filter((name) => !impossible.includes(name))
+}
+export const canLink = () => {
+  if (!onShare) return true
+  const link = placeFor(`link-${process.pid}`)
+  try { fs.symlinkSync(folders, link); fs.unlinkSync(link); return true } catch (error) { if (['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS', 'EACCES'].includes(error.code)) return false; throw error }
+}
+/** Whether a file written anew with its old size and date gets another change time. */
+let separate = null
+export const hasChangeTime = async () => {
+  if (!onShare) return true
+  return separate ??= (async () => {
+    const place = files(placeFor(`times-${process.pid}`))
+    const date = Math.round(Date.now()) - 60_000
+    const look = async (text) => { place.write('file', text, date); await rest(); return Math.round(fs.statSync(place.at('file')).ctimeMs) }
+    return await look('one') !== await look('two')
+  })()
+}
+
 let counter = 0
 const files = (root) => ({
   at: (relative) => path.join(root, ...relative.split('/')),
@@ -211,6 +241,8 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
     beside: (other) => path.join(path.dirname(folder), other),
     config, mounts, logs,
     current: null, context: null,
+    /** What was there when a share could only be taken away on paper. */
+    left: null,
     /** How far the service's clock is ahead. */
     clockAhead: 0,
     async restart({ fault, fetchImpl, folderIo } = {}) {
@@ -242,12 +274,25 @@ export const makeFolder = async (account, { config: extra = {}, importer = null,
     trashed: (kind) => { try { return files(path.join(folder, sync.TRASH_PATH)).list({ all: true }).filter((name) => name.split('/')[1] === kind).map((name) => name.split('/').slice(2).join('/')) } catch { return [] } },
     /** The folder is gone: an empty directory where the share was, as after an unmount. */
     unplug({ keep = null } = {}) {
-      fs.renameSync(folder, `${folder}.away`)
+      try { fs.renameSync(folder, `${folder}.away`) } catch (error) {
+        if (!onShare || keep || !['EACCES', 'EBUSY', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error
+        // An SMB server does not rename a folder while a file in it is open: only the mount table says that it is away.
+        skipped('an empty folder in its place, since a file in it is open')
+        bench.left = new Set(files(folder).list({ all: true }))
+        mounts.mounted = false
+        return
+      }
       fs.mkdirSync(folder)
       if (keep) fs.mkdirSync(path.join(folder, keep))
       else mounts.mounted = false
     },
     plug() {
+      if (bench.left) {
+        const before = bench.left
+        bench.left = null
+        mounts.mounted = true
+        return files(folder).list({ all: true }).filter((name) => !before.has(name))
+      }
       const strays = files(folder).list({ all: true })
       fs.rmSync(folder, { recursive: true })
       fs.renameSync(`${folder}.away`, folder)
