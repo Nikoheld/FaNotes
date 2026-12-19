@@ -272,5 +272,6 @@
   "Konflikt „{p1}“: offene Änderungen konnten nicht gespeichert werden ({p2}).": "Conflitto «{p1}»: le modifiche aperte non sono state salvate ({p2}).",
   "Konflikt „{p1}“: die geöffnete Notiz konnte nicht neu geladen werden ({p2}).": "Conflitto «{p1}»: non è stato possibile ricaricare la nota aperta ({p2}).",
   "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflitto «{p1}»: non è stato possibile sbloccare le note bloccate ({p2}).",
-  "{n1} durchgestrichene Wörter ausgelassen": "{n1} parole cancellate tralasciate"
+  "{n1} durchgestrichene Wörter ausgelassen": "{n1} parole cancellate tralasciate",
+  "{n1} durchgestrichene Wörter mitgelesen": "{n1} parole cancellate lette anch’esse"
 }

@@ -52,6 +52,39 @@ class MarkedPage extends Page {
     for (const stroke of word.strokes) this.struck.add(stroke)
   }
 
+  /**
+   * One word with a single bar for neighbouring t and f, as many write `tt`, `ttl` or `fff`: the writer's own cross strokes
+   * give way to one over all of them, drawn at the end of the word. `spacing` is the room between the letters.
+   */
+  sharedCross(glyphs, word, { x, y, size = SIZE, spacing }) {
+    const line = this.lines.length
+    const letters = []
+    let cursor = x
+    for (const char of word) {
+      const from = this.strokes.length
+      this.write(glyphs, char, { x: cursor, y, size })
+      this.lines.length = line
+      const strokes = this.strokes.slice(from)
+      for (const stroke of strokes) stroke.line = line
+      const box = bounds(strokes)
+      letters.push({ char, strokes, box })
+      cursor = box.right + size * spacing * (0.8 + this.random() * 0.4)
+    }
+    this.lines.push(word)
+    for (const { index, 0: run } of word.matchAll(/[tf]{2,}l?/gu)) {
+      const joined = letters.slice(index, index + run.length)
+      const crosses = joined.flatMap(({ char, strokes }) => (char === 'l' ? [] : strokes.filter((stroke) => {
+        const box = bounds([stroke])
+        return box.right - box.left > (box.bottom - box.top) * 1.5
+      })))
+      const level = crosses.length
+        ? crosses.map((stroke) => bounds([stroke])).reduce((sum, box) => sum + (box.top + box.bottom) / 2, 0) / crosses.length
+        : y - size * 1.1
+      this.strokes = this.strokes.filter((stroke) => !crosses.includes(stroke))
+      this.bar(joined[0].box.left - size * 0.2, joined.at(-1).box.right + size * 0.2, level, (this.random() - 0.4) * size * 0.2).line = line
+    }
+  }
+
   marked(id) {
     const page = this.done(id, 'marks', 'de')
     return { ...page, order: this.order, heights: this.heights, struck: this.strokes.flatMap((stroke, index) => (this.struck.has(stroke) ? [index] : [])) }
@@ -98,6 +131,14 @@ const markedRound = (ink, traced, round) => {
         const y = 200 + row * 90
         const [box] = page.words(glyphs, word, { y })
         page.bar(box.left - 4, box.right + 6, y + SIZE * 0.05, SIZE * rise)
+      }))
+    }
+    // At 0.3 and higher an underline cannot be told from a low strike any more (4 of 144 pages lose a word at 0.3).
+    for (const high of [0.1, 0.2]) {
+      text(`an underline drawn ${high} above the baseline`, (page) => ['Aufgabe', 'Hausaufgaben', 'Wichtig', 'Lernziele'].forEach((word, row) => {
+        const y = 200 + row * 90
+        const [box] = page.words(glyphs, word, { y })
+        page.bar(box.left - 4, box.right + 6, y - SIZE * high, SIZE * (page.random() - 0.5) * 0.15)
       }))
     }
     text('a sum line at the feet of the last number', (page) => {
@@ -153,6 +194,20 @@ const markedRound = (ink, traced, round) => {
         right.forEach((word, row) => page.words(glyphs, word, { x: 370, y: 214 + row * 62 }))
         page.order = [0, 4, 1, 5, 2, 6, 3, 7]
       })
+    }
+    // The horizontal lines pass between two rows of words that reach towards each other.
+    for (const height of [34, 40, 48, 60]) {
+      const grid = (page, rows, feet) => {
+        rows.forEach((row, at) => row.forEach((word, column) => page.words(glyphs, word, { x: 100 + column * 190, y: 200 + (at + feet) * height })))
+        for (let row = 0; row <= rows.length; row += 1) page.bar(80, 460, 200 + row * height)
+        for (const x of [80, 270, 460]) page.ink(Array.from({ length: 24 }, (_, step) => ({ x: x + page.random(), y: 200 + (rows.length * height * step) / 23 })), -1)
+      }
+      text(`a grid of ${height} pixel rows drawn after the words`, (page) => grid(page, [['Tag', 'jung'], ['Hut', 'halb'], ['gelb', 'Bild'], ['Fluss', 'Tal']], 0.68))
+      text(`a grid of ${height} pixel rows drawn after the numbers`, (page) => grid(page, [['17', '204'], ['39', '58'], ['46', '971'], ['83', '62']], 0.68))
+    }
+    for (const spacing of [0.2, 0.5, 0.62, 0.75, 0.9]) {
+      text(`one cross stroke over tt, ttl and fff, letters ${spacing} apart`, (page) => ['little', 'bottle', 'kettle', 'Mittler', 'Wettlauf', 'Schifffahrt', 'Blatt']
+        .forEach((word, row) => page.sharedCross(glyphs, word, { x: 100, y: 200 + row * 64, spacing })))
     }
     text('a word list with articles, written column by column', (page) => {
       const [left, right] = [['der Hund', 'die Katze', 'der Vogel', 'das Haus'], ['dog', 'cat', 'bird', 'house']]
