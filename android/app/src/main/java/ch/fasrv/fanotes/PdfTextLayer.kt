@@ -39,8 +39,21 @@ internal object PdfTextLayer {
     fun api(): PdfTextApi = if (missing) PdfTextApi.NONE else offered
 
     /** The class or method was not there at run time. Stop trying in this process. */
-    fun markMissing() {
+    private fun markMissing() {
         missing = true
+    }
+
+    /**
+     * Sorts a LinkageError from reading PDF text: true when the system lacks the API, which is then remembered. Any
+     * other one is a fault of the app: it is logged and the PDF text stays on.
+     */
+    fun notice(error: LinkageError): Boolean {
+        if (ch.fasrv.fanotes.study.isPdfTextApiMissing(error)) {
+            markMissing()
+            return true
+        }
+        android.util.Log.e("FaNotes", "PDF text failed", error)
+        return false
     }
 
     /**

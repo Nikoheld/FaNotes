@@ -219,6 +219,17 @@ const CHANNELS = Object.freeze({
   renderPdfPage: 'fanotes:render-pdf-page',
   fanoteArchiveWritten: 'fanotes:fanote-archive-written',
   noteLayerSaved: 'fanotes:note-layer-saved',
+  notePopoutOpen: 'fanotes:note-popout-open',
+  notePopoutPublish: 'fanotes:note-popout-publish',
+  notePopoutFocus: 'fanotes:note-popout-focus',
+  notePopoutTell: 'fanotes:note-popout-tell',
+  notePopoutDropPoint: 'fanotes:note-popout-drop-point',
+  notePopoutRead: 'fanotes:note-popout-read',
+  notePopoutAsk: 'fanotes:note-popout-ask',
+  notePopoutOnTop: 'fanotes:note-popout-on-top',
+  notePopoutRequest: 'fanotes:note-popout-request',
+  notePopoutView: 'fanotes:note-popout-view',
+  notePopoutMessage: 'fanotes:note-popout-message',
   fanotePreviewRequest: 'fanotes:fanote-preview-request',
   fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
@@ -457,10 +468,39 @@ const api = Object.freeze({
   },
   onNoteLayerSaved: (callback) => {
     if (typeof callback !== 'function') return () => {}
-    const listener = () => callback()
+    const listener = (_event, notePath) => callback(typeof notePath === 'string' ? notePath : undefined)
     ipcRenderer.on(CHANNELS.noteLayerSaved, listener)
     return () => ipcRenderer.removeListener(CHANNELS.noteLayerSaved, listener)
   },
+  // A note in its own window (electron/note-popouts.cjs): the first five and onRequest are for the main window, the rest for the pop-out.
+  notePopout: Object.freeze({
+    open: (request) => invoke(CHANNELS.notePopoutOpen, request),
+    publish: (update) => invoke(CHANNELS.notePopoutPublish, update),
+    focus: (id) => invoke(CHANNELS.notePopoutFocus, id),
+    tell: (id, message) => invoke(CHANNELS.notePopoutTell, id, message),
+    dropPoint: () => invoke(CHANNELS.notePopoutDropPoint),
+    onRequest: (callback) => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, request) => callback(request)
+      ipcRenderer.on(CHANNELS.notePopoutRequest, listener)
+      return () => ipcRenderer.removeListener(CHANNELS.notePopoutRequest, listener)
+    },
+    read: () => invoke(CHANNELS.notePopoutRead),
+    ask: (request) => invoke(CHANNELS.notePopoutAsk, request),
+    setOnTop: (on) => invoke(CHANNELS.notePopoutOnTop, Boolean(on)),
+    onView: (callback) => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, view) => callback(view)
+      ipcRenderer.on(CHANNELS.notePopoutView, listener)
+      return () => ipcRenderer.removeListener(CHANNELS.notePopoutView, listener)
+    },
+    onMessage: (callback) => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, message) => callback(message)
+      ipcRenderer.on(CHANNELS.notePopoutMessage, listener)
+      return () => ipcRenderer.removeListener(CHANNELS.notePopoutMessage, listener)
+    },
+  }),
   onFanotePreviewRequest: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, request) => callback(request)

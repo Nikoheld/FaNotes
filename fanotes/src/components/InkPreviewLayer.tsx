@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { paintInkArea } from '../lib/areaCapture/inkArea'
+import { registerAreaSource } from '../lib/areaCapture/sources'
 import { watchDevicePixelRatio } from '../lib/devicePixelRatio'
 import { createMarkerCoverage, drawInkStroke, type InkPaintStroke } from '../lib/inkStrokePaint'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, packedInkPoints } from '../lib/packedInk'
@@ -274,6 +276,22 @@ export function InkPreviewLayer({ load, smoothing, reloadKey, initial }: {
       canvas.removeEventListener('contextrestored', repaint)
     }
   }, [page, paperView, smoothing])
+
+  // A picture of a selected area paints its part of the page again, sharp at any zoom.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !page) return undefined
+    return registerAreaSource(canvas, {
+      frame: () => canvas,
+      paint: (window, width, height) => {
+        const columns = page.packedInk?.columns ? page.packedInk : null
+        const strokes = columns && page.packedStrokes
+          ? page.packedStrokes.flatMap((entry) => { const stroke = entry && typeof entry === 'object' ? previewStroke(expandPackedStroke(entry, columns) as Partial<InkPaintStroke>) : null; return stroke ? [stroke] : [] })
+          : page.strokes
+        return Promise.resolve(paintInkArea({ strokes, smoothing, sourceWidth: page.width, layoutWidth: 0 }, window, width, height))
+      },
+    })
+  }, [page, smoothing])
 
   if (!page) return null
   return (

@@ -241,7 +241,7 @@ fun formatNoteStamp(pattern: String, day: LocalDate, withTime: Boolean = false, 
 }
 
 /**
- * Date and time in the daily-note pattern, then `HH:mm`.
+ * Date and time in the date-format pattern, then `HH:mm`.
  * `YYYY-MM-DD` at 16:19 is `2026-10-16 16:19`.
  */
 fun noteDateStamp(day: LocalDate, time: LocalTime, pattern: String): String =

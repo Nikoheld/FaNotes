@@ -26,7 +26,6 @@ const BRIEF_HINT_TEXTS = new Set([
   'Öffne zuerst ein PDF.',
   'Diese Aktion ist hier gerade nicht verfügbar.',
   'Markiere zuerst Text für die Karteikarte.',
-  'Diese Notiz ist keine Tagesnotiz.',
   'In der Zwischenablage ist kein Bild.',
   'Mit Strg+V einfügen.',
   'Wechsle zur Tastatur, um Text einzufügen.',

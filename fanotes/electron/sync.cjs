@@ -254,7 +254,7 @@ async function makeFoldersInside(base, directory) {
 }
 
 /** `base`: the vault or linked folder the file belongs to, which has to exist. Without it (FaNotes' own data) every folder is created. */
-async function atomicWriteBytes(target, bytes, mtimeMs, base = null) {
+async function atomicWriteBytes(target, bytes, mtimeMs, base = null, beforeRename = null) {
   const directory = path.dirname(target)
   if (base) await makeFoldersInside(base, directory)
   else await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
@@ -270,6 +270,7 @@ async function atomicWriteBytes(target, bytes, mtimeMs, base = null) {
       const when = new Date(mtimeMs)
       await fsp.utimes(temporary, when, when).catch(() => undefined)
     }
+    if (beforeRename) await beforeRename()
     await renameWithRetry(temporary, target)
   } catch (error) {
     if (handle) await handle.close().catch(() => undefined)
@@ -290,6 +291,9 @@ async function atomicWriteBytes(target, bytes, mtimeMs, base = null) {
  *   runs a sync write or removal in the app's per-note write queue, so it never interleaves with the user's own save
  * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeReplace]
  *   called before sync overwrites or removes an existing file (the app keeps a version-history snapshot of notes)
+ * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeRename]
+ *   awaited when the new bytes are complete in the temporary file, right before it takes the name of the vault file. A
+ *   rejection leaves the vault file as it is (folder-sync/: the share may be gone, or the file was saved meanwhile)
  * @param {(root: string) => Promise<void>} [deps.beforeScan]
  *   awaited before every scan: the .fanote session layer packs dirty working copies into their archives here, so the
  *   scan (and the upload) sees the notes as the user left them. A rejection does not stop the scan.
@@ -322,7 +326,7 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
-function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, aroundArchiveWrite = (_root, _relativePath, write) => write(), afterWrite = () => undefined, afterRemove = () => undefined, holdWrite = async () => undefined, platform = process.platform }) {
+function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeRename = null, beforeScan = async () => undefined, aroundArchiveWrite = (_root, _relativePath, write) => write(), afterWrite = () => undefined, afterRemove = () => undefined, holdWrite = async () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
     if (typeof vaultId !== 'string' || !/^[a-f0-9]{16,64}$/u.test(vaultId)) throw new Error('Ungültige Vault-ID.')
@@ -480,7 +484,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
           }
         }
         if (exists) await beforeReplace(root, normalized)
-        await atomicWriteBytes(target, bytes, Number(mtimeMs), base)
+        await atomicWriteBytes(target, bytes, Number(mtimeMs), base, beforeRename && (() => beforeRename(root, normalized)))
         const info = await fsp.lstat(target)
         return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
       })

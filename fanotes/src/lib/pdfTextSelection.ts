@@ -49,7 +49,8 @@ const placeMarker = (selection: Selection) => {
   let anchor: Node | null = modifyStart ? range.startContainer : range.endContainer
   if (anchor?.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode
   if (!(anchor instanceof Element) || anchor.classList.contains('endOfContent')) return
-  let spot = anchor
+  // A highlighted piece is an inline part inside its glyph run: the limit goes beside the run, never inside it.
+  let spot: Element = anchor.closest('.pdf-anchored-mark-partial') ?? anchor
   if (!modifyStart && range.endOffset === 0) {
     let guard = 0
     do {

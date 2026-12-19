@@ -217,7 +217,6 @@ export type AppSettings = {
   toolbarPosition: 'top' | 'side'
   showOutline: boolean
   defaultFolder: string
-  dailyNotesFolder: string
   dateFormat: string
   paperStyle: PaperStyle
   /** 0 keeps the built-in square size. Otherwise the side of Häuschen and Kariert, in millimetres. */
@@ -497,6 +496,10 @@ export type NoteTab = {
   savedContent: string
   kind?: NoteKind
   pinned?: boolean
+  /** Id of the note's own window, while it has one (lib/notePopout.ts). */
+  popout?: string
+  /** Open only in that window: not in the tab bar. */
+  hidden?: boolean
 }
 
 export type CreateResult = {
@@ -721,7 +724,7 @@ export type AiModel = LmStudioModel & {
 export type AiErrorCode =
   | 'unreachable' | 'unauthorized' | 'noCredit' | 'rateLimit' | 'modelMissing' | 'noModel' | 'loadFailed'
   | 'timeout' | 'stalled' | 'cancelled' | 'contextTooLong' | 'notVision' | 'badResponse' | 'empty'
-  | 'reasoningOnly' | 'truncated' | 'serverError' | 'http' | 'tooBig' | 'noModels' | 'badUrl' | 'cliMissing' | 'cliLoggedOut' | 'cliFailed'
+  | 'reasoningOnly' | 'truncated' | 'serverError' | 'http' | 'tooBig' | 'noModels' | 'badUrl' | 'cliMissing' | 'cliLoggedOut' | 'cliUntrusted' | 'cliFailed'
 
 /** What a provider can do; the UI and the callers read this instead of branching on the provider id. */
 export type AiCapabilities = {
@@ -1259,7 +1262,9 @@ export type FaNotesApi = {
   /** Desktop: a .fanote archive was written (packed, `reason` says why); sync should look at the vault. */
   onFanoteArchiveWritten?: (callback: (change: { archivePath: string; reason?: string }) => void) => () => void
   /** Desktop: handwriting, text boxes, highlights, pages beside a PDF or a worksheet were saved, in whichever window. */
-  onNoteLayerSaved?: (callback: () => void) => () => void
+  onNoteLayerSaved?: (callback: (path?: string) => void) => () => void
+  /** Desktop: notes and PDFs in windows of their own. */
+  notePopout?: import('./lib/notePopout').NotePopoutApi
   /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
   onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
   fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>

@@ -17,6 +17,7 @@ guarantees and where the code lives. User-facing surfaces are listed in `USER_SU
 | Host (desktop) | `electron/sync.cjs` + `preload.cjs` | Raw vault file access and `safeStorage`-encrypted secrets over IPC. |
 | Host (web) | `src/lib/sync/browserSyncHost.ts` | Maps IndexedDB stores to a virtual file tree; secrets and state live in the `meta` store. |
 | Host (Android) | `android/core/.../sync/` (`SyncEngine.kt`), wired in `android/app/.../AppGraph.kt` and `android/companion/.../CompanionGraph.kt` | The tablet app (`android`) and Kanti+ (`android-phone`) share one Kotlin engine. Same account, crypto, path rules and `/api/v1/sync` routes. |
+| Host (headless) | `folder-sync/` ([README](../folder-sync/README.md)), `scripts/check-folder-sync.mjs` (`npm run check:folder-sync`) | One folder, for example a network share, in sync without the app: the same engine and desktop host in a plain Node process (see "Headless folder sync"). |
 | UI | `src/components/SyncSettingsSection.tsx`, `src/App.tsx` | Settings → Konto & Sync, status-bar item, palette commands, remote-change application. |
 | Shares | `fanotes-site/user-shares.mjs`, `src/lib/sync/userShares.ts` | End-to-end encrypted shares to a username and the push channel (see "Accounts without e-mail" and "Shares between users"). |
 | Check | `scripts/check-sync-all-notes.mjs` (`npm run check:sync-all-notes`): a synthetic vault (nested, linked, Unicode, long names, side pages, closed-app changes, failures, reconciliation, scopes). `scripts/check-sync.mjs` (`npm run check:sync`) | Crypto unit tests, path rules, transport retry, and a three-device end-to-end run against the real server module. |
@@ -356,6 +357,26 @@ run:
   local files.
 - Switching vaults re-attaches the engine to the new vault's state; the account stays
   signed in.
+
+## Headless folder sync
+
+`folder-sync/` runs `engine.ts` over `electron/sync.cjs` for a folder that other programs write to and that can go away.
+What differs from the app, all of it outside the engine except the options named here:
+
+- In the app a file that vanished without a delete mark is put back. In a folder people delete files by hand, so the
+  option `reviewMissing` decides: delete, put back, or leave the file tracked and ask again next cycle. The service
+  deletes what two looks missed, and holds everything once more than 20 files or 10 % are gone.
+- Every folder access and every upload or delete request passes a guard (file system, marker file). Its failure is an
+  "offline" error, so the cycle ends with the state unchanged. The host's `beforeRename` asks once more right before a
+  downloaded version takes the place of a file.
+- `isPathBusy` covers files that are still being copied: they are neither read nor replaced nor counted as missing. A
+  file whose contents are not complete yet (no end of the PDF, a run of zeros) is hidden from the scan in the same way.
+- EIO on one file is not an error of the share when the marker and a new listing are fine: that path is busy for a
+  growing pause and the cycle goes on. For the engine it is present, never missing.
+- Deletes are written to the state directory before the first request goes out, so a crash does not reset the limit.
+- `windowsVolume` applies the name rules of Windows on Linux, since the share is used from Windows and macOS too.
+- It is a device of its own with the normal client header, it never claims the account's `.fanote` conversion, and it
+  converts copied-in old notes only once the account is converted.
 
 ## Web build and development
 

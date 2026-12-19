@@ -53,7 +53,22 @@ const seedNote = (profile, y) => {
 
 /** Trained letters straight into the handwriting database (valid label ids, strokes with pressureEnabled). */
 const seedLetters = (page, chars, variants = 3) => page.evaluate(async ({ letters, variants }) => {
-  const db = await new Promise((resolve, reject) => { const request = indexedDB.open('fanotes-handwriting'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('fanotes-handwriting')
+    // Right after the start the app may not have made its database yet: opening it here would leave an empty one without
+    // stores. Make the same stores as handwritingDb.ts (configureDatabase) then.
+    request.onupgradeneeded = () => {
+      const samples = request.result.createObjectStore('samples', { keyPath: 'id' })
+      samples.createIndex('labelId', 'labelId', { unique: false })
+      samples.createIndex('createdAt', 'createdAt', { unique: false })
+      const layouts = request.result.createObjectStore('layoutExamples', { keyPath: 'id' })
+      layouts.createIndex('anchorLabelId', 'anchorLabelId', { unique: false })
+      layouts.createIndex('createdAt', 'createdAt', { unique: false })
+      request.result.createObjectStore('labels', { keyPath: 'id' })
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
   const canvas = document.createElement('canvas')
   canvas.width = 64; canvas.height = 64
   const context = canvas.getContext('2d')

@@ -90,8 +90,8 @@ internal class PdfTextPages(private val tempDir: () -> File) {
             } else {
                 main.post { if (openKey == key) onOpened() }
             }
-        } catch (_: LinkageError) {
-            PdfTextLayer.markMissing()
+        } catch (error: LinkageError) {
+            PdfTextLayer.notice(error)
             failed = true
             runCatching { descriptor?.close() }
             file.delete()
@@ -174,9 +174,8 @@ internal class PdfTextPages(private val tempDir: () -> File) {
 
     private inline fun <T> guarded(block: () -> T?): T? = try {
         block()
-    } catch (_: LinkageError) {
-        PdfTextLayer.markMissing()
-        failed = true
+    } catch (error: LinkageError) {
+        if (PdfTextLayer.notice(error)) failed = true
         null
     } catch (_: Exception) {
         null
