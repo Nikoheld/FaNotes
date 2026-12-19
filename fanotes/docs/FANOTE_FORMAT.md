@@ -596,6 +596,12 @@ write), and is kept and packed. An
 unpacked file with content that neither a save nor a power cut explains goes into a conflict copy and the archive is not
 touched. When the note itself is gone too, the working copy stays.
 
+A `session.json` of the desktop versions up to 2026.12.2-beta.4 has no `unpacked`, only `fileState`, which holds saved files too.
+From such a record a file only counts as damaged when no save can have left it so: it is shorter than recorded though its inode
+and time are the recorded ones, or it has blocks of zeros and its time lies within the unpacking (between the birth of `entries/`
+and `openedAt`), and in both cases the rest equals the original. A missing file counts as removed, except the one entry
+the kind cannot do without (`document.pdf` of a PDF note).
+
 **Killed while the archive is written.** Before the archive is replaced, `session.json` names it (`pending`: its hash, the
 hashes of its entries, and which entries came from the other side). An archive with that hash at the next start is our own,
 not a change from elsewhere, and becomes the merge base.
