@@ -225,8 +225,11 @@ export function useNoteInsert(app: NoteInsertApp): {
       const paper = appRef.current.paperRef.current
       const real = paper && appRef.current.path === target.path ? measureAnchor(paper, anchor) : null
       if (real === null || Math.abs(real - planned) <= 0.5) break
+      // Saved before, never after: the sheet just grew, and a pen layer that still has that to save would otherwise write
+      // its ink from before the correction over the corrected one.
+      if (!await appRef.current.save()) break
       const answer = await window.fanotes.noteInsert!.adjust(result.stepId, real - planned)
-      if (!answer.ok || !await appRef.current.save()) break
+      if (!answer.ok) break
       planned = real
       await appRef.current.show(target.path, answer.value.text)
       await settled()

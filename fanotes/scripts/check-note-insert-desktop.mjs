@@ -414,6 +414,9 @@ try {
     await until(() => page.locator('.note-text-field').count().then((n) => n === 3), 'all text boxes')
     await sleep(900)
     const target = await measured()
+    // On the disk too, not only on the screen (the sheet is drawn in the width of its text column, 820 of 900 px).
+    const stored = (strokeTops('Sammlung.famd').find((stroke) => stroke.color === '#c0392b')?.y ?? NaN) * 820 / 900
+    ok('the ink is stored where it is drawn', close(stored, target.red, 2), `${stored} vs ${target.red}`)
     ok('everything goes in: ink, picture and PDF keep their distance to the text', close(target.red - target.line, source.red - source.line) && close(target.picture.y - target.line, source.picture.y - source.line) && close(target.pdf - target.line, source.pdf - source.line), JSON.stringify({ source, target }))
     ok('and what is written on the PDF stays on its spot', Math.abs(target.field?.[0] - 0.25) < 0.004 && Math.abs(target.field?.[1] - 0.4) < 0.004, JSON.stringify(target.field))
     ok('the full note itself is byte for byte as before', JSON.stringify(unchanged) === JSON.stringify(['Alles.md', 'Alles.famd'].map((name) => sha(fs.readFileSync(inVault(name))))))
