@@ -8,7 +8,7 @@
 // meanwhile (sync pulled a newer version); what cannot be merged is kept as a conflict copy. Nothing is dropped.
 //
 // Layout of a session directory:
-//   session.json   { v, archivePath, archiveSha256, baseEntries, manifest, fileState, dirty, ... }
+//   session.json   { v, archivePath, archiveSha256, baseEntries, manifest, fileState, unpacked, pending, dirty, ... }
 //   entries/       the note's entries as plain files (zip names, validated by the format core)
 //   base/          small entries as last opened or packed: the merge base
 //
@@ -27,6 +27,7 @@ const store = require('./fanote-store.cjs')
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
 const { famdLogicalText } = require('./famd.cjs')
+const { judgeEntry, replacedSince } = require('./fanote-damage.cjs')
 
 const { core } = store
 const zipPool = require('./fanote-zip-pool.cjs')
@@ -144,10 +145,30 @@ const entryTarget = (directory, name) => {
   return target
 }
 
-const writeNewFile = async (target, data) => {
+const writeNewFile = async (target, data, { sync = false } = {}) => {
   await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
   const handle = await fsp.open(target, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), 0o600)
-  try { await handle.writeFile(data) } finally { await handle.close() }
+  try {
+    await handle.writeFile(data)
+    if (sync) await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Puts `data` at `target` through a synced temp file: a crash or a power cut leaves the old file or the new one. */
+/** The same for a file of the running app, where no power cut can have changed its size. */
+const writtenSince = (stamp, file) => !file || file.size !== stamp.size || replacedSince(stamp, file)
+
+const writeDurable = async (target, data) => {
+  const temporary = path.join(path.dirname(target), ownTempName())
+  try {
+    await writeNewFile(temporary, data, { sync: true })
+    await renameWithRetry(temporary, target)
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 const writeJsonAtomic = async (target, value) => {
@@ -485,6 +506,8 @@ class FanoteSessions {
         needsRewrite: archive.warnings.length > 0,
         baseEntries,
         fileState: fileStateObject(fileState),
+        // The files as unpacked, not synced: the only ones a power cut can damage (repairLeftover).
+        unpacked: fileStateObject(fileState),
         dirty: false,
         conflictSaved: null,
         firstDirtyAt: 0,
@@ -543,7 +566,33 @@ class FanoteSessions {
     }
   }
 
-  async persist(session, directory = session.directory) {
+  /**
+   * Writes session.json. One write after the other, each with the session as it is then: two at once could leave the
+   * older record on the disk.
+   */
+  persist(session, directory = session.directory) {
+    const writing = (session.writing ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const due = session.recordDue
+      session.recordDue = false
+      try {
+        await this.writeRecord(session, directory)
+      } catch (error) {
+        session.recordDue = due || session.recordDue
+        throw error
+      }
+    })
+    session.writing = writing
+    writing.catch(() => {})
+    return writing
+  }
+
+  /** Waits until everything that must not be lost with the app (`recordDue`) is in session.json, whoever noticed it. */
+  async recorded(session) {
+    await session.writing?.catch(() => {})
+    if (session.recordDue) await this.persist(session).catch(() => {})
+  }
+
+  async writeRecord(session, directory) {
     const record = {
       v: SESSION_VERSION,
       archivePath: session.archivePath,
@@ -551,6 +600,8 @@ class FanoteSessions {
       baseEntries: session.baseEntries,
       manifest: session.manifest,
       fileState: session.fileState,
+      unpacked: session.unpacked,
+      pending: session.pending ?? null,
       dirty: session.dirty,
       conflictSaved: session.conflictSaved ?? null,
       openedAt: session.openedAt,
@@ -576,20 +627,74 @@ class FanoteSessions {
   /** Notes a change in the working copy. Called after editor writes; the tick also finds changes by itself. */
   async refreshDirty(session) {
     const state = await walkFiles(session.entriesDir)
-    if (sameFileState(state, session.fileState)) return session.dirty
+    // Saved or removed: no power cut can damage it any more, and it is never judged by what was unpacked. That is
+    // written down at once (once for every file). saveEntry and removeEntry already did so; this catches every other
+    // writer, also when a pack that just ended took the change into the file state.
+    this.forgetUnpacked(session, (name, stamp) => writtenSince(stamp, state.get(name)))
+    if (sameFileState(state, session.fileState)) {
+      await this.recorded(session)
+      return session.dirty
+    }
     if (!session.dirty) {
       session.dirty = true
       session.firstDirtyAt = this.now()
+      session.recordDue = true
     }
-    const alreadyDirty = session.dirty
     session.lastEditAt = this.now()
     session.fileState = fileStateObject(state)
     // Only the change from clean to dirty has to reach the disk at once (a crash then finds the unpacked edits). Further
     // edits of a copy that is already marked dirty only move the file state, which a restart recomputes: they are
     // written at most every few seconds instead of with every autosave (an fsync'd write per keystroke burst).
-    if (alreadyDirty && this.now() - (session.persistedAt ?? 0) < this.timings.persistEditsMs) return true
-    await this.persist(session).catch(() => {})
+    if (this.now() - (session.persistedAt ?? 0) < this.timings.persistEditsMs) await this.recorded(session)
+    else await this.persist(session).catch(() => {})
     return true
+  }
+
+  /** Drops the stamps of unpacked files that `gone(name, stamp)` picks; true when there were any. */
+  forgetUnpacked(session, gone) {
+    const names = Object.entries(session.unpacked ?? {}).filter(([name, stamp]) => gone(name, stamp)).map(([name]) => name)
+    if (!names.length) return false
+    session.unpacked = { ...session.unpacked }
+    for (const name of names) delete session.unpacked[name]
+    session.recordDue = true
+    return true
+  }
+
+  /**
+   * Saves the entry `name` through `operation`, which syncs what it writes. Its stamp goes right after that, not by what
+   * the clock or the inode say later, and not before: until the file is synced a power cut can still damage it.
+   */
+  async saveEntry(archivePath, name, operation) {
+    const result = await this.withLock(archivePath, async () => {
+      const written = await operation()
+      const session = this.get(archivePath)
+      if (session) {
+        this.forgetUnpacked(session, (entry) => entry === name)
+        await this.recorded(session)
+      }
+      return written
+    })
+    await this.markEdited(archivePath).catch(() => {})
+    return result
+  }
+
+  /**
+   * Removes the entry `name` through `operation`. The removal is written down first: at the next start a file that is
+   * missing without it was lost in a power cut and comes back.
+   */
+  removeEntry(archivePath, name, operation) {
+    return this.withLock(archivePath, async () => {
+      const session = this.get(archivePath)
+      if (session) {
+        this.forgetUnpacked(session, (entry) => entry === name)
+        await this.recorded(session)
+      }
+      try {
+        return await operation()
+      } finally {
+        if (session && this.get(archivePath) === session) await this.refreshDirty(session).catch(() => {})
+      }
+    })
   }
 
   markEdited(archivePath) {
@@ -667,7 +772,7 @@ class FanoteSessions {
         return { written: false, reason: 'archive-unreadable' }
       }
     }
-    let remoteTaken = null
+    let remoteTaken = onDisk ? await this.finishPending(session, entries, onDisk) : null
     if (onDisk && onDisk.sha256 !== session.archiveSha256) {
       const merged = await this.mergeWithDisk(session, entries, onDisk)
       if (merged.conflict) {
@@ -691,7 +796,7 @@ class FanoteSessions {
         return { written: false, conflictPath, reason: 'conflict' }
       }
       entries = merged.entries
-      remoteTaken = merged.remoteTaken
+      remoteTaken = new Map([...(remoteTaken ?? []), ...merged.remoteTaken])
     }
 
     const hashRecords = (list) => {
@@ -747,6 +852,14 @@ class FanoteSessions {
       legacyExtension: session.manifest.legacyExtension,
       unknownKeys: diskManifest ? onDisk.archive.unknownKeys : session.manifest.unknownKeys,
     })
+    // A kill between the rename of the archive and the next session.json: this says that the archive is ours, so the
+    // next start does not take it for a change from elsewhere.
+    session.pending = {
+      archiveSha256: sha256(bytes),
+      baseEntries: Object.fromEntries(Object.entries(records).map(([name, record]) => [name, record.sha256])),
+      taken: Object.fromEntries([...(remoteTaken ?? new Map()).keys()].map((name) => [name, working.has(name) ? sha256(working.get(name)) : null])),
+    }
+    await this.persist(session).catch(() => {})
     const written = await store.writeFanoteFile(archivePath, bytes, {
       exclusive: !onDisk,
       expectedEntries: entries,
@@ -767,6 +880,41 @@ class FanoteSessions {
     await this.afterPack(session, state, written.sha256, manifest, entries, remoteTaken)
     this.onPacked({ archivePath, contentHash, previewFresh: previewInput === 'current', contentChanged, reason })
     return { written: true, contentHash, contentChanged }
+  }
+
+  /**
+   * The archive is the one this session was writing when it was interrupted: it becomes the merge base, and entries it
+   * took from the other side go into the working copy unless they were edited here since. Returns those, or null.
+   */
+  async finishPending(session, entries, onDisk) {
+    const pending = session.pending
+    if (!pending || onDisk.sha256 === session.archiveSha256 || onDisk.sha256 !== pending.archiveSha256) return null
+    const taken = new Map()
+    for (const [name, before] of Object.entries(pending.taken)) {
+      if ((entries.has(name) ? sha256(entries.get(name)) : null) !== before) continue
+      const data = onDisk.archive.has(name) ? await onDisk.archive.read(name) : null
+      taken.set(name, data)
+      if (data) entries.set(name, data)
+      else entries.delete(name)
+    }
+    session.archiveSha256 = pending.archiveSha256
+    session.baseEntries = pending.baseEntries
+    session.pending = null
+    return taken
+  }
+
+  /**
+   * Whether the working copy differs from the archive this session was writing when it was interrupted. An undo while it
+   * was written can be exactly what the note was opened with, and is an edit all the same.
+   */
+  async editedSincePending(session, entries) {
+    const { pending } = session
+    if (!pending || pending.archiveSha256 === session.archiveSha256) return false
+    const onDisk = await store.readFanoteFile(session.archivePath).catch(() => null)
+    if (onDisk?.sha256 !== pending.archiveSha256) return false
+    const written = { ...pending.baseEntries, ...pending.taken }
+    return [...new Set([...Object.keys(written), ...entries.keys()])]
+      .some((name) => name !== ENTRY.preview && (entries.has(name) ? sha256(entries.get(name)) : null) !== (written[name] ?? null))
   }
 
   /**
@@ -800,10 +948,16 @@ class FanoteSessions {
         await fsp.rm(target, { force: true })
         continue
       }
+      if (name !== ENTRY.preview) {
+        await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+        await writeDurable(target, data)
+        continue
+      }
       const temporary = path.join(path.dirname(target), ownTempName())
       await writeNewFile(temporary, data)
       await renameWithRetry(temporary, target)
     }
+    session.pending = null
     session.archiveSha256 = archiveSha256
     session.archiveIdentity = await fsp.lstat(session.archivePath).then((info) => store.fileIdentity(info), () => null)
     session.manifest = {
@@ -829,6 +983,12 @@ class FanoteSessions {
     const untouched = (map) => new Map([...map].filter(([name]) => !written.has(name)))
     const editedSince = !sameFileState(untouched(current), untouched(state))
     session.fileState = fileStateObject(current)
+    // What was taken from the other side is a file nobody saved here, like an unpacked one.
+    session.unpacked = { ...session.unpacked }
+    for (const name of written) {
+      if (current.has(name)) session.unpacked[name] = current.get(name)
+      else delete session.unpacked[name]
+    }
     session.dirty = editedSince
     session.firstDirtyAt = editedSince ? this.now() : 0
     if (editedSince) session.lastEditAt = this.now()
@@ -1279,6 +1439,72 @@ class FanoteSessions {
     })
   }
 
+  /**
+   * Files of a leftover working copy that a power cut emptied, shortened, zeroed or dropped (fanote-damage.cjs) are
+   * taken from the archive again, so they are never packed as edits. `entries` and the files follow. Returns 'unclear'
+   * when an entry changed in a way neither a save nor a power cut explains: both versions are kept then.
+   */
+  async repairLeftover(session, entries, state) {
+    const opened = session.baseEntries
+    // Not in the record of an older version: then nothing but a blank file counts as lost.
+    const unpacked = asStateMap(session.unpacked ?? {})
+    const suspects = [...new Set([...Object.keys(opened), ...entries.keys()])]
+      .filter((name) => name !== ENTRY.preview && (!entries.has(name) || sha256(entries.get(name)) !== opened[name]))
+    if (!suspects.length) return 'sound'
+    let disk
+    const archive = async () => {
+      if (disk === undefined) {
+        disk = await store.readFanoteFile(session.archivePath).then((file) => file.archive, (error) => {
+          if (error?.code === 'ENOENT') return null
+          throw error
+        })
+      }
+      return disk
+    }
+    const read = async (name) => ((await archive())?.has(name) ? (await archive()).read(name) : null)
+    const original = async (name) => {
+      const data = await read(name)
+      return data && sha256(data) === opened[name] ? data : this.readBaseEntry(session, name)
+    }
+    const put = async (name, data) => {
+      await writeDurable(entryTarget(session.entriesDir, name), data)
+      entries.set(name, data)
+    }
+    const lost = []
+    let edited = session.dirty
+    let unclear = false
+    for (const name of suspects) {
+      const verdict = await judgeEntry({
+        name,
+        data: entries.get(name) ?? null,
+        current: state.get(name),
+        unpacked: unpacked.get(name),
+        original: () => original(name),
+      })
+      if (verdict === 'lost') lost.push(name)
+      else if (verdict === 'edit') edited = true
+      else unclear = true
+    }
+    const gone = lost.length > 0 && !(await archive())
+    // The note was removed elsewhere and nothing was edited here: there is nothing to keep.
+    if (gone && !edited && !unclear) return 'nothing-edited'
+    for (const name of lost) {
+      const data = gone ? await original(name) : await read(name)
+      // Without the archive the note would be written back blank: the working copy stays for another start instead.
+      if (!data && gone && name in opened) throw new Error(`${name} was lost in a power cut and the note is gone`)
+      if (data) await put(name, data)
+      else {
+        await fsp.rm(entryTarget(session.entriesDir, name), { force: true })
+        entries.delete(name)
+      }
+    }
+    // The preview of a working copy is always the archive's, so a damaged one needs no verdict.
+    const preview = await read(ENTRY.preview).catch(() => null)
+    if (preview && (!entries.has(ENTRY.preview) || sha256(entries.get(ENTRY.preview)) !== sha256(preview))) await put(ENTRY.preview, preview)
+    if (lost.length) this.log('fanote: parts of a working copy were lost in a power cut; taken from the note again', { archivePath: session.archivePath, entries: lost })
+    return unclear ? 'unclear' : 'sound'
+  }
+
   /** Kept for callers of the previous API: recovers one directory under its archive's lock. */
   async recoverDirectory(directory) {
     return (await this.recoverOne(directory)) ?? { action: 'none' }
@@ -1322,10 +1548,21 @@ class FanoteSessions {
       recovering: true,
     }
     // Dirty is decided by content, not by the flag: a crash can come before the flag was written.
-    const { entries } = await this.readWorkingCopy(session)
+    const { entries, state } = await this.readWorkingCopy(session)
+    const repaired = await this.repairLeftover(session, entries, state)
+    if (repaired === 'nothing-edited') {
+      await this.discardDirectory(directory)
+      return { action: 'removed-clean' }
+    }
+    if (repaired === 'unclear' && await exists(archivePath)) {
+      const conflictPath = await this.writeConflictCopy(session, entries)
+      await this.discardDirectory(directory)
+      return { action: 'conflict-copy', conflictPath }
+    }
     session.large = archiveIsLarge(entries)
     const changed = [...entries].some(([entry, data]) => entry !== ENTRY.preview && session.baseEntries[entry] !== sha256(data))
       || Object.keys(session.baseEntries).some((entry) => entry !== ENTRY.preview && !entries.has(entry))
+      || await this.editedSincePending(session, entries)
     if (!changed) {
       await this.discardDirectory(directory)
       return { action: 'removed-clean' }
@@ -1367,4 +1604,4 @@ class FanoteSessions {
   }
 }
 
-module.exports = { DEFAULT_TIMINGS, FanoteSessions, RETRY, canonicalPath, conflictCopyPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, walkFiles, writeJsonAtomic }
+module.exports = { DEFAULT_TIMINGS, FanoteSessions, RETRY, canonicalPath, conflictCopyPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, walkFiles, writeDurable, writeJsonAtomic }
