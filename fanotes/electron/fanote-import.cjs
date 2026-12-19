@@ -1,0 +1,1489 @@
+'use strict'
+
+// The importer for old-format notes (docs/FANOTE_FORMAT.md 11.6): loose .md/.markdown, .famd, .pdf (+ .famd) and
+// .story folders found in a vault become .fanote archives. It is the one reader of loose notes that stays for a few
+// stables after the conversion (fanote-convert.cjs) is gone; that file takes its helpers from here.
+// Plain Node, no Electron: previews, note locks, busy notes and the linked folders are injected.
+//
+// Safety (owner, absolute: never lose a note or ink). Per note, in this order:
+//   1. every original is backed up in .fanotes/legacy-backup/<import id>/<path> (hard link, else a compared copy);
+//   2. the archive is written under a free name (never over a file), read back from disk and every entry compared;
+//   3. every original is hashed again, set aside by a rename, hashed once more, and only then removed. One that
+//      changed or is locked puts the whole note back: a note is never left half imported.
+// No journal decides anything: the files are the state. A killed run leaves the originals, or a verified archive
+// beside some of them, and the next run recognises originals an archive already holds. The log in the backup folder
+// only answers "did the importer remove this file?" for the sync.
+//
+// Names depend only on the files, never on this device, its clock or its time zone, so two devices that import the
+// same vault write the same names with the same content, which the sync takes for one note (8.3). See `targetFor`.
+
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const fsp = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const store = require('./fanote-store.cjs')
+const layout = require('./fanote-layout.cjs')
+const { renameWithRetry } = require('./fs-retry.cjs')
+
+const { core } = store
+const INTERNAL = '.fanotes'
+/** The journal of the conversion (fanote-convert.cjs). The importer reads it and adds its finished imports (undo). */
+const JOURNAL_PATH = `${INTERNAL}/fanote-migration.json`
+const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
+const BACKUP_ROOT = `${INTERNAL}/legacy-backup`
+const BACKUP_INFO = '.backup-info.json'
+/** Received shares. Shares stay in the legacy format in v1 (docs/FANOTE_FORMAT.md 9): never converted. */
+const SHARED_INBOX = 'Mit mir geteilt'
+
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+const sleepTick = () => new Promise((resolve) => { setImmediate(resolve) })
+const abs = (root, relative) => path.join(root, ...relative.split('/'))
+const fold = (value) => value.normalize('NFC').toLowerCase()
+const errorOf = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra)
+const exists = (target) => fsp.lstat(target).then(() => true, () => false)
+
+// ── Linked folders ("Ordnerpfad", folder-locations.cjs) ─────────────────────────────────────────────────────────
+// A vault folder can live elsewhere on disk. Every note path here is logical (`Physik/Kraft.md`), as in the tree and
+// in sync; the locator maps it to the file on disk: inside a linked folder, the first of its locations that has the
+// file, else the location of a sibling (`near`, so an archive is written next to its legacy files), else the first
+// location. The folder of the same name inside the vault root is hidden by the link (the tree and sync skip it) and
+// is never read or written. A linked folder with a location that is not reachable (an unplugged drive) is offline:
+// nothing under it is converted, converted back or written until every location is back.
+
+const insideDir = (base, candidate) => {
+  const relative = path.relative(base, candidate)
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
+}
+
+const createLocator = async (root, rawMap = {}) => {
+  const linked = {}
+  const offline = []
+  for (const [folder, locations] of Object.entries(rawMap || {})) {
+    const key = String(folder || '').replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')
+    if (!key || key === INTERNAL || key.startsWith(`${INTERNAL}/`) || key.split('/').includes('..')) continue
+    const list = (Array.isArray(locations) ? locations : []).filter((entry) => typeof entry === 'string' && path.isAbsolute(entry)).map((entry) => path.resolve(entry))
+    if (!list.length) continue
+    linked[key] = list
+    for (const location of list) {
+      const info = await fsp.lstat(location).catch(() => null)
+      if (!info || !info.isDirectory() || info.isSymbolicLink()) { offline.push(key); break }
+    }
+  }
+  const keys = Object.keys(linked)
+  const prefixOf = (relative) => {
+    let best = null
+    for (const key of keys) if ((relative === key || relative.startsWith(`${key}/`)) && (!best || key.length > best.length)) best = key
+    return best
+  }
+  const candidates = (relative) => {
+    const key = relative ? prefixOf(relative) : null
+    if (!key) return [abs(root, relative)]
+    const rest = relative === key ? [] : relative.slice(key.length + 1).split('/')
+    return linked[key].map((base) => path.join(base, ...rest))
+  }
+  return {
+    linked,
+    offline,
+    /** The locations of a logical folder that is linked itself, or null. */
+    exact: (relative) => linked[relative] ?? null,
+    /** True when `relative` lies in a linked folder that is offline now. */
+    offlineUnder: (relative) => offline.some((key) => relative === key || relative.startsWith(`${key}/`)),
+    /** True when `relative` lies in a linked folder (its vault-root twin is hidden). */
+    isLinked: (relative) => Boolean(prefixOf(relative)),
+    /** Every location a logical path can have on disk (one outside linked folders). */
+    candidates,
+    physical: async (relative, near = null) => {
+      const list = candidates(relative)
+      if (list.length === 1) return list[0]
+      for (const candidate of list) if (await exists(candidate)) return candidate
+      if (near && prefixOf(near) === prefixOf(relative)) {
+        const siblings = candidates(near)
+        for (let index = 0; index < siblings.length; index += 1) if (await exists(siblings[index])) return list[index]
+      }
+      return list[0]
+    },
+  }
+}
+
+/** Names that are never notes: hidden files, lock files, temp files. */
+const skippedName = (name) => name.startsWith('.') || name.startsWith('~$') || /\.(?:tmp|part|crdownload|lock)$/iu.test(name) || name.endsWith('~')
+
+const newMigrationId = () => crypto.randomBytes(16).toString('hex')
+
+/** Normalized folder or note prefixes (`A/B`), from the renderer's list of shared roots. */
+const normalizePrefixes = (list) => [SHARED_INBOX, ...(Array.isArray(list) ? list : [])]
+  .map((value) => String(value || '').replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, ''))
+  .filter((value) => value && !value.split('/').includes('..'))
+/** True when `relative` is a prefix itself or lies under one. A shared note `A/X.md` also covers its family `A/X.*`. */
+const underPrefix = (relative, prefixes) => prefixes.some((prefix) => {
+  if (relative === prefix || relative.startsWith(`${prefix}/`)) return true
+  const note = /^(.*)\.(?:md|markdown|famd|pdf|story)$/iu.exec(prefix)
+  if (!note) return false
+  const stem = note[1]
+  return relative === `${stem}.md` || relative === `${stem}.markdown` || relative === `${stem}.famd` || relative === `${stem}.pdf` || relative === `${stem}.story` || relative.startsWith(`${stem}.story/`)
+})
+
+// ── Atomic JSON (journal, aliases) ───────────────────────────────────────────────────────────────────────────────
+
+const writeJsonAtomic = async (target, value) => {
+  await fsp.mkdir(path.dirname(target), { recursive: true })
+  const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+  const handle = await fsp.open(temporary, 'wx', 0o600)
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(value))
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await fsp.rename(temporary, target)
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+const readJson = async (target) => {
+  let text
+  try { text = await fsp.readFile(target, 'utf8') } catch (error) { if (error?.code === 'ENOENT') return null; throw error }
+  try { return JSON.parse(text) } catch {
+    // A damaged journal must not block the vault: keep it aside and plan again (existing archives are re-adopted).
+    await fsp.rename(target, `${target}.damaged-${Date.now()}`).catch(() => {})
+    return null
+  }
+}
+
+// ── Scan ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const statOf = (info) => ({ size: info.size, mtimeMs: Math.floor(info.mtimeMs), birthtimeMs: Math.floor(info.birthtimeMs || 0) })
+
+/** `.fanotes-<pid>.<hex>.tmp` (store.writeFanoteFile): left behind by a killed writer. */
+const STALE_TEMP = /^\.fanotes-(\d+)\.[0-9a-f]{20}\.tmp$/u
+const sweepStaleTemp = async (target, name) => {
+  const pid = Number(STALE_TEMP.exec(name)[1])
+  let alive = pid === process.pid
+  if (!alive) {
+    try { process.kill(pid, 0); alive = true } catch (error) { alive = error?.code === 'EPERM' }
+  }
+  const info = await fsp.lstat(target).catch(() => null)
+  if (info && (!alive || Date.now() - info.mtimeMs > 3_600_000)) await fsp.rm(target, { force: true }).catch(() => {})
+}
+
+/**
+ * Walks the vault as the tree and sync see it: note files by logical path, story folders with all their files,
+ * existing archives. A linked folder is read from its locations (the vault-root folder of that name is hidden and
+ * skipped); an offline one is skipped whole. `locator` defaults to a vault without linked folders.
+ */
+const scanVault = async (root, locator = null) => {
+  const loc = locator || await createLocator(root, {})
+  const files = new Map()
+  const stories = new Map()
+  const archives = new Set()
+  /** Notes found in two locations of one linked folder: the first location wins, as in the tree. */
+  const duplicates = []
+  const collectStory = async (absolute) => {
+    const list = []
+    const walk = async (absDir, relDir, prefix) => {
+      let entries
+      try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch { return }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      for (const entry of entries) {
+        if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
+        const child = `${relDir}/${entry.name}`
+        if (entry.isDirectory()) await walk(path.join(absDir, entry.name), child, `${prefix}${entry.name}/`)
+        else if (entry.isFile()) {
+          const info = await fsp.lstat(path.join(absDir, entry.name)).catch(() => null)
+          if (info?.isFile()) list.push({ path: child, entry: `${prefix}${entry.name}`, ...statOf(info) })
+        }
+      }
+    }
+    return { walk, list }
+  }
+  const walkDir = async (relDir, directories) => {
+    if (relDir && loc.offlineUnder(relDir)) return
+    const sources = (relDir && loc.exact(relDir)) || directories
+    const subdirs = new Map()
+    for (const directory of sources) {
+      let entries
+      try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch { continue }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      for (const entry of entries) {
+        const relative = relDir ? `${relDir}/${entry.name}` : entry.name
+        const absolute = path.join(directory, entry.name)
+        if (entry.isFile() && STALE_TEMP.test(entry.name)) { await sweepStaleTemp(absolute, entry.name); continue }
+        if (skippedName(entry.name)) continue
+        if (entry.isDirectory()) {
+          if (/\.story$/iu.test(entry.name) && entry.name.length > '.story'.length) {
+            // The first location that has it, as in the tree.
+            if (stories.has(relative) || files.has(relative)) { duplicates.push(relative); continue }
+            const story = await collectStory(absolute)
+            await story.walk(absolute, relative, '')
+            stories.set(relative, story.list)
+          } else {
+            if (!subdirs.has(entry.name)) subdirs.set(entry.name, [])
+            subdirs.get(entry.name).push(absolute)
+          }
+        } else if (entry.isFile()) {
+          if (files.has(relative) || archives.has(relative)) { duplicates.push(relative); continue }
+          if (layout.isFanotePath(relative)) { archives.add(relative); continue }
+          const lower = entry.name.toLowerCase()
+          if (!/\.(?:md|markdown|famd|pdf)$/u.test(lower)) continue
+          const info = await fsp.lstat(absolute).catch(() => null)
+          if (info?.isFile()) files.set(relative, statOf(info))
+        }
+      }
+    }
+    for (const [name, list] of subdirs) await walkDir(relDir ? `${relDir}/${name}` : name, list)
+  }
+  await walkDir('', [root])
+  return { files, stories, archives, duplicates }
+}
+
+const listDirFiles = async (root, relDir) => {
+  let entries
+  try { entries = await fsp.readdir(abs(root, relDir), { withFileTypes: true }) } catch { return [] }
+  const result = []
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name.startsWith('.') || /\.tmp$/iu.test(entry.name)) continue
+    const info = await fsp.lstat(abs(root, `${relDir}/${entry.name}`)).catch(() => null)
+    if (info?.isFile()) result.push({ name: entry.name, path: `${relDir}/${entry.name}`, ...statOf(info) })
+  }
+  return result.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
+const idOfFile = (name) => name.slice(0, name.includes('.') ? name.indexOf('.') : name.length)
+const indexById = (list) => {
+  const map = new Map()
+  for (const file of list) {
+    const id = idOfFile(file.name)
+    if (!map.has(id)) map.set(id, [])
+    map.get(id).push(file)
+  }
+  return map
+}
+
+// ── Plan ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const splitStem = (relative) => {
+  const { dir, name } = layout.splitPath(relative)
+  const dot = name.lastIndexOf('.')
+  return { dir, name, stem: name.slice(0, dot), extension: name.slice(dot) }
+}
+
+/** Does the companion's prose mirror this markdown note? Decides which of X.md / X.pdf keeps the shared X.famd. */
+const famdMirrorsMarkdown = (famdText, markdownText) => {
+  try {
+    const { parseFamd } = require('./famd.cjs')
+    const body = String(parseFamd(famdText).markdown || '').replace(/\r\n/gu, '\n').trim()
+    return body.length > 0 && body === String(markdownText).replace(/\r\n/gu, '\n').trim()
+  } catch {
+    return false
+  }
+}
+
+const markerIds = (text, payloadWorksheets) => {
+  const worksheets = new Set([...layout.worksheetIdsIn(text), ...payloadWorksheets])
+  return { worksheets: [...worksheets], ink: layout.inkIdsIn(text) }
+}
+
+const worksheetsOfFamd = (text) => {
+  try {
+    const { parseFamd } = require('./famd.cjs')
+    const parsed = parseFamd(text)
+    return Array.isArray(parsed?.payload?.worksheets) ? parsed.payload.worksheets : []
+  } catch {
+    return []
+  }
+}
+
+const hashFileStreaming = (target) => new Promise((resolve, reject) => {
+  const hash = crypto.createHash('sha256')
+  fs.createReadStream(target).on('data', (chunk) => hash.update(chunk)).on('error', reject).on('end', () => resolve(hash.digest('hex')))
+})
+
+const LINK_FALLBACK = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS', 'EACCES'])
+/** A temporary name the conversion's stale-temp sweep (STALE_TEMP) and sync both ignore. */
+const temporaryBeside = (target) => path.join(path.dirname(target), `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`)
+
+/**
+ * Moves a file to `destination` without ever replacing one there, and never leaves two copies or a half one:
+ * - one drive: a hard link, then the source is unlinked; when the source cannot go (locked, read-only folder) the new
+ *   link is removed again and the error thrown (code `source-locked`), so a later try starts from the same state;
+ * - else (or `forceCopy`): a copy under a temporary name beside the destination, flushed and compared with the source,
+ *   linked to the final name (EEXIST-safe), then the source is unlinked (the destination is removed again if it cannot).
+ * Returns 'moved' or 'exists'. `copy` is for tests.
+ */
+const moveExclusive = async (source, destination, { forceCopy = false, copy = (from, to) => fsp.copyFile(from, to, fs.constants.COPYFILE_EXCL) } = {}) => {
+  await fsp.mkdir(path.dirname(destination), { recursive: true })
+  if (await exists(destination)) return 'exists'
+  const unlinkSourceOrUndo = async () => {
+    try {
+      await fsp.unlink(source)
+    } catch (error) {
+      await fsp.unlink(destination).catch(() => {})
+      throw errorOf('source-locked', `${source}: ${error?.code || error?.message || error}`, { cause: error })
+    }
+    return 'moved'
+  }
+  if (!forceCopy) {
+    let linked = false
+    try {
+      await fsp.link(source, destination)
+      linked = true
+    } catch (error) {
+      if (error?.code === 'EEXIST') return 'exists'
+      if (!LINK_FALLBACK.has(error?.code)) throw error
+    }
+    if (linked) return unlinkSourceOrUndo()
+  }
+  const info = await fsp.stat(source)
+  const temporary = temporaryBeside(destination)
+  try {
+    await copy(source, temporary)
+    const handle = await fsp.open(temporary, 'r+')
+    try { await handle.sync() } finally { await handle.close() }
+    if (await hashFileStreaming(temporary) !== await hashFileStreaming(source)) throw errorOf('verify-failed', `${destination} was not copied correctly`)
+    await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
+    try {
+      await fsp.link(temporary, destination)
+    } catch (error) {
+      if (error?.code === 'EEXIST') return 'exists'
+      if (!LINK_FALLBACK.has(error?.code)) throw error
+      // No hard links on that drive (FAT, some network shares): the name was free a moment ago.
+      if (await exists(destination)) return 'exists'
+      await fsp.rename(temporary, destination)
+    }
+  } finally {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
+  }
+  return unlinkSourceOrUndo()
+}
+
+/** Removes `directory` and the folders below it when they hold no file. */
+const pruneEmptyDirs = async (directory) => {
+  let entries
+  try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch { return }
+  for (const entry of entries) if (entry.isDirectory()) await pruneEmptyDirs(path.join(directory, entry.name))
+  await fsp.rmdir(directory).catch(() => {})
+}
+
+/** True when a file can be created in `directory` (a probe file, created and removed; Windows ignores folder modes). */
+const writableDir = async (directory) => {
+  const probe = temporaryBeside(path.join(directory, 'x'))
+  try {
+    const handle = await fsp.open(probe, 'wx', 0o600)
+    await handle.close()
+    await fsp.rm(probe, { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// ── One run per vault ────────────────────────────────────────────────────────────────────────────────────────────
+
+const inUse = new Set()
+/** The vaults a conversion, an undo, a repair or an import works on now: at most one of them at a time per vault. */
+const vaultsInUse = {
+  has: (root) => inUse.has(path.resolve(root)),
+  add: (root) => { inUse.add(path.resolve(root)) },
+  delete: (root) => { inUse.delete(path.resolve(root)) },
+}
+
+// ── Importer: families ───────────────────────────────────────────────────────────────────────────────────────────
+
+/** One line per imported note: what went into which archive. Written before the originals go. */
+const IMPORT_LOG = '.import-log.jsonl'
+/** Originals on their way out (inside the backup folder): hashed a last time there, then deleted or put back. */
+const LEAVING = '.leaving'
+const WORKSHEETS_PREFIX = layout.WORKSHEETS_PREFIX
+const QUIET_MS = 15_000
+/** Between two looks at a file nobody vouches for. Above the coarsest clock and attribute cache of a network share. */
+const SETTLE_MS = 3_000
+const PREVIEW_MS = 30_000
+const SPACE_RESERVE = 1.2
+/** The second note of one stem (`X.md` beside `X.pdf`): `X (PDF).fanote`, `X (PDF 2).fanote`, ... Part of the format. */
+const KIND_LABEL = Object.freeze({ markdown: 'Markdown', famd: 'Handschrift', pdf: 'PDF', story: 'Schreibprojekt' })
+const MAX_NAME_BYTES = 255
+
+/** `<stem><suffix>.fanote`, the stem shortened when the name would be too long for a file system. */
+const archiveName = (dir, stem, suffix = '') => {
+  let short = stem
+  while (Buffer.byteLength(`${short}${suffix}${layout.FANOTE_EXTENSION}`) > MAX_NAME_BYTES && short.length > 1) short = short.slice(0, -1)
+  return `${dir}${short}${suffix}${layout.FANOTE_EXTENSION}`
+}
+
+/**
+ * The notes of a scan. Names that differ only in case or Unicode form count as one stem: Windows and macOS keep one
+ * file for both. Of one stem, the plain name `X.fanote` goes to .md, then .markdown, else a .famd alone, else the PDF,
+ * else the writing project; every other note of it gets a labelled name. Order: that list, then the file name.
+ */
+const familiesOf = async (scan, loc) => {
+  const groups = new Map()
+  const groupOf = (dir, stem) => {
+    const key = fold(`${dir}${stem}`)
+    if (!groups.has(key)) groups.set(key, { markdown: [], pdf: [], famd: [], story: [] })
+    return groups.get(key)
+  }
+  for (const [relative, info] of scan.files) {
+    const { dir, stem, extension } = splitStem(relative)
+    const lower = extension.toLowerCase()
+    const list = lower === '.famd' ? 'famd' : lower === '.pdf' ? 'pdf' : 'markdown'
+    groupOf(dir, stem)[list].push({ path: relative, dir, stem, extension, ...info })
+  }
+  for (const [relative, files] of scan.stories) {
+    const { dir, name } = layout.splitPath(relative)
+    const stem = name.slice(0, name.lastIndexOf('.'))
+    groupOf(dir, stem).story.push({ path: relative, dir, stem, files })
+  }
+  const rank = (file) => (file.extension === '.md' ? 0 : file.extension.toLowerCase() === '.md' ? 1 : file.extension === '.markdown' ? 2 : 3)
+  const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+  const families = []
+  for (const key of [...groups.keys()].sort()) {
+    const group = groups.get(key)
+    group.markdown.sort((a, b) => rank(a) - rank(b) || byPath(a, b))
+    for (const list of [group.pdf, group.famd, group.story]) list.sort(byPath)
+    const mains = [
+      ...group.markdown.map((main) => ({ kind: 'markdown', main, famd: null })),
+      ...group.pdf.map((main) => ({ kind: 'pdf', main, famd: null })),
+    ]
+    const alone = []
+    for (const famd of group.famd) {
+      // A companion belongs to a note with exactly its stem: the Markdown it mirrors, else the PDF, else the Markdown.
+      const same = mains.filter((item) => item.main.stem === famd.stem && !item.famd)
+      let owner = same.length === 1 ? same[0] : null
+      if (same.length > 1) {
+        const famdText = await fsp.readFile(await loc.physical(famd.path), 'utf8').catch(() => '')
+        for (const item of same) {
+          if (owner || item.kind !== 'markdown') continue
+          const text = await fsp.readFile(await loc.physical(item.main.path), 'utf8').catch(() => '')
+          if (famdMirrorsMarkdown(famdText, text)) owner = item
+        }
+        owner ??= same.find((item) => item.kind === 'pdf') ?? same[0]
+      }
+      if (owner) owner.famd = famd
+      else alone.push({ kind: 'famd', main: famd, famd: null })
+    }
+    const ordered = [
+      ...mains.filter((item) => item.kind === 'markdown'), ...alone, ...mains.filter((item) => item.kind === 'pdf'),
+      ...group.story.map((main) => ({ kind: 'story', main, famd: null })),
+    ]
+    const identity = (item) => `${item.kind}${item.kind === 'markdown' ? item.main.extension.toLowerCase() : ''}`
+    ordered.forEach((item, index) => families.push({
+      ...item, dir: item.main.dir, stem: item.main.stem, plain: index === 0,
+      // `X.pdf` beside `X.PDF`: an X.fanote of this kind is the other one's, not an older version of this note.
+      twin: ordered.slice(0, index).some((other) => identity(other) === identity(item)),
+    }))
+  }
+  return families
+}
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true })
+const decode = (bytes) => { try { return strictUtf8.decode(bytes) } catch { return null } }
+const sameText = (a, b) => a.replace(/^\uFEFF/u, '').replace(/\r\n/gu, '\n') === b.replace(/^\uFEFF/u, '').replace(/\r\n/gu, '\n')
+const stable = (value) => (Array.isArray(value) ? value.map(stable)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])])) : value)
+
+/** Why a .famd must not be imported ('damaged'), or null: its header names a payload that cannot be read. */
+const famdProblem = (bytes) => {
+  if (!bytes.length || bytes.includes(0)) return 'damaged'
+  const text = decode(bytes)
+  if (text === null) return 'damaged'
+  try {
+    const { famdLooksStored, parseFamd } = require('./famd.cjs')
+    return famdLooksStored(text) && !parseFamd(text).payload ? 'damaged' : null
+  } catch { return 'damaged' }
+}
+
+const famdBodyIsEmpty = (bytes) => {
+  try { return !String(require('./famd.cjs').parseFamd(decode(bytes)).markdown || '').trim() } catch { return false }
+}
+
+/**
+ * What one import did besides converting, from its log in the backup folder `directory`: the versions that stand
+ * beside their note as "Konflikt" and are still there, and how many old copies were only removed. Null: not an import.
+ */
+const importDetails = async (directory, physical) => {
+  const text = await fsp.readFile(path.join(directory, IMPORT_LOG), 'utf8').catch(() => null)
+  if (text === null) return null
+  const items = new Map()
+  for (const line of text.split('\n')) {
+    try { const item = JSON.parse(line); if (typeof item?.target === 'string') items.set(item.mainPath, item) } catch { /* cut short */ }
+  }
+  const conflicts = []
+  for (const item of items.values()) if (item.conflict && await Promise.resolve().then(() => physical(item.target)).then(exists).catch(() => false)) conflicts.push(item.target)
+  return { conflicts, duplicates: [...items.values()].filter((item) => item.adopted).length }
+}
+
+/** A whole PDF ends with its end mark. A copy under way has no end yet, or zeros where a copier reserved the space. */
+const pdfProblem = (bytes) => {
+  if (!bytes.length) return 'damaged'
+  const head = bytes.subarray(0, 1024)
+  if (!head.includes('%PDF-')) return head.some((value) => value !== 0) ? 'damaged' : 'incomplete'
+  // A web-optimised PDF has an end mark near its start as well, but says how long it is.
+  const length = head.includes('/Linearized') ? /\/L\s+(\d+)/u.exec(head.toString('latin1')) : null
+  if (length && Number(length[1]) > bytes.length) return 'incomplete'
+  return bytes.subarray(-2048).includes('%%EOF') ? null : 'incomplete'
+}
+
+/** The same entry for the sync too: equal bytes, other line endings, or a .famd that differs only in its statistics. */
+const sameEntry = (entry, left, right) => {
+  if (left.length === right.length && Buffer.compare(Buffer.from(left), Buffer.from(right)) === 0) return true
+  if (!/\.(?:md|famd)$/u.test(entry)) return false
+  const a = decode(left)
+  const b = decode(right)
+  if (a === null || b === null) return false
+  if (sameText(a, b)) return true
+  if (!entry.endsWith('.famd')) return false
+  try {
+    const { parseFamd } = require('./famd.cjs')
+    const content = (text) => {
+      const { markdown, payload } = parseFamd(text)
+      if (!payload) throw new Error('no payload')
+      return [markdown, JSON.stringify(stable({ ...payload, updatedAt: null, pageStats: null }))]
+    }
+    const [leftBody, leftPayload] = content(a)
+    const [rightBody, rightPayload] = content(b)
+    return leftPayload === rightPayload && sameText(leftBody, rightBody)
+  } catch { return false }
+}
+
+const syncDirectory = async (directory) => {
+  try {
+    const handle = await fsp.open(directory, fs.constants.O_RDONLY)
+    try { await handle.sync() } finally { await handle.close() }
+  } catch { /* some file systems cannot flush a folder */ }
+}
+
+/** Files of a story folder that an archive could not take along (links, devices, an unreadable folder): keep it loose. */
+const storyIsComplete = async (directory) => {
+  let entries
+  try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch { return false }
+  for (const entry of entries) {
+    if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
+    if (entry.isDirectory() ? !await storyIsComplete(path.join(directory, entry.name)) : !entry.isFile()) return false
+  }
+  return true
+}
+
+// ── Importer ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const LOCKED = new Set(['EBUSY', 'EPERM', 'EACCES', 'EROFS', 'ETXTBSY'])
+const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
+
+/**
+ * Needs nothing but Node and works on a local drive or a network share (no hard links, coarse times, names that ignore
+ * case, an exclusive create that may not be one). It never watches anything: the caller decides when to run it.
+ * Everything in `config` is optional:
+ *   appVersion, deviceName        written into the archives / shown with the backup; never part of a name
+ *   accountReady(root)            -> boolean, asked at the start of every run: may this vault hold archives now? False:
+ *                                 nothing is read or written. A caller without it answers with `synced` (see `run`)
+ *   isBusy(path)                  -> boolean: the note is open or being saved
+ *   withNoteLock(paths, op)       runs `op` while nobody else of this program writes these paths
+ *   isCurrentVault(root)          -> boolean, before every note: false stops the run (the app opened another vault)
+ *   onWriting(root, paths)        before an archive appears in the vault: its name and the path the app shows it under
+ *   onRenamed(root, moves)        a note got another name (`X.pdf` beside `X.md`: `X (PDF).pdf`): what is kept by path
+ *                                 follows. `moves`: [{ from, to }], the note first, then its .famd, only if it is this
+ *                                 note's own: beside `X.md` the `X.famd` belongs to the text note and stays
+ *   beforeRun(root)               first step of a run that may work on this vault, with the vault held
+ *   onImported(root, result)      after a run that imported something or left something
+ *   backupFolder(root)            -> absolute folder of the originals (default `.fanotes/legacy-backup` in the vault)
+ *   folderLocations(root)         -> { logicalFolder: [absolute] }; throws when the links cannot be read: no import
+ *   knownSyncPaths(root)          -> Set, or null when this vault never synced on this device
+ *   renderPreview(family)         -> PDF bytes or null (a placeholder the app replaces when the note is opened)
+ *   freeBytes(root), log(message, data), now()
+ *   quietMs (15 s)                a file modified more recently than that waits
+ *   settleMs (3 s)                time between the two looks at a file: size and modification time must stay the same.
+ *                                 The first run over new files waits that long; later runs compare with the last look
+ *   previewBudgetMs (30 s)
+ */
+const createImporter = (config = {}) => {
+  const cfg = {
+    appVersion: config.appVersion || '0.0.0',
+    deviceName: config.deviceName || 'Gerät',
+    now: config.now || (() => Date.now()),
+    renderPreview: config.renderPreview || null,
+    withNoteLock: config.withNoteLock || (async (_paths, operation) => operation()),
+    isBusy: config.isBusy || (async () => false),
+    freeBytes: config.freeBytes || (async (root) => {
+      const info = await fsp.statfs(root)
+      // Some network shares report no size at all: not knowing is not full.
+      return Number(info.blocks) > 0 ? Number(info.bavail) * Number(info.bsize) : Infinity
+    }),
+    folderLocations: config.folderLocations || (() => ({})),
+    knownSyncPaths: config.knownSyncPaths || null,
+    accountReady: config.accountReady || null,
+    isCurrentVault: config.isCurrentVault || (() => true),
+    onWriting: config.onWriting || (() => {}),
+    onRenamed: config.onRenamed || (async () => {}),
+    beforeRun: config.beforeRun || (async () => {}),
+    onImported: config.onImported || (() => {}),
+    backupFolder: config.backupFolder || ((root) => abs(root, BACKUP_ROOT)),
+    settleMs: config.settleMs ?? SETTLE_MS,
+    log: config.log || (() => {}),
+    quietMs: config.quietMs ?? QUIET_MS,
+    previewBudgetMs: config.previewBudgetMs ?? PREVIEW_MS,
+  }
+  const backupDir = (root, id) => path.join(cfg.backupFolder(root), id)
+  const ownBackups = (root) => path.resolve(cfg.backupFolder(root)) === path.resolve(abs(root, BACKUP_ROOT))
+  /** Always inside the vault: leaving is a rename, which a backup folder on another drive would not allow. */
+  const leavingDir = (root, id) => abs(root, `${BACKUP_ROOT}/${id}/${LEAVING}`)
+  const locatorOf = async (root) => createLocator(root, await cfg.folderLocations(root))
+
+  // The log of an import -----------------------------------------------------------------------------------------------
+
+  const readLog = async (root, id) => {
+    const text = await fsp.readFile(path.join(backupDir(root, id), IMPORT_LOG), 'utf8').catch(() => '')
+    const items = new Map()
+    for (const line of text.split('\n')) {
+      let item
+      try { item = JSON.parse(line) } catch { continue } // an empty or torn last line
+      if (item.cancelled) items.delete(item.cancelled)
+      else if (item.mainPath && item.legacy) items.set(item.mainPath, item)
+    }
+    return [...items.values()]
+  }
+  const appendLog = async (root, id, item) => {
+    const handle = await fsp.open(path.join(backupDir(root, id), IMPORT_LOG), 'a', 0o600)
+    try {
+      // The newline first: a line a kill tore apart never swallows the next one.
+      await handle.writeFile(`\n${JSON.stringify(item)}\n`)
+      await handle.sync()
+    } finally { await handle.close() }
+  }
+  const importFolders = async (root) => {
+    const names = await fsp.readdir(cfg.backupFolder(root)).catch(() => [])
+    const folders = []
+    for (const id of names) {
+      if (!/^[a-z0-9-]{8,64}$/u.test(id)) continue
+      const info = await fsp.readFile(path.join(backupDir(root, id), BACKUP_INFO), 'utf8').then(JSON.parse).catch(() => null)
+      if (info?.kind === 'import') folders.push({ id, info })
+    }
+    return folders.sort((a, b) => (String(a.info.createdAt) < String(b.info.createdAt) ? 1 : -1))
+  }
+
+  // The conversion's journal ------------------------------------------------------------------------------------------
+
+  const loadOldJournal = async (root) => {
+    const data = await readJson(abs(root, JOURNAL_PATH))
+    return data && data.v === 1 && Array.isArray(data.items) && data.migrations?.[data.id] ? data : null
+  }
+  /** A conversion or an undo that did not finish: it has to finish first, the importer waits. */
+  const oldRunOpen = (journal) => Boolean(journal) && (
+    (!journal.migrations[journal.id].finishedAt && !journal.migrations[journal.id].revertedAt)
+    || Object.values(journal.migrations).some((run) => run.revertStartedAt && !run.revertedAt))
+  /** A note the user converted back and did not change since stays as it is until the user turns the format on again. */
+  const convertedBack = (journal, mainPath, hashes) => Boolean(journal) && journal.items.some((item) => item.state === 'reverted'
+    && item.mainPath === mainPath && Object.entries(hashes).every(([relative, hash]) => item.legacy[relative] === hash))
+  /**
+   * Until the conversion's "undo" goes: a finished import is one of its finished runs, so Settings lists it, "convert
+   * back" restores it, and new notes of this vault are archives also before the renderer said so.
+   */
+  const addToOldJournal = async (root, id, info) => {
+    const items = await readLog(root, id)
+    if (!items.length) return
+    const data = await loadOldJournal(root) ?? { v: 1, id, device: cfg.deviceName, migrations: {}, items: [] }
+    const finishedAt = new Date(cfg.now()).toISOString()
+    data.id = id
+    data.device = cfg.deviceName
+    data.startedAt = info.createdAt
+    data.migrations[id] = { startedAt: info.createdAt, finishedAt, mode: 'import', device: cfg.deviceName, appVersion: cfg.appVersion, notes: items.length }
+    data.items = [...data.items.filter((item) => item.migrationId !== id), ...items.map((item) => ({ ...item, migrationId: id, desired: item.target, naming: 'import', located: true, state: 'removed' }))]
+    await writeJsonAtomic(abs(root, JOURNAL_PATH), data)
+  }
+
+  // One note ----------------------------------------------------------------------------------------------------------
+
+  /** Reads a family whole. Returns `{ problem }` for one that has to stay as it is, or its files with their hashes. */
+  const readFamily = async (ctx, family) => {
+    const { root, loc } = ctx
+    const files = [] // { path, entry, bytes, sha, role: 'note' | 'side' }
+    const add = async (relative, entry, role) => {
+      if (core.entryNameProblem(entry)) return 'unsupported-name'
+      const absolute = await loc.physical(relative, family.main.path)
+      let info
+      let bytes
+      try {
+        info = await fsp.lstat(absolute)
+        if (!info.isFile()) return 'unreadable'
+        bytes = await fsp.readFile(absolute)
+      } catch (error) { return error?.code === 'ENOENT' ? 'changed' : ['EBUSY', 'ETXTBSY'].includes(error?.code) ? 'busy' : 'unreadable' }
+      if (bytes.length !== info.size) return 'changed'
+      if (role === 'note' && (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs || !ctx.settled(relative, statOf(info)))) return 'busy'
+      files.push({ path: relative, entry, role, bytes, sha: sha256(bytes), ...statOf(info) })
+      return null
+    }
+    const { kind, main } = family
+    const plan = []
+    if (kind === 'story') {
+      if (!main.files.length) return { problem: 'nothing' }
+      if (!await storyIsComplete(await loc.physical(main.path))) return { problem: 'unreadable' }
+      for (const file of main.files) plan.push([file.path, file.entry])
+    } else {
+      plan.push([main.path, kind === 'markdown' ? layout.ENTRY.noteMd : kind === 'pdf' ? layout.ENTRY.documentPdf : layout.ENTRY.noteFamd])
+      if (family.famd) plan.push([family.famd.path, layout.ENTRY.noteFamd])
+      if (kind === 'pdf') {
+        for (const side of new Set([`${layout.PDF_SIDE_PREFIX}${main.path}.famd`, `${layout.PDF_SIDE_PREFIX}${main.dir}${main.stem}.pdf.famd`])) {
+          if (await exists(abs(root, side))) { plan.push([side, layout.ENTRY.sidePages]); break }
+        }
+      }
+    }
+    for (const [relative, entry] of plan) {
+      const problem = await add(relative, entry, 'note')
+      if (problem) return { problem }
+    }
+    let text = ''
+    const payloadWorksheets = []
+    for (const file of files) {
+      if (kind === 'story') continue
+      if (file.entry === layout.ENTRY.documentPdf) {
+        const problem = pdfProblem(file.bytes)
+        if (problem) return { problem }
+        continue
+      }
+      if (file.entry === layout.ENTRY.noteMd ? decode(file.bytes) === null || file.bytes.includes(0) : famdProblem(file.bytes)) return { problem: 'damaged' }
+      const body = file.bytes.toString('utf8')
+      text += `\n${body}`
+      if (file.entry !== layout.ENTRY.noteMd) payloadWorksheets.push(...worksheetsOfFamd(body))
+    }
+    // An empty .md says nothing by itself; beside a .famd with text it lost its own. Beside handwriting without text it is right.
+    if (kind === 'markdown' && !files[0].bytes.length && !(files[1] && famdBodyIsEmpty(files[1].bytes))) return { problem: files[1] ? 'damaged' : 'empty' }
+    const ids = markerIds(text, payloadWorksheets)
+    // A part of this note is excluded by itself (the sync could not bring it yet): the note waits for it.
+    const parts = new Set([...ids.worksheets, ...ids.ink])
+    if (ctx.missing.some((file) => parts.has(idOfFile(path.posix.basename(file))) || (kind === 'pdf' && fold(file) === fold(`${layout.PDF_SIDE_PREFIX}${main.path}.famd`)))) return { problem: 'busy' }
+    for (const id of ids.worksheets) for (const file of ctx.worksheets.get(id) ?? []) {
+      const problem = await add(file.path, `${layout.ENTRY.pictures}${file.name}`, 'worksheet')
+      if (problem) return { problem }
+    }
+    for (const id of ids.ink) for (const file of ctx.assets.get(id) ?? []) {
+      const problem = await add(file.path, `${layout.ENTRY.assets}${file.name}`, 'asset')
+      if (problem) return { problem }
+    }
+    // The files are read one after the other: a family that was written meanwhile is not one version of the note.
+    for (const file of files) {
+      const now = await fsp.lstat(await loc.physical(file.path, main.path)).catch(() => null)
+      if (!now || now.size !== file.size || Math.floor(now.mtimeMs) !== file.mtimeMs) return { problem: 'changed' }
+    }
+    return { files, worksheetIds: ids.worksheets }
+  }
+
+  const forgetArchive = (ctx, name) => {
+    ctx.names.delete(name)
+    if (ctx.archives.get(fold(name)) === name) ctx.archives.delete(fold(name))
+  }
+
+  const openArchive = async (file) => {
+    try {
+      const { archive } = await store.readFanoteFile(file)
+      if (archive.readOnly || !archive.kind) return null
+      const entries = await archive.readAll()
+      return archive.warnings.length ? null : { archive, entries }
+    } catch { return null }
+  }
+
+  /** The archive the app shows under the note's old path, once its loose files are gone; null when there is none. */
+  const archiveOfPath = async (ctx, family, item) => {
+    const name = archiveName(family.dir, family.stem)
+    const listed = ctx.names.has(name) ? name : ctx.archives.get(fold(name))
+    if (!listed) return null
+    if (listed === item.target) return listed
+    const opened = await openArchive(await ctx.loc.physical(listed, family.main.path))
+    return opened && fold(layout.logicalPathFor(listed, opened.archive.kind, opened.archive.manifest.legacyExtension) ?? '') === fold(family.main.path) ? listed : null
+  }
+
+  /**
+   * Where a note goes. `{ covered }`: an archive of this note holds these files already (another device's import that
+   * the sync brought, a killed run, an old copy that came back), so only the originals go. Else `{ name }`, free now:
+   *   X.fanote                                for the first note of the stem
+   *   X (PDF).fanote, X (PDF 2).fanote, ...   for another one, or when X.fanote is a different kind of note
+   *   X (Konflikt alte Datei <hash> <date>)   beside an archive of the same kind with other content: an edited old
+   *                                           file. <hash> is of the old files, <date> the archive's creation date:
+   *                                           both are the same on every device, and the conflicts page knows the form.
+   */
+  const targetFor = async (ctx, family, files) => {
+    const { root, loc, archives } = ctx
+    const { dir, stem, kind, main } = family
+    const notes = files.filter((file) => file.role === 'note')
+    const note = new Map(notes.map((file) => [file.entry, file.bytes]))
+    const extension = kind === 'markdown' ? main.extension.toLowerCase() : null
+    const physical = (name) => loc.physical(name, main.path)
+    const listed = (name) => (ctx.names.has(name) ? name : archives.get(fold(name)))
+    const sameKind = (opened) => opened.archive.kind === kind
+      && (kind !== 'markdown' || (opened.archive.manifest.legacyExtension ?? '.md').toLowerCase() === extension)
+    const covers = (opened) => {
+      // A .famd alone may be what a killed run left of a Markdown or PDF note; anything else has to be the same kind.
+      if (kind !== 'famd' && !sameKind(opened)) return false
+      return [...note].every(([entry, bytes]) => opened.entries.has(entry) && sameEntry(entry, bytes, opened.entries.get(entry)))
+    }
+    const digest = sha256([...note].sort(([a], [b]) => (a < b ? -1 : 1)).map(([entry]) => `${entry}\0${files.find((file) => file.entry === entry).sha}\n`).join('')).slice(0, 8)
+    // Written since the scan, by another program on the same share or by the sync: an archive to look into like the others.
+    for (const suffix of ['', ` (${KIND_LABEL[kind]})`]) {
+      const name = archiveName(dir, stem, suffix)
+      if (listed(name) || !await fsp.lstat(await physical(name)).then((info) => info.isFile() && info.size > 0, () => false)) continue
+      archives.set(fold(name), name)
+      ctx.names.add(name)
+    }
+    const labelled = (number) => archiveName(dir, stem, number === 1 ? ` (${KIND_LABEL[kind]})` : ` (${KIND_LABEL[kind]} ${number})`)
+    const isConflictOf = (name) => {
+      const base = fold(name.slice(0, -layout.FANOTE_EXTENSION.length))
+      return [...archives.values()].filter((other) => fold(other).startsWith(`${base} (konflikt `) && !other.slice(name.length - layout.FANOTE_EXTENSION.length).includes('/'))
+    }
+    /** Written a moment ago by another program: it may hold this very note, so the search starts again with it. */
+    const appeared = (name) => {
+      archives.set(fold(name), name)
+      ctx.names.add(name)
+      return targetFor(ctx, family, files)
+    }
+    const seen = new Map()
+    const open = async (name) => {
+      if (!seen.has(name)) seen.set(name, await openArchive(await physical(name)))
+      return seen.get(name)
+    }
+    // Names this note can have: the plain one, its labels while they are taken, the name an earlier version gave it.
+    const own = [archiveName(dir, stem)]
+    for (let number = 1; number === 1 || listed(labelled(number - 1)); number += 1) own.push(labelled(number))
+    const alias = ctx.aliases[main.path]
+    if (typeof alias === 'string' && layout.isFanotePath(alias) && layout.splitPath(alias).dir === dir) own.push(alias)
+    for (const name of own.flatMap((item) => [...(listed(item) ? [listed(item)] : []), ...isConflictOf(item)])) {
+      const opened = await open(name)
+      if (opened && covers(opened)) return { covered: name, opened }
+    }
+    for (let number = family.plain ? 0 : 1; number < 1000; number += 1) {
+      const name = number === 0 ? own[0] : labelled(number)
+      // Not the first note of the stem, but X.fanote is its kind all the same: it was imported before the other one.
+      const first = number === 1 && !family.plain && !family.twin && listed(own[0]) ? await open(listed(own[0])) : null
+      const taken = first && sameKind(first) ? listed(own[0]) : listed(name)
+      if (!taken) {
+        const file = await physical(name)
+        const info = await fsp.lstat(file).catch(() => null)
+        if (!info) return { name }
+        // An empty file a killed writer reserved on a drive without hard links: it holds nothing, the name is free.
+        if (info.isFile() && info.size === 0 && Math.abs(cfg.now() - info.mtimeMs) >= cfg.quietMs) { await fsp.unlink(file); return { name } }
+        if (info.isFile() && info.size === 0) return { problem: 'busy' }
+        if (info.isFile()) return appeared(name)
+        continue
+      }
+      const opened = await open(taken)
+      if (!opened) {
+        const info = await fsp.lstat(await physical(taken)).catch(() => null)
+        if (info?.size === 0 && taken === name) {
+          if (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs) return { problem: 'busy' }
+          await fsp.unlink(await physical(taken))
+          forgetArchive(ctx, taken)
+          return { name }
+        }
+        continue // unreadable: somebody else's, the next name
+      }
+      if (!sameKind(opened)) continue
+      const created = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/u.exec(String(opened.archive.manifest.created))
+      const date = created ? `${created[1]} ${created[2]}-${created[3]}` : '2000-01-01 00-00'
+      const base = taken.slice(dir.length, -layout.FANOTE_EXTENSION.length)
+      for (let copy = 1; copy < 1000; copy += 1) {
+        const conflict = archiveName(dir, base, ` (Konflikt alte Datei ${digest} ${date}${copy === 1 ? '' : ` ${copy}`})`)
+        if (listed(conflict)) continue
+        return await exists(await physical(conflict)) ? appeared(conflict) : { name: conflict, conflict: true }
+      }
+    }
+    return { problem: 'no-name' }
+  }
+
+  /** Backs up one original. Never replaces a backup of other content: that file gets a name of its own, recorded. */
+  const backUp = async (ctx, item, file) => {
+    const source = await ctx.loc.physical(file.path, item.mainPath)
+    for (let number = 1; number < 1000; number += 1) {
+      const name = number === 1 ? file.path : `.alt-${number}/${file.path}`
+      const target = path.join(backupDir(ctx.root, ctx.id), ...name.split('/'))
+      const keep = () => { if (number > 1) item.backupNames = { ...(item.backupNames ?? {}), [file.path]: name } }
+      if (await exists(target)) {
+        if (await hashFileStreaming(target) !== file.sha) continue
+        keep()
+        return { target, made: false }
+      }
+      await fsp.mkdir(path.dirname(target), { recursive: true })
+      try {
+        await fsp.link(source, target)
+      } catch (error) {
+        if (error?.code === 'EEXIST') { number -= 1; continue }
+        if (!LINK_FALLBACK.has(error?.code)) throw error
+        // From the bytes that were read and go into the archive, not from the file, which may have moved on.
+        const temporary = temporaryBeside(target)
+        try {
+          const handle = await fsp.open(temporary, 'wx', 0o600)
+          try { await handle.writeFile(file.bytes); await handle.sync() } finally { await handle.close() }
+          if (await hashFileStreaming(temporary) !== file.sha) throw errorOf('backup-mismatch', `Backup of ${file.path} does not match`)
+          await fsp.utimes(temporary, new Date(file.mtimeMs), new Date(file.mtimeMs)).catch(() => {})
+          await fsp.rename(temporary, target)
+        } finally { await fsp.rm(temporary, { force: true }).catch(() => {}) }
+      }
+      if (await hashFileStreaming(target) !== file.sha) { await fsp.unlink(target); throw errorOf('changed', `${file.path} changed`) }
+      await syncDirectory(path.dirname(target))
+      keep()
+      return { target, made: true }
+    }
+    throw errorOf('no-name', `No free backup name for ${file.path}`)
+  }
+
+  const tidyLeaving = async (root, id) => {
+    await pruneEmptyDirs(leavingDir(root, id))
+    // With a backup folder elsewhere, the folders around it exist only for this.
+    if (!ownBackups(root)) for (const directory of [path.dirname(leavingDir(root, id)), abs(root, BACKUP_ROOT)]) await fsp.rmdir(directory).catch(() => {})
+  }
+
+  /** Never replaces a file: a name taken meanwhile leaves the version in the backup folder. */
+  const putBack = async (from, to) => {
+    try {
+      return await moveExclusive(from, to) === 'moved'
+    } catch { return false }
+  }
+
+  /**
+   * Removes originals, all or none: hashed in place, renamed into the backup folder, hashed there (a save between the
+   * two is seen), then deleted. On another drive (a linked folder) the file is hashed and deleted in place.
+   * Returns 'removed', 'changed' or 'locked'.
+   */
+  const removeOriginals = async (ctx, item, files) => {
+    // A folder of its own each time: what could not be put back once is never replaced by a later removal.
+    const leaving = path.join(leavingDir(ctx.root, ctx.id), crypto.randomBytes(4).toString('hex'))
+    const todo = []
+    for (const file of files) {
+      const source = await ctx.loc.physical(file.path, item.mainPath)
+      const hash = await hashFileStreaming(source).catch((error) => (error?.code === 'ENOENT' ? 'gone' : null))
+      // Deleted meanwhile, or imported by another program that works on the same share: there is nothing to remove.
+      if (hash === 'gone') continue
+      if (hash !== file.sha) return 'changed'
+      todo.push({ file, source, aside: path.join(leaving, ...file.path.split('/')) })
+    }
+    const moved = []
+    const inPlace = []
+    const undo = async (outcome) => {
+      for (const entry of moved.reverse()) if (!await putBack(entry.aside, entry.source)) cfg.log('fanote import: a file changed meanwhile, this version stays in the backup folder', { path: entry.file.path })
+      return outcome
+    }
+    for (const entry of todo) {
+      try {
+        await fsp.mkdir(path.dirname(entry.aside), { recursive: true })
+        await renameWithRetry(entry.source, entry.aside)
+        moved.push(entry)
+      } catch (error) {
+        if (error?.code === 'EXDEV') inPlace.push(entry)
+        else if (error?.code === 'ENOENT') continue
+        else if (LOCKED.has(error?.code)) return undo('locked')
+        else { await undo(null); throw error }
+      }
+    }
+    for (const entry of moved) {
+      const hash = await hashFileStreaming(entry.aside).catch((error) => (error?.code === 'ENOENT' ? 'gone' : null))
+      if (hash !== 'gone' && hash !== entry.file.sha) return undo('changed')
+    }
+    const gone = []
+    // A linked folder on another drive: no rename into the backup folder, so a save in the microseconds between the
+    // hash and the unlink goes unseen. The version before it is in the backup.
+    for (const entry of inPlace) {
+      const same = await hashFileStreaming(entry.source).catch(() => null) === entry.file.sha
+      const removed = same && await fsp.unlink(entry.source).then(() => true, () => false)
+      if (removed) { gone.push(entry); continue }
+      for (const before of gone) {
+        const handle = await fsp.open(before.source, 'wx', 0o600).catch(() => null)
+        if (handle) try { await handle.writeFile(before.file.bytes ?? await fsp.readFile(before.file.backup)); await handle.sync() } finally { await handle.close() }
+      }
+      return undo(same ? 'locked' : 'changed')
+    }
+    for (const entry of moved) await fsp.unlink(entry.aside).catch(() => {}) // a copy that stays is in the backup folder
+    await tidyLeaving(ctx.root, ctx.id)
+    ctx.removed.push(...files.map((file) => file.path))
+    return 'removed'
+  }
+
+  /** Files a killed run had set aside: gone when the backup holds them, else (edited at that moment) back in the vault. */
+  const settleLeaving = async (ctx, id) => {
+    const base = leavingDir(ctx.root, id)
+    const backups = new Map()
+    for (const item of await readLog(ctx.root, id)) for (const [relative, sha] of Object.entries(item.legacy)) backups.set(relative, { sha, name: item.backupNames?.[relative] ?? relative })
+    const walk = async (directory, prefix) => {
+      for (const entry of await fsp.readdir(directory, { withFileTypes: true }).catch(() => [])) {
+        const file = path.join(directory, entry.name)
+        const relative = `${prefix}${entry.name}`
+        if (entry.isDirectory()) { await walk(file, `${relative}/`); continue }
+        const known = backups.get(relative)
+        const sha = await hashFileStreaming(file)
+        if (known?.sha === sha && await hashFileStreaming(path.join(backupDir(ctx.root, id), ...known.name.split('/'))).catch(() => null) === sha) await fsp.unlink(file).catch(() => {}) // still locked: with the next run
+        else if (!ctx.loc.offlineUnder(relative)) await putBack(file, await ctx.loc.physical(relative))
+      }
+    }
+    for (const turn of await fsp.readdir(base).catch(() => [])) await walk(path.join(base, turn), '')
+    await tidyLeaving(ctx.root, id)
+  }
+
+  /**
+   * A note whose removal a kill cut short: the rest of its originals goes now. Left alone, what remains of it would be
+   * taken for a note of its own, or a .famd for the companion of another note of the same stem.
+   */
+  const finishRemovals = async (ctx, id, prefixes) => {
+    for (const item of await readLog(ctx.root, id)) {
+      const files = Object.entries(item.legacy).filter(([relative]) => !item.keep.includes(relative) && !relative.startsWith(WORKSHEETS_PREFIX))
+        .map(([relative, sha]) => ({ path: relative, sha, backup: path.join(backupDir(ctx.root, id), ...(item.backupNames?.[relative] ?? relative).split('/')) }))
+      if (ctx.loc.offlineUnder(item.mainPath) || files.some((file) => underPrefix(file.path, prefixes))) continue
+      const there = []
+      for (const file of files) if (await exists(await ctx.loc.physical(file.path, item.mainPath))) there.push(file)
+      if (!there.length || there.length === files.length) continue
+      const opened = await openArchive(await ctx.loc.physical(item.target, item.mainPath))
+      if (opened?.archive.manifest.contentHash !== item.contentHash) continue
+      for (const file of there) if (!await cfg.isBusy(file.path)) await cfg.withNoteLock([file.path], () => removeOriginals(ctx, item, [file]))
+      if (item.kind === 'story') await pruneEmptyDirs(await ctx.loc.physical(item.mainPath))
+    }
+  }
+
+  /** The unfinished folder of a run that still works on the same share: another program's, on this computer or not. */
+  const belongsToOther = ({ writer, createdAt }) => {
+    if (!writer || Math.abs(cfg.now() - Date.parse(createdAt)) > 86_400_000) return false
+    if (writer.host !== os.hostname()) return true
+    if (writer.pid === process.pid) return false
+    try { process.kill(writer.pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
+  }
+
+  const previewOf = async (ctx, family, name, entries) => {
+    if (!cfg.renderPreview) return null
+    let timer
+    try {
+      return await Promise.race([
+        Promise.resolve().then(() => cfg.renderPreview({ kind: family.kind, title: path.posix.basename(name, layout.FANOTE_EXTENSION), logicalPath: family.main.path, target: name, entries, root: ctx.root })),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), cfg.previewBudgetMs) }),
+      ]) || null
+    } catch { return null } finally { clearTimeout(timer) }
+  }
+
+  /** The backup folder of this run, made with the first note that needs it; a killed run's folder is used again. */
+  const openBackup = async (ctx) => {
+    if (ctx.info) return
+    ctx.id = newMigrationId()
+    ctx.info = { id: ctx.id, kind: 'import', createdAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, writer: { host: os.hostname(), pid: process.pid } }
+    await writeJsonAtomic(path.join(backupDir(ctx.root, ctx.id), BACKUP_INFO), ctx.info)
+  }
+
+  /** Imports one note under its lock. Returns `{ outcome: 'imported' | 'duplicate' | 'left', reason? }`. */
+  const importLocked = async (ctx, family) => {
+    const read = await readFamily(ctx, family)
+    if (read.problem) return { outcome: 'left', reason: read.problem }
+    const { files } = read
+    const noteFiles = files.filter((file) => file.role === 'note')
+    if (!ctx.explicit && convertedBack(ctx.journal, family.main.path, Object.fromEntries(noteFiles.map((file) => [file.path, file.sha])))) return { outcome: 'left', reason: 'converted-back' }
+    const target = await targetFor(ctx, family, files)
+    if (target.problem) return { outcome: 'left', reason: target.problem }
+    // Only what a new archive needs: a leftover of an imported story may have lost its story.json already.
+    if (target.name && family.kind === 'story') {
+      const index = files.find((file) => file.entry === core.ENTRY_STORY_JSON)
+      try { if (!index) throw new Error('no story.json'); JSON.parse(decode(index.bytes)) } catch { return { outcome: 'left', reason: 'damaged' } }
+    }
+    const entries = new Map(files.map((file) => [file.entry, new Uint8Array(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength)]))
+    if (target.conflict) {
+      // The first import took the loose pictures of this note away: the archive beside it still has them.
+      const present = new Set([...entries.keys()].map((entry) => idOfFile(entry.slice(layout.ENTRY.pictures.length))))
+      const beside = ctx.archives.get(fold(archiveName(family.dir, family.stem)))
+      const opened = beside ? await openArchive(await ctx.loc.physical(beside, family.main.path)) : null
+      for (const [entry, bytes] of opened?.entries ?? []) {
+        if (!entry.startsWith(layout.ENTRY.pictures)) continue
+        const id = idOfFile(entry.slice(layout.ENTRY.pictures.length))
+        if (read.worksheetIds.includes(id) && !present.has(id)) entries.set(entry, bytes)
+      }
+    }
+    if (target.name) {
+      const bytes = [...entries.values()].reduce((sum, data) => sum + data.length, 0)
+      if (bytes > Math.min(ctx.maxArchiveBytes || Infinity, store.MAX_ARCHIVE_BYTES)) return { outcome: 'left', reason: 'too-large' }
+    }
+    // Of a note an archive holds already, only the files that are in it count as backed up by it.
+    const taken = target.covered ? files.filter((file) => file.role === 'note' || (target.opened.entries.has(file.entry) && sameEntry(file.entry, file.bytes, target.opened.entries.get(file.entry)))) : files
+    const births = taken.filter((file) => file.role !== 'asset' && file.birthtimeMs > 0).map((file) => file.birthtimeMs)
+    const mtimes = taken.filter((file) => file.role !== 'asset').map((file) => file.mtimeMs)
+    const item = {
+      mainPath: family.main.path, kind: family.kind, target: target.covered ?? target.name,
+      legacy: Object.fromEntries(taken.map((file) => [file.path, file.sha])),
+      sizes: Object.fromEntries(taken.map((file) => [file.path, file.size])),
+      entries: Object.fromEntries(taken.map((file) => [file.entry, file.path])),
+      keep: taken.filter((file) => file.role === 'asset').map((file) => file.path),
+      ...(family.kind === 'markdown' && family.main.extension !== '.md' ? { legacyExtension: family.main.extension } : {}),
+      ...(target.covered ? { adopted: true } : {}),
+      ...(target.conflict ? { conflict: true } : {}),
+      created: new Date(Math.min(...births, ...mtimes)).toISOString(),
+      modified: new Date(Math.max(...mtimes)).toISOString(),
+    }
+    const made = []
+    let written = null
+    let logged = false
+    let removed = false
+    try {
+      await openBackup(ctx)
+      for (const file of taken) {
+        if (file.role === 'asset') continue
+        const backup = await backUp(ctx, item, file)
+        file.backup = backup.target
+        if (backup.made) made.push({ ...backup, file })
+      }
+      const archiveFile = await ctx.loc.physical(item.target, family.main.path)
+      if (target.name) {
+        const rendered = await previewOf(ctx, family, target.name, entries)
+        entries.set(layout.ENTRY.preview, rendered ?? store.placeholderPreviewPdf())
+        const { bytes } = await core.writeFanote({
+          kind: family.kind,
+          title: path.posix.basename(target.name, layout.FANOTE_EXTENSION),
+          created: item.created,
+          modified: item.modified,
+          generator: store.generatorFor(cfg.appVersion),
+          entries,
+          preview: rendered ? 'current' : { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+          ...(item.legacyExtension ? { legacyExtension: item.legacyExtension } : {}),
+        })
+        if (ctx.maxArchiveBytes && bytes.length > ctx.maxArchiveBytes) return { outcome: 'left', reason: 'too-large' }
+        cfg.onWriting(ctx.root, [target.name, layout.logicalPathFor(target.name, family.kind, item.legacyExtension) ?? target.name])
+        const { sha256: sha } = await store.writeFanoteFile(archiveFile, bytes, { exclusive: true, expectedEntries: entries })
+        written = { file: archiveFile, sha }
+        ctx.archives.set(fold(target.name), target.name)
+        ctx.names.add(target.name)
+      }
+      // Read back from its final name, every entry against the hash of the original it came from.
+      const back = await openArchive(archiveFile)
+      if (!back) throw errorOf('verify-failed', `${item.target} cannot be read back`)
+      item.contentHash = back.archive.manifest.contentHash
+      for (const file of taken) {
+        const got = back.entries.get(file.entry)
+        if (!got || (target.name ? sha256(got) !== file.sha : !sameEntry(file.entry, file.bytes, got))) throw errorOf('verify-failed', `${item.target}: ${file.entry} differs from ${file.path}`)
+      }
+      await appendLog(ctx.root, ctx.id, item)
+      logged = true
+      const outcome = await removeOriginals(ctx, item, noteFiles)
+      if (outcome !== 'removed') return { outcome: 'left', reason: outcome }
+      removed = true
+      if (family.kind === 'story') await pruneEmptyDirs(await ctx.loc.physical(family.main.path))
+      // The old path: another archive can have it now (open notes are read again), or the note has a new one.
+      const logical = layout.logicalPathFor(item.target, family.kind, item.legacyExtension)
+      const reread = logical === family.main.path || target.conflict || target.covered ? await archiveOfPath(ctx, family, item).catch(() => null) : null
+      const renamed = reread || target.conflict || !logical || logical === family.main.path ? null : { from: family.main.path, to: logical }
+      if (renamed) {
+        const own = family.famd && family.famd !== family.main ? [{ from: family.famd.path, to: renamed.to.replace(/\.[^./]+$/u, '.famd') }] : []
+        await Promise.resolve().then(() => cfg.onRenamed(ctx.root, [renamed, ...own])).catch(() => {})
+      }
+      return { outcome: target.covered ? 'duplicate' : 'imported', conflict: Boolean(target.conflict), renamed, reread: target.covered || target.conflict ? reread : null }
+    } catch (error) {
+      // Another writer took the name between the look and the write.
+      if (error?.code === 'EEXIST' || error?.code === 'changed') return { outcome: 'left', reason: 'changed' }
+      if (NO_SPACE.has(error?.code)) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
+      cfg.log('fanote import: a note stays in the old format', { path: family.main.path, error: String(error?.message || error) })
+      return { outcome: 'left', reason: LOCKED.has(error?.code) ? 'locked' : 'failed' }
+    } finally {
+      if (!removed && ctx.id) await leaveLoose(ctx, item, { made, written, logged })
+    }
+  }
+
+  /** The note stays loose: its archive goes out of the vault again and backups nobody needs are dropped. */
+  const leaveLoose = async (ctx, item, { made, written, logged }) => {
+    // Some of its files are gone (another program on the same share imported or moved them): the archive may be the only
+    // whole version in the vault now. It stays, and the next run settles what is left beside it.
+    for (const relative of Object.keys(item.legacy)) if (written && !relative.startsWith(WORKSHEETS_PREFIX) && !await exists(await ctx.loc.physical(relative, item.mainPath))) return
+    if (logged) await appendLog(ctx.root, ctx.id, { cancelled: item.mainPath }).catch(() => {})
+    if (written) {
+      // Kept, not deleted: when the original was edited in place, only this archive still has the version before.
+      const aside = path.join(backupDir(ctx.root, ctx.id), 'superseded', crypto.randomBytes(4).toString('hex'), ...item.target.split('/'))
+      const ours = await hashFileStreaming(written.file).catch(() => null) === written.sha
+      if (ours && await moveExclusive(written.file, aside).then((how) => how === 'moved', () => false)) {
+        store.forgetPeek(written.file)
+        forgetArchive(ctx, item.target)
+        let unchanged = true
+        for (const [relative, sha] of Object.entries(item.legacy)) if (await hashFileStreaming(await ctx.loc.physical(relative, item.mainPath)).catch(() => null) !== sha) unchanged = false
+        if (unchanged) await fsp.unlink(aside).catch(() => {})
+      }
+    }
+    for (const { target, file } of made) {
+      const source = await ctx.loc.physical(file.path, item.mainPath)
+      if (await hashFileStreaming(source).catch(() => null) === file.sha) await fsp.unlink(target).catch(() => {})
+    }
+  }
+
+  // Worksheets --------------------------------------------------------------------------------------------------------
+
+  /**
+   * Pictures in `.fanotes/worksheets/` are stored by id and can show in several notes. The archives of this import hold
+   * their own copies; the loose files go only when no note that stays in the old format still points at them.
+   */
+  const removeWorksheets = async (ctx) => {
+    const wanted = new Map()
+    for (const item of await readLog(ctx.root, ctx.id)) {
+      for (const [relative, sha] of Object.entries(item.legacy)) {
+        if (relative.startsWith(WORKSHEETS_PREFIX)) wanted.set(relative, { path: relative, sha, backup: path.join(backupDir(ctx.root, ctx.id), ...(item.backupNames?.[relative] ?? relative).split('/')) })
+      }
+    }
+    if (!wanted.size) return
+    const shown = new Set()
+    const scan = await scanVault(ctx.root, ctx.loc)
+    const texts = [...scan.files.keys()].filter((relative) => !/\.pdf$/iu.test(relative))
+    for (const files of scan.stories.values()) texts.push(...files.filter((file) => /\.(?:md|json)$/iu.test(file.path)).map((file) => file.path))
+    for (const relative of texts) {
+      const text = await fsp.readFile(await ctx.loc.physical(relative), 'utf8').catch(() => null)
+      if (text === null) return // unreadable counts as showing everything
+      for (const id of markerIds(text, worksheetsOfFamd(text)).worksheets) shown.add(id)
+      // A damaged .famd cannot say which pictures it shows: nothing goes.
+      if (/\.famd$/iu.test(relative) && famdProblem(Buffer.from(text))) return
+    }
+    // A linked folder that is not reachable may hold notes with these pictures too.
+    if (ctx.loc.offline.length || scan.duplicates.length) return
+    for (const file of wanted.values()) {
+      if (shown.has(idOfFile(path.posix.basename(file.path)))) continue
+      if (await hashFileStreaming(file.backup).catch(() => null) !== file.sha) continue
+      await removeOriginals(ctx, { mainPath: file.path }, [file])
+    }
+  }
+
+  // Run ---------------------------------------------------------------------------------------------------------------
+
+  const looks = new Map()
+  /**
+   * The first look at every loose file is the scan; a file counts as settled when a look at least `settleMs` earlier saw
+   * the same size and modification time. Measured with this process's own clock: a server's clock may be off.
+   */
+  const secondLook = async (root, scan) => {
+    const before = looks.get(path.resolve(root)) ?? new Map()
+    const now = performance.now()
+    const seen = new Map()
+    for (const [relative, info] of [...scan.files, ...[...scan.stories.values()].flat().map((file) => [file.path, file])]) {
+      const last = before.get(relative)
+      seen.set(relative, last && last.size === info.size && last.mtimeMs === info.mtimeMs ? last : { size: info.size, mtimeMs: info.mtimeMs, at: now })
+    }
+    looks.set(path.resolve(root), seen)
+    const youngest = Math.max(-Infinity, ...[...seen.values()].map((look) => look.at))
+    const wait = youngest + cfg.settleMs - performance.now()
+    if (wait > 0) await new Promise((resolve) => { setTimeout(resolve, wait) })
+    // Read right before the import. A file beside the note that the scan does not list (pdf-side) goes with the note.
+    return (relative, info) => {
+      const look = seen.get(relative)
+      return !look || (look.size === info.size && look.mtimeMs === info.mtimeMs)
+    }
+  }
+
+  const prefixesOf = (options) => {
+    // Fail closed: a caller that could not find out what is shared must not import anything.
+    if (!Array.isArray(options?.exclude)) throw errorOf('shares-unknown', 'The shared notes are not known.')
+    return normalizePrefixes(options.exclude)
+  }
+  const isExcluded = (family, prefixes) => underPrefix(family.main.path, prefixes) || (family.famd !== null && underPrefix(family.famd.path, prefixes))
+
+  /** How many loose notes an import would look at (a walk over the names, nothing is read or written). */
+  const pending = async (root, options) => {
+    const prefixes = prefixesOf(options)
+    const loc = await locatorOf(root)
+    const families = (await familiesOf(await scanVault(root, loc), loc)).filter((family) => !isExcluded(family, prefixes) && (family.kind !== 'story' || family.main.files.length > 0))
+    const stamp = families.flatMap((family) => (family.kind === 'story' ? family.main.files : [family.main, ...(family.famd ? [family.famd] : [])]).map((file) => `${file.path}\0${file.size}\0${file.mtimeMs}`))
+    return { notes: families.length, stamp: sha256(stamp.join('\n')), unfinished: await hasUnfinished(root) }
+  }
+  const hasUnfinished = async (root) => {
+    for (const { id, info } of await importFolders(root)) if (info.finishedAt ? await exists(leavingDir(root, id)) : !belongsToOther(info)) return true
+    return false
+  }
+
+  /**
+   * Imports up to `limit` notes; call it again while `more` is true. `options`:
+   *   exclude           vault paths in a share (required, [] when there are none); `Mit mir geteilt` always. Also files the
+   *                     sync could not bring yet: the note waits, also for a picture or side page of it
+   *   synced            the vault belongs to an account that may hold archives; without it, a vault that ever synced
+   *                     here is refused ('sync-history'), whatever the caller believes
+   *   maxArchiveBytes   the sync server's limit for one file
+   *   explicit          the user asked: also notes that were converted back
+   * Returns `{ imported, conflicts, duplicates, renamed: [{ from, to }], reread: [archive], left: [{ path, reason }], more, removedPaths, backup }`, or `{ waiting }` when the
+   * account is not ready or a conversion or an undo has to finish first. `removedPaths` has to be marked deleted for
+   * the sync before its next cycle, also the ones in `error.partial` when it throws. No sync cycle may run meanwhile.
+   */
+  const run = async (root, options = {}) => {
+    const prefixes = prefixesOf(options)
+    if (cfg.accountReady && await cfg.accountReady(root) !== true) return { waiting: 'account-not-ready' }
+    if (!options.synced && !cfg.accountReady && cfg.knownSyncPaths && await cfg.knownSyncPaths(root) !== null) throw errorOf('sync-history', 'This vault has synced with an account.')
+    if (vaultsInUse.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
+    vaultsInUse.add(root)
+    const result = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], more: false, removedPaths: [], backup: null }
+    try {
+      const journal = await loadOldJournal(root)
+      if (oldRunOpen(journal)) return { waiting: 'conversion-open' }
+      await cfg.beforeRun(root)
+      const limit = options.limit > 0 ? options.limit : Infinity
+      const ctx = {
+        root, journal, explicit: options.explicit === true, maxArchiveBytes: options.maxArchiveBytes || 0, loc: await locatorOf(root),
+        id: null, info: null, removed: result.removedPaths, archives: new Map(), names: new Set(), worksheets: new Map(), assets: new Map(), aliases: {}, settled: () => true,
+        missing: prefixes.filter((value) => value.startsWith(`${INTERNAL}/`)),
+      }
+      const folders = await importFolders(root)
+      // An original whose last delete failed (locked) is still set aside in a finished folder.
+      for (const { id, info } of folders) if (info.finishedAt && await exists(leavingDir(root, id))) await settleLeaving(ctx, id)
+      const unfinished = folders.filter(({ info }) => !info.finishedAt && !belongsToOther(info))
+      for (const { id } of unfinished) {
+        await settleLeaving(ctx, id)
+        await finishRemovals(ctx, id, prefixes)
+      }
+      if (unfinished.length) { ctx.id = unfinished[0].id; ctx.info = unfinished[0].info }
+      const scan = await scanVault(root, ctx.loc)
+      const families = (await familiesOf(scan, ctx.loc)).filter((family) => !isExcluded(family, prefixes))
+      for (const relative of scan.archives) { ctx.archives.set(fold(relative), relative); ctx.names.add(relative) }
+      if (families.length) {
+        ctx.worksheets = indexById(await listDirFiles(root, `${INTERNAL}/worksheets`))
+        ctx.assets = indexById(await listDirFiles(root, `${INTERNAL}/assets`))
+        const aliases = await fsp.readFile(abs(root, ALIASES_PATH), 'utf8').then(JSON.parse).catch(() => null)
+        if (aliases?.aliases && typeof aliases.aliases === 'object') ctx.aliases = aliases.aliases
+      }
+      ctx.settled = await secondLook(root, scan)
+      const writable = new Map()
+      const canWrite = async (family) => {
+        const file = await ctx.loc.physical(family.main.path)
+        const directory = family.kind === 'story' ? file : path.dirname(file)
+        if (!writable.has(directory)) writable.set(directory, await writableDir(directory))
+        return writable.get(directory)
+      }
+      const sizeOf = (family) => (family.kind === 'story' ? family.main.files.reduce((sum, file) => sum + file.size, 0) : family.main.size + (family.famd?.size ?? 0))
+      const leave = (family, reason) => { if (reason !== 'nothing') result.left.push({ path: family.main.path, reason }) }
+      let handled = 0
+      for (const family of families) {
+        if (handled >= limit || !await cfg.isCurrentVault(root)) { result.more = true; break }
+        if (ctx.loc.offlineUnder(family.main.path)) { leave(family, 'offline'); continue }
+        if (!await canWrite(family)) { leave(family, 'read-only'); continue }
+        const size = sizeOf(family)
+        if (size > Math.min(ctx.maxArchiveBytes || Infinity, store.MAX_ARCHIVE_BYTES)) { leave(family, 'too-large'); continue }
+        // The archive, its temporary file never beside another one, and a copy of the originals where links do not work.
+        const needed = Math.ceil(size * (1 + SPACE_RESERVE)) + 1024 * 1024
+        const free = await cfg.freeBytes(root)
+        if (free < needed) throw Object.assign(errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.'), { needed, free })
+        const locks = [family.main.path, ...(family.famd ? [family.famd.path] : [])]
+        let busy = false
+        for (const lock of locks) busy = busy || Boolean(await cfg.isBusy(lock))
+        if (busy) { leave(family, 'busy'); continue }
+        const outcome = await cfg.withNoteLock(locks, () => importLocked(ctx, family))
+        if (outcome.outcome === 'left') leave(family, outcome.reason)
+        else {
+          handled += 1
+          if (outcome.outcome === 'imported') result.imported += 1
+          else result.duplicates += 1
+          if (outcome.conflict) result.conflicts += 1
+          if (outcome.renamed) result.renamed.push(outcome.renamed)
+          if (outcome.reread) result.reread.push(outcome.reread)
+        }
+        await sleepTick()
+      }
+      if (ctx.id) {
+        if (!result.more) {
+          await removeWorksheets(ctx)
+          const items = await readLog(root, ctx.id)
+          const folder = backupDir(root, ctx.id)
+          if (items.length) {
+            if (ownBackups(root)) await addToOldJournal(root, ctx.id, ctx.info)
+            await writeJsonAtomic(path.join(folder, BACKUP_INFO), { ...ctx.info, notes: items.length, finishedAt: new Date(cfg.now()).toISOString() })
+          } else {
+            // Nothing was imported: no empty backup stays behind (a version that had to be kept does, with its folder).
+            await fsp.rm(path.join(folder, BACKUP_INFO), { force: true })
+            await fsp.rm(path.join(folder, IMPORT_LOG), { force: true })
+            await pruneEmptyDirs(folder)
+          }
+        }
+        if (await exists(backupDir(root, ctx.id))) result.backup = ownBackups(root) ? `${BACKUP_ROOT}/${ctx.id}` : backupDir(root, ctx.id)
+      }
+      if (result.imported || result.duplicates || result.left.length) await Promise.resolve(cfg.onImported(root, result)).catch(() => {})
+      return result
+    } catch (error) {
+      // What went before the failure counts: its removed files still have to be marked deleted for the sync.
+      throw Object.assign(error, { partial: result })
+    } finally {
+      vaultsInUse.delete(root)
+    }
+  }
+
+  /** Of `paths`, the files the importer removed: a run killed before its delete marks leaves them "vanished" to the sync. */
+  const removedByImport = async (root, paths) => {
+    const asked = new Set((Array.isArray(paths) ? paths : []).filter((value) => typeof value === 'string'))
+    if (!asked.size) return []
+    const loc = await locatorOf(root)
+    const found = new Set()
+    for (const { id } of await importFolders(root)) {
+      for (const item of await readLog(root, id)) {
+        for (const relative of Object.keys(item.legacy)) {
+          if (asked.has(relative) && !item.keep.includes(relative) && !loc.offlineUnder(relative) && !await exists(await loc.physical(relative, item.target))) found.add(relative)
+        }
+      }
+    }
+    return [...found]
+  }
+
+  return { pending, removedByImport, run }
+}
+
+// ── IPC ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const IMPORT_CHANNELS = Object.freeze({
+  pending: 'fanotes:fanote-import-pending',
+  run: 'fanotes:fanote-import-run',
+  removed: 'fanotes:fanote-import-removed',
+})
+
+/** The id the sync knows a vault by (sync.cjs). */
+const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
+
+/** `host`: the one of `registerFanoteConversionIpc` (vaultRoot(), isEnabled() and the createImporter() options). */
+function registerFanoteImportIpc({ handle, host }) {
+  const importer = host.importer || createImporter(host)
+  /** Every call names the vault it was decided for; the paths in it mean something else in another one. */
+  const answer = (operation, vaultOf = (argument) => argument?.vault) => async (_event, ...values) => {
+    try {
+      if (!host.isEnabled()) return { waiting: 'disabled' }
+      const root = await host.vaultRoot()
+      if (vaultOf(...values) !== vaultIdOf(root)) return { waiting: 'other-vault' }
+      return await operation(root, values[0])
+    } catch (error) {
+      return { error: { code: error?.code || 'failed', message: String(error?.message || error), needed: error?.needed, free: error?.free }, ...(error?.partial ? { partial: error.partial } : {}) }
+    }
+  }
+  const optionsOf = (value) => ({
+    exclude: Array.isArray(value?.exclude) && value.exclude.every((item) => typeof item === 'string') ? value.exclude : null,
+    synced: value?.synced === true,
+    explicit: value?.explicit === true,
+    maxArchiveBytes: Number(value?.maxArchiveBytes) > 0 ? Math.floor(Number(value.maxArchiveBytes)) : 0,
+    limit: Math.max(1, Math.min(200, Math.floor(Number(value?.limit)) || 50)),
+  })
+  handle(IMPORT_CHANNELS.pending, answer((root, options) => importer.pending(root, optionsOf(options))))
+  handle(IMPORT_CHANNELS.run, answer((root, options) => importer.run(root, optionsOf(options))))
+  handle(IMPORT_CHANNELS.removed, answer(async (root, paths) => ({ paths: await importer.removedByImport(root, paths) }), (_paths, vault) => vault))
+  return importer
+}
+
+module.exports = {
+  ALIASES_PATH,
+  BACKUP_INFO,
+  BACKUP_ROOT,
+  IMPORT_CHANNELS,
+  INTERNAL,
+  JOURNAL_PATH,
+  LINK_FALLBACK,
+  SHARED_INBOX,
+  abs,
+  createImporter,
+  createLocator,
+  errorOf,
+  exists,
+  importDetails,
+  famdMirrorsMarkdown,
+  fold,
+  hashFileStreaming,
+  idOfFile,
+  indexById,
+  insideDir,
+  listDirFiles,
+  markerIds,
+  moveExclusive,
+  newMigrationId,
+  normalizePrefixes,
+  pruneEmptyDirs,
+  readJson,
+  registerFanoteImportIpc,
+  scanVault,
+  sha256,
+  sleepTick,
+  splitStem,
+  statOf,
+  underPrefix,
+  vaultsInUse,
+  worksheetsOfFamd,
+  writableDir,
+  writeJsonAtomic,
+}

@@ -1,0 +1,743 @@
+// The importer for old-format notes (electron/fanote-import.cjs, docs/FANOTE_FORMAT.md 11.6): every kind of note becomes
+// an archive with its originals in the backup; a run killed at any point loses nothing and the next one ends like an
+// uninterrupted run; names depend only on the files; notes that change, are locked, damaged, too large or in a
+// read-only folder stay exactly as they are; a full disk; a second run changes nothing; never beside the conversion.
+// Synthetic data in temp directories only. The two-device and account rules are in check-fanote-import-two-devices.mjs.
+// Run: node scripts/check-fanote-import.mjs [--every-kill-point] (all of them, and 300 rounds of two programs at once)
+// Child mode (internal): node scripts/check-fanote-import.mjs --child <vault> <faultJson>
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { armFault, BOOKKEEPING, buildVault, fakePdf, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
+
+const require = createRequire(import.meta.url)
+const { createImporter, registerFanoteImportIpc, IMPORT_CHANNELS, vaultsInUse } = require('../electron/fanote-import.cjs')
+const convert = require('../electron/fanote-convert.cjs')
+const store = require('../electron/fanote-store.cjs')
+const { core } = store
+const CHILD_FILE = fileURLToPath(import.meta.url)
+const NOW = T0 + 86_400_000
+const importerFor = (extra = {}) => createImporter({ appVersion: 'test', deviceName: 'Testgerät', now: () => NOW, settleMs: 0, ...extra })
+const importAll = async (root, extra = {}, options = {}) => importerFor(extra).run(root, { exclude: [], ...options })
+
+if (process.argv[2] === '--child') {
+  const [, , , root, faultJson] = process.argv
+  const fault = JSON.parse(faultJson)
+  armFault(fault)
+  let previews = 0
+  const importer = importerFor({ renderPreview: async () => { previews += 1; if (fault.fn === 'preview' && previews === fault.n) process.kill(process.pid, 'SIGKILL'); return null } })
+  for (let batch = 1; (await importer.run(root, { exclude: [], limit: 3 })).more; batch += 1) if (fault.fn === 'batch' && batch === fault.n) process.kill(process.pid, 'SIGKILL')
+  process.exit(0)
+}
+
+if (process.argv[2] === '--other') {
+  const { createInterface } = await import('node:readline')
+  console.log('ready')
+  for await (const root of createInterface({ input: process.stdin })) console.log(JSON.stringify(await importAll(root)))
+  process.exit(0)
+}
+
+const results = []
+const test = async (name, body) => {
+  const started = Date.now()
+  try { await body(); results.push(['PASS', `${name} (${Date.now() - started} ms)`]) } catch (error) { results.push(['FAIL', name, error]) }
+}
+const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanote-import-'))
+let counter = 0
+const empty = async (files = {}) => {
+  const root = path.join(scratch, `vault-${counter += 1}`)
+  await fsp.mkdir(root, { recursive: true })
+  for (const [relative, data] of Object.entries(files)) await write(root, relative, typeof data === 'string' ? utf8(data) : data, 3)
+  return root
+}
+const full = async () => {
+  const root = path.join(scratch, `vault-${counter += 1}`)
+  await buildVault(root)
+  return root
+}
+const at = (root, relative) => path.join(root, ...relative.split('/'))
+const has = (root, relative) => fsp.lstat(at(root, relative)).then(() => true, () => false)
+const archiveOf = async (root, relative) => (await store.readFanoteFile(at(root, relative))).archive
+const visible = async (root) => (await walkFiles(root, '', (file) => file.startsWith('.')))
+const leftOf = (result) => Object.fromEntries(result.left.map(({ path: file, reason }) => [file, reason]))
+/** Archives without their previews and times: what makes two of them the same note. */
+const contentSnapshot = async (root) => {
+  const result = await snapshot(root)
+  for (const file of Object.keys(result)) if (file.endsWith('.fanote')) result[file] = (await archiveOf(root, file)).manifest.contentHash
+  return result
+}
+/** Every original is in the vault, in a backup or inside an archive, byte for byte. */
+const assertNothingLost = async (root, before, label) => {
+  const held = new Set(Object.values(await snapshot(root, (file) => file.endsWith('.tmp'))))
+  for (const file of await walkFiles(root)) {
+    if (!file.endsWith('.fanote')) continue
+    const opened = await store.readFanoteFile(at(root, file)).catch(() => null)
+    if (opened) for (const bytes of (await opened.archive.readAll()).values()) held.add(sha(bytes))
+  }
+  for (const [file, hash] of Object.entries(before)) assert.ok(held.has(hash), `${file} is lost (${label})`)
+}
+
+await test('every kind of note is imported, nothing of it is left loose, and the backup holds every original', async () => {
+  const root = await full()
+  const before = await snapshot(root)
+  const result = await importAll(root)
+  const after = await snapshot(root)
+  assert.deepEqual(result.left, [])
+  assert.equal(result.imported, 13)
+  assert.deepEqual((await visible(root)).filter((file) => !/^(?:bild\.png|x\.md\.tmp|~\$Sperre\.md|Mit mir geteilt\/)/u.test(file)), [
+    'Alt (Konflikt alte Datei ' + sha(utf8(`note.md\0${before['Alt.md']}\n`)).slice(0, 8) + ' 2026-01-01 00-00).fanote',
+    'Alt.fanote', 'Aufsatz.fanote', 'Dup (PDF).fanote', 'Dup.fanote', 'Fach/Bio.fanote', 'Hausaufgaben.fanote', 'Kalender.fanote',
+    'Ordner/Tief/Notiz.fanote', 'Roman.fanote', 'Skizze.fanote', 'Zelle (Konflikt Laptop 2026-01-01 10-00).fanote', 'Zelle.fanote', 'Zweit.fanote',
+  ].sort())
+  assert.equal(after['Alt.fanote'], before['Alt.fanote'], 'an archive that was there is never touched')
+  for (const file of ['Mit mir geteilt/Geteilt.md', 'bild.png', '.versteckt.md', '~$Sperre.md', 'x.md.tmp', '.trash/alt.md', '.fanotes/assets/unused.json', '.fanotes/assets/ink-1.json']) assert.equal(after[file], before[file], file)
+  assert.ok(!Object.keys(after).some((file) => file.startsWith('.fanotes/worksheets/')), 'pictures no loose note shows any more are in the archives')
+  for (const [file, hash] of Object.entries(before)) {
+    if (after[file] !== undefined) continue
+    assert.ok(result.removedPaths.includes(file), `${file} is reported as removed`)
+    assert.equal(sha(await fsp.readFile(at(root, `${result.backup}/${file}`))), hash, `backup of ${file}`)
+  }
+  assert.deepEqual((await archiveOf(root, 'Fach/Bio.fanote')).names.sort(), ['document.pdf', 'note.famd', 'preview.pdf', 'side-pages.famd'])
+  assert.deepEqual((await archiveOf(root, 'Roman.fanote')).names.sort(), ['bible/figur.md', 'preview.pdf', 'scenes/a1.md', 'snapshots/s1.json', 'story.json'])
+  assert.equal((await archiveOf(root, 'Aufsatz.fanote')).manifest.legacyExtension, '.markdown')
+  assert.equal((await archiveOf(root, 'Dup.fanote')).has('note.famd'), true, 'the ink goes to the note whose text it mirrors')
+})
+
+await test('a second run changes nothing: no file, no new backup folder', async () => {
+  const root = await full()
+  await importAll(root)
+  const before = await snapshot(root, () => false)
+  const again = await importAll(root)
+  assert.deepEqual([again.imported, again.duplicates, again.left, again.backup], [0, 0, [], null])
+  assert.deepEqual(await snapshot(root, () => false), before)
+})
+
+await test('names depend only on the files: two devices with other names, clocks and file times get the same names and content', async () => {
+  const files = {
+    'X.pdf': fakePdf(600, 1), 'X.md': '# X\n', 'X.markdown': '# X zwei\n', 'X.famd': famdFor('Notiz zum PDF', { ink: ink(2) }), 'X.story/story.json': '{"title":"X"}',
+    'Nur.pdf': fakePdf(500, 2), 'Nur.famd': famdFor('', { ink: ink(3) }), 'bio.md': 'klein\n', 'Bio.md': 'gross\n', [`Lang/${'ä'.repeat(123)}.md`]: 'lang\n', [`Lang/${'ä'.repeat(123)}.pdf`]: fakePdf(400, 5),
+  }
+  const first = await empty(files)
+  const second = await empty(Object.fromEntries(Object.entries(files).reverse()))
+  for (const file of Object.keys(files)) await fsp.utimes(at(second, file), new Date(T0 - 9e9), new Date(T0 - 9e9))
+  await importAll(first, { deviceName: 'Laptop' })
+  await importAll(second, { deviceName: 'Tablet', now: () => NOW + 4e9 })
+  assert.deepEqual(await contentSnapshot(first), await contentSnapshot(second))
+  const names = await visible(first)
+  for (const name of ['X.fanote', 'X (Markdown).fanote', 'X (PDF).fanote', 'X (Schreibprojekt).fanote', 'Nur.fanote', 'Bio.fanote', 'bio (Markdown).fanote']) assert.ok(names.includes(name), `${name}: ${names.join(', ')}`)
+  assert.equal(await (await archiveOf(first, 'X.fanote')).readText('note.md'), '# X\n')
+  assert.ok(names.every((name) => Buffer.byteLength(path.basename(name)) <= 255))
+})
+
+await test('a taken name: a note of another kind gets the next labelled name, an edited old file a conflict name the conflicts page knows', async () => {
+  const root = await empty({ 'A.md': 'eins\n', 'B.md': 'neu\n' })
+  await importAll(root)
+  await write(root, 'A.pdf', fakePdf(300, 1), 2)
+  await write(root, 'A (PDF).fanote', utf8('kein Archiv'), 2)
+  await write(root, 'B.md', utf8('alt, woanders bearbeitet\n'), 2)
+  const result = await importAll(root)
+  const names = await visible(root)
+  assert.ok(names.includes('A (PDF 2).fanote'), names.join(', '))
+  assert.equal(await fsp.readFile(at(root, 'A (PDF).fanote'), 'utf8'), 'kein Archiv')
+  const conflict = names.find((name) => name.startsWith('B (Konflikt'))
+  assert.match(conflict, /^B \(Konflikt alte Datei [0-9a-f]{8} \d{4}-\d{2}-\d{2} \d{2}-\d{2}\)\.fanote$/u)
+  assert.equal(await (await archiveOf(root, conflict)).readText('note.md'), 'alt, woanders bearbeitet\n')
+  assert.equal(await (await archiveOf(root, 'B.fanote')).readText('note.md'), 'neu\n')
+  assert.equal(result.imported, 2)
+  // The same old file once more: it is in the conflict archive already.
+  await write(root, 'B.md', utf8('alt, woanders bearbeitet\n'), 2)
+  const again = await importAll(root)
+  assert.deepEqual([again.imported, again.duplicates], [0, 1])
+  assert.deepEqual(await visible(root), names)
+})
+
+await test('an old copy that comes back is only removed (backup first), also with other line endings or other page statistics', async () => {
+  const root = await empty({ 'A.md': 'eins\nzwei\n', 'H.famd': famdFor('Text\n', { ink: ink(4) }) })
+  await importAll(root)
+  const before = await visible(root)
+  await write(root, 'A.md', utf8('eins\r\nzwei\r\n'), 2)
+  await write(root, 'H.famd', famdFor('Text\n', { ink: ink(4), updatedAt: '2026-05-05T05:05:05.000Z', pageStats: { openCount: 3 } }), 2)
+  const result = await importAll(root)
+  assert.deepEqual([result.imported, result.duplicates, result.left], [0, 2, []])
+  assert.deepEqual(await visible(root), before)
+  assert.equal(await fsp.readFile(at(root, `${result.backup}/A.md`), 'utf8'), 'eins\r\nzwei\r\n')
+  // Same text but other ink is another version.
+  await write(root, 'H.famd', famdFor('Text\n', { ink: ink(5) }), 2)
+  assert.equal((await importAll(root)).imported, 1)
+  assert.equal((await visible(root)).length, before.length + 1)
+})
+
+await test('a note that happens to equal another note\'s archive is imported under its own name', async () => {
+  const root = await empty({ 'Mathe.md': 'gleich\n', 'Mathe (Kopie).md': 'gleich\n' })
+  await importAll(root, {}, { limit: 1 })
+  await importAll(root)
+  assert.deepEqual(await visible(root), ['Mathe (Kopie).fanote', 'Mathe.fanote'])
+})
+
+await test('changed while importing: the note stays loose with the new text, no archive stays beside it, the old text is kept', async () => {
+  for (const how of ['in place', 'replaced']) {
+    const root = await empty({ 'A.md': 'vorher\n', 'A.famd': famdFor('vorher\n', { ink: ink(1) }), 'B.md': 'b\n' })
+    const famdBytes = await fsp.readFile(at(root, 'A.famd'))
+    const result = await importAll(root, { renderPreview: async ({ logicalPath }) => {
+      if (logicalPath !== 'A.md') return null
+      if (how === 'in place') await fsp.writeFile(at(root, 'A.md'), 'nachher\n')
+      else { await fsp.writeFile(at(root, '.neu'), 'nachher\n'); await fsp.rename(at(root, '.neu'), at(root, 'A.md')) }
+      return null
+    } })
+    assert.deepEqual(leftOf(result), { 'A.md': 'changed' }, how)
+    assert.deepEqual(await visible(root), ['A.famd', 'A.md', 'B.fanote'], how)
+    assert.equal(await fsp.readFile(at(root, 'A.md'), 'utf8'), 'nachher\n')
+    assert.deepEqual(await fsp.readFile(at(root, 'A.famd')), famdBytes)
+    assert.ok(!result.removedPaths.some((file) => file.startsWith('A.')))
+    await assertNothingLost(root, { alt: sha(utf8('vorher\n')), neu: sha(utf8('nachher\n')) }, how)
+    await write(root, 'A.md', utf8('nachher\n'), 1)
+    assert.equal((await importAll(root)).imported, 1)
+    assert.equal(await (await archiveOf(root, 'A.fanote')).readText('note.md'), 'nachher\n')
+    assert.ok(!(await visible(root)).some((file) => file.includes('Konflikt')), 'no conflict copy for an ordinary edit')
+  }
+})
+
+await test('a save between the last look and the removal is seen: the whole note goes back', async () => {
+  const root = await empty({ 'A.md': 'vorher\n', 'A.famd': famdFor('vorher\n', { ink: ink(1) }) })
+  const rename = fsp.rename
+  let edited = false
+  fsp.rename = async (from, to) => {
+    if (!edited && String(to).includes('.leaving') && path.basename(String(from)) === 'A.md') { edited = true; await fsp.writeFile(from, 'im letzten Moment\n') }
+    return rename(from, to)
+  }
+  let result
+  try { result = await importAll(root) } finally { fsp.rename = rename }
+  assert.ok(edited)
+  assert.deepEqual(leftOf(result), { 'A.md': 'changed' })
+  assert.deepEqual(await visible(root), ['A.famd', 'A.md'])
+  assert.equal(await fsp.readFile(at(root, 'A.md'), 'utf8'), 'im letzten Moment\n')
+})
+
+await test('a locked file: the whole note stays as it was, and the next run imports it without a conflict copy', async () => {
+  for (const locked of ['A.md', 'A.famd']) {
+    const root = await empty({ 'A.md': 'a\n', 'A.famd': famdFor('a\n', { ink: ink(1) }), 'B.md': 'b\n' })
+    const before = await snapshot(root)
+    const rename = fsp.rename
+    fsp.rename = async (from, to) => {
+      if (path.basename(String(from)) === locked && String(to).includes('.leaving')) throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      return rename(from, to)
+    }
+    let result
+    try { result = await importAll(root) } finally { fsp.rename = rename }
+    assert.deepEqual(leftOf(result), { 'A.md': 'locked' })
+    const after = await snapshot(root)
+    for (const file of ['A.md', 'A.famd']) assert.equal(after[file], before[file])
+    assert.deepEqual(await visible(root), ['A.famd', 'A.md', 'B.fanote'])
+    await importAll(root)
+    assert.deepEqual(await visible(root), ['A.fanote', 'B.fanote'])
+  }
+})
+
+await test('disk full at any write: the notes stay, nothing half written is left, what was finished is reported, a later run completes', async () => {
+  const reference = await full()
+  await importAll(reference)
+  const wanted = await contentSnapshot(reference)
+  let hits = 0
+  for (const n of [2, 3, 4, 5, 6, 7, 8, 11, 13, 17, 21, 28, 34, 42, 55]) {
+    const root = await full()
+    const before = await snapshot(root)
+    const open = fsp.open
+    let calls = 0
+    let hit = false
+    fsp.open = async (file, flags, ...rest) => {
+      const handle = await open(file, flags, ...rest)
+      if (flags === 'r' || flags === fsp.constants.O_RDONLY || (typeof flags === 'number' && !(flags & fsp.constants.O_CREAT))) return handle
+      calls += 1
+      if (calls === n) { handle.writeFile = async () => { hit = true; throw Object.assign(new Error('full'), { code: 'ENOSPC' }) } }
+      return handle
+    }
+    let error = null
+    let done = null
+    try { done = await importAll(root) } catch (caught) { error = caught } finally { fsp.open = open }
+    if (hit) { hits += 1; assert.ok(error, `call ${n} reports the full disk`) }
+    await assertNothingLost(root, before, `full at ${n}`)
+    const gone = Object.keys(before).filter((file) => !file.startsWith('.fanotes/fanote-'))
+    const now = await snapshot(root)
+    for (const file of gone) if (now[file] === undefined) assert.ok((done ?? error.partial).removedPaths.includes(file), `${file} is reported (${n})`)
+    assert.ok(!(await walkFiles(root)).some((file) => file !== 'x.md.tmp' && file.endsWith('.tmp')), `no temporary file is left (${n})`)
+    await importAll(root)
+    assert.deepEqual(await contentSnapshot(root), wanted, `complete after ${n}`)
+  }
+  assert.ok(hits >= 9, `${hits} writes failed`)
+  // Too little room is seen before the first byte.
+  const root = await full()
+  const before = await snapshot(root, () => false)
+  await assert.rejects(importAll(root, { freeBytes: async () => 1000 }), (caught) => caught.code === 'no-space')
+  assert.deepEqual(await snapshot(root, () => false), before)
+})
+
+await test('damaged, empty, unreadable and too large notes stay byte for byte, are listed, and do not stop the others', async () => {
+  const good = famdFor('Text\n', { ink: ink(6) })
+  const root = await empty({
+    'Kaputt.md': 'Text\n', 'Kaputt.famd': good.slice(0, Math.floor(good.length * 0.7)), 'Alleinleer.famd': '', 'Leer.famd': '', 'Nullen.famd': Buffer.alloc(500), 'Leerpdf.pdf': '', 'Kein.pdf': 'hallo',
+    'Latin.md': Buffer.from([0x67, 0x72, 0xfc, 0x6e]), 'Gross.md': 'x'.repeat(60_000), 'Roman.story/szene.md': 'ohne story.json\n', 'Defekt.story/story.json': '{"title":', 'Gut.md': 'gut\n', 'Leer.md': '',
+  })
+  const before = await snapshot(root)
+  const result = await importAll(root, {}, { maxArchiveBytes: 50_000 })
+  assert.deepEqual(leftOf(result), {
+    'Kaputt.md': 'damaged', 'Alleinleer.famd': 'damaged', 'Nullen.famd': 'damaged', 'Leerpdf.pdf': 'damaged', 'Kein.pdf': 'damaged', 'Latin.md': 'damaged', 'Gross.md': 'too-large', 'Roman.story': 'damaged', 'Defekt.story': 'damaged',
+    // An empty companion belongs to a note of its stem: the Markdown of the same name stays with it. A .famd of 0 bytes is broken.
+    'Leer.md': 'damaged',
+  })
+  const after = await snapshot(root)
+  for (const file of Object.keys(before)) if (file !== 'Gut.md') assert.equal(after[file], before[file], file)
+  assert.deepEqual((await visible(root)).filter((file) => file.endsWith('.fanote')), ['Gut.fanote'])
+  const again = await snapshot(root, () => false)
+  await importAll(root, {}, { maxArchiveBytes: 50_000 })
+  assert.deepEqual(await snapshot(root, () => false), again, 'listing them again writes nothing')
+})
+
+await test('a picture that a loose note still shows stays; with a damaged .famd in the vault every picture stays', async () => {
+  const id = 'cccccccc-3333-4333-8333-cccccccccccc'
+  const marker = `<!-- fanotes-worksheet:${id} -->\n`
+  const files = { 'A.md': marker, 'Geteilt/B.md': marker, [`.fanotes/worksheets/${id}.png`]: noise(900, 4), [`.fanotes/worksheets/${id}.json`]: '{}' }
+  const root = await empty(files)
+  const result = await importAll(root, {}, { exclude: ['Geteilt'] })
+  assert.ok(await has(root, `.fanotes/worksheets/${id}.png`))
+  assert.deepEqual(result.removedPaths, ['A.md'])
+  assert.ok((await archiveOf(root, 'A.fanote')).has(`pictures/${id}.png`))
+  const other = await empty({ ...files, 'Kaputt.famd': Buffer.alloc(40) })
+  await importAll(other)
+  assert.ok(await has(other, `.fanotes/worksheets/${id}.png`), 'nobody knows what the damaged note shows')
+  // An edited old file whose loose pictures are gone takes them from the archive beside it.
+  const third = await empty({ 'A.md': marker, [`.fanotes/worksheets/${id}.png`]: noise(900, 4) })
+  await importAll(third)
+  await write(third, 'A.md', utf8(`${marker}mehr\n`), 1)
+  await importAll(third)
+  const conflict = (await visible(third)).find((file) => file.includes('Konflikt'))
+  assert.ok((await archiveOf(third, conflict)).has(`pictures/${id}.png`))
+})
+
+const asRoot = process.getuid?.() === 0
+if (!asRoot && process.platform !== 'win32') {
+  await test('read-only folders (in the vault and linked) are left alone and listed; nothing is written there', async () => {
+    const root = await empty({ 'Fest/A.md': 'a\n', 'Frei/B.md': 'b\n', 'Buch.story/story.json': '{}' })
+    const external = await empty({ 'C.md': 'c\n' })
+    await fsp.mkdir(at(root, 'Physik'))
+    const locked = [at(root, 'Fest'), at(root, 'Buch.story'), external]
+    for (const directory of locked) await fsp.chmod(directory, 0o555)
+    try {
+      const result = await importAll(root, { folderLocations: () => ({ Physik: [external] }) })
+      assert.deepEqual(leftOf(result), { 'Fest/A.md': 'read-only', 'Buch.story': 'read-only', 'Physik/C.md': 'read-only' })
+      assert.deepEqual(await walkFiles(at(root, 'Fest')), ['A.md'])
+      assert.deepEqual(await walkFiles(external), ['C.md'])
+      assert.ok(await has(root, 'Frei/B.fanote'))
+    } finally { for (const directory of locked) await fsp.chmod(directory, 0o755) }
+  })
+  await test('an unreadable note and a project with an unreadable folder or a link in it stay whole', async () => {
+    const root = await empty({ 'A.md': 'a\n', 'R.story/story.json': '{}', 'R.story/zu/x.md': 'x\n', 'L.story/story.json': '{}', 'B.md': 'b\n' })
+    await fsp.symlink(at(root, 'B.md'), at(root, 'L.story/link.md'))
+    await fsp.chmod(at(root, 'A.md'), 0)
+    await fsp.chmod(at(root, 'R.story/zu'), 0)
+    try {
+      const result = await importAll(root)
+      assert.deepEqual(leftOf(result), { 'A.md': 'unreadable', 'R.story': 'unreadable', 'L.story': 'unreadable' })
+      assert.ok(await has(root, 'R.story/story.json') && await has(root, 'L.story/story.json'))
+    } finally { await fsp.chmod(at(root, 'A.md'), 0o644); await fsp.chmod(at(root, 'R.story/zu'), 0o755) }
+  })
+}
+
+await test('linked folders: imported where they live, also on another drive; an unreachable one waits; unreadable links stop everything', async () => {
+  const root = await empty({ 'Physik/Versteckt.md': 'alte Kopie\n', 'A.md': 'a\n' })
+  const external = await empty({ 'Kraft.md': 'F = m a\n', 'Kraft.famd': famdFor('F = m a\n', { ink: ink(1) }) })
+  const rename = fsp.rename
+  const link = fsp.link
+  const crosses = (from, to) => String(from).startsWith(external) !== String(to).startsWith(external)
+  fsp.rename = async (from, to) => { if (crosses(from, to)) throw Object.assign(new Error('x'), { code: 'EXDEV' }); return rename(from, to) }
+  fsp.link = async (from, to) => { if (crosses(from, to)) throw Object.assign(new Error('x'), { code: 'EXDEV' }); return link(from, to) }
+  let result
+  try { result = await importAll(root, { folderLocations: () => ({ Physik: [external], Weg: [path.join(scratch, 'nicht-da')] }) }) } finally { fsp.rename = rename; fsp.link = link }
+  assert.deepEqual(await walkFiles(external), ['Kraft.fanote'])
+  assert.equal(await fsp.readFile(at(root, `${result.backup}/Physik/Kraft.md`), 'utf8'), 'F = m a\n')
+  assert.ok(await has(root, 'Physik/Versteckt.md'), 'the hidden folder behind the link is not touched')
+  const other = await empty({ 'A.md': 'a\n' })
+  await assert.rejects(importAll(other, { folderLocations: () => { throw new Error('links unreadable') } }))
+  assert.deepEqual(await visible(other), ['A.md'])
+})
+
+await test('archives beta.5 wrote into the folder hidden behind a linked one are repaired first, as by the conversion', async () => {
+  const root = await empty({ 'Physik/Kraft.md': 'alt\n', 'Physik/Allein.md': 'nur hier\n' })
+  await importAll(root)
+  const external = await empty({ 'Kraft.md': 'F = m a\n' })
+  const repairs = []
+  const converter = convert.registerFanoteConversionIpc({ handle: () => {}, host: { vaultRoot: async () => root, isEnabled: () => true, deviceName: 'Test', settleMs: 0, folderLocations: () => ({ Physik: [external] }), knownSyncPaths: () => null, onLinkedRepair: (_root, result) => repairs.push(result) } })
+  await createImporter(converter.host).run(root, { exclude: [] })
+  const names = (await walkFiles(external)).sort()
+  assert.equal(names.length, 3, names.join(', '))
+  assert.ok(names.includes('Allein.fanote') && names.includes('Kraft.fanote') && names.some((name) => /^Kraft \(Konflikt .+\)\.fanote$/u.test(name)))
+  assert.equal(await (await archiveOf(external, 'Kraft.fanote')).readText('note.md'), 'F = m a\n')
+  assert.equal(repairs.length, 1)
+})
+
+await test('the copy fallback (a drive without hard links) backs up and imports everything', async () => {
+  const root = await full()
+  const reference = await full()
+  await importAll(reference)
+  const link = fsp.link
+  fsp.link = async () => { throw Object.assign(new Error('x'), { code: 'EPERM' }) }
+  let result
+  const before = await snapshot(root)
+  try { result = await importAll(root) } finally { fsp.link = link }
+  assert.deepEqual(await contentSnapshot(root), await contentSnapshot(reference))
+  for (const file of result.removedPaths) assert.equal(sha(await fsp.readFile(at(root, `${result.backup}/${file}`))), before[file], file)
+  // An empty file a killed writer reserved on such a drive does not take the name for ever.
+  const reserved = await empty({ 'A.md': 'a\n', 'A.fanote': '' })
+  assert.equal((await importAll(reserved)).imported, 1)
+  assert.deepEqual(await visible(reserved), ['A.fanote'])
+})
+
+await test('shares and received notes are never imported; without knowing the shares nothing runs', async () => {
+  const root = await empty({ 'Mit mir geteilt/Ben/A.md': 'a\n', 'Gruppe/B.md': 'b\n', 'Gruppe/B.pdf': fakePdf(300, 1), 'C.md': 'c\n', 'C.famd': famdFor('c\n', { ink: ink(1) }) })
+  const before = await snapshot(root, () => false)
+  for (const exclude of [undefined, null, 'Gruppe']) await assert.rejects(importerFor().run(root, { exclude }), (error) => error.code === 'shares-unknown')
+  const result = await importAll(root, {}, { exclude: ['Gruppe/B.md', 'C.famd'] })
+  assert.deepEqual([result.imported, result.left], [0, []])
+  assert.deepEqual(await snapshot(root, () => false), before)
+})
+
+await test('a note whose picture or side pages the sync could not bring yet waits', async () => {
+  const id = 'dddddddd-4444-4444-8444-dddddddddddd'
+  const root = await empty({ 'A.md': `<!-- fanotes-worksheet:${id} -->\n`, 'B.pdf': fakePdf(300, 1), 'C.md': 'c\n' })
+  const result = await importAll(root, {}, { exclude: [`.fanotes/worksheets/${id}.png`, '.fanotes/pdf-side/B.pdf.famd'] })
+  assert.deepEqual(leftOf(result), { 'A.md': 'busy', 'B.pdf': 'busy' })
+  assert.deepEqual(await visible(root), ['A.md', 'B.pdf', 'C.fanote'])
+  assert.equal((await importAll(root)).imported, 2)
+})
+
+await test('a vault with sync history is refused unless the caller says its account is ready', async () => {
+  const root = await empty({ 'A.md': 'a\n' })
+  for (const known of [new Set(), new Set(['A.md'])]) await assert.rejects(importAll(root, { knownSyncPaths: async () => known }), (error) => error.code === 'sync-history')
+  assert.deepEqual(await walkFiles(root), ['A.md'])
+  assert.equal((await importAll(root, { knownSyncPaths: async () => new Set(['A.md']) }, { synced: true })).imported, 1)
+})
+
+await test('a note written in the last 15 s or reported busy waits', async () => {
+  const root = await empty({ 'Frisch.md': 'a\n', 'Offen.md': 'b\n', 'Alt.md': 'c\n' })
+  await fsp.utimes(at(root, 'Frisch.md'), new Date(NOW - 5000), new Date(NOW - 5000))
+  const result = await importAll(root, { isBusy: async (file) => file === 'Offen.md' })
+  assert.deepEqual(leftOf(result), { 'Frisch.md': 'busy', 'Offen.md': 'busy' })
+  assert.deepEqual(await visible(root), ['Alt.fanote', 'Frisch.md', 'Offen.md'])
+})
+
+await test('never beside the conversion: one run per vault, an unfinished conversion or undo goes first, Settings can undo an import', async () => {
+  const root = await full()
+  const before = await snapshot(root)
+  const converter = convert.createConverter({ appVersion: 'test', deviceName: 'Testgerät', now: () => NOW })
+  let refused = null
+  let deleting = null
+  await importAll(root, { renderPreview: async () => {
+    if (!refused) {
+      refused = await converter.runBatch(root).then(() => 'ran', (error) => error.code)
+      deleting = await converter.deleteBackup(root, 'aaaaaaaa').then(() => 'ran', (error) => error.code)
+    }
+    return null
+  } })
+  assert.deepEqual([refused, deleting], ['busy', 'busy'])
+  vaultsInUse.add(root)
+  try { await assert.rejects(importAll(root), (error) => error.code === 'busy') } finally { vaultsInUse.delete(root) }
+  // The conversion's undo covers an import, byte for byte, and the importer leaves the restored notes alone.
+  assert.equal((await converter.status(root)).phase, 'finished')
+  const undone = await converter.revertVault(root)
+  assert.deepEqual(undone.failed, [])
+  assert.deepEqual(await snapshot(root), before)
+  const later = await importAll(root)
+  assert.equal(later.imported, 0)
+  assert.ok(later.left.length > 0 && later.left.every(({ reason }) => reason === 'converted-back'), JSON.stringify(later.left))
+  assert.deepEqual(await snapshot(root), before)
+  assert.equal((await importAll(root, {}, { explicit: true })).imported, 13, 'the user asked for it')
+  // An unfinished run of the conversion.
+  const half = await full()
+  await converter.runBatch(half, { limit: 2 })
+  const state = await snapshot(half, () => false)
+  assert.deepEqual(await importAll(half), { waiting: 'conversion-open' })
+  assert.deepEqual(await snapshot(half, () => false), state)
+})
+
+await test('an empty .md stays and is listed; with handwriting that has no text either it is a whole note', async () => {
+  const root = await empty({ 'Leer.md': '', 'Nur Tinte.md': '', 'Nur Tinte.famd': famdFor('', { ink: ink(3) }), 'Text weg.md': '', 'Text weg.famd': famdFor('hier stand etwas\n', { ink: ink(4) }) })
+  const result = await importAll(root)
+  assert.deepEqual(leftOf(result), { 'Leer.md': 'empty', 'Text weg.md': 'damaged' })
+  assert.deepEqual(await visible(root), ['Leer.md', 'Nur Tinte.fanote', 'Text weg.famd', 'Text weg.md'])
+})
+
+await test('the result names conflict versions, removed copies and notes that got another name', async () => {
+  const moved = []
+  const root = await empty({ 'X.md': 'x\n', 'X.pdf': fakePdf(300, 1), 'A.md': 'eins\n' })
+  const first = await importAll(root, { onRenamed: async (_root, moves) => moved.push(...moves) })
+  assert.deepEqual([first.imported, first.conflicts, first.duplicates, first.renamed], [3, 0, 0, [{ from: 'X.pdf', to: 'X (PDF).pdf' }]])
+  assert.deepEqual(moved, [{ from: 'X.pdf', to: 'X (PDF).pdf' }])
+  await write(root, 'A.md', utf8('zwei\n'), 2)
+  await write(root, 'X.md', utf8('x\n'), 2)
+  const second = await importAll(root)
+  assert.deepEqual([second.imported, second.conflicts, second.duplicates, second.renamed], [1, 1, 1, []])
+  assert.deepEqual([first.reread, second.reread.sort()], [[], ['A.fanote', 'X.fanote']], 'the archives open notes have to be read from')
+  // Another device imported both: the old X.pdf that is still here is X (PDF).pdf there.
+  await write(root, 'X.pdf', fakePdf(300, 1), 2)
+  const third = await importAll(root)
+  assert.deepEqual([third.duplicates, third.renamed, third.reread], [1, [{ from: 'X.pdf', to: 'X (PDF).pdf' }], []])
+  // Settings: what happened stands with the backup, until the conflict version is gone.
+  const converter = convert.createConverter({ now: () => NOW })
+  const told = async () => { const all = await converter.listBackups(root); return [all.flatMap((backup) => backup.conflicts ?? []), all.reduce((sum, backup) => sum + (backup.duplicates ?? 0), 0)] }
+  const [[conflict], removed] = await told()
+  assert.match(conflict, /^A \(Konflikt alte Datei .+\)\.fanote$/u)
+  assert.equal(removed, 2)
+  await fsp.rm(at(root, conflict))
+  assert.deepEqual(await told(), [[], 2])
+})
+
+await test('a shared note stays as it is, plain or converted: the share names its path in the old format', async () => {
+  const root = await empty({ 'X.md': 'alt\n', 'Plain.md': 'p\n', 'Plain.famd': famdFor('p\n', { ink: ink(2) }), 'Frei.md': 'f\n' })
+  await importAll(root, {}, { exclude: ['Plain.md', 'Frei.md'] })
+  await write(root, 'X.md', utf8('neu\n'), 2)
+  await write(root, 'X.pdf', fakePdf(300, 1), 2)
+  const shared = async () => Object.fromEntries(Object.entries(await snapshot(root)).filter(([file]) => /^(X|Plain)\./u.test(file)))
+  const before = await shared()
+  // X is shared as X.fanote: the app names it X.md, and that is the path in the share.
+  await importAll(root, {}, { exclude: ['X.md', 'Plain.md'] })
+  assert.deepEqual(await shared(), before)
+  assert.equal(Object.keys(before).length, 5)
+  assert.deepEqual(await visible(root), ['Frei.fanote', 'Plain.famd', 'Plain.md', 'X.fanote', 'X.md', 'X.pdf'])
+})
+
+await test('only what belongs to the renamed note moves along: the .famd beside X.md is the text note\'s', async () => {
+  const history = require('../electron/note-history.cjs')
+  const follow = { onRenamed: async (root, moves) => { for (const { from, to } of moves) await history.relocateNoteHistory(root, from, to) } }
+  const kept = async (root, names) => { const found = []; for (const name of names) if ((await history.historyFoldersFor(root, name)).length) found.push(name); return found }
+  const names = ['X.md', 'X.famd', 'X.pdf', 'X (PDF).pdf', 'X (PDF).famd']
+  const seed = async (root, list) => { for (const name of list) await history.recordNoteHistorySnapshot(root, name, 'früher\n', { force: true }) }
+  const shared = await empty({ 'X.md': 'x\n', 'X.famd': famdFor('x\n', { ink: ink(1) }), 'X.pdf': fakePdf(300, 1) })
+  await seed(shared, ['X.md', 'X.famd', 'X.pdf'])
+  assert.deepEqual(await kept(shared, names), ['X.md', 'X.famd', 'X.pdf'])
+  await importAll(shared, follow)
+  assert.deepEqual(await kept(shared, names), ['X.md', 'X.famd', 'X (PDF).pdf'])
+  // The PDF's own .famd: X.fanote is another kind of note already.
+  const own = await empty({ 'X.md': 'x\n' })
+  await importAll(own)
+  await write(own, 'X.pdf', fakePdf(300, 1), 2)
+  await write(own, 'X.famd', utf8(famdFor('', { ink: ink(1) })), 2)
+  await seed(own, ['X.famd', 'X.pdf'])
+  await importAll(own, follow)
+  assert.deepEqual(await kept(own, names), ['X (PDF).pdf', 'X (PDF).famd'])
+})
+
+await test('every archive is named before it appears, so the watcher can tell it from a file that came from outside', async () => {
+  const root = await empty({ 'X.md': 'x\n', 'X.pdf': fakePdf(300, 1) })
+  const named = []
+  await importAll(root, { onWriting: (_root, paths) => { assert.equal(existsSync(at(root, paths[0])), false, paths[0]); named.push(paths) } })
+  assert.deepEqual(named, [['X.fanote', 'X.md'], ['X (PDF).fanote', 'X (PDF).pdf']])
+})
+
+await test('an original whose last delete failed is settled by the next run, also when nothing else is to do', async () => {
+  const root = await empty({ 'A.md': 'a\n', 'A.famd': famdFor('a\n', { ink: ink(1) }) })
+  const unlink = fsp.unlink
+  fsp.unlink = async (file) => { if (String(file).includes('.leaving')) throw Object.assign(new Error('locked'), { code: 'EBUSY' }); return unlink(file) }
+  const set = async () => (await walkFiles(root)).filter((file) => file.includes('.leaving'))
+  let result
+  try {
+    result = await importAll(root)
+    assert.deepEqual([result.imported, (await set()).length], [1, 2])
+    assert.equal((await importerFor().pending(root, { exclude: [] })).unfinished, true, 'the app learns that a run is needed')
+    await importAll(root)
+    assert.equal((await set()).length, 2, 'still locked: no error, no loss')
+  } finally { fsp.unlink = unlink }
+  const again = await importAll(root)
+  assert.deepEqual([again.imported, again.duplicates, again.left, await set()], [0, 0, [], []])
+  assert.equal((await importerFor().pending(root, { exclude: [] })).unfinished, false)
+  assert.deepEqual(await visible(root), ['A.fanote'])
+  assert.equal(await fsp.readFile(at(root, `${result.backup}/A.md`), 'utf8'), 'a\n')
+})
+
+await test('another vault is opened during a run: it stops before the next note', async () => {
+  const root = await empty({ 'A.md': 'a\n', 'B.md': 'b\n' })
+  let looks = 0
+  const result = await importAll(root, { isCurrentVault: () => { looks += 1; return looks === 1 } })
+  assert.deepEqual([result.imported, result.more], [1, true])
+  assert.deepEqual(await visible(root), ['A.fanote', 'B.md'])
+})
+
+await test('the IPC: the flag off refuses, errors carry what was done, options are checked', async () => {
+  const root = await empty({ 'A.md': 'a\n', 'B.md': 'b\n' })
+  const handlers = new Map()
+  let enabled = false
+  let free = 1e12
+  registerFanoteImportIpc({ handle: (channel, handler) => handlers.set(channel, handler), host: { vaultRoot: async () => root, isEnabled: () => enabled, appVersion: 'test', now: () => NOW, settleMs: 0, freeBytes: async () => { const value = free; free = 10; return value } } })
+  const vault = sha(utf8(path.resolve(root))).slice(0, 32)
+  const call = (channel, argument, last) => handlers.get(channel)(null, argument, last)
+  assert.deepEqual(await call(IMPORT_CHANNELS.run, { exclude: [], vault }), { waiting: 'disabled' })
+  enabled = true
+  for (const other of [undefined, '0'.repeat(32)]) {
+    assert.deepEqual(await call(IMPORT_CHANNELS.run, { exclude: [], vault: other }), { waiting: 'other-vault' })
+    assert.deepEqual(await call(IMPORT_CHANNELS.pending, { exclude: [], vault: other }), { waiting: 'other-vault' })
+    assert.deepEqual(await call(IMPORT_CHANNELS.removed, ['A.md'], other), { waiting: 'other-vault' })
+  }
+  assert.equal((await call(IMPORT_CHANNELS.pending, { exclude: [], vault })).notes, 2)
+  assert.equal((await call(IMPORT_CHANNELS.run, { vault })).error.code, 'shares-unknown')
+  const answer = await call(IMPORT_CHANNELS.run, { exclude: [], vault })
+  assert.equal(answer.error.code, 'no-space')
+  assert.deepEqual([answer.partial.imported, answer.partial.removedPaths], [1, ['A.md']])
+  assert.deepEqual(await call(IMPORT_CHANNELS.removed, ['A.md', 'B.md', 'Nie.md'], vault), { paths: ['A.md'] })
+})
+
+// A headless service on a network share (no Electron, no hard links, no watcher) ----------------------------------------
+
+await test('a PDF copied in by hand, without any .famd, becomes a PDF note with the PDF inside; the original is in the backup', async () => {
+  const pdf = fakePdf(5000, 7)
+  const root = await empty({ 'Schule/Blatt 3.pdf': pdf })
+  const result = await importAll(root)
+  assert.deepEqual(await visible(root), ['Schule/Blatt 3.fanote'])
+  const archive = await archiveOf(root, 'Schule/Blatt 3.fanote')
+  assert.deepEqual([archive.kind, archive.manifest.title, archive.names.sort()], ['pdf', 'Blatt 3', ['document.pdf', 'preview.pdf']])
+  assert.deepEqual(Buffer.from(await archive.read('document.pdf')), pdf)
+  assert.deepEqual(await fsp.readFile(at(root, `${result.backup}/Schule/Blatt 3.pdf`)), pdf)
+  assert.deepEqual(result.removedPaths, ['Schule/Blatt 3.pdf'])
+})
+
+await test('a file that is still being copied is not touched: growing between two looks, a PDF without its end, reserved space', async () => {
+  const pdf = fakePdf(9000, 8)
+  const root = await empty({ 'Waechst.pdf': pdf, 'Ohne Ende.pdf': pdf.subarray(0, 6000), 'Reserviert.pdf': Buffer.concat([pdf.subarray(0, 4000), Buffer.alloc(5000)]), 'Leerraum.pdf': Buffer.alloc(3000), 'Fertig.md': 'a\n' })
+  const importer = importerFor({ settleMs: 400 })
+  const started = performance.now()
+  const growing = new Promise((resolve) => { setTimeout(async () => { await write(root, 'Waechst.pdf', Buffer.concat([pdf, pdf]), 3); resolve() }, 150) })
+  const result = await importer.run(root, { exclude: [] })
+  await growing
+  assert.ok(performance.now() - started >= 390, 'the second look comes settleMs after the first')
+  assert.deepEqual(leftOf(result), { 'Waechst.pdf': 'busy', 'Ohne Ende.pdf': 'incomplete', 'Reserviert.pdf': 'incomplete', 'Leerraum.pdf': 'incomplete' })
+  assert.deepEqual(await visible(root), ['Fertig.fanote', 'Leerraum.pdf', 'Ohne Ende.pdf', 'Reserviert.pdf', 'Waechst.pdf'])
+  await write(root, 'Ohne Ende.pdf', pdf, 3)
+  assert.equal((await importer.run(root, { exclude: [] })).imported, 2, 'both are complete now')
+  const before = performance.now()
+  await importer.run(root, { exclude: [] })
+  assert.ok(performance.now() - before < 390, 'files it knows already are not waited for again')
+})
+
+/** A network share: no hard links, whole-second times, names that ignore case, an exclusive create that is none. */
+const onShare = async (share, body) => {
+  const original = { link: fsp.link, open: fsp.open, lstat: fsp.lstat }
+  const inShare = (file) => String(file).startsWith(share)
+  const caseless = async (file) => {
+    if (!inShare(file)) return file
+    const name = path.basename(String(file)).toLowerCase()
+    const twin = (await fsp.readdir(path.dirname(String(file))).catch(() => [])).find((entry) => entry.toLowerCase() === name)
+    return twin ? path.join(path.dirname(String(file)), twin) : file
+  }
+  fsp.link = async (from, to) => { if (inShare(to)) throw Object.assign(new Error('EOPNOTSUPP'), { code: 'EOPNOTSUPP' }); return original.link(from, to) }
+  fsp.open = async (file, flags, ...rest) => original.open(await caseless(file), inShare(file) && typeof flags === 'number' ? flags & ~fsp.constants.O_EXCL : flags, ...rest)
+  fsp.lstat = async (file, ...rest) => { const info = await original.lstat(await caseless(file), ...rest); if (inShare(file)) info.mtimeMs = Math.floor(info.mtimeMs / 2000) * 2000; return info }
+  try { return await body() } finally { Object.assign(fsp, original) }
+}
+await test('a network share: everything is imported with copies, an archive that appears under the name is never replaced', async () => {
+  const reference = await full()
+  await importAll(reference)
+  const root = await full()
+  const before = await snapshot(root)
+  const result = await onShare(root, () => importAll(root))
+  assert.deepEqual(result.left, [])
+  assert.deepEqual(await contentSnapshot(root), await contentSnapshot(reference))
+  for (const file of result.removedPaths) assert.equal(sha(await fsp.readFile(at(root, `${result.backup}/${file}`))), before[file], file)
+  const taken = await empty({ 'bio.md': 'von mir\n' })
+  let foreign = null
+  const second = await onShare(taken, () => importAll(taken, { renderPreview: async () => { foreign = utf8('ein fremdes Archiv'); await fsp.writeFile(at(taken, 'BIO.fanote'), foreign); return null } }))
+  assert.deepEqual(leftOf(second), { 'bio.md': 'changed' })
+  assert.deepEqual(await fsp.readFile(at(taken, 'BIO.fanote')), foreign)
+  assert.equal(await fsp.readFile(at(taken, 'bio.md'), 'utf8'), 'von mir\n')
+})
+
+await test('two programs on one share at the same time: one archive per note, nothing lost, no conflict copy', async () => {
+  const other = spawn(process.execPath, [CHILD_FILE, '--other'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  await new Promise((resolve) => { other.stdout.once('data', resolve) })
+  const rounds = process.argv.includes('--every-kill-point') ? 300 : 20
+  for (let round = 0; round < rounds; round += 1) {
+    const root = await empty({ 'A.md': 'a\n', 'A.famd': famdFor('a\n', { ink: ink(1) }), 'B.pdf': fakePdf(400, 1), 'C.md': 'c\n', 'D.story/story.json': '{}', 'D.story/s/1.md': 'x\n' })
+    const before = await snapshot(root)
+    const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+    other.stdin.write(`${root}\n`)
+    const theirs = new Promise((resolve) => { other.stdout.once('data', resolve) })
+    await Promise.all([delay(round % 4).then(() => importAll(root, { renderPreview: () => delay(round % 3) })), theirs])
+    await assertNothingLost(root, before, `round ${round}`)
+    await importAll(root)
+    assert.deepEqual(await visible(root), ['A.fanote', 'B.fanote', 'C.fanote', 'D.fanote'], `round ${round}`)
+  }
+  other.stdin.end()
+})
+
+await test('everything comes in as a parameter: backup folder elsewhere, readiness, notice; the module loads in plain Node', async () => {
+  const root = await empty({ 'A.md': 'a\n', 'B.md': 'b\n' })
+  const elsewhere = await empty()
+  let ready = false
+  const notices = []
+  const importer = importerFor({ accountReady: async (asked) => { assert.equal(asked, root); return ready }, backupFolder: () => elsewhere, onImported: (asked, result) => notices.push([asked, result.imported]), knownSyncPaths: async () => new Set(['A.md']) })
+  assert.deepEqual(await importer.run(root, { exclude: [] }), { waiting: 'account-not-ready' })
+  assert.deepEqual(await walkFiles(root), ['A.md', 'B.md'])
+  ready = true
+  const result = await importer.run(root, { exclude: [] })
+  assert.equal(path.dirname(result.backup), elsewhere)
+  assert.equal(await fsp.readFile(path.join(result.backup, 'A.md'), 'utf8'), 'a\n')
+  assert.deepEqual(await walkFiles(root), ['A.fanote', 'B.fanote'], 'nothing else is left in the vault')
+  assert.deepEqual(notices, [[root, 2]])
+  assert.deepEqual(await importer.removedByImport(root, ['A.md']), ['A.md'])
+  const loaded = spawnSync(process.execPath, ['-e', `const Module=require('module');const load=Module._load;Module._load=(name,...rest)=>{if(name==='electron')throw new Error('electron');return load(name,...rest)};console.log(typeof require(${JSON.stringify(require.resolve('../electron/fanote-import.cjs'))}).createImporter)`], { encoding: 'utf8' })
+  assert.equal(loaded.stdout.trim(), 'function', loaded.stderr)
+})
+
+// Killed at any point ---------------------------------------------------------------------------------------------------
+const reference = await full()
+await importAll(reference)
+const referenceContent = await contentSnapshot(reference)
+const faults = [...FAULTS]
+if (process.argv.includes('--every-kill-point')) {
+  const counts = {}
+  const probe = await full()
+  const originals = {}
+  for (const fn of ['link', 'unlink', 'rename', 'open', 'writeFile', 'rmdir']) { originals[fn] = fsp[fn]; fsp[fn] = (...args) => { counts[fn] = (counts[fn] || 0) + 1; return originals[fn].apply(fsp, args) } }
+  try { const importer = importerFor(); while ((await importer.run(probe, { exclude: [], limit: 3 })).more) { /* next batch */ } } finally { Object.assign(fsp, originals) }
+  faults.length = 0
+  for (const [fn, calls] of Object.entries(counts)) for (let n = 1; n <= calls; n += 1) for (const when of ['before', 'after']) faults.push({ fn, when, n })
+} else for (const n of [2, 3, 4, 7, 9, 12, 16, 20, 25, 28]) faults.push({ fn: 'rename', when: 'before', n }, { fn: 'rename', when: 'after', n }, { fn: 'unlink', when: 'after', n })
+let killed = 0
+const killAt = async (fault) => {
+  const root = await full()
+  const before = await snapshot(root)
+  const label = JSON.stringify(fault)
+  await test(`SIGKILL at ${label}: nothing is lost and the next run ends like an uninterrupted one`, async () => {
+    const child = spawn(process.execPath, [CHILD_FILE, '--child', root, label], { stdio: ['ignore', 'ignore', 'pipe'] })
+    let stderr = ''
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    const [code, signal] = await new Promise((resolve) => child.on('close', (...values) => resolve(values)))
+    if (signal === 'SIGKILL') killed += 1
+    else assert.equal(code, 0, stderr)
+    await assertNothingLost(root, before, label)
+    const resumed = await importAll(root)
+    assert.deepEqual(resumed.left, [], label)
+    assert.deepEqual(await contentSnapshot(root), referenceContent, label)
+    // What the killed run removed without a report is known to the importer.
+    const gone = Object.keys(before).filter((file) => referenceContent[file] === undefined && LEGACY_FAMILY(file))
+    assert.deepEqual((await importerFor().removedByImport(root, gone)).sort(), gone.sort(), label)
+    const settled = await snapshot(root, () => false)
+    assert.equal((await importAll(root)).imported, 0)
+    assert.deepEqual(await snapshot(root, () => false), settled, `${label}: one more run changes nothing`)
+    const undone = await convert.createConverter({ now: () => NOW }).revertVault(root)
+    assert.deepEqual(undone.failed, [], label)
+    assert.deepEqual(await snapshot(root), before, `${label}: undo`)
+  })
+  await fsp.rm(root, { recursive: true, force: true })
+}
+// Separate vaults and processes: three at a time.
+const queue = [...faults]
+await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await killAt(queue.shift()) }))
+await test('most kill points were really reached', async () => { assert.ok(killed >= faults.length * 0.8, `killed ${killed} of ${faults.length}`) })
+
+rmSync(scratch, { recursive: true, force: true })
+for (const [status, name, error] of results) console.log(`${status} ${name}${error ? `\n    ${String(error.stack || error).split('\n').slice(0, 24).join('\n    ')}` : ''}`)
+const failed = results.filter(([status]) => status === 'FAIL').length
+console.log(`\n${results.length - failed}/${results.length} passed`)
+process.exit(failed ? 1 : 0)
