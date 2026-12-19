@@ -10323,7 +10323,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (include) {
         if (!shown || !read || read === shown) { setNotice({ kind: 'error', text: 'Das Ausgelassene konnte nicht gelesen werden.' }); return }
         const { mergeReading } = await import('../lib/readingMerge')
-        if (runId !== recognitionRunRef.current) return
+        // A pen stroke meanwhile emptied the card: this reading belongs to the page before it.
+        if (runId !== recognitionRunRef.current || !correctionRef.current.trim()) return
         const merged = mergeReading(shown.result.text, read.result.text, correctionRef.current)
         if (merged === null) {
           setNotice({ kind: 'info', text: 'Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.' })
@@ -11544,6 +11545,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const cleaned = correction.trim().replace(/^\$+|\$+$/gu, '')
     if (!cleaned) return
     setNotice(null)
+    const inkConversion = inkConversionRef.current // of this text: a run may end while it is inserted
     try {
       const inserted = await onInsertMarkdown(activeMode === 'math' ? `$${cleaned}$` : cleaned)
       if (!inserted) {
@@ -11551,7 +11553,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
 
       const loaded = resourcesRef.current
-      const inkConversion = inkConversionRef.current
       if (inkConversion && activeMode === 'text') {
         inkConversionRef.current = null
         setConversionLeftOut({ words: 0, drawing: false, include: {} })
@@ -14239,7 +14240,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               <ConversionTokenStrip tokens={tokens} onPick={updateToken} />
             </>}
 
-            {!isRecognizing && activeMode === 'text' && <ConversionLeftOut {...conversionLeftOut} onInclude={(include) => void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current, include)} />}
+            {!isRecognizing && activeMode === 'text' && correction.trim() && <ConversionLeftOut {...conversionLeftOut} onInclude={(include) => void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current, include)} />}
 
             <label className="lw-correction-field">
               <span>{activeMode === 'math' ? 'LaTeX prüfen oder korrigieren' : 'Text prüfen oder korrigieren'}</span>
