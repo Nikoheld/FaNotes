@@ -10222,7 +10222,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
       // Reading left-out ink too adds to a conversion the user may have corrected already.
       const shown = include ? inkConversionRef.current : null
-      inkConversionRef.current = shown
+      // Stored only together with the text on the card: a run that fails or is cancelled leaves both as they were.
+      let read = shown
       if (requestedMode !== 'math' && !qwenVisionUsed) {
         try {
           const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([
@@ -10260,7 +10261,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             recognized = inkRecognitionTokens(ink)
             resolvedMode = 'text'
             value = ink.text
-            inkConversionRef.current = { result: ink, strokes: engineStrokes }
+            read = { result: ink, strokes: engineStrokes }
             if (automaticDetection) {
               const inkTextScore = 1.1 + ink.confidence / 45 + Math.min(1.4, letters * 0.08)
               automaticDetection = {
@@ -10283,7 +10284,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
       // The line model gave nothing for a text conversion: the glyph recognizer reads the page after all.
-      if (inkFirst && !inkConversionRef.current && !await runClassic()) return
+      if (inkFirst && !read && !await runClassic()) return
 
       if (
         resolvedMode === 'math'
@@ -10318,19 +10319,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
 
-      const read = inkConversionRef.current
       if (include) {
         if (!shown || !read || read === shown) { setNotice({ kind: 'error', text: 'Das Ausgelassene konnte nicht gelesen werden.' }); return }
         const { mergeReading } = await import('../lib/readingMerge')
         if (runId !== recognitionRunRef.current) return
         const merged = mergeReading(shown.result.text, read.result.text, correctionRef.current)
         if (merged === null) {
-          inkConversionRef.current = shown
           setNotice({ kind: 'info', text: 'Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.' })
           return
         }
         value = merged
       }
+      inkConversionRef.current = read
       setAutomaticResult(automaticDetection ? {
         confidence: automaticDetection.confidence,
         reason: automaticDetection.reason,
@@ -11556,6 +11556,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const inkConversion = inkConversionRef.current
       if (inkConversion && activeMode === 'text') {
         inkConversionRef.current = null
+        setConversionLeftOut({ words: 0, drawing: false, include: {} })
         void import('../lib/inkPersonalization').then(({ recordInkConversion }) => recordInkConversion(
           inkConversion.result,
           inkConversion.strokes,

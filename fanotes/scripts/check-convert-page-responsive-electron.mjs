@@ -221,6 +221,32 @@ try {
   await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
   const back = await waitForText(everything)
   check('another press leaves them out again and keeps the correction', back === corrected, back)
+
+  // A cancelled run leaves the card as it was, and the next press still works.
+  const label = await note.innerText()
+  const cancelled = await page.evaluate(async () => {
+    document.querySelector('[data-testid="conversion-left-out-words"] button').click()
+    for (let tries = 0; tries < 2000; tries += 1) {
+      const button = document.querySelector('[data-testid="conversion-progress"] button')
+      if (button) { button.click(); return true }
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    return false
+  })
+  await sleep(1500)
+  check('cancelling leaves the text and the note as they were', cancelled && await panelText() === back && await note.innerText() === label, JSON.stringify({ cancelled, now: await panelText() }))
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const readToo = await waitForText(back)
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const final = await waitForText(readToo)
+  check('after a cancelled run both presses still work', readToo.length > back.length && readToo.includes('WARM') && final === back, JSON.stringify({ readToo, final }))
+
+  // After inserting, the reading belongs to the note: nothing is left to read too.
+  await page.locator('.lw-conversion-panel .lw-primary-action').click()
+  for (let tries = 0; tries < 100 && !fs.readFileSync(struckPath, 'utf8').includes('WARM'); tries += 1) await sleep(200)
+  await sleep(500)
+  check('the text is in the note and the note about left-out words is gone', fs.readFileSync(struckPath, 'utf8').includes('WARM') && await note.count() === 0, await note.count())
+  if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'conversion-inserted.png') })
   check('the crossed-out ink is still on the page', JSON.stringify(parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.map((stroke) => stroke.id)) === inkBefore)
   }
 } finally {
