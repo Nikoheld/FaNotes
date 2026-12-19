@@ -248,6 +248,26 @@ try {
   check('the text is in the note and the note about left-out words is gone', fs.readFileSync(struckPath, 'utf8').includes('WARM') && await note.count() === 0, await note.count())
   if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'conversion-inserted.png') })
   check('the crossed-out ink is still on the page', JSON.stringify(parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.map((stroke) => stroke.id)) === inkBefore)
+
+  // A pen stroke ends while the words are read too: it empties the card, and the reading of the page before it must not fill it.
+  await startConversion()
+  await note.waitFor({ timeout: 60_000 })
+  await page.mouse.move(520, 700)
+  await page.mouse.down()
+  await page.mouse.move(580, 720, { steps: 6 })
+  await page.evaluate(() => {
+    window.__strokeEnd = null
+    window.addEventListener('pointerup', () => { window.__strokeEnd = Boolean(document.querySelector('[data-testid="conversion-progress"]')) }, { capture: true, once: true })
+    document.querySelector('[data-testid="conversion-left-out-words"] button').click()
+  })
+  await page.mouse.up()
+  const during = await page.evaluate(() => window.__strokeEnd)
+  await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 60_000 })
+  await sleep(1500)
+  const left = { during, text: await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? ''), row: await note.count() }
+  check('a pen stroke while the words are read too leaves the card empty', left.during && left.text === '' && left.row === 0, JSON.stringify(left))
+  for (let tries = 0; tries < 50 && parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length !== JSON.parse(inkBefore).length + 1; tries += 1) await sleep(200)
+  check('and the stroke is on the page', parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length === JSON.parse(inkBefore).length + 1)
   }
 } finally {
   await stop(app, browser)

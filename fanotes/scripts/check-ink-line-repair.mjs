@@ -126,65 +126,136 @@ await check('reading what was left out keeps what the user corrected', () => {
   for (let struck = 0; struck <= words.length; struck += 1) {
     const withStruck = (list) => [...list.slice(0, struck), 'breit', ...list.slice(struck)].join(' ')
     for (let typed = 0; typed < words.length; typed += 1) {
-      for (const own of ['GROSS', 'zwei neue', `${words[typed]}!`]) {
+      for (const own of words[typed].includes('\n') ? ['IST\nlang', 'ist\nLANG'] : ['GROSS', `${words[typed]}!`, 'zwei neue']) {
         const mine = words.map((word, index) => (index === typed ? own : word))
         const [shown, everything] = [words.join(' '), withStruck(words)]
         assert.equal(merge(shown, everything, shown), everything)
         assert.equal(merge(shown, everything, mine.join(' ')), withStruck(mine), `read ${struck} too, "${own}" at ${typed}`)
-        assert.equal(merge(everything, shown, withStruck(mine)), mine.join(' '), `left out ${struck} again, "${own}" at ${typed}`)
+        // Two words for one right beside a word that goes away: the typed text may stay instead.
+        const back = merge(everything, shown, withStruck(mine))
+        if (back !== null || own !== 'zwei neue') assert.equal(back, mine.join(' '), `left out ${struck} again, "${own}" at ${typed}`)
       }
     }
   }
-  assert.equal(merge('war warm', 'war kalt warm', 'war kalt WARM'), 'war kalt WARM', 'the user had typed the crossed-out word in')
-  assert.equal(merge('war warm', 'war kalt warm', 'war! warm'), 'war! kalt warm')
-  assert.equal(merge('das das Haus', 'das Haus', 'das Das Haus'), null, 'which of two equal words was it? the typed text stays')
-  assert.equal(merge('war breit warm', 'war warm', 'war BREIT warm'), null, 'the crossed-out word itself was corrected: it stays')
 })
-await check('typing, undoing, reading too and leaving out in any order loses no typed text and doubles no word', () => {
+await check('a corrected word is never torn, however much it looks like the crossed-out one beside it', () => {
+  const merge = runtime.app.mergeReading
+  for (const [word, struck, typed] of [
+    ['3,50', '3,75', '4,50'], ['12:45', '12:30', '13:45'], ['Süd-Ost', 'Süd-West', 'Nord-Ost'], ['10.6.', '10.5.', '11.6.'],
+    ['x=5', 'x=3', 'y=5'], ['E-Bike', 'E-Mail', 'e-Bike'], ['warm', 'kalt', 'WARM'], ['3,50', '3,75', '3,50!'],
+  ]) {
+    for (const [front, behind] of [['', ''], ['Fr. ', ''], ['', ' Fr.'], ['Brot Fr. ', ' heute'], ['Titel\nBrot ', '\nFr. 3,50'], ['7,20\n', '\n8,10']]) {
+      const line = (...middle) => `${front}${middle.join(' ')}${behind}`
+      for (const [plain, all, mine, want] of [
+        [line(word), line(struck, word), line(typed), line(struck, typed)],
+        [line(word), line(word, struck), line(typed), line(typed, struck)],
+      ]) {
+        assert.equal(merge(plain, all, mine), want, `${JSON.stringify(mine)} with ${JSON.stringify(all)}`)
+        assert.equal(merge(all, plain, want), mine, `and back: ${JSON.stringify(want)}`)
+      }
+    }
+  }
+})
+await check('a line the user deleted, joined or split takes nothing new', () => {
+  const merge = runtime.app.mergeReading
+  const [one, two] = ['Der Hund schläft', 'Morgen baden wir']
+  assert.equal(merge(`${one}\n${two}`, `Gestern ${one}\n${two}`, two), two)
+  assert.equal(merge(`${one}\n${two}`, `${one}\n${two} gern`, one), one)
+  assert.equal(merge(`Titel\n${one}\n${two}`, `Titel\nGestern ${one}\n${two}`, `Titel\n${two}`), `Titel\n${two}`)
+  assert.equal(merge(`Titel\n${one}\n${two}`, `Titel\nGestern ${one}\n${two} gern`, `Titel\n${two}`), `Titel\n${two} gern`, 'the line that is still there does')
+  assert.equal(merge(`${one}\n${two}`, `Gestern ${one}\n${two}`, `${one} ${two}`), null, 'joined')
+  assert.equal(merge(`${one}\n${two}`, `${one}\nGestern ${two}`, `${one} ${two}`), null, 'joined')
+  assert.equal(merge(`${one}\n${two}`, `${one} gern\n${two}`, `Der Hund\nschläft\n${two}`), null, 'split')
+  assert.equal(merge(`${one}\n${two}`, `Gestern\n${one}\n${two}`, `${one}!\n${two}`), `Gestern\n${one}!\n${two}`, 'a whole line was crossed out')
+  assert.equal(merge(one, `Gestern ${one}`, ''), null, 'an emptied card takes nothing')
+})
+await check('where it is not clear which word was corrected, the typed text stays', () => {
+  const merge = runtime.app.mergeReading
+  assert.equal(merge('war breit warm', 'war warm', 'war BREIT warm'), null, 'the crossed-out word itself was corrected')
+  assert.equal(merge('das das Haus', 'das Haus', 'das Das Haus'), null, 'which of two equal words was it?')
+  assert.equal(merge('3,50\n3,50\n3,50', '3,50\n3,75 3,50\n3,50', '3,50\n4,50\n3,50'), null, 'which of three equal lines was it?')
+  assert.equal(merge('3,50 3,75', '3,50', '3,75 4,50'), null, 'one taken out and one added, or both corrected?')
+  assert.equal(merge('war warm', 'war kalt warm', 'war kalt WARM'), null, 'the crossed-out word was typed in already, and more changed')
+  assert.equal(merge('war warm', 'war kalt warm', 'war kalt warm'), 'war kalt warm')
+})
+await check('typing, undoing, reading too and leaving out in any order changes no typed word and doubles none', () => {
   const merge = runtime.app.mergeReading
   let seed = 7
   const random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
-  const pick = (list) => list[Math.floor(random() * list.length)]
-  const textOf = (lines, all) => lines.map((line) => line.filter((word) => all || !word.struck).map((word) => word.text).join(' ')).filter(Boolean).join('\n')
-  const count = (text, word) => (text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((entry) => entry === word).length
-  let [taps, refused] = [0, 0]
-  for (let round = 0; round < 4000; round += 1) {
-    const lines = Array.from({ length: 1 + Math.floor(random() * 3) }, () => Array.from({ length: 2 + Math.floor(random() * 4) }, () => ({ text: pick(['das', 'war', 'war', 'warm', 'der', 'Fluss', 'und']), struck: false })))
-    for (let k = 0; k < 2; k += 1) { const line = pick(lines); line.splice(pick([0, line.length, 1]), 0, { text: pick(['kalt', 'breit', 'war', 'das']), struck: true }) }
-    const tags = []
-    const undo = []
+  const upTo = (count) => Math.floor(random() * count)
+  const pick = (list) => list[upTo(list.length)]
+  const families = [['3,50', '3,75', '4,50', '4,75'], ['12:45', '12:30', '13:45'], ['Süd-Ost', 'Süd-West', 'Nord-Ost'], ['10.6.', '10.5.', '11.6.'], ['x=5', 'x=3', 'y=5'],
+    ['E-Bike', 'E-Mail', 'e-Bike'], ['warm', 'kalt', 'WARM', 'warm,'], ['Fr.', 'CHF'], ['das', 'der', 'die'], ['war', 'ist']]
+  const alike = (word) => pick(families.find((family) => family.includes(word)) ?? [`${word}!`])
+  const any = () => pick(pick(families))
+  let id = 0
+  const textOf = (lines) => lines.map((line) => line.map((word) => word.text).join(' ')).join('\n')
+  const wordsOf = (text) => text.split(/\s+/u).filter(Boolean)
+  const count = (words, word) => words.filter((entry) => entry === word).length
+  const totals = { presses: 0, refused: 0, corrected: 0, correctedRefused: 0 }
+  for (let round = 0; round < 6000; round += 1) {
+    const page = Array.from({ length: 1 + upTo(4) }, () => Array.from({ length: 1 + upTo(4) }, () => ({ id: id += 1, text: any(), struck: false })))
+    for (let k = 0; k <= upTo(3); k += 1) {
+      const line = pick(page)
+      const at = pick([0, line.length, upTo(line.length + 1)])
+      if (random() < 0.1) page.splice(upTo(page.length + 1), 0, [{ id: id += 1, text: any(), struck: true }])
+      else line.splice(at, 0, { id: id += 1, text: random() < 0.7 ? alike(line[Math.min(at, line.length - 1)].text) : any(), struck: true })
+    }
     let all = false
-    let reading = textOf(lines, all)
-    let shown = reading
-    for (let step = 0; step < 7; step += 1) {
+    const view = () => page.map((line) => line.filter((word) => all || !word.struck).map(({ id: key, text }) => ({ id: key, text }))).filter((line) => line.length)
+    let reading = view()
+    let shown = reading.map((line) => line.map((word) => ({ ...word })))
+    // As long as words were only corrected, it is known what the result has to be.
+    let correctedOnly = true
+    const undo = []
+    for (let step = 0; step < 6; step += 1) {
       const act = random()
-      if (act < 0.45) {
-        undo.push(shown)
-        const parts = shown.split(/(\s+)/u)
-        const at = Math.floor(random() * ((parts.length + 1) / 2)) * 2
-        const tag = `T${step}x`
-        parts[at] = pick([tag, tag, `${parts[at]}${tag}`, `${tag}${parts[at]}`, `${parts[at]} ${tag}`, `${tag} ${parts[at]}`])
-        shown = parts.join('')
-        tags.push(tag)
-      } else if (act < 0.55 && undo.length) shown = undo.pop()
-      else if (act < 0.62) pick(lines).push({ text: `neu${step}`, struck: false })
-      else {
-        const next = textOf(lines, !all)
-        const merged = merge(reading, next, shown)
-        taps += 1
-        if (merged === null) { refused += 1; continue }
-        const story = JSON.stringify({ reading, next, shown, merged })
-        for (const tag of tags) assert.equal(merged.split(tag).length, shown.split(tag).length, `typed text ${tag}: ${story}`)
-        for (const word of new Set(merged.match(/[\p{L}\p{N}]+/gu) ?? [])) {
-          assert.ok(count(merged, word) <= count(shown, word) + Math.max(0, count(next, word) - count(reading, word)), `"${word}" twice: ${story}`)
+      if (act < 0.5) {
+        undo.push(shown.map((line) => line.map((word) => ({ ...word }))))
+        const at = upTo(shown.length)
+        const line = shown[at]
+        if (!line?.length) continue
+        const how = random()
+        const index = upTo(line.length)
+        if (how < 0.6) line[index].text = random() < 0.8 ? alike(line[index].text) : `${line[index].text}${pick(['!', '.', ','])}`
+        else {
+          correctedOnly = false
+          if (how < 0.7) line.splice(index, 1)
+          else if (how < 0.82) line.splice(index, 0, { id: id += 1, text: any() })
+          else if (how < 0.9) shown.splice(at, 1)
+          else if (how < 0.95 && shown[at + 1]) line.push(...shown.splice(at + 1, 1)[0])
+          else if (index) shown.splice(at + 1, 0, line.splice(index))
         }
-        undo.push(shown)
-        ;[shown, reading, all] = [merged, next, !all]
+      } else if (act < 0.57 && undo.length) [shown, correctedOnly] = [undo.pop(), false]
+      else if (act < 0.63) pick(page).push({ id: id += 1, text: any(), struck: false })
+      else {
+        all = !all
+        const next = view()
+        const [before, after, typed] = [reading, next, shown].map(textOf)
+        if (before === after) { reading = next; continue }
+        const merged = merge(before, after, typed)
+        totals.presses += 1
+        if (correctedOnly) totals.corrected += 1
+        if (merged === null) { totals.refused += 1; if (correctedOnly) totals.correctedRefused += 1; all = !all; continue }
+        const story = JSON.stringify({ before, after, typed, merged })
+        const known = new Set(reading.flat().map((word) => word.id))
+        const added = next.flat().filter((word) => !known.has(word.id)).map((word) => word.text)
+        const [typedWords, readWords, mergedWords] = [typed, after, merged].map(wordsOf)
+        for (const word of new Set(mergedWords)) {
+          assert.ok(typedWords.includes(word) || readWords.includes(word), `"${word}" was neither typed nor read: ${story}`)
+          assert.ok(count(mergedWords, word) <= count(typedWords, word) + count(added, word), `"${word}" twice: ${story}`)
+        }
+        if (correctedOnly) {
+          const mine = new Map(shown.flat().map((word) => [word.id, word.text]))
+          shown = next.map((line) => line.map((word) => ({ id: word.id, text: mine.get(word.id) ?? word.text })))
+          assert.equal(merged, textOf(shown), `a correction changed: ${story}`)
+        } else shown = merged.split('\n').map((line) => wordsOf(line).map((text) => ({ id: id += 1, text })))
+        reading = next
       }
     }
   }
-  assert.ok(refused < taps * 0.15, `${refused} of ${taps} refused`)
-  console.log(`     ${taps} presses, the typed text stayed alone in ${refused} (the same place was changed)`)
+  assert.ok(totals.correctedRefused < totals.corrected * 0.15, JSON.stringify(totals))
+  console.log(`     ${totals.presses} presses, the typed text stayed alone in ${totals.refused}; with corrected words only ${totals.correctedRefused} of ${totals.corrected}`)
 })
 await check('large writing alone on a page is writing, not a drawing', () => {
   const large = pages.find((page) => page.id === 'tune-heading')
