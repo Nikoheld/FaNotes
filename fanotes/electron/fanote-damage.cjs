@@ -44,23 +44,21 @@ const remainsOf = (data, original) => {
   return true
 }
 
-/** The very file that was unpacked: a save replaces it, so a saved file has another inode or a later time. */
-const isUnpacked = (file, unpacked) => Boolean(file && unpacked) && file.ino === unpacked.ino && file.mtimeMs <= unpacked.mtimeMs
-
 /**
  * What an entry that is not the one the note was opened with is: 'edit', 'lost' (by a power cut) or 'unclear'.
  *  data      its bytes, or null when the file is missing
- *  current   { size, mtimeMs, ino } of the file
- *  recorded  the same from session.json, or undefined when it does not list the file
- *  unpacked  the same from when this session unpacked the file itself, without syncing it; undefined for any other file
+ *  current   { mtimeMs, ino } of the file
+ *  unpacked  { mtimeMs, ino } of the file as this session unpacked it, without syncing it. Undefined for any other file:
+ *            the stamp goes as soon as the app saves or removes the file
  *  original  async: the bytes the entry was opened with, or null
  * Only a file nobody saved since it was unpacked can be lost. Everything else is an edit, whatever it looks like: a
- * picture with blocks of zeros, text cut short by an undo, or statistics the last pack did not write.
+ * picture with blocks of zeros, text cut short by an undo, or statistics the last pack did not write. The inode and the
+ * time only matter for a save whose stamp was still there when the app was killed.
  */
-const judgeEntry = async ({ name, data, current, recorded, unpacked, original }) => {
-  if (!data) return isUnpacked(recorded, unpacked) ? 'lost' : 'edit'
+const judgeEntry = async ({ name, data, current, unpacked, original }) => {
+  if (!data) return unpacked ? 'lost' : 'edit'
   if (neverBlank(name) && isBlank(data)) return 'lost'
-  if (!isUnpacked(current, unpacked)) return 'edit'
+  if (!unpacked || current.ino !== unpacked.ino || current.mtimeMs > unpacked.mtimeMs) return 'edit'
   const source = await original()
   return isBlank(data) || (source && remainsOf(data, source)) ? 'lost' : 'unclear'
 }

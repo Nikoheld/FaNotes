@@ -311,6 +311,104 @@ await test('a damaged part with no copy left: no blank note is written, the work
   assert.equal(await fsp.readFile(a.entry(FAMD), 'utf8'), '{"v":1,"new":"stroke"}')
 })
 
+const recordOf = async (a) => JSON.parse(await fsp.readFile(path.join(a.session.directory, 'session.json'), 'utf8'))
+
+await test('the first edit after a pack is written down at once, not some seconds later', async () => {
+  const a = await opened()
+  await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+  await a.sessions.markEdited(a.file)
+  await a.sessions.pack(a.file)
+  assert.equal((await recordOf(a)).dirty, false)
+  await save(a.entry(FAMD), '{"v":1,"new":"second stroke"}')
+  await a.sessions.markEdited(a.file)
+  assert.equal((await recordOf(a)).dirty, true)
+})
+
+for (const name of [PICTURE, SIDE, FAMD]) {
+  await test(`${name} removed, then killed at once: it stays removed`, async () => {
+    const a = await opened()
+    let recorded = null
+    await a.sessions.removeEntry(a.file, name, async () => { recorded = await recordOf(a); await fsp.unlink(a.entry(name)) })
+    assert.equal(name in recorded.unpacked, false, 'written down before the file goes')
+    await fsp.writeFile(path.join(a.session.directory, 'session.json'), JSON.stringify(recorded))
+    await a.restart().recoverAll()
+    assert.equal(name in await hashes(a.file), false)
+    assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+  })
+}
+
+await test('a clock set back and a reused inode: shortened text stays shortened', async () => {
+  const a = await opened({ [MD]: utf8(LONG_TEXT) }, 'markdown')
+  const info = await fsp.stat(a.entry(MD))
+  // The same inode with an older time, as two quick saves after the clock was set back can leave it.
+  await a.sessions.saveEntry(a.file, MD, async () => {
+    await fsp.truncate(a.entry(MD), 5_000)
+    await fsp.utimes(a.entry(MD), info.mtimeMs / 1000 - 3_600, info.mtimeMs / 1000 - 3_600)
+  })
+  await a.restart().recoverAll()
+  assert.equal((await hashes(a.file))[MD], sha(utf8(LONG_TEXT.slice(0, 5_000))))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
+await test('a picture taken from the other side in a save, then zeroed by a power cut: it comes back', async () => {
+  const a = await opened()
+  const newer = { ...CONTENT, [PICTURE]: new Uint8Array(randomBytes(9_000)) }
+  await makeArchive(a.file, newer, 'pdf')
+  await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+  await a.sessions.markEdited(a.file)
+  await a.sessions.pack(a.file)
+  assert.equal(sha(await fsp.readFile(a.entry(PICTURE))), sha(newer[PICTURE]), 'the other side\'s picture is in the working copy')
+  const info = await fsp.stat(a.entry(PICTURE))
+  const handle = await fsp.open(a.entry(PICTURE), 'r+')
+  await handle.write(Buffer.alloc(4_904), 0, 4_904, 4_096)
+  await handle.close()
+  await fsp.utimes(a.entry(PICTURE), info.mtimeMs / 1000, info.mtimeMs / 1000)
+  await a.restart().recoverAll()
+  const after = await hashes(a.file)
+  assert.equal(after[PICTURE], sha(newer[PICTURE]))
+  assert.equal(after[FAMD], sha(utf8('{"v":1,"new":"stroke"}')))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
+await test('file times rounded by the file system, then a power cut: no file counts as saved', async () => {
+  const a = await opened()
+  for (const name of [PICTURE, FAMD]) {
+    const seconds = Math.floor((await fsp.stat(a.entry(name))).mtimeMs / 1000)
+    await fsp.utimes(a.entry(name), seconds, seconds)
+  }
+  await a.sessions.markEdited(a.file)
+  for (const name of [PICTURE, FAMD]) {
+    const { mtimeMs } = await fsp.stat(a.entry(name))
+    await fsp.truncate(a.entry(name), 0)
+    await fsp.utimes(a.entry(name), mtimeMs / 1000, mtimeMs / 1000)
+  }
+  await a.restart().recoverAll()
+  const after = await hashes(a.file)
+  for (const name of [PICTURE, FAMD]) assert.equal(after[name], sha(CONTENT[name]))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
+await test('killed after the archive was replaced, with newer ink here and a picture from sync in it: both are kept', async () => {
+  const a = await opened()
+  const recordFile = path.join(a.session.directory, 'session.json')
+  const newer = { ...CONTENT, [PICTURE]: new Uint8Array(randomBytes(9_000)) }
+  await makeArchive(a.file, newer, 'pdf')
+  await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
+  await a.sessions.markEdited(a.file)
+  // The kill comes right after the rename of the archive: nothing after it happened.
+  const rename = fsp.rename
+  let left = null
+  fsp.rename = async (from, to) => { await rename(from, to); if (to === a.file) { left = await fsp.readFile(recordFile); throw Object.assign(new Error('killed'), { code: 'EIO' }) } }
+  try { await a.sessions.pack(a.file).catch(() => {}) } finally { fsp.rename = rename }
+  await fsp.writeFile(recordFile, left)
+  await save(a.entry(FAMD), '{"v":1,"new":"later stroke"}')
+  await a.restart().recoverAll()
+  const after = await hashes(a.file)
+  assert.equal(after[FAMD], sha(utf8('{"v":1,"new":"later stroke"}')))
+  assert.equal(after[PICTURE], sha(newer[PICTURE]))
+  assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+})
+
 await test('the archive is synced to the disk before it is renamed over the note, and the folder after it', async () => {
   const a = await opened()
   const events = []
@@ -331,7 +429,8 @@ await test('the archive is synced to the disk before it is renamed over the note
     fsp.open = open
     fsp.rename = rename
   }
-  assert.deepEqual(events.slice(0, 3), ['sync temp', 'rename', 'sync folder'])
+  // First session.json says which archive is about to be written (other), then the archive itself.
+  assert.deepEqual(events.slice(0, 4), ['sync other', 'sync temp', 'rename', 'sync folder'])
 })
 
 rmSync(scratch, { recursive: true, force: true })

@@ -71,6 +71,8 @@ const mapTreeEntries = async (entries, absoluteOf) => {
   return result
 }
 
+const entryNameOf = (session, absolutePath) => path.relative(session.entriesDir, absolutePath).split(path.sep).join('/')
+
 class FanoteVault {
   /**
    * @param {object} options
@@ -247,9 +249,14 @@ class FanoteVault {
   async guardWrite(absolutePath, operation) {
     const owner = this.sessionForWorkPath(absolutePath)
     if (!owner) return operation()
-    const result = await owner.sessions.withLock(owner.session.archivePath, operation)
-    await owner.sessions.markEdited(owner.session.archivePath).catch(() => {})
-    return result
+    return owner.sessions.saveEntry(owner.session.archivePath, entryNameOf(owner.session, absolutePath), operation)
+  }
+
+  /** Runs the delete of a working-copy file, which is written down before the file goes (FanoteSessions.removeEntry). */
+  async guardRemove(absolutePath, operation) {
+    const owner = this.sessionForWorkPath(absolutePath)
+    if (!owner) return operation()
+    return owner.sessions.removeEntry(owner.session.archivePath, entryNameOf(owner.session, absolutePath), operation)
   }
 
   /**
