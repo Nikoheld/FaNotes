@@ -137,7 +137,7 @@ class FanoteSession internal constructor(
     internal val edits = java.util.concurrent.atomic.AtomicLong()
 
     /** The working copy as a vault: history snapshots go to the real vault (keyed by the legacy path), the rest stays here. */
-    val treeIo: VaultIo = SessionTreeIo(treeVault, vault) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
+    val treeIo: VaultIo = SessionTreeIo(treeVault, vault, ::touched) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
     val kind: FanoteKind get() = FanoteKind.of(meta.kind) ?: FanoteKind.PDF
     val readOnly: Boolean get() = meta.readOnly
 
@@ -150,6 +150,16 @@ class FanoteSession internal constructor(
     /** The store that edits the working copy. */
     val store: NoteStore = NoteStore(treeIo, onSaved = { onEdited(this) }, noteReadLimit = noteReadLimit, deviceName = deviceName)
 
+    /**
+     * The app wrote or removed [treePath]: its stamp goes, and session.json says so with the mark of the edit. At the
+     * next start a file that is missing or short although its stamp is there was lost in a power cut ([judgeLeftover]).
+     */
+    private fun touched(treePath: String) = synchronized(this) {
+        val changed = normalize(treePath)
+        val stem = fanoteStem(path).substringAfterLast('/')
+        meta = meta.copy(stamps = meta.stamps.filterKeys { legacyPathOf(it, folderOf(path), stem, meta.legacyExtension) != changed })
+    }
+
     /** A real file of the working copy (the extracted `document.pdf` for the renderer). */
     fun treeFile(treePath: String): File = treeVault.fileOf(treePath)
 
@@ -161,12 +171,17 @@ class FanoteSession internal constructor(
 private fun folderOf(path: String) = path.substringBeforeLast('/', "")
 
 /** The working copy's vault: `.fanotes/history/` goes to the real vault so snapshots outlive the session. */
-private class SessionTreeIo(private val tree: DirectoryVault, private val vault: VaultIo, private val open: () -> Unit) : VaultIo by tree {
+private class SessionTreeIo(
+    private val tree: DirectoryVault,
+    private val vault: VaultIo,
+    private val touched: (String) -> Unit,
+    private val open: () -> Unit,
+) : VaultIo by tree {
     private fun history(path: String) = normalize(path).startsWith(".fanotes/history/")
     override fun read(path: String) = if (history(path)) vault.read(path) else tree.read(path)
-    override fun write(path: String, bytes: ByteArray) = if (history(path)) vault.write(path, bytes) else { open(); tree.write(path, bytes) }
-    override fun delete(path: String) = if (history(path)) vault.delete(path) else { open(); tree.delete(path) }
-    override fun move(from: String, to: String) = if (history(from)) vault.move(from, to) else { open(); tree.move(from, to) }
+    override fun write(path: String, bytes: ByteArray) = if (history(path)) vault.write(path, bytes) else { open(); tree.write(path, bytes); touched(path) }
+    override fun delete(path: String) = if (history(path)) vault.delete(path) else { open(); tree.delete(path); touched(path) }
+    override fun move(from: String, to: String) = if (history(from)) vault.move(from, to) else { open(); tree.move(from, to); touched(from); touched(to) }
     override fun exists(path: String) = if (history(path)) vault.exists(path) else tree.exists(path)
     override fun mtime(path: String) = if (history(path)) vault.mtime(path) else tree.mtime(path)
     override fun size(path: String) = if (history(path)) vault.size(path) else tree.size(path)
@@ -305,6 +320,9 @@ class FanoteWorkspace(
             if (metaFile.isFile) {
                 val restored = runCatching { attach(normalized, dir, SessionMeta.parse(metaFile.readText())) }.getOrNull()
                 if (restored != null && restored.meta.path == normalized) {
+                    // A read-only copy holds nothing but what the archive shows.
+                    if (restored.readOnly && io.exists(normalized)) return reopen(restored)
+                    if (repairLeftover(restored) != null) return unpack(normalized)
                     if (!archiveChanged(restored)) return restored
                     if (!restored.dirty && !hasChangesLocked(restored)) return reopen(restored)
                     // Edits and the archive moved on: merge or keep both (7.5), then start from the result.
@@ -541,7 +559,7 @@ class FanoteWorkspace(
                 val dir = sessionDir(normalized)
                 val metaFile = File(dir, "session.json")
                 if (!metaFile.isFile) return FanotePackResult.Clean
-                attach(normalized, dir, SessionMeta.parse(metaFile.readText()))
+                attach(normalized, dir, SessionMeta.parse(metaFile.readText())).also { leftover -> repairLeftover(leftover)?.let { return it } }
             }
             return packLocked(session, force)
         }
@@ -564,9 +582,8 @@ class FanoteWorkspace(
         for (file in referencedWorksheets(texts, inVault)) {
             val target = session.treeVault.fileOf(file)
             if (target.exists()) continue
-            target.parentFile.mkdirs()
-            val input = io.openInput(file) ?: continue
-            input.use { stream -> FileOutputStream(target).use { stream.copyTo(it) } }
+            // Whole or not at all: a file cut off here would be packed as the picture.
+            io.openInput(file)?.use { session.treeVault.writeStream(file, it, Long.MAX_VALUE) }
         }
     }
 
@@ -936,7 +953,7 @@ class FanoteWorkspace(
             try {
                 synchronized(lockOf(meta.path)) {
                     val session = attach(meta.path, dir, meta)
-                    val result = if (session.readOnly) FanotePackResult.Clean else packLocked(session, force = true)
+                    val result = if (session.readOnly) FanotePackResult.Clean else repairLeftover(session) ?: packLocked(session, force = true)
                     results[meta.path] = result
                     sessions[meta.path]?.let { if (!it.dirty && (result !is FanotePackResult.ReadOnly || !hasChangesLocked(it))) discard(it) }
                     sessions.remove(meta.path)
@@ -947,6 +964,70 @@ class FanoteWorkspace(
             }
         }
         return results
+    }
+
+    /**
+     * A working copy left on disk: files a power cut emptied, shortened, zeroed or dropped ([judgeLeftover]) are taken
+     * from the archive again, so they are never packed as edits. An entry that changed in a way neither a save nor a
+     * power cut explains goes into a conflict copy; the archive stays. Returns what became of the session when it is
+     * gone afterwards, or null when it can be used.
+     */
+    private fun repairLeftover(session: FanoteSession): FanotePackResult? {
+        if (session.readOnly) return null
+        var archive: FanoteArchive? = null
+        try {
+            val meta = session.meta
+            val files = treeEntries(session)
+            val suspects = (meta.baseHashes.keys + files.keys).filter { files[it]?.let(::fileSha256) != meta.baseHashes[it] }
+            if (suspects.isEmpty()) return null
+            val gone = !io.exists(session.path)
+            fun opened() = archive ?: if (gone) null else openArchive(session.path).also { archive = it }
+            val verdicts = suspects.associateWith { name ->
+                judgeLeftover(name, files[name], meta.stamps[name]) {
+                    opened()?.takeIf { it.has(name) && it.sha256Of(name) == meta.baseHashes[name] }?.let { it.openStored(name) ?: it.read(name).inputStream() }
+                }
+            }
+            val lost = verdicts.filterValues { it == LeftoverVerdict.LOST }.keys
+            if (lost.isNotEmpty() && gone) {
+                // The note was removed elsewhere. Without edits there is nothing to keep; with edits the working copy
+                // stays for another start, because the note could only be written back with blank parts.
+                if (meta.dirty || lost.size < verdicts.size) throw IllegalStateException("Parts of the working copy were lost in a power cut and the note is gone")
+                discard(session)
+                return FanotePackResult.Clean
+            }
+            for (name in lost) takeFromArchive(session, opened()!!, name)
+            if (lost.isNotEmpty()) options.onProblem(session.path, IllegalStateException("${lost.size} parts of the working copy were lost in a power cut and taken from the note again"))
+            if (gone || !(writable || meta.dirty) || LeftoverVerdict.UNCLEAR !in verdicts.values) return null
+            val now = treeEntries(session)
+            val copy = freeConflictCopy(session.path)
+            writeArchive(session, copy, now.mapValues { streamOf(it.value) }, now.mapValues { fileSha256(it.value) })
+            options.onPacked(copy)
+            discard(session)
+            return FanotePackResult.Conflict(copy)
+        } catch (error: Throwable) {
+            sessions.remove(session.path)
+            throw error
+        } finally {
+            archive?.close()
+        }
+    }
+
+    /** Puts [name] of [archive] into the working copy, or removes it there when the archive has none. */
+    private fun takeFromArchive(session: FanoteSession, archive: FanoteArchive, name: String) {
+        val legacy = legacyPathOf(name, folderOf(session.path), fanoteStem(session.path).substringAfterLast('/'), session.meta.legacyExtension)
+        val target = if (legacy != null) session.treeVault.fileOf(legacy) else File(session.dir, "extra/$name")
+        if (!archive.has(name)) {
+            target.delete()
+            return
+        }
+        // Not beside the target: a long note name plus a suffix passes the 255-byte name limit.
+        val temp = File(session.dir, "repair.tmp")
+        FileOutputStream(temp).use { out ->
+            archive.copyTo(name, out)
+            out.fd.sync()
+        }
+        target.parentFile.mkdirs()
+        java.nio.file.Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 
     private fun hasChangesLocked(session: FanoteSession): Boolean = stampTree(session).first != session.meta.baseHashes
