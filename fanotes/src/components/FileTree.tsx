@@ -57,6 +57,7 @@ import {
   Share2,
   Trash2,
   X,
+  SquareArrowOutUpRight,
 } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { VaultEntry } from '../types'
@@ -66,6 +67,7 @@ import { compareTreeEntries, entryRecency } from '../lib/treeRecency.mjs'
 import { keepRowsInPlace, markNoteOpenOrigin, revealRowInList, takeNoteOpenOrigin } from '../lib/sidebarCalm'
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
+import { canPopOut } from '../lib/notePopout'
 
 type MaybePromise<T = void> = T | Promise<T>
 
@@ -79,6 +81,8 @@ export type FileTreeProps = {
   onOpen: (relativePath: string) => MaybePromise<unknown>
   /** Shift+click, Shift+Enter or the context menu open a note in the second pane. */
   onOpenInSplit?: (relativePath: string) => MaybePromise<unknown>
+  /** Shows a note or PDF in a window of its own (desktop). */
+  onPopOut?: (relativePath: string) => MaybePromise<unknown>
   /** Remember expanded folders under this key (per vault). */
   expansionStorageKey?: string
   onCreateNote: (parentPath?: string) => MaybePromise
@@ -211,7 +215,10 @@ function revealTreeRow(row: HTMLElement | null | undefined, smooth = false) {
   revealRowInList(row, !smooth)
 }
 
-function displayName(entry: VaultEntry) {
+function displayName(entry: VaultEntry): string {
+  // An old file that could not be converted beside the note of the same name: two entries, told apart in words.
+  if (entry.besideOldFile) return entry.name.replace(/\.fanote$/iu, '')
+  if (entry.oldFile) return uiFormat('{p1} (alte Datei)', '{p1} (old file)', { p1: displayName({ ...entry, oldFile: undefined }) })
   return entry.kind === 'file' && /\.(md|markdown|famd|pdf|story)$/i.test(entry.name)
     ? entry.name.replace(/\.(md|markdown|famd|pdf|story)$/i, '')
     : entry.name
@@ -341,7 +348,7 @@ type TreeRowProps = {
 /** The fields a row draws; children, sizes and times do not matter to it. */
 const sameRowEntry = (left: VaultEntry, right: VaultEntry) => left === right || (
   left.relativePath === right.relativePath && left.name === right.name && left.kind === right.kind
-  && left.color === right.color && left.locations?.length === right.locations?.length
+  && left.color === right.color && left.oldFile === right.oldFile && left.besideOldFile === right.besideOldFile && left.locations?.length === right.locations?.length
 )
 
 /**
@@ -468,6 +475,7 @@ export const FileTree = memo(function FileTree({
   splitPath = null,
   onOpen,
   onOpenInSplit,
+  onPopOut,
   expansionStorageKey,
   onCreateNote,
   onCreateFolder,
@@ -1662,6 +1670,20 @@ export const FileTree = memo(function FileTree({
                 <Columns2 aria-hidden="true" size={15} />
                 Rechts öffnen
               </button>
+              {onPopOut && canPopOut(contextMenu.entry.relativePath) && (
+                <button
+                  onClick={() => {
+                    const path = contextMenu.entry.relativePath
+                    setContextMenu(null)
+                    void Promise.resolve(onPopOut(path))
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <SquareArrowOutUpRight aria-hidden="true" size={15} />
+                  In eigenem Fenster öffnen
+                </button>
+              )}
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}

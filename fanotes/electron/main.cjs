@@ -78,6 +78,7 @@ const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
+const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
@@ -93,6 +94,7 @@ const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
 const shellState = require('./shell-state.cjs')
+const { createNotePopouts } = require('./note-popouts.cjs')
 const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
@@ -185,6 +187,7 @@ const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
 const { createSchoolBridge } = require('./school-notify.cjs')
 const { newNoteAsArchiveFor, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
+const { registerFanoteImportIpc } = require('./fanote-import.cjs')
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'fanotes-model',
@@ -2389,6 +2392,7 @@ function folderLocationStoreNow() {
 // Notices files added, changed or removed from outside FaNotes (Explorer, other
 // programs, other sync tools) in the vault and its linked folder locations.
 let vaultWatcher = null
+const importerFiles = createImporterFiles()
 /** Latest watcher walk (with colors). Reusable once, for the getTree call that follows a change event,
  * and never across one of our own vault mutations (structure generation). */
 const treeScanCache = createTreeScanCache()
@@ -2452,7 +2456,9 @@ function ensureVaultWatch(root) {
       void (fanoteVaultInstance ? fanoteVaultInstance.checkArchives(root) : Promise.resolve()).catch(() => {})
         .then(() => fanoteLogicalChange(root, payload))
         .then((logical) => {
-          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.vaultChanged, logical)
+          // New files the import of old notes wrote are not "from outside"; the sidebar must not announce them.
+          const imported = importerFiles.among(root, truncated ? null : logical.added)
+          if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.vaultChanged, imported.length ? { ...logical, imported } : logical)
         })
     },
   })
@@ -3710,6 +3716,21 @@ async function relocateNoteWithCompanions(root, oldRelativePath, nextRelativePat
   }
 }
 
+/**
+ * The import gave a note another name: its history and its colour follow. Only the files in `moves`: unlike after a
+ * rename, the `.famd` of the same name can belong to the note beside it.
+ */
+async function followImportedNote(root, moves) {
+  const { relocateNoteHistory } = require('./note-history.cjs')
+  for (const { from, to } of moves) await relocateNoteHistory(root, from, to)
+  if (root !== currentVaultPath) return
+  try {
+    await mutateFileColors(root, currentVaultGeneration, (colors) => moves.map(({ from, to }) => retargetColorEntries(colors, from, to)).some(Boolean))
+  } catch (error) {
+    console.warn('Dokumentfarben konnten nach der Übernahme nicht verschoben werden:', error?.message ?? error)
+  }
+}
+
 /** Version history follows a renamed or moved note (and its `.famd`/prose companions) or every note of a folder. */
 async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDirectory) {
   try {
@@ -3866,7 +3887,9 @@ function cleanCachedTreeEntries(candidate, parentPath = '', depth = 0, state = {
         const stem = extension === 'fanote' ? expectedPath : expectedPath.slice(0, expectedPath.length - extension.length - 1)
         if (entry.archivePath !== (extension === 'fanote' ? expectedPath : `${stem}.fanote`)) throw new Error('Der Dateibaum-Cache enthält einen ungültigen Notizpfad.')
         cleaned.archivePath = entry.archivePath
+        if (extension === 'fanote' && entry.besideOldFile === true) cleaned.besideOldFile = true
       }
+      if (entry.oldFile === true && !cleaned.archivePath) cleaned.oldFile = true
       if (typeof entry.color === 'string' && /^#[\da-f]{6}$/i.test(entry.color)) cleaned.color = entry.color.toLowerCase()
       if (entry.modifiedAt !== undefined) {
         if (typeof entry.modifiedAt !== 'string' || !Number.isFinite(Date.parse(entry.modifiedAt))) {
@@ -4724,7 +4747,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$)/
+const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -4742,8 +4765,10 @@ function savesNoteLayer(channel, args) {
   // Without changes it only reads the boxes.
   return channel !== IPC.mergeNoteTextFields || Boolean(args[1]?.upserts?.length || args[1]?.deletes?.length)
 }
-function noteLayerSaved() {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.noteLayerSaved)
+/** `target`: the save's first argument; names the note unless a worksheet was saved. */
+function noteLayerSaved(target) {
+  const notePath = typeof target === 'string' ? target : target?.noteRelativePath
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.noteLayerSaved, typeof notePath === 'string' ? notePath : undefined)
 }
 
 function handle(channel, listener) {
@@ -4759,7 +4784,7 @@ function handle(channel, listener) {
       const result = await listener(event, ...args)
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
-      if (savesNoteLayer(channel, args)) noteLayerSaved()
+      if (savesNoteLayer(channel, args)) noteLayerSaved(args[0])
       else if (channel === IPC.writeFile) lastTextSaveAt = Date.now()
       return result
     } catch (error) {
@@ -8762,6 +8787,9 @@ function registerIpcHandlers() {
       },
       log: (message, detail) => console.warn(`FaNotes: ${message}`, detail ? JSON.stringify(detail) : ''),
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
+      isCurrentVault: (root) => root === currentVaultPath,
+      onWriting: (root, paths) => importerFiles.add(root, paths),
+      onRenamed: (root, moves) => followImportedNote(root, moves),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
       appVersion: app.getVersion(),
@@ -8773,6 +8801,7 @@ function registerIpcHandlers() {
       },
     },
   })
+  registerFanoteImportIpc({ handle, host: fanoteConverter.host })
   handle(IPC.tabletDetect, async () => ({ names: await require('./tablet-detect.cjs').detectTabletNames() }))
   // Settings > Anzeigesystem: X11 or native Wayland (electron/display-mode.cjs). The choice applies at the next start.
   const displayModeSnapshot = () => {
@@ -8873,6 +8902,7 @@ function registerIpcHandlers() {
   })
 
   registerUnsavedHandlers()
+  notePopouts().register(handle)
   // `kept`: the user leaves unsaved work behind (it is in the store); otherwise everything is on disk.
   ipcMain.on(IPC.confirmClose, (event, options) => {
     if (!isTrustedIpcSender(event)) return
@@ -9192,10 +9222,11 @@ async function createWindow() {
   mainWindow.webContents.once('dom-ready', revealWindow)
   mainWindow.on('focus', () => vaultWatcher?.nudge())
   // No periodic rescans while the window is hidden or minimized; showing it rescans at once.
-  mainWindow.on('minimize', () => vaultWatcher?.setActive(false))
-  mainWindow.on('hide', () => vaultWatcher?.setActive(false))
-  mainWindow.on('restore', () => vaultWatcher?.setActive(true))
-  mainWindow.on('show', () => vaultWatcher?.setActive(true))
+  // A note in its own window counts as a visible window: it shows outside changes too.
+  mainWindow.on('minimize', followVisibility)
+  mainWindow.on('hide', followVisibility)
+  mainWindow.on('restore', followVisibility)
+  mainWindow.on('show', followVisibility)
   mainWindow.webContents.on('did-fail-load', revealWindow)
 
   mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault())
@@ -9284,6 +9315,7 @@ async function createWindow() {
   mainWindow.on('closed', () => {
     invalidateCloseWarningState()
     closeSubjectBookPopoutWindow({ saved: true })
+    notePopoutsInstance?.closeAll()
     ocrIndexHost?.close()
     mainWindow = null
     if (quitRequested) app.quit()
@@ -9304,6 +9336,45 @@ async function createWindow() {
       if (!mainWindow || mainWindow.isDestroyed()) throw error
     }
   }
+}
+
+/** The vault watcher runs while the main window or a note's own window can be seen. */
+function followVisibility() {
+  const seen = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized())
+  vaultWatcher?.setActive(seen || Boolean(notePopoutsInstance?.anyVisible()))
+}
+
+// Notes and PDFs in windows of their own (note-popouts.cjs). They never write: the main window owns every note.
+let notePopoutsInstance = null
+function notePopouts() {
+  notePopoutsInstance ??= createNotePopouts({
+    BrowserWindow,
+    screen: require('electron').screen,
+    stateFile: path.join(app.getPath('userData'), 'note-windows.json'),
+    preload: path.join(__dirname, 'preload.cjs'),
+    devTools: () => Boolean(trustedDevUrl()),
+    pageUrl: () => trustedDevUrl() || pathToFileURL(rendererFilePath()).href,
+    mainWindow: () => mainWindow,
+    vaultPath: () => currentVaultPath,
+    busyClosing: () => allowWindowClose || sessionEnding || writeCapture.armed(),
+    frameOptions: linuxWindowFrameOptions,
+    background: () => windowBackgroundForTheme(shellTheme),
+    zoomFactor: () => shellState.sanitizeZoomFactor(shellStateCache.uiZoom),
+    canPlaceWindows: !(process.platform === 'linux' && app.commandLine.getSwitchValue('ozone-platform') === 'wayland'),
+    prepare: (win) => {
+      if (tilingSession) applyTilingPageLayout(win)
+      forwardLockedSheetZoom(win.webContents)
+      win.webContents.on('will-attach-webview', (event) => event.preventDefault())
+      win.webContents.on('will-navigate', (event, navigationUrl) => { if (navigationUrl !== win.webContents.getURL()) event.preventDefault() })
+      win.webContents.setWindowOpenHandler(({ url }) => {
+        void openExternalSafely(url).catch(() => {})
+        return { action: 'deny' }
+      })
+    },
+    writeFile: writeFileAtomicSync,
+    visibilityChanged: followVisibility,
+  })
+  return notePopoutsInstance
 }
 
 let pendingShareOpenId = ''

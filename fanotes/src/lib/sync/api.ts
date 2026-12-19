@@ -15,7 +15,7 @@ const MIN_BYTES_PER_SECOND = 32 * 1024
 
 export type SyncApiOptions = { /** Base timeout of every request (tests shorten it). */ timeoutMs?: number }
 
-type RequestOptions = RequestInit & { session?: SyncSession | null; retry?: boolean; /** Bytes this request sends or is expected to receive; each adds time to the base timeout. */ transferBytes?: number }
+type RequestOptions = RequestInit & { session?: SyncSession | null; retry?: boolean; /** Bytes this request sends or is expected to receive; each adds time to the base timeout. */ transferBytes?: number; /** Instead of the base timeout, for a caller that cannot wait that long. */ timeoutMs?: number }
 
 export type SyncSession = { accountId: string; deviceId: string; token: string; expiresAt: string; email: string; username?: string | null; credential?: SyncCredential }
 
@@ -251,7 +251,7 @@ export class SyncApi {
    * for good. `extend` gives a download more time once its size is known.
    */
   private async exchange<T>(path: string, init: RequestOptions, read: (response: Response, extend: (bytes: number) => void) => Promise<T>): Promise<T> {
-    const { session, retry, transferBytes, ...fetchInit } = init
+    const { session, retry, transferBytes, timeoutMs, ...fetchInit } = init
     const headers = new Headers(fetchInit.headers)
     // The desktop app translates the server's German messages itself, in the language of its own UI. Without this the
     // server follows the system locale and mixes languages (word-level fallback) for messages it has no catalog entry for.
@@ -277,7 +277,7 @@ export class SyncApi {
         if (timer !== null) clearTimeout(timer)
         timer = setTimeout(() => { timedOut = true; controller.abort() }, ms)
       }
-      arm(this.timeoutFor(transferBytes ?? 0))
+      arm(timeoutMs ?? this.timeoutFor(transferBytes ?? 0))
       this.inFlight.add(controller)
       const failure = (error: unknown) => {
         const aborted = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')
@@ -372,8 +372,8 @@ export class SyncApi {
     return this.json<{ username: string; publicKey: string }>('/users/lookup', this.post('/users/lookup', { username }, session))
   }
 
-  listShares(session: SyncSession) {
-    return this.json<{ incoming: UserShareIncoming[]; outgoing: UserShareOutgoing[]; blocked: Array<{ username: string }> }>('/shares', { session })
+  listShares(session: SyncSession, options: { timeoutMs?: number } = {}) {
+    return this.json<{ incoming: UserShareIncoming[]; outgoing: UserShareOutgoing[]; blocked: Array<{ username: string }> }>('/shares', { session, ...options })
   }
 
   createShare(session: SyncSession, body: { recipient: string; kind: 'note' | 'folder'; permission: SharePermission; keyWrap: ShareKeyWrap; ownerKeyWrap: ShareKeyWrap; nameEnc: { iv: string; data: string } }) {

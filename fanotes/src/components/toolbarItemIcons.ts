@@ -4,7 +4,7 @@ import {
   Archive, Bold, BookOpen, Bot, Braces, Brush, CalendarDays, ChartSpline, Calculator, Clock, ClipboardCopy, Code, Columns2, Compass, Crosshair, Diameter,
   Download, Eraser, Files, FileText, FileUp, FolderOpen, Hand, Heading, Highlighter, History, Italic, Lasso, LayoutGrid, Link2, List, ListChecks, ListCollapse,
   ListOrdered, ListTree, Maximize, Maximize2, Minus, MoveHorizontal, PaintBucket, PanelLeft, PanelRightOpen, PenLine, Pilcrow, Quote, Ruler, RotateCw,
-  ScanSearch, Search, Shapes, Sigma, SquareSplitHorizontal, Sparkles, Strikethrough, Subscript, Superscript, Table, Tag, Triangle, Type, Underline, SquareDashed,
+  ScanSearch, Search, Shapes, Sigma, SquareArrowOutUpRight, SquareSplitHorizontal, Sparkles, Strikethrough, Subscript, Superscript, Table, Tag, Triangle, Type, Underline, SquareDashed,
   type LucideIcon,
 } from 'lucide-react'
 import type { ToolbarSurfaceId } from '../lib/toolbar/registry'
@@ -18,7 +18,7 @@ const ICONS: Record<ToolbarSurfaceId, Record<string, LucideIcon>> = {
   main: {
     paper: FileText, tags: Tag, book: BookOpen, backup: Archive, linkStyles: Link2, linkPlace: Link2, textField: Type, importSheet: FileUp, ai: Bot,
     fullscreen: Maximize, focusMode: Maximize2, outline: PanelRightOpen, insertDate: CalendarDays, insertDateTime: Clock, insertPdf: FileUp,
-    toggleTask: ListChecks, duplicate: Files, wikiLink: Link2, export: Download, history: History, split: Columns2, reveal: FolderOpen,
+    toggleTask: ListChecks, duplicate: Files, wikiLink: Link2, export: Download, history: History, split: Columns2, popOut: SquareArrowOutUpRight, reveal: FolderOpen,
   },
   ink: {
     write: PenLine, draw: Brush, fill: PaintBucket, eraser: Eraser, lasso: Lasso, figures: Shapes, ruler: Ruler, textToHandwriting: Type,
