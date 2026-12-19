@@ -44,6 +44,8 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         fun unitToCanvasY(y: Double): Float
         /** Screen pixels of the view to sheet page units, the sheet rotation undone. */
         fun screenToUnit(x: Float, y: Float): PointF
+        /** Where the page is dark; null while it is not drawn yet. */
+        fun pageTones(page: Int): ch.fasrv.fanotes.desk.PdfPageTones?
         fun selectionView(): View
         fun density(): Float
         fun accent(): Int
@@ -79,7 +81,19 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         val height: Float,
         val paints: List<Pair<PdfMarkRange, List<RectF>>>,
         val words: List<Pair<IntRange, RectF>>,
-    )
+    ) {
+        private var looksFor: ch.fasrv.fanotes.desk.PdfPageTones? = null
+        private var looks: List<List<ch.fasrv.fanotes.desk.PdfMarkLook>>? = null
+
+        /** The look of every box of [paints], worked out once for the page as it was read. */
+        fun looks(tones: ch.fasrv.fanotes.desk.PdfPageTones?): List<List<ch.fasrv.fanotes.desk.PdfMarkLook>> {
+            looks?.takeIf { looksFor === tones }?.let { return it }
+            val w = width.coerceAtLeast(1f).toDouble()
+            val h = height.coerceAtLeast(1f).toDouble()
+            return paints.map { (_, rects) -> rects.map { ch.fasrv.fanotes.desk.pdfMarkLook(tones, it.left / w, it.top / h, it.right / w, it.bottom / h) } }
+                .also { looks = it; looksFor = tones }
+        }
+    }
 
     private val geometry = HashMap<Int, PageGeometry>()
     private val pending = HashSet<Int>()
@@ -96,13 +110,18 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
     private enum class Drag { NONE, NEW, START, END }
 
-    /** Fill and line paint per stored colour; no colour is the original yellow. */
-    private val tints = HashMap<String, Pair<Paint, Paint>>()
+    private class Tint(val onLight: Paint, val onDark: Paint, val line: Paint)
 
-    private fun tintOf(color: String?): Pair<Paint, Paint> = tints.getOrPut(ch.fasrv.fanotes.desk.cleanMarkColor(color).orEmpty()) {
-        val hex = ch.fasrv.fanotes.desk.cleanMarkColor(color) ?: return@getOrPut markerPaint(Color.rgb(255, 214, 90), MARK_STRENGTH) to markerPaint(Color.parseColor("#C48A12"))
-        val base = Color.parseColor(hex)
-        markerPaint(base, MARK_STRENGTH) to markerPaint(Color.rgb(Color.red(base) * 7 / 10, Color.green(base) * 7 / 10, Color.blue(base) * 7 / 10))
+    /** Paints per stored colour; no colour is the original yellow. */
+    private val tints = HashMap<String, Tint>()
+
+    private fun tintOf(color: String?): Tint = tints.getOrPut(ch.fasrv.fanotes.desk.cleanMarkColor(color).orEmpty()) {
+        val base = ch.fasrv.fanotes.desk.cleanMarkColor(color)?.let(Color::parseColor)
+        val fill = base ?: Color.rgb(255, 214, 90)
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = base?.let { Color.rgb(Color.red(it) * 7 / 10, Color.green(it) * 7 / 10, Color.blue(it) * 7 / 10) } ?: Color.parseColor("#C48A12")
+        }
+        Tint(markerPaint(fill, ch.fasrv.fanotes.desk.PdfMarkLook.ON_LIGHT), markerPaint(fill, ch.fasrv.fanotes.desk.PdfMarkLook.ON_DARK), line)
     }
     private val selectFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -252,16 +271,13 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
             geo ?: continue
             val size = geo.width to geo.height
             val stroke = max(1f, host.density())
-            for ((range, rects) in geo.paints) {
-                val (fill, line) = tintOf(range.color)
-                for (rect in rects) {
+            val looks = geo.looks(host.pageTones(frame.page))
+            geo.paints.forEachIndexed { index, (range, rects) ->
+                val tint = tintOf(range.color)
+                rects.forEachIndexed { at, rect ->
                     val box = canvasRect(frame, size, rect)
-                    if (range.kind == "underline") {
-                        canvas.drawRect(box.left, box.bottom - stroke * 2f, box.right, box.bottom, line)
-                    } else {
-                        canvas.drawRect(box, fill)
-                        canvas.drawRect(box.left, box.bottom - stroke, box.right, box.bottom, line)
-                    }
+                    if (range.kind == "underline") canvas.drawRect(box.left, box.bottom - stroke * 2f, box.right, box.bottom, tint.line)
+                    else canvas.drawRect(box, if (looks[index][at] == ch.fasrv.fanotes.desk.PdfMarkLook.ON_DARK) tint.onDark else tint.onLight)
                 }
             }
         }
@@ -621,7 +637,6 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
         private const val ACTION_COLOR = 5
         private const val ACTION_PICK_COLOR = 100
         private val COLOR_NAMES = listOf("Gelb", "Orange", "Hellgrün", "Hellblau", "Pink")
-        private const val MARK_STRENGTH = 140f / 255f
         private const val HANDLE_DP = 9f
         private const val HANDLE_HIT_DP = 28f
         private const val HOLD_SLOP_DP = 12f
@@ -633,11 +648,13 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 }
 
 /**
- * Paint of a text marker: it darkens what is below instead of covering it, so white paper takes the colour and black
- * letters stay black. [strength] is how much of [color] white paper takes.
+ * Paint of a text marker. On light paper it darkens what is below instead of covering it, so white paper takes the
+ * colour and black letters stay black; on dark paper it lightens, so white letters stay white.
  */
-internal fun markerPaint(color: Int, strength: Float = 1f): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    fun channel(value: Int) = (255 - (255 - value) * strength).roundToInt()
+internal fun markerPaint(color: Int, look: ch.fasrv.fanotes.desk.PdfMarkLook): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val light = look == ch.fasrv.fanotes.desk.PdfMarkLook.ON_LIGHT
+    // Opaque: the strength is in the colour, mixed with white (multiply) or black (screen), which change nothing.
+    fun channel(value: Int) = (if (light) 255 - (255 - value) * look.alpha else value * look.alpha).roundToInt()
     this.color = Color.rgb(channel(Color.red(color)), channel(Color.green(color)), channel(Color.blue(color)))
-    blendMode = android.graphics.BlendMode.MULTIPLY
+    blendMode = if (light) android.graphics.BlendMode.MULTIPLY else android.graphics.BlendMode.SCREEN
 }
