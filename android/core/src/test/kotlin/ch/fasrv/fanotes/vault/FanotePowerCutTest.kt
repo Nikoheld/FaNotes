@@ -249,8 +249,6 @@ class FanotePowerCutTest {
         )
         val failures = ArrayList<String>()
         for ((what, change) in saves) for (kill in listOf("before the mark", "after the mark", "before the next mark", "before the record of a pack", "after a pack")) {
-            // Deleted and killed before anything says so: the file could as well be lost, so it comes back.
-            if (kill == "before the mark" && null in change.values) continue
             check("$what, $kill", failures) {
                 val first = fixture()
                 val original = first.entries(note)
@@ -270,6 +268,8 @@ class FanotePowerCutTest {
                     Thread.sleep(5)
                 }
                 save(change)
+                // A removal writes the record itself, before the file goes; nothing else has to follow.
+                if (null in change.values) left = record.readBytes()
                 if (kill != "before the mark" && kill != "before the next mark") {
                     first.workspace.markEdited(session)
                     left = record.readBytes()
@@ -286,6 +286,20 @@ class FanotePowerCutTest {
             }
         }
         assertEquals(emptyList(), failures)
+    }
+
+    @Test
+    fun aRemovalIsWrittenDownBeforeTheFileGoes() {
+        val first = fixture()
+        first.workspace.open(note)
+        val session = assertNotNull(first.workspace.sessionIfOpen(note))
+        // The editor's own way: the worksheet is deleted through the store of the working copy, with no save after it.
+        session.store.deleteWorksheet(FanoteTestVault.WORKSHEET_ID)
+        val second = restart(first)
+        second.workspace.recover()
+        assertFalse(picture in second.entries(note))
+        assertEquals(setOf(note, text), second.notes())
+        assertEquals(0, second.work.listFiles()!!.size)
     }
 
     @Test
