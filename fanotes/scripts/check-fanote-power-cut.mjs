@@ -533,6 +533,86 @@ await test('the archive is synced to the disk before it is renamed over the note
   assert.deepEqual(events.slice(0, 4), ['sync other', 'sync temp', 'rename', 'sync folder'])
 })
 
+// ---- session.json of the versions before the stamps (up to 2026.12.2-beta.4) ------------------------------------
+/** Leaves session.json as those versions wrote it: `files` is the last file state they noticed. */
+const asOlderVersion = async (a, change = () => {}) => {
+  const record = await recordOf(a)
+  delete record.unpacked
+  delete record.pending
+  change(record)
+  await fsp.writeFile(path.join(a.session.directory, 'session.json'), JSON.stringify(record))
+}
+const stateOf = (info) => ({ size: info.size, mtimeMs: info.mtimeMs, ino: info.ino })
+
+for (const how of Object.keys(DAMAGE)) {
+  for (const part of PARTS) {
+    // A missing part could as well have been removed: that version wrote a removal down later, or never.
+    const back = how !== 'missing' || part === PDF
+    await test(`older session.json, ${part} ${how}: ${back ? 'the part comes back' : 'taken as removed'}, the edit is saved`, async () => {
+      const a = await opened()
+      const edited = part === FAMD ? SIDE : FAMD
+      const change = utf8('{"v":1,"new":"stroke"}')
+      await save(a.entry(edited), change)
+      await a.sessions.markEdited(a.file)
+      await asOlderVersion(a)
+      await damage(a.entry(part), how)
+      await a.restart().recoverAll()
+      const after = await hashes(a.file)
+      const expected = { ...CONTENT, [edited]: change }
+      if (!back) delete expected[part]
+      for (const name of PARTS) assert.equal(after[name], expected[name] && sha(expected[name]), name)
+      assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+      assert.deepEqual(await fsp.readdir(a.work), [])
+    })
+  }
+}
+const ZEROED = Uint8Array.from(CONTENT[PICTURE])
+ZEROED.fill(0, 4096, 8192)
+/** Edits that look like damage; `when` is the time of the save, as the clock showed it. */
+const LIKE_DAMAGE = { 'the end of the text deleted': [MD, utf8(LONG_TEXT.slice(0, 5_000))], 'a picture with a block of zeros': [PICTURE, ZEROED], 'the text emptied': [MD, utf8('')] }
+for (const [what, [name, data]] of Object.entries(LIKE_DAMAGE)) {
+  for (const when of ['now', 'an hour back', 'a second back']) {
+    for (const recorded of [true, false]) {
+      await test(`older session.json, ${what}, clock ${when}, ${recorded ? 'written down' : 'killed before that'}: the edit is kept`, async () => {
+        const a = await opened({ [MD]: utf8(LONG_TEXT), [PICTURE]: CONTENT[PICTURE] }, 'markdown')
+        const target = a.entry(name)
+        const unpacked = await fsp.stat(target)
+        // File times move in steps of up to 10 ms.
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        await save(target, data)
+        const back = { now: 0, 'an hour back': 3_600_000, 'a second back': 1_000 }[when]
+        if (back) await fsp.utimes(target, (unpacked.mtimeMs - back) / 1000, (unpacked.mtimeMs - back) / 1000)
+        const info = await fsp.stat(target)
+        await a.sessions.markEdited(a.file)
+        // Not written down: the old state stands, and the file system gave the same inode again.
+        await asOlderVersion(a, (record) => { record.fileState[name] = recorded ? stateOf(info) : { ...stateOf(unpacked), ino: info.ino } })
+        await a.restart().recoverAll()
+        assert.equal((await hashes(a.file))[name], sha(data))
+        assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
+      })
+    }
+  }
+}
+
+// File times in whole seconds, the inode used again: two saves in the second in which the note was opened. The first one,
+// as long as the original, is written down; the second one is the text without its end. It looks like a cut off file.
+await test('older session.json, whole seconds, two saves in the second of the opening: the shortened text is kept', async () => {
+  const a = await opened({ [MD]: utf8(LONG_TEXT) }, 'markdown')
+  const target = a.entry(MD)
+  const second = Math.floor((await fsp.stat(target)).mtimeMs / 1000)
+  const short = utf8(LONG_TEXT.slice(0, 5_000))
+  await save(target, short)
+  await fsp.utimes(target, second, second)
+  const info = await fsp.stat(target)
+  await a.sessions.markEdited(a.file)
+  await asOlderVersion(a, (record) => { record.fileState[MD] = { size: utf8(LONG_TEXT).length, mtimeMs: second * 1000, ino: info.ino } })
+  await a.restart().recoverAll()
+  const kept = []
+  for (const note of await notes(a.vault)) kept.push((await hashes(path.join(a.vault, note)))[MD])
+  assert.ok(kept.includes(sha(short)), 'the edit is in a note')
+  assert.ok(kept.includes(sha(utf8(LONG_TEXT))), 'and the version before it as well')
+})
+
 rmSync(scratch, { recursive: true, force: true })
 for (const [state, name, error] of results) if (state === 'FAIL' || process.argv.includes('--verbose')) console.log(`${state} ${name}${error ? `\n     ${String(error.message).split('\n')[0]}` : ''}`)
 const failed = results.filter(([state]) => state === 'FAIL').length

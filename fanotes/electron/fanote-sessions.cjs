@@ -27,12 +27,14 @@ const store = require('./fanote-store.cjs')
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
 const { famdLogicalText } = require('./famd.cjs')
-const { judgeEntry, replacedSince } = require('./fanote-damage.cjs')
+const { judgeEntry, judgeOlderEntry, replacedSince } = require('./fanote-damage.cjs')
 
 const { core } = store
 const zipPool = require('./fanote-zip-pool.cjs')
 
 const SESSION_VERSION = 1
+// What the archive writer demands per kind (fanote-core): a note without it cannot be packed, so nobody removed it.
+const REQUIRED_ENTRIES = Object.freeze({ markdown: [ENTRY.noteMd], famd: [ENTRY.noteFamd], pdf: [ENTRY.documentPdf], story: [ENTRY.storyJson] })
 const BASE_MAX_BYTES = 8 * 1024 * 1024
 const LARGE_STORED_BYTES = 32 * 1024 * 1024
 
@@ -156,10 +158,10 @@ const writeNewFile = async (target, data, { sync = false } = {}) => {
   }
 }
 
-/** Puts `data` at `target` through a synced temp file: a crash or a power cut leaves the old file or the new one. */
-/** The same for a file of the running app, where no power cut can have changed its size. */
+/** replacedSince for a file of the running app, where no power cut can have changed its size. */
 const writtenSince = (stamp, file) => !file || file.size !== stamp.size || replacedSince(stamp, file)
 
+/** Puts `data` at `target` through a synced temp file: a crash or a power cut leaves the old file or the new one. */
 const writeDurable = async (target, data) => {
   const temporary = path.join(path.dirname(target), ownTempName())
   try {
@@ -281,6 +283,9 @@ class FanoteSessions {
     this.sessions = new Map()
     this.locks = new Map()
     this.tickStuck = new Set()
+    /** The session whose preview is being rendered (one at a time), and that work. */
+    this.previewOf = null
+    this.previewWork = null
     this.staging = new Set()
     this.timer = null
     this.stopped = false
@@ -1319,11 +1324,13 @@ class FanoteSessions {
     }
     state.clean += 1
     const stale = session.manifest.previewSource !== session.manifest.contentHash
-    if (stale && this.renderPreview && now - session.lastEditAt >= this.timings.previewIdleMs
+    // Not awaited: a render takes up to 30 s, and the other notes are saved meanwhile.
+    if (stale && this.renderPreview && !this.previewOf && now - session.lastEditAt >= this.timings.previewIdleMs
       && now - session.lastPreviewAttemptAt >= this.timings.previewRetryMs) {
       session.lastPreviewAttemptAt = now
-      await this.refreshPreview(session.archivePath)
+      this.startPreview(session)
     }
+    if (this.previewOf === session) return
     if (now - session.lastAccessAt >= this.timings.closeCleanAfterMs || state.clean > this.timings.maxCleanSessions) {
       await this.close(session.archivePath)
     }
@@ -1357,6 +1364,14 @@ class FanoteSessions {
     }
   }
 
+  /** Renders one preview beside the ticks. The note stays open and can be edited, packed and closed meanwhile. */
+  startPreview(session) {
+    this.previewOf = session
+    this.previewWork = this.refreshPreview(session.archivePath).catch((error) => {
+      this.log('fanote: preview refresh failed', { archivePath: session.archivePath, error: String(error?.message || error) })
+    }).finally(() => { this.previewOf = null })
+  }
+
   /** Renders the preview for the current content (if the renderer can) and packs it in. */
   async refreshPreview(archivePath) {
     const session = this.get(archivePath)
@@ -1371,6 +1386,9 @@ class FanoteSessions {
       this.log('fanote: preview render failed', { archivePath, error: String(error?.message || error) })
     }
     if (!bytes || !bytes.length) return { rendered: false }
+    // Quitting, closed, or edited since: the next start, opening or idle time renders another one.
+    const current = this.get(archivePath)
+    if (this.stopped || current !== session || current.dirty || current.manifest.contentHash !== contentHash) return { rendered: false }
     const result = await this.pack(archivePath, { preview: bytes, previewFor: contentHash, reason: 'preview' })
     return { rendered: result.written === true, ...result }
   }
@@ -1446,8 +1464,8 @@ class FanoteSessions {
    */
   async repairLeftover(session, entries, state) {
     const opened = session.baseEntries
-    // Not in the record of an older version: then nothing but a blank file counts as lost.
     const unpacked = asStateMap(session.unpacked ?? {})
+    const older = session.unpacked ? null : await this.olderRecord(session)
     const suspects = [...new Set([...Object.keys(opened), ...entries.keys()])]
       .filter((name) => name !== ENTRY.preview && (!entries.has(name) || sha256(entries.get(name)) !== opened[name]))
     if (!suspects.length) return 'sound'
@@ -1474,13 +1492,10 @@ class FanoteSessions {
     let edited = session.dirty
     let unclear = false
     for (const name of suspects) {
-      const verdict = await judgeEntry({
-        name,
-        data: entries.get(name) ?? null,
-        current: state.get(name),
-        unpacked: unpacked.get(name),
-        original: () => original(name),
-      })
+      const entry = { name, data: entries.get(name) ?? null, current: state.get(name), original: () => original(name) }
+      const verdict = older
+        ? await judgeOlderEntry({ ...entry, recorded: older.files.get(name), unpacking: older.unpacking, required: older.required.includes(name) })
+        : await judgeEntry({ ...entry, unpacked: unpacked.get(name) })
       if (verdict === 'lost') lost.push(name)
       else if (verdict === 'edit') edited = true
       else unclear = true
@@ -1503,6 +1518,18 @@ class FanoteSessions {
     if (preview && (!entries.has(ENTRY.preview) || sha256(entries.get(ENTRY.preview)) !== sha256(preview))) await put(ENTRY.preview, preview)
     if (lost.length) this.log('fanote: parts of a working copy were lost in a power cut; taken from the note again', { archivePath: session.archivePath, entries: lost })
     return unclear ? 'unclear' : 'sound'
+  }
+
+  /** What a session.json without the stamps of the unpacked files says about them (judgeOlderEntry). */
+  async olderRecord(session) {
+    // The folder is made right before the first file is unpacked. Where its birth is not known, nothing counts as
+    // unpacked by its time.
+    const { birthtimeMs } = await fsp.lstat(session.entriesDir)
+    return {
+      files: asStateMap(session.fileState ?? {}),
+      unpacking: { from: birthtimeMs > 0 ? birthtimeMs : Infinity, to: Number(session.openedAt) || 0 },
+      required: REQUIRED_ENTRIES[session.kind] ?? [],
+    }
   }
 
   /** Kept for callers of the previous API: recovers one directory under its archive's lock. */

@@ -69,4 +69,32 @@ const judgeEntry = async ({ name, data, current, unpacked, original }) => {
   return isBlank(data) || (source && remainsOf(data, source)) ? 'lost' : 'unclear'
 }
 
-module.exports = { isBlank, judgeEntry, remainsOf, replacedSince }
+/** The same write as the stamp says: same inode and time, also when the file system stores whole milliseconds or seconds. */
+const sameWrite = (stamp, file) => file.ino === stamp.ino && (Math.abs(file.mtimeMs - stamp.mtimeMs) < 1
+  || [1_000, 2_000].some((step) => file.mtimeMs === Math.floor(stamp.mtimeMs / step) * step))
+
+/**
+ * judgeEntry for a session.json of a version before the stamps (up to 2026.12.2-beta.4). It only has the last file
+ * state, which holds saved files as well, and a removal may be missing in it. So only what no save and no removal
+ * can be is 'lost'; what can be either is 'unclear', everything else stays an edit, as that version took it.
+ *  recorded   { size, mtimeMs, ino } of the file in that state
+ *  unpacking  { from, to } the time in which the working copy was unpacked
+ *  required   the note cannot be written without this entry, so nobody removed it
+ */
+const judgeOlderEntry = async ({ name, data, current, recorded, unpacking, required, original }) => {
+  if (!data) return required ? 'lost' : 'edit'
+  if (neverBlank(name) && isBlank(data)) return 'lost'
+  if (!recorded || !sameWrite(recorded, current)) return 'edit'
+  const source = await original()
+  // Recorded with another size than the original: what was recorded is a save.
+  if (!source || source.length !== recorded.size || !remainsOf(data, source)) return 'edit'
+  // Only a file that is still the unpacked one. The clock may have been set back since, so the time has an early limit
+  // too. A save within the clock tick in which the note was opened (a few milliseconds) would pass, but nobody draws
+  // that fast, and pictures and PDFs are never written over.
+  if (recorded.mtimeMs >= unpacking.from && recorded.mtimeMs < unpacking.to + 1) return 'lost'
+  // Cut short at another time: a power cut, or (file times in whole seconds, the inode used again) a second save in the
+  // second of the recorded one. Both versions are kept.
+  return current.size < recorded.size ? 'unclear' : 'edit'
+}
+
+module.exports = { isBlank, judgeEntry, judgeOlderEntry, remainsOf, replacedSince }
