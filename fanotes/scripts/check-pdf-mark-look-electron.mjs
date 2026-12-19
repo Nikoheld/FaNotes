@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib'
 
 const appRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const skip = (why) => { console.log(`pdf-mark-look-electron: skipped (${why})`); process.exit(0) }
@@ -48,6 +48,27 @@ const mixed = (page, font) => {
   page.drawText('Titel im dunklen Balken', { x: 60, y: 782, size: 26, font, color: rgb(1, 1, 1) })
   page.drawText('Text auf hellem Papier', { x: 60, y: 660, size: 26, font })
 }
+// Text on a slope: a scan laid in crooked, a label in a diagram (light on dark too), and the same on a turned page.
+const SLANTED = [
+  { text: 'Schief eingescannt, mitte und Ende', x: 60, y: 700, angle: 3 },
+  { text: 'Beschriftung auf der Schraege', x: 80, y: 420, angle: 30 },
+  { text: 'Helle Schrift im Pfeil', x: 120, y: 130, angle: 30, dark: true },
+]
+const SLANT_SIZE = 22
+const slantWidths = new Map()
+const slanted = (turn) => (page, font) => {
+  for (const { text, x, y, angle, dark } of SLANTED) {
+    const width = font.widthOfTextAtSize(text, SLANT_SIZE)
+    slantWidths.set(text, { width, middle: [font.widthOfTextAtSize(text.slice(0, text.indexOf('mitte')), SLANT_SIZE), font.widthOfTextAtSize('mitte', SLANT_SIZE)] })
+    const at = (along, up) => [x + along * Math.cos(angle * Math.PI / 180) - up * Math.sin(angle * Math.PI / 180), y + along * Math.sin(angle * Math.PI / 180) + up * Math.cos(angle * Math.PI / 180)]
+    if (dark) {
+      const [left, bottom] = at(-10, -12)
+      page.drawRectangle({ x: left, y: bottom, width: width + 20, height: 42, rotate: degrees(angle), color: rgb(0.08, 0.1, 0.16) })
+    }
+    page.drawText(text, { x, y, size: SLANT_SIZE, font, rotate: degrees(angle), color: dark ? rgb(1, 1, 1) : rgb(0, 0, 0) })
+  }
+  if (turn) page.setRotation(degrees(turn))
+}
 const words = Array.from({ length: 300 }, (_, index) => `wort${String(index).padStart(3, '0')}`)
 const crowded = (page, font) => words.forEach((word, index) => page.drawText(word, { x: 40 + (index % 10) * 52, y: 800 - Math.floor(index / 10) * 26, size: 10, font }))
 
@@ -57,13 +78,14 @@ const put = (name, pdf, marks) => {
   fs.writeFileSync(path.join(profile.vault, `${name}.pdf`), pdf)
   fs.writeFileSync(path.join(profile.vault, `${name}.famd`), marksNote(marks))
 }
-put('Farben', await makePdf([...SHEETS.map(sheet), mixed]), [
+put('Farben', await makePdf([...SHEETS.map(sheet), mixed, slanted(0), slanted(90)]), [
   ...SHEETS.flatMap(({ name }, at) => [
     ...COLORS.map(([color, hex]) => ({ page: at + 1, quote: `Marker ${color} ${name}`, color: hex })),
     { page: at + 1, quote: `Unterstrichen ${name}`, kind: 'underline', color: '#f97316' },
   ]),
   { page: 4, quote: 'Titel im dunklen Balken', color: '#facc15' },
   { page: 4, quote: 'Text auf hellem Papier', color: '#facc15' },
+  ...[5, 6].flatMap((page) => [{ page, quote: 'mitte', color: '#22c55e' }, ...SLANTED.slice(1).map(({ text }) => ({ page, quote: text, color: '#facc15' }))]),
 ])
 put('Viel', await makePdf([crowded, crowded, crowded]), [1, 2, 3].flatMap((page) => words.map((quote, index) => ({ page, quote, color: COLORS[index % 5][1] }))))
 
@@ -98,15 +120,15 @@ const picture = async (where, pageNo, file, lines = 310) => {
   const scale = box.width / 595
   await where.screenshot({ path: path.join(shots, `${file}.png`), clip: { x: Math.max(0, box.left), y: Math.max(0, box.top + 40 * scale), width: Math.min(box.width, 460 * scale), height: lines * scale } })
 }
-const beforeAndAfter = async (where, pageNo, file) => {
+const beforeAndAfter = async (where, pageNo, file, lines) => {
   if (!shots) return
-  await picture(where, pageNo, `${file}-after`)
+  await picture(where, pageNo, `${file}-after`, lines)
   const style = await where.addStyleTag({ content: OLD })
   await sleep(600)
   const before = []
-  for (const [color] of COLORS) before.push(`${color} ${(await measure(where, pageNo, `Marker ${color} ${file}`)).contrast.toFixed(1)}`)
-  console.log(`  before, ${file}: ${before.join(', ')}`)
-  await picture(where, pageNo, `${file}-before`)
+  if (pageNo <= SHEETS.length) for (const [color] of COLORS) before.push(`${color} ${(await measure(where, pageNo, `Marker ${color} ${file}`)).contrast.toFixed(1)}`)
+  if (before.length) console.log(`  before, ${file}: ${before.join(', ')}`)
+  await picture(where, pageNo, `${file}-before`, lines)
   await style.evaluate((node) => node.remove())
   await sleep(200)
 }
@@ -188,7 +210,42 @@ try {
       assert.ok(title.contrast >= 7 && Math.min(...title.text) > 235, `header ${JSON.stringify(title)}`)
       assert.ok(body.contrast >= 7 && Math.max(...body.text) < 40, `body ${JSON.stringify(body)}`)
       assert.equal(await page.evaluate(() => document.querySelectorAll('[data-pdf-page="4"] .pdf-note-marks').length), 2)
-      await picture(page, 4, 'header-after', 190)
+      await beforeAndAfter(page, 4, 'header', 190)
+    })
+    await check('text on a slope: the mark follows its line, not the box around it', async () => {
+      for (const [pageNo, turned] of [[5, false], [6, true]]) {
+        await show(page, pageNo)
+        // Bring each line into view and read single pixels: along the line inside the mark, and just outside it.
+        for (const { text, x, y, angle, dark } of SLANTED) {
+          const { width, middle } = slantWidths.get(text)
+          const [from, length] = text.includes('mitte') ? middle : [0, width]
+          await page.evaluate(([n, needle]) => {
+            const span = [...document.querySelectorAll(`[data-pdf-page="${n}"] .pdf-anchored-mark`)].find((node) => node.textContent === needle)
+            span.scrollIntoView({ block: 'center' })
+          }, [pageNo, text])
+          await sleep(400)
+          const frame = await page.evaluate((n) => { const { left, top, width: w, height: h } = document.querySelector(`[data-pdf-page="${n}"] .pdf-note-canvas-host`).getBoundingClientRect(); return { left, top, w, h } }, pageNo)
+          const png = pngPixels(await page.screenshot())
+          const read = (along, up) => {
+            const r = angle * Math.PI / 180
+            const px = x + along * Math.cos(r) - up * Math.sin(r)
+            const py = y + along * Math.sin(r) + up * Math.cos(r)
+            const [u, v] = turned ? [py / 842, px / 595] : [px / 595, 1 - py / 842]
+            return png.at(Math.round(frame.left + u * frame.w), Math.round(frame.top + v * frame.h))
+          }
+          const paper = dark ? [20, 26, 41] : [255, 255, 255]
+          const where = `page ${pageNo}, "${text}"`
+          // Just under the letters' feet, where only descenders reach.
+          const inside = [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95].map((part) => read(from + part * length, -1.5))
+          const coloured = inside.filter((color) => colorDistance(color, paper) > 12).length
+          assert.ok(coloured >= 6, `${where}: ${coloured} of 7 places on the line are marked: ${inside.join(' ')}`)
+          const outside = [0.05, 0.5, 0.95].flatMap((part) => [read(from + part * length, dark ? -9.5 : -13), read(from + part * length, dark ? 27 : 32)])
+          assert.ok(outside.every((color) => colorDistance(color, paper) < 6), `${where}: colour beside the line: ${outside.join(' ')}`)
+          if (from) assert.ok(colorDistance(read(from - 12, -2.5), paper) < 6 || colorDistance(read(from - 4, -2.5), paper) < 6, `${where}: only the marked word`)
+        }
+      }
+      await show(page, 5)
+      await beforeAndAfter(page, 5, 'slanted', 780)
     })
     await check('an underline keeps its line and takes no highlight', async () => {
       await show(page, 1)

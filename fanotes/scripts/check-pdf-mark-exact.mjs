@@ -203,11 +203,16 @@ try {
       return [value, value, value, 255]
     }).flat()
     const tones = paint.tonesOfPixels(pixels, w, h)
-    assert.equal(paint.pdfMarkLook(tones, { left: 0.1, top: 0.1, width: 0.5, height: 0.2 }), paint.PDF_MARK_ON_DARK)
-    assert.equal(paint.pdfMarkLook(tones, { left: 0.1, top: 0.7, width: 0.5, height: 0.2 }), paint.PDF_MARK_ON_LIGHT)
-    assert.equal(paint.pdfMarkLook(tones, { left: 1.2, top: -3, width: 0, height: 0 }), paint.PDF_MARK_ON_DARK, 'a box beside the page reads its edge')
-    assert.equal(paint.pdfMarkLook(null, { left: 0, top: 0, width: 1, height: 1 }), paint.PDF_MARK_ON_LIGHT)
-    assert.deepEqual(paint.toneBoxOf([[0.5, 0.2], [0.1, 0.4]]), { left: 0.1, top: 0.2, width: 0.4, height: 0.2 })
+    const box = (left, top, width, height) => [[left, top], [left + width, top], [left + width, top + height], [left, top + height]]
+    assert.equal(paint.pdfMarkLook(tones, box(0.1, 0.1, 0.5, 0.2)), paint.PDF_MARK_ON_DARK)
+    assert.equal(paint.pdfMarkLook(tones, box(0.1, 0.7, 0.5, 0.2)), paint.PDF_MARK_ON_LIGHT)
+    assert.equal(paint.pdfMarkLook(tones, box(1.2, -3, 0, 0)), paint.PDF_MARK_ON_DARK, 'a box beside the page reads its edge')
+    assert.equal(paint.pdfMarkLook(null, box(0, 0, 1, 1)), paint.PDF_MARK_ON_LIGHT)
+    // A dark label on a slope over white paper: the box around it is mostly white, the label itself is dark.
+    const slope = Array.from({ length: 100 * 100 }, (_, i) => { const v = Math.abs(i % 100 - Math.floor(i / 100)) < 8 ? 20 : 255; return [v, v, v, 255] }).flat()
+    const label = [[0.13, 0.07], [0.93, 0.87], [0.87, 0.93], [0.07, 0.13]]
+    assert.equal(paint.pdfMarkLook(paint.tonesOfPixels(slope, 100, 100), label), paint.PDF_MARK_ON_DARK)
+    assert.equal(paint.pdfMarkLook(paint.tonesOfPixels(slope, 100, 100), box(0.07, 0.07, 0.86, 0.86)), paint.PDF_MARK_ON_LIGHT)
     const mix = (look, hex, under) => under.map((b, i) => {
       const c = Number.parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16)
       return (1 - look.alpha) * b + look.alpha * (look.blend === 'multiply' ? c * b / 255 : 255 - (255 - c) * (255 - b) / 255)

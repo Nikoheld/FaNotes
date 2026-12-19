@@ -70,25 +70,33 @@ export const readPdfPageTones = (
   }
 }
 
-/** The look of a highlight on `box`. The middle brightness is the paper's: letters cover less than half of a line. */
-export const pdfMarkLook = (tones: PdfPageTones | null, box: PdfToneBox): PdfMarkLook => {
-  if (!tones) return PDF_MARK_ON_LIGHT
-  const x0 = Math.max(0, Math.min(tones.width - 1, Math.floor(box.left * tones.width)))
-  const y0 = Math.max(0, Math.min(tones.height - 1, Math.floor(box.top * tones.height)))
-  const x1 = Math.max(x0 + 1, Math.min(tones.width, Math.ceil((box.left + box.width) * tones.width)))
-  const y1 = Math.max(y0 + 1, Math.min(tones.height, Math.ceil((box.top + box.height) * tones.height)))
-  let dark = 0
-  for (let y = y0; y < y1; y += 1) {
-    for (let x = x0; x < x1; x += 1) if (tones.luma[y * tones.width + x] < PDF_MARK_DARK_PAPER) dark += 1
-  }
-  return dark * 2 > (x1 - x0) * (y1 - y0) ? PDF_MARK_ON_DARK : PDF_MARK_ON_LIGHT
-}
+/**
+ * A mark on the page: its corners in fractions (0-1) of the page's width and height, y down, around the mark.
+ * Text on a slope has slanted marks, so a box is not enough.
+ */
+export type PdfMarkCorners = readonly [PdfMarkPoint, PdfMarkPoint, PdfMarkPoint, PdfMarkPoint]
+export type PdfMarkPoint = readonly [number, number]
 
-/** Box around points given in fractions of the page. */
-export const toneBoxOf = (points: ReadonlyArray<readonly [number, number]>): PdfToneBox => {
-  const xs = points.map(([x]) => x)
-  const ys = points.map(([, y]) => y)
-  const left = Math.min(...xs)
-  const top = Math.min(...ys)
-  return { left, top, width: Math.max(...xs) - left, height: Math.max(...ys) - top }
+const SAMPLES_MAX = 400
+
+/** The look of a highlight on its place. The middle brightness is the paper's: letters cover less than half of a line. */
+export const pdfMarkLook = (tones: PdfPageTones | null, [a, b, , d]: PdfMarkCorners): PdfMarkLook => {
+  if (!tones) return PDF_MARK_ON_LIGHT
+  const { width, height, luma } = tones
+  // One sample per pixel along both sides of the mark, at the middle of its cell.
+  const samples = (to: PdfMarkPoint) => Math.max(1, Math.min(SAMPLES_MAX, Math.ceil(Math.hypot((to[0] - a[0]) * width, (to[1] - a[1]) * height))))
+  const along = samples(b)
+  const across = samples(d)
+  const pixel = (fraction: number, size: number) => Math.max(0, Math.min(size - 1, Math.floor(fraction * size)))
+  let dark = 0
+  for (let j = 0; j < across; j += 1) {
+    const t = (j + 0.5) / across
+    for (let i = 0; i < along; i += 1) {
+      const s = (i + 0.5) / along
+      const x = pixel(a[0] + s * (b[0] - a[0]) + t * (d[0] - a[0]), width)
+      const y = pixel(a[1] + s * (b[1] - a[1]) + t * (d[1] - a[1]), height)
+      if (luma[y * width + x] < PDF_MARK_DARK_PAPER) dark += 1
+    }
+  }
+  return dark * 2 > along * across ? PDF_MARK_ON_DARK : PDF_MARK_ON_LIGHT
 }

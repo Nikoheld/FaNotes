@@ -1,7 +1,7 @@
 // The marks that sit on a page next to the ink: typed text boxes, study annotations, placed links, pictures and PDF
 // text marks. Everything is built with DOM calls (no HTML strings), in the page's own layout pixels; the page scales
 // the whole layer, so a box keeps its place at every zoom.
-import { PDF_MARK_DEFAULT_FILL, pdfMarkLook, toneBoxOf, type PdfMarkLook, type PdfPageTones } from '../lib/pdfMarkPaint'
+import { PDF_MARK_DEFAULT_FILL, pdfMarkLook, type PdfMarkCorners, type PdfMarkLook, type PdfPageTones } from '../lib/pdfMarkPaint'
 import { stampById } from '../../electron/noteAnnotation.mjs'
 import { NOTE_TEXT_FIELD_REFERENCE_PAGE_WIDTH, noteTextFieldYOnSheet, type NoteTextField } from '../lib/noteTextField'
 import type { NoteLinkRecord } from '../lib/noteLink'
@@ -290,7 +290,7 @@ export const buildPdfMarkLayers = (
       const [a, b] = [shape.points[0], shape.points[1]]
       layerOf(null).append(svgElement('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: shape.color ? darken(shape.color) : '#c48a12', 'stroke-width': 1.6 }))
     } else {
-      const look = pdfMarkLook(tones, toneBoxOf(shape.points.map(([x, y]) => [x / geometry.width, y / geometry.height] as const)))
+      const look = pdfMarkLook(tones, shape.points.map(([x, y]) => [x / geometry.width, y / geometry.height] as const) as unknown as PdfMarkCorners)
       layerOf(look).append(svgElement('polygon', { points: shape.points.map(([x, y]) => `${x},${y}`).join(' '), fill: shape.color ?? PDF_MARK_DEFAULT_FILL }))
     }
   }

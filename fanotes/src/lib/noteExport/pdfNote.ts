@@ -10,7 +10,7 @@
  */
 import { PDFDocument, type PDFImage } from 'pdf-lib'
 import { unrotatePagePoint } from '../pdfSidePages'
-import { PDF_MARK_DEFAULT_FILL, pdfMarkLook, toneBoxOf, type PdfPageTones } from '../pdfMarkPaint'
+import { PDF_MARK_DEFAULT_FILL, pdfMarkLook, type PdfMarkCorners, type PdfPageTones } from '../pdfMarkPaint'
 import { pdfMarkPieces } from '../pdfMarkGeometry'
 import type { PdfTextMark } from '../pdfTextMarks'
 import type { PaperStyle } from '../../types'
@@ -361,8 +361,8 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
           const line = tint ? tint.map((value) => value * 0.7) as [number, number, number] : MARK_LINE
           surface.push(`q ${rgbOperands(line)} RG ${fmt3(Math.max(0.6, height * 0.07))} w ${corner(left, -height * 0.14)} m ${corner(right, -height * 0.14)} l S Q`)
         } else {
-          const look = pdfMarkLook(tones, toneBoxOf([point(left, -height * 0.22), point(right, -height * 0.22), point(right, height * 0.95), point(left, height * 0.95)]
-            .map(([x, y]) => [(x - crop.x) / crop.width, 1 - (y - crop.y) / crop.height] as const)))
+          const look = pdfMarkLook(tones, [point(left, -height * 0.22), point(right, -height * 0.22), point(right, height * 0.95), point(left, height * 0.95)]
+            .map(([x, y]) => [(x - crop.x) / crop.width, 1 - (y - crop.y) / crop.height] as const) as unknown as PdfMarkCorners)
           surface.push(`q /${surface.gs(look.alpha, look.blend === 'screen' ? 'Screen' : 'Multiply')} gs ${rgbOperands(tint ?? parseInkColor(PDF_MARK_DEFAULT_FILL))} rg ${corner(left, -height * 0.22)} m ${corner(right, -height * 0.22)} l ${corner(right, height * 0.95)} l ${corner(left, height * 0.95)} l h f Q`)
         }
       }

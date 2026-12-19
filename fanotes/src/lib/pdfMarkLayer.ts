@@ -6,7 +6,7 @@
  * a whole layer is blended once, however many marks it holds.
  */
 import { PDF_MARK_PART_CLASS, PDF_MARK_SPAN_CLASS } from './pdfMarkErase'
-import { PDF_MARK_DEFAULT_FILL, PDF_MARK_ON_DARK, PDF_MARK_ON_LIGHT, pdfMarkLook, readPdfPageTones, type PdfMarkLook, type PdfPageTones } from './pdfMarkPaint'
+import { PDF_MARK_DEFAULT_FILL, PDF_MARK_ON_DARK, PDF_MARK_ON_LIGHT, pdfMarkLook, readPdfPageTones, type PdfMarkCorners, type PdfMarkLook, type PdfPageTones } from './pdfMarkPaint'
 
 const LAYER_CLASS = 'pdf-note-marks'
 const PIECES = `.${PDF_MARK_SPAN_CLASS}:not(.pdf-anchored-mark-partial):not(.pdf-anchored-mark-underline), .${PDF_MARK_PART_CLASS}:not(.pdf-anchored-mark-underline)`
@@ -27,6 +27,40 @@ export const pdfHostTones = (host: HTMLElement): PdfPageTones | null => {
   return readPdfPageTones(sources, frame.height / frame.width)
 }
 
+type Place = { x: number; y: number; width: number; height: number; angle: number }
+
+/** The run of a piece when pdf.js turned it by anything but quarter turns, else null. */
+const slantedRunOf = (piece: HTMLElement) => {
+  const run = piece.closest<HTMLElement>(`.${PDF_MARK_SPAN_CLASS}`) ?? piece
+  const angle = Number.parseFloat(run.style.getPropertyValue('--rotate')) || 0
+  return Math.abs(angle - Math.round(angle / 90) * 90) < 0.05 ? null : run
+}
+
+/** Middle, size and turn of a piece on the screen. */
+const placeOf = (piece: HTMLElement, textHost: HTMLElement, scale: number): Place => {
+  const rect = piece.getBoundingClientRect()
+  const place = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, width: rect.width, height: rect.height, angle: 0 }
+  const run = slantedRunOf(piece)
+  if (!run) return place
+  // The box around a slanted piece is larger than the piece, but it has the same middle.
+  const turn = new DOMMatrix(getComputedStyle(textHost).transform).multiply(new DOMMatrix(getComputedStyle(run).transform))
+  return {
+    ...place,
+    width: piece.offsetWidth * scale * Math.hypot(turn.a, turn.b),
+    height: piece.offsetHeight * scale * Math.hypot(turn.c, turn.d),
+    angle: Math.atan2(turn.b, turn.a),
+  }
+}
+
+const cornersOf = ({ x, y, width, height, angle }: Place, frame: DOMRect): PdfMarkCorners => {
+  const [cos, sin] = [Math.cos(angle), Math.sin(angle)]
+  const corner = (along: number, across: number) => [
+    (x + (along * width * cos - across * height * sin) / 2 - frame.left) / frame.width,
+    (y + (along * width * sin + across * height * cos) / 2 - frame.top) / frame.height,
+  ] as const
+  return [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)]
+}
+
 /**
  * Draws the highlights the text layer carries. Places are fractions of the page, so zoom and resize need no redraw.
  * False when the page has no size now (a hidden tab): draw again once it has one.
@@ -41,17 +75,13 @@ export const drawPdfMarkLayers = (host: HTMLElement, textHost: HTMLElement, tone
   const frame = host.getBoundingClientRect()
   if (!(frame.width > 0) || !(frame.height > 0)) return false
   const page = tones()
+  // Layout px to screen px: the sheet's zoom.
+  const scale = frame.width / Math.max(1, host.offsetWidth)
   const layers = new Map<PdfMarkLook, HTMLElement>()
   for (const piece of pieces) {
-    const rect = piece.getBoundingClientRect()
-    if (!(rect.width > 0) || !(rect.height > 0)) continue
-    const box = {
-      left: (rect.left - frame.left) / frame.width,
-      top: (rect.top - frame.top) / frame.height,
-      width: rect.width / frame.width,
-      height: rect.height / frame.height,
-    }
-    const look = pdfMarkLook(page, box)
+    const place = placeOf(piece, textHost, scale)
+    if (!(place.width > 0) || !(place.height > 0)) continue
+    const look = pdfMarkLook(page, cornersOf(place, frame))
     let layer = layers.get(look)
     if (!layer) {
       layer = document.createElement('div')
@@ -62,10 +92,12 @@ export const drawPdfMarkLayers = (host: HTMLElement, textHost: HTMLElement, tone
       layers.set(look, layer)
     }
     const mark = document.createElement('i')
-    mark.style.left = `${(box.left * 100).toFixed(4)}%`
-    mark.style.top = `${(box.top * 100).toFixed(4)}%`
-    mark.style.width = `${(box.width * 100).toFixed(4)}%`
-    mark.style.height = `${(box.height * 100).toFixed(4)}%`
+    mark.style.left = `${((place.x - place.width / 2 - frame.left) / frame.width * 100).toFixed(4)}%`
+    mark.style.top = `${((place.y - place.height / 2 - frame.top) / frame.height * 100).toFixed(4)}%`
+    mark.style.width = `${(place.width / frame.width * 100).toFixed(4)}%`
+    mark.style.height = `${(place.height / frame.height * 100).toFixed(4)}%`
+    // Around its middle, the default origin.
+    if (place.angle) mark.style.transform = `rotate(${place.angle.toFixed(5)}rad)`
     mark.style.background = piece.style.getPropertyValue('--pdf-mark').trim() || PDF_MARK_DEFAULT_FILL
     layer.append(mark)
   }
