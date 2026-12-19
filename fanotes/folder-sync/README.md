@@ -70,12 +70,15 @@ are in a file of their own in the private state directory.
 | `unreadable` | Input/output errors when it is read or written. `sync-now` tries again at once. |
 | `open-elsewhere` | Another program has it open, or the service may not read it. |
 
-Two things to know:
+Three things to know:
 
 - A file that you delete within seconds after the service wrote it may come back once: the service cannot tell that from a
   write that the share lost. Delete it again.
 - If the folder and the account hold different files of the same name at the first start, the account's version keeps the
   name, and the one from the folder stays beside it as a conflict copy.
+- Some servers keep no change time of their own. There an edit that leaves both the size and the date of a file as they
+  were (some tools put the old date back) is not noticed: change the file's date to send it. If another device changes
+  the file before that, its version takes the name and yours stays beside it as a conflict copy.
 
 This is a sync, not a backup. Keep backups of the share. After restoring an older state of the share, stop the service
 first: old contents look like new edits.
