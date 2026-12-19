@@ -3010,7 +3010,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** "Insert a note into this note" (NoteInsertFlow.kt); its undo is the ink step the insertion made. */
-    val noteInsert = NoteInsertFlow(object : NoteInsertHost {
+    val noteInsert: NoteInsertFlow = NoteInsertFlow(object : NoteInsertHost {
         override val scope get() = viewModelScope
         override val graph get() = this@FaNotesViewModel.graph
         override val insertTarget: InsertTarget? get() = open.value?.let { note ->

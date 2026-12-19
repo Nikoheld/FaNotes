@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.desk.parseNoteTextFields
 import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -114,5 +115,25 @@ class NoteInsertTabletTest {
         insert(model, "Fremd.fanote")
         assertTrue("# Fremd" in model.markdown.value)
         assertArrayEquals(bytes, file("Fremd.fanote").readBytes())
+    }
+
+    @Test
+    fun aPictureGoesIntoTheArchiveOfAnOpenFanoteNote() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4)
+        put(".fanotes/worksheets/bild-1.json", """{"schemaVersion":1,"id":"bild-1","title":"Bild","kind":"image","mimeType":"image/png","sourceRelativePath":".fanotes/worksheets/bild-1.png","dataRelativePath":".fanotes/worksheets/bild-1.json","createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z","textBoxes":[],"highlights":[],"placement":{"x":0.5,"y":0.2,"width":0.2},"aspect":1}""")
+        file(".fanotes/worksheets/bild-1.png").writeBytes(png)
+        put("Bildnotiz.md", "Mit Bild\n\n<!-- fanotes-worksheet:bild-1 -->\n")
+        file("Archiv.fanote").writeBytes(newMarkdownFanote("Archiv", "# Archiv\n".toByteArray(), FanoteGenerator("FaNotes", "2026.12.3", "linux"), "2026-12-01T10:00:00.000Z"))
+        val model = opened("Archiv.fanote")
+        insert(model, "Bildnotiz.md")
+        assertEquals(NoteInsertFlow.State.Closed, model.noteInsert.state.value)
+        settle("saved") { !model.unsaved.value }
+        graph.packFanotes()
+        val archive = openFanote(file("Archiv.fanote").readBytes())
+        val id = Regex("fanotes-worksheet:([A-Za-z0-9-]+)").find(archive.read("note.md").decodeToString())!!.groupValues[1]
+        assertTrue("the copy has a name of its own", id != "bild-1")
+        assertArrayEquals(png, archive.read("pictures/$id.png"))
+        assertTrue(archive.has("pictures/$id.json"))
+        assertArrayEquals("the source's picture stays", png, file(".fanotes/worksheets/bild-1.png").readBytes())
     }
 }

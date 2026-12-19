@@ -97,7 +97,8 @@ class NoteInsertFlow(private val host: NoteInsertHost) {
             } catch (_: OutOfMemoryError) {
                 state.value = State.Failed(NoteInsertProblem("source-too-big").message.orEmpty())
             } catch (error: Exception) {
-                state.value = State.Failed(ch.fasrv.fanotes.desk.userVisibleFailure(error, NoteInsertProblem("failed").message.orEmpty()))
+                val fallback = NoteInsertProblem("failed").message.orEmpty()
+                state.value = State.Failed(ch.fasrv.fanotes.desk.userVisibleFailure(error, fallback) ?: fallback)
             }
         }
     }
