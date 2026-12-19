@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AiError, allAiErrorTexts } from '../electron/aiErrors.mjs'
 import { createNdjsonParser, createSseParser, fitTextToTokens, stripReasoning, tidyLmStudioAddress, visibleStreamText } from '../electron/aiCommon.mjs'
-import { CAPABILITIES, chat, clearModelCache, listModels, pickModel, testConnection } from '../electron/aiProviders.mjs'
+import { CAPABILITIES, chat, clearModelCache, listModels, openAiVision, pickModel, testConnection } from '../electron/aiProviders.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const sse = (events) => events.map((event) => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n\n`).join('')
@@ -162,8 +162,17 @@ try {
   const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
   await chat(lm, { messages: [{ role: 'user', content: 'Was steht hier?', images: [PNG] }] })
   assert.deepEqual(seen.filter((entry) => entry.url === '/v1/chat/completions').at(-1).body.messages[0].content[1], { type: 'image_url', image_url: { url: PNG } })
-  await listModels(lm)
-  await rejectsWith(chat({ ...lm, model: 'llama-8b' }, { messages: [{ role: 'user', content: 'x', images: [PNG] }] }), 'notVision')
+  const picture = { messages: [{ role: 'user', content: 'x', images: [PNG] }] }
+  const chatCalls = () => seen.filter((entry) => entry.url === '/v1/chat/completions').length
+  for (const cold of [false, true]) {
+    // Also without a model list in memory: the list is asked for first, the picture never reaches a text-only model.
+    if (cold) clearModelCache()
+    else await listModels(lm)
+    const sent = chatCalls()
+    await rejectsWith(chat({ ...lm, model: 'llama-8b' }, picture), 'notVision')
+    assert.equal(chatCalls(), sent, 'nothing is sent to a model that cannot read pictures')
+  }
+  await rejectsWith(chat(lm, { messages: [{ role: 'user', content: 'x', images: ['data:text/plain;base64,AA=='] }] }), 'badImage')
 
   // Retry with backoff on 429, then success; the retry is announced.
   mode = 'rate-limit'
@@ -286,6 +295,11 @@ try {
   assert.equal(openaiCall.body.store, false)
   assert.equal(openaiCall.headers.Authorization, 'Bearer sk-test-secret')
 
+  // Text-only and picture models as documented per model page; an unknown name is left to OpenAI.
+  assert.deepEqual(['gpt-3.5-turbo', 'gpt-4', 'gpt-4-0613', 'gpt-4-turbo-preview', 'gpt-oss-120b', 'o1-mini', 'o1-preview', 'o3-mini'].map(openAiVision), Array(8).fill(false))
+  assert.deepEqual(['gpt-4-turbo', 'gpt-4o-mini', 'gpt-4.1', 'gpt-5', 'gpt-5.4-nano', 'gpt-6-astra', 'o1', 'o1-pro', 'o3', 'o4-mini'].map(openAiVision), Array(10).fill(true))
+  assert.equal(openAiVision('gpt-9-next'), undefined)
+
   const anthropic = { provider: 'anthropic', baseUrl: '', apiKey: 'ak-secret-key', model: 'claude-new' }
   const anthropicModels = await listModels(anthropic)
   assert.deepEqual(anthropicModels.map((model) => [model.key, model.vision]), [['claude-new', true], ['claude-3-haiku', true]])
@@ -312,6 +326,12 @@ try {
   assert.deepEqual(ollamaModels.map((model) => [model.key, model.loaded, model.vision]), [['llama3', true, false], ['llava:7b', false, true]])
   assert.equal(ollamaModels[0].maxContextLength, 8192)
   const ollamaResult = await chat(ollama, { messages })
+  // Ollama drops a picture for a text model without an error, so it must be stopped before it is sent.
+  clearModelCache()
+  const ollamaChats = () => calls.filter((call) => call.address.endsWith('/api/chat')).length
+  const ollamaBefore = ollamaChats()
+  await rejectsWith(chat({ ...ollama, model: 'llama3' }, { messages: [{ role: 'user', content: 'x', images: [PNG_FOR_CLOUD()] }] }), 'notVision')
+  assert.equal(ollamaChats(), ollamaBefore)
   assert.equal(ollamaResult.text, 'Ollama')
   assert.deepEqual(ollamaResult.stats, { inputTokens: 4, outputTokens: 2 })
 

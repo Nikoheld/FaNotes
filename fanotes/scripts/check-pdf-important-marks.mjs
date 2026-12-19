@@ -104,7 +104,7 @@ try {
   assert.match(read('electron/ai-provider.cjs'), /const systemPrompt = marking \? PDF_IMPORTANT_SYSTEM : SYSTEM_PROMPT/)
   assert.match(lmStudio, /const prompt = marking \? request\.markdown : lmStudioPrompt\(request\)/)
   assert.match(lmStudio, /marking \? aiProviderModule\.PDF_IMPORTANT_SYSTEM/)
-  assert.match(view, /spanRangesForQuotes/)
+  assert.match(view, /markSegmentsForQuotes/)
   // A mark inside one long run covers only the selected words of that run.
   assert.deepEqual([...painted.spanRangesForQuotes(['The quick brown fox'], ['quick brown'])], [[0, { from: 4, to: 15 }]])
   assert.doesNotMatch(view, /quote\.includes\(text\)/)

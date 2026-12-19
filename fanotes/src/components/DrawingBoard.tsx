@@ -64,6 +64,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useToolbarSurface } from '../lib/toolbar/layout'
+import { ConversionLeftOut } from './ConversionLeftOut'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
 import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
@@ -106,6 +107,8 @@ import {
   type ConstructionLayer,
 } from '../lib/constructionLayers'
 import { registerConstructionCommands } from '../lib/constructionCommands'
+import { inkAreaText, paintInkArea } from '../lib/areaCapture/inkArea'
+import { registerAreaSource } from '../lib/areaCapture/sources'
 import { activateConstructionBoard, placementBlock, registerConstructionBoard, type ConstructionBoard, type PlacementResult } from '../lib/aiConstruct/bridge'
 import type { ConstructionDrawing } from '../lib/aiConstruct/drawing'
 import { AI_CONSTRUCTION_LAYER_NAME, constructionInk, drawingExtent } from '../lib/aiConstruct/ink'
@@ -2343,6 +2346,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [recognizedMode, setRecognizedMode] = useState<RecognitionMode>(
     settings.recognitionMode === 'auto' ? settings.lastRecognitionMode : settings.recognitionMode,
   )
+  const [conversionLeftOut, setConversionLeftOut] = useState({ words: 0, drawing: false })
   const [automaticResult, setAutomaticResult] = useState<Pick<AutomaticRecognitionResult, 'confidence' | 'reason' | 'textScore' | 'mathScore'> | null>(null)
   const [tokens, setTokens] = useState<RecognitionToken[]>([])
   const [correction, setCorrection] = useState('')
@@ -10071,6 +10075,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const recognize = useCallback(async (
     requestedMode: RecognitionPreference = mode,
     scopedStrokes?: InkStroke[],
+    readEverything = false,
   ) => {
     if (!settings.experimentalHandwritingToText) {
       setNotice({ kind: 'info', text: 'Handschrift zu Text ist experimentell und in den Einstellungen ausgeschaltet.' })
@@ -10231,6 +10236,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               cooperative: true,
               isCancelled: runCancelled,
               onProgress: reportProgress,
+              readEverything,
               // Leave cores for the pen, the painting and the rest of the machine.
               threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
             },
@@ -10325,6 +10331,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // sequence.
       setTokens(enhancedMathUsed || qwenVisionUsed ? [] : recognized)
       setWholeFormulaResult(enhancedMathUsed)
+      const leftOut = inkConversionRef.current?.result.leftOut
+      setConversionLeftOut({ words: leftOut?.words.length ?? 0, drawing: Boolean(leftOut?.drawing.length) })
       setCorrection(value)
       setConversionOpen(true)
     } catch (error) {
@@ -10986,6 +10994,27 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       unregister()
     }
   }, [readDraftingDisplay])
+  // "Select an area" for the AI: the ink of the area is painted again from the strokes, sharp at any zoom.
+  useEffect(() => {
+    const canvas = committedCanvasRef.current
+    if (!canvas) return undefined
+    return registerAreaSource(canvas, {
+      frame: () => canvas.closest('.unified-paper') ?? surfaceRef.current,
+      paint: (window, width, height) => {
+        // Nothing to paint yet because the ink is still loading: the caller says so instead of sending a page without it.
+        const stillLoading = !inkReadyRef.current && strokesRef.current.length === 0
+        if (stillLoading) return Promise.resolve(null)
+        return Promise.resolve(paintInkArea({
+          strokes: strokesRef.current.map((stroke) => ({ ...stroke, symbolPaths: placedSymbolPaths(stroke) })),
+          smoothing: settings.smoothing,
+          sourceWidth: sourceWidthRef.current,
+          layoutWidth: canvasPixelSizeRef.current.layoutWidth,
+        }, window, width, height))
+      },
+      text: (window) => inkAreaText(searchTranscriptRef.current, strokesRef.current, window, sourceHeightRef.current / Math.max(1, sourceWidthRef.current)),
+    })
+  }, [settings.smoothing])
+
   // A board that goes away (another note) ends an open placement.
   useEffect(() => () => aiPlacementRef.current?.finish({ placed: false }), [])
 
@@ -14188,6 +14217,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
               <ConversionTokenStrip tokens={tokens} onPick={updateToken} />
             </>}
+
+            {!isRecognizing && activeMode === 'text' && <ConversionLeftOut {...conversionLeftOut} onInclude={() => void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current, true)} />}
 
             <label className="lw-correction-field">
               <span>{activeMode === 'math' ? 'LaTeX prüfen oder korrigieren' : 'Text prüfen oder korrigieren'}</span>

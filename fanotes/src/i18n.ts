@@ -590,8 +590,6 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
   if (createdNotOpened) return `The note was created but could not be opened: ${translateCore(createdNotOpened[1])}`
   const pdfNowNote = /^PDF „(.+)“ ist jetzt eine Notiz\.$/u.exec(source)
   if (pdfNowNote) return `PDF “${pdfNowNote[1]}” is now a note.`
-  const dailyNote = /^Tagesnotiz (.+) (geöffnet|ist bereit)\.$/u.exec(source)
-  if (dailyNote) return `Daily note ${dailyNote[1]} ${dailyNote[2] === 'geöffnet' ? 'opened' : 'is ready'}.`
   const vaultOpened = /^Vault „(.+)“ geöffnet\.$/u.exec(source)
   if (vaultOpened) return `Vault “${vaultOpened[1]}” opened.`
   const trainingSamples = /^(\d+) persönliche Trainingsbeispiele sind aktiv\.$/u.exec(source)

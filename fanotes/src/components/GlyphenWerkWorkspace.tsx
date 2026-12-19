@@ -175,7 +175,7 @@ export function GlyphenWerkWorkspace({ activeView, recognitionLanguage, appearan
         import('../lib/inkPersonalization'),
       ])
       await activateInkPersonalization(message.language).catch(() => null)
-      const ink = await recognizeInk(strokes, message.language, 900, 560)
+      const ink = await recognizeInk(strokes, message.language, 900, 560, { readEverything: true })
       respond({
         text: ink.text.slice(0, 4_000),
         // Exact reprojection needs a line that is independent of the child's own evidence. The shared recognizer folds

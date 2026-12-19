@@ -3,7 +3,7 @@
 import { annotationsHaveContent } from '../../electron/noteAnnotation.mjs'
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import { savedPdfSheetFrame, type PdfSheetFrame } from '../lib/pdfInkSheet'
-import { spanIndexesForQuotes } from '../lib/pdfTextMarks'
+import { pdfMarkPieces } from '../lib/pdfMarkGeometry'
 import { isPaperStyle } from '../lib/paperStyles'
 import type { PaperStyle } from '../types'
 import { Box, dpr, type PageItem } from './box'
@@ -487,22 +487,22 @@ export const buildPdfRows = async (ctx: PageContext, bytes: Uint8Array): Promise
         const content = await info.page.getTextContent()
         const items2 = content.items.map((item) => ({ str: String(item.str ?? ''), transform: item.transform ?? [1, 0, 0, 1, 0, 0], width: Number(item.width) || 0, height: Number(item.height) || 0 }))
         const viewport = info.page.getViewport({ scale: W / info.page.getViewport({ scale: 1, ...(rotation === undefined ? {} : { rotation }) }).width, ...(rotation === undefined ? {} : { rotation }) })
-        const shapes: Array<{ kind: 'highlight' | 'underline'; points: Array<[number, number]> }> = []
-        for (const mark of marks) {
-          for (const at of spanIndexesForQuotes(items2.map((item) => item.str), [{ quote: mark.quote, nth: mark.nth }])) {
-            const item = items2[at]
-            if (!item?.str.trim()) continue
-            const [ta, tb, tc, td, te, tf] = item.transform
-            const xl = Math.hypot(ta, tb) || 1
-            const yl = Math.hypot(tc, td) || 1
-            const itemHeight = item.height > 0 ? item.height : yl
-            const ux = [ta / xl, tb / xl]
-            const uy = [tc / yl, td / yl]
-            const corner = (along: number, up: number): [number, number] => viewport.convertToViewportPoint(te + ux[0] * along + uy[0] * up, tf + ux[1] * along + uy[1] * up)
-            shapes.push(mark.kind === 'underline'
-              ? { kind: 'underline', points: [corner(0, -itemHeight * 0.14), corner(item.width, -itemHeight * 0.14)] }
-              : { kind: 'highlight', points: [corner(0, -itemHeight * 0.22), corner(item.width, -itemHeight * 0.22), corner(item.width, itemHeight * 0.95), corner(0, itemHeight * 0.95)] })
-          }
+        const shapes: Array<{ kind: 'highlight' | 'underline'; color?: string; points: Array<[number, number]> }> = []
+        for (const piece of pdfMarkPieces(items2, marks)) {
+          const item = items2[piece.item]
+          if (!item?.str.trim()) continue
+          const [ta, tb, tc, td, te, tf] = item.transform
+          const xl = Math.hypot(ta, tb) || 1
+          const yl = Math.hypot(tc, td) || 1
+          const itemHeight = item.height > 0 ? item.height : yl
+          const ux = [ta / xl, tb / xl]
+          const uy = [tc / yl, td / yl]
+          const corner = (along: number, up: number): [number, number] => viewport.convertToViewportPoint(te + ux[0] * along + uy[0] * up, tf + ux[1] * along + uy[1] * up)
+          const left = item.width * piece.start
+          const right = item.width * piece.end
+          shapes.push(piece.kind === 'underline'
+            ? { kind: 'underline', color: piece.color, points: [corner(left, -itemHeight * 0.14), corner(right, -itemHeight * 0.14)] }
+            : { kind: 'highlight', color: piece.color, points: [corner(left, -itemHeight * 0.22), corner(right, -itemHeight * 0.22), corner(right, itemHeight * 0.95), corner(left, itemHeight * 0.95)] })
         }
         const svg = buildPdfMarkLayer(shapes, geometry)
         if (svg) overlay.prepend(svg as unknown as Node as HTMLElement)

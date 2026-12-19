@@ -43,6 +43,16 @@ fun pdfTextApi(sdkInt: Int, sExtension: Int): PdfTextApi = when {
     else -> PdfTextApi.NONE
 }
 
+/**
+ * Whether [error] says that the system lacks the PDF text API. Our own classes fail with a LinkageError as well (a
+ * broken initialiser gives ExceptionInInitializerError, then NoClassDefFoundError): that is a fault to log, and it must
+ * not turn the PDF text off.
+ */
+fun isPdfTextApiMissing(error: LinkageError): Boolean =
+    error !is ExceptionInInitializerError && PLATFORM_PDF_NAME.containsMatchIn(error.message.orEmpty())
+
+private val PLATFORM_PDF_NAME = Regex("android[./]graphics[./]pdf[./]|android[./]os[./]ext[./]SdkExtensions")
+
 /** A page counts as having text of its own from this many characters, the threshold the desktop uses for scans. */
 const val PDF_PAGE_MIN_TEXT = 20
 
