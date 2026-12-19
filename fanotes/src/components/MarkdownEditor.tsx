@@ -920,9 +920,9 @@ const buildLivePreviewDecorations = (view: EditorView) => {
 
   const mathLines = new Set<number>()
   const detailsLines = new Set<number>()
-  // A box has no collapsible blocks and no study blocks (cards, quizzes): they hide or store state per note, not per box.
+  // A box has no study blocks (cards, quizzes): they store their progress per note, not per box.
   const inBox = view.state.facet(embeddedFacet)
-  for (const block of inBox ? [] : findDetailsBlocks(view.state)) {
+  for (const block of findDetailsBlocks(view.state)) {
     const isEditing = view.state.selection.ranges.some((range) => range.empty
       ? range.from > block.from && range.from < block.to
       : range.from < block.to && range.to > block.from)

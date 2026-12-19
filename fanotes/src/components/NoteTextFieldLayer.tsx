@@ -436,9 +436,11 @@ export function NoteTextFieldLayer({
   const startEditing = useCallback((id: string, view: HTMLElement, x: number, y: number, target?: EventTarget | null) => {
     if (engineOf(id) === 'cm') {
       const text = fieldsRef.current.find((item) => item.id === id)?.text ?? ''
-      const caret = noteTextCaretFromPoint(view, text, x, y) ?? text.length
+      // Inside a collapsible block the offsets are those of its own text: the caret goes to the block.
+      const fold = target instanceof Element ? target.closest('[data-md-block]') : null
+      const caret = fold ? Number(fold.getAttribute('data-md-block')) + 1 : noteTextCaretFromPoint(view, text, x, y) ?? text.length
       // A click on a table cell: the cell takes the keyboard in the editor, like in a note.
-      const cell = target instanceof Element ? target.closest('td, th') : null
+      const cell = target instanceof Element && !fold ? target.closest('td, th') : null
       const table = cell?.closest('table')
       const offset = Number(table?.querySelector('[data-md-from]')?.getAttribute('data-md-from'))
       const row = cell ? Array.from(table?.rows ?? []).indexOf(cell.parentElement as HTMLTableRowElement) : -1

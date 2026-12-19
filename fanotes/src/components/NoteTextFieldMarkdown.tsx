@@ -17,6 +17,7 @@ import {
   remarkNoteTextWikiLinks,
 } from '../lib/noteTextMarkdown'
 import { rehypeNoteTextSource } from '../lib/noteTextCaret'
+import { blankNoteTextDetails, findNoteTextDetails, remarkNoteTextDetails } from '../lib/noteTextDetails'
 
 type NoteTextFieldMarkdownProps = {
   text: string
@@ -61,7 +62,20 @@ const keepFromSheet = (event: ReactPointerEvent<HTMLElement>) => {
 }
 
 function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, vaultLinks = false }: NoteTextFieldMarkdownProps) {
+  const folds = findNoteTextDetails(text)
+  const plugins = vaultLinks ? VAULT_LINK_REMARK_PLUGINS : REMARK_PLUGINS
   const components: Components = {
+    // A collapsible block of the note: the header folds it, a click on its text opens the box for typing.
+    details: ({ node }) => {
+      const block = folds[Number(node?.properties?.['data-md-details'] ?? node?.properties?.dataMdDetails)]
+      if (!block) return null
+      return (
+        <details className="note-text-md-details" open={block.open} data-md-block={block.from}>
+          <summary onClick={(event) => event.stopPropagation()}>{block.summary}</summary>
+          <NoteTextFieldMarkdown text={block.body} onToggleTask={(line) => onToggleTask(line + block.bodyLine - 1)} onOpenLink={onOpenLink} vaultLinks={vaultLinks} />
+        </details>
+      )
+    },
     a: ({ href, children }) => {
       const target = openableNoteTextLink(href) ?? (vaultLinks ? noteTextVaultLink(href) : null)
       return (
@@ -145,8 +159,8 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, vaultLinks 
     ),
   }
   return (
-    <ReactMarkdown remarkPlugins={vaultLinks ? VAULT_LINK_REMARK_PLUGINS : REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components} skipHtml>
-      {text}
+    <ReactMarkdown remarkPlugins={folds.length ? [...plugins.slice(0, -1), remarkNoteTextDetails(folds), ...plugins.slice(-1)] : plugins} rehypePlugins={REHYPE_PLUGINS} components={components} skipHtml>
+      {blankNoteTextDetails(text, folds)}
     </ReactMarkdown>
   )
 }

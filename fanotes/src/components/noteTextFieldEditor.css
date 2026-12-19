@@ -44,6 +44,11 @@
 .unified-paper .note-text-field-editor .cm-placeholder { color: #747887; }
 /* Placed by lib/boxTableToolbar.ts: inside the visible sheet, clear of the box's move grip, one row where there is room. */
 .note-text-field-editor .cm-table-toolbar-host { position: absolute; z-index: 9; bottom: auto; width: max-content; margin: 0; }
+/* A collapsible block of a box at rest, like the one in the editor. */
+.note-text-md-details { margin: .7em 0; border: 1px solid var(--border-strong); border-radius: 10px; }
+.note-text-md-details > summary { padding: .5em .9em; font-weight: 700; cursor: pointer; }
+.note-text-md-details[open] > summary { border-bottom: 1px solid var(--border); }
+.note-text-md-details > :not(summary) { margin-inline: .9em; }
 /* Pen mode hides the note's caret and blocks its pointer events; a box being edited stays usable. */
 .unified-note-view.is-inking .note-text-field-editor .markdown-editor,
 .unified-note-view.is-inking .note-text-field-editor .markdown-editor .cm-editor,
