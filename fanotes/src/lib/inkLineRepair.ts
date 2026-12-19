@@ -404,9 +404,14 @@ export const crossedOutWords = (paths: readonly Path[], boxes: readonly InkBox[]
     // The letters the bar runs through, and their dots. A correction written above them is neither.
     const letters = near.filter((index) => boxes[index].top < level && boxes[index].bottom > level)
     if (!letters.length) continue
-    const word = [...letters, ...near.filter((index) => !letters.includes(index) && Math.max(height(boxes[index]), width(boxes[index])) < unit * 0.35
-      && letters.some((letter) => boxes[index].right > boxes[letter].left - unit * 0.1 && boxes[index].left < boxes[letter].right + unit * 0.1
-        && boxes[index].bottom > boxes[letter].top - unit * 0.5 && boxes[index].top < boxes[letter].bottom))]
+    // So do the cross strokes of t and f: flat, on a letter, and inside its height.
+    const word = [...letters, ...near.filter((index) => !letters.includes(index) && letters.some((letter) => {
+      const [part, whole] = [boxes[index], boxes[letter]]
+      const dot = Math.max(height(part), width(part)) < unit * 0.35
+      const cross = height(part) < unit * 0.35 && part.left < whole.right && part.right > whole.left
+      if (cross && !dot) return centerY(part) > whole.top && centerY(part) < whole.bottom
+      return dot && part.right > whole.left - unit * 0.1 && part.left < whole.right + unit * 0.1 && part.bottom > whole.top - unit * 0.5 && part.top < whole.bottom
+    }))]
     // Letters that stand right on the bar or hang right under it speak against a strike.
     const beside = near.filter((index) => !letters.includes(index) && height(boxes[index]) >= unit * 0.2
       && boxes[index].bottom > level - unit * 0.6 && boxes[index].top < level + unit * 0.6)

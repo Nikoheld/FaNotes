@@ -9,6 +9,8 @@
 // Reported per kind of page: character and word error rate, lines whose strokes are exactly the strokes of one true line,
 // model runs per line, time per line, longest block of the event loop, peak memory of this process and of the sidecar.
 // `tune` may be used while changing the engine. `held` shares no writer, sentence or traced line with it: measure, do not tune.
+// A crossed-out word belongs to its line, whether it is read or left out. Lines with one are also scored apart from the others:
+// `CER% no strikes` counts only the lines without, so a cautious strike rule cannot hide a line that reads worse.
 // Character errors are counted per page against the reading order; text read out of a drawing counts as errors.
 // Time is only comparable between runs taken in turn on one machine; model runs and model columns do not depend on its load.
 import fs from 'node:fs'
@@ -49,12 +51,14 @@ const flat = (value) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
 /** True lines that one recognized line covers exactly, and recognized lines that mix or split true lines. */
 const lineScore = (page, groups) => {
   const size = new Map()
-  for (const line of page.strokeLines) if (line >= 0) size.set(line, (size.get(line) ?? 0) + 1)
+  const counted = (index) => !page.struck?.[index]
+  page.strokeLines.forEach((line, index) => { if (line >= 0 && counted(index)) size.set(line, (size.get(line) ?? 0) + 1) })
   let exact = 0
   let mixed = 0
   for (const strokes of groups) {
     const counts = new Map()
-    for (const index of strokes) counts.set(page.strokeLines[index], (counts.get(page.strokeLines[index]) ?? 0) + 1)
+    for (const index of strokes.filter(counted)) counts.set(page.strokeLines[index], (counts.get(page.strokeLines[index]) ?? 0) + 1)
+    if (!counts.size) continue
     if (counts.size > 1) mixed += 1
     else {
       const [line, count] = [...counts][0]
@@ -62,6 +66,25 @@ const lineScore = (page, groups) => {
     }
   }
   return { exact, mixed, total: size.size, groups: groups.length }
+}
+/** Errors of the lines without a crossed-out word and of the lines with one. A recognized line counts for the true line most of its strokes are from. */
+const strikeScore = (page, lines) => {
+  const text = page.lines.map(() => [])
+  for (const line of lines) {
+    const counts = new Map()
+    for (const index of line.strokeIndexes) if (page.strokeLines[index] >= 0) counts.set(page.strokeLines[index], (counts.get(page.strokeLines[index]) ?? 0) + 1)
+    const owner = [...counts].sort((first, second) => second[1] - first[1])[0]?.[0]
+    if (owner !== undefined) text[owner].push(line)
+  }
+  const struck = new Set(page.strokeLines.filter((_, index) => page.struck?.[index]))
+  const score = { plainErrors: 0, plainChars: 0, struckErrors: 0, struckChars: 0 }
+  page.lines.forEach((truth, index) => {
+    const kind = struck.has(index) ? 'struck' : 'plain'
+    const read = flat(text[index].map((line) => line.text).join(' '))
+    score[`${kind}Errors`] += editDistance([...read], [...flat(truth)])
+    score[`${kind}Chars`] += [...flat(truth)].length
+  })
+  return score
 }
 const peakRss = (pid) => {
   try { return Number(/VmHWM:\s+(\d+)/u.exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? 0) / 1024 } catch { return 0 }
@@ -107,6 +130,7 @@ for (const page of pages) {
     charErrors: editDistance([...read], [...truth]), chars: [...truth].length,
     wordErrors: editDistance(read.split(' '), truth.split(' ')), words: truth.split(' ').length,
     ...lineScore(page, result.lines.map((line) => line.strokeIndexes)),
+    ...strikeScore(page, result.lines),
     runs: stats.runs - before.runs, columns: stats.columns - before.columns, inferenceMs: stats.inferenceMs - before.inferenceMs, ms, block,
   })
   if (flag('verbose')) console.log(`${page.id}\n  true ${JSON.stringify(page.truth)}\n  read ${JSON.stringify(result.text)}`)
@@ -119,6 +143,8 @@ const summary = (list) => ({
   pages: list.length,
   cer: +(100 * sum(list, 'charErrors') / Math.max(1, sum(list, 'chars'))).toFixed(2),
   wer: +(100 * sum(list, 'wordErrors') / Math.max(1, sum(list, 'words'))).toFixed(2),
+  cerPlain: +(100 * sum(list, 'plainErrors') / Math.max(1, sum(list, 'plainChars'))).toFixed(2),
+  cerStruck: +(100 * sum(list, 'struckErrors') / Math.max(1, sum(list, 'struckChars'))).toFixed(2),
   linesExact: +(100 * sum(list, 'exact') / Math.max(1, sum(list, 'total'))).toFixed(1),
   mixedLines: sum(list, 'mixed'),
   runsPerLine: +(sum(list, 'runs') / Math.max(1, sum(list, 'total'))).toFixed(2),
@@ -137,6 +163,10 @@ for (const set of sets) {
     console.log(`${name.padEnd(16)}${pad(value.pages, 6)}${pad(value.cer, 8)}${pad(value.wer, 8)}${pad(value.linesExact, 8)}${pad(value.mixedLines, 7)}${pad(value.runsPerLine, 8)}${pad(value.columnsPerLine, 8)}${pad(value.msPerLine, 8)}${pad(value.blockMs, 7)}`)
   }
 }
+if (!groupingOnly) {
+  console.log('\nCER per line     without strikes  with a crossed-out word')
+  for (const [set, { all }] of Object.entries(report.sets)) console.log(`${set.padEnd(16)}${pad(all.cerPlain, 15)}${pad(all.cerStruck, 25)}`)
+}
 if (!groupingOnly) console.log(`\npeak memory: this process ${memory.processMb} MB, sidecar ${memory.sidecarMb} MB`)
 report.rows = rows
 if (option('out')) fs.writeFileSync(path.resolve(option('out')), `${JSON.stringify(report, null, 1)}\n`)
@@ -148,6 +178,7 @@ if (flag('check')) {
     const value = report.sets[set]?.all
     if (!value) { failures.push(`${set}: not measured`); continue }
     if (!groupingOnly && value.cer > limit.maxCer) failures.push(`${set}: CER ${value.cer} > ${limit.maxCer}`)
+    if (!groupingOnly && limit.maxCerWithoutStrikes && value.cerPlain > limit.maxCerWithoutStrikes) failures.push(`${set}: CER of lines without a crossed-out word ${value.cerPlain} > ${limit.maxCerWithoutStrikes}`)
     if (!groupingOnly && value.wer > limit.maxWer) failures.push(`${set}: WER ${value.wer} > ${limit.maxWer}`)
     if (!groupingOnly && value.runsPerLine > limit.maxRunsPerLine) failures.push(`${set}: model runs per line ${value.runsPerLine} > ${limit.maxRunsPerLine}`)
     if (value.linesExact < limit.minLinesExact) failures.push(`${set}: lines grouped exactly ${value.linesExact} < ${limit.minLinesExact}`)

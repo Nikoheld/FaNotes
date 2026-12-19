@@ -67,7 +67,7 @@ import {
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
 import { listTabCommand } from '../lib/listIndent'
 import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
-import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
+import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
 import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
 import { isExternalNotePath } from '../lib/externalNote'
@@ -113,6 +113,7 @@ import {
   activeActions,
   applyFormatsToRange,
   editorFormatStore,
+  formatSelection,
   isWordMode,
   pendingFormatField,
   richPasteAnnotation,
@@ -298,6 +299,10 @@ export type MarkdownEditorHandle = {
   /** The document offset under a screen point; null when the point is outside this editor. */
   offsetAtPoint: (x: number, y: number) => number | null
   setText: (text: string) => boolean
+  /** The edits that highlight the selected words, or take their highlight off; made here, applied by whoever owns the note (a read-only view). */
+  highlightChanges: () => Array<{ from: number; to: number; insert: string }> | null
+  /** Opens the find bar with the cursor in it. */
+  openFind: () => boolean
   /** Turn the selected lines into tasks, or tick the tasks that are already there. */
   toggleTasks: () => boolean
 }
@@ -2180,6 +2185,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       if (!view || readOnly) return false
       const length = view.state.doc.length
       return commitEditorChange(view, 0, length, text, Math.min(text.length, view.state.selection.main.head))
+    },
+    highlightChanges: () => {
+      const view = viewRef.current
+      const range = view?.state.selection.main
+      if (!view || !range || range.empty) return null
+      return formatSelection(view.state, range.from, range.to, 'mark', null)?.changes ?? null
+    },
+    openFind: () => {
+      const view = viewRef.current
+      return view ? openSearchPanel(view) : false
     },
     toggleTasks: () => {
       const view = viewRef.current

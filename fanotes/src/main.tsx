@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { lazy, StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import '@fontsource/inter/latin-400.css'
 import '@fontsource/inter/latin-500.css'
@@ -12,21 +12,29 @@ import './themeControls.css'
 import App from './App'
 import SubjectBookPopout from './SubjectBookPopout'
 import { subjectBookPopoutPath } from './lib/subjectBook'
+import { notePopoutId } from './lib/notePopout'
 import { initializeUiLocalization, translateUiText } from './i18n'
 import type { BootstrapData } from './types'
 import { installTouchInput } from './lib/touchInput'
 import { installExitMotion } from './lib/motion'
 
+// Its own chunk: the main window never needs it.
+const NotePopoutWindow = lazy(() => import('./NotePopoutWindow'))
+
 installTouchInput()
 installExitMotion()
+
+const notePopoutWindow = Boolean(window.fanotes?.notePopout && notePopoutId(window.location.hash))
 
 // A subject-book pop-out window renders only the book: the full App there ran a second sync engine and settings
 // and workspace writers next to the main window (QA D-5).
 const renderApp = (startupBootstrap?: Promise<BootstrapData>) => createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {startupBootstrap && subjectBookPopoutPath(window.location.hash)
-      ? <SubjectBookPopout startupBootstrap={startupBootstrap} />
-      : <App startupBootstrap={startupBootstrap} />}
+    {notePopoutWindow
+      ? <Suspense fallback={null}><NotePopoutWindow /></Suspense>
+      : startupBootstrap && subjectBookPopoutPath(window.location.hash)
+        ? <SubjectBookPopout startupBootstrap={startupBootstrap} />
+        : <App startupBootstrap={startupBootstrap} />}
   </StrictMode>,
 )
 
@@ -61,7 +69,8 @@ const registerWebApp = () => {
   }
 }
 
-const desktopBootstrap = window.fanotes?.bootstrap()
+// A note's own window gets everything from the main window: it neither starts the vault nor reads the settings file.
+const desktopBootstrap = notePopoutWindow ? undefined : window.fanotes?.bootstrap()
 // Attach a rejection handler immediately: localization may still be loading
 // when a damaged config rejects. App awaits the original promise and renders
 // the localized fatal screen, while the browser never reports a transient

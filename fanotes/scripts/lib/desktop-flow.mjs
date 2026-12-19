@@ -120,7 +120,7 @@ export const connect = async (app) => {
   // The app opens hidden helper windows next to the main one (the OCR host while PDFs are indexed, the PDF export
   // window). They are visible over CDP and close again on their own, so only the main window counts: the page
   // that loaded the app shell (index.html with the preload API), never the first page in the list.
-  const isHelperPage = (candidate) => /ocr-host|recognition\.html|writing\.html|fanotes-note-export|^devtools|^about:blank$/u.test(candidate.url())
+  const isHelperPage = (candidate) => /#note-popout=|ocr-host|recognition\.html|writing\.html|fanotes-note-export|^devtools|^about:blank$/u.test(candidate.url())
   let page = null
   const deadlinePage = Date.now() + 90_000
   while (!page && Date.now() < deadlinePage) {

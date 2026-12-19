@@ -77,19 +77,21 @@ export class Page {
     const truth = text.replace(/~[^~]*~ ?/gu, '').replace(/\^(.)/gu, (_, char) => ({ 2: '²', 3: '³' }[char] ?? char)).trim()
     let cursor = x
     let crossed = null
+    let firstCrossed = 0
     const place = (gx, gy) => ({ x: gx + slant * (y - gy), y: gy - slope * (gx - x) })
     const chars = [...text]
     for (let index = 0; index < chars.length; index += 1) {
       let char = chars[index]
       if (char === ' ') { cursor += size * (1.05 + this.random() * 0.35) * gap; continue }
       if (char === '~') {
-        if (crossed === null) { crossed = cursor; continue }
+        if (crossed === null) { crossed = cursor; firstCrossed = this.strokes.length; continue }
         for (let stroke = 0; stroke < 2; stroke += 1) {
           const height = y - size * (0.35 + stroke * 0.3)
           const points = []
           for (let step = 0; step <= 12; step += 1) points.push(place(crossed - size * 0.2 + ((cursor - crossed) * step) / 12, height + (this.random() - 0.5) * size * 0.22))
           this.ink(points, line)
         }
+        for (const stroke of this.strokes.slice(firstCrossed)) stroke.struck = true
         crossed = null
         continue
       }
@@ -149,7 +151,7 @@ export class Page {
       tool: 'pen',
       points: stroke.points.map((point, at) => ({ x: point.x / PAGE.width, y: point.y / PAGE.height, t: index * 400 + at * 8, pressure: 0.5 })),
     }))
-    return { id, kind, language, width: PAGE.width, height: PAGE.height, strokes, strokeLines: this.strokes.map((stroke) => stroke.line), lines: this.lines, truth: this.lines.filter(Boolean).join('\n') }
+    return { id, kind, language, width: PAGE.width, height: PAGE.height, strokes, strokeLines: this.strokes.map((stroke) => stroke.line), struck: this.strokes.map((stroke) => stroke.struck === true), lines: this.lines, truth: this.lines.filter(Boolean).join('\n') }
   }
 }
 

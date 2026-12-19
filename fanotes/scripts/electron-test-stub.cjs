@@ -4,6 +4,7 @@
 // renderer are captured by playwright-core (page 'download' event), so nothing is stubbed for them.
 // Ways to close that a renderer cannot trigger come as lines appended to `<FANOTES_TEST_DIALOGS>.commands`: `close` (the X of
 // the main window), `quit` (app.quit, as Ctrl+Q, a menu or a tray does), `session-end` (the event Windows sends at logoff).
+// More commands, with their values after tabs, stand next to `withWords` below.
 // With FANOTES_TEST_UPDATER=<file> an update is always staged, and the install it would start is written to that file.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
@@ -44,17 +45,31 @@ dialog.showMessageBox = async (...args) => {
 
 if (process.env.FANOTES_TEST_DIALOGS) {
   const file = `${process.env.FANOTES_TEST_DIALOGS}.commands`
-  const mainWindow = () => BrowserWindow.getAllWindows().find((win) => win.isVisible() && !win.webContents.getURL().includes('#subject-book='))
+  const mainWindow = () => BrowserWindow.getAllWindows().find((win) => win.isVisible() && !/#(subject-book|note-popout)=/u.test(win.webContents.getURL()))
   const commands = {
     close: () => mainWindow()?.close(),
     quit: () => app.quit(),
     'session-end': () => { mainWindow()?.emit('query-session-end', { preventDefault() {} }); mainWindow()?.emit('session-end', {}) },
   }
+  // `windows <n>` writes what every window is (place, title, on top) to `<FANOTES_TEST_DIALOGS>.windows-<n>`, `bounds <title>
+  // <x> <y> <width> <height>` places the window with that title, `display` writes the X display of the app, and `cursor <x> <y>` is where the pointer is said to be.
+  const withWords = {
+    windows: ([number]) => fs.writeFileSync(`${process.env.FANOTES_TEST_DIALOGS}.windows-${number}`, JSON.stringify(BrowserWindow.getAllWindows().map((win) => ({
+      url: win.webContents.getURL(), title: win.getTitle(), bounds: win.getBounds(), minimum: win.getMinimumSize(), onTop: win.isAlwaysOnTop(), visible: win.isVisible(), focused: win.isFocused(), pid: win.webContents.getOSProcessId(),
+    })))),
+    bounds: ([title, x, y, width, height]) => BrowserWindow.getAllWindows().find((win) => win.getTitle() === title)?.setBounds({ x: Number(x), y: Number(y), width: Number(width), height: Number(height) }),
+    display: () => fs.writeFileSync(`${process.env.FANOTES_TEST_DIALOGS}.display`, JSON.stringify({ DISPLAY: process.env.DISPLAY ?? '', XAUTHORITY: process.env.XAUTHORITY ?? '' })),
+    cursor: ([x, y]) => { require('electron').screen.getCursorScreenPoint = () => ({ x: Number(x), y: Number(y) }) },
+  }
   let done = 0
   setInterval(() => {
     let lines = []
     try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean) } catch { return }
-    for (; done < lines.length; done += 1) commands[lines[done]]?.()
+    for (; done < lines.length; done += 1) {
+      const [word, ...rest] = lines[done].split('\t')
+      if (withWords[word]) withWords[word](rest)
+      else commands[word]?.()
+    }
   }, 100).unref()
   // Commands of an earlier run of the same profile are over.
   fs.rmSync(file, { force: true })
