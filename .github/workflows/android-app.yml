@@ -157,6 +157,8 @@ jobs:
           org.gradle.caching=true
           org.gradle.configuration-cache=true
           EOF
+      - name: Regular expressions compile with Android's engine (ICU)
+        run: python3 android/scripts/check-android-regex.py
       - name: Core and sync tests
         working-directory: android
         env:
