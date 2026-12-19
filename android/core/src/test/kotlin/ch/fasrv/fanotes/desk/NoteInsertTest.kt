@@ -9,6 +9,7 @@ import ch.fasrv.fanotes.ink.newInkDocument
 import ch.fasrv.fanotes.ink.sectionsOf
 import ch.fasrv.fanotes.ink.withSections
 import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.deepCopy
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.vault.DirectoryVault
@@ -16,6 +17,7 @@ import ch.fasrv.fanotes.vault.FanoteTestVault
 import ch.fasrv.fanotes.vault.NoteStore
 import ch.fasrv.fanotes.vault.deleteInserted
 import ch.fasrv.fanotes.vault.insertWorksheetsOf
+import ch.fasrv.fanotes.vault.insertedPicturesThere
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import ch.fasrv.fanotes.vault.readInsertArchive
 import ch.fasrv.fanotes.vault.readInsertSource
@@ -156,6 +158,14 @@ class NoteInsertTest {
     }
 
     @Test
+    fun anInsertedBoxSomebodyWroteInStaysAMovedOneGoes() {
+        val result = insertNote(note("Ziel\n"), note("Quelle", payload = """{"textFields":[${box("a", 0.2)}]}"""), ::height)
+        fun with(change: (JsonValue.Obj) -> Unit) = (result.payload.deepCopy() as JsonValue.Obj).also { change(boxes(it).single()) }
+        assertEquals("undo-changed", problem { withoutInsertedNote(result.markdown, with { it.put("text", ch.fasrv.fanotes.json.jsonString("Feld, ergänzt")) }, result.placed) })
+        assertEquals(0, boxes(withoutInsertedNote(result.markdown, with { it.put("x", ch.fasrv.fanotes.json.jsonNumber(0.4)) }, result.placed).second).size)
+    }
+
+    @Test
     fun whatDoesNotFitIsRefusedBeforeAnythingChanges() {
         val many = (1..120).joinToString(",") { box("f$it", 0.1) }
         assertEquals("too-many-boxes", problem { insertNote(note("A", payload = """{"textFields":[$many]}"""), note("B", payload = """{"textFields":[$many]}"""), ::height) })
@@ -183,7 +193,11 @@ class NoteInsertTest {
             val open = store.readNote("Chemie/Säuren.md")
             val result = insertNote(InsertNote(open.markdown, open.document, open.payload, insertWorksheetsOf(io, open.markdown)), source.note, ::height)
             assertEquals(before, files(root), "reading and planning write nothing")
+            assertEquals("too-big", problem { source.writeFiles(io, result.worksheets, room = 5) })
+            assertEquals(before, files(root), "a note that would grow too large gets no picture")
             val written = source.writeFiles(io, result.worksheets)
+            assertTrue(insertedPicturesThere(io, result.markdown))
+            assertTrue(!insertedPicturesThere(io, "![x](/.fanotes/assets/inserted/${"0".repeat(64)}.png)"))
             assertEquals(2, written.size)
             assertContentEquals(io.read(".fanotes/worksheets/${FanoteTestVault.WORKSHEET_ID}.png"), io.read(".fanotes/worksheets/${result.worksheets.single().id}.png"))
             store.save(open, result.document, result.markdown)

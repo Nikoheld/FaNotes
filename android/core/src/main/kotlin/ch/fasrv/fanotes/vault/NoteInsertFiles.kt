@@ -42,18 +42,23 @@ class InsertSource(val note: InsertNote, private val io: VaultIo, private val sc
 
     /**
      * Writes the new worksheets and the linked pictures into [target]: all, or none when one fails. Returns the paths
-     * written, so a caller that stops afterwards can take them away again ([deleteInserted]).
+     * written, so a caller that stops afterwards can take them away again ([deleteInserted]). [planned] hears the paths
+     * before the first one is there. [room]: what the note may still grow by, when its pictures go into its own file.
      */
-    fun writeFiles(target: VaultIo, worksheets: List<NewWorksheet>): List<String> {
+    fun writeFiles(target: VaultIo, worksheets: List<NewWorksheet>, room: Long = Long.MAX_VALUE, planned: (List<String>) -> Unit = {}): List<String> {
         val files = LinkedHashMap<String, () -> ByteArray>()
+        var size = pictures.values.sumOf { it.size.toLong() }
         for (sheet in worksheets) {
             val record = note.worksheets.firstOrNull { it.id == sheet.sourceId }?.record ?: throw NoteInsertProblem("missing-picture")
             val from = safeWorksheetSource(sheet.sourceId, record.string("sourceRelativePath")) ?: throw NoteInsertProblem("damaged")
             val to = safeWorksheetSource(sheet.id, sheet.record.string("sourceRelativePath")) ?: throw NoteInsertProblem("damaged")
+            size += maxOf(0L, io.size(from))
             files[to] = { io.read(from) ?: throw NoteInsertProblem("missing-picture") }
             files[worksheetRecordPath(sheet.id) ?: throw NoteInsertProblem("damaged")] = { sheet.record.stringify().encodeToByteArray() }
         }
         for ((path, bytes) in pictures) if (!target.exists(path)) files[path] = { bytes }
+        if (size > room) throw NoteInsertProblem("too-big")
+        planned(files.keys.toList())
         val written = ArrayList<String>()
         try {
             for ((path, bytes) in files) {
@@ -70,6 +75,16 @@ class InsertSource(val note: InsertNote, private val io: VaultIo, private val sc
         return written
     }
 }
+
+/** The pictures an inserted [text] shows are still there (a redo brings back only the text that names them). */
+fun insertedPicturesThere(io: VaultIo, text: String): Boolean =
+    (worksheetIdsFromMarkdown(text).mapNotNull(::worksheetRecordPath) + LINKED_PICTURE.findAll(text).map { it.value }).all(io::exists)
+
+private val LINKED_PICTURE = Regex("""\.fanotes/assets/inserted/[0-9a-f]{64}\.[a-z]+""")
+
+/** What a note in an archive may still grow by before the sync would refuse the file; other notes keep pictures outside. */
+fun insertRoom(io: VaultIo, path: String): Long =
+    if (isFanotePath(path)) ch.fasrv.fanotes.sync.syncMaxFileBytes - maxOf(0L, io.size(path)) else Long.MAX_VALUE
 
 fun deleteInserted(io: VaultIo, paths: List<String>) {
     for (path in paths) runCatching { if (io.exists(path)) io.delete(path) }

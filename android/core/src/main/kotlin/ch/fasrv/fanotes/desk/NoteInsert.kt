@@ -78,6 +78,7 @@ fun noteInsertMessage(code: String): String = when (code) {
     "switched" -> "Die Notiz wurde gewechselt. Es wurde nichts eingefügt."
     "undo-changed" -> "Der eingefügte Teil wurde seither verändert. Er bleibt stehen, damit nichts verloren geht."
     "redo-changed" -> "Die Notiz hat sich seither verändert. Füge die andere Notiz bitte noch einmal ein."
+    "step-gone" -> "Dieses Einfügen lässt sich nicht mehr zurücknehmen."
     "pdf" -> "PDF-Notizen lassen sich auf dem Tablet nicht einfügen. Das geht in FaNotes auf dem Computer."
     "into-pdf" -> "In eine PDF-Notiz lässt sich nur in FaNotes auf dem Computer eine Notiz einfügen."
     "blocks" -> "Unter dem Text dieser Notiz stehen PDF- oder OneNote-Seiten. Hier lässt sich nur auf dem Computer eine Notiz einfügen."
@@ -539,8 +540,18 @@ private fun textWithout(text: String, placed: PlacedNote): String {
     return text.removeRange(best, best + placed.inserted.length)
 }
 
+/** Somebody wrote in an inserted text box or callout since. One that was only moved goes with the rest. */
+private fun placedTextEdited(payload: JsonValue.Obj, placed: PlacedNote): Boolean {
+    val boxes = placed.boxes.filterIsInstance<JsonValue.Obj>().associate { it.string("id") to it.string("text") }
+    val callouts = placed.annotations.filterIsInstance<StudyCallout>().associate { it.id to it.text }
+    fun String?.plain() = orEmpty().replace("\r\n", "\n").trimEnd()
+    return items(payload, "textFields").any { box -> box.string("id").let { it in boxes && boxes[it].plain() != box.string("text").plain() } } ||
+        readStudyAnnotations(payload).any { it is StudyCallout && it.id in callouts && callouts[it.id].plain() != it.text.plain() }
+}
+
 /** Text and payload of the note after the insertion is undone (the ink goes back with its own undo step). */
 fun withoutInsertedNote(text: String, payload: JsonValue.Obj, placed: PlacedNote): Pair<String, JsonValue.Obj> {
+    if (placedTextEdited(payload, placed)) throw NoteInsertProblem("undo-changed")
     val markdown = textWithout(text, placed)
     val next = payload.deepCopy() as JsonValue.Obj
     fun back(key: String, added: Set<String>) = items(next, key).filter { it.string("id") !in added }.map { item ->

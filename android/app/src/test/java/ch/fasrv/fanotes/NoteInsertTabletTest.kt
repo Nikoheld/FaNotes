@@ -142,4 +142,32 @@ class NoteInsertTabletTest {
         assertTrue(archive.has("pictures/$id.json"))
         assertArrayEquals("the source's picture stays", png, file(".fanotes/worksheets/bild-1.png").readBytes())
     }
+
+    @Test
+    fun aKillBetweenInkAndTextIsPutRightWhenTheVaultIsOpened() {
+        note("Ziel", "# Ziel\n\nEigenes\n\n<!-- fanotes-ink:ziel-ink -->\n", 0.5, "Eigenes Feld")
+        note("Quelle", "# Quelle\n\nText\n\n<!-- fanotes-ink:quelle-ink -->\n", 0.1, "Fremdes Feld")
+        val model = opened("Ziel.md")
+        val before = file("Ziel.md").readBytes() to file("Ziel.famd").readBytes()
+        insert(model, "Quelle.md")
+        settle("saved") { !model.unsaved.value }
+        val after = file("Ziel.md").readBytes() to file("Ziel.famd").readBytes()
+        assertEquals("nothing waits after the save", null, graph.pendingInserts.expected("Ziel.md"))
+        // The same save again, killed after the first of its files.
+        file("Ziel.md").writeBytes(before.first)
+        file("Ziel.famd").writeBytes(before.second)
+        graph.pendingInserts.expect("Ziel.md")
+        graph.pendingInserts.saving("Ziel.md", null, listOf(
+            ch.fasrv.fanotes.vault.NoteFileChange("Ziel.famd", before.second, after.second),
+            ch.fasrv.fanotes.vault.NoteFileChange("Ziel.md", before.first, after.first),
+        ))
+        file("Ziel.famd").writeBytes(after.second)
+        graph.useDirectory(graph.defaultRoot)
+        assertArrayEquals(after.first, file("Ziel.md").readBytes())
+        assertArrayEquals(after.second, file("Ziel.famd").readBytes())
+        model.undo()
+        assertEquals("the undo waits for its save", true, graph.pendingInserts.expected("Ziel.md") != null)
+        settle("undo saved") { !model.unsaved.value }
+        assertEquals(null, graph.pendingInserts.expected("Ziel.md"))
+    }
 }

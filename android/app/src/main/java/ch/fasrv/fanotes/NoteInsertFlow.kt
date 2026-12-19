@@ -13,7 +13,9 @@ import ch.fasrv.fanotes.json.deepCopy
 import ch.fasrv.fanotes.vault.InsertSource
 import ch.fasrv.fanotes.vault.NoteKind
 import ch.fasrv.fanotes.vault.deleteInserted
+import ch.fasrv.fanotes.vault.insertRoom
 import ch.fasrv.fanotes.vault.insertWorksheetsOf
+import ch.fasrv.fanotes.vault.insertedPicturesThere
 import ch.fasrv.fanotes.vault.readInsertArchive
 import ch.fasrv.fanotes.vault.readInsertSource
 import kotlinx.coroutines.CancellationException
@@ -128,19 +130,25 @@ class NoteInsertFlow(private val host: NoteInsertHost) {
                         runBlocking(Dispatchers.Main) { textHeight?.invoke(text) } ?: throw NoteInsertProblem("failed")
                     })
                 }
-                withContext(Dispatchers.IO) { written = source.writeFiles(io, result.worksheets) }
+                withContext(Dispatchers.IO) { written = source.writeFiles(io, result.worksheets, insertRoom(host.graph.baseVault, first.path)) { host.graph.pendingInserts.expect(first.path, it) } }
                 if (host.showInserted(target, result)) {
                     shown = true
                     return
                 }
                 // Written on, or a sync arrived: plan again below the new content.
-                withContext(Dispatchers.IO) { deleteInserted(io, written) }
+                withContext(Dispatchers.IO) {
+                    deleteInserted(io, written)
+                    host.graph.pendingInserts.settled(first.path)
+                }
                 written = emptyList()
             }
             throw NoteInsertProblem("note-changed")
         } finally {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                if (!shown) deleteInserted(io, written)
+                if (!shown) {
+                    deleteInserted(io, written)
+                    host.graph.pendingInserts.settled(first.path)
+                }
                 source.close()
             }
         }
@@ -155,7 +163,11 @@ class NoteInsertFlow(private val host: NoteInsertHost) {
 
     /** The same for a redo, asked after the ink step [stamp] came back. */
     fun afterRedo(stamp: Long, text: String, payload: JsonValue.Obj): Pair<String, JsonValue.Obj>? =
-        history.redoable(stamp)?.let { withInsertedNoteAgain(text, payload, it) }
+        history.redoable(stamp)?.let { placed ->
+            val boxes = placed.boxes.joinToString("\n") { (it as? JsonValue.Obj)?.string("text").orEmpty() }
+            if (!insertedPicturesThere(host.graph.vault, placed.inserted + "\n" + boxes)) throw NoteInsertProblem("step-gone")
+            withInsertedNoteAgain(text, payload, placed)
+        }
 }
 
 /** A copy of the open note's parts that later edits do not reach (the payload is changed in place by some editors). */

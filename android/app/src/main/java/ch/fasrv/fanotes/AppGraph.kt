@@ -230,7 +230,10 @@ class AppGraph(context: Context) {
         docIndex.changed()
         if (touchesReminderFiles(written + removed) && reminders.settings.value.enabled) reminders.requestReplan()
     }
-    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator)
+    /** Insertions of notes whose files are not all written yet (see PendingInserts). */
+    var pendingInserts: ch.fasrv.fanotes.vault.PendingInserts = pendingInsertsFor(baseVault, fingerprint(defaultRoot.absolutePath))
+        private set
+    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
     /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
@@ -427,9 +430,20 @@ class AppGraph(context: Context) {
         baseVault = io
         vaultId = id
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
+        pendingInserts = pendingInsertsFor(io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
-        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator)
+        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts)
     }
+
+    /**
+     * Puts an insertion right that a killed app left half written, before anything opens, packs or syncs a note. A
+     * folder is bound by its address when it is chosen and by that address' fingerprint after a start: one place for both.
+     */
+    private fun pendingInsertsFor(io: VaultIo, id: String) =
+        ch.fasrv.fanotes.vault.PendingInserts(File(appContext.noBackupFilesDir, "pending-inserts/" + if (id.startsWith("content:")) fingerprint(id) else id)).also { pending ->
+            val recovery = ch.fasrv.fanotes.vault.NoteRecovery(File(appContext.filesDir, "note-recovery"))
+            pending.repair(io) { note -> recovery.fileFor(note).isFile }
+        }
 
     /**
      * The generator for a note created now as an archive, or null (flag off, account not converted, share): the store

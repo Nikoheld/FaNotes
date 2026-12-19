@@ -397,6 +397,8 @@ class NoteStore(
      * A legacy file created while the account uses `.fanote` is a leftover every device converts again.
      */
     private val newArchiveGenerator: () -> ch.fasrv.fanotes.fanote.FanoteGenerator? = { null },
+    /** Insertions of a note that are not on the disk yet: the save that carries one is completed after a kill. */
+    private val pendingInserts: PendingInserts? = null,
 ) {
     /** [includeFiles] also lists images, audio and video as [NoteKind.IMAGE], [NoteKind.AUDIO] and [NoteKind.VIDEO]. */
     fun tree(includeFiles: Boolean = false): List<VaultNode> = buildTree("", includeFiles)
@@ -561,7 +563,30 @@ class NoteStore(
         guardDisk: Boolean = false,
         payloadPatch: ((JsonValue.Obj) -> Unit)? = null,
     ): OpenNote {
-        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch)
+        val inserts = pendingInserts
+        val expected = inserts?.expected(note.path) ?: return saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, null)
+        return try {
+            saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch) { root, files -> inserts.saving(note.path, root, files) }
+                .also { inserts.settled(note.path, expected) }
+        } catch (changed: NoteChangedOnDiskException) {
+            // The insertion is in the conflict copy, with its pictures.
+            inserts.settled(note.path, expected)
+            throw changed
+        }
+    }
+
+    /** [before] hears of the files right before the first one is replaced, with the working copy they are in. */
+    private fun saveFiles(
+        note: OpenNote,
+        document: InkDocument,
+        markdown: String,
+        now: String,
+        textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
+        guardDisk: Boolean,
+        payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
+    ): OpenNote {
+        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, before)
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
         if (note.inkPending && !io.exists(famdPath)) throw IllegalStateException(INK_PENDING_MESSAGE)
@@ -574,7 +599,7 @@ class NoteStore(
                 payloadPatch?.let { patch -> (note.payload.deepCopy() as JsonValue.Obj).also(patch) } ?: note.payload,
                 markdown, document.strokes.isNotEmpty(), document.paperStyle,
             )
-        if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk)
+        if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk, before)
         val withMarker = attachNoteInk(markdown, note.inkId)
         // The ink as written: the document's strokes, the note's title and this save's time.
         val ink = document.copy(title = note.title, updatedAt = now)
@@ -620,6 +645,14 @@ class NoteStore(
         val historyCompanion = if (historyPath == famdPath) null else famdOnDisk
         if (previous != null || (historyCompanion != null && !blankBytes(historyCompanion))) {
             runCatching { recordNoteHistoryBytes(io, historyPath, previous ?: ByteArray(0), companion = historyCompanion) }
+        }
+        if (before != null) {
+            val assetPath = ".fanotes/assets/${note.inkId}.json"
+            before(null, listOfNotNull(
+                NoteFileChange(famdPath, famdOnDisk, famdBytes),
+                mdBytes?.let { NoteFileChange(note.path, mdOnDisk, it) },
+                assetBytes?.let { NoteFileChange(assetPath, io.read(assetPath), it, soft = true) },
+            ))
         }
         // The sidecar first: it holds the ink. The Markdown file then, and the asset (a copy for the desktop) last.
         io.write(famdPath, famdBytes)
@@ -667,6 +700,7 @@ class NoteStore(
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
         guardDisk: Boolean,
         payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
         val workspace = workspaceFor()
         // Under the note's lock: no pack can replace the working copy while this save writes into it.
@@ -674,7 +708,7 @@ class NoteStore(
             if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
             val inner = note.copy(path = session.mainTreePath)
             val saved = try {
-                session.store.save(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch)
+                session.store.saveFiles(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } })
             } catch (changed: NoteChangedOnDiskException) {
                 throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
             }
@@ -807,7 +841,7 @@ class NoteStore(
         return applyLineEnding(text, if (existing != null) detectLineEnding(existing.decodeToString()) else "lf")
     }
 
-    private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean): OpenNote {
+    private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean, before: ((java.io.File?, List<NoteFileChange>) -> Unit)?): OpenNote {
         // Same rule as the sidecar path: a temp-file replace would bypass a read-only flag.
         if (io.isReadOnly(note.path)) throw java.nio.file.ReadOnlyFileSystemException()
         val body = if (markdown.contains("fanotes-famd")) stripFamdPayload(markdown) else markdown
@@ -823,6 +857,7 @@ class NoteStore(
         val bytes = markdownFileText(onDisk, body).encodeToByteArray()
         val previous = onDisk?.decodeToString()
         if (previous != null) runCatching { recordNoteHistory(io, note.path, previous, companion = null) }
+        before?.invoke(null, listOf(NoteFileChange(note.path, onDisk, bytes)))
         io.write(note.path, bytes)
         onSaved(note.path)
         return note.copy(

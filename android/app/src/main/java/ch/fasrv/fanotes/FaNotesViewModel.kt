@@ -3049,6 +3049,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun showNoteParts(text: String, payload: ch.fasrv.fanotes.json.JsonValue.Obj) {
         val note = open.value ?: return
         val next = note.copy(markdown = text, payload = payload, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(text))
+        // Text and ink change together: the save that writes both is completed at the next start if the app is killed in it.
+        graph.pendingInserts.expect(note.path)
         markdown.value = text
         open.value = next
         // In this turn, not with the overlays read below: an edit of a box right now must already know the new ones.
@@ -6838,6 +6840,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             val resolved = messageText.startsWith("Konflikt gelöst.")
             if (resolved) {
+                // An insertion that was not saved yet is in the kept copy now, with its pictures.
+                if (keptCopy != null) graph.pendingInserts.settled(conflict.path)
                 if (conflictReview.value?.copyPath == conflict.copyPath) conflictReview.value = null
                 graph.engine.dismissConflict(conflict.copyPath)
                 graph.engine.notifyLocalChange()
