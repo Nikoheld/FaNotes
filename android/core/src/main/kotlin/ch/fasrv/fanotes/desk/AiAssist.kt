@@ -328,6 +328,8 @@ data class AiJob(
     val origin: String,
     /** System prompt; the AI actions bring their own, the whole-note flow uses [AI_SYSTEM_PROMPT]. */
     val system: String = AI_SYSTEM_PROMPT,
+    /** A picture that goes with the prompt (a selected area). */
+    val picture: AiPicture? = null,
 )
 
 fun prepareAiJob(
@@ -380,7 +382,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String, stream: Boolea
                 "model" to jsonString(job.model),
                 "messages" to ch.fasrv.fanotes.json.jsonArray(
                     jsonObject("role" to jsonString("system"), "content" to jsonString(job.system)),
-                    jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
+                    ollamaUser(job),
                 ),
                 "stream" to jsonBool(stream),
                 "think" to jsonBool(false),
@@ -393,7 +395,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String, stream: Boolea
             jsonObject(
                 "model" to jsonString(job.model),
                 "instructions" to jsonString(job.system),
-                "input" to jsonString(job.prompt),
+                "input" to openAiInput(job),
                 "max_output_tokens" to jsonNumber(job.maxTokens.toDouble()),
                 "store" to jsonBool(false),
                 "stream" to jsonBool(stream),
@@ -411,7 +413,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String, stream: Boolea
                 "contents" to ch.fasrv.fanotes.json.jsonArray(
                     jsonObject(
                         "role" to jsonString("user"),
-                        "parts" to ch.fasrv.fanotes.json.jsonArray(jsonObject("text" to jsonString(job.prompt))),
+                        "parts" to geminiParts(job),
                     ),
                 ),
                 "generationConfig" to jsonObject(
@@ -428,7 +430,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String, stream: Boolea
                 "max_tokens" to jsonNumber(job.maxTokens.toDouble()),
                 "system" to jsonString(job.system),
                 "messages" to ch.fasrv.fanotes.json.jsonArray(
-                    jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
+                    jsonObject("role" to jsonString("user"), "content" to anthropicContent(job)),
                 ),
                 "stream" to jsonBool(stream),
             ).stringify(),
@@ -441,7 +443,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String, stream: Boolea
                 "model" to jsonString(job.model),
                 "messages" to ch.fasrv.fanotes.json.jsonArray(
                     jsonObject("role" to jsonString("system"), "content" to jsonString(job.system)),
-                    jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
+                    jsonObject("role" to jsonString("user"), "content" to chatContent(job)),
                 ),
                 "stream" to jsonBool(stream),
                 "temperature" to jsonNumber(job.temperature),
@@ -453,7 +455,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String, stream: Boolea
 
 fun openCodeSessionBody(title: String): String = jsonObject("title" to jsonString("FaNotes · $title")).stringify()
 
-fun openCodeMessageBody(model: String, prompt: String, system: String = AI_SYSTEM_PROMPT): String {
+fun openCodeMessageBody(model: String, prompt: String, system: String = AI_SYSTEM_PROMPT, picture: AiPicture? = null): String {
     val providerId = model.substringBefore('/')
     val modelId = model.substringAfter('/')
     val tools = jsonObject(
@@ -472,7 +474,7 @@ fun openCodeMessageBody(model: String, prompt: String, system: String = AI_SYSTE
         "model" to jsonObject("providerID" to jsonString(providerId), "modelID" to jsonString(modelId)),
         "system" to jsonString(system),
         "tools" to tools,
-        "parts" to ch.fasrv.fanotes.json.jsonArray(jsonObject("type" to jsonString("text"), "text" to jsonString(prompt))),
+        "parts" to openCodeParts(prompt, picture),
     ).stringify()
 }
 
@@ -610,7 +612,7 @@ private fun parseGeminiModels(root: JsonValue.Obj): List<AiListedModel> {
         val title = entry.string("displayName")?.takeIf { it.isNotEmpty() } ?: key
         val context = entry.double("inputTokenLimit")?.toInt()
         val detail = listOfNotNull("Google", if (key.contains("gemini")) "Bild" else null, contextLabel(context).ifEmpty { null }).joinToString(" · ")
-        AiListedModel(key.take(500), title.take(500), detail, vision = key.contains("gemini"), contextLength = context)
+        AiListedModel(key.take(500), title.take(500), detail, vision = if (key.contains("gemini")) true else null, contextLength = context)
     }.sortedWith(
         // Stable ids before dated previews, newest version first, flash before pro.
         compareBy<AiListedModel> { Regex("preview|exp|\\d{2}-\\d{2}").containsMatchIn(it.key) }
@@ -647,7 +649,6 @@ private fun parseLmStudioModels(root: JsonValue.Obj): List<AiListedModel> {
 
 private val OPENAI_CHAT = Regex("^(gpt-|o\\d|chatgpt-)")
 private val OPENAI_SKIP = Regex("(audio|realtime|transcribe|tts|image|embedding|moderation|search|whisper|dall-e|davinci|babbage|instruct|computer-use|codex)")
-private val OPENAI_VISION = Regex("^(gpt-4o|gpt-4\\.1|gpt-4-turbo|gpt-4\\.5|gpt-5|o1|o3|o4|chatgpt-4o)")
 
 private fun versionScore(id: String): Double = Regex("\\d+(\\.\\d+)?").find(id)?.value?.toDoubleOrNull() ?: 0.0
 
@@ -657,8 +658,8 @@ private fun parseOpenAiModels(root: JsonValue.Obj): List<AiListedModel> {
     return models.mapNotNull { item ->
         val id = (item as? JsonValue.Obj)?.string("id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         if (!OPENAI_CHAT.containsMatchIn(id) || OPENAI_SKIP.containsMatchIn(id)) return@mapNotNull null
-        val vision = OPENAI_VISION.containsMatchIn(id)
-        AiListedModel(id.take(500), id.take(500), if (vision) "OpenAI · Bild" else "OpenAI", vision = vision)
+        val vision = openAiReadsPictures(id)
+        AiListedModel(id.take(500), id.take(500), if (vision == true) "OpenAI · Bild" else "OpenAI", vision = vision)
     }.sortedWith(compareByDescending<AiListedModel> { versionScore(it.key) }.thenBy { it.key.length })
 }
 
@@ -707,7 +708,8 @@ private fun parseOpenCodeModels(root: JsonValue.Obj): List<AiListedModel> {
         if (models is JsonValue.Obj) {
             for ((modelId, entry) in models.fields) {
                 val title = (entry as? JsonValue.Obj)?.string("name")?.takeIf { it.isNotEmpty() } ?: modelId
-                found += AiListedModel("$id/$modelId".take(500), "$name · $title".take(500), name.take(200))
+                val reads = (entry as? JsonValue.Obj)?.obj("modalities")?.array("input")?.items?.any { (it as? JsonValue.Str)?.value == "image" }
+                found += AiListedModel("$id/$modelId".take(500), "$name · $title".take(500), name.take(200), vision = reads)
             }
         }
     }

@@ -21,6 +21,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Most PDF words read as text from an area chosen for the AI. */
+private const val AREA_WORD_LIMIT = 2000
+
 /**
  * On-page text selection and painted text marks of a PDF note (desktop: the pdf.js text layer of `PdfNoteView`,
  * "Auswahl markieren", the eraser on highlights).
@@ -239,6 +242,25 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
             val words = boxes.filter { (it.start until it.end) in wordRanges }.flatMap { box -> box.rects.map { (box.start until box.end) to it } }
             geometry[page] = PageGeometry(key, text, width, height, paints, words)
             host.redraw()
+        }
+    }
+
+    /** The printed words of [page] whose middle lies in an area of the sheet (page units), in reading order. */
+    fun wordsWhere(page: Int, inside: (Double, Double) -> Boolean, done: (String) -> Unit) {
+        val frame = frame(page)
+        val requestedFor = documentKey
+        if (frame == null || requestedFor == null || !available) return done("")
+        pages.boxes(page, rangesFor = { text -> ch.fasrv.fanotes.desk.pdfWordRanges(text, 0, text.length).take(AREA_WORD_LIMIT) }, failed = { done("") }) { text, width, height, boxes ->
+            if (!ch.fasrv.fanotes.desk.stillCurrent(requestedFor, documentKey)) return@boxes done("")
+            val words = boxes.filter { box ->
+                box.rects.any { inside(frame.left + it.centerX() / width.coerceAtLeast(1f) * frame.width, frame.top + it.centerY() / height.coerceAtLeast(1f) * frame.height) }
+            }
+            done(buildString {
+                words.forEachIndexed { index, word ->
+                    if (index > 0) append(if (text.substring(words[index - 1].end.coerceAtMost(word.start), word.start).contains('\n')) "\n" else " ")
+                    append(text, word.start, word.end)
+                }
+            })
         }
     }
 
