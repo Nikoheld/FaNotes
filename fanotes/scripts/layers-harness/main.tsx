@@ -1,5 +1,5 @@
 // Test-only page: NoteTextFieldLayer on a fake sheet, chosen with ?c=<name>. Used by check-layers-browser.mjs.
-import { StrictMode, useState } from 'react'
+import { StrictMode, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../src/styles.css'
 import { NoteTextFieldLayer } from '../../src/components/NoteTextFieldLayer'
@@ -9,7 +9,10 @@ import { HomeworkBoard } from '../../src/components/HomeworkBoard'
 import { createHomeworkTask, HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown } from '../../src/lib/homeworkStore'
 import { CalendarView } from '../../src/components/CalendarView'
 import { CALENDAR_NOTE_PATH, createEvent, emptyCalendarDocument, serializeCalendarMarkdown } from '../../src/lib/calendarModel'
-import type { NoteTextField } from '../../src/lib/noteTextField'
+import { parseNoteTextFields, type NoteTextField } from '../../src/lib/noteTextField'
+import { flushNoteTextFieldEditors } from '../../src/lib/noteTextFieldEditors'
+import { NoteTextFieldToolbar } from '../../src/components/NoteTextFieldLayer'
+import MarkdownEditor, { type MarkdownEditorSettings } from '../../src/components/MarkdownEditor'
 
 const w = window as unknown as { fanotes?: Record<string, unknown>; __log: string[]; __fields: NoteTextField[] }
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
@@ -20,13 +23,16 @@ w2.__notes = []
 w2.__failSaves = 2
 w.__log = []
 
+const settings = { editorFontSize: 16, lineHeight: 1.6, spellcheck: false, autocorrect: false, showLineNumbers: false } as unknown as MarkdownEditorSettings
+const noop = () => undefined
+
 function TextFieldHost() {
   const [fields, setFields] = useState<NoteTextField[]>([{ id: 'f1', page: 1, x: 0.2, y: 0.2, width: 0.4, text: 'Hallo', fontSize: 16 }])
   w.__fields = fields
   return (
     <div className="unified-paper" style={{ position: 'relative', width: 800, height: 1000, background: '#fff' }}>
       <NoteTextFieldLayer
-        fields={fields} placing={false} pdf={false}
+        fields={fields} placing={false} pdf={false} settings={settings}
         onPlace={() => undefined} onText={() => undefined} onStyle={() => undefined} onRemove={() => undefined}
         onGeometry={(id, patch, commit) => {
           w.__log.push(`${commit ? 'commit' : 'live'}:${JSON.stringify(patch)}`)
@@ -86,5 +92,45 @@ function CalendarHost() {
   }
   return <div style={{ position: 'fixed', inset: 0, display: 'flex', flexDirection: 'column' }}><CalendarView onClose={() => undefined} onOpenNote={() => undefined} onOpenDaily={() => undefined} /></div>
 }
+/** The same table in a note editor and in two text boxes (the table alone, and with lines around it). */
+const TABLE = '| Name | Wert |\n| --- | --- |\n| Alpha | 1 |\n| Beta | 2 |\n'
+const place = (name: string, usual: number) => Number(new URLSearchParams(location.search).get(name) ?? usual)
+function TableHost() {
+  const [note, setNote] = useState(`Vor\n\n${TABLE}\nNach`)
+  const [fields, setFields] = useState<NoteTextField[]>([
+    { id: 'alone', page: 1, x: place('x', 0.05), y: place('y', 0.1), width: place('w', 0.5), text: TABLE, fontSize: 16 },
+    { id: 'middle', page: 1, x: 0.05, y: 0.5, width: 0.5, text: `Vor\n\n${TABLE}\nNach`, fontSize: 16 },
+  ])
+  w.__fields = fields
+  // What the app does with a typed box: sanitise the list, save after a pause, take the stored list (new stamps) back.
+  const [selected, setSelected] = useState<string | null>(null)
+  const live = useRef(fields)
+  const timer = useRef<number | undefined>(undefined)
+  const put = (next: NoteTextField[]) => { live.current = next; setFields(next) }
+  const type = (id: string, text: string) => {
+    put(parseNoteTextFields(live.current.map((field) => (field.id === id ? { ...field, text } : field))))
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => {
+      flushNoteTextFieldEditors()
+      window.setTimeout(() => { w.__log.push('saved'); put(parseNoteTextFields(live.current.map((field) => ({ ...field, updatedAt: Date.now() })))) }, 30)
+    }, 650)
+  }
+  const picked = fields.find((field) => field.id === selected)
+  return (
+    <div>
+      {picked && <NoteTextFieldToolbar field={picked} onStyle={noop} onText={type} onRemove={noop} />}
+      <div id="note" className="unified-paper" style={{ position: 'relative', width: 800, height: 400, background: '#fff' }}>
+        <MarkdownEditor content={note} onChange={setNote} onSave={setNote} settings={settings} paperMode />
+      </div>
+      <div className="unified-paper" style={{ position: 'relative', width: 800, height: 900, background: '#fff' }}>
+        <NoteTextFieldLayer
+          fields={fields} placing={false} pdf={false} settings={{ ...settings, spellcheck: true, autocorrect: true }} noteKey="N.famd" onSelectedChange={setSelected} onFinish={() => flushNoteTextFieldEditors()}
+          onPlace={noop} onStyle={noop} onRemove={noop} onGeometry={noop}
+          onText={type}
+        />
+      </div>
+    </div>
+  )
+}
 const which = new URLSearchParams(location.search).get('c')
-createRoot(document.getElementById('root')!).render(<StrictMode>{which === 'worksheet' ? <WorksheetHost /> : which === 'homework' ? <HomeworkHost /> : which === 'calendar' ? <CalendarHost /> : <TextFieldHost />}</StrictMode>)
+createRoot(document.getElementById('root')!).render(<StrictMode>{which === 'worksheet' ? <WorksheetHost /> : which === 'homework' ? <HomeworkHost /> : which === 'table' ? <TableHost /> : which === 'calendar' ? <CalendarHost /> : <TextFieldHost />}</StrictMode>)

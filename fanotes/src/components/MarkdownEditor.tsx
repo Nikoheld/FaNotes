@@ -70,6 +70,7 @@ import { listTabCommand } from '../lib/listIndent'
 import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
 import { closeSearchPanel, highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
+import { boxTableToolbar } from '../lib/boxTableToolbar'
 import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
 import { isExternalNotePath } from '../lib/externalNote'
 import { bareUrlsIn } from '../lib/hyperlinks'
@@ -2333,6 +2334,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         box ? [] : inkMarkerExtension(),
         box ? [
           embeddedFacet.of(true),
+          boxTableToolbar,
           // A cell edit rebuilds the table's DOM in a box (the caret of the text sits in the table): the cell that had
           // the keyboard gets it back, so typing and Tab go on.
           ViewPlugin.fromClass(class {
