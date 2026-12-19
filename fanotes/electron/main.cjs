@@ -4478,7 +4478,8 @@ async function deleteWorksheetFiles(rawId) {
       try {
         const info = await fsp.lstat(target)
         if (!info.isFile() || info.isSymbolicLink()) throw new Error('Die Arbeitsblattdatei ist unsicher.')
-        await fsp.unlink(target)
+        if (fanoteVaultInstance?.isWorkPath(target)) await fanoteVaultInstance.guardRemove(target, () => fsp.unlink(target))
+        else await fsp.unlink(target)
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error
       }
