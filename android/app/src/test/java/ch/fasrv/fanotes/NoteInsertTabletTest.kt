@@ -24,21 +24,26 @@ class NoteInsertTabletTest {
     private fun settle(what: String, until: () -> Boolean) {
         val end = System.currentTimeMillis() + 10_000
         while (System.currentTimeMillis() < end) {
-            shadowOf(Looper.getMainLooper()).idle()
+            // The clock of the main thread stands still by itself; the autosave waits on it.
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
             if (runCatching(until).getOrDefault(false)) return
             Thread.sleep(10)
         }
-        assertTrue("timed out waiting for $what", until())
+        assertTrue("timed out waiting for $what; message: ${shown?.message?.value}", until())
     }
 
+    private var shown: FaNotesViewModel? = null
     private fun file(path: String) = java.io.File(graph.defaultRoot, path)
     private fun put(path: String, text: String) { file(path).parentFile?.mkdirs(); file(path).writeText(text) }
-    private fun famd(id: String, y: Double, box: String) = """<!-- fanotes-famd:v1 -->
-{"schema":"fanotes-famd-v1","updatedAt":"2026-12-01T10:00:00.000Z","ink":{"schemaVersion":1,"title":"$id","paperStyle":"ruled","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z","strokes":[{"baseWidth":4,"color":"#112233","pressureEnabled":true,"points":[{"x":0.2,"y":$y,"t":1,"pressure":0.5},{"x":0.3,"y":$y,"t":2,"pressure":0.5}]}]},"worksheets":[],"textFields":[{"id":"feld","page":1,"x":0.2,"y":$y,"width":0.3,"fontSize":16,"text":"$box"}]}
-"""
+    /** A note with one stroke and one text box, written like the desktop app writes it. */
+    private fun note(path: String, markdown: String, y: Double, box: String) {
+        val json = """{"schema":"fanotes-famd-v1","updatedAt":"2026-12-01T10:00:00.000Z","ink":{"schemaVersion":1,"title":"Handschrift","paperStyle":"lines","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z","strokes":[{"baseWidth":4,"color":"#112233","pressureEnabled":true,"points":[{"x":0.2,"y":$y,"t":1,"pressure":0.5},{"x":0.3,"y":$y,"t":2,"pressure":0.5}]}]},"worksheets":[],"textFields":[{"id":"feld","page":1,"x":0.2,"y":$y,"width":0.3,"fontSize":16,"text":"$box"}]}"""
+        put("$path.md", markdown)
+        put("$path.famd", "$markdown\n<!-- fanotes-famd:v1 chars=${json.length} -->\n$json")
+    }
 
     private fun opened(path: String): FaNotesViewModel {
-        val model = FaNotesViewModel(ApplicationProvider.getApplicationContext())
+        val model = FaNotesViewModel(ApplicationProvider.getApplicationContext()).also { shown = it }
         // Equal lines stand in for the paper's layout.
         model.noteInsert.textHeight = { text -> text.replace(Regex("<!--.*?-->"), "").let { if (it.isBlank()) 0.0 else it.split('\n').size * 27.5 } }
         shadowOf(Looper.getMainLooper()).idle()
@@ -55,8 +60,8 @@ class NoteInsertTabletTest {
 
     @Test
     fun aNoteGoesInAndOneUndoTakesItBack() {
-        put("Ziel.md", "# Ziel\n\nEigenes\n\n<!-- fanotes-ink:ziel-ink -->\n"); put("Ziel.famd", famd("ziel-ink", 0.5, "Eigenes Feld"))
-        put("Fach/Quelle.md", "# Quelle\n\nText\n\n<!-- fanotes-ink:quelle-ink -->\n"); put("Fach/Quelle.famd", famd("quelle-ink", 0.1, "Fremdes Feld"))
+        note("Ziel", "# Ziel\n\nEigenes\n\n<!-- fanotes-ink:ziel-ink -->\n", 0.5, "Eigenes Feld")
+        note("Fach/Quelle", "# Quelle\n\nText\n\n<!-- fanotes-ink:quelle-ink -->\n", 0.1, "Fremdes Feld")
         val source = file("Fach/Quelle.md").readBytes() to file("Fach/Quelle.famd").readBytes()
         val model = opened("Ziel.md")
         val before = model.markdown.value
@@ -107,9 +112,10 @@ class NoteInsertTabletTest {
         file("Fremd.fanote").writeBytes(bytes)
         file("Kaputt.fanote").writeBytes(bytes.copyOf(bytes.size / 2))
         val model = opened("Offen.md")
+        val before = model.markdown.value
         insert(model, "Kaputt.fanote")
         assertTrue(model.noteInsert.state.value is NoteInsertFlow.State.Failed)
-        assertEquals("Offen\n", model.markdown.value)
+        assertEquals(before, model.markdown.value)
         assertTrue(!model.canUndo)
         model.noteInsert.close()
         insert(model, "Fremd.fanote")
