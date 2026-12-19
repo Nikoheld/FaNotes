@@ -140,6 +140,8 @@ type PdfNoteViewProps = {
   sidePaper?: PaperStyle
   /** Custom square size in mm for squares/grid; 0 keeps the built-in size. */
   sidePaperMm?: number
+  /** False in a window that must not write to the note (its own window, NotePopoutWindow): the frame is only read. */
+  recordFrame?: boolean
   /** 'legacy' keeps pages without their own /Rotate (a book whose ink lives elsewhere); 'note' reads the note's frame (pdfFrame.ts). */
   frameMode?: 'note' | 'legacy'
   /** The note's text boxes (find searches them; page and position are fractions of the page). */
@@ -775,6 +777,7 @@ export function PdfNoteView({
   inputDisabled = false,
   onLayoutChange,
   toolbarSlotId = PDF_TOOLBAR_SLOT_ID,
+  recordFrame = true,
   autoFit = true,
   initialPage,
   onPageChange,
@@ -1699,7 +1702,7 @@ export function PdfNoteView({
   // A PDF with a page of its own /Rotate is where the two ink frames differ: record the note's frame once, so a
   // note that is blank today is not read as an old one the moment its first stroke is saved.
   useEffect(() => {
-    if (!pdf || !frame || frameMode !== 'note' || inputDisabled || pdfFrameStored.has(path) || typeof window.fanotes?.resolvePdfFrame !== 'function') return undefined
+    if (!pdf || !frame || !recordFrame || frameMode !== 'note' || inputDisabled || pdfFrameStored.has(path) || typeof window.fanotes?.resolvePdfFrame !== 'function') return undefined
     let alive = true
     void (async () => {
       const pages: Array<{ rotate: number }> = []
@@ -1715,7 +1718,7 @@ export function PdfNoteView({
       await window.fanotes.resolvePdfFrame!(path, frame)
     })().catch(() => { pdfFrameStored.delete(path) })
     return () => { alive = false }
-  }, [frame, frameMode, inputDisabled, path, pdf])
+  }, [frame, frameMode, inputDisabled, path, pdf, recordFrame])
   const sideStep = sidePagePaperStepPercent(sidePaper, sidePaperMm)
   const sideActive = Boolean(sidePages && pdf && pageSizes && pageSizes.length === pdf.numPages)
   // Marks the sheet once every page has its final box (or the sizes could not be read): only then do the
