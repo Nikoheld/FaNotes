@@ -27,6 +27,11 @@ async function publishNewFile(temporaryPath, targetPath, linkImpl = fsp.link) {
     )
     let renamed = false
     try {
+      // A network share may ignore the exclusive flag and open the file that is there. Ours is empty.
+      if ((await handle.stat()).size > 0) {
+        await handle.close()
+        throw Object.assign(new Error(`EEXIST: file already exists, '${targetPath}'`), { code: 'EEXIST', notOurs: true })
+      }
       await handle.close()
       try {
         await fsp.rename(temporaryPath, targetPath)
@@ -39,7 +44,7 @@ async function publishNewFile(temporaryPath, targetPath, linkImpl = fsp.link) {
       }
     } catch (writeError) {
       await handle.close().catch(() => {})
-      if (!renamed) await fsp.rm(targetPath, { force: true }).catch(() => {})
+      if (!renamed && !writeError?.notOurs) await fsp.rm(targetPath, { force: true }).catch(() => {})
       throw writeError
     }
     if (renamed) return

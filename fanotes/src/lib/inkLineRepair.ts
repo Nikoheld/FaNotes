@@ -383,6 +383,12 @@ const STRIKE_INSIDE = 0.25
 const STRIKE_DEPTH = [0.22, 0.62] as const
 /** A strike runs through at least this many letter parts next to each other (the bar of `tt` through two). */
 const STRIKE_PARTS = 4
+/** This share of a strike runs through letters that reach to both sides of it on their own. */
+const STRIKE_ACROSS = 0.6
+/** A strike lies this far above the feet of the letters, in heights of the small ones. Lower it is an underline. */
+const STRIKE_ABOVE_FEET = 0.46
+/** The gap beside a crossed-out word is this much wider than those inside it, in letter heights. */
+const STRIKE_ROOM = 0.3
 
 /**
  * The crossed-out words of `line`, each with the bars through it: a long flat stroke drawn after the letters, with ink above
@@ -440,15 +446,42 @@ export const crossedOutWords = (paths: readonly Path[], boxes: readonly InkBox[]
     if (through.length < STRIKE_PARTS || through.length < inked.length * 0.6) continue
     const depth = quantile(inked.map((column) => (column.level - column.top) / Math.max(1, column.bottom - column.top)), 0.5)
     if (depth < STRIKE_DEPTH[0] || depth > STRIKE_DEPTH[1]) continue
+    // Two rows of a table reach towards the line between them: together their ink has two sides, no letter alone does.
+    const across = letters.filter((index) => level - boxes[index].top >= body * STRIKE_INSIDE && boxes[index].bottom - level >= body * STRIKE_INSIDE)
+    const crossed = [...columns.keys()].filter((key) => across.some((index) => boxes[index].left <= box.left + (key + 1) * size && boxes[index].right >= box.left + key * size))
+    if (crossed.length < columns.size * STRIKE_ACROSS) continue
     // The second bar of a word that was crossed out twice lies higher or lower.
     const others = bars.filter((index) => index !== bar && before(word[0], index) && covered(boxes[index], box) && Math.abs(centerY(boxes[index]) - level) < unit * 0.6
       && word.every((letter) => before(letter, index)))
+    const small = quantile(line.strokes.filter((index) => !bars.includes(index) && height(boxes[index]) >= unit * 0.4).map((index) => height(boxes[index])), 0.25)
+    if (quantile(across.map((index) => boxes[index].bottom), 0.5) - Math.min(level, ...others.map((index) => centerY(boxes[index]))) < small * STRIKE_ABOVE_FEET) continue
+    if (roomAround(boxes, line, word, bars, level, unit) < unit * STRIKE_ROOM) continue
     const known = words.find((entry) => entry.some((index) => word.includes(index)))
     const found = [bar, ...others, ...word]
     if (known) known.push(...found.filter((index) => !known.includes(index)))
     else words.push(found)
   }
   return words
+}
+
+/**
+ * How much wider the gap beside `word` is than the gaps between its own letters. A strike ends where the word ends. One cross
+ * stroke over `tt`, `ttl` or `fff` ends inside it, with the next letter right beside.
+ */
+const roomAround = (boxes: readonly InkBox[], line: LineGroup, word: readonly number[], bars: readonly number[], level: number, unit: number) => {
+  const parts = word.map((index) => boxes[index]).sort((first, second) => first.left - second.left)
+  let [end, inside] = [parts[0].right, 0]
+  for (const part of parts) { inside = Math.max(inside, part.left - end); end = Math.max(end, part.right) }
+  const start = parts[0].left
+  const taken = new Set([...word, ...bars])
+  let beside = Infinity
+  for (const index of line.strokes) {
+    const box = boxes[index]
+    if (taken.has(index) || height(box) < unit * 0.2 || box.top > level + unit || box.bottom < level - unit) continue
+    if (centerX(box) < start) beside = Math.min(beside, start - box.right)
+    else if (centerX(box) > end) beside = Math.min(beside, box.left - end)
+  }
+  return beside - inside
 }
 
 /** Height of a flat path at `x`. */

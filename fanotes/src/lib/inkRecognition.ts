@@ -251,7 +251,7 @@ export type InkRecognitionResult = {
   personalized: boolean
   wordCount: number
   knownWordRatio: number
-  /** Ink that was not read: the strokes of each crossed-out word, and those of drawings. `readEverything` reads them too. */
+  /** Ink that was not read: the strokes of each crossed-out word, and those of drawings. `include` reads them too. */
   leftOut: { words: number[][]; drawing: number[] }
   /** Typical line height of the page in source pixels; reused when lines become training data. */
   referenceHeight: number
@@ -272,9 +272,13 @@ export type InkRecognitionOptions = {
   threads?: number
   /** Work in slices and give the event loop back between them (the page conversion). Off: one uninterrupted run. */
   cooperative?: boolean
-  /** Reads crossed-out words and drawings as text too (see `leftOut` of the result). */
+  /** Reads crossed-out words or drawings as text too (see `leftOut` of the result). All other lines stay as they are. */
+  include?: InkInclude
+  /** Both of `include`: for readers that cannot say what they left out, such as the search index. */
   readEverything?: boolean
 }
+
+export type InkInclude = { words?: boolean; drawing?: boolean }
 
 type DecodedChar = {
   char: string
@@ -894,6 +898,32 @@ export const withoutCrossedOut = (strokes: Stroke[], line: GroupedLine, sourceWi
 }
 
 /**
+ * The lines to read, and what they leave out. The page is grouped the same way whatever is included: a crossed-out word goes
+ * back into its line, a drawing is grouped on its own and stands before the first line below it.
+ */
+export const inkLinesToRead = async (strokes: Stroke[], sourceWidth: number, sourceHeight: number, gate: RecognitionGate, include: InkInclude = {}) => {
+  const leftOut: InkRecognitionResult['leftOut'] = { words: [], drawing: [] }
+  const grouped = await groupInkLinesInBands(strokes, sourceWidth, sourceHeight, gate, leftOut.drawing)
+  const reference = median(grouped.filter((line) => line.strokes.length >= 2).map((line) => line.maxY - line.minY))
+  const lines: GroupedLine[] = []
+  for (const whole of grouped) {
+    await gate()
+    const line = include.words ? whole : withoutCrossedOut(strokes, whole, sourceWidth, sourceHeight, leftOut.words)
+    if (line) lines.push(line)
+  }
+  if (include.drawing && leftOut.drawing.length) {
+    const drawing = leftOut.drawing.splice(0)
+    const own = await groupInkLinesInBands(drawing.map((index) => strokes[index]), sourceWidth, sourceHeight, gate, null)
+    for (const line of own) {
+      const level = line.minY + line.maxY
+      const below = lines.findIndex((other) => other.minY + other.maxY > level)
+      lines.splice(below < 0 ? lines.length : below, 0, { ...line, strokes: line.strokes.map((at) => drawing[at]) })
+    }
+  }
+  return { lines, leftOut, reference }
+}
+
+/**
  * Recognizes all text lines in `strokes` (normalized page coordinates of a
  * `sourceWidth × sourceHeight` page). Desktop only; throws elsewhere.
  */
@@ -919,9 +949,8 @@ export async function recognizeInk(
   const usePersonalModel = (options.personal ?? true) && personalModelInstalled
   const threads = options.threads ? Math.max(1, Math.min(4, Math.floor(options.threads))) : effectiveOcrThreadCount(4)
   const inferCallsBefore = inferCallCount
-  const leftOut: InkRecognitionResult['leftOut'] = { words: [], drawing: [] }
-  const grouped = await groupInkLinesInBands(strokes, sourceWidth, sourceHeight, gate, options.readEverything ? null : leftOut.drawing)
-  const reference = median(grouped.filter((line) => line.strokes.length >= 2).map((line) => line.maxY - line.minY))
+  const { lines: grouped, leftOut, reference } = await inkLinesToRead(
+    strokes, sourceWidth, sourceHeight, gate, options.readEverything ? { words: true, drawing: true } : options.include)
   const lines: InkLine[] = []
   let inferenceMs = 0
   let decodeMs = 0
@@ -940,13 +969,11 @@ export async function recognizeInk(
     open = null
   }
   let doneLines = 0
-  for (const whole of grouped) {
+  for (const line of grouped) {
     remember()
     await gate()
     options.onProgress?.(doneLines, grouped.length)
     doneLines += 1
-    const line = options.readEverything ? whole : withoutCrossedOut(strokes, whole, sourceWidth, sourceHeight, leftOut.words)
-    if (!line) continue
     const packed = packStrokes(strokes, line.strokes, sourceWidth, sourceHeight)
     const cacheKey = options.debug ? '' : `${settingsKey}|${inkLineFingerprint(packed)}`
     const cached = cacheKey ? lineCache.get(cacheKey) : undefined

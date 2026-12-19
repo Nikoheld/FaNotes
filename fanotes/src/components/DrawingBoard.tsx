@@ -64,7 +64,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useToolbarSurface } from '../lib/toolbar/layout'
-import { ConversionLeftOut } from './ConversionLeftOut'
+import { ConversionLeftOut, type ConversionExtras } from './ConversionLeftOut'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
 import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
@@ -173,7 +173,7 @@ import {
 } from '../lib/recognitionModeSelection'
 import type { MathSolverAction, MathSolverResult } from '../lib/mathSolver'
 import { polishRecognizedText } from '../lib/recognitionPolish'
-import type { InkRecognitionResult } from '../lib/inkRecognition'
+import type { InkInclude, InkRecognitionResult } from '../lib/inkRecognition'
 import { ConversionTokenStrip } from './ConversionTokenStrip'
 import { createRecognitionGate, RecognitionCancelled } from '../lib/recognitionGate'
 import { correctInkToken, inkRecognitionTokens, isInkLabelId, isInkToken } from '../lib/inkTokens'
@@ -2346,10 +2346,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [recognizedMode, setRecognizedMode] = useState<RecognitionMode>(
     settings.recognitionMode === 'auto' ? settings.lastRecognitionMode : settings.recognitionMode,
   )
-  const [conversionLeftOut, setConversionLeftOut] = useState({ words: 0, drawing: false })
+  const [conversionLeftOut, setConversionLeftOut] = useState<ConversionExtras>({ words: 0, drawing: false, include: {} })
   const [automaticResult, setAutomaticResult] = useState<Pick<AutomaticRecognitionResult, 'confidence' | 'reason' | 'textScore' | 'mathScore'> | null>(null)
   const [tokens, setTokens] = useState<RecognitionToken[]>([])
   const [correction, setCorrection] = useState('')
+  const correctionRef = useRef('')
+  correctionRef.current = correction
   const [wholeFormulaResult, setWholeFormulaResult] = useState(false)
   /** The ink reading behind the current conversion: its lines and strokes become training lines on insert. */
   const inkConversionRef = useRef<{ result: InkRecognitionResult; strokes: Stroke[] } | null>(null)
@@ -10075,7 +10077,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const recognize = useCallback(async (
     requestedMode: RecognitionPreference = mode,
     scopedStrokes?: InkStroke[],
-    readEverything = false,
+    include?: InkInclude,
   ) => {
     if (!settings.experimentalHandwritingToText) {
       setNotice({ kind: 'info', text: 'Handschrift zu Text ist experimentell und in den Einstellungen ausgeschaltet.' })
@@ -10218,7 +10220,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
 
-      inkConversionRef.current = null
+      // Reading left-out ink too adds to a conversion the user may have corrected already.
+      const shown = include ? inkConversionRef.current : null
+      inkConversionRef.current = shown
       if (requestedMode !== 'math' && !qwenVisionUsed) {
         try {
           const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([
@@ -10236,7 +10240,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               cooperative: true,
               isCancelled: runCancelled,
               onProgress: reportProgress,
-              readEverything,
+              include,
               // Leave cores for the pen, the painting and the rest of the machine.
               threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
             },
@@ -10314,6 +10318,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
 
+      const read = inkConversionRef.current
+      if (include) {
+        if (!shown || !read || read === shown) { setNotice({ kind: 'error', text: 'Das Ausgelassene konnte nicht gelesen werden.' }); return }
+        const { mergeArrivedText } = await import('../lib/arrivedText')
+        if (runId !== recognitionRunRef.current) return
+        const merged = mergeArrivedText(shown.result.text, correctionRef.current, read.result.text)
+        if (merged === null) {
+          inkConversionRef.current = shown
+          setNotice({ kind: 'info', text: 'Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.' })
+          return
+        }
+        value = merged
+      }
       setAutomaticResult(automaticDetection ? {
         confidence: automaticDetection.confidence,
         reason: automaticDetection.reason,
@@ -10331,8 +10348,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // sequence.
       setTokens(enhancedMathUsed || qwenVisionUsed ? [] : recognized)
       setWholeFormulaResult(enhancedMathUsed)
-      const leftOut = inkConversionRef.current?.result.leftOut
-      setConversionLeftOut({ words: leftOut?.words.length ?? 0, drawing: Boolean(leftOut?.drawing.length) })
+      setConversionLeftOut((current) => ({
+        words: include?.words ? current.words : read?.result.leftOut.words.length ?? 0,
+        drawing: include?.drawing ? current.drawing : Boolean(read?.result.leftOut.drawing.length),
+        include: include ?? {},
+      }))
       setCorrection(value)
       setConversionOpen(true)
     } catch (error) {
@@ -11281,6 +11301,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               recognitionLanguage,
               sourceWidth,
               sourceHeight,
+              // Nothing tells the user what a search cannot find, so it finds everything.
+              { readEverything: true },
             )
             const inkModeAssessment = assessNeuralTextModeCandidate(
               ink.text,
@@ -14218,7 +14240,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               <ConversionTokenStrip tokens={tokens} onPick={updateToken} />
             </>}
 
-            {!isRecognizing && activeMode === 'text' && <ConversionLeftOut {...conversionLeftOut} onInclude={() => void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current, true)} />}
+            {!isRecognizing && activeMode === 'text' && <ConversionLeftOut {...conversionLeftOut} onInclude={(include) => void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current, include)} />}
 
             <label className="lw-correction-field">
               <span>{activeMode === 'math' ? 'LaTeX prüfen oder korrigieren' : 'Text prüfen oder korrigieren'}</span>

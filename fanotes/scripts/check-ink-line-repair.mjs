@@ -1,7 +1,7 @@
 // Text lines on the pages that used to be grouped wrongly: tight lines, a large heading, a drawing beside the text, lines
 // written in many small pieces. Uses the app's grouping (wasm + src/lib/inkLineRepair.ts) and no model, so it takes seconds.
 //   node scripts/check-ink-line-repair.mjs [--source <another fanotes folder>]
-// Fail-before: with --source pointing at a checkout without the repair, the first four checks fail.
+// Fail-before: with --source pointing at a checkout without the repair, the first four checks fail. At fca564266 the grids drawn after the words and the shared cross strokes fail.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -15,7 +15,8 @@ const at = process.argv.indexOf('--source')
 const source = at < 0 ? appRoot : path.resolve(process.argv[at + 1])
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts', 'fixtures', name), 'utf8'))
 const knows = (word) => fs.readFileSync(path.join(source, 'src', 'lib', 'inkRecognition.ts'), 'utf8').includes(word)
-const runtime = await startInkRecognition({ source, entry: `export { groupInkLines${knows('export const withoutCrossedOut') ? ', withoutCrossedOut' : ''} } from './src/lib/inkRecognition'
+const runtime = await startInkRecognition({ source, entry: `export { groupInkLines${['withoutCrossedOut', 'inkLinesToRead'].filter((name) => knows(`export const ${name}`)).map((name) => `, ${name}`).join('')} } from './src/lib/inkRecognition'
+export { mergeArrivedText } from './src/lib/arrivedText'
 export { loadRecogWasm } from './src/lib/recogCore'${knows('withoutCrossedOut') ? "\nexport { figureStrokes } from './src/lib/inkLineRepair'" : ''}` })
 await runtime.app.loadRecogWasm()
 
@@ -25,9 +26,9 @@ const linesOf = (page) => runtime.app.groupInkLines(page.strokes, page.width, pa
   .map((line) => [...new Set(line.strokes.map((index) => page.strokeLines[index]))].sort((a, b) => a - b).join('+')).join(',')
 
 let failed = 0
-const check = (name, run) => {
+const check = async (name, run) => {
   try {
-    run()
+    await run()
     console.log(`ok   ${name}`)
   } catch (error) {
     failed += 1
@@ -38,17 +39,17 @@ const expectLines = (id) => {
   const page = pages.find((entry) => entry.id === id)
   assert.equal(linesOf(page), page.lines.map((_, index) => index).join(','), id)
 }
-check('tightly written lines stay apart', () => { expectLines('tune-dense-a'); expectLines('tune-dense-b') })
-check('a large heading over small text is one line', () => { expectLines('tune-heading'); expectLines('tune-heading-note') })
-check('a drawing joins no line and is not read', () => { expectLines('tune-beside-a'); expectLines('tune-beside-b') })
-check('lines written in many pieces are whole', () => { expectLines('tune-traced-0'); expectLines('tune-traced-1') })
-check('columns are read one after the other, a word list row by row', () => {
+await check('tightly written lines stay apart', () => { expectLines('tune-dense-a'); expectLines('tune-dense-b') })
+await check('a large heading over small text is one line', () => { expectLines('tune-heading'); expectLines('tune-heading-note') })
+await check('a drawing joins no line and is not read', () => { expectLines('tune-beside-a'); expectLines('tune-beside-b') })
+await check('lines written in many pieces are whole', () => { expectLines('tune-traced-0'); expectLines('tune-traced-1') })
+await check('columns are read one after the other, a word list row by row', () => {
   for (const id of ['tune-columns-a', 'tune-columns-b', 'tune-table']) expectLines(id)
 })
-check('ordinary pages and slanted lines are unchanged', () => {
+await check('ordinary pages and slanted lines are unchanged', () => {
   for (const id of ['tune-german-0', 'tune-german-3', 'tune-formula-a', 'tune-rising', 'tune-falling', 'tune-small', 'tune-large']) expectLines(id)
 })
-check('every stroke of the writing is in exactly one line, and no stroke is changed', () => {
+await check('every stroke of the writing is in exactly one line, and no stroke is changed', () => {
   for (const page of pages) {
     const before = JSON.stringify(page.strokes)
     const seen = runtime.app.groupInkLines(page.strokes, page.width, page.height).flatMap((line) => line.strokes)
@@ -66,13 +67,13 @@ const leftOut = (page) => {
   for (const line of lines) runtime.app.withoutCrossedOut(page.strokes, line, page.width, page.height, words)
   return { drawing, words, lines }
 }
-check('bars, formulas and lists of ordinary pages are not crossed-out words', () => {
+await check('bars, formulas and lists of ordinary pages are not crossed-out words', () => {
   for (const page of pages) if (!page.id.startsWith('tune-crossed')) assert.equal(leftOut(page).words.length, 0, page.id)
 })
 // Every case for every writer. One lost letter is one too many: a missing word is worse than a crossed-out one too many.
 const marked = markedPages(fixture('recognition-bench-ink.json'), fixture('ink-recognition-cases.json'))
 for (const name of new Set(marked.filter((page) => page.expect === 'text').map((page) => page.name))) {
-  check(`all writing is read: ${name}`, () => {
+  await check(`all writing is read: ${name}`, () => {
     for (const page of marked.filter((entry) => entry.name === name)) {
       const { drawing, words, lines } = leftOut(page)
       const struck = new Set(page.struck)
@@ -85,7 +86,7 @@ for (const name of new Set(marked.filter((page) => page.expect === 'text').map((
     }
   })
 }
-check('crossed-out words are found, and nothing beside them', () => {
+await check('crossed-out words are found, and nothing beside them', () => {
   let found = 0
   let all = 0
   for (const page of marked.filter((entry) => entry.expect === 'crossed')) {
@@ -98,12 +99,37 @@ check('crossed-out words are found, and nothing beside them', () => {
   console.log(`     ${found} of ${all} crossed-out words at random heights; the others are read as text`)
   assert.ok(found >= all * 0.33, `${found} of ${all}`)
 })
-check('large writing alone on a page is writing, not a drawing', () => {
+await check('reading what was left out changes no other line', async () => {
+  assert.ok(runtime.app.inkLinesToRead, 'this build groups the page anew')
+  const free = async () => undefined
+  for (const page of [...pages, ...marked.filter((entry) => entry.id.endsWith('/0') && /crossed-out|curve/u.test(entry.name))]) {
+    const read = (include) => runtime.app.inkLinesToRead(page.strokes, page.width, page.height, free, include)
+    const strokes = (result) => result.lines.map((line) => line.strokes.join())
+    const plain = await read()
+    const untouched = (extra) => strokes(plain).filter((line) => !strokes(extra).includes(line)).length
+    const words = await read({ words: true })
+    assert.deepEqual([words.leftOut.words, words.leftOut.drawing], [[], plain.leftOut.drawing], `${page.id}: only the words`)
+    assert.ok(untouched(words) <= plain.leftOut.words.length, `${page.id}: lines without a crossed-out word changed`)
+    const drawing = await read({ drawing: true })
+    assert.deepEqual([drawing.leftOut.drawing, drawing.leftOut.words], [[], plain.leftOut.words], `${page.id}: only the drawing`)
+    assert.equal(untouched(drawing), 0, `${page.id}: a line of the writing changed`)
+    const all = await read({ words: true, drawing: true })
+    assert.deepEqual(all.lines.flatMap((line) => line.strokes).sort((a, b) => a - b), page.strokes.map((_, index) => index), `${page.id}: every stroke is read once`)
+  }
+})
+await check('reading what was left out keeps what the user corrected', () => {
+  const merge = runtime.app.mergeArrivedText
+  const [shown, everything] = ['Der Fluss ist lang\nMorgen fahren wir baden', 'Der Fluss ist breit lang\nMorgen fahren wir baden']
+  assert.equal(merge(shown, shown, everything), everything)
+  assert.equal(merge(shown, 'Der Fluss ist lang\nMorgen gehen wir baden!', everything), 'Der Fluss ist breit lang\nMorgen gehen wir baden!')
+  assert.equal(merge(everything, 'Der Fluss ist breit lang\nMorgen gehen wir baden!', shown), 'Der Fluss ist lang\nMorgen gehen wir baden!', 'and back')
+})
+await check('large writing alone on a page is writing, not a drawing', () => {
   const large = pages.find((page) => page.id === 'tune-heading')
   const only = large.strokes.filter((_, index) => large.strokeLines[index] === 0)
   assert.equal(runtime.app.groupInkLines(only, large.width, large.height).flatMap((line) => line.strokes).length, only.length)
 })
-check('2,000 strokes group within a second', () => {
+await check('2,000 strokes group within a second', () => {
   const page = pages.find((entry) => entry.id === 'tune-dense-a')
   const many = Array.from({ length: 13 }, (_, copy) => page.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, y: (point.y + copy * 0.12) / 1.7 })) }))).flat().slice(0, 2_000)
   const started = performance.now()
@@ -112,7 +138,7 @@ check('2,000 strokes group within a second', () => {
   console.log(`     ${many.length} strokes: ${Math.round(ms)} ms`)
   assert.ok(ms < 1_000, `${Math.round(ms)} ms`)
 })
-check('60 large curves on a page of 4,550 strokes are found without comparing all pairs', () => {
+await check('60 large curves on a page of 4,550 strokes are found without comparing all pairs', () => {
   const page = pages.find((entry) => entry.id === 'tune-dense-a')
   const text = Array.from({ length: 40 }, (_, copy) => page.strokes.map((stroke) => stroke.points.map((point) => ({ x: point.x * page.width, y: (point.y + copy * 0.12) * page.height }))))
     .flat().slice(0, 4_490)
@@ -132,7 +158,7 @@ check('60 large curves on a page of 4,550 strokes are found without comparing al
   assert.equal(found.filter((index) => index < text.length).length, 0)
   assert.ok(ms < 1_000, `${Math.round(ms)} ms`)
 })
-check('a page with 500 dots converts', () => {
+await check('a page with 500 dots converts', () => {
   const page = pages.find((entry) => entry.id === 'tune-german-0')
   let seed = 7
   const next = () => { seed = (seed * 16_807) % 2_147_483_647; return seed / 2_147_483_647 }

@@ -158,3 +158,29 @@ test('only types that hold nothing but content go to the default app; anything t
   await assert.rejects(openFileOutside('/v/a.zip', { shell: shell(), lstat: async () => ({ isFile: () => false }) }))
   assert.equal(calls.length, 4)
 })
+
+test('an old file beside the archive of the same name: both are marked, nothing else is', async () => {
+  const store = require('./fanote-store.cjs')
+  const root = scratch()
+  try {
+    const { bytes } = await store.core.writeFanote({ kind: 'markdown', title: 'X', created: '2026-12-03T08:00:00.000Z', modified: '2026-12-03T08:00:00.000Z', generator: store.generatorFor('1'), entries: new Map([['note.md', new TextEncoder().encode('neu')], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+    for (const name of ['X.fanote', 'Y.fanote']) fs.writeFileSync(path.join(root, name), bytes)
+    for (const name of ['X.md', 'Z.md']) fs.writeFileSync(path.join(root, name), '')
+    const marks = (await reader().readTreeDirectory(root, root)).map((entry) => [entry.relativePath, entry.oldFile === true, entry.besideOldFile === true]).sort()
+    assert.deepEqual(marks, [['X.fanote', false, true], ['X.md', true, false], ['Y.md', false, false], ['Z.md', false, false]])
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('the files of the importer are known to the watcher for a while, in their vault only', () => {
+  const { KEEP_MS, createImporterFiles } = require('./importer-files.cjs')
+  let now = 0
+  const files = createImporterFiles({ now: () => now })
+  files.add('/a', ['X.fanote', 'X.md'])
+  assert.deepEqual(files.among('/a', ['X.md', 'Fremd.md']), ['X.md'])
+  assert.deepEqual(files.among('/a', null), ['X.fanote', 'X.md'])
+  assert.deepEqual(files.among('/b', ['X.md']), [])
+  now = KEEP_MS
+  assert.deepEqual(files.among('/a', ['X.md']), [])
+  files.add('/b', ['Z.md'])
+  assert.deepEqual(files.among('/b', null), ['Z.md'])
+})

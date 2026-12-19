@@ -1,14 +1,22 @@
-/** What the conversion did not read: crossed-out words and drawings. One press reads them too. */
-export function ConversionLeftOut({ words, drawing, onInclude }: { words: number; drawing: boolean; onInclude: () => void }) {
-  if (!words && !drawing) return null
-  return (
-    <div className="lw-conversion-progress" role="status" data-testid="conversion-left-out">
-      <span>
-        {words > 0 && <span>{words === 1 ? '1 durchgestrichenes Wort ausgelassen' : `${words} durchgestrichene Wörter ausgelassen`}</span>}
-        {words > 0 && drawing && ' · '}
-        {drawing && <span>Zeichnung ausgelassen</span>}
-      </span>
-      <button type="button" title="Das Ausgelassene auch als Text lesen" onClick={onInclude}>Mitlesen</button>
+import type { InkInclude } from '../lib/inkRecognition'
+
+/** What a conversion found to be crossed out or drawn, and which of it was read after all. */
+export type ConversionExtras = { words: number; drawing: boolean; include: InkInclude }
+
+const wordsText = (count: number, read: boolean) => (count === 1
+  ? read ? '1 durchgestrichenes Wort mitgelesen' : '1 durchgestrichenes Wort ausgelassen'
+  : read ? `${count} durchgestrichene Wörter mitgelesen` : `${count} durchgestrichene Wörter ausgelassen`)
+
+/** Crossed-out words and drawings the conversion left out. Each can be read too, and left out again. */
+export function ConversionLeftOut({ words, drawing, include, onInclude }: ConversionExtras & { onInclude: (include: InkInclude) => void }) {
+  const rows = [
+    ...(words > 0 ? [{ key: 'words' as const, text: wordsText(words, Boolean(include.words)) }] : []),
+    ...(drawing ? [{ key: 'drawing' as const, text: include.drawing ? 'Zeichnung mitgelesen' : 'Zeichnung ausgelassen' }] : []),
+  ]
+  return rows.map(({ key, text }) => (
+    <div key={key} className="lw-conversion-progress" role="status" data-testid={`conversion-left-out-${key}`}>
+      <span>{text}</span>
+      <button type="button" onClick={() => onInclude({ ...include, [key]: !include[key] })}>{include[key] ? 'Weglassen' : 'Mitlesen'}</button>
     </div>
-  )
+  ))
 }

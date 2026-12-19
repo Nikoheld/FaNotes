@@ -273,5 +273,6 @@
   "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflit « {p1} » : les notes verrouillées n’ont pas pu être libérées ({p2}).",
   "{n1} von {n2} Zeilen bis zur Anpassung": "{n1} lignes sur {n2} avant l’adaptation",
   "Gelernte Zeichen: {n1}": "Caractères appris : {n1}",
-  "{n1} durchgestrichene Wörter ausgelassen": "{n1} mots barrés laissés de côté"
+  "{n1} durchgestrichene Wörter ausgelassen": "{n1} mots barrés laissés de côté",
+  "{n1} durchgestrichene Wörter mitgelesen": "{n1} mots barrés lus aussi"
 }

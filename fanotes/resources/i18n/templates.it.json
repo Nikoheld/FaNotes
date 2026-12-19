@@ -273,5 +273,6 @@
   "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflitto «{p1}»: non è stato possibile sbloccare le note bloccate ({p2}).",
   "{n1} von {n2} Zeilen bis zur Anpassung": "{n1} righe su {n2} prima dell’adattamento",
   "Gelernte Zeichen: {n1}": "Caratteri appresi: {n1}",
-  "{n1} durchgestrichene Wörter ausgelassen": "{n1} parole cancellate tralasciate"
+  "{n1} durchgestrichene Wörter ausgelassen": "{n1} parole cancellate tralasciate",
+  "{n1} durchgestrichene Wörter mitgelesen": "{n1} parole cancellate lette anch’esse"
 }
