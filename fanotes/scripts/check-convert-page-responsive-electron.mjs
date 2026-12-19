@@ -279,10 +279,12 @@ try {
   })
   await page.mouse.up()
   const during = await page.evaluate(() => window.__strokeEnd)
+  const notice = await page.locator('.lw-draw-notice', { hasText: 'Die Seite oder der Text hat sich geändert. Konvertiere noch einmal.' }).first().waitFor({ timeout: 60_000 }).then(() => true, () => false)
   await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 60_000 })
   await sleep(1500)
-  const emptied = { during, text: await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? ''), row: await note.count() }
+  const emptied = { during, text: await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? ''), row: await note.count(), notice }
   check('a pen stroke while the words are read too leaves the card empty', emptied.during && emptied.text === '' && emptied.row === 0, JSON.stringify(emptied))
+  check('and a notice says to convert again', emptied.notice)
   for (let tries = 0; tries < 50 && parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length !== JSON.parse(inkBefore).length + 1; tries += 1) await sleep(200)
   check('and the stroke is on the page', parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length === JSON.parse(inkBefore).length + 1)
   }

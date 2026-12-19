@@ -10324,7 +10324,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!shown || !read || read === shown) { setNotice({ kind: 'error', text: 'Das Ausgelassene konnte nicht gelesen werden.' }); return }
         const { mergeReading } = await import('../lib/readingMerge')
         // A pen stroke meanwhile emptied the card: this reading belongs to the page before it.
-        if (runId !== recognitionRunRef.current || !correctionRef.current.trim()) return
+        if (runId !== recognitionRunRef.current) return
+        if (!correctionRef.current.trim()) { setNotice({ kind: 'info', text: 'Die Seite oder der Text hat sich geändert. Konvertiere noch einmal.' }); return }
         const merged = mergeReading(shown.result.text, read.result.text, correctionRef.current)
         if (merged === null) {
           setNotice({ kind: 'info', text: 'Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.' })

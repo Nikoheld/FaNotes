@@ -179,6 +179,18 @@ await check('where it is not clear which word was corrected, the typed text stay
   assert.equal(merge('war warm', 'war kalt warm', 'war kalt WARM'), null, 'the crossed-out word was typed in already, and more changed')
   assert.equal(merge('war warm', 'war kalt warm', 'war kalt warm'), 'war kalt warm')
 })
+await check('a huge text is refused at once', () => {
+  const merge = runtime.app.mergeReading
+  const page = (lines) => Array.from({ length: lines }, (_, index) => `Zeile ${index} mit fünf Wörtern`)
+  const pressed = (list) => merge(list.join('\n'), [`${list[0]} breit`, ...list.slice(1)].join('\n'), [...list.slice(0, -1), 'GEÄNDERT!'].join('\n'))
+  assert.ok(pressed(page(400)), '400 lines are merged')
+  const started = performance.now()
+  assert.equal(pressed(page(401)), null)
+  assert.equal(pressed(page(20_000)), null)
+  const long = page(2_000).join(' ')
+  assert.equal(merge(`${long}\nEnde`, `${long} breit\nEnde`, `${long}\nENDE`), null, 'one line with thousands of words')
+  assert.ok(performance.now() - started < 1_000, `${performance.now() - started} ms`)
+})
 await check('typing, undoing, reading too and leaving out in any order changes no typed word and doubles none', () => {
   const merge = runtime.app.mergeReading
   let seed = 7
