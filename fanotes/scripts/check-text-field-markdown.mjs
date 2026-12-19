@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
+import { boxText, enterBox, openBoxText } from './lib/text-box-keyboard.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -179,16 +180,13 @@ const openFeld = async () => {
   await page.waitForFunction(() => document.querySelector('.note-text-field') && getComputedStyle(document.querySelector('.note-text-field')).opacity === '1', null, { timeout: 30_000 })
   await sleep(800)
 }
-const area = () => page.locator(`[data-note-text-field="${BOX}"]`)
-const value = () => area().inputValue()
+const value = () => boxText(page, BOX)
 const storedText = () => parseFamd(fs.readFileSync(path.join(vault, 'Feld.famd'), 'utf8')).payload?.textFields?.find((item) => item.id === BOX)?.text
 const shots = process.env.FANOTES_SHOT_DIR
 const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, name) }) } }
 const startEditing = async () => {
-  const render = page.locator(`.note-text-field:has([data-note-text-field="${BOX}"]) .note-text-field-render`)
-  if (await render.count()) await render.click()
-  else await area().click()
-  await area().focus()
+  await enterBox(page, BOX)
+  assert.notEqual(await openBoxText(page), null, 'the box is edited by the note editor')
 }
 const typeLines = async (...lines) => {
   for (const [index, line] of lines.entries()) {
@@ -208,7 +206,7 @@ const clear = async () => {
       previous = current
       await sleep(100)
     }
-    await area().focus()
+    await enterBox(page, BOX)
     await page.keyboard.press('Control+a')
     await page.keyboard.press('Delete')
     try {
@@ -280,8 +278,8 @@ try {
     const view = document.querySelector(`.note-text-field:has([data-note-text-field="${id}"]) .note-text-field-render`)
     return { gaps: view.querySelectorAll('.note-text-md-gap').length, gapHeights: [...view.querySelectorAll('.note-text-md-gap')].map((node) => node.getBoundingClientRect().height) }
   }, BOX)
-  // Between "Titel" and "Mitte": 2 blank lines (1 extra); after the list: 3 blank lines (2 extra); after "Ende": 2 trailing.
-  assert.equal(rendered.gaps, 5, 'the rendering shows the empty lines')
+  // Every blank line is one empty line: 2 between "Titel" and "Mitte", 3 after the list, 2 behind "Ende".
+  assert.equal(rendered.gaps, 7, 'the rendering shows the empty lines')
   assert.ok(rendered.gapHeights.every((height) => height > 8), 'an empty line has a visible height')
   await shot('textfield-rendered.png')
   // Saved to the .famd exactly as typed.
@@ -297,7 +295,7 @@ try {
     return { value: field.querySelector('textarea').value, gaps: field.querySelectorAll('.note-text-md-gap').length }
   }, BOX)
   assert.equal(afterReload.value, entered, 'reload keeps the text with its empty lines')
-  assert.equal(afterReload.gaps, 5, 'reload shows the empty lines')
+  assert.equal(afterReload.gaps, 7, 'reload shows the empty lines')
   console.log('text field markdown: ok')
 } catch (error) {
   failure = error

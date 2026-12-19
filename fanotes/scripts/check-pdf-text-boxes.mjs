@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { enterBox } from './lib/text-box-keyboard.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -443,9 +444,14 @@ const openBox = async (selector) => {
   else await page.locator(selector).first().click()
 }
 const boxes = () => page.evaluate(() => [...document.querySelectorAll('[data-note-text-field]')].map((node) => {
-  const rect = node.getBoundingClientRect()
   const wrap = node.closest('.note-text-field')
-  return { id: node.getAttribute('data-note-text-field'), value: node.value, x: rect.x, y: rect.y, w: rect.width, h: rect.height, font: parseFloat(getComputedStyle(node).fontSize), weight: getComputedStyle(node).fontWeight, color: getComputedStyle(node).color, selected: wrap.classList.contains('is-selected'), focused: document.activeElement === node }
+  // What edits the box: the note editor while it is open (the textarea only mirrors the text then).
+  const editor = wrap.querySelector('.note-text-field-editor')
+  const shown = editor ?? node
+  const rect = shown.getBoundingClientRect()
+  const style = getComputedStyle(shown)
+  const value = editor?.querySelector('.cm-content')?.cmTile?.view?.state.doc.toString() ?? node.value
+  return { id: node.getAttribute('data-note-text-field'), value, x: rect.x, y: rect.y, w: rect.width, h: rect.height, font: parseFloat(style.fontSize), weight: style.fontWeight, color: style.color, selected: wrap.classList.contains('is-selected'), focused: shown.contains(document.activeElement) }
 }))
 const pageRect = (n) => page.evaluate((index) => {
   const rect = document.querySelector(`[data-pdf-page="${index}"]`).getBoundingClientRect()
@@ -572,7 +578,8 @@ try {
   if (!(await sizeRange.isVisible())) await sizeMenu.click()
   await sizeRange.fill('28')
   await page.keyboard.press('Escape').catch(() => {})
-  await page.locator('[data-note-text-field]').filter({ hasText: '' }).evaluateAll((nodes) => { const n = nodes.find((x) => x.value === 'Seite zwei'); n?.focus() })
+  await enterBox(page, (await boxes()).find((item) => item.value === 'Seite zwei').id)
+  await page.keyboard.press('Control+End')
   await page.keyboard.press('Control+b')
   await settle()
   list = await boxes()
@@ -637,7 +644,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
   await page.locator('.file-tree__entry-button', { hasText: 'Textfelder' }).first().click()
-  await page.waitForSelector('[data-note-text-field]', { timeout: 60_000 })
+  await page.waitForSelector('[data-note-text-field]', { state: 'attached', timeout: 60_000 })
   await settle(1000)
   list = await boxes()
   assert.equal(list.length, 2, 'both boxes survive a reload')
@@ -693,7 +700,7 @@ try {
     await p.goto(base, { waitUntil: 'domcontentloaded' })
     await p.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
     await p.locator('.file-tree__entry-button', { hasText: 'Textfelder' }).first().click()
-    await p.waitForSelector('[data-note-text-field]', { timeout: 60_000 })
+    await p.waitForSelector('[data-note-text-field]', { state: 'attached', timeout: 60_000 })
     await p.waitForTimeout(1200)
   }
   const addBoxIn = async (p, fx, fy, text) => {
@@ -717,8 +724,8 @@ try {
   await addBoxIn(winA, 0.2, 0.45, 'from window A')
   await addBoxIn(winB, 0.6, 0.45, 'from window B')
   await settle(1500)
-  await winA.evaluate(() => { const n = [...document.querySelectorAll('[data-note-text-field]')].find((x) => x.value.startsWith('from window A')); n.focus() })
-  await winA.keyboard.press('End')
+  await enterBox(winA, await winA.evaluate(() => [...document.querySelectorAll('[data-note-text-field]')].find((x) => x.value.startsWith('from window A')).getAttribute('data-note-text-field')))
+  await winA.keyboard.press('Control+End')
   await winA.keyboard.type(' edited')
   await settle(1500)
   await winA.reload({ waitUntil: 'domcontentloaded' })
@@ -726,7 +733,7 @@ try {
   for (const w of [winA, winB]) {
     await w.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
     await w.locator('.file-tree__entry-button', { hasText: 'Textfelder' }).first().click()
-    await w.waitForSelector('[data-note-text-field]', { timeout: 60_000 })
+    await w.waitForSelector('[data-note-text-field]', { state: 'attached', timeout: 60_000 })
     await w.waitForTimeout(1500)
     const values = await valuesIn(w)
     assert.equal(values.length, baseline + 2, `both windows' boxes are present after reload: ${JSON.stringify(values)}`)

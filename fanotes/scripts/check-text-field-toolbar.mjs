@@ -10,6 +10,7 @@
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE);
 // FANOTES_SKIP_BROWSER=1 skips it. FANOTES_QA_LANG=en runs the English UI.
 import './lib/test-run.cjs'
+import { boxText, enterBox, selectInOpenBox } from './lib/text-box-keyboard.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -155,7 +156,8 @@ try {
   assert.ok(sheet, 'sheet is visible')
   await page.mouse.click(sheet.x + sheet.width * 0.15, sheet.y + 140)
   const area = page.locator('textarea[data-note-text-field]').first()
-  await area.waitFor()
+  await area.waitFor({ state: 'attached' })
+  const boxId = await area.getAttribute('data-note-text-field')
   const boxToolbar = '.note-text-field-toolbar .formatting-toolbar'
   await page.locator(boxToolbar).waitFor()
 
@@ -166,7 +168,7 @@ try {
   assert.deepEqual(boxSet.menus, documentSet.menus, 'toolbar menus: text box == document')
   console.log(`ok toolbar parity: ${boxSet.own.length} buttons, menus ${boxSet.menus.map(([name, items]) => `${name} (${items.length})`).join(', ')}`)
 
-  const value = () => area.inputValue()
+  const value = () => boxText(page, boxId)
   const bar = page.locator(boxToolbar)
   const clickBar = async (label) => { await bar.locator(`button[aria-label="${label}"]`).first().click() }
   const clickMenu = async (menu, label) => {
@@ -175,11 +177,11 @@ try {
   }
   // Appends a fresh line "abc", selects it, runs the option and returns what the option added.
   const apply = async (label, run, expected) => {
-    await area.focus()
+    await enterBox(page, boxId)
     await page.keyboard.press('Control+End')
     await page.keyboard.insertText('\nabc')
     const base = (await value()).slice(0, -3)
-    await area.evaluate((node) => node.setSelectionRange(node.value.length - 3, node.value.length))
+    await selectInOpenBox(page, base.length, base.length + 3)
     await run()
     await sleep(60)
     const added = (await value()).slice(base.length)
@@ -191,7 +193,7 @@ try {
     await bar.locator(`button[aria-label="${t('Mehr')}"]`).first().click()
     await page.waitForFunction((selector) => document.querySelector(selector)?.contains(document.activeElement), OPEN_MENU)
   }
-  await area.focus()
+  await enterBox(page, boxId)
   await page.keyboard.type('Start')
   const barOption = (german, expected) => apply(german, () => clickBar(t(german)), expected)
   await barOption('Fett', '**abc**')
@@ -275,7 +277,7 @@ try {
 
   // Persistence: leave the box, switch notes, reopen, read the file.
   const finalText = await value()
-  await area.focus()
+  await enterBox(page, boxId)
   await page.keyboard.press('Escape')
   await sleep(2500)
   await openNote('Anfang.md')

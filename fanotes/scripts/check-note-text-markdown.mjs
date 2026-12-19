@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
+import { boxWithKeyboard, openBoxText } from './lib/text-box-keyboard.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -159,10 +160,11 @@ const state = () => page.evaluate(() => {
   const view = box?.querySelector('.note-text-field-render')
   return {
     value: area?.value,
-    focused: document.activeElement === area,
+    focused: Boolean(document.activeElement?.closest('.note-text-field-editor')) || document.activeElement === area,
     selected: box?.classList.contains('is-selected') ?? false,
     rendered: box?.classList.contains('is-rendered') ?? false,
-    areaVisible: area ? getComputedStyle(area).opacity !== '0' : false,
+    // What edits the box: the note editor (the textarea only mirrors its text then).
+    areaVisible: Boolean(box?.querySelector('.note-text-field-editor .cm-content')?.getClientRects().length),
     viewVisible: view ? getComputedStyle(view).display !== 'none' : false,
     h1: view?.querySelector('h1')?.textContent ?? null,
     strong: view?.querySelector('strong')?.textContent ?? null,
@@ -206,7 +208,7 @@ try {
   await settle()
   let now = await state()
   assert.equal(now.value, source, 'the box keeps the raw Markdown')
-  assert.equal(now.selected && now.areaVisible && !now.viewVisible, true, 'editing shows the Markdown source')
+  assert.equal(now.selected && now.areaVisible && !now.viewVisible, true, 'editing shows the note editor, not the rendering')
   await shot('text-md-editing.png')
 
   await page.keyboard.press('Escape')
@@ -242,7 +244,7 @@ try {
     const view = clone.querySelector('.note-text-field-render')
     return {
       raw: clone.textContent.includes('# Titel'),
-      textarea: clone.querySelector('textarea, [data-note-text-field]') !== null,
+      textarea: clone.querySelector('textarea, [data-note-text-field], .cm-editor') !== null,
       view: view?.style.display ?? null,
       h1: clone.querySelector('h1')?.textContent ?? null,
       strong: clone.querySelector('strong')?.style.fontWeight ?? null,
@@ -269,7 +271,9 @@ try {
     '',
     'Schluss',
   ].join('\n')
-  await page.locator('textarea[data-note-text-field]').fill(clickable)
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText(clickable)
+  assert.equal(await openBoxText(page), clickable, 'the whole text was replaced')
   await page.keyboard.press('Escape')
   await settle()
   /** Viewport point in front of `needle[at]` in the rendered box. */
@@ -291,15 +295,12 @@ try {
     assert.ok(point, 'the clicked text is shown')
     await page.mouse.click(point.x, point.y)
     await settle()
-    const result = await page.evaluate(() => {
-      const area = document.querySelector('textarea[data-note-text-field]')
-      return { focused: document.activeElement === area, start: area.selectionStart, end: area.selectionEnd }
-    })
-    assert.equal(result.focused, true, 'the click opens the editor')
-    assert.equal(result.start, result.end, 'a plain caret, nothing selected')
+    const result = await boxWithKeyboard(page)
+    assert.equal(result?.where, 'editor', 'the click opens the editor')
+    assert.equal(result.from, result.to, 'a plain caret, nothing selected')
     await page.keyboard.press('Escape')
     await settle()
-    return result.start
+    return result.from
   }
   const checkClicks = async (label) => {
     for (const [needle, at, before] of [
