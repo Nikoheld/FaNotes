@@ -221,6 +221,26 @@ class NoteTrashTest {
         return vault.read(source!!)!!.toList()
     }
 
+    @Test
+    fun aTrashThatFailsHalfWayPutsEverythingBack() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-half"))
+        val plain = NoteStore(directory)
+        val path = plain.createMarkdown("", "Halb")
+        // The index cannot be written (full disk): the note must not be left in a bundle nobody lists.
+        val failing = object : VaultIo by directory {
+            override fun write(path: String, bytes: ByteArray) {
+                if (path == TRASH_INDEX) throw java.io.IOException("Test: disk full")
+                directory.write(path, bytes)
+            }
+        }
+        val store = NoteStore(failing)
+        assertFailsWith<java.io.IOException> { store.trashEntry(path, "half-1", "2026-12-19T10:00:00.000Z") }
+        assertTrue(directory.exists(path), "the note is back where it was")
+        assertFalse(directory.exists(".fanotes/trash/half-1"), "no orphan bundle")
+        assertTrue(plain.listTrash().isEmpty())
+        assertTrue(noteNames(plain).contains("Halb"))
+    }
+
     private fun vault(name: String): Pair<DirectoryVault, NoteStore> {
         val directory = DirectoryVault(Files.createTempDirectory(name))
         return directory to NoteStore(directory)

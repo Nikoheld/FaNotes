@@ -2839,6 +2839,7 @@
   "Diese Merkmale wurden übergangen, weil sie mehr als 4 verschiedene Werte haben. Ja/Nein-Merkmale oder wenige feste Werte eignen sich:": "These features were skipped because they have more than 4 different values. Yes/no features or a few fixed values work best:",
   "Diese Notiz": "This note",
   "Diese Notiz braucht eine neuere FaNotes-Version.": "This note needs a newer version of FaNotes.",
+  "Diese Notiz gibt es nicht mehr.": "This note no longer exists.",
   "Diese Notiz hat ungespeicherte Änderungen:": "This note has unsaved changes:",
   "Diese Notiz ist angeheftet. Löse sie zuerst über das Tab-Menü.": "This note is pinned. Unpin it first from the tab menu.",
   "Diese Notiz ist ein .fanote-Archiv und im Browser nur lesbar. Bearbeite sie in der Desktop- oder Android-App.": "This note is a .fanote archive and read-only in the browser. Edit it in the desktop or Android app.",

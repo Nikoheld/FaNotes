@@ -18,6 +18,22 @@ if (process.env.FANOTES_TEST_EXTERNAL) {
   shell.showItemInFolder = (target) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `show ${target}\n`) }
 }
 
+// With FANOTES_TEST_TRASH=<file> the system trash can be made to fail: the file holds { "mode": "reject" | "half", "match": "<part of
+// the path>" }. `reject` refuses and leaves the file (locked file, no trash on that drive); `half` really moves the file and
+// then reports an error anyway.
+if (process.env.FANOTES_TEST_TRASH) {
+  const realTrash = shell.trashItem.bind(shell)
+  shell.trashItem = async (target) => {
+    let rule = null
+    try { rule = JSON.parse(fs.readFileSync(process.env.FANOTES_TEST_TRASH, 'utf8')) } catch { /* no rule: the real trash */ }
+    if (rule?.match && String(target).includes(rule.match)) {
+      if (rule.mode === 'half') await realTrash(target)
+      throw new Error(`Test: the trash refused ${path.basename(String(target))}`)
+    }
+    return realTrash(target)
+  }
+}
+
 const answers = () => {
   try { return JSON.parse(fs.readFileSync(process.env.FANOTES_TEST_DIALOGS, 'utf8')) } catch { return {} }
 }

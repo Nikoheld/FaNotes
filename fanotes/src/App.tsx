@@ -404,6 +404,7 @@ import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHan
 import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
+import { pruneTreePath, treeHasPath } from './lib/treePrune'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSearchQuery } from './lib/noteTags'
@@ -2832,6 +2833,19 @@ export default function App({ startupBootstrap }: AppProps) {
         session === vaultSessionGenerationRef.current &&
         structureRevision === vaultStructureRevisionRef.current
       ) {
+        // A listed file that is not there: the row is a ghost (a sync, another program or a failed clean-up took the file).
+        // It goes, with a short notice, but only when the main process is certain: an unreachable drive keeps its rows.
+        if (await window.fanotes.entryMissing(path).catch(() => false)) {
+          const sync = treeSyncRef.current!
+          const ticket = sync.begin()
+          const fresh = await window.fanotes.getTree({ shown: true, fresh: true }).catch(() => null)
+          if (fresh) sync.accept(ticket, fresh)
+          if (session === vaultSessionGenerationRef.current && !(fresh && treeHasPath(fresh, path))) {
+            setTabs((current) => current.filter((tab) => tab.path !== path))
+            toast('Diese Notiz gibt es nicht mehr.', 'info')
+            return false
+          }
+        }
         toast(error instanceof Error ? error.message : 'Notiz konnte nicht geöffnet werden.', 'error')
         // Typing must not continue in the note that is still shown behind the failed click.
         const focused = document.activeElement
@@ -6150,6 +6164,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const pins = pinnedNotesRef.current.filter((pin) => pin === path || pin.startsWith(`${path}/`))
     vaultStructureRevisionRef.current += 1
     let mutationMarked = false
+    let syncPath = path
     try {
       const active = activePathRef.current
       if (active && (active === path || active.startsWith(`${path}/`)) && !await flushDocumentLayers()) {
@@ -6168,7 +6183,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
       const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
-      const syncPath = syncPathOfEntry(treeRef.current, path)
+      syncPath = syncPathOfEntry(treeRef.current, path)
       try {
         undoToken = await window.fanotes.trashEntry(path)
       } catch (error) {
@@ -6199,13 +6214,27 @@ export default function App({ startupBootstrap }: AppProps) {
         const previousIndex = shown.findIndex((tab) => tab.path === current)
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
-      await refreshTree()
+      // The file is in the trash for good now. A tree that cannot be read right now must neither keep the row nor lose the undo.
+      try {
+        await refreshTree()
+      } catch {
+        treeSyncRef.current!.patch(pruneTreePath(treeRef.current, path))
+        window.setTimeout(() => { void refreshTree().catch(() => undefined) }, 1500)
+      }
       const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, shareBindings, session }
       if (batch) batch.push(item)
       else showTrashUndo([item])
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Der Eintrag konnte nicht in den Papierkorb verschoben werden.', 'error')
+        // The file may be gone although a step failed: the listing is the truth, a row without a file must not stay.
+        void (async () => {
+          const listed = await refreshTree().catch(() => null)
+          if (!listed || session !== vaultSessionGenerationRef.current || treeHasPath(listed, path)) return
+          syncEngine.markDeleted(syncPath)
+          setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
+          setActivePath((current) => (current && (current === path || current.startsWith(`${path}/`)) ? null : current))
+        })()
       }
     } finally {
       if (mutationMarked) {
