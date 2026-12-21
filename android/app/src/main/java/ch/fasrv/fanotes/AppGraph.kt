@@ -250,6 +250,8 @@ class AppGraph(context: Context) {
     @Volatile var openStories: Set<ch.fasrv.fanotes.sync.OpenStoryGate> = emptySet()
     val remoteListeners = mutableListOf<(List<String>, List<String>) -> Unit>()
     private val stateDir = File(context.filesDir, "sync-state").apply { mkdirs() }
+    /** Folders of older versions' first sessions (see [legacySafWorkRoot]) whose working copies are still to be recovered. */
+    @Volatile private var legacyWorkRoot: File? = null
     private val glyphFile = File(context.filesDir, "glyph-samples.json")
 
     val engine: SyncEngine
@@ -263,7 +265,7 @@ class AppGraph(context: Context) {
                 permission.uri == uri && permission.isReadPermission && permission.isWritePermission
             }
             if (allowed) {
-                bindVault(SafVault(context, uri), fingerprint(savedUri))
+                bindSafVault(SafVault(context, uri), savedUri)
                 initialVaultLabel = "Ausgewählter Ordner"
             } else {
                 // The stored folder stays remembered; the user is told to choose it again (B-17).
@@ -431,6 +433,17 @@ class AppGraph(context: Context) {
         store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator)
     }
 
+    private fun bindSafVault(io: VaultIo, treeUri: String) {
+        bindVault(io, ch.fasrv.fanotes.vault.safVaultId(treeUri))
+        legacyWorkRoot = ch.fasrv.fanotes.vault.legacySafWorkRoot(appContext.noBackupFilesDir, treeUri).takeIf { it.isDirectory }
+        runCatching {
+            ch.fasrv.fanotes.vault.adoptLegacySyncState(
+                ch.fasrv.fanotes.vault.legacySafSyncStateFile(stateDir, treeUri),
+                ch.fasrv.fanotes.vault.syncStateFile(stateDir, vaultId),
+            )
+        }
+    }
+
     /**
      * The generator for a note created now as an archive, or null (flag off, account not converted, share): the store
      * then creates a legacy file. Runs on the caller's thread: it only reads the engine state and one small file.
@@ -474,11 +487,29 @@ class AppGraph(context: Context) {
     /** Sessions a killed process left behind are packed (or kept, when they cannot be read). */
     fun recoverFanotes() {
         runCatching { fanoteWorkspace.recover() }
+        recoverLegacyWorkingCopies()
+    }
+
+    /**
+     * Working copies the first session of a chosen folder kept under its old name (see [legacySafWorkRoot]) are recovered
+     * like any leftover: packed into their archive unless that changed meanwhile (then a conflict copy), never over a
+     * newer archive. What cannot be recovered stays where it is.
+     */
+    private fun recoverLegacyWorkingCopies() {
+        val legacy = legacyWorkRoot ?: return
+        if (!legacy.isDirectory) { legacyWorkRoot = null; return }
+        val workspace = fanoteWorkspace
+        runCatching {
+            val results = ch.fasrv.fanotes.vault.FanoteWorkspace(workspace.io, legacy, workspace.options).recover()
+            if (results.isNotEmpty()) results.keys.forEach { runCatching { noteSaved(it) } }
+            legacy.delete() // only when empty
+        }
+        if (!legacy.exists()) legacyWorkRoot = null
     }
 
     private fun fanoteWorkspaceFor(context: Context, io: VaultIo, id: String) = ch.fasrv.fanotes.vault.FanoteWorkspace(
         io,
-        File(context.noBackupFilesDir, "fanote-work/" + fingerprint(id)),
+        ch.fasrv.fanotes.vault.fanoteWorkRoot(context.noBackupFilesDir, id),
         ch.fasrv.fanotes.vault.FanoteWorkspaceOptions(
             generator = fanoteGenerator(),
             deviceName = { prefs.getString("device-name", null)?.ifBlank { null } ?: Build.MODEL.ifBlank { "Android tablet" } },
@@ -494,7 +525,7 @@ class AppGraph(context: Context) {
     )
 
     fun useDirectory(root: File) {
-        bindVault(DirectoryVault(root.toPath()), fingerprint(root.absolutePath))
+        bindVault(DirectoryVault(root.toPath()), ch.fasrv.fanotes.vault.directoryVaultId(root.absolutePath))
         engine.attach(host())
         handwritingLearning.attach()
         docIndex.changed()
@@ -506,8 +537,9 @@ class AppGraph(context: Context) {
         if (reminders.settings.value.enabled) reminders.requestReplan(0)
     }
 
-    fun useSaf(io: VaultIo, id: String) {
-        bindVault(io, id)
+    /** A folder chosen through the picker: its id is the one the next start gives it ([safVaultId]). */
+    fun useSaf(io: VaultIo, treeUri: String) {
+        bindSafVault(io, treeUri)
         engine.attach(host())
         handwritingLearning.attach()
         docIndex.changed()
@@ -634,13 +666,10 @@ class AppGraph(context: Context) {
         return IoSyncHost(
             io = { boundVault },
             currentVaultId = { boundId },
-            stateFile = { File(stateDir, fingerprint(it) + ".json") },
+            stateFile = { ch.fasrv.fanotes.vault.syncStateFile(stateDir, it) },
             secrets = secrets,
         )
     }
 }
 
-private fun fingerprint(value: String): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
-    return digest.joinToString("") { "%02x".format(it) }.take(32)
-}
+private fun fingerprint(value: String): String = ch.fasrv.fanotes.vault.vaultFingerprint(value)
