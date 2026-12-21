@@ -19,6 +19,8 @@ const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const { createSyncHost, knownSyncPaths } = require('../electron/sync.cjs')
 const convert = require('../electron/fanote-convert.cjs')
 const { createImporter, registerFanoteImportIpc, IMPORT_CHANNELS } = require('../electron/fanote-import.cjs')
+const famd = require('../electron/famd.cjs')
+const store = require('../electron/fanote-store.cjs')
 
 globalThis.window = Object.assign(Object.create(null), {
   setTimeout: (...args) => setTimeout(...args),
@@ -626,6 +628,78 @@ await test('a damaged note is named once, stays on every device, and does not st
   assert.equal(A.notices.length, 1)
   await settle(A, B, 'damaged')
   for (const device of [A, B]) assert.deepEqual(fs.readFileSync(path.join(device.root, 'Kaputt.famd')), Buffer.alloc(300))
+})
+
+// Up to 2026.12.1 the desktop wrote the ink of a typed note beside its archive. What such a pair becomes on two devices.
+const TYPED = '# Bio\n\nZellen\n\n<!-- fanotes-ink:ink-bio -->\n'
+const drawn = (strokes, updatedAt) => famd.serializeFamd(TYPED, { updatedAt, ink: { id: 'ink-bio', updatedAt, strokes: strokes.map((id) => ({ id, tool: 'pen', points: [{ x: 0.1, y: 0.2 }, { x: 0.3, y: id.length / 10 }] })) } }, 'v2')
+const typedArchive = async (held) => Buffer.from((await core.writeFanote({
+  kind: 'markdown', title: 'Bio', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-05T00:00:00.000Z', generator: { app: 'FaNotes', version: 'x', platform: 'linux' },
+  entries: new Map([['note.md', Buffer.from(TYPED)], ...(held ? [['note.famd', Buffer.from(held)]] : []), ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+})).bytes)
+const strokesIn = async (root, file) => {
+  const archive = await openArchive(root, file)
+  return famd.parseFamd(Buffer.from(await archive.read('note.famd')).toString('utf8')).payload.ink.strokes.map((item) => item.id)
+}
+/** The archives a device just got are older than the quiet time in real life. */
+const age = (device) => { for (const file of notes(device.root)) fs.utimesSync(path.join(device.root, file), new Date(T0), new Date(T0)) }
+const [EARLY, LATE] = ['2026-02-01T10:00:00.000Z', '2026-02-02T10:00:00.000Z']
+const oldCopy = (files) => files.filter((file) => file.startsWith('Bio (Konflikt alte Datei '))
+
+await test('ink beside the archive of a typed note: A puts it in, B gets the one note and the loose file goes there too', async () => {
+  const { A, B } = await pair('typed-one')
+  loose(A, { 'Bio.fanote': await typedArchive(null), 'Bio.famd': drawn(['a'], EARLY) })
+  await settle(A, B, 'typed-one')
+  assert.deepEqual(notes(B.root), ['Bio.famd', 'Bio.fanote'])
+  await runImport(A, 'A')
+  await settle(A, B, 'typed-one')
+  for (const device of [A, B]) {
+    assert.deepEqual(notes(device.root), ['Bio.fanote'], device.name)
+    assert.deepEqual(await strokesIn(device.root, 'Bio.fanote'), ['a'])
+  }
+  assert.deepEqual(bytesOf(B.root), bytesOf(A.root))
+})
+
+for (const [label, held, left, kept, copied] of [
+  ['the archive has no ink', null, drawn(['a'], EARLY), ['a'], null],
+  ['drawn on from the archive', drawn(['a'], EARLY), drawn(['a', 'b'], LATE), ['a', 'b'], null],
+  ['two drawings, the loose one newer', drawn(['a'], EARLY), drawn(['b'], LATE), ['b'], ['a']],
+  ['two drawings, the archive newer', drawn(['a'], LATE), drawn(['b'], EARLY), ['a'], ['b']],
+]) {
+  await test(`both devices repair the same pair before either syncs, in either order: ${label}`, async () => {
+    for (const order of ['AB', 'BA']) {
+      const { A, B } = await pair(`typed-both-${label.length}-${order}`)
+      loose(A, { 'Bio.fanote': await typedArchive(held), 'Bio.famd': left })
+      await settle(A, B, label)
+      age(A); age(B)
+      await importUnsynced(A)
+      await importUnsynced(B)
+      const [first, second] = order === 'AB' ? [A, B] : [B, A]
+      await settle(first, second, label)
+      assert.deepEqual(bytesOf(B.root), bytesOf(A.root), order)
+      const files = notes(A.root)
+      const copies = oldCopy(files)
+      assert.deepEqual([files.length, copies.length], copied ? [2, 1] : [1, 0], `${order}: ${files.join(', ')}`)
+      assert.deepEqual(await strokesIn(A.root, 'Bio.fanote'), kept)
+      if (copied) assert.deepEqual(await strokesIn(A.root, copies[0]), copied)
+    }
+  })
+}
+
+await test('a tablet draws in the archive while the desktop repairs: no drawing is lost and no note of handwriting alone appears', async () => {
+  const { A, B } = await pair('typed-tablet')
+  loose(A, { 'Bio.fanote': await typedArchive(null), 'Bio.famd': drawn(['a'], EARLY) })
+  await settle(A, B, 'typed-tablet')
+  age(A)
+  // The tablet knows nothing of the loose file's ink: it writes its own drawing into the archive.
+  put(B.root, 'Bio.fanote', await typedArchive(drawn(['tablet'], LATE)))
+  await importUnsynced(A)
+  await settle(B, A, 'typed-tablet')
+  const files = notes(A.root)
+  assert.deepEqual(bytesOf(B.root), bytesOf(A.root))
+  assert.ok(files.every((file) => file.endsWith('.fanote') && !file.includes('(Handschrift)')), files.join(', '))
+  const all = (await Promise.all(files.map((file) => strokesIn(A.root, file)))).flat()
+  assert.ok(all.includes('a') && all.includes('tablet'), `${files.join(', ')}: ${all}`)
 })
 
 await vite.close()

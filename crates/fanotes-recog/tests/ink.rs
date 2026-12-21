@@ -302,3 +302,27 @@ fn a_mark_just_above_or_below_the_line_still_joins_it() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0].strokes.len(), strokes.len());
 }
+
+/// A page full of dots (a dotted pattern, a shaded area) has many pieces at almost the same height.
+#[test]
+fn many_dots_group_without_a_panic() {
+    let mut seed = 7_u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from(seed >> 8) / f64::from(1_u32 << 24)
+    };
+    for count in [60, 500, 1_500] {
+        let strokes: Vec<Vec<(f64, f64)>> = (0..count)
+            .map(|_| {
+                let (x, y, size) = (next() * 1_200.0, next() * 1_700.0, next() * 4.0);
+                vec![(x, y), (x + size, y + size * next())]
+            })
+            .collect();
+        let mut seen: Vec<usize> = group_ink_lines(&strokes)
+            .into_iter()
+            .flat_map(|line| line.strokes)
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..count).collect::<Vec<_>>());
+    }
+}

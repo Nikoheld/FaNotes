@@ -1,0 +1,105 @@
+{
+  "about": "One page with repeated words as the tablet reads it (androidText) and as the desktop reads it (desktopSpans), and marks made on exact occurrences. desktopQuote is the same passage as the desktop writes it (it puts a space between glyph runs). Read by PdfSelectionPlaceTest.kt and check-pdf-marks-tablet.mjs: both must write the same mark and paint it at the same place.",
+  "androidText": "Aufgabe 1: Berechne 2x + 3 = 7\r\nAufgabe 2: Berechne 3x + 3 = 7\r\nAufgabe 3: Berechne 4x + 3 = 7\r\nAufgabe 4: Berechne 5x + 3 = 7\r\nAufgabe 5: Berechne 6x + 3 = 7",
+  "desktopSpans": [
+    "Aufg",
+    "abe",
+    " ",
+    "1: Berechne 2x + 3 = 7",
+    "Aufg",
+    "abe",
+    " ",
+    "2: Berechne 3x + 3 = 7",
+    "Aufg",
+    "abe",
+    " ",
+    "3: Berechne 4x + 3 = 7",
+    "Aufg",
+    "abe",
+    " ",
+    "4: Berechne 5x + 3 = 7",
+    "Aufg",
+    "abe",
+    " ",
+    "5: Berechne 6x + 3 = 7"
+  ],
+  "cases": [
+    {
+      "start": 65,
+      "end": 68,
+      "line": 2,
+      "mark": {
+        "id": "part",
+        "page": 1,
+        "quote": "ufg",
+        "kind": "highlight",
+        "nth": 2,
+        "color": "#22c55e",
+        "pre": ":Berechne3x+3=7A",
+        "post": "abe3:Berechne4x+"
+      },
+      "desktopQuote": "ufg"
+    },
+    {
+      "start": 107,
+      "end": 115,
+      "line": 3,
+      "mark": {
+        "id": "word",
+        "page": 1,
+        "quote": "Berechne",
+        "kind": "highlight",
+        "nth": 3,
+        "pre": "e4x+3=7Aufgabe4:",
+        "post": "5x+3=7Aufgabe5:B"
+      },
+      "desktopQuote": "Berechne"
+    },
+    {
+      "start": 46,
+      "end": 47,
+      "line": 1,
+      "mark": {
+        "id": "letter",
+        "page": 1,
+        "quote": "e",
+        "kind": "highlight",
+        "nth": 6,
+        "color": "#38bdf8",
+        "pre": "+3=7Aufgabe2:Ber",
+        "post": "chne3x+3=7Aufgab"
+      },
+      "desktopQuote": "e"
+    },
+    {
+      "start": 0,
+      "end": 7,
+      "line": 0,
+      "mark": {
+        "id": "first",
+        "page": 1,
+        "quote": "Aufgabe",
+        "kind": "highlight",
+        "nth": 0,
+        "pre": "",
+        "post": "1:Berechne2x+3=7"
+      },
+      "desktopQuote": "Aufg abe"
+    },
+    {
+      "start": 155,
+      "end": 158,
+      "line": 4,
+      "mark": {
+        "id": "last",
+        "page": 1,
+        "quote": "= 7",
+        "kind": "highlight",
+        "nth": 4,
+        "pre": "be5:Berechne6x+3",
+        "post": ""
+      },
+      "desktopQuote": "= 7"
+    }
+  ]
+}

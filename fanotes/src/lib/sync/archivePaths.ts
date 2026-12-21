@@ -35,3 +35,15 @@ export const archivesReplacing = (path: string, present: ReadonlySet<string>): s
   for (const candidate of present) if (candidate.startsWith(prefix) && candidate.endsWith('.fanote') && !candidate.slice(prefix.length).includes('/')) found.push(candidate)
   return found
 }
+
+/** The logical tree path of the note stored in the archive at `archive` (the archive path itself when the tree has no such entry). */
+export const logicalPathOfArchive = (tree: readonly VaultEntry[], archive: string): string => {
+  for (const entry of tree) {
+    if (entry.archivePath === archive) return entry.relativePath
+    if (entry.kind === 'folder' && entry.children && archive.startsWith(`${entry.relativePath}/`)) {
+      const found = logicalPathOfArchive(entry.children, archive)
+      if (found !== archive) return found
+    }
+  }
+  return archive
+}

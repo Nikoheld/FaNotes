@@ -191,7 +191,11 @@ read its contents through the format core.
   - Joiners create notes from the downloaded parts (`createPdfNoteFromBytes`, `placedExtension`). After migration
     they write `.fanote`.
 - **User shares** (`user-shares.mjs`, `userShares.ts`) are end to end encrypted. A note share uploads the note's
-  family (`noteFamily`: `.md`, `.famd`, `.pdf`), at most 50 MiB per file. See decision 0.5.
+  family (`noteFamily`: `.md` or `.pdf` itself and its `.famd` ink companion; never the other note with the same
+  name), at most 50 MiB per file. A converted note's family is its one `.fanote` archive (decided by the
+  `archivePath` in the encrypted share title); a `.pdf` or `.md` next to it is another note and stays out, in both
+  directions: an incoming file outside the family is never written, and the owner deleting or renaming one never
+  removes the friend's copy. See decision 0.5.
 - **Live editing** (Yjs, `live-relay.mjs`, `share-live.mjs`, `collab/`) works on the text, ink and fields, not on
   files. The persistence hooks (`readFile`/`writeFile`, `sharedNotePage.ts` `readPage`/`writePage`) then write
   through the working copy (7.1).
@@ -230,7 +234,9 @@ the legacy extension of its kind.
 | `story` | `A/X.fanote` | `A/X.story` (a folder) | the entries, `A/X.story/scenes/1.md` = entry `scenes/1.md` |
 
 The companion of a markdown or PDF note keeps its logical path `A/X.famd` (entry `note.famd`), and PDF side pages
-keep `.fanotes/pdf-side/A/X.pdf.famd` (entry `side-pages.famd`).
+keep `.fanotes/pdf-side/A/X.pdf.famd` (entry `side-pages.famd`). `A/X.famd` fits every markdown archive, also one with a
+`legacyExtension` and one without a `note.famd` yet (the first drawing makes it). It is a part of the note: rename, move
+and delete act on the archive by its main path only. A loose `A/X.md` hides the archive with its handwriting.
 
 Consequences:
 
@@ -594,6 +600,12 @@ write), and is kept and packed. An
 unpacked file with content that neither a save nor a power cut explains goes into a conflict copy and the archive is not
 touched. When the note itself is gone too, the working copy stays.
 
+A `session.json` of the desktop versions up to 2026.12.2-beta.4 has no `unpacked`, only `fileState`, which holds saved files too.
+From such a record a file only counts as damaged when no save can have left it so: it is shorter than recorded though its inode
+and time are the recorded ones, or it has blocks of zeros and its time lies within the unpacking (between the birth of `entries/`
+and `openedAt`), and in both cases the rest equals the original. A missing file counts as removed, except the one entry
+the kind cannot do without (`document.pdf` of a PDF note).
+
 **Killed while the archive is written.** Before the archive is replaced, `session.json` names it (`pending`: its hash, the
 hashes of its entries, and which entries came from the other side). An archive with that hash at the next start is our own,
 not a change from elsewhere, and becomes the merge base.
@@ -711,7 +723,10 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
   once their vault has migrated, legacy files before.
 - **User shares, v1:** shares stay legacy (0.1). The conversion never touches a shared root or `Mit mir geteilt/`, and
   a share never sends the delete of a legacy file that a local archive of the same stem replaced (the other side
-  would lose the note). The design below is for a later version.
+  would lose the note). A note that was converted before it was shared has only its archive on disk (the tree names
+  it `X.md`): the share family of a note therefore includes `X.fanote`, so the archive itself is shared and both
+  sides' edits travel as whole archives (2026-12-18; before that such a share was empty). The design below is for a
+  later version.
 - **User shares, later:** decision 0.5. The share family becomes `{X.fanote}` once both accounts have migrated; until then
   the owner's app sends the legacy family and converts the recipient's edits back. The server cannot convert
   (ciphertext only); every share object carries `formats.fanote = { owner, recipient, wire }`, and `wire` is
@@ -898,8 +913,11 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    their names.
 
    **Collisions:**
-   - `X.md` and `X.pdf` both present: the `.famd` goes to the note whose prose it mirrors (otherwise to the PDF), and
-     the other note gets `X (2).fanote`.
+   - More than one of `X.md`, `X.markdown` and `X.pdf`: the `.famd` goes to the text whose prose it mirrors (an empty one
+     mirrors nothing), else to the PDF, else to `X.md`, and the others get `X (2).fanote`, `X (3).fanote`. A note that
+     is converted already does not count, except the typed note `X.fanote` when the `.famd` repeats its text or holds the
+     drawing it points at: then it is that note's loose handwriting (11.6), not the
+     PDF's. The conversion, the importer and the tablet have the same rule; the tablet does not look into `X.fanote` yet.
    - An existing `X.fanote`: numbered name.
 
    Each rename is recorded in `.fanotes/fanote-aliases.json` (synced): `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`.
@@ -1090,6 +1108,26 @@ page of its own, `X (Handschrift).fanote`.
   other notes do not follow, also as with a rename.
 - Other content beside an archive of the same kind: `X (Konflikt alte Datei <hash> <YYYY-MM-DD HH-MM>).fanote`. The hash
   is the first 8 hex digits over the old files (sorted `entry NUL sha256 LF`), the date is the archive's `created` in UTC.
+
+**Handwriting beside the archive of a typed note.** Up to 2026.12.1 the desktop did not find `note.famd` in markdown
+archives and wrote ink, text boxes, marks and links to a loose `X.famd` beside `X.fanote`. Such a file is never a page of
+its own ("Handschrift"); it goes into the archive (`electron/fanote-companion.cjs`, the same result on every device):
+
+- The archive has no `note.famd`: the loose one goes in, with its pictures.
+- The same content: the archive is not written.
+- One side has every stroke, box and mark of the other unchanged: it is the note, whatever the times say (a file that was
+  only opened later is no newer drawing). Else the newer one counts (time of payload and ink; at the same time the archive).
+- That side still has every stroke of the other (by stroke id), and no box or mark of both differs: one `note.famd` with
+  the boxes, marks and links of both; a deleted box stays deleted.
+- Anything else: the newer one is the note's handwriting and the older version stays beside it as
+  `X (Konflikt alte Datei <hash> <date>).fanote` (hash of its `.famd`). An unreadable `note.famd` counts as older.
+- The loose file has another text and neither the drawing nor the text ties it to the note: it also stays as such a copy.
+
+Order: backup, conflict copy, archive (compare-and-swap on its hash, read back), log, then the loose file goes. A killed
+run is repeated and ends the same. These entries are marked `companion` in the log and are not a run of the undo journal:
+undoing one alone would take the archive with the text. Beside a damaged archive, one of a newer version, or a shared
+one, the file stays; until it is in the archive the app shows and writes the loose file, and rename, move and delete
+take it along.
 
 **Left as they are:** shares and `Mit mir geteilt` (never listed); notes that are open, written in the last 15 s,
 changing or locked, or that miss a part the sync could not bring (tried again after 16 s, 32 s, ..., then with the next

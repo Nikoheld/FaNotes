@@ -24,6 +24,7 @@ const os = require('node:os')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
+const { planCompanion } = require('./fanote-companion.cjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
 
 const { core } = store
@@ -275,12 +276,46 @@ const splitStem = (relative) => {
 /** Does the companion's prose mirror this markdown note? Decides which of X.md / X.pdf keeps the shared X.famd. */
 const famdMirrorsMarkdown = (famdText, markdownText) => {
   try {
-    const { parseFamd } = require('./famd.cjs')
-    const body = String(parseFamd(famdText).markdown || '').replace(/\r\n/gu, '\n').trim()
+    // Only the text in front counts: handwriting that cannot be read does not take the file from its note.
+    const { stripFamdPayload } = require('./famd.cjs')
+    const body = stripFamdPayload(famdText).replace(/\r\n/gu, '\n').trim()
     return body.length > 0 && body === String(markdownText).replace(/\r\n/gu, '\n').trim()
   } catch {
     return false
   }
+}
+
+/** Whether the handwriting is that of the typed note X.fanote beside it: of this text, or the drawing the note points at (11.6). */
+const ofTextArchive = async (loc, famdPath, famdText) => {
+  const { dir, stem } = splitStem(famdPath)
+  const file = await loc.physical(layout.archivePathForStem(dir, stem))
+  if (!await exists(file) || (await store.peekFanote(file).catch(() => null))?.kind !== 'markdown') return false
+  try {
+    const text = Buffer.from(await (await store.readFanoteFile(file)).archive.read(layout.ENTRY.noteMd)).toString('utf8')
+    if (famdMirrorsMarkdown(famdText, text)) return true
+    const id = require('./famd.cjs').parseFamd(famdText, { unpack: false }).payload?.ink?.id
+    return typeof id === 'string' && layout.inkIdsIn(text).includes(id)
+  } catch { return false }
+}
+
+/** Whether handwriting says that it was written on a PDF. */
+const famdOnPdf = (text) => { try { return Boolean(require('./famd.cjs').parseFamd(text, { unpack: false }).payload?.pdfFrame) } catch { return false } }
+
+/**
+ * Which of the loose notes of one name (`mains`: their paths, `.md` first) the `.famd` belongs to: the text it mirrors, else
+ * the PDF, else the first text; -1 without any, or when it is that of the typed note X.fanote. The rule of FANOTE_FORMAT.md 11.3 for the conversion and the importer, and the
+ * same as `famdOwner` on Android.
+ */
+const companionOwnerOf = async (loc, mains, famdPath) => {
+  const isPdf = (main) => /\.pdf$/iu.test(main)
+  if (!mains.length || (mains.length === 1 && !isPdf(mains[0]))) return mains.length - 1
+  const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
+  for (const [index, main] of mains.entries()) {
+    if (!isPdf(main) && famdMirrorsMarkdown(famdText, await fsp.readFile(await loc.physical(main), 'utf8').catch(() => ''))) return index
+  }
+  const pdf = mains.findIndex(isPdf)
+  if (pdf >= 0 && await ofTextArchive(loc, famdPath, famdText)) return -1
+  return Math.max(0, pdf)
 }
 
 const markerIds = (text, payloadWorksheets) => {
@@ -402,25 +437,15 @@ const sidePagesOf = (main) => {
   return [...new Set([`${layout.PDF_SIDE_PREFIX}${main}.famd`, `${layout.PDF_SIDE_PREFIX}${dir}${name.slice(0, name.lastIndexOf('.'))}.pdf.famd`])]
 }
 
-/** Which of the notes of one stem (`mains`, paths) a `.famd` belongs to: the Markdown it mirrors, else the PDF, else the first. */
-const companionOwner = async (loc, mains, famdPath) => {
-  if (mains.length < 2) return mains.length - 1
-  const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
-  for (const [index, main] of mains.entries()) {
-    if (!/\.pdf$/iu.test(main) && famdMirrorsMarkdown(famdText, await fsp.readFile(await loc.physical(main), 'utf8').catch(() => ''))) return index
-  }
-  return Math.max(0, mains.findIndex((main) => /\.pdf$/iu.test(main)))
-}
-
 /**
  * A file that belongs to a note and is not among the ones it was read with (`known`, a Set of paths): handwriting, side
  * pages, pictures or scenes made since (or brought by the sync), also the PDF or text whose `.famd` was taken for a page
  * of its own. The note must not be written, and its files must not go, without it. Null when nothing is missing.
  * Changed and deleted files are the caller's business.
  *   entries   entry -> path, of the files the note was read with
- *   has       (path) -> whether the file is there; `ownerOf` as companionOwner; `mayTake` whether the `.famd` is free
+ *   has       (path) -> whether the file is there; `mayTake` whether the `.famd` is free
  */
-const arrivedFile = async ({ root, loc, kind, mainPath, entries, known, has, ownerOf = companionOwner, mayTake = () => true }) => {
+const arrivedFile = async ({ root, loc, kind, mainPath, entries, known, has, mayTake = () => true }) => {
   if (kind === 'story') return (await storyFiles(await loc.physical(mainPath), mainPath)).find((file) => !known.has(file.path))?.path ?? null
   const { dir, stem } = splitStem(mainPath)
   const mains = []
@@ -431,7 +456,7 @@ const arrivedFile = async ({ root, loc, kind, mainPath, entries, known, has, own
   }
   if (kind === 'famd') return mains.find((main) => !known.has(main)) ?? null
   const famd = `${dir}${stem}.famd`
-  if (!known.has(famd) && mayTake(famd) && await has(famd) && mains[await ownerOf(loc, mains, famd)] === mainPath) return famd
+  if (!known.has(famd) && mayTake(famd) && await has(famd) && mains[await companionOwnerOf(loc, mains, famd)] === mainPath) return famd
   if (kind === 'pdf' && !entries[layout.ENTRY.sidePages]) for (const side of sidePagesOf(mainPath)) if (await has(side)) return side
   let text = ''
   const listed = []
@@ -476,6 +501,12 @@ const archiveName = (dir, stem, suffix = '') => {
   return `${dir}${short}${suffix}${layout.FANOTE_EXTENSION}`
 }
 
+/** Beside `<base>.fanote`: an old version of it. The same on every device, and the conflicts page knows the form. */
+const conflictName = (dir, base, digest, created, copy) => {
+  const at = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/u.exec(String(created))
+  return archiveName(dir, base, ` (Konflikt alte Datei ${digest} ${at ? `${at[1]} ${at[2]}-${at[3]}` : '2000-01-01 00-00'}${copy === 1 ? '' : ` ${copy}`})`)
+}
+
 /**
  * The notes of a scan. Names that differ only in case or Unicode form count as one stem: Windows and macOS keep one
  * file for both. Of one stem, the plain name `X.fanote` goes to .md, then .markdown, else a .famd alone, else the PDF,
@@ -512,9 +543,9 @@ const familiesOf = async (scan, loc) => {
     ]
     const alone = []
     for (const famd of group.famd) {
-      // A companion belongs to a note with exactly its stem: the Markdown it mirrors, else the PDF, else the Markdown.
+      // A companion belongs to a note with exactly its stem.
       const same = mains.filter((item) => item.main.stem === famd.stem && !item.famd)
-      const owner = same[await companionOwner(loc, same.map((item) => item.main.path), famd.path)]
+      const owner = same[await companionOwnerOf(loc, same.map((item) => item.main.path), famd.path)]
       if (owner) owner.famd = famd
       else alone.push({ kind: 'famd', main: famd, famd: null })
     }
@@ -632,10 +663,13 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *   appVersion, deviceName        written into the archives / shown with the backup; never part of a name
  *   accountReady(root)            -> boolean, asked at the start of every run: may this vault hold archives now? False:
  *                                 nothing is read or written. A caller without it answers with `synced` (see `run`)
- *   isBusy(path)                  -> boolean: the note is open or being saved
+ *   isBusy(path, archive)         -> boolean: the note is open or being saved. `archive`: the .fanote it is in, when it
+ *                                 is one already (`path` is then the name the app shows it under, no file)
  *   withNoteLock(paths, op)       runs `op` while nobody else of this program writes these paths
  *   isCurrentVault(root)          -> boolean, before every note: false stops the run (the app opened another vault)
  *   onWriting(root, paths)        before an archive appears in the vault: its name and the path the app shows it under
+ *   replaceArchive(root, archive, write)   runs `write`, which puts handwriting into an archive that is there: an open
+ *                                 working copy of it is saved before and read again after
  *   onRenamed(root, moves)        a note got another name (`X.pdf` beside `X.md`: `X (PDF).pdf`): what is kept by path
  *                                 follows. `moves`: [{ from, to }], the note first, then its .famd, only if it is this
  *                                 note's own: beside `X.md` the `X.famd` belongs to the text note and stays
@@ -643,8 +677,6 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *   onImported(root, result)      after a run that imported something or left something
  *   backupFolder(root)            -> absolute folder of the originals (default `.fanotes/legacy-backup` in the vault)
  *   folderLocations(root)         -> { logicalFolder: [absolute] }; throws when the links cannot be read: no import
- *   replaceArchive(root, archive, write)   runs `write`, which puts handwriting back into an archive, so that an open
- *                                 working copy of it is saved before and read again after
  *   knownSyncPaths(root)          -> Set, or null when this vault never synced on this device
  *   renderPreview(family)         -> PDF bytes or null (a placeholder the app replaces when the note is opened)
  *   freeBytes(root), log(message, data), now()
@@ -737,7 +769,9 @@ const createImporter = (config = {}) => {
    * back" restores it, and new notes of this vault are archives also before the renderer said so.
    */
   const addToOldJournal = async (root, id, info) => {
-    const items = await readLog(root, id)
+    // Not the handwriting or side pages that went into the archive of their note: "convert back" of the note writes them
+    // out with it, as they are then. As an entry of their own they would take the whole note back, or restore an old state.
+    const items = (await readLog(root, id)).filter((item) => !item.companion)
     if (!items.length) return
     const data = await loadOldJournal(root) ?? { v: 1, id, device: cfg.deviceName, migrations: {}, items: [] }
     const finishedAt = new Date(cfg.now()).toISOString()
@@ -795,10 +829,10 @@ const createImporter = (config = {}) => {
   }
 
   /**
-   * The archive that handwriting or side pages without their PDF or Markdown belong to. `{ join, entry }` only when it
-   * is certain: this device has a record that the note of exactly this name went into that archive, the archive still
-   * holds the same PDF (the same text), has no such entry yet, and the handwriting is that note's: it repeats the text,
-   * says that it was written on a PDF, or was begun while the loose PDF was being imported.
+   * The archive of a PDF that loose handwriting or side pages belong to (a typed note's: `noteOfCompanion`).
+   * `{ join, entry }` only when it is certain: this device has a record that the PDF of exactly this name went into that
+   * archive, the archive still holds the same PDF and has no such entry yet, and the handwriting says that it was
+   * written on a PDF or was begun while the loose PDF was being imported.
    * `{ covered }`: the archive has these side pages already. `{ problem: 'unclear' }`: it may belong to X.fanote. Null:
    * a page of its own.
    */
@@ -806,14 +840,12 @@ const createImporter = (config = {}) => {
     const [file] = files
     const entry = family.side ? layout.ENTRY.sidePages : layout.ENTRY.noteFamd
     ctx.history ??= await historyOf(ctx.root)
-    const own = (item) => (family.side ? item.kind === 'pdf' && sidePagesOf(item.mainPath).includes(family.main.path)
+    const own = (item) => item.kind === 'pdf' && (family.side ? sidePagesOf(item.mainPath).includes(family.main.path)
       : splitStem(item.mainPath).dir === family.dir && splitStem(item.mainPath).stem === family.stem)
     const records = ctx.history.filter(({ item }) => own(item))
     const payload = (() => { try { return require('./famd.cjs').parseFamd(decode(file.bytes)).payload } catch { return null } })()
     const begun = Date.parse(payload?.ink?.createdAt)
     const belongs = (opened, { item, startedAt, finishedAt }) => {
-      if (opened.archive.kind !== item.kind) return false
-      if (item.kind === 'markdown') return famdMirrorsMarkdown(decode(file.bytes), decode(opened.entries.get(layout.ENTRY.noteMd) ?? Buffer.alloc(0)) ?? '')
       const document = opened.entries.get(layout.ENTRY.documentPdf)
       if (!document || sha256(document) !== item.legacy[item.mainPath]) return false
       return Boolean(family.side) || Boolean(payload?.pdfFrame) || (begun >= startedAt - 60_000 && begun <= finishedAt)
@@ -826,7 +858,7 @@ const createImporter = (config = {}) => {
     for (const name of names) {
       if (!name || !ctx.names.has(name)) continue
       const opened = await openArchive(await ctx.loc.physical(name))
-      if (!opened || !['pdf', 'markdown'].includes(opened.archive.kind)) continue
+      if (opened?.archive.kind !== 'pdf') continue
       const there = opened.entries.get(entry)
       if (there) {
         if (family.side && sameEntry(entry, file.bytes, there)) return { covered: name, opened, entry }
@@ -844,48 +876,99 @@ const createImporter = (config = {}) => {
     const archiveFile = await ctx.loc.physical(name)
     if (!await writableDir(path.dirname(archiveFile))) return { problem: 'read-only' }
     const info = await fsp.lstat(archiveFile)
-    if (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs) return { problem: 'busy' }
+    if (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs || await cfg.isBusy(layout.logicalPathFor(name, 'pdf', held.archive.manifest.legacyExtension) ?? name, name)) return { problem: 'busy' }
     if (await cfg.freeBytes(ctx.root) < info.size + file.size + 1024 * 1024) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
     return { join: name, opened: held, entry, belongs: (opened) => !opened.entries.has(entry) && records.some((record) => record.item.target === name && belongs(opened, record)) }
   }
 
-  /**
-   * Adds `files` (handwriting or side pages with the pictures they show) to the archive `name`; everything that is in it
-   * stays, also another version of one of the pictures. The archive is read again here, because an open note
-   * may have been saved into it a moment ago. Returns what `leaveJoined` needs to take it out again, or a problem.
-   */
-  const joinArchive = async (ctx, { join: name, belongs }, files) => {
-    const archiveFile = await ctx.loc.physical(name)
-    let problem = null
-    let joined = null
-    await cfg.replaceArchive(ctx.root, name, async () => {
-      const before = await store.readFanoteFile(archiveFile)
-      const { archive } = before
-      const entries = await archive.readAll()
-      if (archive.readOnly || archive.warnings.length || !belongs({ archive, entries })) { problem = 'changed'; return }
-      const { manifest } = archive
-      for (const file of files) {
-        const there = entries.get(file.entry)
-        if (there && !sameEntry(file.entry, file.bytes, there)) { problem = 'changed'; return }
-        if (!there) entries.set(file.entry, new Uint8Array(file.bytes))
-      }
-      const { bytes } = await core.writeFanote({
-        kind: manifest.kind, title: manifest.title, created: manifest.created,
-        modified: new Date(Math.max(Date.parse(manifest.modified) || 0, files[0].mtimeMs)).toISOString(),
-        generator: store.generatorFor(cfg.appVersion),
-        entries,
-        // Of the content before: the app renders a new one, as after any edit.
-        preview: { source: manifest.preview?.source ?? store.PLACEHOLDER_PREVIEW_SOURCE },
-        ...(manifest.legacyExtension ? { legacyExtension: manifest.legacyExtension } : {}),
-        unknownKeys: archive.unknownKeys,
-      })
-      if (bytes.length > Math.min(ctx.maxArchiveBytes || Infinity, store.MAX_ARCHIVE_BYTES)) { problem = 'too-large'; return }
-      cfg.onWriting(ctx.root, [name, layout.logicalPathFor(name, manifest.kind, manifest.legacyExtension) ?? name])
-      const unchanged = async () => { if (await hashFileStreaming(archiveFile) !== before.sha256) throw errorOf('changed', `${name} changed`) }
-      const { sha256: sha } = await store.writeFanoteFile(archiveFile, bytes, { expectedEntries: entries, beforeReplace: unchanged })
-      joined = { name, file: archiveFile, sha, before: before.bytes }
+  /** The archive with other entries: the same note (names, dates, unknown keys), changed at `modified`. */
+  const rebuilt = async (archive, entries, modified) => {
+    const { manifest } = archive
+    const { bytes } = await core.writeFanote({
+      kind: manifest.kind, title: manifest.title, created: manifest.created,
+      modified: new Date(Math.max(Date.parse(manifest.modified) || 0, Number(modified) || Date.parse(modified) || 0)).toISOString(),
+      generator: store.generatorFor(cfg.appVersion),
+      entries,
+      // Of the content before: the app renders a new one, as after any edit.
+      preview: { source: manifest.preview?.source ?? store.PLACEHOLDER_PREVIEW_SOURCE },
+      ...(manifest.legacyExtension ? { legacyExtension: manifest.legacyExtension } : {}),
+      unknownKeys: archive.unknownKeys,
     })
-    return problem ? { problem } : { joined }
+    return bytes
+  }
+  const tooLarge = (ctx, bytes) => bytes.length > Math.min(ctx.maxArchiveBytes || Infinity, store.MAX_ARCHIVE_BYTES)
+
+  /**
+   * The only way something gets into an archive that is there. The archive is read again here, because an open note may
+   * have been saved into it a moment ago: `change({ archive, entries, sha256 })` gets what it holds now and returns all
+   * its new entries, or null when that is not what the caller decided on. Nothing is replaced that was not read.
+   * Returns `{ problem }` or `{ joined }`, which `leaveJoined` needs to take it out again.
+   */
+  const writeInto = async (ctx, name, file, modified, change) => {
+    let outcome = { problem: 'changed' }
+    await cfg.replaceArchive(ctx.root, name, async () => {
+      const before = await store.readFanoteFile(file)
+      const { archive } = before
+      if (archive.readOnly || archive.warnings.length) return
+      const next = change({ archive, entries: await archive.readAll(), sha256: before.sha256 })
+      if (!next) return
+      const bytes = await rebuilt(archive, next, modified)
+      if (tooLarge(ctx, bytes)) { outcome = { problem: 'too-large' }; return }
+      cfg.onWriting(ctx.root, [name, layout.logicalPathFor(name, archive.kind, archive.manifest.legacyExtension) ?? name])
+      const unchanged = async () => { if (await hashFileStreaming(file) !== before.sha256) throw errorOf('changed', `${name} changed`) }
+      const { sha256: sha } = await store.writeFanoteFile(file, bytes, { expectedEntries: next, beforeReplace: unchanged })
+      outcome = { joined: { name, file, sha, before: before.bytes } }
+    })
+    return outcome
+  }
+
+  /**
+   * The order every import keeps: backup, archive, read back, log, and only then the originals go. A run killed anywhere
+   * in between is done again and comes to the same result; one that cannot finish leaves the originals where they are.
+   *   taken      the files the archive holds afterwards, `originals` those of them that go
+   *   place(state)   writes. Returns `{ problem }` or `{ file, holds }`: the archive and whether its entries are right.
+   *                  What has to go again when the originals stay: `state.written` (a new archive), `state.joined`
+   *   arrived()  whether something that belongs to the note came since it was read
+   * Returns null when everything is done, else what `importLocked` returns for a note that stays.
+   */
+  const carryOut = async (ctx, item, { taken, originals, place, arrived }) => {
+    const left = (reason) => ({ outcome: 'left', reason })
+    const state = { written: null, joined: null }
+    const made = []
+    let logged = false
+    let removed = false
+    try {
+      await openBackup(ctx)
+      for (const file of taken) {
+        if (file.role === 'asset') continue
+        const backup = await backUp(ctx, item, file)
+        file.backup = backup.target
+        if (backup.made) made.push({ ...backup, file })
+      }
+      const { problem, file, holds } = await place(state)
+      if (problem) return left(problem)
+      // Read back from its final name before anything goes.
+      const back = await openArchive(file)
+      if (!back) throw errorOf('verify-failed', `${item.target} cannot be read back`)
+      if (!holds(back.entries)) throw errorOf('verify-failed', `${item.target} does not hold what was put into it`)
+      item.contentHash = back.archive.manifest.contentHash
+      await appendLog(ctx.root, ctx.id, item)
+      logged = true
+      if (await arrived?.()) return left('changed')
+      const outcome = await removeOriginals(ctx, item, originals, arrived)
+      if (outcome !== 'removed') return left(outcome)
+      removed = true
+      return null
+    } catch (error) {
+      // Another writer took the name between the look and the write.
+      if (error?.code === 'EEXIST' || error?.code === 'changed') return left('changed')
+      if (NO_SPACE.has(error?.code)) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
+      cfg.log('fanote import: a note stays in the old format', { path: item.mainPath, error: String(error?.message || error) })
+      return left(LOCKED.has(error?.code) ? 'locked' : 'failed')
+    } finally {
+      if (!removed && state.joined) await leaveJoined(ctx, state.joined)
+      if (!removed && ctx.id) await leaveLoose(ctx, item, { made, written: state.written, logged })
+    }
   }
 
   /** The loose file could not go: the archive is as before, unless somebody wrote into it since. */
@@ -1087,11 +1170,9 @@ const createImporter = (config = {}) => {
         continue // unreadable: somebody else's, the next name
       }
       if (!sameKind(opened)) continue
-      const created = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/u.exec(String(opened.archive.manifest.created))
-      const date = created ? `${created[1]} ${created[2]}-${created[3]}` : '2000-01-01 00-00'
       const base = taken.slice(dir.length, -layout.FANOTE_EXTENSION.length)
       for (let copy = 1; copy < 1000; copy += 1) {
-        const conflict = archiveName(dir, base, ` (Konflikt alte Datei ${digest} ${date}${copy === 1 ? '' : ` ${copy}`})`)
+        const conflict = conflictName(dir, base, digest, opened.archive.manifest.created, copy)
         if (listed(conflict)) continue
         return await exists(await physical(conflict)) ? appeared(conflict) : { name: conflict, conflict: true }
       }
@@ -1153,7 +1234,7 @@ const createImporter = (config = {}) => {
    * two is seen), then deleted. On another drive (a linked folder) the file is hashed and deleted in place.
    * Returns 'removed', 'changed' or 'locked'.
    */
-  const removeOriginals = async (ctx, item, files) => {
+  const removeOriginals = async (ctx, item, files, arrived = null) => {
     // A folder of its own each time: what could not be put back once is never replaced by a later removal.
     const leaving = path.join(leavingDir(ctx.root, ctx.id), crypto.randomBytes(4).toString('hex'))
     const todo = []
@@ -1187,6 +1268,8 @@ const createImporter = (config = {}) => {
       const hash = await hashFileStreaming(entry.aside).catch((error) => (error?.code === 'ENOENT' ? 'gone' : null))
       if (hash !== 'gone' && hash !== entry.file.sha) return undo('changed')
     }
+    // Programs without our lock: what came between the last look and the move would stay behind without its note.
+    if (await arrived?.()) return undo('changed')
     const gone = []
     // A linked folder on another drive: no rename into the backup folder, so a save in the microseconds between the
     // hash and the unlink goes unseen. The version before it is in the backup.
@@ -1204,6 +1287,133 @@ const createImporter = (config = {}) => {
     await tidyLeaving(ctx.root, ctx.id)
     ctx.removed.push(...files.map((file) => file.path))
     return 'removed'
+  }
+
+  /**
+   * The typed note a `.famd` without a file of its own belongs to: an archive of exactly this name. The app wrote ink and
+   * text boxes of such notes beside the archive (fanote-companion.cjs). Null: the `.famd` is a note by itself.
+   */
+  const noteOfCompanion = async (ctx, family) => {
+    if (family.kind !== 'famd' || family.side) return null
+    const file = await ctx.loc.physical(family.main.path)
+    const text = await fsp.readFile(file, 'utf8').catch(() => '')
+    const noteAt = async (name) => {
+      const archiveFile = await ctx.loc.physical(name, family.main.path)
+      const info = await fsp.lstat(archiveFile).catch(() => null)
+      return info?.isFile() && info.size ? { archiveFile, summary: await store.peekFanote(archiveFile) } : null
+    }
+    const found = (name, { kind, legacyExtension }) => ({ name, path: layout.logicalPathFor(name, kind, legacyExtension) })
+    // The text went into an archive of another name because X.fanote was taken: this device has a record, and the text is the same.
+    ctx.history ??= await historyOf(ctx.root)
+    const plain = archiveName(family.dir, family.stem)
+    for (const { item } of ctx.history) {
+      const { dir, stem } = splitStem(item.mainPath)
+      if (item.kind !== 'markdown' || dir !== family.dir || stem !== family.stem || fold(item.target) === fold(plain) || !ctx.names.has(item.target)) continue
+      const there = await noteAt(item.target)
+      if (there?.summary.kind !== 'markdown' || there.summary.error || there.summary.readOnly) continue
+      const held = (await openArchive(there.archiveFile))?.entries.get(layout.ENTRY.noteMd)
+      if (held && famdMirrorsMarkdown(text, decode(held) ?? '')) return found(item.target, there.summary)
+    }
+    const there = await noteAt(plain)
+    if (!there) return null
+    const { summary } = there
+    // Damaged, or of a newer version: it may be the note of this handwriting, which the app still shows from here.
+    if (summary.error || !summary.kind || (summary.readOnly && summary.kind === 'markdown')) return { problem: 'unreadable' }
+    if (summary.kind !== 'markdown') return null
+    // A PDF of this name is an archive too: the rule for loose notes (11.3), the text it was written with, else the PDF.
+    if (!await ofTextArchive(ctx.loc, family.main.path, text)) {
+      const pdf = await joinFor(ctx, family, [{ bytes: Buffer.from(text), size: family.main.size }])
+      // Also when it has to wait for the PDF.
+      if (pdf && pdf.problem !== 'unclear') return null
+      // Written on a PDF that was imported here and has other handwriting by now: not a drawing of the text either.
+      if (famdOnPdf(text) && ctx.history.some(({ item }) => item.kind === 'pdf' && ctx.names.has(item.target) && splitStem(item.mainPath).dir === family.dir && splitStem(item.mainPath).stem === family.stem)) return null
+    }
+    return found(ctx.names.has(plain) ? plain : ctx.archives.get(fold(plain)) ?? plain, summary)
+  }
+
+  /**
+   * Puts the loose handwriting of a typed note into the note's archive; a version that cannot be united becomes a
+   * visible conflict copy before that. Returns what `importLocked` returns.
+   */
+  const settleCompanion = async (ctx, family, files, { name }) => {
+    const archiveFile = await ctx.loc.physical(name, family.main.path)
+    const left = (reason) => ({ outcome: 'left', reason })
+    const info = await fsp.lstat(archiveFile)
+    if (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs) return left('busy')
+    const before = await store.readFanoteFile(archiveFile).catch(() => null)
+    if (!before || before.archive.readOnly || before.archive.warnings.length || before.archive.kind !== 'markdown') return left('unreadable')
+    const { archive } = before
+    const { manifest } = archive
+    const entries = await archive.readAll()
+    const loose = files.find((file) => file.role === 'note')
+    let plan
+    try { plan = planCompanion({ loose: loose.bytes, held: entries.get(layout.ENTRY.noteFamd) ?? null, markdown: entries.get(layout.ENTRY.noteMd) ?? Buffer.alloc(0) }) } catch { return left('damaged') }
+    const size = info.size * 2 + loose.size * 3 + 1024 * 1024
+    const free = await cfg.freeBytes(ctx.root)
+    if (free < size) throw Object.assign(errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.'), { needed: size, free })
+    const { parseFamd } = require('./famd.cjs')
+    const looseDocument = parseFamd(decode(loose.bytes), { unpack: false })
+    const modified = looseDocument.payload?.updatedAt
+    // The pictures the handwriting shows go with it. What the archive has already stays as it is there.
+    const withPictures = (content) => { for (const file of files) if (file !== loose && !content.has(file.entry)) content.set(file.entry, new Uint8Array(file.bytes)); return content }
+    const next = plan.next ? withPictures(new Map(entries).set(layout.ENTRY.noteFamd, new Uint8Array(plan.next))) : null
+    const nextBytes = next ? await rebuilt(archive, next, modified) : null
+    let copy = null
+    if (plan.copy === 'held') copy = { bytes: before.bytes, entries, famd: entries.get(layout.ENTRY.noteFamd) }
+    if (plan.copy === 'loose') {
+      const content = withPictures(new Map(entries).set(layout.ENTRY.noteFamd, new Uint8Array(loose.bytes)))
+      // The text it was written with, when it is another one.
+      if (String(looseDocument.markdown || '').trim()) content.set(layout.ENTRY.noteMd, new Uint8Array(Buffer.from(looseDocument.markdown, 'utf8')))
+      copy = { bytes: await rebuilt(archive, content, modified), entries: content, famd: loose.bytes }
+    }
+    for (const bytes of [nextBytes, copy?.bytes]) if (bytes && tooLarge(ctx, bytes)) return left('too-large')
+    const taken = files.filter((file) => file === loose || (next ?? entries).has(file.entry) && sameEntry(file.entry, file.bytes, (next ?? entries).get(file.entry)))
+    const item = {
+      mainPath: family.main.path, kind: family.kind, target: name, companion: true, adopted: true,
+      legacy: Object.fromEntries(taken.map((file) => [file.path, file.sha])),
+      sizes: Object.fromEntries(taken.map((file) => [file.path, file.size])),
+      entries: Object.fromEntries(taken.map((file) => [file.entry, file.path])),
+      keep: taken.filter((file) => file.role === 'asset').map((file) => file.path),
+      created: manifest.created, modified: modified ?? manifest.modified,
+    }
+    const putCopy = async (state) => {
+      const { dir } = layout.splitPath(name)
+      const digest = sha256(copy.famd).slice(0, 8)
+      item.conflict = true
+      for (let number = 1; number < 1000; number += 1) {
+        const target = conflictName(dir, name.slice(dir.length, -layout.FANOTE_EXTENSION.length), digest, manifest.created, number)
+        const file = await ctx.loc.physical(target, family.main.path)
+        item.target = target
+        if (await exists(file)) {
+          // Of a run that was killed right after, or of another device.
+          const there = (await openArchive(file))?.entries
+          if ([layout.ENTRY.noteMd, layout.ENTRY.noteFamd].every((entry) => there?.has(entry) && copy.entries.has(entry) && sameEntry(entry, copy.entries.get(entry), there.get(entry)))) return true
+          continue
+        }
+        cfg.onWriting(ctx.root, [target, layout.logicalPathFor(target, manifest.kind, manifest.legacyExtension) ?? target])
+        const { sha256: sha } = await store.writeFanoteFile(file, copy.bytes, { exclusive: true, expectedEntries: copy.entries })
+        state.written = { file, sha }
+        ctx.archives.set(fold(target), target)
+        ctx.names.add(target)
+        return true
+      }
+      return false
+    }
+    const stays = await carryOut(ctx, item, {
+      taken, originals: [loose],
+      place: async (state) => {
+        if (copy && !await putCopy(state)) return { problem: 'no-name' }
+        if (next) {
+          const { problem } = await writeInto(ctx, name, archiveFile, modified, (now) => (now.sha256 === before.sha256 ? next : null))
+          if (problem) return { problem }
+          // From here on the archive has the handwriting and its conflict copy stays: the next run finds both and only removes the loose file.
+          state.written = null
+        } else if (await hashFileStreaming(archiveFile) !== before.sha256) return { problem: 'changed' }
+        const wanted = [...next ?? entries].map(([entry, bytes]) => [entry, sha256(bytes)])
+        return { file: archiveFile, holds: (held) => wanted.every(([entry, sha]) => held.has(entry) && sha256(held.get(entry)) === sha) }
+      },
+    })
+    return stays ?? { outcome: item.conflict ? 'imported' : 'duplicate', conflict: Boolean(item.conflict), renamed: null, reread: name }
   }
 
   /** Files a killed run had set aside: gone when the backup holds them, else (edited at that moment) back in the vault. */
@@ -1273,12 +1483,14 @@ const createImporter = (config = {}) => {
   }
 
   /** Imports one note under its lock. Returns `{ outcome: 'imported' | 'duplicate' | 'left', reason? }`. */
-  const importLocked = async (ctx, family) => {
+  const importLocked = async (ctx, family, note = null) => {
+    if (note?.problem) return { outcome: 'left', reason: note.problem }
     const read = await readFamily(ctx, family)
     if (read.problem) return { outcome: 'left', reason: read.problem }
     const { files } = read
     const noteFiles = files.filter((file) => file.role === 'note')
     if (!ctx.explicit && convertedBack(ctx.journal, family.main.path, Object.fromEntries(noteFiles.map((file) => [file.path, file.sha])))) return { outcome: 'left', reason: 'converted-back' }
+    if (note) return settleCompanion(ctx, family, files, note)
     const target = family.side ? await joinFor(ctx, family, files) ?? { problem: 'nothing' } : await targetFor(ctx, family, files)
     if (target.problem === 'unclear' && family.side) return { outcome: 'left', reason: 'nothing' }
     if (target.problem) return { outcome: 'left', reason: target.problem }
@@ -1319,15 +1531,12 @@ const createImporter = (config = {}) => {
       keep: taken.filter((file) => file.role === 'asset').map((file) => file.path),
       ...(family.kind === 'markdown' && family.main.extension !== '.md' ? { legacyExtension: family.main.extension } : {}),
       ...(target.covered || target.join ? { adopted: true } : {}),
+      // It is a part of the note in that archive, which has an entry of its own (see addToOldJournal).
+      ...(target.join || family.side ? { companion: true } : {}),
       ...(target.conflict ? { conflict: true } : {}),
       created: new Date(Math.min(...births, ...mtimes)).toISOString(),
       modified: new Date(Math.max(...mtimes)).toISOString(),
     }
-    const made = []
-    let written = null
-    let joined = null
-    let logged = false
-    let removed = false
     const known = new Set([...ctx.scanned, ...files.map((file) => file.path)])
     /** Something that belongs to this note came since it was read: it stays loose, and the next run imports it whole. */
     const arrived = async () => {
@@ -1338,18 +1547,26 @@ const createImporter = (config = {}) => {
       if (file) cfg.log('fanote import: a file of the note came meanwhile, the next run imports both', { path: family.main.path, file })
       return file !== null
     }
-    try {
-      await openBackup(ctx)
-      for (const file of taken) {
-        if (file.role === 'asset') continue
-        const backup = await backUp(ctx, item, file)
-        file.backup = backup.target
-        if (backup.made) made.push({ ...backup, file })
-      }
+    const place = async (state) => {
       const archiveFile = await ctx.loc.physical(item.target, family.main.path)
+      // A new archive is compared with the hashes of the originals; one that was there may say the same in other bytes.
+      const holds = (held) => taken.every((file) => held.has(file.entry) && (target.name ? sha256(held.get(file.entry)) === file.sha : sameEntry(file.entry, file.bytes, held.get(file.entry))))
+      if (target.join) {
+        const { problem, joined } = await writeInto(ctx, target.join, archiveFile, files[0].mtimeMs, (now) => {
+          if (!target.belongs(now)) return null
+          for (const file of taken) {
+            const there = now.entries.get(file.entry)
+            if (there && !sameEntry(file.entry, file.bytes, there)) return null
+            if (!there) now.entries.set(file.entry, new Uint8Array(file.bytes))
+          }
+          return now.entries
+        })
+        if (problem) return { problem }
+        state.joined = joined
+      }
       if (target.name) {
         const rendered = await previewOf(ctx, family, target.name, entries)
-        if (await arrived()) return { outcome: 'left', reason: 'changed' }
+        if (await arrived()) return { problem: 'changed' }
         entries.set(layout.ENTRY.preview, rendered ?? store.placeholderPreviewPdf())
         const { bytes } = await core.writeFanote({
           kind: family.kind,
@@ -1361,54 +1578,29 @@ const createImporter = (config = {}) => {
           preview: rendered ? 'current' : { source: store.PLACEHOLDER_PREVIEW_SOURCE },
           ...(item.legacyExtension ? { legacyExtension: item.legacyExtension } : {}),
         })
-        if (ctx.maxArchiveBytes && bytes.length > ctx.maxArchiveBytes) return { outcome: 'left', reason: 'too-large' }
+        if (ctx.maxArchiveBytes && bytes.length > ctx.maxArchiveBytes) return { problem: 'too-large' }
         cfg.onWriting(ctx.root, [target.name, layout.logicalPathFor(target.name, family.kind, item.legacyExtension) ?? target.name])
         const { sha256: sha } = await store.writeFanoteFile(archiveFile, bytes, { exclusive: true, expectedEntries: entries })
-        written = { file: archiveFile, sha }
+        state.written = { file: archiveFile, sha }
         ctx.archives.set(fold(target.name), target.name)
         ctx.names.add(target.name)
       }
-      if (target.join) {
-        const outcome = await joinArchive(ctx, target, taken)
-        if (outcome.problem) return { outcome: 'left', reason: outcome.problem }
-        joined = outcome.joined
-      }
-      // Read back from its final name, every entry against the hash of the original it came from.
-      const back = await openArchive(archiveFile)
-      if (!back) throw errorOf('verify-failed', `${item.target} cannot be read back`)
-      item.contentHash = back.archive.manifest.contentHash
-      for (const file of taken) {
-        const got = back.entries.get(file.entry)
-        if (!got || (target.name ? sha256(got) !== file.sha : !sameEntry(file.entry, file.bytes, got))) throw errorOf('verify-failed', `${item.target}: ${file.entry} differs from ${file.path}`)
-      }
-      await appendLog(ctx.root, ctx.id, item)
-      logged = true
-      if (await arrived()) return { outcome: 'left', reason: 'changed' }
-      const outcome = await removeOriginals(ctx, item, noteFiles)
-      if (outcome !== 'removed') return { outcome: 'left', reason: outcome }
-      removed = true
-      if (family.kind === 'story') await pruneEmptyDirs(await ctx.loc.physical(family.main.path))
-      if (joined) return { outcome: 'imported', conflict: false, renamed: null, reread: item.target }
-      if (family.side) return { outcome: 'duplicate', conflict: false, renamed: null, reread: null }
-      // The old path: another archive can have it now (open notes are read again), or the note has a new one.
-      const logical = layout.logicalPathFor(item.target, family.kind, item.legacyExtension)
-      const reread = logical === family.main.path || target.conflict || target.covered ? await archiveOfPath(ctx, family, item).catch(() => null) : null
-      const renamed = reread || target.conflict || !logical || logical === family.main.path ? null : { from: family.main.path, to: logical }
-      if (renamed) {
-        const own = family.famd && family.famd !== family.main ? [{ from: family.famd.path, to: renamed.to.replace(/\.[^./]+$/u, '.famd') }] : []
-        await Promise.resolve().then(() => cfg.onRenamed(ctx.root, [renamed, ...own])).catch(() => {})
-      }
-      return { outcome: target.covered ? 'duplicate' : 'imported', conflict: Boolean(target.conflict), renamed, reread: target.covered || target.conflict ? reread : null }
-    } catch (error) {
-      // Another writer took the name between the look and the write.
-      if (error?.code === 'EEXIST' || error?.code === 'changed') return { outcome: 'left', reason: 'changed' }
-      if (NO_SPACE.has(error?.code)) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
-      cfg.log('fanote import: a note stays in the old format', { path: family.main.path, error: String(error?.message || error) })
-      return { outcome: 'left', reason: LOCKED.has(error?.code) ? 'locked' : 'failed' }
-    } finally {
-      if (!removed && joined) await leaveJoined(ctx, joined)
-      if (!removed && ctx.id) await leaveLoose(ctx, item, { made, written, logged })
+      return { file: archiveFile, holds }
     }
+    const stays = await carryOut(ctx, item, { taken, originals: noteFiles, place, arrived })
+    if (stays) return stays
+    if (family.kind === 'story') await pruneEmptyDirs(await ctx.loc.physical(family.main.path)).catch(() => {})
+    // Handwriting or side pages of a note: no note more than before, but an open one has to be read again.
+    if (target.join || family.side) return { outcome: 'duplicate', conflict: false, renamed: null, reread: target.join ?? null }
+    // The old path: another archive can have it now (open notes are read again), or the note has a new one.
+    const logical = layout.logicalPathFor(item.target, family.kind, item.legacyExtension)
+    const reread = logical === family.main.path || target.conflict || target.covered ? await archiveOfPath(ctx, family, item).catch(() => null) : null
+    const renamed = reread || target.conflict || !logical || logical === family.main.path ? null : { from: family.main.path, to: logical }
+    if (renamed) {
+      const own = family.famd && family.famd !== family.main ? [{ from: family.famd.path, to: renamed.to.replace(/\.[^./]+$/u, '.famd') }] : []
+      await Promise.resolve().then(() => cfg.onRenamed(ctx.root, [renamed, ...own])).catch(() => {})
+    }
+    return { outcome: target.covered ? 'duplicate' : 'imported', conflict: Boolean(target.conflict), renamed, reread: target.covered || target.conflict ? reread : null }
   }
 
   /** The note stays loose: its archive goes out of the vault again and backups nobody needs are dropped. */
@@ -1588,11 +1780,14 @@ const createImporter = (config = {}) => {
         const needed = Math.ceil(size * (1 + SPACE_RESERVE)) + 1024 * 1024
         const free = await cfg.freeBytes(root)
         if (free < needed) throw Object.assign(errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.'), { needed, free })
-        const locks = [family.main.path, ...(family.famd ? [family.famd.path] : [])]
+        const note = await noteOfCompanion(ctx, family)
+        // A shared note is written by the app only.
+        if (note?.name && (underPrefix(note.name, prefixes) || underPrefix(note.path, prefixes))) continue
+        const locks = [family.main.path, ...(family.famd ? [family.famd.path] : []), ...(note?.path ? [note.path] : [])]
         let busy = false
-        for (const lock of locks) busy = busy || Boolean(await cfg.isBusy(lock))
+        for (const lock of locks) busy = busy || Boolean(await cfg.isBusy(lock, lock === note?.path ? note.name : undefined))
         if (busy) { leave(family, 'busy'); continue }
-        const outcome = await cfg.withNoteLock(locks, () => importLocked(ctx, family))
+        const outcome = await cfg.withNoteLock(locks, () => importLocked(ctx, family, note))
         if (outcome.outcome === 'left') leave(family, outcome.reason)
         else {
           handled += 1
@@ -1700,6 +1895,7 @@ module.exports = {
   SHARED_INBOX,
   abs,
   arrivedFile,
+  companionOwnerOf,
   createImporter,
   createLocator,
   errorOf,

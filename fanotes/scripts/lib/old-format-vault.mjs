@@ -128,3 +128,18 @@ export const armFault = (fault) => {
   }
   return counters
 }
+
+/**
+ * Which note gets `Mix.famd` when several have that name: [files, the text in front of the handwriting, the owner]. The
+ * same for the conversion, the importer and the tablet (FanoteMigrationCompanionTest.kt).
+ */
+export const FAMD_OWNERS = (() => {
+  const [md, markdown, pdf] = [{ 'Mix.md': utf8('# Eins\n') }, { 'Mix.markdown': utf8('# Zwei\n') }, { 'Mix.pdf': fakePdf(900, 32) }]
+  return [
+    [{ ...md, ...markdown, ...pdf }, '# Eins\n', '.md'], [{ ...md, ...markdown, ...pdf }, '# Zwei\n', '.markdown'],
+    [{ ...md, ...markdown, ...pdf }, '# Drei\n', '.pdf'], [{ ...md, ...markdown, ...pdf }, '', '.pdf'],
+    [{ ...md, ...markdown }, '# Zwei\n', '.markdown'], [{ ...md, ...markdown }, '', '.md'],
+    [{ 'Mix.md': utf8(''), ...pdf }, '', '.pdf'],
+  ]
+})()
+export const ownerOfNote = (note) => (note.kind === 'pdf' ? '.pdf' : note.manifest.legacyExtension ?? '.md')

@@ -1,6 +1,22 @@
 /* @ts-self-types="./fanotes_recog_wasm.d.ts" */
 
 /**
+ * Adds a slice of the exact dictionary, one word per line. The whole list in one call blocks the
+ * page for about 100 ms; slices let it take a turn in between. `first` starts the list anew.
+ * Until the last slice is in, a missing word only counts as unknown.
+ * @param {string} language
+ * @param {string} lines
+ * @param {boolean} first
+ */
+export function addInkExactWords(language, lines, first) {
+    const ptr0 = passStringToWasm0(language, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passStringToWasm0(lines, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len1 = WASM_VECTOR_LEN;
+    wasm.addInkExactWords(ptr0, len0, ptr1, len1, first);
+}
+
+/**
  * @param {Float32Array} probabilities
  * @param {number} time_steps
  * @param {number} classes
