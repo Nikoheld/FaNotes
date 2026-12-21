@@ -198,9 +198,10 @@ class AppGraph(context: Context) {
     val shares by lazy { ShareService(appContext, this) }
     val reminders by lazy { ReminderScheduler(appContext, this) }
 
-    /** Handwriting recognition (work package 4): the on-demand ink model and the desktop recognizers. */
     /** This device's readings of handwritten pages, for the search. */
     val inkReadings by lazy { InkReadingStore(java.io.File(appContext.filesDir, "recognition/readings")) }
+
+    /** Handwriting recognition (work package 4): the on-demand ink model and the desktop recognizers. */
     val inkModels by lazy { InkModelStore(appContext, scope).also { it.refresh() } }
     private val inkRecognizerLazy = lazy { WebInkRecognizer(appContext, inkModels, OnnxInkModel { inkModels.modelFile() }) }
     val inkRecognizer by inkRecognizerLazy

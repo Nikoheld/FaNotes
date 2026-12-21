@@ -49,7 +49,7 @@ class InkReadingStore(private val directory: File, private val maxEntries: Int =
         var bytes = map.values.sum()
         while (map.size > 1 && (map.size > maxEntries || bytes > maxBytes)) {
             val oldest = map.keys.first()
-            bytes -= map.remove(oldest) ?: 0
+            bytes -= map.remove(oldest) ?: 0L
             File(directory, oldest).delete()
         }
     }

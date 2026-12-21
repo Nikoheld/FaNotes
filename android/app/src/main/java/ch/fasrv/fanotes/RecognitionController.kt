@@ -34,10 +34,9 @@ import ch.fasrv.fanotes.recognition.recognitionUi
 import ch.fasrv.fanotes.recognition.solverContinuationText
 import ch.fasrv.fanotes.recognition.solverLayout
 import ch.fasrv.fanotes.recognition.strokePrefixSignature
-import ch.fasrv.fanotes.recognition.transcriptPlan
 import ch.fasrv.fanotes.recognition.strokesRect
+import ch.fasrv.fanotes.recognition.transcriptPlan
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,7 +44,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withContext
 
 /** Settings keys in the desk map; the desktop names are `experimentalHandwritingToText` etc. */
@@ -481,6 +479,7 @@ class RecognitionController(
 
     private suspend fun readNewestPieces(path: String, strokes: List<InkStroke>, stored: String) {
         val previous = indexed[path]
+        if (previous != null && previous.first == strokes.size && previous.second == strokePrefixSignature(strokes, strokes.size)) return
         val changed = previous != null && (previous.first > strokes.size || previous.second != strokePrefixSignature(strokes, previous.first))
         val plan = transcriptPlan(strokes.size, previous?.first ?: 0, needsFullRebuild = previous == null || changed)
         val entries = reading { graph.inkRecognizer.transcribe(page(strokes.drop(plan.start)), preference, lastMode) } ?: return
