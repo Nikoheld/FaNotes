@@ -1,7 +1,8 @@
 // Text AND handwriting in one typed note, in the real app (docs/FANOTE_FORMAT.md 11.6). A note the app made in the old
 // format is converted, a new one is typed and drawn in; both are closed, opened again, and opened after a restart and on
 // a device that has only the archives. Every drawing is in `X.fanote`, none beside it. Then the files an earlier version
-// left beside its archives: the app puts them in, and no version of a drawing is gone. Rename, move, delete and undo of
+// left beside its archives: the app puts them in, and no version of a drawing is gone. A text box on the sheet goes with
+// the drawing: both are in the first archive of the note and on the screen again after it. Rename, move, delete and undo of
 // such a note take its handwriting along; its `.famd` alone never stands for the note.
 // Electron under Xvfb, temp profile, synthetic vault. Needs `npx vite build` first. FANOTES_SHOTS=<folder> keeps pictures.
 import fs from 'node:fs'
@@ -42,6 +43,12 @@ const packed = async (check, what) => {
   const files = await until(check, what, PACKED, 400).catch(() => null)
   console.log(`     ${what}: ${files ? 'in the archive' : 'not in the archive'} after ${((Date.now() - began) / 1000).toFixed(1)} s`)
   return files
+}
+/** The texts of the text boxes in the archive `Kurs/<name>`. */
+const boxesIn = async (profile, name) => {
+  const opened = await store.readFanoteFile(path.join(profile.vault, 'Kurs', name)).catch(() => null)
+  const data = (await opened?.archive.readAll())?.get('note.famd')
+  return data ? (famd.parseFamd(Buffer.from(data).toString('utf8')).payload.textFields ?? []).map((field) => field.text) : []
 }
 const onlyArchives = (files) => Object.keys(files).every((name) => name.endsWith('.fanote'))
 
@@ -85,6 +92,17 @@ const session = (profile) => {
       await sleep(400)
       await page.locator('button[aria-label="Tastatur"], button[aria-label="Zur Tastatur wechseln"]').first().click().catch(() => {})
     },
+    /** A text box placed with the button of the toolbar, at this height of the sheet. */
+    box: async (y, text) => {
+      const { page } = state
+      await page.locator('button.tool-text-field').first().click()
+      const sheet = await page.locator('.lw-drawing-board canvas').first().boundingBox()
+      await page.mouse.click(sheet.x + 420, sheet.y + y)
+      await page.waitForFunction(() => Boolean(document.activeElement?.closest('.note-text-field')), null, { timeout: 10_000 })
+      await page.keyboard.type(text, { delay: 12 })
+      await page.keyboard.press('Escape')
+    },
+    seesBox: (text) => state.page.locator('.note-text-field', { hasText: text }).first().waitFor({ state: 'visible', timeout: 12_000 }).then(() => true, () => false),
     shot: async (name) => { if (shots) await state.page.screenshot({ path: path.join(shots, `${name}.png`) }) },
   }
 }
@@ -106,7 +124,11 @@ try {
   await desk.type('Alter Text')
   await desk.draw(260)
   const oldInk = path.join(profile.vault, 'Kurs', 'Alt.famd')
-  await until(() => fs.existsSync(oldInk) && strokesOf(fs.readFileSync(oldInk, 'utf8')) === 1, 'the old-format ink', 20_000)
+  await desk.box(420, 'Alter Kasten')
+  await until(() => {
+    const data = fs.existsSync(oldInk) ? fs.readFileSync(oldInk, 'utf8') : null
+    return data && strokesOf(data) === 1 && famd.parseFamd(data).payload.textFields?.[0]?.text === 'Alter Kasten'
+  }, 'the old-format ink and text box', 20_000)
   await desk.quit()
   for (const name of ['Alt.md', 'Alt.famd']) age(path.join(profile.vault, 'Kurs', name))
   const config = path.join(profile.userData, 'config.json')
@@ -118,6 +140,8 @@ try {
   await until(async () => (await filesOf(profile))['Alt.fanote']?.strokes === 1 && onlyArchives(await filesOf(profile)), 'the import', 90_000, 500)
   await desk.open('Alt', 'Alter Text')
   ok('converted: the drawing is there', await desk.seesInk())
+  ok('converted: the text box is there beside it', await desk.seesBox('Alter Kasten') && (await boxesIn(profile, 'Alt.fanote')).join() === 'Alter Kasten', JSON.stringify(await boxesIn(profile, 'Alt.fanote')))
+  await desk.shot('converted-box')
   await desk.draw(330)
   const alt = await packed(async () => { const files = await filesOf(profile); return files['Alt.fanote']?.strokes === 2 ? files : null }, 'the second stroke')
   ok('converted: a new stroke goes into the archive, nothing beside it', Boolean(alt) && onlyArchives(alt), JSON.stringify(alt ?? await filesOf(profile)))
@@ -128,12 +152,14 @@ try {
   ok('new: no drawing yet', await desk.seesInk(false))
   await desk.type('Neuer Text')
   await desk.draw(260)
-  const neu = await packed(async () => { const files = await filesOf(profile); return files['Neu.fanote']?.strokes === 1 && files['Neu.fanote'].text.includes('Neuer Text') ? files : null }, 'text and ink')
-  ok('new: text and drawing are in one archive, nothing beside it', Boolean(neu) && onlyArchives(neu), JSON.stringify(neu ?? await filesOf(profile)))
+  await desk.box(420, 'Neuer Kasten')
+  const neu = await packed(async () => { const files = await filesOf(profile); return files['Neu.fanote']?.strokes === 1 && files['Neu.fanote'].text.includes('Neuer Text') && (await boxesIn(profile, 'Neu.fanote')).join() === 'Neuer Kasten' ? files : null }, 'text, ink and text box')
+  ok('new: text, drawing and text box are in one archive, nothing beside it', Boolean(neu) && onlyArchives(neu), JSON.stringify(neu ?? await filesOf(profile)))
   await desk.open('Alt', 'Alter Text')
   ok('converted: closed and opened again, the drawing is there', await desk.seesInk())
   await desk.open('Neu', 'Neuer Text')
-  ok('new: closed and opened again, the drawing is there', await desk.seesInk())
+  ok('new: closed and opened again, drawing and text box are there', await desk.seesInk() && await desk.seesBox('Neuer Kasten'))
+  await desk.shot('reopened-new-box')
   await desk.quit()
 
   // The app could show the drawing from its own records (`.fanotes/assets`): another device has only the archives.
@@ -143,7 +169,7 @@ try {
   ok('converted: after a restart the drawing is there', await desk.seesInk())
   await desk.shot('restart-converted')
   await desk.open('Neu', 'Neuer Text')
-  ok('new: after a restart the drawing is there', await desk.seesInk())
+  ok('new: after a restart drawing and text box are there', await desk.seesInk() && await desk.seesBox('Neuer Kasten'))
   await desk.shot('restart-new')
 
   // Rename, move, delete, undo: the whole note, and never by the name of its handwriting.
@@ -169,7 +195,7 @@ try {
   await second.open('Alt', 'Alter Text')
   ok('a device with only the archives shows the drawing of the converted note', await second.seesInk())
   await second.open('Neu', 'Neuer Text')
-  ok('and of the new one', await second.seesInk())
+  ok('and of the new one, with its text box', await second.seesInk() && await second.seesBox('Neuer Kasten'))
   await second.quit()
 } catch (error) { await stopped('archives-only', second, error) } finally { await second.stop(); other.dispose() }
 
