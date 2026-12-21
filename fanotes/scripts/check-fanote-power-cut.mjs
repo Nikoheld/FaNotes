@@ -594,6 +594,25 @@ for (const [what, [name, data]] of Object.entries(LIKE_DAMAGE)) {
   }
 }
 
+// File times in whole seconds, the inode used again: two saves in the second in which the note was opened. The first one,
+// as long as the original, is written down; the second one is the text without its end. It looks like a cut off file.
+await test('older session.json, whole seconds, two saves in the second of the opening: the shortened text is kept', async () => {
+  const a = await opened({ [MD]: utf8(LONG_TEXT) }, 'markdown')
+  const target = a.entry(MD)
+  const second = Math.floor((await fsp.stat(target)).mtimeMs / 1000)
+  const short = utf8(LONG_TEXT.slice(0, 5_000))
+  await save(target, short)
+  await fsp.utimes(target, second, second)
+  const info = await fsp.stat(target)
+  await a.sessions.markEdited(a.file)
+  await asOlderVersion(a, (record) => { record.fileState[MD] = { size: utf8(LONG_TEXT).length, mtimeMs: second * 1000, ino: info.ino } })
+  await a.restart().recoverAll()
+  const kept = []
+  for (const note of await notes(a.vault)) kept.push((await hashes(path.join(a.vault, note)))[MD])
+  assert.ok(kept.includes(sha(short)), 'the edit is in a note')
+  assert.ok(kept.includes(sha(utf8(LONG_TEXT))), 'and the version before it as well')
+})
+
 rmSync(scratch, { recursive: true, force: true })
 for (const [state, name, error] of results) if (state === 'FAIL' || process.argv.includes('--verbose')) console.log(`${state} ${name}${error ? `\n     ${String(error.message).split('\n')[0]}` : ''}`)
 const failed = results.filter(([state]) => state === 'FAIL').length
