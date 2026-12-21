@@ -110,7 +110,7 @@ type NoteTextFieldLayerProps = {
 }
 
 type Gesture =
-  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; moved: boolean; origin: GeometryPatch }
+  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; startX: number; startY: number; moved: boolean; origin: GeometryPatch }
   | { kind: 'resize'; id: string; startX: number; startWidth: number; pageWidth: number; origin: GeometryPatch }
 
 /**
@@ -758,22 +758,29 @@ export function NoteTextFieldLayer({
     if (placed) onPlace({ ...placed.point, aspect: sheetAspectNow() })
   }
 
+  const sheetRatioNow = () => {
+    const sheet = layerRef.current?.closest('.unified-paper') as HTMLElement | null
+    return sheet && sheet.offsetWidth > 1 ? sheet.offsetHeight / sheet.offsetWidth : 0
+  }
+
   /** Height/width of the sheet as laid out now; undefined on a PDF, whose boxes sit on pages. */
   const sheetAspectNow = () => {
-    if (pdf) return undefined
-    const sheet = layerRef.current?.closest('.unified-paper') as HTMLElement | null
-    return sheet && sheet.offsetWidth > 1 ? clampAspect(sheet.offsetHeight / sheet.offsetWidth) : undefined
+    const ratio = pdf ? 0 : sheetRatioNow()
+    return ratio > 0 ? clampAspect(ratio) : undefined
   }
 
   const beginMove = (field: NoteTextField, event: ReactPointerEvent<HTMLElement>) => {
     if (event.button > 0) return
-    const grab = noteTextFieldGrab(pageRects(), field, event.clientX, event.clientY)
+    // From where it is shown: `y` alone counts from the height the sheet had when the box was written.
+    const basis = pdf ? undefined : field.aspect ?? (noteKey ? shownBasisRef.current.get(noteKey) : undefined)
+    const shownY = basis === undefined ? field.y : noteTextFieldYOnSheet({ y: field.y, aspect: basis }, sheetRatioNow())
+    const grab = noteTextFieldGrab(pageRects(), { ...field, y: shownY }, event.clientX, event.clientY)
     if (!grab) return
     event.preventDefault()
     event.stopPropagation()
     setSelectedId(field.id)
     beginSelectionLock(event.currentTarget)
-    gestureRef.current = { kind: 'move', id: field.id, grab, moved: false, origin: { page: field.page, side: Boolean(field.side), x: field.x, y: field.y, aspect: field.aspect } }
+    gestureRef.current = { kind: 'move', id: field.id, grab, startX: event.clientX, startY: event.clientY, moved: false, origin: { page: field.page, side: Boolean(field.side), x: field.x, y: field.y, aspect: field.aspect } }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
@@ -801,6 +808,8 @@ export function NoteTextFieldLayer({
     const field = fieldsRef.current.find((item) => item.id === gesture.id)
     if (!field) return
     if (gesture.kind === 'move') {
+      // Pressed and let go: the stored place stays as it is, also its basis.
+      if (!gesture.moved && event.clientX === gesture.startX && event.clientY === gesture.startY) return
       const target = noteTextFieldMoveTarget(pageRects(), gesture.grab, event.clientX, event.clientY)
       if (!target) return
       const next = { ...target, aspect: sheetAspectNow() }

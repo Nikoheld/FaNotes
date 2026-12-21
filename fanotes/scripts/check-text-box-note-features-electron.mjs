@@ -33,7 +33,7 @@ const app = await startTextBoxApp({
   notes: { Kurz: { body: `${TABLE}\nNach` }, Kasten: { body: `# Kasten\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}.`).join('\n\n')}\n`, boxes }, Zweite: { body: `# Zweite\n\n${paragraph(1)}\n` } },
 })
 if (!app) process.exit(0)
-const { page } = app
+let { page } = app
 fs.writeFileSync(path.join(app.vault, 'rot.png'), Buffer.from(PNG, 'base64'))
 const shots = process.env.FANOTES_SHOT_DIR
 const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, name) }) } }
@@ -291,6 +291,21 @@ try {
     await page.evaluate(() => { window.setTimeout(() => window.close(), 0) })
     await until('closing the window saves the cell', () => stored('table').includes('ENDE'))
     check('closing the window right after the last key keeps it', true)
+    check('the app ended', await app.ended())
+  })
+
+  const again = async () => { await app.launch(); page = app.page; await app.openNote('Kasten', Object.keys(TEXTS).length) }
+  await part('Quitting the app right after the last key', async () => {
+    await again()
+    check('after the start the box shows what was typed before the window was closed', (await field('table').innerText()).includes('ENDE'), await field('table').innerText())
+    await clickText('picture', 'Bildtext')
+    await page.keyboard.press('Control+End')
+    await page.keyboard.type(' beendet')
+    await app.quitFromMenu()
+    check('the app ended by the quit of the menu', await app.ended())
+    check('the last keys are in the file', stored('picture').endsWith(' beendet'), stored('picture'))
+    await again()
+    check('after the start the box shows them', (await field('picture').innerText()).includes('beendet'), await field('picture').innerText())
   })
 
   if (!failure) console.log(`text box note features: ${passed} checks ok`)

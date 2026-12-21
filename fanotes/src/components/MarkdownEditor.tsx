@@ -1290,9 +1290,10 @@ const enterTableByArrow = (direction: 1 | -1) => (view: EditorView) => {
 const embeddedFacet = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) })
 
 /** Embedded editors only: true from opening on a table cell until the selection is set again. */
+const openedOnTable = StateEffect.define<null>()
 const tableEntryField = StateField.define<boolean>({
   create: () => false,
-  update: (value, transaction) => value && !transaction.selection,
+  update: (value, transaction) => transaction.effects.some((effect) => effect.is(openedOnTable)) || (value && !transaction.selection),
 })
 
 const livePreview = ViewPlugin.fromClass(class {
@@ -2499,7 +2500,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     applyStoredFolds()
     if (box) {
       // The caret of a restored history state is where it was left: this open decides (a click, Tab, a new box).
-      if (state.selection.main.anchor !== (boxSelection?.main.anchor ?? -1) || state.selection.main.head !== (boxSelection?.main.head ?? -1)) view.dispatch({ selection: boxSelection })
+      if (state.selection.main.anchor !== (boxSelection?.main.anchor ?? -1) || state.selection.main.head !== (boxSelection?.main.head ?? -1)) view.dispatch({ selection: boxSelection, effects: box.table ? [openedOnTable.of(null)] : [] })
       view.focus()
       if (box.table) {
         const table = box.table

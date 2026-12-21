@@ -28,6 +28,15 @@ try {
   assert.ok(clear(onPage, low) && onPage.bottom <= 100, 'a PDF page does not: above the box')
   const full = rectOf(pictureBesideBox({ left: 0, top: 0, right: 100, bottom: 100 }, size, sheet, [], 2, true))
   assert.ok(full.top >= 0 && full.bottom <= 100, 'a page with no room still shows the whole picture')
+  // Text left, right and below: the nearest room, not the end of the note.
+  const lines = Array.from({ length: 40 }, (_, i) => ({ left: 0, top: i * 25, right: 60, bottom: i * 25 + 12 }))
+  const tall = { left: 0, top: 0, right: 200, bottom: 1000 }
+  const among = rectOf(pictureBesideBox({ left: 0, top: 300, right: 110, bottom: 320 }, size, { ...tall, right: 130 }, lines, 2))
+  assert.ok(lines.every((line) => clear(among, line)) && Math.abs(among.top - 320) < 60, 'close to the box, off the text')
+  // A box taller than the window: beside the part on screen.
+  const view = { left: 0, top: 400, right: 200, bottom: 600 }
+  const seen = rectOf(pictureBesideBox({ left: 0, top: 100, right: 110, bottom: 900 }, size, tall, [], 2, false, view))
+  assert.ok(seen.top >= 400 && seen.bottom <= 600 && seen.left >= 110, 'on screen, beside the box')
   console.log('picture beside box: ok')
 } finally {
   await server.close()

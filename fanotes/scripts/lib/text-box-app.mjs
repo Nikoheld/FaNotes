@@ -57,7 +57,8 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
   app.launch = async () => {
     const port = 19_300 + Math.floor(Math.random() * 600)
     app.output = ''
-    app.child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x900x24', executable, root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
+    app.inspectPort = port + 1000
+    app.child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x900x24', executable, `--inspect=127.0.0.1:${port + 1000}`, root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
       env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome, XDG_RUNTIME_DIR: runtime },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
@@ -81,6 +82,22 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
     await app.page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
     await sleep(1200)
     await app.page.locator('button', { hasText: /^OK$/ }).first().click({ timeout: 2000 }).catch(() => {})
+  }
+  /** Resolves once the app has ended by itself. */
+  app.ended = async (ms = 30_000) => {
+    for (let waited = 0; waited < ms; waited += 200) { if (app.child.exitCode !== null || app.child.signalCode !== null) return true; await sleep(200) }
+    return false
+  }
+  /** The quit of the app menu (its `quit` role calls the same), run in the main process. */
+  app.quitFromMenu = async () => {
+    const [target] = await (await fetch(`http://127.0.0.1:${app.inspectPort}/json/list`)).json()
+    const socket = new WebSocket(target.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
+    const answered = new Promise((resolve) => { socket.onmessage = (event) => resolve(JSON.parse(event.data)); socket.onclose = () => resolve(null) })
+    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: "process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').app.quit()", includeCommandLineAPI: true } }))
+    const answer = await answered
+    socket.close()
+    if (answer?.result?.exceptionDetails) throw new Error(`quit: ${answer.result.exceptionDetails.exception?.description ?? 'failed'}`)
   }
   app.quit = async () => {
     try { await app.browser?.close() } catch { /* already gone */ }

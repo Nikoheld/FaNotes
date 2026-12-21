@@ -145,7 +145,8 @@ const openDialog = async (page) => {
   await page.locator('.insert-note-dialog').waitFor({ state: 'visible' })
 }
 const dialogGone = (page) => until(async () => {
-  const error = await page.locator('.insert-note-status.is-error').innerText().catch(() => '')
+  // Read at once: `innerText()` would wait 30 s for a line that went with its dialog, longer than the message stands.
+  const [error] = await page.locator('.insert-note-status.is-error').allInnerTexts()
   if (error) throw new Error(`insertion refused: ${error}`)
   return await page.locator('.insert-note-dialog').count() === 0
 }, 'insert dialog closed', 60_000)

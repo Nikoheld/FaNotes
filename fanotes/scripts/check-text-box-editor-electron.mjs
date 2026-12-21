@@ -301,7 +301,13 @@ try {
 
     // Drag sets the width.
     await tool.click()
-    const start = { x: sheet.x + sheet.width * 0.1, y: Math.min(sheet.y + 300, 760) }
+    // Where no box is: a press on a box belongs to that box.
+    const start = await page.evaluate(() => {
+      const taken = [...document.querySelectorAll('.note-text-field')].map((node) => node.getBoundingClientRect())
+      for (let y = 200; y < 800; y += 20) for (let x = 320; x < 1000; x += 20) if (!taken.some((r) => x + 310 > r.left && x - 10 < r.right && y + 40 > r.top && y - 20 < r.bottom)) return { x, y }
+      return null
+    })
+    check('there is free room to drag in', start !== null)
     await page.mouse.move(start.x, start.y)
     await page.mouse.down()
     await page.mouse.move(start.x + 150, start.y + 4, { steps: 6 })
