@@ -4621,6 +4621,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (attachedPage !== page) return
         attachedPage = null
         aiEditor = null
+        selectAiArea = null
+        aiAreaSelecting.value = false
         pageToolAction = null
     }
     val aiActions = AiActionsController(
@@ -4632,7 +4634,22 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         saveCustoms = { updateDesk("ai-custom-actions", it) },
         loadCustoms = { deskSettings.value["ai-custom-actions"] },
         bridge = { aiEditor },
+        readsPictures = { job, key, user -> aiReadsPictures(job, key, user) },
+        stop = { aiActionCall.getAndSet(null)?.cancel() },
+        placeBox = { field ->
+            storePlacedTextField(field)
+            // The answer is read, not typed: its editor stays closed, so it shows formatted from its first line.
+            if (noteTextFieldFocus.value == field.id) noteTextFieldFocus.value = null
+            noteTextFields.value.any { it.id == field.id }
+        },
+        removeBox = { id -> removeNoteTextField(id) },
     )
+    private val aiActionCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
+    /** Starts "select an area" on the page that is on screen; set and cleared with [aiEditor]. */
+    var selectAiArea: (() -> Unit)? = null
+    /** True while the user drags the frame: Back ends the selection. */
+    val aiAreaSelecting = MutableStateFlow(false)
+    var cancelAiArea: () -> Unit = {}
     val settingsOpen = MutableStateFlow(false)
     val aiStatus = MutableStateFlow("")
     val aiModels = MutableStateFlow<List<ch.fasrv.fanotes.desk.AiListedModel>>(emptyList())
@@ -5121,6 +5138,23 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             aiActions.openWhole()
             if (aiActions.ui.value != null) return
         }
+        destination.value = ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)
+        paletteOpen.value = false
+        aiOpen.value = true
+    }
+
+    /** The palette's "select an area": the frame on the open page. Without a page or a provider the AI screen opens instead. */
+    private fun startAiArea() {
+        val select = selectAiArea
+        if (select == null || !aiActions.hasProvider || open.value == null) return openAi()
+        destination.value = ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)
+        paletteOpen.value = false
+        aiActions.close()
+        select()
+    }
+
+    /** Provider, key and model of the AI, whatever is open. */
+    fun openAiSettings() {
         destination.value = ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)
         paletteOpen.value = false
         aiOpen.value = true
@@ -7040,7 +7074,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val encoded = java.net.URLEncoder.encode(id, "UTF-8")
             return try {
                 val message = executeAi(ch.fasrv.fanotes.desk.AiCall("${job.origin}/session/$encoded/message", headers,
-                    ch.fasrv.fanotes.desk.openCodeMessageBody(job.model, job.prompt, job.system)))
+                    ch.fasrv.fanotes.desk.openCodeMessageBody(job.model, job.prompt, job.system, job.picture)), job)
                 ch.fasrv.fanotes.desk.aiReplyText("opencode", message)
             } finally {
                 runCatching {
@@ -7050,8 +7084,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        return ch.fasrv.fanotes.desk.aiReplyText(job.provider, executeAi(ch.fasrv.fanotes.desk.aiTransformCall(job, apiKey, username)))
+        return ch.fasrv.fanotes.desk.aiReplyText(job.provider, executeAi(ch.fasrv.fanotes.desk.aiTransformCall(job, apiKey, username), job))
     }
+
+    /** What the provider itself says about the model and pictures; null when it does not say. Nothing of the note is sent. */
+    private fun aiReadsPictures(job: ch.fasrv.fanotes.desk.AiJob, apiKey: String, username: String): Boolean? = runCatching {
+        if (job.provider == "openai") return ch.fasrv.fanotes.desk.openAiReadsPictures(job.model)
+        if (job.provider == "ollama") return ch.fasrv.fanotes.desk.parseOllamaReadsPictures(executeAi(ch.fasrv.fanotes.desk.ollamaShowCall(job.origin, job.model, apiKey, username)))
+        val body = executeAiGet(ch.fasrv.fanotes.desk.aiModelsGet(job.provider, job.origin, apiKey, username), job.provider)
+        ch.fasrv.fanotes.desk.aiModelReadsPictures(job.provider, job.model, ch.fasrv.fanotes.desk.parseAiModels(job.provider, body))
+    }.getOrNull()
 
     private fun executeAiGet(request: ch.fasrv.fanotes.desk.AiGet, provider: String): String {
         val builder = okhttp3.Request.Builder().url(request.url).get()
@@ -7077,12 +7119,25 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun executeAi(call: ch.fasrv.fanotes.desk.AiCall): String {
+    /** [action]: the job of an AI action; it can be stopped, and its errors are sentences instead of status numbers. */
+    private fun executeAi(call: ch.fasrv.fanotes.desk.AiCall, action: ch.fasrv.fanotes.desk.AiJob? = null): String {
         val builder = okhttp3.Request.Builder().url(call.url)
         call.headers.forEach { (name, value) -> builder.header(name, value) }
         builder.post(call.body.toByteArray().toRequestBody("application/json".toMediaType()))
-        return aiHttp().newCall(builder.build()).execute().use { response ->
+        val request = aiHttp().newCall(builder.build())
+        if (action != null) aiActionCall.set(request)
+        val answer = try {
+            request.execute()
+        } catch (error: java.io.IOException) {
+            if (action == null || request.isCanceled() || error.message.orEmpty().contains("CLEARTEXT", ignoreCase = true)) throw error
+            throw ch.fasrv.fanotes.desk.AiProviderException(if (error is java.net.SocketTimeoutException) ch.fasrv.fanotes.desk.AiFailure.Timeout else ch.fasrv.fanotes.desk.AiFailure.Unreachable, action.provider)
+        }
+        return answer.use { response ->
             val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful && action != null) {
+                val detail = text.take(300)
+                throw ch.fasrv.fanotes.desk.AiProviderException(ch.fasrv.fanotes.desk.classifyAiHttpFailure(response.code, detail, action.picture != null), action.provider, response.code, detail)
+            }
             if (!response.isSuccessful) throw IllegalArgumentException("Der Anbieter antwortete mit HTTP ${response.code}.")
             text
         }
@@ -7335,6 +7390,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             "subject-book" -> if (bookOpen.value != after.bookOpen) toggleBookView()
             "onenote-import" -> if (extras.onenoteBytes == null) requestOneNoteImport() else writeImportedNotes(before, after)
             "ai-assistant" -> openAi()
+            "ai-select-area" -> startAiArea()
             "glyphenwerk" -> {
                 glyphenWerkOpen.value = true
                 val bytes = extras.glyphBytes
