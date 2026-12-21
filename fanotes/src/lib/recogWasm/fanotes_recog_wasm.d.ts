@@ -1,6 +1,13 @@
 /* tslint:disable */
 /* eslint-disable */
 
+/**
+ * Adds a slice of the exact dictionary, one word per line. The whole list in one call blocks the
+ * page for about 100 ms; slices let it take a turn in between. `first` starts the list anew.
+ * Until the last slice is in, a missing word only counts as unknown.
+ */
+export function addInkExactWords(language: string, lines: string, first: boolean): void;
+
 export function decodeCtc(probabilities: Float32Array, time_steps: number, classes: number, characters: string[], language: string): string;
 
 /**
@@ -70,6 +77,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly addInkExactWords: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly decodeCtc: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly fuseRecognitionModel: (a: number, b: number) => [number, number, number, number];
     readonly inkCtcLoss: (a: number, b: number, c: number, d: number, e: number) => number;

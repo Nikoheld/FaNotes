@@ -85,6 +85,9 @@ export const INK_SHEAR_RETRY = -0.08
 /** That slanted rendering has to beat the upright reading by this many nats. */
 export const SHEAR_SCORE_MARGIN = 0.4
 
+/** The whole sheared line is taken when it fits this much better and leaves no more unknown words. */
+export const SHEAR_LINE_MARGIN = 5
+
 /** Copying one long unknown word out of another rendering requires this much of a lead. */
 export const SPLICE_SCORE_MARGIN = 5
 
@@ -908,6 +911,8 @@ export const knownVowelFromReading = (
       const left = fromLetters[cursor]
       const right = toLetters[cursor]
       if (left.toLowerCase() === right.toLowerCase()) continue
+      // Dots the pen drew are evidence: `Größe` does not become `Große`.
+      if (/[äöü]/iu.test(left) && !/[äöü]/iu.test(right)) continue
       if (VOWEL.test(left) && VOWEL.test(right)) vowelAt = cursor
     }
     const shortSecond = fromLetters.length === 4 && vowelAt === 1

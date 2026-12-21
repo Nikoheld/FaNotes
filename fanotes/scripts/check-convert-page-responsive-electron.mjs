@@ -13,6 +13,7 @@
 //   CONVERT_MODE=text      recognition mode setting (text | auto)
 //   CONVERT_MEASURE=1      only measure and print (CONVERT_REPORT=<file> writes the numbers), no assertions (baseline runs)
 //   CONVERT_LIMIT_MS=250   limit for the longest block on a reference-speed machine
+//  4. The same page again reads nothing twice.  5. Crossed-out words that were left out are named, and one press reads them.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -21,9 +22,12 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
 import { buildConvertPage } from './lib/convert-page-fixture.mjs'
 import { installBlockMonitor, readBlockMonitor, referenceLoopMs, resetBlockMonitor } from './lib/convert-page-probe.mjs'
+import { markedPages } from './lib/ink-marks-pages.mjs'
 import { diffProcesses, snapshotProcesses } from './lib/process-cpu.mjs'
 
 const require = createRequire(import.meta.url)
+/** A page on which the app finds all three crossed-out words. */
+const STRUCK_PAGE = 'crossed-out words/tst_UPV_W33/0'
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : !xvfb ? 'no xvfb-run'
@@ -62,6 +66,9 @@ const writeNote = (name, strokes, width, height) => {
 const notePath = writeNote('Seite', sheet.strokes, sheet.sourceWidth, sheet.sourceHeight)
 const small = buildConvertPage(40, 'dense')
 const otherPath = writeNote('Zweite', small.strokes, small.sourceWidth, small.sourceHeight)
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'fixtures', name), 'utf8'))
+const struck = markedPages(fixture('recognition-bench-ink.json'), fixture('ink-recognition-cases.json')).find((entry) => entry.id === STRUCK_PAGE)
+const struckPath = writeNote('Gestrichen', struck.strokes.map((stroke) => ({ ...small.strokes[0], ...stroke })), struck.width, struck.height)
 const { parseFamd } = require('../electron/famd.cjs')
 // The app may rewrite the file when it opens it; what must never change is the ink.
 const inkOf = () => JSON.stringify(parseFamd(fs.readFileSync(notePath, 'utf8')).payload.ink.strokes)
@@ -188,6 +195,79 @@ try {
   report.againMonitor = await readBlockMonitor(page)
   check(`the same page converts again from what was read before (${report.againMs} ms, first time ${report.convertMs} ms)`, report.againMs < Math.max(4_000 * slowdown, report.convertMs * 0.4))
   check('and the text is the same', (await panelText()) === text)
+
+  // ── 5. What was left out is said, and one press reads it too ──
+  const waitForText = async (before) => {
+    await page.waitForFunction((old) => { const value = document.querySelector('.lw-conversion-panel textarea')?.value; return Boolean(value) && value !== old && !document.querySelector('[data-testid="conversion-progress"]') }, before, { timeout: 120_000 }).catch(() => {})
+    return panelText()
+  }
+  const inkBefore = JSON.stringify(parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.map((stroke) => stroke.id))
+  await openNote('Gestrichen')
+  await startConversion()
+  const without = await waitForText('')
+  const note = page.locator('[data-testid="conversion-left-out-words"]')
+  const said = await note.innerText({ timeout: 5_000 }).catch(() => '')
+  check('the panel says how many crossed-out words it left out', /3 durchgestrichene Wörter ausgelassen/u.test(said), said)
+  if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'conversion-left-out.png') })
+  // A correction typed before the press stays, whatever is read too or left out again.
+  const field = page.locator('.lw-conversion-panel textarea')
+  const corrected = without.replace('war warm', 'war WARM')
+  await field.fill(corrected)
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const everything = await waitForText(corrected)
+  const saidNow = await note.innerText({ timeout: 5_000 }).catch(() => '')
+  check('one press reads them too and keeps the correction', everything.length > corrected.length && everything.includes('WARM') && /mitgelesen/u.test(saidNow), JSON.stringify({ corrected, everything, saidNow }))
+  if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'conversion-read-too.png') })
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const back = await waitForText(everything)
+  check('another press leaves them out again and keeps the correction', back === corrected, back)
+
+  // A cancelled run leaves the card as it was, and the next press still works.
+  const label = await note.innerText()
+  const cancelled = await page.evaluate(async () => {
+    document.querySelector('[data-testid="conversion-left-out-words"] button').click()
+    for (let tries = 0; tries < 2000; tries += 1) {
+      const button = document.querySelector('[data-testid="conversion-progress"] button')
+      if (button) { button.click(); return true }
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    return false
+  })
+  await sleep(1500)
+  check('cancelling leaves the text and the note as they were', cancelled && await panelText() === back && await note.innerText() === label, JSON.stringify({ cancelled, now: await panelText() }))
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const readToo = await waitForText(back)
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const final = await waitForText(readToo)
+  check('after a cancelled run both presses still work', readToo.length > back.length && readToo.includes('WARM') && final === back, JSON.stringify({ readToo, final }))
+
+  // After inserting, the reading belongs to the note: nothing is left to read too.
+  await page.locator('.lw-conversion-panel .lw-primary-action').click()
+  for (let tries = 0; tries < 100 && !fs.readFileSync(struckPath, 'utf8').includes('WARM'); tries += 1) await sleep(200)
+  await sleep(500)
+  check('the text is in the note and the note about left-out words is gone', fs.readFileSync(struckPath, 'utf8').includes('WARM') && await note.count() === 0, await note.count())
+  if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'conversion-inserted.png') })
+  check('the crossed-out ink is still on the page', JSON.stringify(parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.map((stroke) => stroke.id)) === inkBefore)
+
+  // A pen stroke ends while the words are read too: it empties the card, and the reading of the page before it must not fill it.
+  await startConversion()
+  await note.waitFor({ timeout: 60_000 })
+  await page.mouse.move(520, 700)
+  await page.mouse.down()
+  await page.mouse.move(580, 720, { steps: 6 })
+  await page.evaluate(() => {
+    window.__strokeEnd = null
+    window.addEventListener('pointerup', () => { window.__strokeEnd = Boolean(document.querySelector('[data-testid="conversion-progress"]')) }, { capture: true, once: true })
+    document.querySelector('[data-testid="conversion-left-out-words"] button').click()
+  })
+  await page.mouse.up()
+  const during = await page.evaluate(() => window.__strokeEnd)
+  await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 60_000 })
+  await sleep(1500)
+  const left = { during, text: await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? ''), row: await note.count() }
+  check('a pen stroke while the words are read too leaves the card empty', left.during && left.text === '' && left.row === 0, JSON.stringify(left))
+  for (let tries = 0; tries < 50 && parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length !== JSON.parse(inkBefore).length + 1; tries += 1) await sleep(200)
+  check('and the stroke is on the page', parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length === JSON.parse(inkBefore).length + 1)
   }
 } finally {
   await stop(app, browser)
