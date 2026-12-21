@@ -261,7 +261,9 @@ class NoteInsertTabletTest {
         note("Ziel", "# Ziel\n\nEigenes\n\n<!-- fanotes-ink:ziel-ink -->\n", 0.5, "Eigenes Feld")
         val model = opened("Ziel.md")
         val before = Triple(model.markdown.value, model.session.document, model.noteTextFields.value)
-        val disk = graph.defaultRoot.walkTopDown().filter { it.isFile }.associate { it.path to it.readBytes().toList() }
+        // The app's own statistics may be written at any time.
+        fun vaultFiles() = graph.defaultRoot.walkTopDown().filter { it.isFile && "/.fanotes/stats/" !in it.path }.associate { it.path to it.readBytes().toList() }
+        val disk = vaultFiles()
         val unreadable = "Die Datei konnte nicht gelesen oder geschrieben werden."
         val none = "Das ist keine .fanote-Notiz."
         var given = 0L
@@ -296,7 +298,7 @@ class NoteInsertTabletTest {
         model.noteInsert.insertPicked(null)
         assertEquals(NoteInsertFlow.State.Choosing, model.noteInsert.state.value)
         assertEquals(before, Triple(model.markdown.value, model.session.document, model.noteTextFields.value))
-        assertEquals("no file of the vault changed, none was added", disk, graph.defaultRoot.walkTopDown().filter { it.isFile }.associate { it.path to it.readBytes().toList() })
+        assertEquals("no file of the vault changed, none was added", disk, vaultFiles())
         assertEquals(null, graph.pendingInserts.expected("Ziel.md"))
         // And after all that a good file still goes in.
         picked(model, "gut") { bytes.inputStream() }
