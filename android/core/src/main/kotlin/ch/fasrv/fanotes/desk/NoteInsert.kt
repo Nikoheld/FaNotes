@@ -56,6 +56,7 @@ class NoteInsertProblem(val code: String) : IllegalArgumentException(noteInsertM
 fun noteInsertMessage(code: String): String = when (code) {
     "source-gone" -> "Die Notiz wurde nicht gefunden. Sie wurde verschoben oder gelöscht."
     "damaged" -> "Diese Notiz ist beschädigt und lässt sich nicht einfügen."
+    "not-fanote" -> "Das ist keine .fanote-Notiz."
     "encrypted" -> "Diese Notiz ist verschlüsselt und lässt sich nicht einfügen."
     "newer" -> "Diese Notiz braucht eine neuere FaNotes-Version."
     "story" -> "Geschichten aus dem Schreibmodus lassen sich nicht in eine Notiz einfügen."

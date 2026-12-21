@@ -122,6 +122,9 @@ fun readInsertArchive(bytes: ByteArray, sourcePath: String?, targetPath: String,
                 when (error.code) {
                     FanoteErrorCode.ENCRYPTED -> "encrypted"
                     FanoteErrorCode.TOO_LARGE -> "source-too-big"
+                    FanoteErrorCode.BAD_MIMETYPE, FanoteErrorCode.MANIFEST_MISSING -> "not-fanote"
+                    // A file cut off in the middle still starts like an archive; a photo or a text never did.
+                    FanoteErrorCode.NOT_ZIP -> if (bytes.size > 1 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) "damaged" else "not-fanote"
                     else -> "damaged"
                 },
             )

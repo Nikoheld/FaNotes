@@ -189,4 +189,117 @@ class NoteInsertTabletTest {
             assertTrue("# Quelle" in model.markdown.value)
         }
     }
+
+    /** What "Aus Datei …" gets from the system for [name]: an address nobody describes (no name, type or size). */
+    private fun picked(model: FaNotesViewModel, name: String, stream: () -> java.io.InputStream?) {
+        val uri = android.net.Uri.parse("content://fremd.test/$name")
+        shadowOf(ApplicationProvider.getApplicationContext<FaNotesApplication>().contentResolver).registerInputStreamSupplier(uri) { stream() }
+        model.noteInsert.open()
+        model.noteInsert.insertPicked(uri)
+        settle("$name read") { model.noteInsert.state.value != NoteInsertFlow.State.Working }
+    }
+
+    /** A `.fanote` with text, ink, a text box and a picture, written by the app itself. */
+    private fun richArchive(png: ByteArray): ByteArray {
+        put(".fanotes/worksheets/bild-lang-1.json", """{"schemaVersion":1,"id":"bild-lang-1","title":"Bild","kind":"image","mimeType":"image/png","sourceRelativePath":".fanotes/worksheets/bild-lang-1.png","dataRelativePath":".fanotes/worksheets/bild-lang-1.json","createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z","textBoxes":[],"highlights":[],"placement":{"x":0.5,"y":0.2,"width":0.2},"aspect":1}""")
+        file(".fanotes/worksheets/bild-lang-1.png").writeBytes(png)
+        note("Reich", "# Reich\n\nText\n\n<!-- fanotes-worksheet:bild-lang-1 -->\n<!-- fanotes-ink:reich-ink -->\n", 0.1, "Fremdes Feld")
+        file("Voll.fanote").writeBytes(newMarkdownFanote("Voll", "# Voll\n".toByteArray(), FanoteGenerator("FaNotes", "2026.12.3", "linux"), "2026-12-01T10:00:00.000Z"))
+        val model = opened("Voll.fanote")
+        insert(model, "Reich.md")
+        settle("saved") { !model.unsaved.value }
+        graph.packFanotes()
+        return file("Voll.fanote").readBytes()
+    }
+
+    @Test
+    fun aPickedFileGoesInLikeANoteOfTheVault() {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4)
+        val bytes = richArchive(png)
+        /** The saved note without the ids an insertion makes up. */
+        fun stored(path: String): List<Any?> {
+            val note = graph.store.readNote(path)
+            val ids = Regex("fanotes-worksheet:([A-Za-z0-9-]+)").findAll(note.markdown).map { it.groupValues[1] }.toList()
+            assertEquals(1, ids.size)
+            assertArrayEquals(png, file(".fanotes/worksheets/${ids.single()}.png").readBytes())
+            return listOf(
+                note.markdown.replace(ids.single(), "ID").replace(Regex("fanotes-ink:[A-Za-z0-9-]+"), "INK"),
+                note.document.strokes.map { stroke -> stroke.color to stroke.points.map { it.x to it.y } },
+                note.document.sourceHeight,
+                parseNoteTextFields(note.payload.array("textFields")).map { listOf(it.text, it.x, it.y, it.width) },
+            )
+        }
+        put("Vault.md", "Eigenes\n")
+        val first = opened("Vault.md")
+        insert(first, "Voll.fanote")
+        settle("saved") { !first.unsaved.value }
+        val expected = stored("Vault.md")
+        assertTrue("# Reich" in expected[0].toString())
+        // No ending, the wrong one, and one that hides what it is: only the content counts.
+        for ((number, name) in listOf("dokument/17", "Bild.jpg", "Notiz.fanote.txt").withIndex()) {
+            put("Datei$number.md", "Eigenes\n")
+            val model = opened("Datei$number.md")
+            // Two bytes at a time and no idea how many are left, as a cloud provider may deliver them.
+            picked(model, name) { object : java.io.ByteArrayInputStream(bytes) {
+                override fun available() = 0
+                override fun read(target: ByteArray, offset: Int, length: Int) = super.read(target, offset, minOf(length, 2))
+            } }
+            assertEquals(name, NoteInsertFlow.State.Closed, model.noteInsert.state.value)
+            settle("saved") { !model.unsaved.value }
+            assertEquals(name, expected, stored("Datei$number.md"))
+            model.undo()
+            assertEquals(name, "Eigenes", model.markdown.value.trim())
+        }
+    }
+
+    @Test
+    fun aPickedFileThatCannotBeUsedChangesNothingAndSaysWhy() {
+        val bytes = richArchive(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9))
+        val word = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { zip -> zip.putNextEntry(java.util.zip.ZipEntry("word/document.xml")); zip.write("<w/>".toByteArray()); zip.closeEntry() }
+        }.toByteArray()
+        note("Ziel", "# Ziel\n\nEigenes\n\n<!-- fanotes-ink:ziel-ink -->\n", 0.5, "Eigenes Feld")
+        val model = opened("Ziel.md")
+        val before = Triple(model.markdown.value, model.session.document, model.noteTextFields.value)
+        val disk = graph.defaultRoot.walkTopDown().filter { it.isFile }.associate { it.path to it.readBytes().toList() }
+        val unreadable = "Die Datei konnte nicht gelesen oder geschrieben werden."
+        val none = "Das ist keine .fanote-Notiz."
+        var given = 0L
+        val cases = listOf<Triple<String, String, () -> java.io.InputStream?>>(
+            Triple("breaks-off", unreadable) { object : java.io.ByteArrayInputStream(bytes.copyOf(bytes.size / 2)) {
+                override fun read(target: ByteArray, offset: Int, length: Int) = super.read(target, offset, length).also { if (it < 0) throw java.io.IOException("connection reset") }
+            } },
+            Triple("ends-early", "Diese Notiz ist beschädigt und lässt sich nicht einfügen.") { bytes.copyOf(bytes.size / 2).inputStream() },
+            Triple("permission-gone", unreadable) { throw SecurityException("Permission Denial: reading fremd.test") },
+            Triple("file-gone", unreadable) { throw java.io.FileNotFoundException("gone") },
+            Triple("provider-gone", unreadable) { null },
+            Triple("photo.fanote", none) { ByteArray(5000) { (it * 7).toByte() }.inputStream() },
+            Triple("text.fanote", none) { "# Nur Text\n".byteInputStream() },
+            Triple("empty.fanote", none) { ByteArray(0).inputStream() },
+            Triple("brief.docx", none) { word.inputStream() },
+            // Never ends and has no size: the reading stops at the limit.
+            Triple("endless", "Diese Notiz ist zu groß zum Einfügen.") { object : java.io.InputStream() {
+                override fun read(): Int = 0.also { given++ }
+                override fun read(target: ByteArray, offset: Int, length: Int): Int = length.also { given += it }
+            } },
+        )
+        for ((name, sentence, stream) in cases) {
+            picked(model, name, stream)
+            assertEquals(name, NoteInsertFlow.State.Failed(sentence), model.noteInsert.state.value)
+            assertEquals(name, before, Triple(model.markdown.value, model.session.document, model.noteTextFields.value))
+            assertTrue(name, !model.canUndo && !model.unsaved.value)
+            model.noteInsert.close()
+        }
+        assertTrue("$given bytes read", given <= ch.fasrv.fanotes.vault.INSERT_MAX_SOURCE_BYTES + 64 * 1024)
+        // The picker was closed without a file: the dialog is still there, nothing else happened.
+        model.noteInsert.open()
+        model.noteInsert.insertPicked(null)
+        assertEquals(NoteInsertFlow.State.Choosing, model.noteInsert.state.value)
+        assertEquals(before, Triple(model.markdown.value, model.session.document, model.noteTextFields.value))
+        assertEquals("no file of the vault changed, none was added", disk, graph.defaultRoot.walkTopDown().filter { it.isFile }.associate { it.path to it.readBytes().toList() })
+        assertEquals(null, graph.pendingInserts.expected("Ziel.md"))
+        // And after all that a good file still goes in.
+        picked(model, "gut") { bytes.inputStream() }
+        assertTrue("# Reich" in model.markdown.value)
+    }
 }

@@ -79,9 +79,13 @@ class NoteInsertFlow(private val host: NoteInsertHost) {
         readInsertSource(graph.store, graph.vault, path, target.path, paths)
     }
 
-    fun insertPicked(uri: android.net.Uri) = run { target ->
-        val bytes = withContext(Dispatchers.Main) { host.readPicked(uri) } ?: throw CancellationException("not read")
-        readInsertArchive(bytes, null, target.path, emptyList())
+    /** A document from the system's file picker; null when it was closed without one: the dialog then stays as it is. */
+    fun insertPicked(uri: android.net.Uri?) {
+        if (uri == null) return
+        run { target ->
+            val bytes = withContext(Dispatchers.Main) { host.readPicked(uri) } ?: throw CancellationException("not read")
+            readInsertArchive(bytes, null, target.path, emptyList())
+        }
     }
 
     private fun run(read: suspend (InsertTarget) -> InsertSource) {

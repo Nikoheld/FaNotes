@@ -57,7 +57,7 @@ internal fun insertableNotes(notes: List<VaultNode>, query: String): List<VaultN
 fun NoteInsertDialog(model: FaNotesViewModel) {
     val state by model.noteInsert.state.collectAsStateWithLifecycle()
     if (state == NoteInsertFlow.State.Closed) return
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? -> if (uri != null) model.noteInsert.insertPicked(uri) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? -> model.noteInsert.insertPicked(uri) }
     val tree by model.tree.collectAsStateWithLifecycle()
     val open by model.open.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
