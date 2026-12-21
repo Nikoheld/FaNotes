@@ -3646,7 +3646,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         noteField.includeFontPadding = false
         val padX = NoteTextBoxPainter.padXPx(font)
         val padY = NoteTextBoxPainter.padYPx(font)
-        val bottom = padY + gap.roundToInt()
+        val bottom = padY + Math.round(gap)
         if (noteField.paddingLeft != padX || noteField.paddingTop != padY || noteField.paddingBottom != bottom) noteField.setPadding(padX, padY, padX, bottom)
         applyPaperCaret(noteField, noteField.accent, font)
     }

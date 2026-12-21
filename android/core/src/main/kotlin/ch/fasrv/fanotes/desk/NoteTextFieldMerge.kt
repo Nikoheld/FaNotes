@@ -140,11 +140,39 @@ private fun sameNoteTextFieldPlace(left: NoteTextField, right: NoteTextField): B
 private fun sameNoteTextFieldWords(left: NoteTextField, right: NoteTextField): Boolean =
     left.text == right.text && left.fontSize == right.fontSize && left.color == right.color && left.bold == right.bold
 
+private class ChangedSpan(val from: Int, val to: Int, val insert: String)
+
+/** The one span of [base] that [next] replaced, and what stands there now. Never cuts through an emoji. */
+private fun changedSpan(base: String, next: String): ChangedSpan {
+    val most = minOf(base.length, next.length)
+    var from = 0
+    while (from < most && base[from] == next[from]) from += 1
+    if (from > 0 && base[from - 1].isHighSurrogate()) from -= 1
+    var end = 0
+    while (end < most - from && base[base.length - 1 - end] == next[next.length - 1 - end]) end += 1
+    if (end > 0 && base[base.length - end].isLowSurrogate()) end -= 1
+    return ChangedSpan(from, base.length - end, next.substring(from, next.length - end))
+}
+
+/**
+ * The text with both edits when they touch different places of [base], the text both were made from (typing at the
+ * start here, a line added at the end there). Null when they touch or overlap: then nothing is guessed and the newer
+ * edit wins. The answer does not depend on the side, so every device comes to the same text (desktop
+ * `mergeNoteTextFieldTexts`).
+ */
+fun mergeNoteTextFieldTexts(base: String, local: String, remote: String): String? {
+    val (first, second) = listOf(changedSpan(base, local), changedSpan(base, remote)).sortedWith(compareBy({ it.from }, { it.to }))
+    if (first.to >= second.from) return null
+    val text = base.substring(0, first.from) + first.insert + base.substring(first.to, second.from) + second.insert + base.substring(second.to)
+    return text.takeIf { it.length <= TEXT_FIELD_MAX_CHARS }
+}
+
 /**
  * Three-way merge of one box both sides changed since [base], part by part, as on the desktop
  * (`combineNoteTextFields`): the place (page, side, x, y with its aspect, width), the text, the size, the colour and
  * bold. A part only one side changed comes from that side, so a section move on one device and typing on another both
- * survive; a part both changed comes from the newer edit (a tie keeps [local]). The result carries the newer stamp.
+ * survive; a part both changed comes from the newer edit (a tie keeps [local]), except a text changed in different
+ * places: it keeps both edits ([mergeNoteTextFieldTexts]) and is newer than each of them. The result carries the newer stamp.
  */
 fun combineNoteTextFields(
     base: NoteTextField,
@@ -163,7 +191,9 @@ fun combineNoteTextFields(
         }
     }
     val place = part(::sameNoteTextFieldPlace)
-    val newest = maxOf(stamp(local), stamp(remote))
+    val bothTyped = local.text != base.text && remote.text != base.text && local.text != remote.text
+    val joined = if (bothTyped) mergeNoteTextFieldTexts(base.text, local.text, remote.text) else null
+    val newest = maxOf(stamp(local), stamp(remote)) + if (joined != null) 1 else 0
     return (if (localNewer) local else remote).copy(
         page = place.page,
         side = place.side,
@@ -171,7 +201,7 @@ fun combineNoteTextFields(
         y = place.y,
         aspect = place.aspect,
         width = place.width,
-        text = part { a, b -> a.text == b.text }.text,
+        text = joined ?: part { a, b -> a.text == b.text }.text,
         fontSize = part { a, b -> a.fontSize == b.fontSize }.fontSize,
         color = part { a, b -> a.color == b.color }.color,
         bold = part { a, b -> a.bold == b.bold }.bold,
@@ -287,6 +317,12 @@ fun applyNoteTextFieldOps(
             dead.remove(raw.id)
             continue
         }
+        if (existing != null && before != null) {
+            // On disk is still what this side edited, at most with a later stamp (a device whose clock is ahead).
+            fields[raw.id] = raw.copy(updatedAt = maxOf(updatedAt, seen(stampOf(existing)) + 1))
+            dead.remove(raw.id)
+            continue
+        }
         // Deleted on disk (tombstone, or one that expired) while this side only moved the box: the delete stands.
         if (existing == null && before != null && sameNoteTextFieldWords(before, raw)) continue
         if (existing != null && seen(stampOf(existing)) > updatedAt) continue
@@ -359,6 +395,17 @@ fun mergeNoteTextFields(base: List<NoteTextField>, local: List<NoteTextField>, r
         merged += stored
     }
     return merged.take(NOTE_TEXT_FIELD_LIMIT)
+}
+
+/**
+ * What this device compares its boxes with after a merge: the boxes on disk, and the known copy of a box that was
+ * deleted there but stays here because its text was edited (desktop `noteTextFieldsKnown`). Without that copy the next
+ * save would send the box like a new one, and the newer delete would take the typed text along.
+ */
+fun noteTextFieldsKnown(base: List<NoteTextField>, merged: List<NoteTextField>, remote: List<NoteTextField>): List<NoteTextField> {
+    val stored = remote.mapTo(HashSet()) { it.id }
+    val kept = merged.mapTo(HashSet()) { it.id }
+    return remote + base.filter { it.id in kept && it.id !in stored }
 }
 
 /**

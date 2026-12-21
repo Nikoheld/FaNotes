@@ -807,6 +807,11 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun noteTextFontPx(field: ch.fasrv.fanotes.desk.NoteTextField, scale: Float) = (field.fontSize * scale).coerceAtLeast(12f)
 
+    private fun noteTextTop(field: ch.fasrv.fanotes.desk.NoteTextField): Float {
+        val origin = ch.fasrv.fanotes.desk.noteTextFieldOrigin(field, pageFrames, sessionWidth(), sessionHeight())
+        return normToScreen(origin.first, origin.second).second
+    }
+
     /** Canvas origin and rendered layout of a text field (Markdown drawn as on the desktop). */
     private fun noteTextBox(field: ch.fasrv.fanotes.desk.NoteTextField, scale: Float): Pair<android.graphics.PointF, NoteTextBoxPainter.BoxLayout>? {
         val sheetWidth = sessionWidth()
@@ -2398,8 +2403,11 @@ class InkSurfaceView @JvmOverloads constructor(
             canvas.drawText(ch.fasrv.fanotes.ink.SECTION_GUIDE_LABEL, pageLeft + 12f, guide - 6f, textPaint)
             textPaint.color = Color.parseColor("#252630")
         }
+        val shownArea = canvas.clipBounds
         shownNoteTextFields.forEach { field ->
             if (field.id == activeNoteTextFieldId) return@forEach
+            // Below the screen: not laid out. Every step of a pinch changes the width and with it every layout.
+            if (noteTextTop(field) > shownArea.bottom) return@forEach
             val box = noteTextBox(field, scale) ?: return@forEach
             textBoxes.draw(canvas, box.second, field, box.first.x, box.first.y, resources.displayMetrics.density, ch.fasrv.fanotes.desk.ChromeText.ui("Text eingeben …"), noteTextFontPx(field, scale))
         }
