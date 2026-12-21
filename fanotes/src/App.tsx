@@ -1116,6 +1116,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [searchHits, setSearchHits] = useState<SearchHit[]>([])
   const [searchFailed, setSearchFailed] = useState(false)
   const [inkReveal, setInkReveal] = useState<{ path: string; y: number; token: number } | null>(null)
+  const [boxReveal, setBoxReveal] = useState<{ path: string; id: string } | null>(null)
   const [studyOpen, setStudyOpen] = useState(false)
   /** Web pages open read-only in their own tabs beside the note tabs (desktop only, src/components/HtmlFileView.tsx). */
   const [htmlTabs, setHtmlTabs] = useState<Array<{ path: string; title: string }>>([])
@@ -2168,6 +2169,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (activePathRef.current === joinPath) editorRef.current?.flushChanges()
     return latestNoteContent(joinPath)
   } })
+  const textFieldsReadOnly = live.note !== null && !live.note.canWrite
+  const textFieldsReadOnlyRef = useRef(textFieldsReadOnly)
+  textFieldsReadOnlyRef.current = textFieldsReadOnly
   // Text boxes of a note shared live through a link share whose server keeps them in the live document.
   useLiveTextFields(
     live.kind === 'link' ? live.note : null,
@@ -4847,6 +4851,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   const rememberNoteTextFields = useCallback((path: string, fields: readonly NoteTextField[], commit: boolean) => {
+    // A shared note one may only read: nothing typed here would ever reach the others.
+    if (textFieldsReadOnlyRef.current) return
     const next = parseNoteTextFields(fields)
     noteTextFieldsRef.current = next
     setNoteTextFields(next)
@@ -5312,6 +5318,10 @@ export default function App({ startupBootstrap }: AppProps) {
     if (refuseOutsideNote(activePathRef.current, 'Textfelder gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     if (!activePathRef.current) {
       toast('Öffne zuerst eine Notiz, um ein Textfeld einzufügen.', 'info')
+      return
+    }
+    if (textFieldsReadOnlyRef.current) {
+      toast('Diese geteilte Notiz kannst du nur lesen.', 'info')
       return
     }
     setNoteLinkPlacing(false)
@@ -7690,6 +7700,7 @@ export default function App({ startupBootstrap }: AppProps) {
     setSearchHits([])
     setSearchFailed(false)
     const reveal = (path: string) => {
+      if (hit.textFieldId) { setBoxReveal({ path, id: hit.textFieldId }); return }
       if (!hit.inkAnchor) return
       setInkReveal({ path, y: hit.inkAnchor.y, token: Date.now() })
     }
@@ -7732,6 +7743,20 @@ export default function App({ startupBootstrap }: AppProps) {
       toast(error instanceof Error ? error.message : 'Handschrift-Seite konnte nicht geöffnet werden.', 'error')
     }
   }, [activeTab, openDrawing, openNote, toast, updateContent])
+
+  // A search hit in a text box: the box comes into view as soon as it is laid out on its sheet.
+  useEffect(() => {
+    if (!boxReveal || boxReveal.path !== activePath) return
+    let frame = 0
+    const until = Date.now() + 8000
+    const look = () => {
+      const box = document.querySelector(`[data-note-text-field="${CSS.escape(boxReveal.id)}"]`)?.closest<HTMLElement>('.note-text-field')
+      if (box && getComputedStyle(box).opacity !== '0') { box.scrollIntoView({ block: 'center', inline: 'nearest' }); setBoxReveal(null) }
+      else if (Date.now() < until) frame = window.requestAnimationFrame(look)
+    }
+    frame = window.requestAnimationFrame(look)
+    return () => window.cancelAnimationFrame(frame)
+  }, [activePath, boxReveal])
 
   useEffect(() => {
     if (!inkReveal || inkReveal.path !== activePath) return
@@ -8411,9 +8436,10 @@ export default function App({ startupBootstrap }: AppProps) {
       // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
       const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
       const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
+      const boxes = stillActive ? noteTextFieldsRef.current : (await window.fanotes.readNoteCompanion?.(notePath).catch(() => null))?.textFields ?? []
       let markdown = current.note
       let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
-      if (sheetItems.length) {
+      if (sheetItems.length || boxes.length) {
         const { placeWorksheetPagesInMarkdown, withWorksheetImages } = await import('./lib/noteExport/worksheetExport')
         const { paperZoom } = await import('./lib/noteExport/sheetCapture')
         const paper = document.querySelector<HTMLElement>('.unified-paper')
@@ -8421,7 +8447,10 @@ export default function App({ startupBootstrap }: AppProps) {
         markdown = placeWorksheetPagesInMarkdown(markdown, sheetItems, (item) => {
           const frame = document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"] .sheet-image`)
           return frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null
-        })
+        }, boxes.map((box) => {
+          const frame = stillActive ? document.querySelector(`[data-note-text-field="${CSS.escape(box.id)}"]`)?.closest('.note-text-field') : null
+          return { y: box.y * (box.aspect ?? 1), row: frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null, text: box.text }
+        }))
         resolveImage = withWorksheetImages(sheetItems, resolveImage)
       }
       file = await exportTextNote({
@@ -8494,6 +8523,7 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const { collectFolderNotePaths, buildFolderZip, isFolderPdfPath } = await import('./lib/noteExport/folderExport')
       const { createVaultImageResolver } = await import('./lib/noteExport')
+      const { placeWorksheetPagesInMarkdown } = await import('./lib/noteExport/worksheetExport')
       const paths = collectFolderNotePaths(treeRef.current, folderPath)
       const notes: Array<{ path: string; content: string } | { path: string; bytes: Uint8Array }> = []
       const skipped: string[] = []
@@ -8507,7 +8537,8 @@ export default function App({ startupBootstrap }: AppProps) {
         const open = tabsRef.current.some((tab) => tab.path === path) ? noteContentFlushed(path) : null
         const content = open ?? await window.fanotes.readFile(path).catch(() => null)
         if (content == null || noteInkId(content)) { skipped.push(path); continue }
-        notes.push({ path, content })
+        const boxes = path === activePathRef.current ? noteTextFieldsRef.current : (await window.fanotes.readNoteCompanion?.(path).catch(() => null))?.textFields ?? []
+        notes.push({ path, content: boxes.length ? placeWorksheetPagesInMarkdown(content, [], () => null, boxes.map((box) => ({ y: box.y * (box.aspect ?? 1), row: null, text: box.text }))) : content })
       }
       if (!notes.length) { toast('In diesem Ordner gibt es keine Notizen zum Exportieren.', 'info'); return }
       const bytes = await buildFolderZip(notes, folderPath, (notePath) => createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath)))
@@ -10664,6 +10695,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)}
                     focusId={textFieldFocusId}
                     settings={settings}
+                    readOnly={textFieldsReadOnly}
                     onPlace={placeTextFieldAt}
                     onText={changeTextFieldText}
                     onGeometry={changeTextFieldGeometry}

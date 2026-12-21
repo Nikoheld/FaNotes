@@ -516,6 +516,8 @@ export type SearchHit = {
   drawingId?: string
   /** Note that already owns this drawing. Opening the hit must not retarget another note. */
   notePath?: string
+  /** The text box of the note the hit is in. */
+  textFieldId?: string
   /** 0–1 page position when the hit is handwriting. */
   inkAnchor?: { y: number }
   /** Document index: 1-based PDF page or worksheet number of the match. */

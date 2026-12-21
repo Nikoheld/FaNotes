@@ -323,18 +323,25 @@ export const placeWorksheetPagesInMarkdown = (
   markdown: string,
   items: readonly WorksheetExportItem[],
   lineAt: (item: WorksheetExportItem) => number | null,
+  /** The text boxes of the sheet: their Markdown goes in after the line they stand at (`y` in sheet widths, as for pictures). */
+  boxes: ReadonlyArray<{ y: number; row: number | null; text: string }> = [],
 ): string => {
-  if (!items.length) return markdown
+  if (!items.length && !boxes.length) return markdown
   const lines = stripFamdPayload(markdown).split('\n')
   const inserts = new Map<number, string[]>()
   const tail: string[] = []
-  const sorted = [...items].sort((a, b) => (a.placement?.y ?? Infinity) - (b.placement?.y ?? Infinity))
-  for (const item of sorted) {
-    const row = item.placement ? lineAt(item) : null
+  const blocks = [
+    ...items.map((item) => ({
+      y: item.placement?.y ?? Infinity,
+      row: item.placement ? lineAt(item) : null,
+      parts: item.pages.map((_page, index) => `![${sheetAlt(item.placement)}](${worksheetImageSource(item.id, index + 1)})`),
+    })),
+    ...boxes.filter((box) => box.text.trim()).map((box) => ({ y: box.y, row: box.row, parts: [box.text.replace(/\r\n?/gu, '\n').replace(/^\n+|\s+$/gu, '')] })),
+  ].sort((a, b) => a.y - b.y)
+  for (const { row, parts } of blocks) {
     const target = row === null || !lines.length ? null : safeInsertLine(lines, Math.max(0, row))
-    const pictures = item.pages.map((_page, index) => `![${sheetAlt(item.placement)}](${worksheetImageSource(item.id, index + 1)})`)
-    if (target === null) tail.push(...pictures)
-    else inserts.set(target, [...(inserts.get(target) ?? []), ...pictures])
+    if (target === null) tail.push(...parts)
+    else inserts.set(target, [...(inserts.get(target) ?? []), ...parts])
   }
   const out: string[] = []
   lines.forEach((line, index) => {

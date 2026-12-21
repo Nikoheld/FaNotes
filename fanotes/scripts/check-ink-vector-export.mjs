@@ -440,6 +440,53 @@ await test('text box layout: <u>, <mark>, <sup>, <sub> and $math$ become run for
   assert.ok(sup.size < 20 && sup.rise > 0, JSON.stringify(sup))
 })
 
+await test('text box layout: a table is rows of cells with a frame, tasks have a drawn box; no pipes, dashes or [ ] as text', async () => {
+  const { layoutMarkdown } = await load('/src/lib/noteExport/textLayout.ts')
+  const measure = (text, _face, _mono, size) => text.length * size * 0.5
+  const laid = layoutMarkdown('Vor\n\n| Name | Wert |\n| :--- | ---: |\n| **Alpha** | 1 |\n| a \\| b<br>zweite Zeile | 22 |\n\n- [ ] offen\n- [x] fertig\n- Punkt', 600, 16, measure)
+  const all = laid.lines.flatMap((line) => line.runs)
+  const text = laid.lines.map((line) => line.runs.map((run) => run.text).join('')).join('\n')
+  assert.ok(!/---|\[ \]|\[x\]|\| Name/u.test(text), text)
+  assert.ok(text.includes('a | b') && text.includes('zweite Zeile'), `escaped pipe and line break: ${text}`)
+  const find = (word) => all.find((run) => run.text === word)
+  assert.equal(find('Name').face, 'bold', 'the first row is bold')
+  assert.equal(find('Alpha').face, 'bold')
+  assert.ok(Math.abs((find('1').x + find('1').width) - (find('22').x + find('22').width)) < 0.01 && find('1').x > find('22').x, 'right-aligned column')
+  assert.equal(find('Name').x, find('Alpha').x, 'cells of a column start at the same place')
+  const frames = laid.lines.filter((line) => line.shapes?.[0].points.length === 4 && line.runs.length && !['offen', 'fertig'].includes(line.runs[0].text))
+  assert.equal(frames.length, 3, 'one frame per row')
+  assert.ok(frames[0].shapes[0].fill && !frames[1].shapes[0].fill, 'the first row is tinted')
+  assert.equal(laid.lines.find((line) => line.runs[0]?.text === 'offen').shapes.length, 1, 'an empty tick box')
+  const done = laid.lines.find((line) => line.runs[0]?.text === 'fertig')
+  assert.ok(done.shapes.length === 2 && done.runs[0].strike, 'a ticked box, its text struck through')
+  for (let index = 1; index < laid.lines.length; index += 1) assert.ok(laid.lines[index].top >= laid.lines[index - 1].top, 'from top to bottom')
+  // A table wider than its box keeps inside it.
+  const narrow = layoutMarkdown(`| ${'Wort '.repeat(20)}| x | y |\n| --- | --- | --- |\n| 1 | ${'lang'.repeat(30)} | 3 |`, 240, 16, measure)
+  assert.ok(narrow.lines.flatMap((line) => line.shapes ?? []).flatMap((shape) => shape.points).every(([x]) => x <= 240.5), 'inside the box')
+  assert.ok(narrow.lines.flatMap((line) => line.runs).every((run) => run.x + run.width <= 240.5), 'words too')
+})
+
+await test('typed note: its text boxes go into the text where they stand, with their tables', async () => {
+  const { placeWorksheetPagesInMarkdown } = await load('/src/lib/noteExport/worksheetExport.ts')
+  const note = '# Titel\n\nErster Absatz\ngeht weiter.\n\nZweiter Absatz.'
+  const boxes = [{ y: 0.5, row: 5, text: '| A | B |\n| --- | --- |\n| 1 | 2 |\n' }, { y: 0.1, row: 2, text: '- [ ] Aufgabe' }, { y: 0.9, row: null, text: 'Ganz unten' }, { y: 1, row: 2, text: '  ' }]
+  assert.equal(placeWorksheetPagesInMarkdown(note, [], () => null, boxes).replace(/\n{3,}/gu, '\n\n').trim(),
+    '# Titel\n\nErster Absatz\ngeht weiter.\n\n- [ ] Aufgabe\n\nZweiter Absatz.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nGanz unten')
+  assert.equal(placeWorksheetPagesInMarkdown(note, [], () => null, []), note, 'without boxes nothing changes')
+})
+
+await test('handwriting PDF: a table and tasks in a text box are drawn, not printed as Markdown', async () => {
+  const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
+  const field = { id: 'f', left: 60, top: 80, width: 620, fontSize: 20, text: '| Größe | Wert |\n| --- | ---: |\n| Kraft | 12 N |\n| Weg | 3 m |\n\n- [ ] offen\n- [x] fertig' }
+  const result = await exportInkPdfDetailed(baseSheet([], { fields: [field] }), options, loadFont, null)
+  if (process.env.FANOTES_SHOT_DIR) fs.writeFileSync(path.join(process.env.FANOTES_SHOT_DIR, 'box-table.pdf'), result.bytes)
+  const pdf = await openPdf(result.bytes)
+  const text = await pageText(pdf, 1)
+  assert.ok(text.includes('Größe') && text.includes('12') && text.includes('fertig') && !/\||---|\[ ?x?\]/u.test(text), text)
+  const counts = await opCounts(pdf, 1)
+  assert.ok(counts.stroke + (counts.fillStroke ?? 0) >= 4, JSON.stringify(counts))
+})
+
 await test('handwriting PDF: text box formats are drawn (highlight under the text, underline, smaller raised script)', async () => {
   const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
   const field = { id: 'f', left: 100, top: 100, width: 600, fontSize: 20, text: '<u>unter</u> <mark>hell</mark> x<sup>2</sup>' }

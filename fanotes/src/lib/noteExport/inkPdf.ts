@@ -14,7 +14,7 @@ import { emitStroke, fmt, parseInkColor, rgbOperands, strokeBox, symbolStampLine
 import { canvasGlyphRaster, PdfFontBook, type FontFace, type FontFileLoader, type GlyphRaster } from './pdfFonts'
 import { PageSurface } from './pdfSurface'
 import { svgPathOperators } from './svgPath'
-import { drawnFieldText, layoutMarkdown, SCRIPT_SCALE, type LaidText } from './textLayout'
+import { drawnFieldText, layoutMarkdown, SCRIPT_SCALE, type LaidShape, type LaidText } from './textLayout'
 import { NOTE_EXPORT_MARGIN_POINTS, NOTE_EXPORT_PAGE_POINTS } from './pagePoints'
 import type { NoteExportOptions } from './types'
 
@@ -162,6 +162,20 @@ const facesFor = (text: string, bold?: boolean): FontFace[] => {
   if (hasItalic) faces.push('italic')
   if (hasBold && hasItalic) faces.push('boldItalic')
   return faces
+}
+
+/** PDF operators of one figure of a text box; `place` turns box units into page points. */
+export const shapeOps = (shape: LaidShape, place: (x: number, y: number) => [number, number], scale: number) => {
+  const path = shape.points.map(([x, y], index) => { const [px, py] = place(x, y); return `${fmt3(px)} ${fmt3(py)} ${index ? 'l' : 'm'}` }).join(' ')
+  return [
+    'q',
+    shape.fill ? `${rgbOperands(shape.fill)} rg` : '',
+    shape.stroke ? `${rgbOperands(shape.stroke)} RG ${fmt3(Math.max(0.3, (shape.width ?? 1) * scale))} w 1 j 1 J` : '',
+    path,
+    shape.closed ? 'h' : '',
+    shape.fill ? (shape.stroke ? 'B' : 'f') : 'S',
+    'Q',
+  ].filter(Boolean).join(' ')
 }
 
 type PlacedFieldText = {
@@ -475,6 +489,9 @@ export const exportInkPdfDetailed = async (
         if (line.quote) {
           const barX = margin + (item.contentLeft + field.fontSize * 0.25) * scale
           textOps.push(`q ${rgbOperands([0.62, 0.64, 0.7])} RG 1.2 w ${fmt3(barX)} ${fmt3(paper.height - topPt - (lineTop - y0) * scale)} m ${fmt3(barX)} ${fmt3(paper.height - topPt - (lineTop + line.height - y0) * scale)} l S Q`)
+        }
+        for (const shape of line.shapes ?? []) {
+          textOps.push(shapeOps(shape, (x, y) => [margin + (item.contentLeft + x) * scale, paper.height - topPt - (item.contentTop + y - y0) * scale], scale))
         }
         for (const run of line.runs) {
           if (!run.text) continue

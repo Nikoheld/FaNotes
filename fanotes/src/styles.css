@@ -996,6 +996,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: none !important; user-select: none !important; }
 .note-text-field.is-selected .note-text-field-move,
 .note-text-field:hover .note-text-field-move { display: grid; }
+.note-text-layer.is-read-only :is(.note-text-field-move, .note-text-field-resize) { display: none; }
 .note-text-field-resize {
   position: absolute;
   z-index: 2;

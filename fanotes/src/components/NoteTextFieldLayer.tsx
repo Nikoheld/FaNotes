@@ -88,7 +88,7 @@ type NoteTextFieldLayerProps = {
   inkPage?: boolean
   /** The note editor's settings: the box being edited is that editor (spelling, autocorrect, theme). */
   settings: MarkdownEditorSettings
-  /** The boxes are only shown (a note in a window of its own): an open box can be read and copied, not changed. */
+  /** The boxes are only shown (a note in a window of its own, a shared note one may only read): an open box can be read and copied, not changed. */
   readOnly?: boolean
   onPlace: (point: { page: number; x: number; y: number; aspect?: number; side?: boolean; width?: number }) => void
   onText: (id: string, text: string) => void
@@ -427,7 +427,10 @@ export function NoteTextFieldLayer({
   onRemapRef.current = onRemap
 
   // The rendered Markdown is memoised on its text, so these read the current props.
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
   const toggleTask = useCallback((id: string, line: number) => {
+    if (readOnlyRef.current) return
     const field = fieldsRef.current.find((item) => item.id === id)
     if (!field) return
     const next = toggleNoteTextTask(field.text, line)
@@ -770,7 +773,7 @@ export function NoteTextFieldLayer({
   }
 
   const beginMove = (field: NoteTextField, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button > 0) return
+    if (readOnly || event.button > 0) return
     // From where it is shown: `y` alone counts from the height the sheet had when the box was written.
     const basis = pdf ? undefined : field.aspect ?? (noteKey ? shownBasisRef.current.get(noteKey) : undefined)
     const shownY = basis === undefined ? field.y : noteTextFieldYOnSheet({ y: field.y, aspect: basis }, sheetRatioNow())
@@ -785,7 +788,7 @@ export function NoteTextFieldLayer({
   }
 
   const beginResize = (field: NoteTextField, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button > 0) return
+    if (readOnly || event.button > 0) return
     const box = layout.find((item) => item.id === field.id)
     event.preventDefault()
     event.stopPropagation()
@@ -967,7 +970,7 @@ export function NoteTextFieldLayer({
   return (
     <div
       ref={layerRef}
-      className={`note-text-layer ${placing ? 'is-placing' : ''}`}
+      className={`note-text-layer ${placing ? 'is-placing' : ''} ${readOnly ? 'is-read-only' : ''}`}
       onPointerDown={placing ? handlePlace : undefined}
       onPointerMove={placing ? movePlace : undefined}
       onPointerUp={placing ? (event) => endPlace(event, true) : undefined}
@@ -1050,7 +1053,7 @@ export function NoteTextFieldLayer({
                 value={field.text}
                 rows={1}
                 wrap={form.kind === 'comb' ? 'off' : undefined}
-                readOnly={form.kind === 'check'}
+                readOnly={readOnly || form.kind === 'check'}
                 maxLength={form.kind === 'comb' ? Math.max(1, form.cells ?? 1) : NOTE_TEXT_FIELD_MAX_CHARS}
                 spellCheck={false}
                 style={{
@@ -1070,7 +1073,7 @@ export function NoteTextFieldLayer({
                     : event.target.value
                   onText(field.id, value)
                 }}
-                onClick={form.kind === 'check' ? (event) => { event.preventDefault(); onRemove(field.id) } : undefined}
+                onClick={form.kind === 'check' && !readOnly ? (event) => { event.preventDefault(); onRemove(field.id) } : undefined}
                 onCompositionStart={() => { composingRef.current = true }}
                 onCompositionEnd={(event) => {
                   composingRef.current = false
@@ -1154,6 +1157,7 @@ export function NoteTextFieldLayer({
               data-snapshot={empty ? undefined : 'hide'}
               value={field.text}
               rows={1}
+              readOnly={readOnly}
               maxLength={NOTE_TEXT_FIELD_MAX_CHARS}
               placeholder="Text eingeben …"
               spellCheck

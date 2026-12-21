@@ -34,7 +34,7 @@
  *   root, persistPath (optional file path for the saved index)
  *   listFiles()            -> [{ relativePath, absolutePath, info: { size, mtimeMs }, kind: 'markdown' | 'pdf' | 'stat-only' }]
  *                             ('stat-only' entries are never indexed; they only feed companion fingerprints)
- *   readNote(file)         -> { content, inkTranscript, ownerIds[] } | null   (null = unreadable, skipped)
+ *   readNote(file)         -> { content, inkTranscript, ownerIds[], textFields?: [{ id, text }] } | null   (null = unreadable, skipped)
  *   listPdfSidecars()      -> Map<relativePath, fingerprint string>            (OCR sidecar state per PDF)
  *   companionPath(rel)     -> relative path of the companion `.famd` or null
  *   isShadowedFamd(rel, has) -> true when a `.famd` is only the companion of another listed note
@@ -52,7 +52,8 @@ const path = require('node:path')
 const { germanIndexOf, germanSearchExpression } = require('./german-search.cjs')
 const { inkAnchorForQuery, noteSearchExcerpt, readableTranscript, createExcerpt } = require('./search-ink.cjs')
 
-const FORMAT = 'fanotes-vault-search-index-v1'
+// v2: with the text boxes of a note.
+const FORMAT = 'fanotes-vault-search-index-v2'
 const MAX_SEARCH_RESULTS = 250
 const SLICE_MS = 6
 const READ_CONCURRENCY = 8
@@ -127,7 +128,7 @@ const createVaultSearchIndex = (deps) => {
   const sources = new Map()
   let sourceChars = 0
   const rememberSource = (record, value) => {
-    const size = (value.content?.length ?? 0) + (value.transcript?.length ?? 0) + 64
+    const size = (value.content?.length ?? 0) + (value.transcript?.length ?? 0) + (value.boxes ?? []).reduce((sum, box) => sum + box.text.length, 0) + 64
     if (size > SOURCE_CACHE_CHARS / 2) return
     sources.set(record.key, { fingerprint: record.fingerprint, value, size })
     sourceChars += size
@@ -147,7 +148,7 @@ const createVaultSearchIndex = (deps) => {
     let value = null
     if (record.kind === 'note') {
       const read = await deps.readNote(record.file)
-      if (read) value = { content: read.content ?? '', transcript: read.inkTranscript ?? '' }
+      if (read) value = { content: read.content ?? '', transcript: read.inkTranscript ?? '', boxes: read.textFields ?? [] }
     } else {
       const read = await deps.readDrawing(record.id)
       if (read) value = { transcript: read.transcript ?? '', title: read.title }
@@ -165,7 +166,7 @@ const createVaultSearchIndex = (deps) => {
   const noteRecord = (file, fingerprint, read) => {
     const base = { key: `note:${file.relativePath}`, kind: 'note', relativePath: file.relativePath, fingerprint }
     if (!read) return { ...base, skip: true }
-    const text = lower(`${file.relativePath}\n${read.content ?? ''}\n${readableTranscript(read.inkTranscript ?? '')}`)
+    const text = lower(`${file.relativePath}\n${read.content ?? ''}\n${readableTranscript(read.inkTranscript ?? '')}${(read.textFields ?? []).map((box) => `\n${box.text}`).join('')}`)
     return {
       ...base,
       title: deps.titleOf(file),
@@ -372,15 +373,21 @@ const createVaultSearchIndex = (deps) => {
     const source = await sourceOf(record)
     if (record.kind === 'note') {
       const transcript = source?.transcript ?? ''
-      const inkAnchor = transcript ? inkAnchorForQuery(transcript, query) : null
+      // The note's own text first, then its text boxes, then the handwriting.
+      const inText = source ? germanIndexOf(lower(source.content), needle) >= 0 : false
+      const box = inText ? null : source?.boxes?.find((item) => germanIndexOf(lower(item.text), needle) >= 0) ?? null
+      const inkAnchor = transcript && !box ? inkAnchorForQuery(transcript, query) : null
       return {
         relativePath: record.relativePath,
         title: record.title,
-        excerpt: source
+        excerpt: box
+          ? createExcerpt(box.text, germanIndexOf(lower(box.text), needle), query.length)
+          : source
           ? noteSearchExcerpt({ relativePath: record.relativePath, content: source.content, transcript, needle, queryLength: query.length, excerpt: createExcerpt })
           : `Dateiname · ${record.relativePath}`,
         matches,
         kind: 'note',
+        ...(box ? { textFieldId: box.id } : {}),
         ...(inkAnchor ? { inkAnchor } : {}),
       }
     }
@@ -459,7 +466,7 @@ const createVaultSearchIndex = (deps) => {
             const source = await sourceOf(record)
             if (!source) return ''
             return record.kind === 'note'
-              ? [source.content, readableTranscript(source.transcript)].filter(Boolean).join('\n')
+              ? [source.content, readableTranscript(source.transcript), ...(source.boxes ?? []).map((item) => item.text)].filter(Boolean).join('\n')
               : `${record.title}\n${readableTranscript(source.transcript)}`
           },
         }

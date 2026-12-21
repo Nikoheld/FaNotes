@@ -27,7 +27,8 @@ write('b/Leer.md', '')
 for (let index = 0; index < 60; index += 1) write(`c/Notiz ${index}.md`, `Notiz ${index} mit Text über Ableitung und Grenzwert ${index % 3 ? 'Beweis' : 'Lösung'}.\n`)
 
 let reads = 0
-const deps = () => ({
+const BOXES = [{ id: 'tf-1', text: 'Hausaufgabe bis Montag' }, { id: 'tf-2', text: '| Größe | Einheit |\n| --- | --- |\n| Beschleunigung | m/s² |' }]
+const deps = (boxesOf = null) => ({
   root,
   persistPath,
   listFiles: async () => {
@@ -50,7 +51,7 @@ const deps = () => ({
     reads += 1
     const content = fs.readFileSync(file.absolutePath, 'utf8')
     const ownerIds = /fanotes-ink:(\w+)/u.exec(content) ? [/fanotes-ink:(\w+)/u.exec(content)[1]] : []
-    return { content, inkTranscript: '', ownerIds }
+    return { content, inkTranscript: '', ownerIds, textFields: file.relativePath === boxesOf ? BOXES : [] }
   },
   listPdfSidecars: async () => ({ get: () => undefined }),
   listDrawings: async () => [],
@@ -91,6 +92,16 @@ const run = async () => {
   assert.ok(firstReads >= 64, 'every note is read once')
   for (const query of queries) await index.search(query)
   assert.equal(index.stats().indexReads, firstReads, 'repeated queries read no file for the index')
+
+  // Text boxes: found like the note's text, the hit names the box and shows its words.
+  const boxed = createVaultSearchIndex({ ...deps('c/Notiz 7.md'), persistPath: null })
+  const [inBox] = await boxed.search('beschleunigung')
+  assert.equal(inBox?.relativePath, 'c/Notiz 7.md', 'a word in a text box is found')
+  assert.equal(inBox.textFieldId, 'tf-2', 'the hit names the box')
+  assert.ok(inBox.excerpt.includes('Beschleunigung') && !inBox.excerpt.startsWith('Dateiname'), inBox.excerpt)
+  const inText = (await boxed.search('ableitung')).find((hit) => hit.relativePath === 'c/Notiz 7.md')
+  assert.equal(inText.textFieldId, undefined, 'a word of the note itself does not lead to a box')
+  boxed.dispose()
 
   // Incremental: change, add, delete.
   write('c/Notiz 1.md', 'Neuer Text mit Quarkspeise.\n', 1_700_000_100)
