@@ -142,7 +142,7 @@ import type { ConflictKeep } from './lib/sync/conflicts'
 import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
 import { oldNotesImporter, type OldNotesImport } from './lib/fanote/importClient'
 import { importNotice } from './lib/fanote/importNotice'
-import { syncPathOfEntry } from './lib/sync/archivePaths'
+import { logicalPathOfArchive, syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
 import { SharedWithMePanel } from './components/SharedWithMePanel'
@@ -330,7 +330,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -1238,6 +1238,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
   const [shareJoin, setShareJoin] = useState<ShareOpenState | null>(null)
   // Editable link shares: the FaNotes username asked for before sharing or joining, and the joiner's identity.
+  const claimOfferedRef = useRef(false)
   const [shareUsernameAsk, setShareUsernameAsk] = useState<{ purpose: 'owner' | 'join'; resolve: (identity: PublicShareIdentity | null) => void } | null>(null)
   const shareJoinIdentityRef = useRef<PublicShareIdentity | null>(null)
   const shareInkSessionRef = useRef('')
@@ -2162,7 +2163,11 @@ export default function App({ startupBootstrap }: AppProps) {
 
   // Shared notes (desktop): live co-editing with the other person. Unshared notes cost nothing.
   const liveEnabled = window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview'
-  const live = useLiveNote(liveEnabled && activeTab ? activeTab.path : null, activeTab?.content ?? '', (copy) => toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info'), { text: !isPdfActive })
+  const live = useLiveNote(liveEnabled && activeTab ? activeTab.path : null, (copy) => toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info'), { text: !isPdfActive, read: (joinPath) => {
+    // The text of exactly the note being joined. The editor is flushed only while it shows that note; an unknown text is null, never ''.
+    if (activePathRef.current === joinPath) editorRef.current?.flushChanges()
+    return latestNoteContent(joinPath)
+  } })
   // Text boxes of a note shared live through a link share whose server keeps them in the live document.
   useLiveTextFields(
     live.kind === 'link' ? live.note : null,
@@ -4150,6 +4155,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // Shares between users (desktop): the push channel opens once the sync engine has an account.
       userShares.attach(syncApi, {
         isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
+        archiveOf: (logicalPath) => { const archive = syncPathOfEntry(treeRef.current, logicalPath); return archive !== logicalPath ? archive : null },
+        prepareFiles: async (paths) => { const result = await syncDepsRef.current.prepareConflictFiles(paths); if (result.failed.length) throw new Error('not packed') },
         onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
         onIncoming: (share) => {
           const text = share.status === 'accepted'
@@ -6367,9 +6374,14 @@ export default function App({ startupBootstrap }: AppProps) {
    * in the settings). Asks once when there is none; an account without a username claims it on the account.
    */
   const requireShareUsername = useCallback((purpose: 'owner' | 'join'): Promise<PublicShareIdentity | null> => {
-    const identity = shareIdentityFor(syncEngine.getState().account, settingsRef.current)
-    if (identity) return Promise.resolve(identity)
-    return new Promise((resolve) => setShareUsernameAsk({ purpose, resolve }))
+    const account = syncEngine.getState().account
+    const identity = shareIdentityFor(account, settingsRef.current)
+    // Signed in but the account has no username: a name that only exists on this device looks like a username to the
+    // person, yet nobody can find them by it. Offer to claim it on the account once per session; declining keeps the device name.
+    const offerClaim = Boolean(account && !account.username && !claimOfferedRef.current)
+    if (identity && !offerClaim) return Promise.resolve(identity)
+    if (offerClaim) claimOfferedRef.current = true
+    return new Promise((resolve) => setShareUsernameAsk({ purpose, resolve: (picked) => resolve(picked ?? identity) }))
   }, [])
 
   const claimShareUsername = useCallback(async (draft: string): Promise<PublicShareIdentity> => {
@@ -6447,19 +6459,21 @@ export default function App({ startupBootstrap }: AppProps) {
         toast('Die Notiz konnte nicht vollständig gespeichert werden.', 'error')
         return
       }
-      const loaded = await loadShareEntries(await window.fanotes.getTree(), (path) => window.fanotes.readFile(path), (path) => (
+      const skippedNotes: string[] = []
+      const loaded = await loadShareEntries(shareScopeNodes(await window.fanotes.getTree(), relativePath), (path) => window.fanotes.readFile(path), (path) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
       ), {
         fontSize: settingsRef.current.editorFontSize,
         lineHeight: settingsRef.current.lineHeight,
         contentWidth: settingsRef.current.contentWidth,
         readable: settingsRef.current.readableLineLength,
-      })
+      }, undefined, (path) => { skippedNotes.push(path) })
       // An editable share is edited as text: the local FaMD payload (statistics, embedded ink) stays out of it.
       const entries = mode === 'edit' ? loaded.map((entry) => (typeof entry.content === 'string' ? { ...entry, content: stripFamdPayload(entry.content) } : entry)) : loaded
       const collected = collectShareNotes(entries, relativePath)
       if (collected.notes.length === 0) {
-        toast(collected.kind === 'folder' ? 'Noch keine Notizen vorhanden' : 'Diese Notiz ist noch leer.', 'info')
+        if (skippedNotes.length > 0) toast(uiText('Die Notiz wurde verschoben oder gelöscht und lässt sich nicht teilen.', 'The note was moved or deleted and cannot be shared.'), 'error')
+        else toast(collected.kind === 'folder' ? 'Noch keine Notizen vorhanden' : 'Diese Notiz ist noch leer.', 'info')
         return
       }
       toast('Lädt hoch', 'info')
@@ -6474,6 +6488,7 @@ export default function App({ startupBootstrap }: AppProps) {
       })
       applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
       setShareLinkDialog({ link: published.record.link, mode: shareMode, title: published.record.title })
+      if (skippedNotes.length > 0) toast(skippedNotes.length === 1 ? uiText('1 Notiz wurde ausgelassen: Sie wurde verschoben oder gelöscht.', '1 note was left out: it was moved or deleted.') : uiFormat('{p1} Notizen wurden ausgelassen: Sie wurden verschoben oder gelöscht.', '{p1} notes were left out: they were moved or deleted.', { p1: skippedNotes.length }), 'info')
       if (shareMode === 'edit') void startOwnerLiveShare(published.payload, relativePath)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.', 'error')
@@ -9939,7 +9954,7 @@ export default function App({ startupBootstrap }: AppProps) {
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>
-            <SharedWithMePanel onReveal={setRevealPath} onOpen={(path) => { void openNote(path) }} toast={toast} />
+            <SharedWithMePanel onReveal={setRevealPath} onOpen={(path) => { void openNote(logicalPathOfArchive(treeRef.current, path)) }} toast={toast} />
             {isDesktopShell && (
               <SidebarQuickAccess
                 pinned={quickAccess.pinned}
@@ -10000,7 +10015,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onCopyPath={(path) => { void copyPlainText(path, 'Pfad kopiert.') }}
                 onShowContents={isWeb || !window.fanotes.showFanoteContents ? undefined : (path) => { void window.fanotes.showFanoteContents?.(path).catch((error) => toast(error instanceof Error ? error.message : 'Der Inhalt der Notiz ließ sich nicht anzeigen.', 'error')) }}
                 onShare={shareVaultEntry}
-                onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? (path, kind) => setShareWithUser({ path, kind, name: fileName(path) }) : undefined}
+                onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? (path, kind) => { const archivePath = syncPathOfEntry(treeRef.current, path); setShareWithUser({ path, kind, name: fileName(path), ...(archivePath !== path ? { archivePath } : {}) }) } : undefined}
                 confirmTrash={(message) => requestConfirm(message, { title: 'In den Papierkorb', confirmLabel: 'Verschieben' })}
               />
             </div>
@@ -10553,7 +10568,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={noteInsert.historyStep} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={(text, asidePath) => { void userShares.keepDivergedCopy(asidePath, text).then((copy) => { if (copy) toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info') }).catch(() => toast('Deine Änderungen aus der Zeit ohne Verbindung konnten nicht gesichert werden.', 'error')) }} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={noteInsert.historyStep} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -10916,6 +10931,7 @@ export default function App({ startupBootstrap }: AppProps) {
           signedIn={Boolean(syncState.account)}
           onClose={() => setShareWithUser(null)}
           onOpenAccountSettings={() => { setShareWithUser(null); openSettings('sync') }}
+          onClaimUsername={async (name) => { await claimShareUsername(name) }}
           toast={toast}
         />
       )}

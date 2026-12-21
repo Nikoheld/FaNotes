@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -206,6 +206,14 @@ test('username lookup answers only exact matches and is rate limited', async () 
     const miss = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: partial } })
     assert.equal(miss.status, 404, `partial "${partial}" must not match`)
   }
+  // How people write a name: a leading "@" (and spaces) is not part of it. An e-mail address never matches an account.
+  for (const written of ['@target_person', ' @Target_Person ', '@@target_person']) {
+    const variant = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: written } })
+    assert.equal(variant.status, 200, `"${written}" finds the account`)
+    assert.equal(variant.json.username, 'Target_Person')
+  }
+  const byEmail = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: 'target_person@example.org' } })
+  assert.equal(byEmail.status, 404)
   const self = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: 'seeker_one' } })
   assert.equal(self.status, 404)
   const unauthenticated = await call('POST', '/api/v1/sync/users/lookup', { body: { username: 'target_person' } })
@@ -217,6 +225,34 @@ test('username lookup answers only exact matches and is rate limited', async () 
     if (miss.status === 429) throttled = true
   }
   assert.ok(throttled, 'repeated misses must be throttled')
+})
+
+test('a name that exists but has no sharing key yet is a 404 with a code, under the same miss limit', async () => {
+  const seeker = await register('seeker_nokey')
+  const old = await register('Old_Friend')
+  // An account from before sharing keys existed: it has a username and no key.
+  const file = join(dataDirectory, 'accounts', old.session.accountId, 'account.json')
+  const account = JSON.parse(readFileSync(file, 'utf8'))
+  delete account.userKey
+  writeFileSync(file, JSON.stringify(account))
+  const waiting = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: '@old_friend' } })
+  assert.equal(waiting.status, 404, 'the status stays 404 for older apps')
+  assert.equal(waiting.json.error, 'Diesen FaNotes-Benutzernamen gibt es nicht.', 'and so does the text')
+  assert.equal(waiting.json.code, 'no-sharing-key')
+  assert.deepEqual(Object.keys(waiting.json).sort(), ['code', 'error'], 'nothing else is told')
+  // A name that does not exist, an e-mail address and one's own name carry no code.
+  for (const written of ['nobody_here', 'old_friend@example.org', 'seeker_nokey']) {
+    const miss = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: written } })
+    assert.equal(miss.status, 404)
+    assert.equal(miss.json.code, undefined, `"${written}" has no code`)
+  }
+  // The same miss limit applies: repeated lookups of the waiting name are throttled too.
+  let throttled = false
+  for (let index = 0; index < 30 && !throttled; index += 1) {
+    const again = await call('POST', '/api/v1/sync/users/lookup', { session: seeker.session, body: { username: 'old_friend' } })
+    if (again.status === 429) throttled = true
+  }
+  assert.ok(throttled, 'the code does not allow unlimited probing')
 })
 
 test('share to a username: pending, instant push, accept, read, edit permission, revoke', async () => {
