@@ -39,6 +39,8 @@ export type UserShareView = {
   sourcePath: string | null
   createdAt: string
   problem: string | null
+  /** Files of this share that were not taken over because their name is that of one of the person's own notes (a quiet hint, no error). */
+  held: number
 }
 
 export type UserSharesState = {
@@ -55,12 +57,33 @@ export type UserSharesState = {
 
 /** `own`: this device uploaded that version (so a later live session must treat it as its user's text, not as the other side's). */
 type FileBase = { rel: string; revision: number; sha256: string; size: number; mtimeMs: number; own?: boolean }
-type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string }
+/** One key for a file name: Unicode form and case folded away (as the importer's `fold`), so "x.pdf", "X.pdf" and an NFD "Prüfung.pdf" are the same name. */
+const foldChar = (char: string) => {
+  // Upper case, then lower case, where the upper case is one character: dotless ı and long ſ fold to i and s, while ß and SS stay different (as on Windows).
+  const upper = char.toUpperCase()
+  return [...upper].length === 1 ? upper.toLowerCase() : char.toLowerCase()
+}
+const foldName = (value: string) => [...value.normalize('NFC')].map(foldChar).join('')
+
+/**
+ * `held`: files of the share that were not taken over because the owner has another note of that name; kept by id with
+ * the revision seen and the share-relative path, looked at again on every pull (the path may be free later).
+ */
+type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string; held?: Record<string, { revision: number; rel: string }>
+  /** Files written as a copy because their name was taken under another spelling: per file id the revision, the copy's path and the hash written. */
+  copies?: Record<string, { revision: number; path: string; sha256: string }>
+  /** The copy made of this device's own version when both sides changed a file: per file id the shared revision, the local hash copied and the copy's path. Not made again while the shared file cannot be written. */
+  kept?: Record<string, { revision: number; localSha: string; path: string }>
+}
 type PersistedShares = { v: 1; accountId: string; shares: Record<string, ShareLocal> }
 
 export type UserShareHooks = {
   onApplied?: (change: { written: string[]; removed: string[] }) => void
   isPathBusy?: (path: string) => boolean
+  /** The .fanote archive that holds the note the tree shows under `logicalPath` (decided by the tree entry, never by the name); null for a plain file. */
+  archiveOf?: (logicalPath: string) => string | null
+  /** Saves what is typed or drawn and packs the open working copies of these archives. Rejects when that did not work. */
+  prepareFiles?: (paths: string[]) => Promise<void>
   /** A share from somebody arrived and waits for a decision (or was accepted automatically). */
   onIncoming?: (share: UserShareView) => void
   /** A share this device had was revoked or left. */
@@ -111,17 +134,20 @@ const relIsSafe = (rel: string) => Boolean(rel) && rel.length <= 512 && !rel.inc
 
 const dirname = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-const stripNoteExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf)$/iu, '')
+const stripNoteExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf|fanote)$/iu, '')
 
-/** `Mathe.md` and `Mathe.famd` (ink companion) and `Mathe.pdf` belong to one note. */
+/**
+ * The files of one plain note: `Mathe.md` or `Mathe.pdf` with its ink companion `Mathe.famd`; a handwriting page
+ * (`Mathe.famd`) alone. `Mathe.md` and `Mathe.pdf` can be two different notes, so neither brings the other along.
+ */
 const noteFamily = (notePath: string) => {
-  const stem = stripNoteExtension(notePath)
-  return new Set([notePath, `${stem}.md`, `${stem}.famd`, `${stem}.pdf`])
+  if (/\.famd$/iu.test(notePath)) return new Set([notePath])
+  return new Set([notePath, `${stripNoteExtension(notePath)}.famd`])
 }
 
 /** What the editor needs to know to join a shared note live. */
 export type LiveNoteInfo = { shareId: string; rel: string; canWrite: boolean; role: 'owner' | 'recipient'; peer: string; username: string; deviceId: string }
-export type LiveOpenOutcome = { note: LiveNote } | { note: null; reason: 'unavailable' | 'offline' | 'denied' | 'idle' }
+export type LiveOpenOutcome = { note: LiveNote } | { note: null; reason: 'unavailable' | 'offline' | 'denied' | 'idle' | 'aborted' }
 
 type Opened = { view: UserShareView; keys: SyncKeys; title: ShareTitle | null; raw: UserShareIncoming | UserShareOutgoing }
 
@@ -503,6 +529,7 @@ export class UserShareManager {
       sourcePath: null,
       createdAt: raw.createdAt,
       problem: null,
+      held: Object.keys(this.persisted?.shares[raw.id]?.held ?? {}).length,
     }
     try {
       const shareKey = await unwrapShareKey(owner ? (raw as UserShareOutgoing).ownerKeyWrap : (raw as UserShareIncoming).keyWrap, identity.privateKey)
@@ -627,14 +654,37 @@ export class UserShareManager {
     return run.catch(() => undefined)
   }
 
-  private rootFor(entry: Opened): { dir: string; family: Set<string> | null } | null {
+  private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {
     if (entry.view.role === 'recipient') {
       const local = this.persisted?.shares[entry.view.id]
       return local?.localRoot ? { dir: local.localRoot, family: null } : null
     }
     const source = entry.view.sourcePath
     if (!source) return null
-    return entry.view.kind === 'folder' ? { dir: source, family: null } : { dir: dirname(source), family: noteFamily(source) }
+    if (entry.view.kind === 'folder') return { dir: source, family: null }
+    // A converted note is stored as its archive; the tree names it by the logical path. The archive is the note's one file:
+    // `X.pdf` or `X.md` next to it can be other notes and are not part of this share.
+    const archive = entry.title?.archivePath
+    if (archive) return { dir: dirname(archive), family: new Set([archive]), logical: new Set([source]) }
+    return { dir: dirname(source), family: noteFamily(source) }
+  }
+
+  /**
+   * True for a file of the share that is another note with the same name as the shared one: a share made by an older
+   * version also carried `X.pdf` next to `X.md`, and the owner's own `X.pdf` is a different note. Such a file is never
+   * written over the owner's one, never deleted there and never removed from the share when the owner deletes or renames
+   * hers; it stays in the share and on the friend's side. Everything else the friend puts into the share arrives as ever
+   * (conflict copies of the note in all their forms, the "typed aside" copies, new files).
+   */
+  private isOtherNote(entry: Opened, rel: string) {
+    const root = this.rootFor(entry)
+    if (!root?.family || rel.includes('/')) return false
+    const path = this.pathFor(root.dir, rel)
+    if (root.family.has(path) || root.logical?.has(path)) return false
+    if (!/\.(md|markdown|pdf|famd|fanote)$/iu.test(rel)) return false
+    const stem = (name: string) => foldName(stripNoteExtension(basename(name)))
+    const stems = new Set([...root.family, ...(root.logical ?? [])].map(stem))
+    return stems.has(stem(rel))
   }
 
   private listLocal(entry: Opened, scan: SyncScanEntry[], maxBytes: number, oversized: string[]): Map<string, SyncScanEntry> {
@@ -700,17 +750,33 @@ export class UserShareManager {
     const host = this.host!
     const local = this.localFor(entry.view.id)
     const page = await this.api.shareChanges(session, entry.view.id, local.cursor)
-    if (!page.entries.length) {
+    // Files held back earlier are looked at again every time: the path may be free now.
+    const heldAgain = Object.entries(local.held ?? {}).filter(([id]) => !page.entries.some((candidate) => candidate.id === id))
+    if (!page.entries.length && !heldAgain.length) {
       local.cursor = Math.max(local.cursor, page.rev)
       return
     }
     const scan = await host.scan()
     const byPath = new Map(scan.map((file) => [file.path, file]))
+    // Every name on disk under one key: a path that is taken under another spelling is taken.
+    const byFold = new Map<string, string[]>()
+    const track = (path: string) => { const key = foldName(path); byFold.set(key, [...(byFold.get(key) ?? []), path]) }
+    for (const file of scan) track(file.path)
+    const takenBy = (path: string) => byFold.get(foldName(path)) ?? []
     let deferred = false
-    for (const remote of page.entries) {
+    const pending = [
+      ...page.entries,
+      ...heldAgain.map(([id, held]) => ({ id, revision: held.revision, deleted: false, retry: held.rel })),
+    ] as Array<(typeof page.entries)[number] & { retry?: string }>
+    for (const remote of pending) {
       const base = local.files[remote.id]
       if (base && base.revision >= remote.revision) continue
+      if (remote.retry !== undefined && !base && takenBy(this.pathFor(dir, remote.retry)).length) continue
       if (remote.deleted) {
+        if (local.held?.[remote.id]) delete local.held[remote.id]
+        if (local.copies?.[remote.id]) delete local.copies[remote.id]
+        if (local.kept?.[remote.id]) delete local.kept[remote.id]
+        if (base && this.isOtherNote(entry, base.rel)) continue
         if (base) {
           const path = this.pathFor(dir, base.rel)
           const current = byPath.get(path)
@@ -731,9 +797,21 @@ export class UserShareManager {
       }
       if (base && this.livePaths.has(`${entry.view.id}\n${this.pathFor(dir, base.rel)}`)) { deferred = true; continue }
       const download = await this.api.shareDownload(session, entry.view.id, remote.id)
-      if ('deleted' in download) continue
+      if ('deleted' in download) { delete local.held?.[remote.id]; delete local.copies?.[remote.id]; continue }
       const meta = await decryptMeta(entry.keys, remote.id, download.meta)
       if (!relIsSafe(meta.path) || (await fileIdFor(entry.keys, meta.path)) !== remote.id) continue
+      // The owner's own other note with the same name is not this share's: a friend's old copy never overwrites it
+      // (it stays in the share and on the friend's side, and is looked at again on every pull). A file with nothing of
+      // the owner's at its name, in any spelling, arrives.
+      const hold = () => { local.held = { ...(local.held ?? {}), [remote.id]: { revision: download.revision, rel: meta.path } } }
+      if (this.isOtherNote(entry, meta.path) && takenBy(this.pathFor(dir, meta.path)).length) {
+        hold()
+        continue
+      }
+      const copyRecord = local.copies?.[remote.id]
+      // A copy that was written for exactly this revision is not written again (a page that is read again, another file of
+      // the page that waits).
+      if (copyRecord && copyRecord.revision >= download.revision && !(local.files[remote.id])) continue
       const plain = await decryptBytes(entry.keys, remote.id, download.blob)
       if (await sha256Hex(plain) !== meta.sha256) throw new Error('Eine geteilte Datei ist beschädigt angekommen.')
       const path = this.pathFor(dir, meta.path)
@@ -741,42 +819,91 @@ export class UserShareManager {
       // A note that is open for live editing is the live state's to write: the shared file will
       // match it once the session ends, and a pull now would only produce a conflict copy.
       if (this.livePaths.has(`${entry.view.id}\n${path}`)) { deferred = true; continue }
+      const mtime = meta.mtimeMs || (this.hooks.now?.() ?? Date.now())
+      // A file that cannot be written (a name the system refuses, a full disk) does not stop the others: it is kept as held
+      // (shown quietly in the share list) and tried again on the next pull.
+      const tryWrite = async (target: string, bytes: Uint8Array, at: number) => {
+        try { return await host.write(target, bytes, at) } catch (error) {
+          console.warn('[shares] a shared file could not be written', error instanceof Error ? error.message : error)
+          return null
+        }
+      }
       const existing = byPath.get(path)
+      if (!existing && takenBy(path).length) {
+        // The name is taken under another spelling (case or Unicode form): never written over. What arrived becomes a
+        // conflict copy like any file both sides changed. One record per file: the same revision is not copied again, a
+        // newer one replaces the earlier copy only while that is exactly as written; a copy somebody worked on is left alone.
+        let target = ''
+        if (copyRecord && byPath.has(copyRecord.path) && !this.hooks.isPathBusy?.(copyRecord.path) && await this.hashOf(copyRecord.path).catch(() => '') === copyRecord.sha256) target = copyRecord.path
+        else target = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
+        const result = await tryWrite(target, plain, mtime)
+        if (!result) { hold(); continue }
+        if (!byPath.has(target)) track(target)
+        byPath.set(target, result)
+        written.push(target)
+        local.copies = { ...(local.copies ?? {}), [remote.id]: { revision: download.revision, path: target, sha256: meta.sha256 } }
+        delete local.held?.[remote.id]
+        continue
+      }
       if (existing) {
         // Never trust the scan's size and mtime here: it was taken before the downloads, and a save since then
         // would be replaced without a conflict copy.
         const currentHash = await this.hashOf(path)
         if (currentHash === meta.sha256) {
           local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: existing.size, mtimeMs: existing.mtimeMs }
+          delete local.held?.[remote.id]
+          delete local.copies?.[remote.id]
           continue
         }
         if (!base || currentHash !== base.sha256) {
           // Both sides changed it: the shared version takes the path, the local one is kept next to it.
-          const copy = this.conflictPath(path, byPath)
-          await host.write(copy, await host.read(path), existing.mtimeMs)
-          written.push(copy)
+          const made = local.kept?.[remote.id]
+          // A copy of exactly this local text was made before (the shared file could not be written then): once is enough, whatever
+          // shared revision it was made for. If it is gone or does not hold this text, the local text has no copy: write one again.
+          const copyHolds = made && byPath.has(made.path) && await this.hashOf(made.path).catch(() => '') === currentHash
+          if (!copyHolds) {
+            const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
+            const kept = await tryWrite(copy, await host.read(path), existing.mtimeMs)
+            if (!kept) { hold(); continue }
+            byPath.set(copy, existing)
+            track(copy)
+            written.push(copy)
+            local.kept = { ...(local.kept ?? {}), [remote.id]: { revision: download.revision, localSha: currentHash, path: copy } }
+          }
         }
       }
-      const result = await host.write(path, plain, meta.mtimeMs || (this.hooks.now?.() ?? Date.now()))
+      const result = await tryWrite(path, plain, mtime)
+      if (!result) { hold(); continue }
+      if (!byPath.has(path)) track(path)
       byPath.set(path, result)
       written.push(path)
       local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: result.size, mtimeMs: result.mtimeMs }
+      // Only now, with the file written and recorded, is it no longer held.
+      delete local.held?.[remote.id]
+      delete local.copies?.[remote.id]
+      delete local.kept?.[remote.id]
     }
     if (!deferred) local.cursor = Math.max(local.cursor, page.rev)
+    this.showHeld(entry.view.id, Object.keys(local.held ?? {}).length)
+  }
+
+  private showHeld(id: string, count: number) {
+    const entry = this.opened.get(id)
+    if (entry && (entry.view.held ?? 0) !== count) this.patchView(id, { held: count })
   }
 
   private pathFor(dir: string, rel: string) {
     return dir ? `${dir}/${rel}` : rel
   }
 
-  private conflictPath(path: string, existing: Map<string, SyncScanEntry>) {
+  private conflictPath(path: string, existing: Map<string, SyncScanEntry>, taken: (path: string) => boolean = () => false) {
     const dot = path.lastIndexOf('.')
     const hasExtension = dot > path.lastIndexOf('/') + 1
     const stem = hasExtension ? path.slice(0, dot) : path
     const extension = hasExtension ? path.slice(dot) : ''
     const stamp = new Date(this.hooks.now?.() ?? Date.now()).toISOString().slice(0, 16).replace('T', ' ').replace(':', '-')
     let candidate = `${stem} (Konflikt ${stamp})${extension}`
-    for (let index = 2; existing.has(candidate); index += 1) candidate = `${stem} (Konflikt ${stamp} ${index})${extension}`
+    for (let index = 2; existing.has(candidate) || taken(candidate); index += 1) candidate = `${stem} (Konflikt ${stamp} ${index})${extension}`
     return candidate
   }
 
@@ -794,6 +921,7 @@ export class UserShareManager {
     const oversized: string[] = []
     const files = this.listLocal(entry, scan, maxBytes, oversized)
     let conflicted = false
+    const copyHashes = new Map(Object.values(local.copies ?? {}).map((copy) => [copy.path, copy.sha256]))
     for (const [rel, file] of files) {
       if (stale()) return false
       const fileId = await fileIdFor(entry.keys, rel)
@@ -803,6 +931,9 @@ export class UserShareManager {
       if (this.hooks.isPathBusy?.(path)) continue
       const bytes = await host.read(path)
       const sha = await sha256Hex(bytes)
+      // A copy this device wrote for a file whose name was taken under another spelling is not its own file until somebody
+      // changes it: it is not sent back (the owner would get a duplicate of their own).
+      if (copyHashes.get(path) === sha) continue
       if (base && base.sha256 === sha) {
         local.files[fileId] = { ...base, size: file.size, mtimeMs: file.mtimeMs }
         continue
@@ -838,7 +969,10 @@ export class UserShareManager {
     const onDisk = new Set(scan.map((file) => file.path))
     // A legacy note that a .fanote archive replaced here is not gone for the share: shares stay in the legacy format
     // (docs/FANOTE_FORMAT.md 9), so removing it would delete the note on the other side.
-    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk))
+    // A linked folder or drive that is not reachable right now has no files in the scan: that is not a delete.
+    const offline = await (this.host!.unavailable?.() ?? Promise.resolve([] as string[])).catch(() => ['']) 
+    const unreachable = (path: string) => offline.some((folder) => folder === '' || path === folder || path.startsWith(`${folder}/`))
+    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk) && !this.isOtherNote(entry, base.rel) && !unreachable(this.pathFor(dir, base.rel)))
     // Only while other files of the share are still found: a share whose whole source is gone looks the same when the
     // last file was deleted and when the note or folder was renamed, moved or its drive unmounted. A rename is not
     // told apart here, so the recipients keep their copy instead of losing it (nothing is lost; a deleted last
@@ -888,7 +1022,7 @@ export class UserShareManager {
     if (!root) return null
     const prefix = root.dir ? `${root.dir}/` : ''
     if (prefix && !path.startsWith(prefix)) return null
-    if (root.family && !root.family.has(path)) return null
+    if (root.family && !root.family.has(path) && !root.logical?.has(path)) return null
     const rel = path.slice(prefix.length)
     return relIsSafe(rel) ? rel : null
   }
@@ -907,15 +1041,41 @@ export class UserShareManager {
     return null
   }
 
-  /** True when the file changed on this device since it was last synced with the share. */
+  /** The archive's path inside the share: the note's folder in the share plus the archive's own name. */
+  private archiveRel(archive: string, info: LiveNoteInfo) {
+    const cut = info.rel.lastIndexOf('/')
+    return `${cut >= 0 ? info.rel.slice(0, cut + 1) : ''}${basename(archive)}`
+  }
+
+  /**
+   * True when the note changed on this device since it was last synced with the share. A note stored as an archive
+   * (the tree names it `X.md`, the share holds `X.fanote`) is judged by its archive, but only once what is typed or
+   * drawn is saved and packed: an archive that still equals its synced state while the editor holds newer text is an
+   * edit made here, never "unchanged" (a live session or a pull would then replace the text).
+   */
   async isLocallyModified(path: string, info: LiveNoteInfo) {
     const local = this.persisted?.shares[info.shareId]
     const entry = this.opened.get(info.shareId)
     if (!local || !entry || !this.host) return true
-    const fileId = await fileIdFor(entry.keys, info.rel)
-    const base = local.files[fileId]
+    const archive = this.hooks.archiveOf?.(path) ?? null
+    if (archive && !/\.fanote$/iu.test(archive)) return true
+    if (archive) {
+      const base = local.files[await fileIdFor(entry.keys, this.archiveRel(archive, info))]
+      if (!base) return true
+      try {
+        if (this.hooks.prepareFiles) await this.hooks.prepareFiles([archive])
+        else if (this.hooks.isPathBusy?.(archive)) return true
+        if (this.hooks.isPathBusy?.(archive)) return true
+        return await this.hashOf(archive) !== base.sha256
+      } catch {
+        return true
+      }
+    }
+    const base = local.files[await fileIdFor(entry.keys, info.rel)]
     if (!base) return true
     try {
+      // Typed text that is not saved yet is an edit too: the file is brought up to date before it is compared.
+      if (this.hooks.prepareFiles) await this.hooks.prepareFiles([path])
       return base.own === true || await this.hashOf(path) !== base.sha256
     } catch {
       return true
@@ -934,15 +1094,31 @@ export class UserShareManager {
    * Joins a shared note for live editing. `localText` is the note's text as the editor has it. Resolves with the live
    * note (text, ink, presence) or the reason it is not available, in which case the note stays a plain synced file.
    */
-  async openLive(path: string, localText: string): Promise<LiveOpenOutcome> {
+  /**
+   * `read(path)` returns the text of exactly that note, or null when it is not known (the note is not open any more, it was
+   * renamed). It is read as late as possible, after the file is saved and packed. `signal` says the join was given up.
+   * A join that is given up (aborted, the note renamed or converted meanwhile, its text unknown) writes nothing to the room,
+   * the outbox, the cache or the file, and ends with reason 'aborted': the caller joins again.
+   */
+  async openLive(path: string, read: (path: string) => string | null, signal?: AbortSignal): Promise<LiveOpenOutcome> {
     const info = this.liveInfoFor(path)
     const session = this.session
     const entry = info ? this.opened.get(info.shareId) : null
     if (!info || !session || !entry || !this.host) return { note: null, reason: 'unavailable' }
     const host = this.host
+    const archiveAtStart = this.hooks.archiveOf?.(path) ?? null
+    // The join is no longer wanted: asked after every wait and before anything is written.
+    const gaveUp = () => {
+      if (signal?.aborted) return true
+      const now = this.liveInfoFor(path)
+      if (!now || now.shareId !== info.shareId || now.rel !== info.rel) return true
+      return (this.hooks.archiveOf?.(path) ?? null) !== archiveAtStart
+    }
+    const aborted: LiveOpenOutcome = { note: null, reason: 'aborted' }
     const perShare = (await fileIdFor(entry.keys, `live:${info.rel}`)).slice(0, 32)
     const room = await this.ensureRoom(session, entry, info, perShare, path)
     if (!room) return { note: null, reason: 'idle' }
+    if (gaveUp()) return aborted
     const channelId = room.room
     const vaultId = await host.vaultId()
     const storeId = await sha256Hex(new TextEncoder().encode(`live:${vaultId}:${info.shareId}:${channelId}`))
@@ -966,14 +1142,24 @@ export class UserShareManager {
       fetch: (since) => this.api.liveFetch(this.requireSession(), info.shareId, channelId, since),
     }
     const { openLiveNote } = await import('../collab/liveNotes')
-    const modified = await this.isLocallyModified(path, info)
-    const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, localText, modified)
+    const before = read(path)
+    if (before === null || gaveUp()) return aborted
+    const wasModified = await this.isLocallyModified(path, info)
+    if (gaveUp()) return aborted
+    // Read after the file was saved and packed: what was typed meanwhile is part of the text and counts as an edit made here.
+    const text = read(path)
+    if (text === null) return aborted
+    const modified = wasModified || text !== before
+    const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, text, modified, () => gaveUp() || read(path) === null)
     if (!outcome.note) return outcome
     const { note } = outcome
+    note.path = path
+    if (gaveUp()) { await note.close(); return aborted }
     const channels = this.liveChannels.get(info.shareId) ?? new Set<LiveChannel>()
     channels.add(note.channel)
     this.liveChannels.set(info.shareId, channels)
-    const guarded = [...noteFamily(path)].map((member) => `${info.shareId}\n${member}`)
+    const archive = this.hooks.archiveOf?.(path) ?? null
+    const guarded = [...noteFamily(path), ...(archive ? [archive] : [])].map((member) => `${info.shareId}\n${member}`)
     for (const guard of guarded) this.livePaths.set(guard, (this.livePaths.get(guard) ?? 0) + 1)
     note.onClosed(() => {
       channels.delete(note.channel)
@@ -1091,7 +1277,7 @@ export class UserShareManager {
    * Shares a vault note or folder with a user. The files go up right away and appear on the other side at once.
    * `replaces`: an ended share (declined, left) that this one takes the place of.
    */
-  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string }) {
+  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string; /** The archive that holds the note (from the tree entry). */ archivePath?: string }) {
     const session = this.requireSession()
     const identity = this.identity
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
@@ -1106,7 +1292,7 @@ export class UserShareManager {
       permission: options.permission,
       keyWrap: await wrapShareKey(shareKey, recipient.publicKey),
       ownerKeyWrap: await wrapShareKey(shareKey, identity.publicKey),
-      nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path }),
+      nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path, ...(options.kind === 'note' && options.archivePath ? { archivePath: options.archivePath } : {}) }),
     })
     this.forgetRoots()
     shareKey.fill(0)
@@ -1173,7 +1359,7 @@ export class UserShareManager {
   firstNotePath(id: string): string | null {
     const local = this.persisted?.shares[id]
     if (!local?.localRoot) return null
-    const rels = Object.values(local.files).map((base) => base.rel).filter((rel) => /\.(md|markdown|famd)$/iu.test(rel)).sort((a, b) => Number(/\.famd$/iu.test(a)) - Number(/\.famd$/iu.test(b)) || a.localeCompare(b))
+    const rels = Object.values(local.files).map((base) => base.rel).filter((rel) => /\.(md|markdown|famd|fanote)$/iu.test(rel)).sort((a, b) => Number(/\.famd$/iu.test(a)) - Number(/\.famd$/iu.test(b)) || a.localeCompare(b))
     return rels.length ? this.pathFor(local.localRoot, rels[0]) : null
   }
 
@@ -1219,9 +1405,12 @@ export class UserShareManager {
     const paths: string[] = []
     for (const raw of [...listing.outgoing, ...listing.incoming]) {
       if (raw.role === 'owner') {
-        const { sourcePath } = (await this.open(raw)).view
+        const opened = await this.open(raw)
+        const { sourcePath } = opened.view
         if (!sourcePath) return null
         paths.push(sourcePath)
+        // A shared note that is a converted one keeps its logical path above and is known by its archive as well.
+        if (opened.title?.archivePath) paths.push(opened.title.archivePath)
       } else {
         // Not stored here yet: it will be under "Mit mir geteilt", which is never imported.
         const localRoot = this.persisted?.shares[raw.id]?.localRoot

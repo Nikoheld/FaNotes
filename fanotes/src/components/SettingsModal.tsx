@@ -90,6 +90,7 @@ import { InkPersonalizationCard } from './InkPersonalizationCard'
 import {
   createFetchSharePort,
   loadShareEntries,
+  shareScopeNodes,
   parseShareDirectory,
   rebaseShareDirectory,
   publishShare,
@@ -772,7 +773,7 @@ export function SettingsModal({
     setShareNotice(null)
     const shareBase = parseShareDirectory(settings.shareRecent)
     try {
-      const entries = await loadShareEntries(await window.fanotes.getTree(), (path) => window.fanotes.readFile(path), (path) => (
+      const entries = await loadShareEntries(shareScopeNodes(await window.fanotes.getTree(), sharePath), (path) => window.fanotes.readFile(path), (path) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
       ), {
         fontSize: settings.editorFontSize,

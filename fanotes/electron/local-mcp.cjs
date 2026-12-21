@@ -193,6 +193,8 @@ const PROMPTS = [
 const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
 const rpcResult = (id, result) => ({ jsonrpc: '2.0', id, result })
 
+const UNFINISHED = 'FaNotes was closed while it was inserting a note into another one. Open FaNotes once so it can put that note right, then try again.'
+
 const textResult = (value, isError = false) => {
   let text = typeof value === 'string' ? value : JSON.stringify(value)
   if (text.length > MAX_RESULT_CHARS) {
@@ -259,7 +261,7 @@ const createLocalMcpServer = ({
 
   const current = async () => {
     const ctx = await context()
-    if (!ctx?.enabled) return { ctx, vault: null }
+    if (!ctx?.enabled || ctx.unfinished) return { ctx, vault: null }
     const key = `${ctx.vaultPath}\0${(ctx.excludedFolders ?? []).join('\n')}`
     if (!state.vault || state.key !== key) {
       state.vault = createVault({ root: ctx.vaultPath, excluded: ctx.excludedFolders ?? [] })
@@ -335,7 +337,7 @@ const createLocalMcpServer = ({
     }
     if (method === 'tools/call') {
       if (typeof params.name !== 'string') return rpcError(id, -32602, 'Missing tool name.')
-      if (!vault) return rpcResult(id, textResult('AI access is switched off in FaNotes. Turn it on under Settings > MCP Server.', true))
+      if (!vault) return rpcResult(id, textResult(ctx?.unfinished ? UNFINISHED : 'AI access is switched off in FaNotes. Turn it on under Settings > MCP Server.', true))
       const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {}
       const known = [...TOOLS, ...WRITE_TOOLS].some((tool) => tool.name === params.name)
       if (!known) return rpcError(id, -32602, `Unknown tool: ${params.name.slice(0, 60)}`)
@@ -368,7 +370,7 @@ const createLocalMcpServer = ({
       return rpcResult(id, { resourceTemplates: [{ uriTemplate: `${NOTE_URI}{+path}`, name: 'note', title: 'FaNotes note', description: 'A note by vault-relative path.', mimeType: 'text/markdown' }] })
     }
     if (method === 'resources/read') {
-      if (!vault) return rpcError(id, -32002, 'AI access is switched off in FaNotes.')
+      if (!vault) return rpcError(id, -32002, ctx?.unfinished ? UNFINISHED : 'AI access is switched off in FaNotes.')
       try {
         const rel = vault.cleanPath(pathFromUri(params.uri))
         const note = await vault.noteContent(rel)

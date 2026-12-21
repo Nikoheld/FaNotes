@@ -398,7 +398,10 @@ const lookup = async ({ auth, deps }) => {
   // harder than hits, so the endpoint cannot be used to enumerate accounts.
   if (!found || !found.userKey || found.id === auth.account.id) {
     rateLimit(`share:lookup-miss:${auth.account.id}`, 20, 60 * 60_000)
-    fail(404, 'Diesen FaNotes-Benutzernamen gibt es nicht.')
+    // Same status and text as ever (older apps show them). The code only says that this username exists but has not
+    // published its sharing key yet; it is the same fact a successful lookup would tell, and the miss limit applies.
+    const waiting = found && !found.userKey && found.id !== auth.account.id
+    fail(404, 'Diesen FaNotes-Benutzernamen gibt es nicht.', waiting ? { code: 'no-sharing-key' } : undefined)
   }
   // The .fanote state decides which file family the owner's app sends to this person (shareFormats).
   deps.sendJson(200, { username: found.username, publicKey: found.userKey.publicKey, formats: { fanote: fanoteState(found) } })

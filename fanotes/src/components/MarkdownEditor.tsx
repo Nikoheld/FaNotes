@@ -233,6 +233,8 @@ export type MarkdownEditorProps = {
   foldKey?: string
   /** A shared note open for live co-editing: the text, the others' cursors and a per-user undo come from it. */
   liveNote?: import('../lib/collab/liveNotes').LiveNote | null
+  /** Text typed while the note was being joined that this person may not add to the shared text: keep it as a copy. */
+  onLiveTypedAside?: (text: string, path: string) => void
   /** Vault path of the note: relative image paths resolve against its folder. */
   notePath?: string
   /** Follows a clicked link (web address or note link). Read once on mount; without it links stay inert. */
@@ -2002,6 +2004,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   onEditActivity,
   foldKey,
   liveNote = null,
+  onLiveTypedAside,
   notePath = '',
   onOpenLink,
   onHistoryStep,
@@ -2560,15 +2563,23 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   // A report the app got together with a newer one never comes back on its own.
   useLayoutEffect(() => { if (content === appTextRef.current) reportedRef.current.length = 0 })
 
+  const onLiveTypedAsideRef = useRef(onLiveTypedAside)
+  onLiveTypedAsideRef.current = onLiveTypedAside
   // Live co-editing: the editor takes the shared text over, then every edit and cursor goes through Yjs.
   useEffect(() => {
     const view = viewRef.current
     if (!view || !liveNote) return
+    // Only the note this editor shows: a live note of another path (the hook still holds the old one for a moment after a switch) is never bound.
+    if (notePath && liveNote.path !== null && liveNote.path !== notePath) return
     let cancelled = false
     void import('../lib/collab/liveEditor').then(({ liveEditorExtension }) => {
       if (cancelled || viewRef.current !== view) return
-      const shared = liveNote.ytext.toString()
+      if (notePath && liveNote.path !== null && liveNote.path !== notePath) return
       const current = view.state.doc.toString()
+      // Text typed after the note was handed the local text (a retry, the join itself) is not overwritten: it joins the shared text.
+      const late = liveNote.mergeLateTyping(current)
+      if (late && 'aside' in late) onLiveTypedAsideRef.current?.(late.aside, liveNote.path ?? notePath)
+      const shared = liveNote.ytext.toString()
       if (current !== shared) {
         // The shared text is the truth now; this is not an undo step. The editor reports it like any change,
         // so the app's copy and the autosave follow.

@@ -91,3 +91,20 @@ export const publicProfileNameFor = (account: AccountNameSource, settings: Usern
   const legacy = normalizeProfileName(settings.profileUsername ?? '')
   return legacy ? { name: legacy, viaAccount: false } : null
 }
+
+/**
+ * What a person typed to find someone to share with, reduced to the username it most likely means: surrounding and
+ * inner spaces and invisible characters go, full-width and other look-alike characters are folded (NFKC, typographic
+ * dashes), a leading "@" and a pasted profile link (".../user/<name>") are accepted. An e-mail address is not a
+ * username: `email` is true then and `name` is empty (the lookup never answers for e-mail addresses).
+ */
+export const shareLookupName = (raw: string): { name: string; email: boolean } => {
+  let text = String(raw ?? '').normalize('NFKC').replace(/[\u200b-\u200f\u2060\ufeff]/gu, '').replace(/[\u2010-\u2015\u2212]/gu, '-').trim()
+  const link = /^(?:https?:\/\/)?[^\s/]+\/user\/([^\s/?#]+)/iu.exec(text)
+  if (link) {
+    try { text = decodeURIComponent(link[1]) } catch { text = link[1] }
+  }
+  text = text.replace(/\s+/gu, '').replace(/^@+/u, '').replace(/[.,;:!?]+$/u, '')
+  if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(text)) return { name: '', email: true }
+  return { name: text, email: false }
+}
