@@ -132,7 +132,9 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
         val strokes = runCatching { ch.fasrv.fanotes.famd.readFamdForEdit(famdText.toByteArray(), "", null).document.strokes }.getOrNull() ?: return stored
         val handwriting = ch.fasrv.fanotes.recognition.handwritingStrokes(strokes)
         if (handwriting.isEmpty()) return stored
-        return ch.fasrv.fanotes.recognition.searchableTranscript(stored, graph.inkReadings.read(ch.fasrv.fanotes.recognition.inkReadingKey(handwriting)))
+        // A page this reader has not read yet still has the reading of an older one.
+        val reading = (ch.fasrv.fanotes.recognition.SEARCH_READER_VERSION downTo 1).firstNotNullOfOrNull { graph.inkReadings.read(ch.fasrv.fanotes.recognition.inkReadingKey(handwriting, it)) }
+        return ch.fasrv.fanotes.recognition.searchableTranscript(stored, reading)
     }
 
     fun search(query: String, cancelled: () -> Boolean = { false }): List<SearchHit> {

@@ -86,18 +86,28 @@ const createInkReadings = ({ directory, maxEntries = MAX_ENTRIES, maxBytes = MAX
   }
 
   const has = async (key) => { await list(); return known.has(key) }
-  /** The reading of exactly this ink (`text`, null when there is none) and the name of the ink (`key`, null for a page without handwriting). */
+  /** Which readings there are: `{ has(key) }`, always as of now. */
+  const keys = async () => { await list(); return { has: (key) => known.has(key) } }
+  /**
+   * `text`: the reading of exactly this ink, by an older reader when this one has not read it yet (null: none).
+   * `missing`: the name of the ink when this reader still has to read it.
+   */
   const read = async (strokes) => {
     await list()
-    if (!handwriting(strokes).length) return { key: null, text: null }
-    const key = inkReadingKey(strokes)
-    if (!known.has(key)) return { key, text: null }
-    try {
-      return { key, text: (await fsp.readFile(fileOf(key), 'utf8')).slice(0, MAX_READING_CHARS) }
-    } catch {
-      await forget(key)
-      return { key, text: null }
+    if (!handwriting(strokes).length) return { missing: null, text: null }
+    let missing = null
+    for (let version = SEARCH_READER_VERSION; version > 0; version -= 1) {
+      const key = inkReadingKey(strokes, version)
+      if (known.has(key)) {
+        try {
+          return { missing, text: (await fsp.readFile(fileOf(key), 'utf8')).slice(0, MAX_READING_CHARS) }
+        } catch {
+          await forget(key)
+        }
+      }
+      missing ??= key
     }
+    return { missing, text: null }
   }
   const save = async (key, text) => {
     if (typeof key !== 'string' || !KEY.test(key) || typeof text !== 'string') throw new Error('Ungültige Lesung.')
@@ -114,7 +124,7 @@ const createInkReadings = ({ directory, maxEntries = MAX_ENTRIES, maxBytes = MAX
     bytes += size
     while (known.size > 1 && (known.size > maxEntries || bytes > maxBytes)) await forget(known.keys().next().value)
   }
-  return { has, read, save, stats: async () => { await list(); return { entries: known.size, bytes } } }
+  return { has, keys, read, save, stats: async () => { await list(); return { entries: known.size, bytes } } }
 }
 
 module.exports = { SEARCH_READER_VERSION, createInkReadings, inkReadingKey, searchableTranscript }

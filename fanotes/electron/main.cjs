@@ -4116,8 +4116,8 @@ const inkReadings = () => {
 const inkSearchText = async (ink) => {
   const stored = typeof ink?.searchTranscript === 'string' ? ink.searchTranscript.slice(0, 500_000) : ''
   if (!Array.isArray(ink?.strokes) || !ink.strokes.length) return { transcript: stored, inkKey: null }
-  const { key, text } = await inkReadings().read(ink.strokes).catch(() => ({ key: null, text: null }))
-  return { transcript: inkReadingsModule.searchableTranscript(stored, text), inkKey: text === null ? key : null }
+  const { missing, text } = await inkReadings().read(ink.strokes).catch(() => ({ missing: null, text: null }))
+  return { transcript: inkReadingsModule.searchableTranscript(stored, text), inkKey: missing }
 }
 let vaultSearchIndex = null
 let vaultSearchIndexRoot = null
@@ -4146,6 +4146,7 @@ function getVaultSearchIndex(root) {
     companionPath: (relativePath) => (path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' ? null : companionNotePath(relativePath, '.famd')),
     titleOf: (file) => splitName(path.basename(file.absolutePath)).stem,
     readNote: (file) => readSearchableNote(file),
+    listReadings: () => inkReadings().keys(),
     listPdfSidecars: async () => {
       const byName = new Map()
       const directory = path.join(root, INTERNAL_VAULT_DIRECTORY, 'pdf-ocr')
@@ -6927,7 +6928,7 @@ function registerIpcHandlers() {
   handle(IPC.hasInkReading, async (_event, key) => inkReadings().has(key))
   handle(IPC.saveInkReading, async (_event, key, text) => {
     await inkReadings().save(key, text)
-    vaultSearchIndex?.readingSaved(key)
+    vaultSearchIndex?.markDirty()
   })
 
   handle(IPC.readFamdInk, async (_event, relativePath) => {

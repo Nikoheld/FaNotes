@@ -40,7 +40,8 @@ try {
   assert.equal((await readings.read(strokes)).text, null)
   await readings.save(cases.key.expected, '0.2500\tHallo')
   assert.equal((await readings.read(strokes)).text, '0.2500\tHallo')
-  assert.deepEqual(await readings.read([{ purpose: 'art', points: [{ x: 0, y: 0 }] }]), { key: null, text: null })
+  assert.deepEqual(await readings.read([{ purpose: 'art', points: [{ x: 0, y: 0 }] }]), { missing: null, text: null })
+  assert.equal((await readings.read(strokes)).missing, null)
   const moved = structuredClone(strokes)
   moved[0].points[0].x += 0.001
   assert.equal((await readings.read(moved)).text, null, 'changed ink has no reading')

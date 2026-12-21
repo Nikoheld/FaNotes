@@ -111,6 +111,8 @@ const run = async () => {
   // This device read the ink of one note: only that note is read again, and its hit names the place on the page.
   let transcript = '0.1000\talt'
   const inky = { ...deps(), persistPath: null }
+  const readings = new Set()
+  inky.listReadings = async () => readings
   const plain = inky.readNote
   inky.readNote = async (file) => ({ ...await plain(file), ...(file.relativePath === 'a/Zeit.md' ? { inkTranscript: transcript, inkKey: transcript.includes('Fluss') ? null : 'k1' } : {}) })
   const read = createVaultSearchIndex(inky)
@@ -118,9 +120,11 @@ const run = async () => {
   assert.deepEqual(await read.search('fluss'), [])
   const before = read.stats().indexReads
   transcript = '0.4000\tDer Fluss ist lang'
-  read.readingSaved('other')
+  readings.add('other')
+  read.markDirty()
   assert.deepEqual(await read.search('fluss'), [], 'a reading of other ink changes nothing')
-  read.readingSaved('k1')
+  readings.add('k1')
+  read.markDirty()
   const [hit] = await read.search('fluss')
   assert.deepEqual([hit.relativePath, hit.inkAnchor], ['a/Zeit.md', { y: 0.4 }])
   assert.equal(read.stats().indexReads - before, 1)
