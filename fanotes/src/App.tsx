@@ -405,6 +405,7 @@ import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
 import { pruneTreePath, treeHasPath } from './lib/treePrune'
+import { certainlyGone, trashLeftover } from './lib/goneEntry'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSearchQuery } from './lib/noteTags'
@@ -4718,9 +4719,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (createdPath) {
         const leftover = createdPath
         // The delete goes to the server only when the entry is certainly gone (an unreachable drive may still hold it).
-        const trashed = await window.fanotes.trashEntry(leftover).then(() => true, () => false)
-        const gone = trashed || await window.fanotes.entryMissing(leftover).catch(() => false)
-        if (gone && session === vaultSessionGenerationRef.current) syncEngine.markDeleted(leftover)
+        if (await trashLeftover(leftover, window.fanotes, () => session === vaultSessionGenerationRef.current)) syncEngine.markDeleted(leftover)
       }
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Notiz konnte nicht dupliziert werden.', 'error')
@@ -6247,9 +6246,7 @@ export default function App({ startupBootstrap }: AppProps) {
           if (!listed || session !== vaultSessionGenerationRef.current || treeHasPath(listed, path)) return
           // A folder on a drive that is gone is simply missing from the listing. Only the main process can tell a file that is
           // certainly gone from one that is out of reach; in doubt the row stays, nothing is deleted on the server, the error stands.
-          if (!(await window.fanotes.entryMissing(path).catch(() => false))) return
-          // The vault may have changed while main answered: a delete is never recorded for another vault.
-          if (session !== vaultSessionGenerationRef.current) return
+          if (!(await certainlyGone(path, window.fanotes.entryMissing, () => session === vaultSessionGenerationRef.current))) return
           syncEngine.markDeleted(syncPath)
           setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
           setActivePath((current) => (current && (current === path || current.startsWith(`${path}/`)) ? null : current))

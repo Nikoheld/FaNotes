@@ -903,6 +903,7 @@ const { readFastTreeDirectory, readTreeDirectory } = createTreeReader({
   mergeTreeEntries,
   mapFanoteTreeEntries,
   maxDepth: MAX_TREE_DEPTH,
+  onLinkedListing: (place, entries) => rememberLinkedPlace(place, entries),
 })
 const LEGACY_WELCOME_NOTE = `# Willkommen bei FaNotes
 
@@ -1032,6 +1033,8 @@ let validatedVaultGeneration = -1
 let validatedVaultAt = 0
 // Device and inode of the vault root, read when the vault was opened: a mount point that is empty because its drive went away has another one.
 let vaultRootIdentity = null
+// Device and inode of every linked folder place, taken from a listing that showed something there (entryCertainlyMissing).
+const linkedPlaceIdentities = new Map()
 let welcomeNoteUpgradeGeneration = -1
 let currentSettings = { ...DEFAULT_SETTINGS }
 
@@ -1507,6 +1510,7 @@ function setCurrentVaultPath(nextVaultPath) {
     if (app.isReady()) setImmediate(() => { void applyOsSearch() })
   }
   currentVaultPath = nextVaultPath
+  linkedPlaceIdentities.clear()
   // Every opening of a vault (also the same path again) records its identity anew, and only from a folder that holds
   // something: an empty mount point at start records nothing, so nothing is ever called "certainly missing" there.
   vaultRootIdentity = null
@@ -2506,45 +2510,59 @@ function rememberFolderLocationMap(vault, map) {
   folderLocationStore = store
 }
 
-/**
- * Whether an entry that could not be found is CERTAINLY gone, not just out of reach: the vault root is the very folder
- * that was opened (not an empty mount point where a drive used to be), and the folder holding the entry, with every linked
- * place above it, answers. Never trusts the root lease. When in doubt: false (keep the row, no sync delete, show the error).
- */
-/** Records device and inode of the open vault root, but only from a folder that holds something (see setCurrentVaultPath). */
+/** Hidden files do not count: FaNotes itself writes `.fanotes` and others leave `.Trash` or `.DS_Store` in an empty mount point. */
+function showsEntries(names) {
+  return names.some((name) => !name.startsWith('.'))
+}
+
+/** `device:inode` of a folder that shows something; null for an empty or unreadable one, or no folder at all. */
+async function folderIdentity(directory, stat = fsp.lstat) {
+  try {
+    const info = await stat(directory, { bigint: true })
+    if (!info.isDirectory() || !showsEntries(await fsp.readdir(directory))) return null
+    return `${info.dev}:${info.ino}`
+  } catch { return null }
+}
+
+/** Records the identity of the open vault root, but only from a folder that holds something (see setCurrentVaultPath). */
 async function recordVaultRootIdentity() {
   const generation = currentVaultGeneration
   const opened = currentVaultPath
   if (!opened) return
-  try {
-    const info = await fsp.stat(opened, { bigint: true })
-    const names = await fsp.readdir(opened)
-    if (generation === currentVaultGeneration && currentVaultPath === opened && !vaultRootIdentity && names.length > 0) vaultRootIdentity = `${info.dev}:${info.ino}`
-  } catch { /* unreadable: no identity, nothing counts as missing */ }
+  const identity = await folderIdentity(opened, fsp.stat)
+  if (identity && generation === currentVaultGeneration && currentVaultPath === opened && !vaultRootIdentity) vaultRootIdentity = identity
 }
 
+/** Called by the tree listing with what it just read in a linked folder's place: the drive is there at this moment. */
+async function rememberLinkedPlace(place, entries) {
+  if (linkedPlaceIdentities.has(place) || !showsEntries(entries.map((entry) => entry.name))) return
+  const generation = currentVaultGeneration
+  const identity = await folderIdentity(place)
+  if (identity && generation === currentVaultGeneration) linkedPlaceIdentities.set(place, identity)
+}
+
+/**
+ * Whether an entry that could not be found is CERTAINLY gone, not just out of reach: the vault root is the very folder
+ * that was opened (not an empty mount point where a drive used to be), every linked place above the entry is the very
+ * folder that was listed, and the folder holding the entry answers. Never trusts the root lease.
+ * When in doubt: false (keep the row, no sync delete, show the error). The price is a dead row in a folder that really
+ * became empty, the safe side.
+ */
 async function entryCertainlyMissing(logical) {
   if (!currentVaultPath) return false
   if (!vaultRootIdentity) await recordVaultRootIdentity()
-  if (!vaultRootIdentity) return false
-  // A folder that lists nothing at all (an empty mount point where a drive used to be) is out of reach, not "certainly
-  // empty": the price is a dead row in a folder that really became empty, the safe side.
-  const listsEntries = (directory) => fsp.readdir(directory).then((names) => names.length > 0, () => false)
+  if (!vaultRootIdentity || await folderIdentity(currentVaultPath, fsp.stat) !== vaultRootIdentity) return false
   let root
-  try {
-    const info = await fsp.stat(currentVaultPath, { bigint: true })
-    if (!info.isDirectory() || `${info.dev}:${info.ino}` !== vaultRootIdentity) return false
-    root = await assertCurrentVaultRoot()
-    if (!(await listsEntries(root))) return false
-  } catch { return false }
+  try { root = await assertCurrentVaultRoot() } catch { return false }
   const map = folderLocationMap(root)
   const segments = String(logical).split('/').filter(Boolean)
   if (!segments.length) return false
   for (let depth = 1; depth < segments.length; depth += 1) {
     const places = folderLocations.exactPaths(map, segments.slice(0, depth).join('/'))
     for (const place of places || []) {
-      if (!(await fsp.lstat(place).then((info) => info.isDirectory(), () => false))) return false
-      if (!(await listsEntries(place))) return false
+      // The mount point a drive leaves behind is another folder than the one listed, whatever was written into it since.
+      const listed = linkedPlaceIdentities.get(place)
+      if (!listed || await folderIdentity(place) !== listed) return false
     }
   }
   const parent = segments.slice(0, -1).join('/')

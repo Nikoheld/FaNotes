@@ -323,6 +323,53 @@ class NoteTrashTest {
     }
 
     @Test
+    fun aNoteWhoseTrashWasKilledBeforeItsHandwritingMovedComesBackBesideIt() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-split"))
+        val path = noteWithInk(NoteStore(directory), "Algebra")
+        assertTrue(directory.exists("Algebra.famd"))
+        var moves = 0
+        // The text moves, then the process dies: the .famd stays at its place.
+        val dying = object : VaultIo by directory {
+            override fun move(from: String, to: String) {
+                if (moves++ >= 1) throw java.io.IOException("Test: killed")
+                directory.move(from, to)
+            }
+        }
+        assertFailsWith<java.io.IOException> { NoteStore(dying).trashEntry(path, "split-1", "2026-12-21T10:00:00.000Z") }
+        assertFalse(directory.exists(path))
+        assertEquals(path, NoteStore(directory).restoreTrash("split-1"), "back beside its own handwriting, not as Algebra 2")
+        assertTrue(directory.exists("Algebra.famd"))
+        assertTrue(NoteStore(directory).listTrash().isEmpty())
+    }
+
+    @Test
+    fun aNewNoteOfTheSameNameStillKeepsTheOldOneApart() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-other"))
+        val path = noteWithInk(NoteStore(directory), "Algebra")
+        var moves = 0
+        val dying = object : VaultIo by directory {
+            override fun move(from: String, to: String) {
+                if (moves++ >= 1) throw java.io.IOException("Test: killed")
+                directory.move(from, to)
+            }
+        }
+        assertFailsWith<java.io.IOException> { NoteStore(dying).trashEntry(path, "other-1", "2026-12-21T10:00:00.000Z") }
+        // The handwriting left behind was replaced by another note's: another ink id.
+        directory.write("Algebra.famd", "<!-- fanotes-ink:another -->\n".encodeToByteArray())
+        assertEquals("Algebra 2.md", NoteStore(directory).restoreTrash("other-1"))
+    }
+
+    @Test
+    fun aNoteOnStorageThatIsNotThereCannotBeTrashed() {
+        // The drive is gone and an empty folder stays at its place: the trash fails, so no delete is ever recorded for sync.
+        val empty = NoteStore(DirectoryVault(Files.createTempDirectory("fanotes-trash-unplugged")))
+        for (path in listOf("Notiz.md", "Schule/Notiz.md", "Schule")) {
+            assertFailsWith<IllegalArgumentException> { empty.trashEntry(path, "gone-1", "2026-12-21T10:00:00.000Z") }
+        }
+        assertTrue(empty.listTrash().isEmpty())
+    }
+
+    @Test
     fun anEmptyFolderThatCannotGoBackStaysInTheTrash() {
         val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-empty"))
         val plain = NoteStore(directory)

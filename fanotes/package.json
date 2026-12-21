@@ -36,6 +36,7 @@
     "check:visual": "node scripts/check-visual-rendering.cjs",
     "check:daily-note-removed": "node scripts/check-daily-note-removed-electron.mjs",
     "check:trash-sidebar": "node scripts/check-trash-sidebar-electron.mjs",
+    "check:gone-entry": "node scripts/check-gone-entry.mjs",
     "check:trash-live": "node scripts/check-trash-live-electron.mjs",
     "check:trash-sync-live": "node scripts/check-trash-sync-live-electron.mjs",
     "check:trash-loose-ink": "node scripts/check-trash-loose-ink-electron.mjs",

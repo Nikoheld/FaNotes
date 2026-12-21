@@ -167,8 +167,12 @@ try {
   fs.renameSync(external, away)
   fs.mkdirSync(external)
   ok('entryMissing: a file in a linked folder whose mount point is empty is NOT missing', (await missing('Extern/Fern.md')) === false)
-  fs.rmdirSync(external)
+  // ...also when something has been written into that mount point since (a sync, another program): it is not the folder that was listed.
+  fs.writeFileSync(path.join(external, 'Später.md'), 'nur im leeren Einhängepunkt\n')
+  ok('entryMissing: a file in a linked folder whose mount point was written into is NOT missing', (await missing('Extern/Fern.md')) === false)
+  fs.rmSync(external, { recursive: true, force: true })
   fs.renameSync(away, external)
+  ok('entryMissing: with the drive back a removed file there is missing again', (await missing('Extern/Zweit.md')) === true)
   // The vault root itself on a mount that has gone: an empty folder at the same path (another device and inode).
   const vaultAway = `${profile.vault}-away`
   fs.renameSync(profile.vault, vaultAway)

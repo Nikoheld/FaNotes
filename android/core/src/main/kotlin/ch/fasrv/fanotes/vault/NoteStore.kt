@@ -1287,7 +1287,8 @@ class NoteStore(
         // An interrupted restore goes on where it was going: a new name would split the note (its text under one name, its
         // handwriting under another, both pointing at one ink asset). The target is written before the first move.
         val resume = readTrashRestoreTarget(io, id)
-        val restored = resume ?: restoredVaultPath(item.path, item.folder) { io.exists(it) }
+        val ownLeft = if (item.folder) emptyList() else companionsLeftBehind(item.path, bundle)
+        val restored = resume ?: restoredVaultPath(item.path, item.folder) { it !in ownLeft && io.exists(it) }
         if (resume == null) writeTrashMeta(io, item, restored)
         var leftBehind = false
         if (files.isEmpty()) {
@@ -1319,6 +1320,16 @@ class NoteStore(
         if (io.exists(bundle)) io.delete(bundle)
         writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
         return restored
+    }
+
+    /**
+     * The other files of a note that a killed trash never moved: still at their place and carrying the ink id of the
+     * trashed file. They do not take the old name away, so the note comes back beside its own handwriting.
+     */
+    private fun companionsLeftBehind(path: String, bundle: String): List<String> {
+        fun inkIdOf(file: String) = runCatching { io.read(file)?.decodeToString()?.let(::noteInkId) }.getOrNull()
+        val id = inkIdOf("$bundle/$path") ?: return emptyList()
+        return companionFiles(path).filter { !io.exists("$bundle/$it") && inkIdOf(it) == id }
     }
 
     fun purgeTrash(id: String) {
