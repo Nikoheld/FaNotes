@@ -535,28 +535,43 @@ try {
       let since = Date.now()
       await until(() => { const now = state(); if (now !== last) { last = now; since = Date.now() } return Date.now() - since > 4000 }, `${note} saved`, 40_000)
       const pictures = sheetIds()
+      const made = written(note)
       await openDialog(page)
       await page.locator('.insert-note-dialog input[type="search"]').fill(query)
       fs.writeFileSync(trigger, JSON.stringify({ name: file, during: records }))
       await page.keyboard.press('Enter')
       await until(() => app.exit !== null, 'the app was killed', 60_000)
-      ok(`${note}: killed in the middle, half of it is on the disk`, !fs.existsSync(trigger) && state() !== last)
+      // What the app noted before its first file. Its own save right before the insertion may have counted the visit.
+      const record = JSON.parse(fs.readFileSync(path.join(records, fs.readdirSync(records).find((name) => name.endsWith('.json'))), 'utf8'))
+      const noted = (when) => JSON.stringify(Object.fromEntries(noteFiles(note).map((name) => [name, record.files.find((entry) => path.basename(entry.target) === name)?.[when] ?? null])))
+      const half = JSON.parse(state())
+      const [first, second] = noteFiles(note)
+      ok(`${note}: killed in the middle, half of it is on the disk`, !fs.existsSync(trigger) && half[first] === JSON.parse(noted('after'))[first] && half[second] === JSON.parse(noted('before'))[second] && half[first] !== JSON.parse(noted('before'))[first])
+      ok(`${note}: what it goes back to is what was made in it`, JSON.parse(noted('before'))[first] === JSON.parse(last)[first] && written(note) === made, `${written(note)} / ${made}`.slice(0, 600))
       delete process.env.KILL_ON_WRITE
       if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options
+      // The note opens by itself and its visit is counted again soon, so the files are watched from the first moment.
+      const seen = []
+      const watch = setInterval(() => { const now = state(); if (now !== seen.at(-1)) seen.push(now) }, 20)
       app = launch(profile)
       await connectApp()
-      await until(() => state() === last, `${note} as before`, 20_000).catch(() => {})
-      ok(`${note}: the next start brings it back exactly as it was`, state() === last)
+      await until(() => seen.includes(noted('before')), `${note} as before`, 20_000).catch(() => {})
+      clearInterval(watch)
+      ok(`${note}: the next start brings it back byte for byte`, seen[1] === noted('before'), `${noted('before')} / ${seen.join(' ')}`)
+      ok(`${note}: what was made in it is there`, JSON.parse(state())[first] === JSON.parse(last)[first] && written(note) === made, `${written(note)} / ${made}`.slice(0, 600))
       await until(() => JSON.stringify(sheetIds()) === JSON.stringify(pictures), 'pictures cleared', 20_000).catch(() => {})
       ok(`${note}: no picture of the insertion stays behind`, JSON.stringify(sheetIds()) === JSON.stringify(pictures), sheetIds().join(' '))
       ok(`${note}: its record is gone`, fs.existsSync(records) && fs.readdirSync(records).length === 0)
     }
     const noteFiles = (note) => (note === 'Skript' ? ['Skript.pdf', 'Skript.famd'] : ['Leer.md', 'Leer.famd'])
+    /** Text boxes and the number of strokes of a note (the page's counters, time and width are the app's own). */
+    const written = (note) => { const { textFields = [], ink } = fs.existsSync(inVault(`${note}.famd`)) ? payload(`${note}.famd`) : {}; return JSON.stringify([textFields, ink?.strokes?.length ?? 0]) }
+    const strokes = fs.existsSync(inVault('Leer.famd')) ? payload('Leer.famd').ink?.strokes?.length ?? 0 : 0
     await killedWhile('Leer', 'fach/quelle', 'Leer.famd')
     await killedWhile('Skript', 'blatt', 'Skript.famd')
     await openFile(page, 'Leer')
     await insertNamed(page, 'fach/quelle')
-    ok('after that the same insertion works', text('Leer.md').includes('rot unterstrichen') && payload('Leer.famd').ink?.strokes.length === 2)
+    ok('after that the same insertion works', text('Leer.md').includes('rot unterstrichen') && payload('Leer.famd').ink?.strokes.length === strokes + 2, String(payload('Leer.famd').ink?.strokes?.length))
   })
 
   await section('dark', async () => {
