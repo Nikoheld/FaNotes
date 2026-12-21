@@ -43,7 +43,7 @@ const packed = async (check, what) => {
   console.log(`     ${what}: ${files ? 'in the archive' : 'not in the archive'} after ${((Date.now() - began) / 1000).toFixed(1)} s`)
   return files
 }
-/** A crash keeps only what is in the working copy. Measured 0.6 s after the pen is up; autosave waits 0.4 s of that. */
+/** A crash keeps only what is in the working copy. Measured 0.6 s. */
 const SAVED = 5_000
 const workingStrokes = (profile, text) => {
   let found = null

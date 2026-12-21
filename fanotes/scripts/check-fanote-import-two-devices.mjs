@@ -397,7 +397,8 @@ await test('a share list that is not loaded yet at the start: the import tries a
   put(A.root, 'X.md', 'geteilt\n')
   put(A.root, 'Y.md', 'meins\n')
   assert.equal((await A.importer.run()).waiting, 'shares')
-  for (let waited = 0; waited < 10_000 && !notes(A.root).includes('Y.fanote'); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50))
+  // The archive is there before the old file goes: only both together are the end.
+  for (let waited = 0; waited < 10_000 && !(has(A.root, 'Y.fanote') && !has(A.root, 'Y.md')); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50))
   assert.deepEqual(notes(A.root), ['X.md', 'Y.fanote'])
 })
 
