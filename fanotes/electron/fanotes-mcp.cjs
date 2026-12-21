@@ -9,7 +9,7 @@
 // note text.
 
 const { createLocalMcpServer } = require('./local-mcp.cjs')
-const { contextFromConfigFile, defaultUserDataDir, runStdio } = require('./local-mcp-transport.cjs')
+const { contextFromConfigFile, defaultUserDataDir, insertIsUnfinished, runStdio } = require('./local-mcp-transport.cjs')
 
 const optionValue = (argv, name) => {
   const index = argv.indexOf(name)
@@ -24,7 +24,10 @@ const runCli = async (argv = process.argv.slice(2)) => {
   const server = createLocalMcpServer({
     version,
     // Re-read per request so switching the setting in FaNotes applies at once.
-    context: () => contextFromConfigFile(userData),
+    context: async () => {
+      const context = contextFromConfigFile(userData)
+      return context.enabled ? { ...context, unfinished: await insertIsUnfinished(userData, context.vaultPath) } : context
+    },
     listChanged: true, // the stdio transport polls config.json and sends tools/list_changed
     log: (line) => { if (logging) process.stderr.write(`fanotes-mcp: ${line}\n`) },
   })

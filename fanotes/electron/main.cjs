@@ -1372,6 +1372,8 @@ function localMcpHost() {
   localMcpHostInstance ??= require('./local-mcp-host.cjs').createLocalMcpHost({
     userData: app.getPath('userData'),
     getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath }),
+    // The AI access never reads or writes half of an inserted note.
+    ready: async () => { await repairInterruptedInserts(); await pendingInserts.idle(3000) },
     packaged: app.isPackaged,
     execPath: process.execPath,
     appImage: process.env.APPIMAGE || '',
