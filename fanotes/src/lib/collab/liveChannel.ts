@@ -51,7 +51,7 @@ export type LiveChannelOptions = {
 
 export type LiveOpenResult =
   | { ok: true; text: string; /** The local file had changes the live state could not take over. Keep them as a copy. */ diverged: string | null }
-  | { ok: false; reason: 'offline' | 'denied' | 'idle' }
+  | { ok: false; reason: 'offline' | 'denied' | 'idle' | 'aborted' }
 
 /**
  * What of an edit the live state still lacks. `span` changes `baseText`, the cached state in `base`; `doc` holds that state
@@ -184,12 +184,17 @@ export class LiveChannel {
 
   // ── Opening ─────────────────────────────────────────────────────────────
 
+  /** The join was given up (see `open`): nothing of this open is saved or sent any more. */
+  private abandoned = false
+
   /**
    * Joins the note. `localText` is the note's text on this device and `localModified`
    * says whether the file changed here since it was last synced (so it may hold edits the
    * live state has not seen). Resolves when the document is ready to be bound to an editor.
+   * `giveUp` says the join is no longer wanted (the note was left, renamed or its text is unknown): it is asked after every
+   * wait and before anything is written to the room, the outbox or the cache. Then the open ends with reason 'aborted'.
    */
-  async open(localText: string, localModified: boolean): Promise<LiveOpenResult> {
+  async open(localText: string, localModified: boolean, giveUp?: () => boolean): Promise<LiveOpenResult> {
     if (this.opened) throw new Error('live channel opened twice')
     this.opened = true
     const store = this.options.store
@@ -221,6 +226,8 @@ export class LiveChannel {
       online = false
     }
 
+    if (giveUp?.()) return this.abandon()
+
     if (!online && !this.hadCache) {
       // Nothing to join and no history to build on: seeding here could duplicate the text once the
       // other side is reachable. The note stays a plain file until the connection is back.
@@ -239,6 +246,7 @@ export class LiveChannel {
     if (noHistory) {
       if (localText) this.doc.transact(() => { this.text.insert(0, localText) }, SEED_ORIGIN)
       if (online && this.options.canWrite) {
+        if (giveUp?.()) return this.abandon()
         const settled = await this.initServer()
         if (settled === 'lost') {
           // Somebody else started the session first. Join theirs from a clean document.
@@ -275,10 +283,18 @@ export class LiveChannel {
       }
     }
     if (diverged !== null && localText === this.text.toString()) diverged = null
+    if (giveUp?.()) return this.abandon()
     if (online && this.hadCache && this.serverEmptyAtOpen && this.options.canWrite) await this.initServer()
 
     this.afterOpen(online, rebuilt)
     return { ok: true, text: this.text.toString(), diverged }
+  }
+
+  /** The join was given up: whatever this open put into the document stays out of the room, the outbox and the cache. */
+  private abandon(): LiveOpenResult {
+    this.abandoned = true
+    this.outbox = null
+    return { ok: false, reason: 'aborted' }
   }
 
   private afterOpen(online: boolean, rebuilt = false) {
@@ -598,7 +614,7 @@ export class LiveChannel {
 
   private async saveNow() {
     const store = this.options.store
-    if (!store) return
+    if (!store || this.abandoned) return
     // Unacknowledged edits are saved too: an in-flight send may still fail, and a reopen must resend them.
     const pending = this.inFlight && this.outbox ? Y.mergeUpdates([this.inFlight, this.outbox]) : this.inFlight ?? this.outbox
     await store.save({ state: Y.encodeStateAsUpdate(this.doc), pending, seq: this.lastSeq }).catch(() => undefined)
@@ -609,7 +625,7 @@ export class LiveChannel {
   /** Leaves the note: tells the others, sends what is waiting, saves the cache. */
   async close() {
     if (this.closed) return
-    if (this.opened && this.status !== 'offline') {
+    if (this.opened && this.status !== 'offline' && !this.abandoned) {
       await this.sendPresence(true).catch(() => undefined)
       this.sending = false
       await this.flush().catch(() => undefined)

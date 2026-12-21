@@ -296,7 +296,13 @@ export const startSyncFront = async (site, directory) => {
   const sockets = new Set()
   const uploads = []
   let online = true
+  // An artificial delay for the live-note requests (joining a shared note), so a test hits that moment every time.
+  let liveDelayMs = 0
   const server = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (request, response) => {
+    if (liveDelayMs > 0 && /\/shares\/[^/]+\/live\/[^/?]+/u.test(request.url)) { const wait = liveDelayMs; setTimeout(() => forward(request, response), wait); return }
+    forward(request, response)
+  })
+  const forward = (request, response) => {
     const upstream = httpRequest({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers: request.headers }, (answer) => {
       if (['PUT', 'PATCH', 'POST'].includes(request.method) && /\/files\//u.test(request.url)) uploads.push({ at: Date.now(), status: answer.statusCode, bytes: Number(request.headers['content-length']) || 0, id: /\/files\/([^/?]+)/u.exec(request.url)[1], file: request.method === 'PUT' || request.url.endsWith('/complete') })
       response.writeHead(answer.statusCode, answer.headers)
@@ -306,7 +312,7 @@ export const startSyncFront = async (site, directory) => {
     upstream.on('error', () => response.destroy())
     response.on('close', () => upstream.destroy())
     request.pipe(upstream)
-  })
+  }
   server.on('connection', (socket) => {
     if (!online) { socket.destroy(); return }
     sockets.add(socket)
@@ -318,6 +324,7 @@ export const startSyncFront = async (site, directory) => {
   return {
     args: [`--host-resolver-rules=MAP ${SYNC_HOST} 127.0.0.1:${server.address().port}`, '--ignore-certificate-errors'],
     uploads,
+    setLiveDelay: (ms) => { liveDelayMs = ms },
     setOnline: (value) => { online = value; if (!value) for (const socket of [...sockets]) socket.destroy() },
     stop: () => new Promise((resolve) => { online = false; for (const socket of [...sockets]) socket.destroy(); server.close(resolve) }),
   }

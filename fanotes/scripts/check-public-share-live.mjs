@@ -149,7 +149,7 @@ try {
   ok('somebody else cannot join under the owner\'s name', taken?.name === 'ShareNameTakenError', String(taken))
 
   // 4. The owner types in the open editor (y-codemirror writes the live note): Anna's file follows within ~1 s.
-  const ownerOpen = await ownerLive.openLive(PATH, owner.files.get(PATH))
+  const ownerOpen = await ownerLive.openLive(PATH, () => owner.files.get(PATH))
   ok('the editor gets the live note', Boolean(ownerOpen.note))
   const ownerNote = ownerOpen.note
   const typedAt = Date.now()
@@ -234,9 +234,9 @@ try {
 
   // FC6: the editor's live note closes and the editor attaches to the next one: when it lets go, the module
   // writes the file again for the others' typing.
-  const opened = await liveA2.openLive('Mathe/Brüche.md', vaultA.files.get('Mathe/Brüche.md'))
+  const opened = await liveA2.openLive('Mathe/Brüche.md', () => vaultA.files.get('Mathe/Brüche.md'))
   await opened.note.close()
-  const reopened = await liveA2.openLive('Mathe/Brüche.md', vaultA.files.get('Mathe/Brüche.md'))
+  const reopened = await liveA2.openLive('Mathe/Brüche.md', () => vaultA.files.get('Mathe/Brüche.md'))
   ok('FC6: a new live note after the first closed', Boolean(reopened.note) && reopened.note !== opened.note)
   liveA2.release(reopened.note)
   const other = device('cccc')
