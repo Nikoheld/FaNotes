@@ -1,0 +1,60 @@
+// What the search knows about a handwritten page: corrected words win, the store answers only for the ink it was made from.
+// The cases in fixtures/page-reading-cases.json are also run by PageReadingTest.kt.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+
+const require = createRequire(import.meta.url)
+const here = path.dirname(fileURLToPath(import.meta.url))
+const store = require('../electron/ink-readings.cjs')
+const cases = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'page-reading-cases.json'), 'utf8'))
+const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
+const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'ink-readings-'))
+try {
+  const reading = await server.ssrLoadModule('/src/lib/pageReading.ts')
+  const margin = await server.ssrLoadModule('/src/lib/marginTranscript.ts')
+  const update = await server.ssrLoadModule('/src/lib/transcriptUpdate.ts')
+  const { inkReadingKey } = await server.ssrLoadModule('/src/lib/pageReadingKey.ts')
+  assert.equal(store.SEARCH_READER_VERSION, reading.SEARCH_READER_VERSION, 'the store and the reader have the same version')
+  for (const item of cases.merge) assert.equal(reading.mergeReadLines(item.existing, item.fresh, item.strokeYs), item.expected, item.name)
+  for (const item of cases.search) {
+    assert.equal(reading.searchableTranscript(item.stored, item.reading), item.expected, item.name)
+    assert.equal(store.searchableTranscript(item.stored, item.reading), item.expected, `${item.name} (main process)`)
+  }
+  for (const item of cases.margin) assert.equal(margin.replaceTranscriptWord(item.transcript, item.from, item.to, item.line), item.expected, item.name)
+  assert.equal(update.transcriptAfterConversion('0.10000\tMaus\n0.2000\talt', 'Neu', 'page'), '0.10000\tMaus\nNeu', 'a page conversion keeps the corrected line')
+
+  const strokes = cases.key.strokes.map((points) => ({ points: points.map(([x, y]) => ({ x, y })) }))
+  assert.equal(await inkReadingKey(strokes, 1), cases.key.expected)
+  assert.equal(store.inkReadingKey(strokes, 1), cases.key.expected)
+  assert.notEqual(store.inkReadingKey(strokes, 2), cases.key.expected, 'a newer reader does not find old readings')
+  // The grid of the note file: the same ink has the same key before and after a save, drawings do not count.
+  const saved = strokes.map((stroke) => ({ points: stroke.points.map(({ x, y }) => ({ x: Math.round(x * 65535) / 65535, y: Math.round(y * 65535) / 65535 })) }))
+  assert.equal(store.inkReadingKey([...saved, { purpose: 'art', points: [{ x: 0, y: 0 }] }], 1), cases.key.expected)
+
+  const readings = store.createInkReadings({ directory, maxEntries: 3 })
+  assert.equal((await readings.read(strokes)).text, null)
+  await readings.save(cases.key.expected, '0.2500\tHallo')
+  assert.equal((await readings.read(strokes)).text, '0.2500\tHallo')
+  assert.deepEqual(await readings.read([{ purpose: 'art', points: [{ x: 0, y: 0 }] }]), { key: null, text: null })
+  const moved = structuredClone(strokes)
+  moved[0].points[0].x += 0.001
+  assert.equal((await readings.read(moved)).text, null, 'changed ink has no reading')
+  await assert.rejects(readings.save('../outside', 'x'))
+  for (let index = 0; index < 3; index += 1) await readings.save(String(index).repeat(64), 'x'.repeat(10))
+  assert.deepEqual([(await readings.stats()).entries, fs.readdirSync(directory).length], [3, 3], 'limited in size')
+  assert.equal((await readings.read(strokes)).text, null, 'the oldest reading went first')
+  fs.rmSync(directory, { recursive: true })
+  assert.equal((await readings.read(strokes)).text, null)
+  const again = store.createInkReadings({ directory })
+  await again.save(cases.key.expected, '0.2500\tHallo')
+  assert.equal((await store.createInkReadings({ directory }).read(strokes)).text, '0.2500\tHallo', 'works again after the folder was deleted')
+  console.log('ok page reading')
+} finally {
+  await server.close()
+  fs.rmSync(directory, { recursive: true, force: true })
+}

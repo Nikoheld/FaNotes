@@ -108,6 +108,28 @@ const run = async () => {
   assert.ok(listed && /brandneue/u.test(listed.foldedText()), 'documents() lists the new note (folded text)')
   assert.match(await listed.readText(), /Brandneue Notiz/u, 'readText() reads the original text')
 
+  // This device read the ink of one note: only that note is read again, and its hit names the place on the page.
+  let transcript = '0.1000\talt'
+  const inky = { ...deps(), persistPath: null }
+  const plain = inky.readNote
+  inky.readNote = async (file) => ({ ...await plain(file), ...(file.relativePath === 'a/Zeit.md' ? { inkTranscript: transcript, inkKey: transcript.includes('Fluss') ? null : 'k1' } : {}) })
+  const read = createVaultSearchIndex(inky)
+  assert.equal((await read.search('alt')).length > 0, true)
+  assert.deepEqual(await read.search('fluss'), [])
+  const before = read.stats().indexReads
+  transcript = '0.4000\tDer Fluss ist lang'
+  read.readingSaved('other')
+  assert.deepEqual(await read.search('fluss'), [], 'a reading of other ink changes nothing')
+  read.readingSaved('k1')
+  const [hit] = await read.search('fluss')
+  assert.deepEqual([hit.relativePath, hit.inkAnchor], ['a/Zeit.md', { y: 0.4 }])
+  assert.equal(read.stats().indexReads - before, 1)
+  await read.search('fluss')
+  read.markDirty()
+  await read.search('fluss')
+  assert.equal(read.stats().indexReads - before, 1, 'and not again')
+  read.dispose()
+
   // Saved index: restored without reading any file.
   await index.flush()
   assert.ok(fs.existsSync(persistPath), 'index saved')

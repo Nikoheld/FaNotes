@@ -1015,6 +1015,9 @@ export type FaNotesApi = {
   listDrawings: () => Promise<DrawingLibraryItem[]>
   readDrawing: (id: string) => Promise<DrawingLibraryDocument>
   readFamdInk: (relativePath: string) => Promise<DrawingLibraryDocument | null>
+  /** The search's readings of handwritten pages on this device, named by their ink (`inkReadingKey`). Desktop only. */
+  hasInkReading?: (key: string) => Promise<boolean>
+  saveInkReading?: (key: string, text: string) => Promise<void>
   /** Text of the PDF note's side-page companion (`.fanotes/pdf-side/<pdf>.famd`), null when there is none. Desktop only. */
   readPdfSidePages?: (relativePath: string) => Promise<string | null>
   /** Ink frame of a PDF note: 'legacy' (pages shown without their own /Rotate) or 'page'. `record` writes the frame into the note when it has none yet. */

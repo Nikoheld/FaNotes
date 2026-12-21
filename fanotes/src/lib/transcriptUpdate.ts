@@ -8,7 +8,7 @@
  * same words next to the first one.
  */
 
-import { formatTranscriptLine, parseTranscriptLine } from './searchInkAnchor'
+import { formatTranscriptLine, isCorrectedLine, parseTranscriptLine } from './searchInkAnchor'
 
 /** Pages up to this many handwriting strokes are rebuilt as a whole. */
 export const TRANSCRIPT_REBUILD_LIMIT = 360
@@ -144,9 +144,10 @@ export const mergeTranscriptRun = (input: {
 }
 
 /**
- * The transcript after a converted text was inserted. A whole-page conversion read every line and replaces it. A
+ * The transcript after a converted text was inserted. A whole-page conversion read every line and replaces it, except the
+ * lines the user corrected. A
  * selection read only some strokes: the lines of the rest of the page stay, or search would lose them while their ink
  * is still on the page.
  */
 export const transcriptAfterConversion = (previous: string, converted: string, scope: 'page' | 'selection'): string =>
-  scope === 'selection' ? [previous, converted].filter(Boolean).join('\n') : converted
+  [...(scope === 'selection' ? [previous] : previous.split('\n').filter(isCorrectedLine)), converted].filter(Boolean).join('\n')

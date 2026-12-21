@@ -516,6 +516,8 @@ const IPC = Object.freeze({
   listDrawings: 'fanotes:list-drawings',
   readDrawing: 'fanotes:read-drawing',
   readFamdInk: 'fanotes:read-famd-ink',
+  hasInkReading: 'fanotes:has-ink-reading',
+  saveInkReading: 'fanotes:save-ink-reading',
   readPdfSidePages: 'fanotes:read-pdf-side-pages',
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
   resolvePdfFrame: 'fanotes:resolve-pdf-frame',
@@ -4103,6 +4105,20 @@ async function ensurePdfOcrDirectory(root) {
 }
 
 const vaultSearchModule = lazyModule(() => require('./vault-search-index.cjs'))
+const inkReadingsModule = lazyModule(() => require('./ink-readings.cjs'))
+let inkReadingStore = null
+/** This device's readings of handwritten pages for the search (see ink-readings.cjs): in the app's data folder, never in the vault. */
+const inkReadings = () => {
+  inkReadingStore ??= inkReadingsModule.createInkReadings({ directory: path.join(app.getPath('userData'), 'ink-readings') })
+  return inkReadingStore
+}
+/** Search text of a page's ink: this device's reading of exactly this ink, then what else the note's transcript says. */
+const inkSearchText = async (ink) => {
+  const stored = typeof ink?.searchTranscript === 'string' ? ink.searchTranscript.slice(0, 500_000) : ''
+  if (!Array.isArray(ink?.strokes) || !ink.strokes.length) return { transcript: stored, inkKey: null }
+  const { key, text } = await inkReadings().read(ink.strokes).catch(() => ({ key: null, text: null }))
+  return { transcript: inkReadingsModule.searchableTranscript(stored, text), inkKey: text === null ? key : null }
+}
 let vaultSearchIndex = null
 let vaultSearchIndexRoot = null
 
@@ -4168,8 +4184,8 @@ function getVaultSearchIndex(root) {
         ])
         const document = validateDrawingJson(drawingJson)
         const metadata = drawingLibraryMetadata(document, id, dataInfo.mtime.toISOString())
-        const transcript = typeof document.searchTranscript === 'string' ? document.searchTranscript.slice(0, 500_000) : ''
-        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript }
+        const { transcript, inkKey } = await inkSearchText(document)
+        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript, inkKey }
       } catch {
         // A malformed or half-written drawing must never break vault search.
         return null
@@ -4190,11 +4206,10 @@ async function readSearchableFanote(file) {
   }
   const text = (name) => (entries.has(name) ? stripBom(Buffer.from(entries.get(name)).toString('utf8')) : null)
   let content = ''
-  let inkTranscript = ''
   let ownerInk = null
   if (kind === 'story') {
     content = toLf(text(file.fanote.entry) ?? '')
-    return { content, inkTranscript, ownerIds: [] }
+    return { content, inkTranscript: '', ownerIds: [] }
   }
   const main = kind === 'markdown' ? text('note.md') : null
   const famd = text('note.famd')
@@ -4203,7 +4218,7 @@ async function readSearchableFanote(file) {
   else if (parsedFamd) content = toLf(parsedFamd.markdown || '')
   const ink = parsedFamd?.payload?.ink
   if (ink && typeof ink === 'object') ownerInk = ink
-  if (ink && typeof ink.searchTranscript === 'string') inkTranscript = ink.searchTranscript.slice(0, 500_000)
+  const { transcript: inkTranscript, inkKey } = await inkSearchText(ownerInk)
   const ownerIds = []
   const markerId = noteInkMarkerId(content)
   if (markerId) ownerIds.push(markerId)
@@ -4214,7 +4229,7 @@ async function readSearchableFanote(file) {
     const ocrText = await readPdfOcrTranscript(file.relativePath, { size: file.fanote.documentSize, mtimeMs: fanoteStore.stableDocumentMtime(file.fanote.documentSha256) })
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, ownerIds }
+  return { content, inkTranscript, inkKey, ownerIds }
 }
 
 /** Text, handwriting transcript and drawing ids of one note or PDF note, as vault search reads them. */
@@ -4223,7 +4238,6 @@ async function readSearchableNote(file) {
   const relativePath = file.relativePath
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
   let content = ''
-  let inkTranscript = ''
   let ownerInk = null
   if (file.kind !== 'pdf') {
     try {
@@ -4231,9 +4245,6 @@ async function readSearchableNote(file) {
       const parsed = parseFamd(raw)
       content = toLf(parsed.markdown || stripFamdPayload(raw))
       ownerInk = parsed.payload?.ink ?? null
-      if (typeof parsed.payload?.ink?.searchTranscript === 'string') {
-        inkTranscript = parsed.payload.ink.searchTranscript.slice(0, 500_000)
-      }
     } catch {
       return null
     }
@@ -4245,13 +4256,11 @@ async function readSearchableNote(file) {
       if (file.kind === 'pdf' && parsedCompanion?.markdown) content = parsedCompanion.markdown
       const ink = parsedCompanion?.payload?.ink
       if (ink && typeof ink === 'object') ownerInk = ink
-      if (ink && typeof ink.searchTranscript === 'string') {
-        inkTranscript = ink.searchTranscript.slice(0, 500_000)
-      }
     } catch {
       // Companion search is optional.
     }
   }
+  const { transcript: inkTranscript, inkKey } = await inkSearchText(ownerInk)
   // Drawings a note embeds, by marker and by its own ink id (the first note that names one owns it).
   const ownerIds = []
   const markerId = noteInkMarkerId(content)
@@ -4263,7 +4272,7 @@ async function readSearchableNote(file) {
     const ocrText = await readPdfOcrTranscript(relativePath, file.info)
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, ownerIds }
+  return { content, inkTranscript, inkKey, ownerIds }
 }
 
 async function readPdfOcrTranscript(relativePath, info) {
@@ -6912,6 +6921,13 @@ function registerIpcHandlers() {
     const target = side.target
     await queueFileWrite(target, async () => atomicWrite(target, source, { encoding: 'utf8', mode: 0o600 }))
     return true
+  })
+
+  // The search's reading of a page, named by its ink. It stays on this device and changes no note.
+  handle(IPC.hasInkReading, async (_event, key) => inkReadings().has(key))
+  handle(IPC.saveInkReading, async (_event, key, text) => {
+    await inkReadings().save(key, text)
+    vaultSearchIndex?.readingSaved(key)
   })
 
   handle(IPC.readFamdInk, async (_event, relativePath) => {

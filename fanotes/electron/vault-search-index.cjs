@@ -19,6 +19,7 @@
  *   index.documents()                       -> Iterable<IndexedDocument>, a live view of the current records
  *   index.whenReady()                       -> Promise<void>, resolves once the persisted index is loaded and
  *                                              one validation walk finished (never rejects)
+ *   index.readingSaved(key)                 this device has a new reading of the ink `key`: records without one are read again
  *   index.markDirty(relativePaths?)         call after any change to the vault (own writes, watcher events)
  *   index.subscribe(listener)               listener({ added, changed, removed }) with record keys after a
  *                                           refresh that changed something; returns an unsubscribe function
@@ -34,12 +35,13 @@
  *   root, persistPath (optional file path for the saved index)
  *   listFiles()            -> [{ relativePath, absolutePath, info: { size, mtimeMs }, kind: 'markdown' | 'pdf' | 'stat-only' }]
  *                             ('stat-only' entries are never indexed; they only feed companion fingerprints)
- *   readNote(file)         -> { content, inkTranscript, ownerIds[] } | null   (null = unreadable, skipped)
+ *   readNote(file)         -> { content, inkTranscript, ownerIds[], inkKey } | null   (null = unreadable, skipped)
+ *                             `inkKey` names ink this device has no reading of yet (see ink-readings.cjs)
  *   listPdfSidecars()      -> Map<relativePath, fingerprint string>            (OCR sidecar state per PDF)
  *   companionPath(rel)     -> relative path of the companion `.famd` or null
  *   isShadowedFamd(rel, has) -> true when a `.famd` is only the companion of another listed note
  *   listDrawings()         -> [{ id, fingerprint }]
- *   readDrawing(id)        -> { title, dataRelativePath, transcript } | null
+ *   readDrawing(id)        -> { title, dataRelativePath, transcript, inkKey } | null
  *   titleOf(file)          -> display title of a note
  */
 
@@ -52,7 +54,8 @@ const path = require('node:path')
 const { germanIndexOf, germanSearchExpression } = require('./german-search.cjs')
 const { inkAnchorForQuery, noteSearchExcerpt, readableTranscript, createExcerpt } = require('./search-ink.cjs')
 
-const FORMAT = 'fanotes-vault-search-index-v1'
+/** v2: records name ink without a reading (`inkKey`). */
+const FORMAT = 'fanotes-vault-search-index-v2'
 const MAX_SEARCH_RESULTS = 250
 const SLICE_MS = 6
 const READ_CONCURRENCY = 8
@@ -121,6 +124,14 @@ const createVaultSearchIndex = (deps) => {
   let changedSinceSave = false
   let indexReads = 0
   const listeners = new Set()
+  /** Readings saved while files were being read: a record made from the older state is read once more. */
+  const savedMeanwhile = new Set()
+  const withInkKey = (record, inkKey) => {
+    if (!inkKey) return record
+    if (!savedMeanwhile.delete(inkKey)) return { ...record, inkKey }
+    dirty = true
+    return { ...record, inkKey, fingerprint: '' }
+  }
   const latest = new Map()
 
   // Source texts of recently shown hits (excerpts need the original text, which the index does not keep).
@@ -166,24 +177,24 @@ const createVaultSearchIndex = (deps) => {
     const base = { key: `note:${file.relativePath}`, kind: 'note', relativePath: file.relativePath, fingerprint }
     if (!read) return { ...base, skip: true }
     const text = lower(`${file.relativePath}\n${read.content ?? ''}\n${readableTranscript(read.inkTranscript ?? '')}`)
-    return {
+    return withInkKey({
       ...base,
       title: deps.titleOf(file),
       file: { relativePath: file.relativePath, absolutePath: file.absolutePath, kind: file.kind, info: { size: file.info.size, mtimeMs: file.info.mtimeMs } },
       ownerIds: read.ownerIds?.length ? read.ownerIds : NO_OWNERS,
       buffer: Buffer.from(text, 'utf8'),
-    }
+    }, read.inkKey)
   }
 
   const drawingRecord = (entry, read) => {
     const base = { key: `drawing:${entry.id}`, kind: 'drawing', id: entry.id, fingerprint: entry.fingerprint }
     if (!read) return { ...base, skip: true }
-    return {
+    return withInkKey({
       ...base,
       title: read.title,
       dataRelativePath: read.dataRelativePath,
       buffer: Buffer.from(lower(`${read.title}\n${readableTranscript(read.transcript ?? '')}`), 'utf8'),
-    }
+    }, read.inkKey)
   }
 
   const runPool = async (jobs) => {
@@ -268,7 +279,7 @@ const createVaultSearchIndex = (deps) => {
     if (!refreshing) {
       refreshing = refreshOnce()
         .catch(() => { dirty = true })
-        .finally(() => { refreshing = null })
+        .finally(() => { refreshing = null; savedMeanwhile.clear() })
     }
     return refreshing
   }
@@ -445,6 +456,17 @@ const createVaultSearchIndex = (deps) => {
     search,
     whenReady,
     markDirty: () => { dirty = true },
+    readingSaved: (key) => {
+      if (refreshing) savedMeanwhile.add(key)
+      for (const record of records.values()) {
+        if (record.inkKey !== key) continue
+        // A fingerprint that no longer matches: the next search reads this one file again.
+        record.fingerprint = ''
+        const shown = sources.get(record.key)
+        if (shown) { sources.delete(record.key); sourceChars -= shown.size }
+        dirty = true
+      }
+    },
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     *documents() {
       for (const record of order) {

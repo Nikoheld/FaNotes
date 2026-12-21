@@ -43,7 +43,8 @@ private fun body(line: String): String = line.substringAfter('\t', line).replace
 fun mergeTranscript(existing: String, latest: List<TranscriptEntry>, replace: Boolean): String {
     val fresh = latest.filter { it.text.isNotBlank() }.map { formatTranscriptLine(it.y, it.text) }
     val freshBodies = fresh.map(::body).toSet()
-    val kept = if (replace) emptyList() else existing.split('\n').map { it.trim() }.filter { it.isNotEmpty() && body(it) !in freshBodies }
+    // Lines the user corrected stay, whatever replaces the rest.
+    val kept = existing.split('\n').map { it.trim() }.filter { it.isNotEmpty() && body(it) !in freshBodies && (!replace || isCorrectedLine(it)) }
     val seen = HashSet<String>()
     val merged = (kept + fresh).filter { seen.add(body(it)) }
     return merged.takeLast(TRANSCRIPT_MAX_LINES).joinToString("\n")
