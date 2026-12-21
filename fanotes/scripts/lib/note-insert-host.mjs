@@ -49,9 +49,10 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
 
   const archiveFile = async (relative) => { const target = at(relative); if (!fs.lstatSync(target).isFile()) throw new Error('no file'); return { root: vault, target, relativePath: relative } }
   const mounted = async (logical) => {
-    const found = await archives.resolve(logical, archiveFile)
-    const typed = /\.famd$/u.test(logical) && path.basename(found?.target ?? '') !== 'note.famd' ? await archives.resolve(logical.replace(/\.famd$/u, '.md'), archiveFile) : null
-    return typed ? (inkInside ? { ...typed, target: path.join(path.dirname(typed.target), 'note.famd') } : null) : found
+    // Both ways are played here, so these checks say the same whichever one the app has.
+    const typed = /\.famd$/u.test(logical) ? await archives.resolve(logical.replace(/\.famd$/u, '.md'), archiveFile) : null
+    if (typed) return inkInside ? { ...typed, target: path.join(path.dirname(typed.target), 'note.famd') } : null
+    return archives.resolve(logical, archiveFile)
   }
   const resolveVaultPath = async (relative, { allowMissing } = {}) => {
     const target = at(relative)
