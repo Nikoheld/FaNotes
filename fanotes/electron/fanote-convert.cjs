@@ -90,7 +90,12 @@ const findFamilies = async (root, scan, claimed, loc) => {
       notes.push({ dir: g.dir, stem: g.stem, kind: main.kind, main: main.file, famd: companion ? g.famd : null })
     }
     if (g.story) notes.push({ dir: g.dir, stem: g.stem, kind: 'story', main: g.story, famd: null })
-    if (g.famd && mains.length === 0) notes.push({ dir: g.dir, stem: g.stem, kind: 'famd', main: g.famd, famd: null })
+    if (g.famd && mains.length === 0) {
+      // Handwriting of a typed note that is an archive already: the importer puts it in there (11.6), it is no page of its own.
+      const beside = layout.archivePathForStem(g.dir, g.stem)
+      if (scan.archives.has(beside) && (await store.peekFanote(await loc.physical(beside)).catch(() => null))?.kind === 'markdown') continue
+      notes.push({ dir: g.dir, stem: g.stem, kind: 'famd', main: g.famd, famd: null })
+    }
   }
   return { notes, skipped }
 }

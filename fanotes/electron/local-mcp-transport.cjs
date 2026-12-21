@@ -47,6 +47,25 @@ const contextFromConfigFile = (userData) => {
   }
 }
 
+/**
+ * True while a step of "insert a note" is half written in this vault (the app's records, see note-insert/pending.cjs):
+ * the app is writing it right now, or was killed in it. Only the app puts that right, because only it knows which of
+ * the two it is; this process waits up to `waitMs` for the first and then keeps its hands off the vault.
+ */
+const insertIsUnfinished = async (userData, vaultPath, waitMs = 3000) => {
+  const directory = path.join(userData, 'pending-note-inserts')
+  const mine = (name) => {
+    try { return path.relative(JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')).vault, vaultPath) === '' } catch { return false }
+  }
+  const found = () => { try { return fs.readdirSync(directory).some((name) => /^[a-f0-9-]{36}\.json$/u.test(name) && mine(name)) } catch { return false } }
+  const until = Date.now() + waitMs
+  while (found()) {
+    if (Date.now() >= until) return true
+    await new Promise((resolve) => { setTimeout(resolve, 100) })
+  }
+  return false
+}
+
 // ── HTTP token store ────────────────────────────────────────────────────────
 
 const newToken = () => `fnmcp_${crypto.randomBytes(24).toString('base64url')}`
@@ -269,4 +288,4 @@ const createHttpTransport = ({ server, getToken, port = 0, requestTimeoutMs = 30
   }
 }
 
-module.exports = { defaultUserDataDir, contextFromConfigFile, loadTokenStore, saveTokenStore, regenerateToken, runStdio, createHttpTransport, TOKEN_FILE }
+module.exports = { defaultUserDataDir, contextFromConfigFile, insertIsUnfinished, loadTokenStore, saveTokenStore, regenerateToken, runStdio, createHttpTransport, TOKEN_FILE }

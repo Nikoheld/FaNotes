@@ -1371,6 +1371,8 @@ function localMcpHost() {
   localMcpHostInstance ??= require('./local-mcp-host.cjs').createLocalMcpHost({
     userData: app.getPath('userData'),
     getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath }),
+    // The AI access never reads or writes half of an inserted note.
+    ready: async () => { await repairInterruptedInserts(); await pendingInserts.idle(3000) },
     packaged: app.isPackaged,
     execPath: process.execPath,
     appImage: process.env.APPIMAGE || '',
@@ -3703,7 +3705,8 @@ async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, d
     const nextCompanion = companionNotePath(nextRelativePath, path.extname(oldCompanion).toLocaleLowerCase('en-US'))
     let companion
     try {
-      companion = await resolveVaultPath(oldCompanion, { expected: 'file' })
+      // Only a file on disk: an archive of this name is another note, its handwriting stays in it.
+      companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
     } catch (error) {
       if (error?.code === 'ENOENT') continue
       throw error
@@ -3749,6 +3752,19 @@ async function followImportedNote(root, moves) {
   } catch (error) {
     console.warn('Dokumentfarben konnten nach der Übernahme nicht verschoben werden:', error?.message ?? error)
   }
+}
+
+/**
+ * Whether a loose `X.famd` beside the archive of a text or PDF note is this note's handwriting (the app shows it with
+ * the note until the import puts it into the archive). Not when a loose note of the name is there as well.
+ */
+async function hasLooseCompanion(archived) {
+  if (!archived || !['markdown', 'pdf'].includes(archived.kind)) return false
+  const there = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, () => false)
+  const famd = companionNotePath(archived.logical, '.famd')
+  if (!await there(famd)) return false
+  for (const extension of ['.md', '.markdown', '.pdf']) if (await there(companionNotePath(archived.logical, extension))) return false
+  return true
 }
 
 /** Version history follows a renamed or moved note (and its `.famd`/prose companions) or every note of a folder. */
@@ -3849,7 +3865,8 @@ async function trashNoteCompanions(relativePath) {
   if (!isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
   for (const oldCompanion of companionPaths(relativePath)) {
     try {
-      const companion = await resolveVaultPath(oldCompanion, { expected: 'file' })
+      // Only a file on disk: an archive of this name is another note.
+      const companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
       await shell.trashItem(companion.target)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
@@ -6171,6 +6188,7 @@ function registerIpcHandlers() {
         throw new Error('Der Vault wurde während des Umbenennens verändert.')
       }
       const archived = resolvedEntry.fanote ?? null
+      const looseInk = await hasLooseCompanion(archived)
       // Working copies at or below the entry are packed and closed first: the archive must hold every edit.
       await releaseFanoteSessions(root, target)
 
@@ -6217,7 +6235,7 @@ function registerIpcHandlers() {
         ? fanoteLayout.logicalPathFor(logicalIdentity(root, destination), archived.kind, archived.legacyExtension)
         : logicalIdentity(root, destination)
       if (archived) await relocateHistoryFor(root, logicalIdentity(root, target), logicalIdentity(root, destination), false)
-      if (info.isFile() && !archived) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination), target, destination)
+      if (info.isFile() && (!archived || looseInk)) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination), target, destination)
       if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
       await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
@@ -6345,6 +6363,7 @@ function registerIpcHandlers() {
         throw new Error('Der Vault wurde während des Verschiebens verändert.')
       }
       const archived = resolvedEntry.fanote ?? null
+      const looseInk = await hasLooseCompanion(archived)
       await releaseFanoteSessions(root, target)
 
       const info = await fsp.lstat(target)
@@ -6390,7 +6409,7 @@ function registerIpcHandlers() {
         : logicalIdentity(root, destination)
 
       if (archived) await relocateHistoryFor(root, logicalIdentity(root, target), logicalIdentity(root, destination), false)
-      if (info.isFile() && !archived) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, destDir, target, destination)
+      if (info.isFile() && (!archived || looseInk)) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, destDir, target, destination)
       if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
       await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
@@ -6459,6 +6478,7 @@ function registerIpcHandlers() {
       const trashedRelativePath = archived ? archived.logical : logicalIdentity(root, target)
       const trashedFileRelativePath = logicalIdentity(root, target)
       const trashedInfo = await fsp.lstat(target)
+      const looseInk = await hasLooseCompanion(archived)
       // Keep a private copy for a short undo window (null when too large: no undo is offered).
       // The PDF side pages and the folder/file colours go with the entry, so undo brings them back too.
       const undoItems = []
@@ -6480,9 +6500,9 @@ function registerIpcHandlers() {
       } catch { /* colours are cosmetic */ }
       undoToken = await trashUndo.snapshot(trashUndoDir(), [
         { relativePath: trashedFileRelativePath, absolutePath: target },
-        ...(!archived && trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
+        ...((!archived || looseInk) && trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
           ? (await Promise.all(companionPaths(trashedRelativePath).map(async (rel) => {
-            try { return { relativePath: rel, absolutePath: (await resolveVaultPath(rel, { expected: 'file' })).target } } catch { return null }
+            try { return { relativePath: rel, absolutePath: (await resolveVaultPathPhysical(rel, { expected: 'file' })).target } } catch { return null }
           }))).filter(Boolean)
           : []),
         ...undoItems,
@@ -6495,7 +6515,7 @@ function registerIpcHandlers() {
         if (forgotten !== map) rememberFolderLocationMap(root, forgotten)
       }
       mutationBarrier.invalidateQueuedWrites()
-      if (trashedInfo.isFile() && !archived) await trashNoteCompanions(trashedRelativePath)
+      if (trashedInfo.isFile() && (!archived || looseInk)) await trashNoteCompanions(trashedRelativePath)
       if (!archived) await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory())
       // The history is dropped with the note only when the undo snapshot above holds a copy of it.
       if (undoToken) {
@@ -6545,7 +6565,8 @@ function registerIpcHandlers() {
     const restoredToken = await trashUndo.restore(
       trashUndoDir(),
       token,
-      async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
+      // The trashed files themselves: never into the working copy of an archive that has the name.
+      async (relativePath) => (await resolveVaultPathPhysical(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
       async (meta, restoredPaths) => {
         const root = await assertCurrentVaultRoot()
         // Restored copies carry a new mtime: bring the OCR sidecars' size/mtime in line with them.
@@ -8810,6 +8831,7 @@ function registerIpcHandlers() {
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       isCurrentVault: (root) => root === currentVaultPath,
       onWriting: (root, paths) => importerFiles.add(root, paths),
+      replaceArchive: (root, archive, write) => fanoteSyncHooks().aroundArchiveWrite(root, archive, write),
       onRenamed: (root, moves) => followImportedNote(root, moves),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
