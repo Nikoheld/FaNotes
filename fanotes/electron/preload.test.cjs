@@ -84,8 +84,8 @@ test('every API function talks to the same channel with the same arguments as be
     }
   }
   const digest = crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex')
-  assert.equal(rows.length, 238)
-  assert.equal(digest, '44400b5ad37549a950036bfefd3286a02468282f028fc3ddbc108732d6b39035')
+  assert.equal(rows.length, 252)
+  assert.equal(digest, 'e2289f64f06d6c4e7d107ab7b0c23bff519d3bb55265db440e0a57bb73cd7852')
 })
 
 test('settings saves tell main the secrets are complete only after they were loaded', async () => {
@@ -113,6 +113,7 @@ const electronDir = __dirname
 const preloadSource = fs.readFileSync(preloadPath, 'utf8')
 const otherSources = fs.readdirSync(electronDir)
   .filter((file) => file.endsWith('.cjs') && !file.endsWith('.test.cjs') && file !== 'preload.cjs')
+  .concat(path.join('note-insert', 'host.cjs'))
   .map((file) => [file, fs.readFileSync(path.join(electronDir, file), 'utf8')])
 const literals = (source) => new Set([...source.matchAll(/'(fanotes:[\w-]+)'/gu)].map((match) => match[1]))
 
