@@ -170,4 +170,23 @@ class NoteInsertTabletTest {
         settle("undo saved") { !model.unsaved.value }
         assertEquals(null, graph.pendingInserts.expected("Ziel.md"))
     }
+
+    @Test
+    fun undoAndRedoGoOnAfterEachWasSaved() {
+        put("Einfach.md", "Nur Text\n")
+        note("Quelle", "# Quelle\n\nText\n\n<!-- fanotes-ink:quelle-ink -->\n", 0.1, "Fremdes Feld")
+        val model = opened("Einfach.md")
+        insert(model, "Quelle.md")
+        for (round in 1..2) {
+            settle("part saved") { !model.unsaved.value }
+            assertEquals(1, graph.store.readNote("Einfach.md").document.strokes.size)
+            model.undo()
+            settle("undo saved") { !model.unsaved.value }
+            assertEquals(0, graph.store.readNote("Einfach.md").document.strokes.size)
+            assertTrue("# Quelle" !in graph.store.readNote("Einfach.md").markdown)
+            model.redo()
+            assertEquals("round $round: ${model.message.value}", 1, model.session.document.strokes.size)
+            assertTrue("# Quelle" in model.markdown.value)
+        }
+    }
 }

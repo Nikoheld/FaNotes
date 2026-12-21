@@ -162,7 +162,7 @@ class NoteInsertTest {
         val result = insertNote(note("Ziel\n"), note("Quelle", payload = """{"textFields":[${box("a", 0.2)}]}"""), ::height)
         fun with(change: (JsonValue.Obj) -> Unit) = (result.payload.deepCopy() as JsonValue.Obj).also { change(boxes(it).single()) }
         assertEquals("undo-changed", problem { withoutInsertedNote(result.markdown, with { it.put("text", ch.fasrv.fanotes.json.jsonString("Feld, ergänzt")) }, result.placed) })
-        assertEquals(0, boxes(withoutInsertedNote(result.markdown, with { it.put("x", ch.fasrv.fanotes.json.jsonNumber(0.4)) }, result.placed).second).size)
+        assertEquals(0, withoutInsertedNote(result.markdown, with { it.put("x", ch.fasrv.fanotes.json.jsonNumber(0.4)) }, result.placed).second.array("textFields")?.items.orEmpty().size)
     }
 
     @Test

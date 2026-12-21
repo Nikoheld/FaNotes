@@ -142,14 +142,15 @@ class PendingInsertsTest {
         killedEverywhere(path) {
             val app = App()
             val open = app.store.readNote(path)
-            bare = withoutInsertedNote(open.markdown, open.payload, result.placed)
+            // The editor's text: a save adds the ink marker to the file only.
+            bare = withoutInsertedNote(result.markdown, open.payload, result.placed)
             app.pending.expect(path)
             app.store.save(open.copy(payload = bare.second), before, bare.first, guardDisk = true)
         }
         killedEverywhere(path) {
             val app = App()
             val open = app.store.readNote(path)
-            val again = withInsertedNoteAgain(open.markdown, open.payload, result.placed)
+            val again = withInsertedNoteAgain(bare.first, open.payload, result.placed)
             app.pending.expect(path)
             app.store.save(open.copy(payload = again.second), result.document, again.first, guardDisk = true)
         }
