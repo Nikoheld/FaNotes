@@ -177,7 +177,7 @@ try {
     await run()
     const rows = { layer: [], before: [], none: [] }
     for (let round = 0; round < 5; round += 1) {
-      for (const [name, content] of [['layer', ''], ['before', OLD], ['none', '.pdf-note-marks{display:none!important}']]) {
+      for (const [name, content] of [['layer', '/* as it is */'], ['before', OLD], ['none', '.pdf-note-marks{display:none!important}']]) {
         const style = await page.addStyleTag({ content })
         await sleep(300)
         rows[name].push(await run())
