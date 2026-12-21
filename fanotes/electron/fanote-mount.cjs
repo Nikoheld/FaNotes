@@ -286,6 +286,9 @@ class FanoteVault {
       }
       if (summary.readOnly) throw Object.assign(new Error('Diese Notiz braucht eine neuere FaNotes-Version.'), { code: 'fanote-read-only' })
       if (!layout.candidateMatches(candidate, summary.kind, summary.legacyExtension)) continue
+      // A loose `X.md` hides the archive of that name: its handwriting is not the archive's.
+      if (summary.kind === 'markdown' && candidate.entry === layout.ENTRY.noteFamd
+        && await resolveArchive(layout.logicalPathFor(candidate.archive, summary.kind, summary.legacyExtension)).then(() => true, () => false)) continue
       const sessions = this.sessions(archive.root)
       const session = await sessions.open(archive.target)
       this.rememberWorksheets(archive.root, session)
@@ -305,7 +308,6 @@ class FanoteVault {
   /** Like resolve(), but only finds the archive (for rename, move, trash, reveal): no session is opened. */
   async archiveFor(logical, resolveArchive) {
     for (const candidate of layout.archiveCandidates(logical)) {
-      if (candidate.entry !== '' && candidate.logicalNote !== logical) continue
       let archive
       try {
         archive = await resolveArchive(candidate.archive)
@@ -314,7 +316,7 @@ class FanoteVault {
       }
       const summary = await store.peekFanote(archive.target)
       if (summary.error || !summary.kind) continue
-      if (!layout.candidateMatches(candidate, summary.kind, summary.legacyExtension)) continue
+      if (!layout.candidateMatches(candidate, summary.kind, summary.legacyExtension) || !layout.isWholeNote(candidate, summary.kind)) continue
       return { ...archive, kind: summary.kind, legacyExtension: summary.legacyExtension, logical }
     }
     return null
