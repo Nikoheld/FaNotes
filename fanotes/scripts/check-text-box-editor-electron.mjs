@@ -301,10 +301,12 @@ try {
 
     // Drag sets the width.
     await tool.click()
-    // Where no box is: a press on a box belongs to that box.
+    // On the sheet (it starts below the top of the view), where no box is: a press on a box belongs to that box. The drag itself may go
+    // over others.
     const start = await page.evaluate(() => {
+      const layer = document.querySelector('.note-text-layer').getBoundingClientRect()
       const taken = [...document.querySelectorAll('.note-text-field')].map((node) => node.getBoundingClientRect())
-      for (let y = 200; y < 800; y += 20) for (let x = 320; x < 1000; x += 20) if (!taken.some((r) => x + 310 > r.left && x - 10 < r.right && y + 40 > r.top && y - 20 < r.bottom)) return { x, y }
+      for (let y = 200; y < 800; y += 20) for (let x = 320; x < 1000; x += 20) if (x > layer.left + 10 && x + 310 < layer.right && y > layer.top + 10 && y + 40 < layer.bottom && !taken.some((r) => x + 12 > r.left && x - 12 < r.right && y + 40 > r.top && y - 20 < r.bottom)) return { x, y }
       return null
     })
     check('there is free room to drag in', start !== null)

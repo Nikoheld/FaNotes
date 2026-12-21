@@ -127,7 +127,7 @@ if (await page.evaluate(() => Boolean(document.querySelector('.note-text-field-r
       await page.mouse.click(cell.x + cell.width - 8, cell.y + cell.height / 2)
       await sleep(600)
       check(`${label}: the clicked cell has the keyboard`, await focused() === `${row},${column}`, `wanted ${row},${column}, is ${await focused()}`)
-      check(`${label}: the table is still a table`, await field('tabelle').locator('table').count() === 1)
+      check(`${label}: the table is still a table`, await field('tabelle').locator('table:visible').count() === 1, `${await field('tabelle').locator('table:visible').count()} tables`)
     }
     await part('cells', async () => {
       await app.openNote('Tabelle', 1)
@@ -147,7 +147,7 @@ if (await page.evaluate(() => Boolean(document.querySelector('.note-text-field-r
       await clickCell('after an undo in the box', 2, 0)
       await shot('cell-after-undo.png')
       await leave()
-      const line = await field('tabelle').getByText('Text darunter steht hier').boundingBox()
+      const line = await field('tabelle').getByText('Text darunter steht hier').locator('visible=true').last().boundingBox()
       const typedAt = { x: line.x + 34, y: line.y + line.height / 2 }
       await page.mouse.click(typedAt.x, typedAt.y)
       await sleep(600)

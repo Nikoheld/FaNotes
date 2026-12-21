@@ -1,3 +1,5 @@
+import { measurePaperFrame } from './sheetImage'
+
 /**
  * Where a picture goes that was pasted while a text box was being edited: on the sheet right next to that box, never on top of it.
  * (A note keeps pasted pictures on the sheet too, not in its text.) Any unit works as long as all rectangles share it.
@@ -80,7 +82,11 @@ export function pointBesideTextBox(
   const page = pages?.find((rect) => middle.x >= rect.left && middle.x <= rect.left + rect.width && middle.y >= rect.top && middle.y <= rect.top + rect.height)
   if (pages && !page) return null
   const sheet = paper.getBoundingClientRect()
-  const bounds = page ? { left: page.left, top: page.top, right: page.left + page.width, bottom: page.top + page.height } : plain(sheet)
+  // On a sheet a picture can only stand in the writing column (`clampSheetPlacement`), and in a wide window the sheet, with the
+  // boxes on it, is wider than that. A spot outside would be pushed back into the column, onto the text.
+  const column = measurePaperFrame(paper)
+  const bounds = page ? { left: page.left, top: page.top, right: page.left + page.width, bottom: page.top + page.height }
+    : { left: column.left, top: column.top + 0.02 * column.unit, right: column.left + column.unit, bottom: sheet.bottom }
   const size = place(middle)
   if (!size) return null
   const width = size.placement.width * (bounds.right - bounds.left)
