@@ -1085,7 +1085,7 @@ const slowPreview = async () => {
   first.lastEditAt = Date.now() - 600_000
   first.lastAccessAt = Date.now() + 1000 // ticked first
   second.lastEditAt = Date.now() - 1_000
-  return { vault, work, slow, other, sessions, first, second, edit, asked, finish: (bytes) => finish(bytes) }
+  return { vault, work, slow, other, sessions, first, second, edit, asked, finish: (bytes) => finish(bytes), finisher: () => finish }
 }
 const RENDERED = utf8('%PDF-1.4\nfertig\n%%EOF\n')
 /** The render begins right after the tick. */
@@ -1137,6 +1137,74 @@ await test('a note is not closed by a tick while its preview is made; closed by 
   a.finish(RENDERED)
   await a.sessions.previewWork
   assert.equal(sha(await fsp.readFile(a.slow)), before)
+  a.sessions.stop()
+})
+
+/** No preview is being made any more: the next note may have one. */
+const free = async (a, what) => {
+  for (const end = Date.now() + 5_000; a.sessions.previewOf && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 5) })
+  assert.equal(a.sessions.previewOf, null, what)
+}
+
+await test('a preview that never ends blocks no other note, before or after its note is closed', async () => {
+  // Its time is up: the others go on, and what comes later is not used and does not end the preview made by then.
+  const a = await slowPreview()
+  Object.assign(a.sessions.timings, { previewLimitMs: 300, previewRetryMs: 0 })
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Langsam.fanote'])
+  const late = a.finisher()
+  const work = a.sessions.previewWork
+  const before = sha(await fsp.readFile(a.slow))
+  await free(a, 'the time is up')
+  a.sessions.timings.previewLimitMs = 60_000
+  a.second.lastEditAt = Date.now() - 600_000
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Langsam.fanote', 'Andere.fanote'])
+  const next = a.sessions.previewOf
+  assert.equal(next.session, a.second)
+  late(RENDERED)
+  await work
+  assert.equal(sha(await fsp.readFile(a.slow)), before, 'the late preview is dropped')
+  assert.equal(a.sessions.previewOf, next, 'and the next one still has the place')
+  a.finish(RENDERED)
+  await a.sessions.previewWork
+  assert.equal(text(await (await readArchive(a.other)).read('preview.pdf')), text(RENDERED))
+  a.sessions.stop()
+
+  // Closed, or renamed by the app, meanwhile: the place is free at once.
+  for (const leave of ['close', 'forget']) {
+    const b = await slowPreview()
+    await quickly(b.sessions.tick(), 'a tick')
+    await asks(b, ['Langsam.fanote'])
+    await quickly(b.sessions[leave](b.slow), leave)
+    assert.equal(b.sessions.previewOf, null, leave)
+    b.second.lastEditAt = Date.now() - 600_000
+    await quickly(b.sessions.tick(), 'a tick')
+    await asks(b, ['Langsam.fanote', 'Andere.fanote'])
+    b.sessions.stop()
+  }
+})
+
+await test('a preview stuck before its render (a drive that does not answer) blocks no other note and is not started again', async () => {
+  const a = await slowPreview()
+  Object.assign(a.sessions.timings, { previewLimitMs: 300, previewRetryMs: 0, closeCleanAfterMs: 0, sessionTickMs: 200 })
+  const flush = a.sessions.flush.bind(a.sessions)
+  let hung = 0
+  a.sessions.flush = (archivePath, reason) => {
+    if (reason !== 'preview' || archivePath !== a.slow) return flush(archivePath, reason)
+    hung += 1
+    return new Promise(() => {})
+  }
+  a.second.lastEditAt = Date.now() - 600_000
+  a.second.lastAccessAt = Date.now() + 500
+  await quickly(a.sessions.tick(), 'a tick')
+  await free(a, 'the time is up')
+  assert.equal(a.sessions.get(a.slow), a.first)
+  a.first.lastAccessAt = Date.now() - 1_000
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Andere.fanote'])
+  assert.equal(hung, 1, 'not started a second time')
+  assert.equal(a.sessions.get(a.slow), null, 'the tick closes the note again')
   a.sessions.stop()
 })
 

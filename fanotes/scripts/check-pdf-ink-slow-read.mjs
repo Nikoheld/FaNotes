@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 /** The read goes on by itself after this long, so that a hang ends in a message. */
 const HOLD_LIMIT_MS = 120_000
+const AUTOSAVE_WAIT_MS = 4_000
 const verbose = process.env.PDF_INK_SLOW_READ_VERBOSE === '1'
 
 const chromiumCandidates = [process.env.FANOTES_CHROMIUM, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'].filter(Boolean)
@@ -436,6 +437,12 @@ try {
   const readAnsweredAfter = await evaluate(`Boolean(window.__inkReadAnswered)`)
   const guards = await evaluate(`window.__inkDropTrace`)
   if (readAnsweredBefore || readAnsweredAfter) failures.push(`the note's ink was read before the stroke was finished: the check did not hit the window${await evaluate(`Boolean(window.__inkHoldExpired)`) ? ` (the read was held back for ${HOLD_LIMIT_MS / 1000} s, and the stroke was still not finished)` : ''}`)
+  // The read goes on after the time an autosave takes (900 ms after the pen rests, then an idle callback): the page holds
+  // only the new stroke then, and must not be written over the saved one. `inkPending` of DrawingBoard sees to that.
+  const savesBefore = (await saves()).length
+  await sleep(AUTOSAVE_WAIT_MS)
+  const early = (await saves()).slice(savesBefore)
+  if (early.length) failures.push(`the page was saved while the note's saved ink was still being read: ${JSON.stringify(early)}`)
   await evaluate(`(sessionStorage.removeItem('__holdInk'), window.__releaseInk(), true)`)
   // The note's ink arrives; autosave then writes the page.
   await waitFor(`Boolean(window.__inkReadAnswered)`, 30_000)
