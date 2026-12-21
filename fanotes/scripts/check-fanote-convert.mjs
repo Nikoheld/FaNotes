@@ -927,11 +927,26 @@ await test('a save that lands right before the PDF is deleted goes into the arch
   }
 })
 
+await test('the last looks at a note do not go through the pictures of all the others', async () => {
+  const files = {}
+  for (let index = 0; index < 40; index += 1) files[`n${index}.md`] = utf8(`# n${index}\n\n<!-- fanotes-worksheet:worksheet-${1000 + index} -->\n`)
+  for (let index = 0; index < 600; index += 1) files[`.fanotes/worksheets/worksheet-${1000 + index}.png`] = noise(50, index)
+  const root = path.join(scratch, `many-pictures-${Date.now()}`)
+  for (const [relative, data] of Object.entries(files)) await write(root, relative, data, 3)
+  const { lstat, readdir } = fsp
+  let looks = 0
+  const counts = (target) => { if (String(target).includes(`${path.sep}worksheets`)) looks += 1 }
+  fsp.lstat = async (target, ...more) => { counts(target); return lstat(target, ...more) }
+  fsp.readdir = async (target, ...more) => { const names = await readdir(target, ...more); if (String(target).endsWith('worksheets')) looks += names.length; return names }
+  try { assert.equal((await converterFor().convertVault(root)).converted, 40) } finally { Object.assign(fsp, { lstat, readdir }) }
+  assert.ok(looks < 6_000, `${looks} files looked at`)
+})
+
 await test('every save of handwriting, side pages, text boxes, links and marks waits for the conversion of its note', async () => {
   const main = await fsp.readFile(fileURLToPath(new URL('../electron/main.cjs', import.meta.url)), 'utf8')
   const part = (from, to) => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)))
   assert.match(main, /const holdingNote = \(relativePath, save\) => queueLogicalFileWrite\(currentVaultPath, currentVaultGeneration, relativePath, save\)/u)
-  assert.match(main, /withNoteLock: \(paths, operation\) => paths\.reduceRight\(.*queueLogicalFileWrite\(currentVaultPath, currentVaultGeneration, relativePath, inner\)/u)
+  assert.match(main, /withNoteLock: \(paths, operation\) => queueLogicalFileWrites\(currentVaultPath, currentVaultGeneration, paths, operation\)/u)
   // The path is looked up under the lock: it may be an entry of the new archive by then.
   assert.match(part('handle(IPC.saveDrawing', 'handle(IPC.listDrawings'), /holdingNote\(famdRelativePath, async \(\) => \{\s+const \{ target: famdTarget \} = await resolveVaultPath/u)
   assert.match(part('handle(IPC.writePdfSidePages', 'handle(IPC.readFamdInk'), /holdingNote\(notePath, async \(\) => \{\s+const root = .*\s+await resolveVaultPath/u)

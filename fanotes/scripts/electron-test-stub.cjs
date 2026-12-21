@@ -6,6 +6,8 @@
 // the main window), `quit` (app.quit, as Ctrl+Q, a menu or a tray does), `session-end` (the event Windows sends at logoff).
 // More commands, with their values after tabs, stand next to `withWords` below.
 // With FANOTES_TEST_UPDATER=<file> an update is always staged, and the install it would start is written to that file.
+// With FANOTES_TEST_HOLD_DELETE=<path> the first delete of that file waits: `<path>.held` in the folder of
+// FANOTES_TEST_DIALOGS says that it does, and it goes on when `<path>.go` is there (only the name of the file counts).
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -16,6 +18,21 @@ if (process.env.FANOTES_TEST_EXTERNAL) {
   // Files handed to another program or shown in the file manager: `open <path>` and `show <path>`.
   shell.openPath = async (target) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `open ${target}\n`); return '' }
   shell.showItemInFolder = (target) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `show ${target}\n`) }
+}
+
+if (process.env.FANOTES_TEST_HOLD_DELETE) {
+  const held = process.env.FANOTES_TEST_HOLD_DELETE
+  const sign = path.join(path.dirname(process.env.FANOTES_TEST_DIALOGS), path.basename(held))
+  const { unlink } = fs.promises
+  let waited = false
+  fs.promises.unlink = async (target) => {
+    if (!waited && target === held) {
+      waited = true
+      fs.writeFileSync(`${sign}.held`, '')
+      while (!fs.existsSync(`${sign}.go`)) await new Promise((resolve) => { setTimeout(resolve, 50) })
+    }
+    return unlink(target)
+  }
 }
 
 const answers = () => {

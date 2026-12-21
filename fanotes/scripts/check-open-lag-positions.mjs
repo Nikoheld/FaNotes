@@ -238,11 +238,38 @@ const noteFiles = async () => {
 // An open archive is edited in its working copy and packed after an idle pause (fanote-sessions: 10 s): wait for it
 // before the files are compared, or a position written on open would not be in the archive yet.
 const settlePacks = () => (archivesMode ? sleep(13_000) : Promise.resolve())
+/**
+ * Ink that was drawn is in the note's file. The archive is written 10 s after the last save, at the next tick (2 s) and
+ * with a preview: measured 12.7 to 14.4 s, so nothing may count on a fixed pause. When it does not come, the message says
+ * what the working copies hold: late there, or lost. The time is printed in every run, so a slow drift shows.
+ */
+const drawnInkIsSaved = async (relative, what, since) => {
+  const began = Date.now()
+  while (!await noteFileExists(vault, relative)) {
+    if (Date.now() - began > 60_000) {
+      const copies = []
+      const { parseFamd } = require('../electron/famd.cjs')
+      const strokesIn = (file) => { try { const ink = parseFamd(fs.readFileSync(file, 'utf8')).payload?.ink; return `, strokes ${JSON.stringify(ink).split('"points"').length - 1}` } catch { return ', unreadable' } }
+      const walk = (directory) => {
+        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+          const file = path.join(directory, entry.name)
+          if (entry.isDirectory()) walk(file)
+          else copies.push(`${path.relative(userData, file)} (${fs.statSync(file).size} bytes${entry.name.endsWith('.famd') ? strokesIn(file) : ''})`)
+        }
+      }
+      try { walk(path.join(userData, 'fanote-work')) } catch (error) { copies.push(String(error)) }
+      const lines = output.split('\n').filter((line) => /test-diag|FaNotes:|rror/u.test(line) && !/dbus/u.test(line)).slice(-25)
+      assert.fail(`${what}: not in ${relative} after a minute. Working copies: ${copies.join(', ') || 'none'}\n${lines.join('\n')}`)
+    }
+    await sleep(250)
+  }
+  console.log(`open lag positions: ${relative} there ${((Date.now() - since) / 1000).toFixed(1)} s after the last stroke`)
+}
 
 // Both ports are picked by Electron (0) and read from what it prints: a port guessed from a fixed range could still be
 // held by the app of the step before (CI 2026-12-11, the archives-mode step: "Electron did not open a debugging port").
 const child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x1000x24', executable, '--inspect=0', root, '--remote-debugging-port=0', '--no-sandbox'], {
-  env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome, XDG_RUNTIME_DIR: runtime },
+  env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome, XDG_RUNTIME_DIR: runtime, FANOTES_TEST_DIAG: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
   detached: true,
 })
@@ -594,6 +621,7 @@ try {
   }
   await drawOn('[data-pdf-page="1"]', 0.3, 0.55, 0.6, 0.6)
   await drawOn('[data-pdf-side-page="1"]', 0.3, 0.6, 0.7, 0.62)
+  const drawnOnBlatt = Date.now()
   await page.locator('button[aria-label="Tastatur"], button[aria-label="Zur Tastatur wechseln"]').first().click().catch(() => {})
   await sleep(2500)
   // The plain PDF: ink on page 1 and page 2, drawn once every page is measured.
@@ -605,18 +633,20 @@ try {
   await sleep(800)
   await drawOn('[data-pdf-page="1"]', 0.25, 0.5, 0.6, 0.55)
   await drawOn('[data-pdf-page="2"]', 0.3, 0.3, 0.7, 0.32)
+  const drawnOnHeft = Date.now()
   await page.evaluate(() => { const view = document.querySelector('.paper-view'); if (view) view.scrollTop = 0 })
   await page.locator('button[aria-label="Tastatur"], button[aria-label="Zur Tastatur wechseln"]').first().click().catch(() => {})
   await sleep(2500)
   // On the archive vault the ink reaches the archive when its working copy is packed.
   await treeOpen('Anfang.md')
-  await settlePacks()
   const heftCompanion = 'Heft.famd'
-  assert.ok(await noteFileExists(vault, heftCompanion), 'the plain PDF ink was saved to its companion')
+  await drawnInkIsSaved(heftCompanion, 'the plain PDF ink was saved to its companion', drawnOnHeft)
   // Boxes on the PDF and its side pages go in the companion next to the ink just saved.
   const companion = 'Blatt.famd'
-  assert.ok(await noteFileExists(vault, companion), 'the PDF ink was saved to its companion')
-  assert.ok(await noteFileExists(vault, '.fanotes/pdf-side/Blatt.pdf.famd'), 'the side ink was saved')
+  await drawnInkIsSaved(companion, 'the PDF ink was saved to its companion', drawnOnBlatt)
+  await drawnInkIsSaved('.fanotes/pdf-side/Blatt.pdf.famd', 'the side ink was saved', drawnOnBlatt)
+  // Every archive is written: none may be replaced by a pack after the change below.
+  await settlePacks()
   await treeOpen('Anfang.md')
   await page.locator('.cm-content', { hasText: 'beim Start offen' }).waitFor({ timeout: 30_000 })
   await sleep(1500)

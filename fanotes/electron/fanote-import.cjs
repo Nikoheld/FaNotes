@@ -254,6 +254,19 @@ const listDirFiles = async (root, relDir) => {
   return result.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
 
+/** What the apps write in `.fanotes/worksheets/` and `.fanotes/assets/` for one id. */
+const ID_FILES = { worksheets: ['.json', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf', '.html'], assets: ['.json', '.png'] }
+/** The first file of `ids` in one of these folders that is not in `known`. Asked by name: the folder can hold thousands of other notes' files. */
+const newFileOfIds = async (root, folder, ids, known) => {
+  for (const id of ids) {
+    for (const extension of ID_FILES[folder]) {
+      const relative = `${INTERNAL}/${folder}/${id}${extension}`
+      if (!known.has(relative) && await fsp.lstat(abs(root, relative)).then((info) => info.isFile(), () => false)) return relative
+    }
+  }
+  return null
+}
+
 const idOfFile = (name) => name.slice(0, name.includes('.') ? name.indexOf('.') : name.length)
 const indexById = (list) => {
   const map = new Map()
@@ -467,15 +480,7 @@ const arrivedFile = async ({ root, loc, kind, mainPath, entries, known, has, may
     if (entry === layout.ENTRY.noteFamd) listed.push(...worksheetsOfFamd(body))
   }
   const ids = markerIds(text, listed)
-  for (const [folder, wanted] of [['worksheets', ids.worksheets], ['assets', ids.ink]]) {
-    if (!wanted.length) continue
-    for (const name of await fsp.readdir(abs(root, `${INTERNAL}/${folder}`)).catch(() => [])) {
-      const relative = `${INTERNAL}/${folder}/${name}`
-      if (!wanted.includes(idOfFile(name)) || known.has(relative) || name.startsWith('.') || /\.tmp$/iu.test(name)) continue
-      if (await fsp.lstat(abs(root, relative)).then((info) => info.isFile(), () => false)) return relative
-    }
-  }
-  return null
+  return await newFileOfIds(root, 'worksheets', ids.worksheets, known) ?? await newFileOfIds(root, 'assets', ids.ink, known)
 }
 
 // ── Importer: families ───────────────────────────────────────────────────────────────────────────────────────────
@@ -1908,6 +1913,7 @@ module.exports = {
   indexById,
   insideDir,
   listDirFiles,
+  newFileOfIds,
   markerIds,
   moveExclusive,
   newMigrationId,

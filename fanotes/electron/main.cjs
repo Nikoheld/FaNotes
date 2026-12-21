@@ -1074,7 +1074,7 @@ let grokBuildLogin = null
 let postStartupWorkStarted = false
 let appDataResetInProgress = false
 let protectedSettingsLoadPromise = null
-const { beginFileMutationBarrier, pendingWrites: pendingVaultFileWrites, queueFileWrite, queueLogicalFileWrite } = createFileWriteCoordinator()
+const { beginFileMutationBarrier, pendingWrites: pendingVaultFileWrites, queueFileWrite, queueLogicalFileWrite, queueLogicalFileWrites } = createFileWriteCoordinator()
 const folderColorMutationQueues = createKeyedQueue()
 let activeTreeIo = 0
 const treeIoWaiters = []
@@ -1371,6 +1371,8 @@ function localMcpHost() {
   localMcpHostInstance ??= require('./local-mcp-host.cjs').createLocalMcpHost({
     userData: app.getPath('userData'),
     getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath }),
+    // The AI access never reads or writes half of an inserted note.
+    ready: async () => { await repairInterruptedInserts(); await pendingInserts.idle(3000) },
     packaged: app.isPackaged,
     execPath: process.execPath,
     appImage: process.env.APPIMAGE || '',
@@ -8857,7 +8859,7 @@ function registerIpcHandlers() {
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
       appVersion: app.getVersion(),
       deviceName: os.hostname(),
-      withNoteLock: (paths, operation) => paths.reduceRight((inner, relativePath) => () => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, inner), operation)(),
+      withNoteLock: (paths, operation) => queueLogicalFileWrites(currentVaultPath, currentVaultGeneration, paths, operation),
       chooseDirectory: async () => {
         const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
         return picked.canceled ? null : picked.filePaths[0] || null

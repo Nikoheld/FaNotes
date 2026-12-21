@@ -33,10 +33,10 @@ const filesOf = async (profile, folder = 'Kurs') => {
   return result
 }
 /**
- * How long a stroke may take into its archive. It is in the working copy at once (a crash keeps it), but the archive is
- * written after the preview of a note opened just before, and rendering one takes up to 30 s.
+ * How long a stroke may take into its archive: 1.6 to 2.5 s measured with the timings above. A preview of a note opened
+ * just before does not hold it up any more (it took 23 s with one), so this has to stay tight.
  */
-const PACKED = 60_000
+const PACKED = 15_000
 const packed = async (check, what) => {
   const began = Date.now()
   const files = await until(check, what, PACKED, 400).catch(() => null)
