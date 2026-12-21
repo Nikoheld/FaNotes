@@ -32,6 +32,7 @@ export const NOTE_TEXT_FIELD_CLOCK_SKEW_MS: number
 
 export function sameNoteTextFieldForm(left: object | null | undefined, right: object | null | undefined): boolean
 export function sameNoteTextFieldContent(left: MergeableTextField, right: MergeableTextField): boolean
+export function mergeNoteTextFieldTexts(base: string, local: string, remote: string): string | null
 export function combineNoteTextFields<T extends MergeableTextField>(base: T, local: T, remote: T, stamp?: (box: T) => number): T
 export function mergeNoteTextFieldParts<T extends MergeableTextField>(base: T, local: T, remote: T): T | null
 export function noteTextFieldsEqual(left: readonly MergeableTextField[], right: readonly MergeableTextField[]): boolean

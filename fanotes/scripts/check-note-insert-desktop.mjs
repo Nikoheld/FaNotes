@@ -588,12 +588,13 @@ try {
       await page.keyboard.press('Control+End')
     }
     /** The button of the message, pressed without taking the keyboard out of the box. */
-    const undoFromMessage = () => page.evaluate(() => [...document.querySelectorAll('button')].find((node) => node.textContent.trim() === 'Rückgängig')?.click())
+    const undoFromMessage = () => page.evaluate(() => document.querySelector('.toast-action')?.click())
     const insertBox = async () => {
       await insertNamed(page, 'kastenquelle')
       await until(() => page.locator('.note-text-field').count().then((n) => n === 1), 'inserted text box')
-      await until(() => page.getByRole('button', { name: 'Rückgängig', exact: true }).count(), 'message with undo')
-      await sleep(400)
+      const began = Date.now()
+      await until(() => page.locator('.toast-action', { hasText: 'Rückgängig' }).count(), 'message with undo', 60_000)
+      console.log(`     the insertion was finished ${((Date.now() - began) / 1000).toFixed(1)} s after its box was shown`)
     }
     await openFile(page, 'Kastenziel')
     await until(() => lineTop(page, 'Eigene Zeile.'), 'target of the box')

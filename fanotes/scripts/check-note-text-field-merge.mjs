@@ -59,6 +59,20 @@ ok('y and its basis always come from the same edit', () => {
   assert.equal('aspect' in kept, false, 'a place without a basis does not pick one up from the other side')
 })
 
+ok('both typed in different places: both stay, whichever is newer', () => {
+  const long = box({ text: 'Zeile eins\nZeile zwei' })
+  const here = { ...long, text: 'AZeile eins\nZeile zwei', updatedAt: 200 }
+  const there = { ...long, text: 'Zeile eins\nZeile zwei REMOTE', updatedAt: 300 }
+  for (const [local, remote] of [[here, there], [there, here]]) {
+    assert.equal(merge.mergeNoteTextFields([long], [local], [remote])[0].text, 'AZeile eins\nZeile zwei REMOTE')
+    const [stored] = merge.applyNoteTextFieldOps([remote], [], { upserts: [local], deletes: [], bases: [long] }, 1000).fields
+    assert.deepEqual([stored.text, stored.updatedAt], ['AZeile eins\nZeile zwei REMOTE', 300], 'the main process keeps both too')
+  }
+  // The same place: nothing is guessed, the newer edit wins as before. A sync conflict of both texts still makes a copy.
+  assert.equal(merge.mergeNoteTextFields([long], [{ ...here, text: 'BZeile eins\nZeile zwei' }], [{ ...there, text: 'CZeile eins\nZeile zwei' }])[0].text, 'CZeile eins\nZeile zwei')
+  assert.equal(merge.mergeNoteTextFieldParts(long, here, there), null)
+})
+
 ok('style, text and place each come from the side that changed them', () => {
   const restyled = box({ bold: true, color: '#c62f4a', fontSize: 20, updatedAt: 250 })
   const [result] = merge.mergeNoteTextFields([base], [restyled], [{ ...moved, text: 'neu' }])

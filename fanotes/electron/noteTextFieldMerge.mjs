@@ -85,10 +85,30 @@ const NOTE_TEXT_FIELD_PARTS = [
  */
 const sameNoteTextFieldWords = (left, right) => NOTE_TEXT_FIELD_PARTS.every((part, index) => index === 0 || part.same(left, right))
 
+/** The one span of `base` that `next` replaced, and what stands there now. */
+const changedSpan = (base, next) => {
+  const most = Math.min(base.length, next.length)
+  let from = 0
+  while (from < most && base[from] === next[from]) from += 1
+  let end = 0
+  while (end < most - from && base[base.length - 1 - end] === next[next.length - 1 - end]) end += 1
+  return { from, to: base.length - end, insert: next.slice(from, next.length - end) }
+}
+
+/**
+ * The text with both edits when they touch different places of `base` (typing at the start here, a line added at the end
+ * there), else null: then nothing is guessed and the newer edit wins as before.
+ */
+export const mergeNoteTextFieldTexts = (base, local, remote) => {
+  const [first, second] = [changedSpan(base, local), changedSpan(base, remote)].sort((left, right) => left.from - right.from || left.to - right.to)
+  if (first.to >= second.from) return null
+  return base.slice(0, first.from) + first.insert + base.slice(first.to, second.from) + second.insert + base.slice(second.to)
+}
+
 /**
  * Three-way merge of one box both sides changed since `base`, part by part (see NOTE_TEXT_FIELD_PARTS). A part only
- * one side changed comes from that side; a part both changed comes from the newer edit (a tie keeps `local`). The
- * result carries the newer stamp. `stamp` reads an edit time (the main process clamps stamps from a clock far ahead).
+ * one side changed comes from that side; a part both changed comes from the newer edit (a tie keeps `local`), except a
+ * text changed in different places: it keeps both edits (mergeNoteTextFieldTexts). The result carries the newer stamp. `stamp` reads an edit time (the main process clamps stamps from a clock far ahead).
  */
 export const combineNoteTextFields = (base, local, remote, stamp = stampOf) => {
   const localNewer = stamp(local) >= stamp(remote)
@@ -101,6 +121,7 @@ export const combineNoteTextFields = (base, local, remote, stamp = stampOf) => {
       if (source[key] === undefined) delete out[key]
       else out[key] = source[key]
     }
+    if (localChanged && remoteChanged && part.keys[0] === 'text') out.text = mergeNoteTextFieldTexts(base.text, local.text, remote.text) ?? out.text
   }
   const updatedAt = Math.max(stamp(local), stamp(remote))
   if (updatedAt > 0) out.updatedAt = updatedAt
