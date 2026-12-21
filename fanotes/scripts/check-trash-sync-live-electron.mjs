@@ -88,6 +88,22 @@ const syncNow = async (page) => {
 
 const names = (dir) => { try { return fs.readdirSync(dir).filter((name) => !name.startsWith('.')) } catch { return [] } }
 const has = (dir, stem) => names(dir).some((name) => name.startsWith(`${stem}.`))
+// The paths the engine has recorded as deleted (its persisted state in the profile): this is what the server hears at the next cycle.
+const pendingDeletes = (profile) => {
+  const found = []
+  const walk = (directory) => {
+    let entries = []
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const full = path.join(directory, entry.name)
+      if (entry.isDirectory()) { walk(full); continue }
+      if (!entry.name.endsWith('.json') || fs.statSync(full).size > 4_000_000) continue
+      try { const parsed = JSON.parse(fs.readFileSync(full, 'utf8')); if (Array.isArray(parsed?.pendingDeletes)) found.push(...parsed.pendingDeletes) } catch { /* not a state file */ }
+    }
+  }
+  walk(profile.userData)
+  return found
+}
 const rowCount = (page, name) => page.locator('.file-tree__row', { hasText: name }).count()
 const yes = (promise) => promise.then(() => true, () => false)
 const trashOne = async (page, name) => {
@@ -139,6 +155,7 @@ try {
   await trashOne(a.page, 'Halb')
   ok('A: the row leaves at once', await yes(until(async () => (await rowCount(a.page, 'Halb')) === 0, 'row gone', 8000)))
   ok('A: an undo is offered', (await a.page.locator('.toast-action', { hasText: 'Rückgängig' }).count()) > 0)
+  ok('A: the delete is recorded for the server', await yes(until(() => pendingDeletes(profileA).some((entry) => entry.includes('Halb')), 'pending delete', 10_000)), pendingDeletes(profileA).join(','))
   fs.writeFileSync(rule, '{}')
   await rounds(a.page, b.page)
   ok('B: the note is deleted there too', await yes(until(() => !has(profileB.vault, 'Halb'), 'B lost it', 20_000)), names(profileB.vault).join(','))
@@ -152,6 +169,8 @@ try {
   await trashOne(a.page, 'Fern')
   await sleep(2500)
   fs.writeFileSync(rule, '{}')
+  ok('A: no "moved to the trash" is claimed (no undo)', (await a.page.locator('.toast-action', { hasText: 'Rückgängig' }).count()) === 0)
+  ok('A: no delete is recorded for the server', !pendingDeletes(profileA).some((entry) => entry.includes('Fern')), pendingDeletes(profileA).join(','))
   ok('the drive is away now', !fs.existsSync(external) && fs.existsSync(away))
   await rounds(a.page, b.page)
   ok('B: the note is still there (not deleted on the server)', has(path.join(profileB.vault, 'Extern'), 'Fern'), names(path.join(profileB.vault, 'Extern')).join(','))
