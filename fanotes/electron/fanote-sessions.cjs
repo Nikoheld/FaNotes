@@ -48,6 +48,8 @@ const DEFAULT_TIMINGS = Object.freeze({
   maxCleanSessions: 16,
   previewIdleMs: 5 * 60_000,
   previewRetryMs: 5 * 60_000,
+  // After this long a preview gives its place to the next note; the renderer itself gives up after 30 s.
+  previewLimitMs: 90_000,
   // A session whose idle work takes longer (a stalled network share) no longer holds up the other notes.
   sessionTickMs: 30_000,
   // How rarely session.json is rewritten while a copy that is already dirty keeps changing.
@@ -283,6 +285,11 @@ class FanoteSessions {
     this.sessions = new Map()
     this.locks = new Map()
     this.tickStuck = new Set()
+    /** The preview being made (one at a time, `{ session }`), and that work. */
+    this.previewOf = null
+    this.previewWork = null
+    /** Sessions whose preview was started and has not come back, also after its time was up. */
+    this.previewStuck = new Set()
     this.staging = new Set()
     this.timer = null
     this.stopped = false
@@ -1206,6 +1213,7 @@ class FanoteSessions {
   }
 
   async dropLocked(session) {
+    if (this.previewOf?.session === session) this.previewOf = null
     if (this.get(session.archivePath) === session) this.sessions.delete(this.keyOf(session.archivePath))
     await this.discardDirectory(session.directory)
   }
@@ -1321,11 +1329,13 @@ class FanoteSessions {
     }
     state.clean += 1
     const stale = session.manifest.previewSource !== session.manifest.contentHash
-    if (stale && this.renderPreview && now - session.lastEditAt >= this.timings.previewIdleMs
+    // Not awaited: a render takes up to 30 s, and the other notes are saved meanwhile.
+    if (stale && this.renderPreview && !this.previewOf && !this.previewStuck.has(session) && now - session.lastEditAt >= this.timings.previewIdleMs
       && now - session.lastPreviewAttemptAt >= this.timings.previewRetryMs) {
       session.lastPreviewAttemptAt = now
-      await this.refreshPreview(session.archivePath)
+      this.startPreview(session)
     }
+    if (this.previewOf?.session === session) return
     if (now - session.lastAccessAt >= this.timings.closeCleanAfterMs || state.clean > this.timings.maxCleanSessions) {
       await this.close(session.archivePath)
     }
@@ -1359,8 +1369,29 @@ class FanoteSessions {
     }
   }
 
+  /** Renders one preview beside the ticks. The note stays open and can be edited, packed and closed meanwhile. */
+  startPreview(session) {
+    // Compared by this object: a preview that comes back late must not end the one that has the place by then.
+    const turn = { session }
+    const leave = () => { if (this.previewOf === turn) this.previewOf = null }
+    this.previewOf = turn
+    this.previewStuck.add(session)
+    const timer = setTimeout(() => {
+      if (this.previewOf === turn) this.log('fanote: a preview does not end; the next note gets its turn', { archivePath: session.archivePath })
+      leave()
+    }, this.timings.previewLimitMs)
+    timer.unref?.()
+    this.previewWork = this.refreshPreview(session.archivePath, turn).catch((error) => {
+      this.log('fanote: preview refresh failed', { archivePath: session.archivePath, error: String(error?.message || error) })
+    }).finally(() => {
+      clearTimeout(timer)
+      this.previewStuck.delete(session)
+      leave()
+    })
+  }
+
   /** Renders the preview for the current content (if the renderer can) and packs it in. */
-  async refreshPreview(archivePath) {
+  async refreshPreview(archivePath, turn) {
     const session = this.get(archivePath)
     if (!session || !this.renderPreview) return { rendered: false }
     await this.flush(archivePath, 'preview')
@@ -1373,6 +1404,9 @@ class FanoteSessions {
       this.log('fanote: preview render failed', { archivePath, error: String(error?.message || error) })
     }
     if (!bytes || !bytes.length) return { rendered: false }
+    // Quitting, closed, edited since or its time is up: the next start, opening or idle time renders another one.
+    const current = this.get(archivePath)
+    if (this.stopped || this.previewOf !== turn || current !== session || current.dirty || current.manifest.contentHash !== contentHash) return { rendered: false }
     const result = await this.pack(archivePath, { preview: bytes, previewFor: contentHash, reason: 'preview' })
     return { rendered: result.written === true, ...result }
   }
