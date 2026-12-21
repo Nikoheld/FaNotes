@@ -652,6 +652,8 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
       try { real = await resolveReal(candidate.archive) } catch { continue }
       const summary = await libs.store.peekFanote(real).catch(() => null)
       if (!summary || summary.error || !summary.kind || !libs.layout.candidateMatches(candidate, summary.kind, summary.legacyExtension)) continue
+      // A loose `X.md` hides the archive of that name: its handwriting is not the archive's.
+      if (summary.kind === 'markdown' && candidate.entry === 'note.famd' && await resolveReal(libs.layout.logicalPathFor(candidate.archive, summary.kind, summary.legacyExtension)).then(() => true, () => false)) continue
       return { real, archive: candidate.archive, entry: candidate.entry, summary }
     }
     return null
