@@ -88,7 +88,10 @@ import { SyncConflictsPage } from './SyncConflictsPage'
 import { ShareSettingsPage, type ShareTarget } from './ShareSettingsPage'
 import { InkPersonalizationCard } from './InkPersonalizationCard'
 import {
+  applyShareSources,
+  chooseShareSource,
   createFetchSharePort,
+  liveShareLoader,
   loadShareEntries,
   shareScopeNodes,
   parseShareDirectory,
@@ -747,14 +750,17 @@ export function SettingsModal({
     if (active !== 'share' || typeof window === 'undefined' || !window.fanotes?.getTree || !window.fanotes.readFile) return
     let cancelled = false
     void refreshSharesOpenedInSettings({
-      loadEntries: async () => loadShareEntries(await window.fanotes.getTree(), (path) => window.fanotes.readFile(path), (path) => (
-        window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
-      ), {
+      loadEntries: liveShareLoader(() => window.fanotes.getTree(), () => ({
         fontSize: settings.editorFontSize,
         lineHeight: settings.lineHeight,
         contentWidth: settings.contentWidth,
         readable: settings.readableLineLength,
-      }),
+      })),
+      onSources: (changes) => {
+        const before = parseShareDirectory(settingsRef.current.shareRecent)
+        const next = applyShareSources(before, changes)
+        if (next !== before) onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(next) })
+      },
       readDirectory: () => settings.shareRecent,
       port: sharePort,
       origin: shareOrigin,
@@ -773,7 +779,9 @@ export function SettingsModal({
     setShareNotice(null)
     const shareBase = parseShareDirectory(settings.shareRecent)
     try {
-      const entries = await loadShareEntries(shareScopeNodes(await window.fanotes.getTree(), sharePath), (path) => window.fanotes.readFile(path), (path) => (
+      const shareTree = await window.fanotes.getTree()
+      const source = await chooseShareSource(sharePath, shareTree)
+      const entries = await loadShareEntries(shareScopeNodes(shareTree, sharePath), (path) => window.fanotes.readFile(path), (path) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
       ), {
         fontSize: settings.editorFontSize,
@@ -788,6 +796,7 @@ export function SettingsModal({
         port: sharePort,
         origin: shareOrigin,
         directory: shareBase,
+        source,
       })
       onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), shareBase, published.directory)) })
       setShareLink(published.record.link)

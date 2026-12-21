@@ -879,6 +879,19 @@ export type UnsavedRestoreResult = {
   stories: Array<{ batch: string; key: string; path: string; content: string }>
 }
 
+/** electron/share-source.cjs: facts about the file behind a shared path; src/lib/sync/shareSource.ts decides on them. */
+export type ShareSourceAnswer = {
+  vaultId: string
+  source: 'file' | 'folder' | 'archive' | 'none'
+  reason?: 'missing' | 'unreadable'
+  readPath?: string
+  archive?: string
+  created?: string
+  proven?: boolean
+  rival?: string
+  hidden?: boolean
+}
+
 export type FaNotesApi = {
   bootstrap: () => Promise<BootstrapData>
   reportRendererReady: () => void
@@ -899,6 +912,8 @@ export type FaNotesApi = {
    */
   getTree: (options?: { fromWatcher?: boolean; shown?: boolean }) => Promise<VaultEntry[]>
   readFile: (relativePath: string) => Promise<string>
+  /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
+  shareSource?: (relativePath: string, archivePath?: string) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
   loadSpellingResources: () => Promise<SpellingResources>

@@ -20,6 +20,9 @@ import {
 import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { replacedByArchive } from './archivePaths'
+import { sameNoteText } from './share'
+import { chosenShareSource, isSourceAt, lookAtShareSource, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
+import { stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 
@@ -74,6 +77,8 @@ type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?:
   copies?: Record<string, { revision: number; path: string; sha256: string }>
   /** The copy made of this device's own version when both sides changed a file: per file id the shared revision, the local hash copied and the copy's path. Not made again while the shared file cannot be written. */
   kept?: Record<string, { revision: number; localSha: string; path: string }>
+  /** Owner: which note this share sends (shareSource.ts). */
+  source?: ShareSource
 }
 type PersistedShares = { v: 1; accountId: string; shares: Record<string, ShareLocal> }
 
@@ -200,6 +205,10 @@ export class UserShareManager {
   private readonly liveChannels = new Map<string, Set<LiveChannel>>()
   /** Notes being edited live, keyed by share id and vault path. Their files are not pulled over or conflict-copied. */
   private readonly livePaths = new Map<string, number>()
+  /** Owner's shares that stand still because their note is missing, unreadable or not certain (shareSource.ts). */
+  private readonly standing = new Map<string, SharePause>()
+  /** The note picked for a share made in this run, until its state is stored. */
+  private readonly picked = new Map<string, ShareSource>()
   private readonly liveWaiters = new Map<string, Set<() => void>>()
 
   constructor(private readonly engine: SyncEngine, private readonly api: SyncApi = new SyncApi()) {}
@@ -345,6 +354,7 @@ export class UserShareManager {
     this.session = null
     this.identity = null
     this.opened.clear()
+    this.standing.clear()
     this.knownIncoming.clear()
     for (const channels of this.liveChannels.values()) for (const channel of [...channels]) void channel.close()
     this.liveChannels.clear()
@@ -707,6 +717,113 @@ export class UserShareManager {
     return found
   }
 
+  // ── Which note it is ────────────────────────────────────────────────────
+
+  private sourceOf(entry: Opened): ShareSource | undefined {
+    const archive = entry.title?.archivePath
+    return this.persisted?.shares[entry.view.id]?.source ?? this.picked.get(entry.view.id) ?? (archive ? { archive } : undefined)
+  }
+
+  /**
+   * Whether an owner's share may send now: 'send', 'pull' (nothing is sent, what the friend wrote still arrives) or 'stop'
+   * (another note may have its name: nothing goes either way). Received shares live in a folder the app chose.
+   */
+  private async gate(entry: Opened): Promise<'send' | 'pull' | 'stop'> {
+    const { id, sourcePath } = entry.view
+    if (!shareSourceLookup() || entry.view.role !== 'owner' || !sourcePath) return 'send'
+    const verdict = await lookAtShareSource({ path: sourcePath, known: this.sourceOf(entry), vaultId: this.vaultId, rawArchive: true })
+    if (!verdict || this.opened.get(id)?.title !== entry.title) return 'stop'
+    const local = this.localFor(id)
+    // Nobody joins its live session while the server is asked.
+    if (verdict.go === 'ask' && !this.standing.has(id)) { this.standing.set(id, 'other'); this.closeLive(id) }
+    const certain = verdict.go === 'send' || (verdict.go === 'ask' && await this.proves(entry, verdict.source).catch(() => false))
+    if (verdict.go !== 'stop' && certain) {
+      local.source = verdict.source
+      this.standing.delete(id)
+      // The note became an archive after it was shared as a plain file: live editing goes on, its files do not
+      // (docs/FANOTE_FORMAT.md 9: a share keeps its format).
+      return !verdict.source.archive || verdict.source.archive === entry.title?.archivePath ? 'send' : 'pull'
+    }
+    const why = verdict.go === 'stop' ? verdict.why : 'other'
+    if (verdict.go === 'stop' && verdict.source) local.source = verdict.source
+    this.standing.set(id, why)
+    this.closeLive(id)
+    return why === 'missing' ? 'pull' : 'stop'
+  }
+
+  /** Whether what lies there is what the share holds: the file last synced, or (after edits) the same note as the server's version. */
+  private async proves(entry: Opened, source: ShareSource): Promise<boolean> {
+    const root = this.rootFor(entry)
+    const local = this.persisted?.shares[entry.view.id]
+    if (!root || !this.session) return false
+    if (entry.view.kind === 'folder') {
+      const onDisk = new Set((await this.host!.scan()).map((file) => file.path))
+      const both = Object.values(local?.files ?? {}).filter((base) => onDisk.has(this.pathFor(root.dir, base.rel)))
+      let same = 0
+      for (const base of both) if (await this.hashOf(this.pathFor(root.dir, base.rel)) === base.sha256) same += 1
+      return same * 2 > both.length
+    }
+    const shared = entry.title?.archivePath ?? entry.view.sourcePath!
+    const path = source.archive ?? shared
+    const fileId = await fileIdFor(entry.keys, basename(shared))
+    const bytes = await this.host!.read(path)
+    if (path === shared && local?.files[fileId]?.sha256 === await sha256Hex(bytes)) return true
+    const download = await this.api.shareDownload(this.session, entry.view.id, fileId)
+    if ('deleted' in download) return false
+    const theirs = await decryptBytes(entry.keys, fileId, download.blob)
+    if (/\.fanote$/iu.test(shared)) {
+      const { openFanote } = await import('../fanote/archive')
+      return Boolean(source.created) && (await openFanote(theirs)).manifest.created === source.created
+    }
+    if (await sha256Hex(theirs) === await sha256Hex(bytes)) return true
+    if (!/\.(md|markdown)$/iu.test(shared)) return false
+    const ours = source.archive ? await window.fanotes.readFile(entry.view.sourcePath!) : new TextDecoder().decode(bytes)
+    const text = stripFamdPayload(new TextDecoder().decode(theirs))
+    return Boolean(text.trim()) && sameNoteText(text, stripFamdPayload(ours))
+  }
+
+  /** The tree changed: a share whose note was replaced stands still at once (and leaves its live session), one that is back goes on. */
+  async recheck(path?: string) {
+    if (!shareSourceLookup()) return
+    for (const entry of [...this.opened.values()]) {
+      const { id, role, status } = entry.view
+      if (role !== 'owner' || (status !== 'accepted' && status !== 'pending') || !this.openable(entry)) continue
+      if (path !== undefined && !this.noteRootFor(entry, path)) continue
+      const before = this.standing.get(id)
+      await this.gate(entry)
+      if (this.opened.get(id)?.title !== entry.title) continue
+      if (before !== this.standing.get(id)) void this.syncShare(id)
+    }
+  }
+
+  /**
+   * A note or folder was moved, renamed or deleted in the app (`file`: the entry on disk): a new one at its path must not follow
+   * its shares. An archive is recognised by itself. Returns the shares, for `foundSources` (undo).
+   */
+  loseSources(change: { path: string; file: string }): string[] {
+    const ids: string[] = []
+    for (const entry of this.opened.values()) {
+      const source = this.sourceOf(entry)
+      if (entry.view.role !== 'owner' || !entry.view.sourcePath || source?.archive || source?.gone || !isSourceAt(entry.view.sourcePath, source, change.path, change.file)) continue
+      this.localFor(entry.view.id).source = { ...source, gone: true }
+      this.closeLive(entry.view.id)
+      ids.push(entry.view.id)
+    }
+    if (ids.length) void this.save()
+    return ids
+  }
+
+  foundSources(ids: readonly string[]) {
+    for (const id of ids) {
+      const local = this.persisted?.shares[id]
+      if (!local?.source?.gone) continue
+      const { gone: _gone, ...source } = local.source
+      if (Object.keys(source).length) local.source = source
+      else delete local.source
+    }
+    if (ids.length) void this.save().then(() => this.recheck())
+  }
+
   private async runShare(id: string) {
     const session = this.session
     const entry = this.opened.get(id)
@@ -718,16 +835,19 @@ export class UserShareManager {
     try {
       const written: string[] = []
       const removed: string[] = []
-      await this.pull(session, entry, root.dir, written, removed)
+      const may = await this.gate(entry)
       if (generation !== this.generation || this.session !== session) return
-      if (this.canPush(entry)) {
+      if (may !== 'stop') await this.pull(session, entry, root.dir, written, removed)
+      if (generation !== this.generation || this.session !== session) return
+      if (may === 'send' && this.canPush(entry)) {
         const conflicted = await this.push(session, entry, root.dir, generation)
         if (conflicted) await this.pull(session, entry, root.dir, written, removed)
       }
       await this.save()
       if (written.length || removed.length) this.hooks.onApplied?.({ written, removed })
-      const oversized = this.oversized.get(id) ?? null
-      if (entry.view.problem !== oversized) this.patchView(id, { problem: oversized })
+      const paused = this.standing.get(id)
+      const problem = paused ? sharePauseLabel(paused) : this.oversized.get(id) ?? null
+      if (entry.view.problem !== problem) this.patchView(id, { problem })
     } catch (error) {
       if (error instanceof SyncApiError && (error.status === 404 || error.status === 403)) {
         // Revoked or no longer allowed: the next listing settles it.
@@ -930,6 +1050,7 @@ export class UserShareManager {
       const path = this.pathFor(dir, rel)
       if (this.hooks.isPathBusy?.(path)) continue
       const bytes = await host.read(path)
+      if (!bytes.length && file.size > 0) throw new Error(`„${basename(path)}“ ist gerade nicht lesbar.`)
       const sha = await sha256Hex(bytes)
       // A copy this device wrote for a file whose name was taken under another spelling is not its own file until somebody
       // changes it: it is not sent back (the owner would get a duplicate of their own).
@@ -938,6 +1059,8 @@ export class UserShareManager {
         local.files[fileId] = { ...base, size: file.size, mtimeMs: file.mtimeMs }
         continue
       }
+      // Replaced while it was read: not sent.
+      if (await this.gate(entry) !== 'send' || stale()) return false
       const blob = await encryptBytes(entry.keys, fileId, bytes)
       const meta = await encryptMeta(entry.keys, fileId, { path: rel, mtimeMs: file.mtimeMs, size: bytes.length, sha256: sha })
       try {
@@ -1034,11 +1157,19 @@ export class UserShareManager {
       const view = entry.view
       if (!this.openable(entry) || view.status !== 'accepted') continue
       const rel = this.noteRootFor(entry, path)
-      if (!rel) continue
+      if (!rel || !this.isLiveSource(entry, path)) continue
       const canWrite = view.role === 'owner' || view.permission === 'edit'
       return { shareId: view.id, rel, canWrite, role: view.role, peer: view.peer, username: this.identity.username, deviceId: this.session.deviceId }
     }
     return null
+  }
+
+  /** The note the tree shows under the path is the shared one, as far as the last look says. */
+  private isLiveSource(entry: Opened, path: string) {
+    if (!shareSourceLookup() || entry.view.role !== 'owner') return true
+    if (this.standing.has(entry.view.id)) return false
+    if (entry.view.kind === 'folder' || !this.hooks.archiveOf) return true
+    return this.hooks.archiveOf(path) === (this.sourceOf(entry)?.archive ?? null)
   }
 
   /** The archive's path inside the share: the note's folder in the share plus the archive's own name. */
@@ -1106,6 +1237,8 @@ export class UserShareManager {
     const entry = info ? this.opened.get(info.shareId) : null
     if (!info || !session || !entry || !this.host) return { note: null, reason: 'unavailable' }
     const host = this.host
+    await this.gate(entry)
+    if (!this.liveInfoFor(path)) return { note: null, reason: 'unavailable' }
     const archiveAtStart = this.hooks.archiveOf?.(path) ?? null
     // The join is no longer wanted: asked after every wait and before anything is written.
     const gaveUp = () => {
@@ -1281,6 +1414,8 @@ export class UserShareManager {
     const session = this.requireSession()
     const identity = this.identity
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
+    // Which note this is, looked at before anything waits.
+    const chosen = await chosenShareSource(options.path, options.kind === 'note' ? options.archivePath : undefined).catch(() => undefined)
     const recipient = await this.api.lookupUser(session, options.username.trim())
     const shareKey = newShareKey()
     const keys = await deriveShareKeys(shareKey)
@@ -1294,6 +1429,7 @@ export class UserShareManager {
       ownerKeyWrap: await wrapShareKey(shareKey, identity.publicKey),
       nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path, ...(options.kind === 'note' && options.archivePath ? { archivePath: options.archivePath } : {}) }),
     })
+    if (chosen && chosen.vaultId === this.vaultId) this.picked.set(created.share.id, chosen.source)
     this.forgetRoots()
     shareKey.fill(0)
     // Left over when this fails: the old entry stays in the list and can be removed there.

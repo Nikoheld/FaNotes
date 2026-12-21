@@ -149,6 +149,7 @@ read its contents through the format core.
   - A link or path with a legacy extension (`Zelle.md`, `Doc.pdf#page=3`) falls back to the `.fanote` with the same
     stem when the legacy file is gone.
   - The few notes renamed by the migration (name collisions) are found through `.fanotes/fanote-aliases.json`.
+    An alias stays with the note that had the old name first.
   - Links in other notes are **not** rewritten. That would touch every note on every device and multiply conflicts.
 
 ### 2.4 Sync (desktop TS `src/lib/sync/engine.ts`, Kotlin `android/core/.../sync/SyncEngine.kt`, server `fanotes-site/sync-api.mjs`)
@@ -196,6 +197,11 @@ read its contents through the format core.
   `archivePath` in the encrypted share title); a `.pdf` or `.md` next to it is another note and stays out, in both
   directions: an incoming file outside the family is never written, and the owner deleting or renaming one never
   removes the friend's copy. See decision 0.5.
+- **Which note an upload sends** (`src/lib/sync/shareSource.ts`, `electron/share-source.cjs`): every upload that happens
+  by itself goes through one gate. It sends the exact file, a valid alias of it, or the archive the share remembers
+  (path and manifest `created`), never a note that merely has the name. When that does not decide, only the text the
+  server already has can prove the note. Otherwise nothing is sent, the server keeps the last version, and the share
+  says that it is paused. Exports and AI actions still take the note the tree shows.
 - **Live editing** (Yjs, `live-relay.mjs`, `share-live.mjs`, `collab/`) works on the text, ink and fields, not on
   files. The persistence hooks (`readFile`/`writeFile`, `sharedNotePage.ts` `readPage`/`writePage`) then write
   through the working copy (7.1).

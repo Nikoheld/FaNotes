@@ -80,6 +80,7 @@ const summaryOf = (manifest, readOnly) => {
     kind,
     readOnly: readOnly || kind === null || manifest.minReaderVersion > core.FANOTE_READER_VERSION,
     title: manifest.title,
+    created: typeof manifest.created === 'string' ? manifest.created : null,
     legacyExtension: typeof manifest.legacyExtension === 'string' ? manifest.legacyExtension : undefined,
     contentHash: manifest.contentHash,
     previewSource: manifest.preview?.source ?? null,

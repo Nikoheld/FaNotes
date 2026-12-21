@@ -1,7 +1,9 @@
 import { Check, Copy, Share2, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { publicShareLive } from '../lib/collab/publicShareLive'
 import { copyText } from '../lib/copyText'
 import { removeStoppedShare, shareAgeLabel, shareItemLabel, shareModeHint } from '../lib/sync/shareUx'
+import { sharePauseLabel } from '../lib/sync/shareSource'
 import { fetchedEditorNames } from '../lib/sync/shareEdit'
 import {
   listRecentShares,
@@ -48,6 +50,9 @@ export function ShareSettingsPage({
   origin?: string
 }) {
   const shares = listRecentShares(directory)
+  useSyncExternalStore(publicShareLive.subscribe, publicShareLive.getState, publicShareLive.getState)
+  /** Why a running link sends nothing right now (an editable one keeps that with its live binding). */
+  const pausedOf = (item: (typeof shares)[number]) => (item.stopped ? null : item.mode === 'edit' ? publicShareLive.pausedFor(item.id) : item.paused ?? null)
   // One link copied at a time shows "Kopiert"; a stop needs a second click within a few seconds (it cannot be undone).
   const [copiedId, setCopiedId] = useState('')
   const [confirmStopId, setConfirmStopId] = useState('')
@@ -170,6 +175,7 @@ export function ShareSettingsPage({
               <span>
                 <b data-i18n-ignore>{item.title}</b>
                 <small>{item.mode === 'live' ? 'Live' : item.mode === 'edit' ? 'Gemeinsam' : 'Kopie'} · {shareItemLabel(item)}{item.stopped ? ' · Beendet' : ''} · <span data-i18n-ignore>{shareAgeLabel(item.createdAt)}</span></small>
+                {pausedOf(item) && <small data-share-paused={pausedOf(item)}>{sharePauseLabel(pausedOf(item)!)}</small>}
                 {item.mode === 'edit' && item.editors && item.editors.length > 0 && (
                   <small><span>Personen, die bearbeiten können</span>: <span data-i18n-ignore>{item.editors.join(', ')}</span></small>
                 )}

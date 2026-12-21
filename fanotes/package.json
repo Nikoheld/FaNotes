@@ -108,6 +108,7 @@
     "check:night-stalls": "node scripts/check-night-stalls.mjs",
     "check:desktop-latency": "node scripts/check-desktop-latency.mjs",
     "check:share": "node scripts/check-share.mjs",
+    "check:share-wrong-note": "node scripts/check-share-wrong-note.mjs",
     "check:share-presence": "node scripts/check-share-presence.mjs",
     "check:final-main": "node scripts/check-final-main.mjs",
     "check:share-protocol": "node scripts/check-share-protocol.mjs",

@@ -142,6 +142,7 @@ import { oldNotesImporter, type OldNotesImport } from './lib/fanote/importClient
 import { importNotice } from './lib/fanote/importNotice'
 import { logicalPathOfArchive, syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
+import type { ShareSource } from './lib/sync/shareSource'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
 import { SharedWithMePanel } from './components/SharedWithMePanel'
 import { DialogFrame } from './components/DialogFrame'
@@ -327,7 +328,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { applyShareSources, assignShareVault, chooseShareSource, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -547,7 +548,9 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
   { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
 ]
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
-type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareBindings: PublicShareBinding[]; session: number }
+/** The live links and the shares with people whose note went to the trash (undo gives them back). */
+type LostShareSources = { links: string[]; people: string[] }
+type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareBindings: PublicShareBinding[]; shareSources: LostShareSources; session: number }
 /** `notice`: a wide box for a sentence or two with a button; `stay`: until it is closed. */
 type ToastNotice = 'notice' | 'stay'
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; brief?: boolean; notice?: ToastNotice; action?: { label: string; run: () => void } }
@@ -2582,6 +2585,8 @@ export default function App({ startupBootstrap }: AppProps) {
     } else {
       content = stripFamdPayload(await window.fanotes.readFile(path))
     }
+    // Another note may have this path now: it leaves the shares before its text gets into an editor that is live.
+    await Promise.all([publicShareLive.recheck([path]), userShares.recheck(path)]).catch(() => undefined)
     return {
       path,
       title: stripExtension(fileName(path)),
@@ -3209,7 +3214,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const liveEdit = shareEditRef.current
     if (!liveEdit || shareEditApplyingRef.current || !liveEdit.owns(path)) return
     // Handwriting and text boxes in the live document (newer server): nothing goes through POST /edit.
-    if (publicShareLive.inkLiveFor(path)) return
+    if (publicShareLive.inkLiveFor(path) || publicShareLive.isPaused(path)) return
     // A note edited live sends its text through the live document; this session carries ink and text boxes only.
     const patch = publicShareLive.isBound(path) ? { ...rawPatch, content: undefined } : rawPatch
     if (patch.content === undefined && patch.ink === undefined && patch.textFields === undefined) return
@@ -3330,14 +3335,8 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!options?.quiet && !outside) pushEditableShare(path, { content: visibleContent })
       if (!options?.quiet && !outside) queueLiveShareRefresh({
         settingsRecent: () => settingsRef.current.shareRecent ?? '',
-        loadEntries: () => loadShareEntries(treeRef.current, (notePath) => window.fanotes.readFile(notePath), (notePath) => (
-        window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(notePath).catch(() => null) : Promise.resolve(null)
-      ), {
-        fontSize: settingsRef.current.editorFontSize,
-        lineHeight: settingsRef.current.lineHeight,
-        contentWidth: settingsRef.current.contentWidth,
-        readable: settingsRef.current.readableLineLength,
-      }),
+        loadEntries: loadLiveShareRef.current,
+        onSources: noteShareSourcesRef.current,
       })
       if (savedSession) {
         // Activity during the write builds on the saved session; only the
@@ -4089,6 +4088,7 @@ export default function App({ startupBootstrap }: AppProps) {
       readFile: (path) => (isPdfNotePath(path)
         ? window.fanotes.readFile(companionNotePath(path, '.famd')).catch(() => null)
         : isTextNotePath(path) ? window.fanotes.readFile(path).catch(() => null) : Promise.resolve(null)),
+      pickSource: async (path) => (window.fanotes.shareSource ? (await chooseShareSource(path, await window.fanotes.getTree()))?.source : undefined),
       writeFile: async (path, text) => {
         if (!isTextNotePath(path) && !isPdfNotePath(path)) return
         publicShareDepsRef.current.noteOwnWrite(path, stripFamdPayload(text))
@@ -5918,10 +5918,11 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
     const syncPath = syncPathOfEntry(treeRef.current, path)
+    const shareVaultId = await vaultIdForShares()
     const nextPath = await window.fanotes.renameEntry(path, nextName)
     if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
     if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-    if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
+    if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, shareVaultId)
     if (session !== vaultSessionGenerationRef.current) return
     await followRenamedPath(path, nextPath)
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
@@ -6041,10 +6042,11 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     try {
       const syncPath = syncPathOfEntry(treeRef.current, path)
+      const shareVaultId = await vaultIdForShares()
       const nextPath = await window.fanotes.moveEntry(path, destFolder)
       if (nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
+      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, shareVaultId)
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
       remapNotePaperPaths(path, nextPath)
@@ -6127,6 +6129,7 @@ export default function App({ startupBootstrap }: AppProps) {
               restored.push(...await restoreTrashed(item.token))
               doneItems.push(item)
               if (item.shareBindings.length && item.session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(item.shareBindings)
+              if (item.session === vaultSessionGenerationRef.current) returnShareSources(item.shareSources)
             } catch (error) {
               pending.push(item)
               failure ??= error
@@ -6177,7 +6180,8 @@ export default function App({ startupBootstrap }: AppProps) {
       setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path])
       mutationMarked = true
       // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
-      const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
+      const shareBindings = await publicShareLive.unbindUnder(path, syncPathOfEntry(treeRef.current, path)).catch(() => [])
+      const shareVaultId = await vaultIdForShares()
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
       const syncPath = syncPathOfEntry(treeRef.current, path)
       try {
@@ -6187,6 +6191,7 @@ export default function App({ startupBootstrap }: AppProps) {
         throw error
       }
       syncEngine.markDeleted(syncPath)
+      const shareSources = dropShareSources(path, syncPath, shareVaultId)
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
       vaultStructureRevisionRef.current += 1
@@ -6211,7 +6216,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
       await refreshTree()
-      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, shareBindings, session }
+      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, shareBindings, shareSources, session }
       if (batch) batch.push(item)
       else showTrashUndo([item])
     } catch (error) {
@@ -6360,6 +6365,40 @@ export default function App({ startupBootstrap }: AppProps) {
     }, 180)
     settingsTimer.current = timer
   }, [stopRemoteSupport, syncPublishedHomework, toast])
+
+  // Which note each share means (shareSource.ts): kept through what happens to the notes in the app.
+  const loadLiveShareRef = useRef(liveShareLoader(() => treeRef.current, () => ({
+    fontSize: settingsRef.current.editorFontSize,
+    lineHeight: settingsRef.current.lineHeight,
+    contentWidth: settingsRef.current.contentWidth,
+    readable: settingsRef.current.readableLineLength,
+  })))
+  const changeShares = useCallback((change: (directory: ReturnType<typeof parseShareDirectory>) => ReturnType<typeof parseShareDirectory>) => {
+    const before = parseShareDirectory(settingsRef.current.shareRecent)
+    const next = change(before)
+    if (next !== before) applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(next) })
+  }, [applySettings])
+  const noteShareSourcesRef = useRef<(changes: ShareSourceChange[]) => void>(() => undefined)
+  noteShareSourcesRef.current = (changes) => changeShares((directory) => applyShareSources(directory, changes))
+  /** The open vault for the share list; undefined where notes are not looked up (the web app) or it is not known. */
+  const vaultIdForShares = useCallback(async () => (window.fanotes.shareSource ? currentShareVaultId().then((id) => id ?? undefined, () => undefined) : undefined), [])
+  /** A note or folder was renamed or moved in the app (`file`: the entry on disk before that). */
+  const followSharesToPath = useCallback((from: string, file: string, to: string, vaultId: string | undefined) => {
+    void publicShareLive.renamed(from, to, file)
+    userShares.loseSources({ path: from, file })
+    if (vaultId) changeShares((directory) => moveShareSources(directory, { from, file, to, vaultId }))
+  }, [changeShares])
+  /** It went to the trash. */
+  const dropShareSources = useCallback((path: string, file: string, vaultId: string | undefined): LostShareSources => {
+    const people = userShares.loseSources({ path, file })
+    let links: string[] = []
+    if (vaultId) changeShares((directory) => { const lost = loseShareSources(directory, { path, file, vaultId }); links = lost.ids; return lost.directory })
+    return { links, people }
+  }, [changeShares])
+  const returnShareSources = useCallback((lost: LostShareSources) => {
+    userShares.foundSources(lost.people)
+    if (lost.links.length) changeShares((directory) => restoreShareSources(directory, lost.links))
+  }, [changeShares])
   applySettingsRef.current = applySettings
 
   /**
@@ -6395,7 +6434,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [applySettings])
 
   /** The owner's notes of a new editable share are edited live from now on. */
-  const startOwnerLiveShare = useCallback(async (payload: { id: string; kind: 'note' | 'folder'; notes: { path: string; content: string; type?: string }[] }, relativePath: string) => {
+  const startOwnerLiveShare = useCallback(async (payload: { id: string; kind: 'note' | 'folder'; notes: { path: string; content: string; type?: string }[] }, relativePath: string, source?: ShareSource) => {
     if (!liveEnabled) return
     const identity = await requireShareUsername('owner')
     if (!identity) {
@@ -6415,6 +6454,7 @@ export default function App({ startupBootstrap }: AppProps) {
           name: identity.name,
           token,
           basis: note.content,
+          ...(payload.kind === 'note' && source ? { source } : {}),
         })
       }
     } catch (error) {
@@ -6441,7 +6481,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // A live or shared link follows the note by itself: sharing it again shows the running link instead of making a duplicate.
       if (mode !== 'copy') {
         const running = findRunningShare(parseShareDirectory(settingsRef.current.shareRecent), relativePath, mode, await currentShareVaultId().catch(() => null))
-        const followed = running && (mode === 'live' || publicShareLive.list().some((binding) => binding.shareId === running.id && !binding.stopped))
+        const followed = running && (mode === 'live' || publicShareLive.following().some((binding) => binding.shareId === running.id))
         if (running && followed && await readShare({ id: running.id, port: createFetchSharePort(), origin: resolveShareOrigin() }).then(Boolean, () => false)) {
           setShareLinkDialog({ link: running.link, mode, title: running.title, reused: true })
           return
@@ -6453,7 +6493,9 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       const skippedNotes: string[] = []
-      const loaded = await loadShareEntries(shareScopeNodes(await window.fanotes.getTree(), relativePath), (path) => window.fanotes.readFile(path), (path) => (
+      const shareTree = await window.fanotes.getTree()
+      const source = await chooseShareSource(relativePath, shareTree)
+      const loaded = await loadShareEntries(shareScopeNodes(shareTree, relativePath), (path) => window.fanotes.readFile(path), (path) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
       ), {
         fontSize: settingsRef.current.editorFontSize,
@@ -6478,11 +6520,12 @@ export default function App({ startupBootstrap }: AppProps) {
         port: createFetchSharePort(),
         origin: resolveShareOrigin(),
         directory: parseShareDirectory(settingsRef.current.shareRecent),
+        source,
       })
       applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
       setShareLinkDialog({ link: published.record.link, mode: shareMode, title: published.record.title })
       if (skippedNotes.length > 0) toast(skippedNotes.length === 1 ? uiText('1 Notiz wurde ausgelassen: Sie wurde verschoben oder gelöscht.', '1 note was left out: it was moved or deleted.') : uiFormat('{p1} Notizen wurden ausgelassen: Sie wurden verschoben oder gelöscht.', '{p1} notes were left out: they were moved or deleted.', { p1: skippedNotes.length }), 'info')
-      if (shareMode === 'edit') void startOwnerLiveShare(published.payload, relativePath)
+      if (shareMode === 'edit') void startOwnerLiveShare(published.payload, relativePath, published.record.source)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.', 'error')
     } finally {
@@ -6508,7 +6551,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!id) return
     try {
       // Opened again from the page: the note is already here and live.
-      const bound = publicShareLive.list().find((binding) => binding.shareId === id && !binding.stopped)
+      const bound = publicShareLive.following().find((binding) => binding.shareId === id)
       if (bound) {
         await openNote(bound.vaultPath)
         return
@@ -6596,7 +6639,9 @@ export default function App({ startupBootstrap }: AppProps) {
             const { token } = await publicShareLive.join(share.id, identity)
             for (const note of notes) {
               if (!note.vaultPath || publicShareLive.isBound(note.vaultPath)) continue
-              await publicShareLive.bind({ shareId: share.id, sharePath: note.sharePath, vaultPath: note.vaultPath, role: 'owner', name: identity.name, token, basis: null })
+              await publicShareLive.bind({ shareId: share.id, sharePath: note.sharePath, vaultPath: note.vaultPath, role: 'owner', name: identity.name, token, basis: null,
+                // Its note may have been deleted and another one made: a plain file has to show that it is what the server holds.
+                ...(window.fanotes.shareSource ? { source: share.source?.archive && payload.kind === 'note' ? share.source : { gone: true as const } } : {}) })
             }
           }
           if (!share.vaultId) claimed.push(share.id)
@@ -6612,6 +6657,24 @@ export default function App({ startupBootstrap }: AppProps) {
     return () => { cancelled = true }
   }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId, settings.deviceUsername, syncState.account?.username])
 
+  // The notes changed (or the app started): each share looks whether its note is still there, so the settings say at once when
+  // one stands still, and a share made before notes were remembered learns its note.
+  useEffect(() => {
+    if (!noteLinkReady || !window.fanotes.shareSource) return undefined
+    const timer = window.setTimeout(() => {
+      void settleShareSources({
+        directory: parseShareDirectory(settingsRef.current.shareRecent),
+        loadEntries: loadLiveShareRef.current,
+        port: createFetchSharePort(),
+        origin: resolveShareOrigin(),
+        onSources: (changes) => noteShareSourcesRef.current(changes),
+      }).catch((error) => console.warn('[share] the shared notes could not be looked up', error instanceof Error ? error.message : error))
+      void publicShareLive.recheck().catch(() => undefined)
+      void userShares.recheck().catch(() => undefined)
+    }, 1_000)
+    return () => window.clearTimeout(timer)
+  }, [noteLinkReady, tree, bootstrap?.vaultPath, settings.shareRecent])
+
   // Links made before owner keys get one: the server adopts it with the link's next upload or stop.
   useEffect(() => {
     const directory = parseShareDirectory(settings.shareRecent)
@@ -6623,7 +6686,18 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => {
     if (!liveEnabled || !activePath) return undefined
     const binding = publicShareLive.bindingFor(activePath)
-    if (!binding) return undefined
+    if (!binding) {
+      // Another note has the path now: the older handwriting merge leaves the share as well.
+      const previous = shareEditRef.current
+      if (publicShareLive.isPaused(activePath) && previous?.owns(activePath)) {
+        shareEditRef.current = null
+        shareInkSessionRef.current = ''
+        setSharePeople(null)
+        setShareSessionToken((current) => current + 1)
+        void previous.leave().catch(() => undefined)
+      }
+      return undefined
+    }
     // The server keeps this note's handwriting and text boxes in the live document: the whole-page merge stays off.
     if (publicShareLive.inkLiveFor(activePath)) {
       const previous = shareEditRef.current
@@ -6693,7 +6767,7 @@ export default function App({ startupBootstrap }: AppProps) {
         && current.editors.join('\n') === nextPeople.editors.join('\n')
         && current.present.join('\n') === nextPeople.present.join('\n')
         && current.self === nextPeople.self) ? current : nextPeople))
-      const owned = tabsRef.current.filter((candidate) => session.owns(candidate.path))
+      const owned = tabsRef.current.filter((candidate) => session.owns(candidate.path) && !publicShareLive.isPaused(candidate.path))
       const tab = owned.find((candidate) => candidate.path === activePathRef.current)
         ?? owned.find((candidate) => candidate.path === splitPathRef.current)
         ?? owned[0]
@@ -6829,7 +6903,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const folders = new Set(shareFolders())
       for (const file of state.files) {
         // A retry after a partial failure: this share note was written and bound already.
-        const joined = joinedShareNotePath([...publicShareLive.list(), ...shareJoinDoneRef.current], state.share.id, file.sharePath)
+        const joined = joinedShareNotePath([...publicShareLive.following(), ...shareJoinDoneRef.current], state.share.id, file.sharePath)
         if (joined) { first ||= joined; continue }
         // A new note (never over one that is already there; createNote picks a free name), folders as needed.
         const slash = file.relativePath.lastIndexOf('/')

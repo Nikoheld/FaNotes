@@ -20,6 +20,9 @@ on:
       - 'fanotes/electron/config-recovery.cjs'
       - 'fanotes/scripts/check-account-share.mjs'
       - 'fanotes/scripts/check-share-sync-safety.mjs'
+      - 'fanotes/scripts/check-share-wrong-note.mjs'
+      - 'fanotes/electron/share-source.cjs'
+      - 'fanotes/electron/fanote-convert.cjs'
       - 'fanotes/scripts/check-username.mjs'
       - 'fanotes/scripts/check-qol-night-sharing.mjs'
       - 'fanotes/src/lib/username.ts'
@@ -153,6 +156,8 @@ jobs:
       - run: node scripts/check-folder-sync.mjs
       - run: node scripts/check-account-share.mjs
       - run: node scripts/check-share-sync-safety.mjs
+      # Uploads that happen by themselves never send another note that has the shared one's name.
+      - run: node scripts/check-share-wrong-note.mjs
       - run: node scripts/check-username.mjs
       - run: node scripts/check-qol-night-sharing.mjs
       - run: node scripts/check-live-collab.mjs

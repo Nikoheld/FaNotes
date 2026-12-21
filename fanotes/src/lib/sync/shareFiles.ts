@@ -28,10 +28,14 @@ const hashes = new Map<string, { at: number; file: ShareFileRef }>()
 /** Where the bytes of a hash are in this vault, for the upload. */
 const sources = new Map<string, string>()
 
-const fileRefFor = async (path: string, mime: string): Promise<ShareFileRef | null> => {
+const fileRefFor = async (path: string, mime: string, strict: boolean): Promise<ShareFileRef | null> => {
   const cached = hashes.get(path)
-  if (cached && Date.now() - cached.at < CACHE_MS && cached.file.mime === mime) return cached.file
+  if (cached && Date.now() - cached.at < CACHE_MS && cached.file.mime === mime) {
+    sources.set(cached.file.hash, path)
+    return cached.file
+  }
   const bytes = await window.fanotes.readAssetBytes(path)
+  if (strict && !bytes?.length) throw new Error('Die Datei ist leer oder nicht lesbar.')
   if (!bytes?.length || bytes.length > SHARE_FILE_MAX_BYTES) return null
   const file: ShareFileRef = { hash: await sha256Hex(bytes), mime, size: bytes.length, name: path.split('/').pop() || path }
   hashes.set(path, { at: Date.now(), file })
@@ -56,24 +60,25 @@ export const sheetOf = (drawing: unknown): Record<string, unknown> => {
   return sheet
 }
 
-/** Entry for a PDF note, a handwriting page (.famd without prose) or a picture; null for anything else. */
-export const describeShareFile = async (path: string, layout?: ShareTextLayout): Promise<ShareEntry | null> => {
+/** Entry for a PDF note, a handwriting page (.famd without prose) or a picture; null for anything else. `strict` (uploads that happen by themselves): what cannot be read throws. */
+export const describeShareFile = async (path: string, layout?: ShareTextLayout, strict = false): Promise<ShareEntry | null> => {
   const api = window.fanotes
   const extension = extensionOf(path)
   if (extension in SHARE_IMAGE_TYPES) {
-    const file = await fileRefFor(path, SHARE_IMAGE_TYPES[extension])
+    const file = await fileRefFor(path, SHARE_IMAGE_TYPES[extension], strict)
     return file ? { path, kind: 'file', type: 'image', content: '', file } : null
   }
   if (extension !== 'pdf' && extension !== 'famd') return null
+  const unreadable = <T,>(fallback: T) => (error: unknown): T => { if (strict) throw error; return fallback }
   const content = extension === 'pdf'
-    ? stripFamdPayload(await api.readFile(companionNotePath(path, '.famd')).catch(() => ''))
+    ? stripFamdPayload(await api.readFile(companionNotePath(path, '.famd')).catch(unreadable('')))
     : await api.readFile(path)
-  const companion = api.readNoteCompanion ? await api.readNoteCompanion(path).catch(() => null) : null
+  const companion = api.readNoteCompanion ? await api.readNoteCompanion(path).catch(unreadable(null)) : null
   const page = sharePageFromCompanion(companion?.ink, companion?.textFields, content, layout)
   const sheet = sheetOf(companion?.ink)
   let file: ShareFileRef | undefined
   if (extension === 'pdf') {
-    const ref = await fileRefFor(path, 'application/pdf')
+    const ref = await fileRefFor(path, 'application/pdf', strict)
     if (!ref) return null
     file = ref
     const frame = api.resolvePdfFrame ? await api.resolvePdfFrame(path).catch(() => null) : null
@@ -129,4 +134,4 @@ export const downloadShareFile = async (shareId: string, file: ShareFileRef, ori
 }
 
 /** Desktop: shares include PDF notes, handwriting pages and pictures from now on (share dialog, menu, live refresh). */
-export const enableShareFiles = () => registerShareFiles({ describe: describeShareFile, upload: (payload, ownerKey, origin) => uploadShareFiles(payload, ownerKey, origin) })
+export const enableShareFiles = () => registerShareFiles({ describe: describeShareFile, forget: () => hashes.clear(), upload: (payload, ownerKey, origin) => uploadShareFiles(payload, ownerKey, origin) })

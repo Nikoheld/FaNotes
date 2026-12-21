@@ -279,10 +279,15 @@ const createConverter = (config = {}) => {
     return data && data.v === 1 && data.aliases && typeof data.aliases === 'object' ? data : { v: 1, aliases: {} }
   }
 
-  const setAlias = async (root, from, to) => {
+  /**
+   * An alias stays with the note that had the old name first (links and uploads follow it). `own`: what this note's own alias
+   * was so far; only that one is replaced, or removed (`to` null).
+   */
+  const setAlias = async (root, from, to, own) => {
     const data = await readAliases(root)
+    const current = Object.prototype.hasOwnProperty.call(data.aliases, from) ? data.aliases[from] : undefined
+    if (current === (to ?? undefined) || (current !== undefined && current !== own)) return
     if (to === null) delete data.aliases[from]
-    else if (data.aliases[from] === to) return
     else data.aliases[from] = to
     const sorted = Object.fromEntries(Object.entries(data.aliases).sort(([a], [b]) => (a < b ? -1 : 1)))
     await writeJsonAtomic(abs(root, ALIASES_PATH), { v: 1, aliases: sorted })
@@ -692,6 +697,18 @@ const createConverter = (config = {}) => {
     throw errorOf('no-free-name', `No free name for ${item.desired}`)
   }
 
+  /**
+   * Whether a note that gets a Konflikt name is still the only one of its old name: `X.fanote` is of another kind (X.pdf) and
+   * no other note called X.md was converted here. Only then may the old name lead to it.
+   */
+  const nameIsUnclaimed = async (root, journal, item) => {
+    if (journal.items.some((other) => other !== item && other.mainPath === item.mainPath && !['reverted', 'superseded', 'excluded', 'failed'].includes(other.state))) return false
+    const candidate = layout.archiveCandidates(item.mainPath)[0]
+    if (!candidate) return false
+    const holder = await store.peekFanote(await at(root, candidate.archive, item.mainPath))
+    return Boolean(holder.kind) && !holder.error && !layout.candidateMatches(candidate, holder.kind, holder.legacyExtension)
+  }
+
   const renderFamilyPreview = async (root, item, entries) => {
     if (!cfg.renderPreview) return null
     const family = { kind: item.kind, title: path.basename(item.target, layout.FANOTE_EXTENSION), logicalPath: item.mainPath, target: item.target, entries, root }
@@ -806,10 +823,11 @@ const createConverter = (config = {}) => {
       }
       const resolved = await resolveTarget(root, journal, item)
       if (resolved.target !== item.target) {
+        const planned = item.target
         item.target = resolved.target
-        item.alias = item.naming === 'numbered'
+        item.alias = item.naming === 'numbered' || await nameIsUnclaimed(root, journal, item)
         await journal.flush()
-        if (item.alias) await setAlias(root, item.mainPath, item.target)
+        if (item.alias) await setAlias(root, item.mainPath, item.target, planned)
       }
       // An archive that already holds exactly these bytes: this legacy file is a leftover (a copy that came back), not
       // a note that was converted now.
@@ -1456,7 +1474,7 @@ const createConverter = (config = {}) => {
           else result.rewritten += 1
           if (outcome.removed) result.removedPaths.push(outcome.removed)
           journal.touch()
-          if (item.alias) await setAlias(root, item.mainPath, null)
+          if (item.alias) await setAlias(root, item.mainPath, null, item.target)
         }
         handled += 1
         await journal.maybeFlush(every)

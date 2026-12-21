@@ -77,6 +77,7 @@ const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
 const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
+const { lookUpShareSource } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
@@ -181,7 +182,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, vaultIdOf } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
@@ -485,6 +486,7 @@ const IPC = Object.freeze({
   selectVault: 'fanotes:select-vault',
   getTree: 'fanotes:get-tree',
   readFile: 'fanotes:read-file',
+  shareSource: 'fanotes:share-source',
   writeFile: 'fanotes:write-file',
   readRecognitionModel: 'fanotes:read-recognition-model',
   writeRecognitionModel: 'fanotes:write-recognition-model',
@@ -5773,6 +5775,21 @@ function registerIpcHandlers() {
     // The first full listing: the note list is complete now.
     markStartPhase('vault')
     return entries
+  })
+
+  // An upload that happens by itself asks first which file stands for a shared path (share-source.cjs): facts only, the
+  // window decides (shareSource.ts). The answer names the vault it is about.
+  handle(IPC.shareSource, async (_event, relativePath, archivePath) => {
+    await ensureBootstrap()
+    const root = await assertCurrentVaultRoot()
+    const logical = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    const archive = typeof archivePath === 'string' && archivePath ? normalizeRelativePath(archivePath).split(path.sep).join('/') : ''
+    const answer = await lookUpShareSource({
+      logical, archive, root, vaultId: vaultIdOf(root),
+      locate: (candidate, expected) => resolveVaultPathPhysical(candidate, { expected }),
+    })
+    if (root !== currentVaultPath) throw new Error('Der Tresor wurde gewechselt.')
+    return answer
   })
 
   handle(IPC.readFile, async (_event, relativePath) => {
