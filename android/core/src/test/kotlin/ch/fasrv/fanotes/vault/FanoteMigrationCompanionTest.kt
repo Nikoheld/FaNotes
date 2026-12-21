@@ -41,9 +41,12 @@ class FanoteMigrationCompanionTest {
         fun archive(path: String) = openFanote(bytes(path))
         fun archives() = root.toFile().walkTopDown().filter { it.isFile && it.name.endsWith(".fanote") && "legacy-backup" !in it.path }.map { it.relativeTo(root.toFile()).path }.toSortedSet()
 
-        fun start(open: Set<String> = emptySet(), quiet: Long = 15_000, now: () -> Long = { 1_765_000_000_000L }, at: (MigrationItem) -> Unit = {}): MigrationReport = FanoteMigration(
+        fun start(open: Set<String> = emptySet(), quiet: Long = 15_000, now: () -> Long = { 1_765_000_000_000L }, removing: (String) -> Unit = {}, at: (MigrationItem) -> Unit = {}): MigrationReport = FanoteMigration(
             io, work, FanoteTestVault.generator, now = now, inUse = { it in open }, busyWaitMs = 0, quietMs = quiet, checkpoint = at,
-            hooks = object : MigrationSyncHooks { override fun legacyRestored(legacy: String) { restored += legacy } },
+            hooks = object : MigrationSyncHooks {
+                override fun legacyRemoved(legacy: String, archive: String) = removing(legacy)
+                override fun legacyRestored(legacy: String) { restored += legacy }
+            },
         ).run()
 
         /** The first start: [note] is open and stays, everything else is converted. */
@@ -173,6 +176,95 @@ class FanoteMigrationCompanionTest {
         val notes = listOf("Mix.fanote", "Mix (2).fanote").map(v::archive).associateBy { it.manifest.kind }
         assertTrue(notes.getValue("markdown").has(ENTRY_NOTE_FAMD))
         assertFalse(notes.getValue("pdf").has(ENTRY_NOTE_FAMD))
+    }
+
+    private val clock = 1_765_000_000_000L
+    private val mixInk = "# Mix\n"
+
+    /** A text and a PDF of one name; the handwriting is that of the text. */
+    private fun mixVault(famd: String? = mixInk) = Vault().apply {
+        put("Mix.md", "# Mix\n"); put("Mix.pdf", FanoteTestVault.pdfBytes); famd?.let { put("Mix.famd", it) }
+        put("Andere.md", "# Andere\n")
+    }
+
+    /** One text and one PDF note, each with [text] and [pdf] as its handwriting. */
+    private fun Vault.expectMix(text: String?, pdf: ByteArray?, message: String) {
+        assertTrue(start().finished, message)
+        start()
+        assertEquals(sortedSetOf("Andere.fanote", "Mix.fanote", "Mix (2).fanote"), archives(), message)
+        val notes = listOf("Mix.fanote", "Mix (2).fanote").map(::archive).associateBy { it.manifest.kind }
+        assertEquals("# Mix\n", notes.getValue("markdown").readText(ENTRY_NOTE_MD), message)
+        assertEquals(text, notes.getValue("markdown").let { if (it.has(ENTRY_NOTE_FAMD)) it.readText(ENTRY_NOTE_FAMD) else null }, message)
+        assertEquals(pdf?.decodeToString(), notes.getValue("pdf").let { if (it.has(ENTRY_NOTE_FAMD)) it.readText(ENTRY_NOTE_FAMD) else null }, message)
+    }
+
+    @Test
+    fun inkForThePdfAfterTheTextOfItsNameWasConvertedIsThePdfs() {
+        val v = mixVault()
+        // The PDF was saved a moment ago and waits; the text goes with its .famd.
+        assertTrue(v.root.resolve("Mix.pdf").toFile().setLastModified(clock))
+        assertFalse(v.start(now = { clock }).finished)
+        assertTrue(v.has("Mix.fanote") && v.has("Mix.pdf") && !v.has("Mix.md") && !v.has("Mix.famd"))
+        v.draw("Mix.pdf")
+        v.expectMix(mixInk, v.bytes("Mix.famd"), "waiting PDF")
+    }
+
+    @Test
+    fun aKillWhileTheFilesOfANoteGoNeverGivesItsInkToTheOtherNote() {
+        // The .famd was changed after the first start wrote its list, so the list does not match the archive.
+        for (changed in listOf(false, true)) for (openNext in listOf(false, true)) for (file in listOf("Mix.md", "Mix.famd", "Mix.pdf")) {
+            val message = "changed=$changed open=$openNext killed at $file"
+            val v = mixVault()
+            v.start(open = setOf("Mix.md", "Mix.pdf"))
+            val ink = if (changed) "$mixInk\n" else mixInk
+            v.put("Mix.famd", ink)
+            runCatching { v.start(removing = { if (it == file) throw MigrationKilled() }) }
+            assertTrue(v.has("Mix.fanote"), message)
+            // The converted note is open at the next start: the PDF gets its turn first.
+            if (openNext) v.start(open = setOf("Mix.fanote"))
+            v.expectMix(ink, null, message)
+        }
+    }
+
+    @Test
+    fun inkForThePdfAfterAKillThatLostTheEndOfTheTextIsThePdfs() {
+        for (changed in listOf(false, true)) {
+            val v = mixVault()
+            v.start(open = setOf("Mix.md", "Mix.pdf"))
+            val ink = if (changed) "$mixInk\n" else mixInk
+            v.put("Mix.famd", ink)
+            // Every file of the text is gone, the list does not say so yet.
+            runCatching { v.start(at = { if (it.main == "Mix.md" && it.state == MigrationItemState.REMOVED) throw MigrationKilled() }) }
+            assertFalse(v.has("Mix.md") || v.has("Mix.famd"))
+            v.draw("Mix.pdf")
+            v.expectMix(ink, v.bytes("Mix.famd"), "changed=$changed")
+        }
+    }
+
+    /** The same table as in check-fanote-convert.mjs (desktop): both must give the .famd to the same note. */
+    @Test
+    fun whoGetsTheFamdOfSeveralNotesOfOneName() {
+        val md = mapOf("Mix.md" to "# Eins\n".encodeToByteArray())
+        val markdown = mapOf("Mix.markdown" to "# Zwei\n".encodeToByteArray())
+        val pdf = mapOf("Mix.pdf" to FanoteTestVault.pdfBytes)
+        val rows = listOf(
+            Triple(md + markdown + pdf, "# Eins\n", ".md"), Triple(md + markdown + pdf, "# Zwei\n", ".markdown"),
+            Triple(md + markdown + pdf, "# Drei\n", ".pdf"), Triple(md + markdown + pdf, "", ".pdf"),
+            Triple(md + markdown, "# Zwei\n", ".markdown"), Triple(md + markdown, "", ".md"),
+            Triple(mapOf("Mix.md" to ByteArray(0)) + pdf, "", ".pdf"),
+        )
+        for ((files, text, owner) in rows) for (late in listOf(false, true)) {
+            val message = "${files.keys} \"$text\" ${if (late) "later" else "at once"}"
+            val v = Vault()
+            for ((path, bytes) in files) v.put(path, bytes)
+            val famd = ch.fasrv.fanotes.famd.serializeFamd(text, ch.fasrv.fanotes.json.JsonValue.Obj(linkedMapOf()))
+            if (late) assertFalse(v.start(open = files.keys).finished)
+            v.put("Mix.famd", famd)
+            assertTrue(v.start().finished, message)
+            v.start()
+            val owners = v.archives().map(v::archive).filter { it.has(ENTRY_NOTE_FAMD) }
+            assertEquals(listOf(owner), owners.map { if (it.manifest.kind == "pdf") ".pdf" else it.manifest.legacyExtension ?: ".md" }, message)
+        }
     }
 
     @Test
