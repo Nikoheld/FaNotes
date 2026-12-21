@@ -192,6 +192,26 @@ const explicitFormulaSyntax = (value: string) => (
 )
 
 /**
+ * Whether the line model's reading is clearly writing and not a formula. The glyph recognizer finds an `=` or `\sum` in
+ * almost every page of joined-up letters, so its formula may not veto such a reading (and need not run for it at all).
+ * Without a dictionary no word is known: the answer is then no, and the glyph recognizer decides as before.
+ */
+export const readsAsProse = (text: string, neural: NeuralTextModeEvidence) => {
+  const visible = Array.from(text.normalize('NFC')).filter((character) => !/\s/u.test(character))
+  const letters = visible.filter((character) => /^\p{L}$/u.test(character)).length
+  const words = neural.wordCount ?? 0
+  const known = neural.knownWordRatio ?? 0
+  if (neural.confidence < 60 || words < 3) return false
+  // With operators in it only a page of mostly sentences counts (a solution with its explanation).
+  if (explicitFormulaSyntax(text)) return words >= 8 && known >= 0.7 && letters >= 30
+  if (letters < visible.length * 0.8) return false
+  // The dictionaries are German and English; a longer text in another language still has a few words in common with them.
+  if (words >= 8) return known >= 0.3
+  // A short note. Products of variables (`ab ac`) read as short words, some of them known.
+  return known >= 0.9 || (known >= 0.6 && letters >= words * 3.5)
+}
+
+/**
  * One shared arbitration gate is used by FaNotes and embedded GlyphenWerk.
  * It evaluates the complete line result instead of treating every tall glyph
  * as an independent mode vote.  Strong prose may overrule isolated false
@@ -318,7 +338,7 @@ export const assessNeuralTextModeCandidate = (
     })(),
   )
   const mayOverride = neuralTextMayOverrideAutomaticMode(neural, automatic, letters, wordLike)
-  const shouldUseText = safeCandidate && enoughTextEvidence && !decisiveAutomaticMath && (
+  const shouldUseText = readsAsProse(normalized, neural) || safeCandidate && enoughTextEvidence && !decisiveAutomaticMath && (
     automatic?.mode === 'text' || mayOverride || strongPersonalized || collapsedWideWordIntegral
   )
   const reason: NeuralTextModeAssessment['reason'] = !safeCandidate

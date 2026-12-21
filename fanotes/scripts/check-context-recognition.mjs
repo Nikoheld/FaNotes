@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { createServer } from 'vite'
 
 const server = await createServer({
@@ -69,6 +70,7 @@ try {
   } = await server.ssrLoadModule('/src/lib/neuralTextRecognition.ts')
   const {
     assessNeuralTextModeCandidate,
+    readsAsProse,
     hasDecisiveAutomaticMathLayout,
     hasDecisiveMathLayout,
     hasStrongPersonalizedTextEvidence,
@@ -4072,6 +4074,17 @@ try {
     false,
     'Eine vom Zeilenmodell lesbare Formel darf nicht wegen hoher OCR-Sicherheit zu Text werden.',
   )
+  // A page of handwriting: the glyph recognizer always finds some `=` or sum in it, and that must not turn sentences into a
+  // formula. Formulas stay with the glyph recognizer, and so does everything while no dictionary is there.
+  const formulaFromHandwriting = { ...falselyMathematicalSentence, mathValue: '= = = \\sum_{=} = -', value: '= = = \\sum_{=} = -', textScore: 0.6, mathScore: 7.1 }
+  const readings = JSON.parse(fs.readFileSync(new URL('./fixtures/prose-readings.json', import.meta.url), 'utf8')).readings
+  for (const { kind, text, ...neural } of readings) {
+    if (kind === 'mathwords') continue // a solution with explanations may go either way
+    const prose = kind !== 'math'
+    assert.equal(readsAsProse(text, neural), prose, `${kind}: ${JSON.stringify(text)}`)
+    if (prose) assert.equal(assessNeuralTextModeCandidate(text, 'de', neural, formulaFromHandwriting).shouldUseText, true, `${kind} stays text against a formula: ${JSON.stringify(text)}`)
+    assert.equal(readsAsProse(text, { ...neural, knownWordRatio: 0 }), false, 'without a dictionary the glyph recognizer decides as before')
+  }
   const ambiguousFraction = {
     ...falselyMathematicalSentence,
     mathValue: '\\frac{2}{3}',

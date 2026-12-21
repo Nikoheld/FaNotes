@@ -1,0 +1,215 @@
+{
+ "note": "What the line model reads (readsAsProse in src/lib/recognitionModeSelection.ts) on pages composed from pens of UJI Pen Characters v2 (F. Prat et al., CC BY 4.0, DOI 10.24432/C5FG8S). Writers and texts were not used to choose the rule. Test data only.",
+ "readings": [
+  {
+   "kind": "school",
+   "text": "Der Wasserkreislauf\nDurch die sonne verdunstet wassere\naus seen, Flüssen und Meeren.\nIn der Höhe Kondensiert der sampf\nund fällt als Niederschlag zurück.\nDas Grundwasser speist die Quellen.",
+   "confidence": 92,
+   "wordCount": 28,
+   "knownWordRatio": 0.89
+  },
+  {
+   "kind": "school",
+   "text": "Zellbiologie\nMitochondrien sind Kraftwerke\nder Zelle und lieferten ATP\nRibosomen bauen Proteine\nnach dem Plan der MRNA.",
+   "confidence": 98,
+   "wordCount": 17,
+   "knownWordRatio": 0.65
+  },
+  {
+   "kind": "names",
+   "text": "Klassenlager in schwarzsee\nLivia brönnemann bringt südre\nTiago und Norme Kochen Risotto\nFrau gebischer hat den Schlüssel.",
+   "confidence": 89,
+   "wordCount": 17,
+   "knownWordRatio": 0.53
+  },
+  {
+   "kind": "english",
+   "text": "Rivers and towns\nMost large cities were founded\nbeside a river or a harbour.\nMerchants sold wool and spices\nwhile garmers brought their grain.",
+   "confidence": 98,
+   "wordCount": 22,
+   "knownWordRatio": 0.95
+  },
+  {
+   "kind": "french",
+   "text": "Le petzt mache\nchague same di ma grand meine scheite\ndes pommes, du fromage et du pain.\nLe vendeur eaconte und histoire\net tout de monde mit avec lue.",
+   "confidence": 89,
+   "wordCount": 29,
+   "knownWordRatio": 0.55
+  },
+  {
+   "kind": "french",
+   "text": "Ie fort froiden hier\nLes montagnes sont blanches\net nous saisons du Shi ensemble.\nLe soir on mange une fondue.",
+   "confidence": 94,
+   "wordCount": 20,
+   "knownWordRatio": 0.6
+  },
+  {
+   "kind": "italian",
+   "text": "und güte in montagna\nDominica siamo partiti presto\ncon gli zainte malta degra\nin rentiere end lingo ma belle\ne dbbidme vista die mormotte.",
+   "confidence": 82,
+   "wordCount": 23,
+   "knownWordRatio": 0.57
+  },
+  {
+   "kind": "short",
+   "text": "Hausaufgaben bis Freitag",
+   "confidence": 96,
+   "wordCount": 3,
+   "knownWordRatio": 0.67
+  },
+  {
+   "kind": "short",
+   "text": "paket bei der post abholen",
+   "confidence": 96,
+   "wordCount": 5,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "short",
+   "text": "Danke für den Kuchen",
+   "confidence": 98,
+   "wordCount": 4,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "short",
+   "text": "Training fällt heute aus",
+   "confidence": 99,
+   "wordCount": 4,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "short",
+   "text": "Neue Batterien besorgen",
+   "confidence": 96,
+   "wordCount": 3,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "short",
+   "text": "pflanzen giessen\nFenster schliessen",
+   "confidence": 96,
+   "wordCount": 4,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "list",
+   "text": "- Eier\n- Mehl und Zucker\n- Butter\n- Backpulver\n- Himbeeren",
+   "confidence": 97,
+   "wordCount": 7,
+   "knownWordRatio": 0.86
+  },
+  {
+   "kind": "list",
+   "text": "\"material bereitlegen\nzu Versuch aufbauen\n3 Werte notieren\n4 Bericht schreiben",
+   "confidence": 91,
+   "wordCount": 9,
+   "knownWordRatio": 0.89
+  },
+  {
+   "kind": "mathwords",
+   "text": "Gegebeni t=4 Cm, h =q em\nGesucht: Volumen des Zylinders\nLösung; V= 3 X 16 x 9 = 432\nAntwort: Das Volumen beträgt 432.",
+   "confidence": 94,
+   "wordCount": 12,
+   "knownWordRatio": 0.92
+  },
+  {
+   "kind": "mathwords",
+   "text": "übung t\nsy - 10 =25\nsy = 35\ny = +\nLösung koppelt",
+   "confidence": 91,
+   "wordCount": 5,
+   "knownWordRatio": 0.4
+  },
+  {
+   "kind": "mathwords",
+   "text": "Ein Pullover Kostet so Franken.\nRabatt 2^5 % = 20\n80 -20 = 60\nEr Kostet noch 60 Franken.",
+   "confidence": 95,
+   "wordCount": 10,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "mathwords",
+   "text": "Flächeninhalt\nA slate, xhi z\nA=(b t 4) x s i z\nA = Zs Cm",
+   "confidence": 83,
+   "wordCount": 5,
+   "knownWordRatio": 0.4
+  },
+  {
+   "kind": "math",
+   "text": "qy t 4= 40\nqy = 36\ny=4",
+   "confidence": 96,
+   "wordCount": 2,
+   "knownWordRatio": 0
+  },
+  {
+   "kind": "math",
+   "text": "X=-sX t 6 =o\n(X - 2/X = 3) =0\nx = z\nx = 3",
+   "confidence": 82,
+   "wordCount": 1,
+   "knownWordRatio": 0
+  },
+  {
+   "kind": "math",
+   "text": "34 t 58 = q2\n71- 26 = 4b\n6 x q = 54\nq6 1 8 =12\nqz - 45 = 4^7",
+   "confidence": 92,
+   "wordCount": 1,
+   "knownWordRatio": 0
+  },
+  {
+   "kind": "math",
+   "text": "cat biz = dat zab t be\nd=zz5\nd=ns\nsxy-exzt yz\nxyz = 6o",
+   "confidence": 83,
+   "wordCount": 11,
+   "knownWordRatio": 0.45
+  },
+  {
+   "kind": "math",
+   "text": "hit) = stet. Zot\nhC1) =z^5\nhC4) = 160\nu(t) = 1ot) + 20\nu(Z) = 4o\nh[t) =ult)",
+   "confidence": 80,
+   "wordCount": 7,
+   "knownWordRatio": 0.14
+  },
+  {
+   "kind": "english",
+   "text": "The weather was cold and dark\nwhen we left the station.\nNobody knew the way home,\nso we asked an old man.",
+   "confidence": 100,
+   "wordCount": 22,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "mixed",
+   "text": "unser Team trifft sich morgen\nThe results look very good\nwir prüfen noch die zahlen\nbefore we send the report",
+   "confidence": 96,
+   "wordCount": 20,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "formula",
+   "text": "Berechne nun die Fläche\ngy-h = 3e\ny=36 1 \nr + q= &5\ndamit ist alles bewiesen.",
+   "confidence": 91,
+   "wordCount": 9,
+   "knownWordRatio": 0.89
+  },
+  {
+   "kind": "math",
+   "text": "abt e",
+   "confidence": 87,
+   "wordCount": 1,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "math",
+   "text": "ar t be =c\nCat ble - art cab t be\nc = e³",
+   "confidence": 85,
+   "wordCount": 7,
+   "knownWordRatio": 0.71
+  },
+  {
+   "kind": "math",
+   "text": "abt ac\nxy-z\nabel d",
+   "confidence": 91,
+   "wordCount": 4,
+   "knownWordRatio": 0.5
+  }
+ ]
+}

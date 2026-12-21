@@ -170,6 +170,7 @@ import { inspectMathInputSyntax } from '../lib/mathSolverInput'
 import {
   assessNeuralTextModeCandidate,
   hasDecisiveMathLayout,
+  readsAsProse,
 } from '../lib/recognitionModeSelection'
 import type { MathSolverAction, MathSolverResult } from '../lib/mathSolver'
 import { polishRecognizedText } from '../lib/recognitionPolish'
@@ -10142,13 +10143,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         setRecognitionProgress({ done, total })
       }
       const qwenVisionPlanned = Boolean(settings.qwenVisionRecognition && settings.qwenVisionLicenseAccepted && window.fanotes.recognizeQwenVision)
-      // In text mode the line model's reading wins whenever it has text, so the glyph recognizer (the part whose cost grows
-      // faster than the page) only runs when the line model is missing or reads nothing.
-      const inkFirst = requestedMode === 'text' && !qwenVisionPlanned && typeof window.fanotes.recognizeInkLine === 'function'
+      // The line model reads first. In text mode its reading wins whenever it has text, in automatic mode when it is clearly
+      // prose, so the glyph recognizer (the part whose cost grows faster than the page) only runs for the rest.
+      const inkFirst = requestedMode !== 'math' && !qwenVisionPlanned && typeof window.fanotes.recognizeInkLine === 'function'
       let resolvedMode: RecognitionMode = requestedMode === 'math' ? 'math' : 'text'
       let recognized: RecognitionToken[] = []
       let value = ''
       let automaticDetection = null as AutomaticRecognitionResult | null
+      let proseDetection = null as Pick<AutomaticRecognitionResult, 'confidence' | 'reason' | 'textScore' | 'mathScore'> | null
       const runClassic = async () => {
         if (!await ensureClassic()) return false
         const { recognizeClassicPage } = await import('../lib/pageRecognition')
@@ -10242,13 +10244,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // Stored only together with the text on the card: a run that fails or is cancelled leaves both as they were.
       let read = shown
       if (requestedMode !== 'math' && !qwenVisionUsed) {
+        let ink: InkRecognitionResult | null = null
         try {
           const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([
             import('../lib/inkRecognition'),
             import('../lib/inkPersonalization'),
           ])
           await activateInkPersonalization(recognitionLanguage).catch(() => null)
-          const ink = await recognizeInk(
+          ink = await recognizeInk(
             engineStrokes,
             recognitionLanguage,
             sourceWidth,
@@ -10263,7 +10266,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
             },
           )
-          if (runId !== recognitionRunRef.current) return
+        } catch (error) {
+          if (error instanceof RecognitionCancelled) throw error
+          // The classic glyph result stays; the diagnostics panel shows why.
+          console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
+        }
+        if (runId !== recognitionRunRef.current) return
+        // Automatic mode and not clearly prose: the glyph recognizer reads too, and both readings are compared below.
+        if (inkFirst && requestedMode === 'auto' && !(ink && readsAsProse(ink.text, ink)) && !await runClassic()) return
+        if (ink) {
           logInkRecognitionDiagnostics(ink)
           const compact = ink.text.replace(/\s/gu, '')
           const inkModeAssessment = assessNeuralTextModeCandidate(
@@ -10279,29 +10290,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             resolvedMode = 'text'
             value = ink.text
             read = { result: ink, strokes: engineStrokes }
-            if (automaticDetection) {
+            if (requestedMode === 'auto') {
               const inkTextScore = 1.1 + ink.confidence / 45 + Math.min(1.4, letters * 0.08)
-              automaticDetection = {
-                ...automaticDetection,
-                mode: 'text',
-                tokens: recognized,
-                value,
+              proseDetection = {
                 confidence: ink.confidence,
                 reason: ink.personalized
                   ? 'lokale Stifterkennung mit persönlicher Anpassung'
                   : 'lokale Stifterkennung (Zeilenmodell mit Sprachmodell)',
-                textScore: Math.max(automaticDetection.textScore, inkTextScore),
+                textScore: Math.max(automaticDetection?.textScore ?? 0, inkTextScore),
+                mathScore: automaticDetection?.mathScore ?? 0,
               }
             }
           }
-        } catch (error) {
-          if (error instanceof RecognitionCancelled) throw error
-          // The classic glyph result stays; the diagnostics panel shows why.
-          console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
         }
       }
       // The line model gave nothing for a text conversion: the glyph recognizer reads the page after all.
-      if (inkFirst && !read && !await runClassic()) return
+      if (inkFirst && requestedMode === 'text' && !read && !await runClassic()) return
 
       if (
         resolvedMode === 'math'
@@ -10349,11 +10353,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         value = merged
       }
       inkConversionRef.current = read
-      setAutomaticResult(automaticDetection ? {
-        confidence: automaticDetection.confidence,
-        reason: automaticDetection.reason,
-        textScore: automaticDetection.textScore,
-        mathScore: automaticDetection.mathScore,
+      const detection = proseDetection ?? automaticDetection
+      setAutomaticResult(detection ? {
+        confidence: detection.confidence,
+        reason: detection.reason,
+        textScore: detection.textScore,
+        mathScore: detection.mathScore,
       } : null)
       onSettingsChange?.({
         recognitionMode: requestedMode,
@@ -11477,9 +11482,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ? { recognitionMode: 'auto' }
       : { recognitionMode: nextMode, lastRecognitionMode: nextMode })
     const scopedStrokes = handwritingStrokes(recognitionStrokesRef.current ?? strokesRef.current)
-    if (scopedStrokes.length && resourcesRef.current?.model.length) {
-      void recognize(nextMode, scopedStrokes)
-    }
+    // The glyph model may not be loaded yet (the line model read the page alone): `recognize` loads it when it needs it.
+    if (scopedStrokes.length) void recognize(nextMode, scopedStrokes)
   }, [mode, onSettingsChange, recognize])
 
   const updateToken = useCallback((tokenId: string, labelId: string) => {
