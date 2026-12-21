@@ -288,7 +288,7 @@ try {
     await clickCell('table', 3)
     await page.keyboard.type('ENDE')
     check('the page raised no error', app.pageErrors.length === 0, app.pageErrors.join('\n'))
-    await page.evaluate(() => { window.setTimeout(() => window.close(), 0) })
+    await app.closeWindow()
     await until('closing the window saves the cell', () => stored('table').includes('ENDE')).catch((error) => { throw new Error(`${error.message}, stored: ${JSON.stringify(stored('table'))}`) })
     check('closing the window right after the last key keeps it', true)
     check('the app ended', await app.ended())
