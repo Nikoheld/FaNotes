@@ -119,7 +119,7 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
             val file = load()
             // The open path can be the note's X.md while the index lists X.famd or X.fanote. A PDF's text has no part in this.
             val stem = path.substringBeforeLast('.')
-            val gone = entries.values.filter { it.type != DOC_INDEX_PDF && it.path.substringBeforeLast('.') == stem }
+            val gone = entries.values.filter { it.kind != DOC_INDEX_PDF && it.path.substringBeforeLast('.') == stem }
             for (entry in gone) entries.remove(entry.key)?.let { totalChars -= it.text.length }
             if (gone.isNotEmpty()) append(file, gone.joinToString("\n", postfix = "\n") { docIndexDeleteLine(it.key) })
             refresh()
