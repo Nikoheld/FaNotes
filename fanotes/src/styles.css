@@ -524,6 +524,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .glyphenwerk-sidebar-brand strong { overflow: hidden; font-size: 14px; font-weight: 720; letter-spacing: -.02em; text-overflow: ellipsis; white-space: nowrap; }
 .glyphenwerk-sidebar-nav { display: flex; flex-direction: column; gap: 3px; padding: 9px 8px 0; }
 .glyphenwerk-sidebar-nav > span { padding: 0 8px 5px; color: var(--text-muted); font-size: 12px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
+.glyphenwerk-sidebar-nav > button + span { padding-top: 12px; }
 .glyphenwerk-sidebar-nav button { position: relative; width: 100%; min-height: 48px; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 7px; padding: 6px 8px; border: 1px solid transparent; border-radius: 9px; color: var(--text-muted); background: transparent; text-align: left; cursor: pointer; transition: color .15s ease, border-color .15s ease, background .15s ease, transform .15s ease; }
 .glyphenwerk-sidebar-nav button:hover { color: var(--text); border-color: var(--border); background: var(--panel-hover); transform: translateX(1px); }
 .glyphenwerk-sidebar-nav button.active::before { position: absolute; top: 10px; bottom: 10px; left: -1px; width: 2px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 10px rgba(var(--accent-rgb), .55); }
@@ -1479,13 +1480,14 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .hand-teach-outcome { min-height: 34px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--text-soft); font-size: 13px; }
 .hand-teach-outcome > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .hand-teach-outcome > button:last-child { margin-left: auto; }
+.hand-teach-outcome .settings-inline-button { padding-inline: 12px; }
 .hand-teach-outcome .is-error { color: var(--danger); }
-.hand-teach-state { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 40px; margin-top: auto; padding-top: 16px; border-top: 1px solid var(--border); }
+.hand-teach-state { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 40px; margin-top: auto; padding-top: 16px; border-top: 1px solid var(--border); }
 .hand-teach-state > div { display: grid; gap: 2px; }
 .hand-teach-state strong { font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .hand-teach-state span { color: var(--text-muted); font-size: 12px; }
 .hand-teach-state progress { width: 120px; height: 4px; margin-top: 4px; accent-color: var(--accent); }
-.hand-teach-switch { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.hand-teach-switch { display: flex; align-items: center; align-self: center; gap: 10px; margin-left: auto; }
 .editor-pane .cm-scroller { scrollbar-gutter: stable; overscroll-behavior: contain; }
 /* Web page view (.html/.htm, read-only): one slim row above a sandboxed frame. */
 .html-file-view { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--panel); }
