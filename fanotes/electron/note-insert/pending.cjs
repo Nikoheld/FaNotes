@@ -16,8 +16,6 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 
 const VERSION = 1
-/** A record of a vault that was not opened for this long goes: it could only stay for ever. */
-const KEEP_MS = 90 * 24 * 60 * 60 * 1000
 const RECORD = /^([a-f0-9-]{36})\.json$/u
 const COPY = /^([a-f0-9-]{36})\.\d+$/u
 const WORKSHEET_ID = /^[a-zA-Z0-9_-]{1,96}$/u
@@ -225,17 +223,15 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
       if (record !== undefined) records.push({ id, record, at: Number(record?.at) || 0 })
     }
     // The newest first: what it puts back is what the one before it knows.
-    for (const { id, record: noted, at } of records.sort((left, right) => right.at - left.at)) {
+    for (const { id, record: noted } of records.sort((left, right) => right.at - left.at)) {
       let record = noted
       const copies = names.filter((entry) => COPY.exec(entry)?.[1] === id)
       try {
         if (!record) { await drop(id, copies); results.push({ result: 'unreadable' }); continue }
         if (!await sameFolder(record.vault, vault)) {
+          // Another vault's record stays, however old it is: its copies may be all that is left of the note as it was.
           record = await movedHere(record, vault)
-          if (!record) {
-            if (Date.now() - at > KEEP_MS) { await drop(id, copies); results.push({ result: 'expired' }) }
-            continue
-          }
+          if (!record) continue
         }
         const result = await settle(record)
         await clearPictures(record, result)

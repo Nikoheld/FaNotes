@@ -295,7 +295,7 @@ try {
       assert.deepEqual(await repair('umgezogen'), [], `${where}: its drive is away`)
       fs.writeFileSync(recordFile, JSON.stringify(record))
       if (stored === 'loose') {
-        // Edited at the new place since: not touched, and the record goes after a while.
+        // Edited at the new place since: not touched.
         const text = path.join(at('umgezogen'), 'Ziel.md')
         const there = fs.readFileSync(text)
         fs.writeFileSync(text, 'Neuer\n')
@@ -303,20 +303,24 @@ try {
         assert.equal(fs.readFileSync(text, 'utf8'), 'Neuer\n')
         fs.writeFileSync(text, there)
       }
-      if (nth % 2) {
-        fs.writeFileSync(recordFile, JSON.stringify({ ...record, at: Date.now() - 80 * 864e5 }))
-        assert.deepEqual(await repair('andere'), [], 'kept for a while')
-        fs.writeFileSync(recordFile, JSON.stringify({ ...record, at: Date.now() - 91 * 864e5 }))
-        assert.deepEqual(await repair('andere'), ['expired'])
-        assert.deepEqual(pendingFiles(base), [], 'then it goes with its copies')
-      } else {
-        const app = startApp(base, false, 'umgezogen')
+      // Years old, or without a time: another vault does not end it. It is put right when its own vault comes back,
+      // at the new place or (every second time) at the old one.
+      const kept = pendingFiles(base).sort()
+      for (const when of [Date.now() - 2000 * 864e5, undefined]) {
+        fs.writeFileSync(recordFile, JSON.stringify({ ...record, at: when }))
+        assert.deepEqual(await repair('andere'), [], `${where}: an old record`)
+        assert.deepEqual(pendingFiles(base).sort(), kept, 'it stays with its copies')
+      }
+      const home = nth % 2 ? 'vault' : 'umgezogen'
+      if (home === 'vault') fs.renameSync(at('umgezogen'), at('vault'))
+      {
+        const app = startApp(base, false, home)
         const { problems } = await app.start()
         app.stop()
         assert.deepEqual(problems, [], where)
-        const now = await contents(base, 'umgezogen')
+        const now = await contents(base, home)
         const complete = record.files.filter((file) => !file.soft).every((file) => now[inVault(base, stored, 'note', file.target)] === file.after)
-        if (!complete) assert.deepEqual(now, before, `${where}: as before at the new place`)
+        if (!complete) assert.deepEqual(now, before, `${where}: as before, in ${home}`)
         seenMoved[complete ? 'complete' : 'before'] += 1
         assert.deepEqual(pendingFiles(base), [], where)
       }
@@ -326,7 +330,7 @@ try {
   }
   assert.ok(elsewhere >= 10 && seenMoved.before >= 4, `${elsewhere} kills before a move, ${JSON.stringify(seenMoved)}`)
   count += 1
-  console.log(`ok - the vault was moved in between (${elsewhere} kills): put right at its new place; a copy, another vault, a missing drive and newer text are not touched; an old record goes`)
+  console.log(`ok - the vault was moved in between (${elsewhere} kills): put right at its new place; a copy, another vault, a missing drive and newer text are not touched; a very old record waits for its vault`)
 
   let repairs = 0
   for (let nth = 1; ; nth += 1) {
