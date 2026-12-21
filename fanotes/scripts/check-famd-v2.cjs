@@ -369,7 +369,10 @@ const checkCreate = () => {
   assert.match(rewrite, /v2codec\.famdEncodingForSave\(existingSource\)\)/)
   assert.match(rewrite, /nicht überschrieben/)
   assert.equal(rewrite.includes('catch'), false)
-  const mutator = functionBody(main, 'mutateFamdCompanion')
+  // Every change of a companion waits for the conversion and the importer of its note; only this one goes to the writer.
+  assert.match(functionBody(main, 'mutateFamdCompanion'), /return holdingNote\(companionNotePath\(notePath, '\.famd'\), \(\) => mutateFamdCompanionNow\(notePath, mutate\)\)/)
+  assert.equal(main.split('mutateFamdCompanionNow(').length, 3)
+  const mutator = functionBody(main, 'mutateFamdCompanionNow')
   const mutatorSave = mutator.indexOf('serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource))')
   assert.ok(mutatorSave > 0)
   assert.equal(mutator.slice(0, mutatorSave).includes('catch'), false)

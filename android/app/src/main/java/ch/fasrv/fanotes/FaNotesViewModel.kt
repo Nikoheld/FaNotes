@@ -2800,7 +2800,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         switchVaultTo("Ausgewählter Ordner") {
             val previous = graph.savedTree()
-            graph.useSaf(SafVault(app, uri), uri.toString())
+            graph.useSaf(SafVault(app, uri), uri.toString()) // the id derives from the address in AppGraph, as at every start
             graph.rememberTree(uri.toString())
             if (previous != null && previous != uri.toString()) graph.releaseTree(previous)
         }

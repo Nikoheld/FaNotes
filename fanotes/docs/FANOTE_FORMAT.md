@@ -913,14 +913,22 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    their names.
 
    **Collisions:**
-   - `X.md` and `X.pdf` both present: the `.famd` goes to the note whose prose it mirrors (otherwise to the PDF), and
-     the other note gets `X (2).fanote`.
+   - More than one of `X.md`, `X.markdown` and `X.pdf`: the `.famd` goes to the text whose prose it mirrors (an empty one
+     mirrors nothing), else to the PDF, else to `X.md`, and the others get `X (2).fanote`, `X (3).fanote`. A note that
+     is converted already does not count, except the typed note `X.fanote` when the `.famd` repeats its text or holds the
+     drawing it points at: then it is that note's loose handwriting (11.6), not the
+     PDF's. The conversion, the importer and the tablet have the same rule; the tablet does not look into `X.fanote` yet.
    - An existing `X.fanote`: numbered name.
 
    Each rename is recorded in `.fanotes/fanote-aliases.json` (synced): `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`.
 3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
    `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
    A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.
+   The list is never trusted alone: right before a note is converted, and again before its files go, its family is looked
+   up as it is now. Handwriting, side pages, pictures or scenes made since, or brought by the sync, go into the note; a
+   `.famd` whose PDF or text arrived later goes into that note. Files an interrupted run removed already come back from
+   the backup first. A note saved less than 15 s ago, and on Android also one that is open, waits for a later pass or the
+   next start.
    Later runs (straggler runs, 11.4) add their items to the same journal under their own `migrationId`, so convert
    back reverts every run. A run with nothing to convert writes no journal and no backup folder.
 4. **Backup.** Every legacy file that will be removed or moved into an archive (notes, companions, side pages,

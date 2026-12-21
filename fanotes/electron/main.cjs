@@ -1074,7 +1074,7 @@ let grokBuildLogin = null
 let postStartupWorkStarted = false
 let appDataResetInProgress = false
 let protectedSettingsLoadPromise = null
-const { beginFileMutationBarrier, pendingWrites: pendingVaultFileWrites, queueFileWrite, queueLogicalFileWrite } = createFileWriteCoordinator()
+const { beginFileMutationBarrier, pendingWrites: pendingVaultFileWrites, queueFileWrite, queueLogicalFileWrite, queueLogicalFileWrites } = createFileWriteCoordinator()
 const folderColorMutationQueues = createKeyedQueue()
 let activeTreeIo = 0
 const treeIoWaiters = []
@@ -1371,6 +1371,8 @@ function localMcpHost() {
   localMcpHostInstance ??= require('./local-mcp-host.cjs').createLocalMcpHost({
     userData: app.getPath('userData'),
     getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath }),
+    // The AI access never reads or writes half of an inserted note.
+    ready: async () => { await repairInterruptedInserts(); await pendingInserts.idle(3000) },
     packaged: app.isPackaged,
     execPath: process.execPath,
     appImage: process.env.APPIMAGE || '',
@@ -3498,6 +3500,17 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
  * cannot revive a stale companion over a save that already landed.
  */
 async function mutateFamdCompanion(notePath, mutate) {
+  return holdingNote(companionNotePath(notePath, '.famd'), () => mutateFamdCompanionNow(notePath, mutate))
+}
+
+/**
+ * Runs a save under the lock the conversion and the importer hold on a note (`withNoteLock`), by its vault path. Without it a
+ * save could land between their last look at the files and the delete, beside the archive that is just written. The file is
+ * looked up inside: it may be an entry of that archive by then.
+ */
+const holdingNote = (relativePath, save) => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, save)
+
+async function mutateFamdCompanionNow(notePath, mutate) {
   const markdownPath = noteMarkdownSourcePath(notePath)
   const famdRelative = companionNotePath(notePath, '.famd')
   const { target } = await resolveVaultPath(famdRelative, { allowMissing: true, expected: 'file' })
@@ -4804,6 +4817,8 @@ function savesNoteLayer(channel, args) {
 /** `target`: the save's first argument; names the note unless a worksheet was saved. */
 function noteLayerSaved(target) {
   const notePath = typeof target === 'string' ? target : target?.noteRelativePath
+  // Handwriting and side pages are edits of the note like its text: the conversion waits for them too.
+  if (typeof notePath === 'string') rememberNoteWrite(notePath.replaceAll('\\', '/').replace(/^\/+/u, ''))
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.noteLayerSaved, typeof notePath === 'string' ? notePath : undefined)
 }
 
@@ -6771,16 +6786,18 @@ function registerIpcHandlers() {
         const notePath = normalizeRelativePath(payload.noteRelativePath).split(path.sep).join('/')
         assertNotePath(notePath)
         const famdRelativePath = companionNotePath(notePath, '.famd')
-        const { target: famdTarget } = await resolveVaultPath(famdRelativePath, { allowMissing: true, expected: 'file' })
-        // Read the note text inside the companion queue. A snapshot taken
-        // before this slot runs is already stale once a text save lands first,
-        // and writing it back would drop that text from the only PDF copy.
-        await queueFileWrite(famdTarget, async () => {
-          const markdownPath = noteMarkdownSourcePath(notePath)
-          const noteMarkdown = (await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''
-          await writeFamdCompanion(notePath, stripFamdPayload(noteMarkdown), drawingDocument, {
-            heldQueueTarget: famdTarget,
-            ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
+        await holdingNote(famdRelativePath, async () => {
+          const { target: famdTarget } = await resolveVaultPath(famdRelativePath, { allowMissing: true, expected: 'file' })
+          // Read the note text inside the companion queue. A snapshot taken
+          // before this slot runs is already stale once a text save lands first,
+          // and writing it back would drop that text from the only PDF copy.
+          await queueFileWrite(famdTarget, async () => {
+            const markdownPath = noteMarkdownSourcePath(notePath)
+            const noteMarkdown = (await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''
+            await writeFamdCompanion(notePath, stripFamdPayload(noteMarkdown), drawingDocument, {
+              heldQueueTarget: famdTarget,
+              ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
+            })
           })
         })
       } catch (error) {
@@ -6900,16 +6917,19 @@ function registerIpcHandlers() {
     if (!parsed.payload || parsed.payload.ink?.kind !== PDF_SIDE_PAGES_KIND || !Array.isArray(parsed.payload.ink.ink)) {
       throw new Error('Die leeren PDF-Seiten sind ungültig.')
     }
-    const root = await assertCurrentVaultRoot()
-    await resolveVaultPath(notePath, { expected: 'file' })
-    const side = await pdfSideFileFor(root, notePath)
-    if (!side.archived) {
-      const segments = pdfSideSegments(notePath)
-      await ensurePdfSideDirectory(root, segments.slice(0, -1).join('/'))
-    }
-    const target = side.target
-    await queueFileWrite(target, async () => atomicWrite(target, source, { encoding: 'utf8', mode: 0o600 }))
-    return true
+    // The conversion holds the PDF while it takes its side pages along.
+    return holdingNote(notePath, async () => {
+      const root = await assertCurrentVaultRoot()
+      await resolveVaultPath(notePath, { expected: 'file' })
+      const side = await pdfSideFileFor(root, notePath)
+      if (!side.archived) {
+        const segments = pdfSideSegments(notePath)
+        await ensurePdfSideDirectory(root, segments.slice(0, -1).join('/'))
+      }
+      const target = side.target
+      await queueFileWrite(target, async () => atomicWrite(target, source, { encoding: 'utf8', mode: 0o600 }))
+      return true
+    })
   })
 
   handle(IPC.readFamdInk, async (_event, relativePath) => {
@@ -7474,22 +7494,24 @@ function registerIpcHandlers() {
     const next = coerceWorksheetBytes(payload.bytes, MAX_PDF_FILE_BYTES)
     if (!next.length) throw new Error('Das PDF ist leer.')
     validateWorksheetBytes(next, '.pdf')
-    const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
     const logical = normalizeRelativePath(payload.relativePath).split(path.sep).join('/')
-    return queueFileWrite(target, async () => {
-      const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
-      if (sha256Of(current) !== payload.expectedSha256) {
-        throw new Error('Das PDF hat sich inzwischen geändert (zum Beispiel durch die Synchronisierung). Es wurde nichts verändert; füge die Seiten bitte noch einmal ein.')
-      }
-      const directory = pdfAppendBackupDirectory(root, logical)
-      await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
-      const backupId = `append-${Date.now()}-${payload.expectedSha256.slice(0, 8)}.pdf`
-      await atomicWrite(path.join(directory, backupId), current, { mode: 0o600 })
-      await atomicWrite(target, next, { mode: 0o600 })
-      // Keep the last few pre-append copies; they can be large.
-      const kept = (await fsp.readdir(directory).catch(() => [])).filter((name) => /^append-\d+-[a-f0-9]{8}\.pdf$/u.test(name)).sort()
-      for (const name of kept.slice(0, Math.max(0, kept.length - 3))) await fsp.rm(path.join(directory, name), { force: true }).catch(() => {})
-      return { sha256: sha256Of(next), backupId, size: next.length }
+    return holdingNote(logical, async () => {
+      const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
+      return queueFileWrite(target, async () => {
+        const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
+        if (sha256Of(current) !== payload.expectedSha256) {
+          throw new Error('Das PDF hat sich inzwischen geändert (zum Beispiel durch die Synchronisierung). Es wurde nichts verändert; füge die Seiten bitte noch einmal ein.')
+        }
+        const directory = pdfAppendBackupDirectory(root, logical)
+        await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+        const backupId = `append-${Date.now()}-${payload.expectedSha256.slice(0, 8)}.pdf`
+        await atomicWrite(path.join(directory, backupId), current, { mode: 0o600 })
+        await atomicWrite(target, next, { mode: 0o600 })
+        // Keep the last few pre-append copies; they can be large.
+        const kept = (await fsp.readdir(directory).catch(() => [])).filter((name) => /^append-\d+-[a-f0-9]{8}\.pdf$/u.test(name)).sort()
+        for (const name of kept.slice(0, Math.max(0, kept.length - 3))) await fsp.rm(path.join(directory, name), { force: true }).catch(() => {})
+        return { sha256: sha256Of(next), backupId, size: next.length }
+      })
     })
   })
 
@@ -7499,18 +7521,20 @@ function registerIpcHandlers() {
     if (!isPlainObject(payload) || typeof payload.relativePath !== 'string' || !/^append-\d+-[a-f0-9]{8}\.pdf$/u.test(payload.backupId ?? '') || !/^[a-f0-9]{64}$/u.test(payload.expectedSha256 ?? '')) {
       throw new Error('Ungültige Anfrage zum Zurücknehmen.')
     }
-    const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
     const logical = normalizeRelativePath(payload.relativePath).split(path.sep).join('/')
-    const backupPath = path.join(pdfAppendBackupDirectory(root, logical), payload.backupId)
-    return queueFileWrite(target, async () => {
-      const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
-      if (sha256Of(current) !== payload.expectedSha256) {
-        throw new Error('Das PDF wurde seit dem Einfügen verändert; die Seiten bleiben, damit nichts verloren geht.')
-      }
-      const previous = await readRegularFileNoFollow(backupPath, MAX_PDF_FILE_BYTES, 'Die Sicherung ist zu groß.')
-      validateWorksheetBytes(previous, '.pdf')
-      await atomicWrite(target, previous, { mode: 0o600 })
-      return { sha256: sha256Of(previous) }
+    return holdingNote(logical, async () => {
+      const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
+      const backupPath = path.join(pdfAppendBackupDirectory(root, logical), payload.backupId)
+      return queueFileWrite(target, async () => {
+        const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
+        if (sha256Of(current) !== payload.expectedSha256) {
+          throw new Error('Das PDF wurde seit dem Einfügen verändert; die Seiten bleiben, damit nichts verloren geht.')
+        }
+        const previous = await readRegularFileNoFollow(backupPath, MAX_PDF_FILE_BYTES, 'Die Sicherung ist zu groß.')
+        validateWorksheetBytes(previous, '.pdf')
+        await atomicWrite(target, previous, { mode: 0o600 })
+        return { sha256: sha256Of(previous) }
+      })
     })
   })
 
@@ -8835,7 +8859,7 @@ function registerIpcHandlers() {
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
       appVersion: app.getVersion(),
       deviceName: os.hostname(),
-      withNoteLock: (paths, operation) => paths.reduceRight((inner, relativePath) => () => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, inner), operation)(),
+      withNoteLock: (paths, operation) => queueLogicalFileWrites(currentVaultPath, currentVaultGeneration, paths, operation),
       chooseDirectory: async () => {
         const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
         return picked.canceled ? null : picked.filePaths[0] || null
