@@ -12,6 +12,8 @@ const LONG_NOTE_CHARS = 200_000
 const LONG_NOTE_INTERVAL_MS = 500
 /** Saving handwriting or a sync writes several files in a row: they are read again once. */
 const LAYERS_SETTLE_MS = 350
+/** How many sent states per window are remembered for the positions of a mark. */
+const SHOWN_KEPT = 16
 
 type Host = {
   tabs: NoteTab[]
@@ -48,6 +50,8 @@ export const useNotePopouts = (host: Host) => {
   /** Until the windows of the last session are back, no list is sent (it would close the ones that are there). */
   const readyRef = useRef(false)
   const sentRef = useRef(new Map<string, NotePopoutState>())
+  /** The text of the last states sent to each window, by number: an edit names the state it was made from, which may not be the newest. */
+  const shownRef = useRef(new Map<string, Array<{ seq: number; content: string }>>())
   const revsRef = useRef(new Map<string, number>())
   const seqRef = useRef(0)
   const sentIdsRef = useRef('')
@@ -84,10 +88,11 @@ export const useNotePopouts = (host: Host) => {
       if (same && force !== next.id) continue
       next.seq = ++seqRef.current
       sentRef.current.set(next.id, next)
+      shownRef.current.set(next.id, [...(shownRef.current.get(next.id) ?? []), { seq: next.seq, content: next.content }].slice(-SHOWN_KEPT))
       states.push(next)
     }
     const ids = [...new Set([...open.map((tab) => tab.popout!), ...openingRef.current])]
-    for (const id of sentRef.current.keys()) if (!ids.includes(id)) { sentRef.current.delete(id); revsRef.current.delete(id) }
+    for (const id of sentRef.current.keys()) if (!ids.includes(id)) { sentRef.current.delete(id); shownRef.current.delete(id); revsRef.current.delete(id) }
     const key = ids.slice().sort().join()
     const idsChanged = readyRef.current && key !== sentIdsRef.current
     if (idsChanged) sentIdsRef.current = key
@@ -252,9 +257,10 @@ export const useNotePopouts = (host: Host) => {
     let next: string | null = null
     if (request.type === 'mark-pdf') next = applyPdfMarkEdit(content, request.edit)
     else if (request.type === 'mark-text') {
-      const base = sentRef.current.get(request.id)
-      // The positions belong to the text the pop-out showed. Another text: say so instead of marking the wrong words.
-      if (!base || base.seq !== request.seq || base.content !== content) { publish(); await api.tell(request.id, { type: 'stale' }); return }
+      // The positions belong to the text the pop-out showed. A newer state with the same text (a moved file, a layer
+      // read again) leaves them valid: the mark is taken. Another text: say so instead of marking the wrong words.
+      const shown = shownRef.current.get(request.id)?.find((entry) => entry.seq === request.seq)
+      if (!shown || shown.content !== content) { publish(); await api.tell(request.id, { type: 'stale' }); return }
       next = applyTextChanges(content, request.changes)
     }
     if (next === null || next === content) return
