@@ -102,12 +102,22 @@ const archiveCandidates = (logical) => {
   return []
 }
 
-/** True when the candidate fits an archive of this kind (and, for markdown, this legacy extension). */
+/**
+ * True when the candidate fits an archive of this kind (and, for the text of a markdown note, this legacy extension).
+ * The companion `X.famd` fits every markdown archive: it has the same name beside `X.md` and `X.markdown`.
+ */
 const candidateMatches = (candidate, kind, legacyExtension) => {
   if (!candidate.kinds.includes(kind)) return false
-  if (kind === 'markdown') return candidate.extension === (kindExtension('markdown', legacyExtension) || '.md')
+  if (kind === 'markdown' && candidate.entry === ENTRY.noteMd) return candidate.extension === (kindExtension('markdown', legacyExtension) || '.md')
   return true
 }
+
+const MAIN_ENTRY = Object.freeze({ markdown: ENTRY.noteMd, famd: ENTRY.noteFamd, pdf: ENTRY.documentPdf, story: '' })
+/**
+ * True when the path stands for the whole note, not for a part of it: only then may a rename, move or delete of the
+ * path act on the archive (`X.famd` of a text or PDF note is its handwriting).
+ */
+const isWholeNote = (candidate, kind) => candidate.entry === MAIN_ENTRY[kind]
 
 /** The note's logical main path for a candidate that matched (`A/X.famd` of a markdown note -> `A/X.md`). */
 const logicalNotePath = (archivePath, kind, legacyExtension) => logicalPathFor(archivePath, kind, legacyExtension)
@@ -171,6 +181,7 @@ module.exports = {
   candidateMatches,
   inkIdsIn,
   isFanotePath,
+  isWholeNote,
   kindExtension,
   legacyPathsForArchive,
   logicalNotePath,
