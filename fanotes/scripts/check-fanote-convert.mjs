@@ -925,6 +925,7 @@ await test('every save of handwriting, side pages, text boxes, links and marks w
   assert.match(part('handle(IPC.writePdfSidePages', 'handle(IPC.readFamdInk'), /holdingNote\(notePath, async \(\) => \{\s+const root = .*\s+await resolveVaultPath/u)
   assert.match(part('async function mutateFamdCompanion(', 'async function mutateFamdCompanionNow('), /holdingNote\(companionNotePath\(notePath, '\.famd'\)/u)
   assert.equal(main.split('mutateFamdCompanionNow(').length, 3, 'nobody goes around it')
+  for (const append of ['handle(IPC.appendPdfNoteBytes', 'handle(IPC.restorePdfNoteBytes']) assert.match(part(append, '\n  })\n'), /holdingNote\(logical, async \(\) => \{\s+const \{ root, target \} = await resolveVaultPath/u, append)
 })
 
 await test('a scene written between two starts stays in its story', async () => {

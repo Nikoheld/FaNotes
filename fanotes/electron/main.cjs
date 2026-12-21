@@ -7473,22 +7473,24 @@ function registerIpcHandlers() {
     const next = coerceWorksheetBytes(payload.bytes, MAX_PDF_FILE_BYTES)
     if (!next.length) throw new Error('Das PDF ist leer.')
     validateWorksheetBytes(next, '.pdf')
-    const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
     const logical = normalizeRelativePath(payload.relativePath).split(path.sep).join('/')
-    return queueFileWrite(target, async () => {
-      const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
-      if (sha256Of(current) !== payload.expectedSha256) {
-        throw new Error('Das PDF hat sich inzwischen geändert (zum Beispiel durch die Synchronisierung). Es wurde nichts verändert; füge die Seiten bitte noch einmal ein.')
-      }
-      const directory = pdfAppendBackupDirectory(root, logical)
-      await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
-      const backupId = `append-${Date.now()}-${payload.expectedSha256.slice(0, 8)}.pdf`
-      await atomicWrite(path.join(directory, backupId), current, { mode: 0o600 })
-      await atomicWrite(target, next, { mode: 0o600 })
-      // Keep the last few pre-append copies; they can be large.
-      const kept = (await fsp.readdir(directory).catch(() => [])).filter((name) => /^append-\d+-[a-f0-9]{8}\.pdf$/u.test(name)).sort()
-      for (const name of kept.slice(0, Math.max(0, kept.length - 3))) await fsp.rm(path.join(directory, name), { force: true }).catch(() => {})
-      return { sha256: sha256Of(next), backupId, size: next.length }
+    return holdingNote(logical, async () => {
+      const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
+      return queueFileWrite(target, async () => {
+        const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
+        if (sha256Of(current) !== payload.expectedSha256) {
+          throw new Error('Das PDF hat sich inzwischen geändert (zum Beispiel durch die Synchronisierung). Es wurde nichts verändert; füge die Seiten bitte noch einmal ein.')
+        }
+        const directory = pdfAppendBackupDirectory(root, logical)
+        await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+        const backupId = `append-${Date.now()}-${payload.expectedSha256.slice(0, 8)}.pdf`
+        await atomicWrite(path.join(directory, backupId), current, { mode: 0o600 })
+        await atomicWrite(target, next, { mode: 0o600 })
+        // Keep the last few pre-append copies; they can be large.
+        const kept = (await fsp.readdir(directory).catch(() => [])).filter((name) => /^append-\d+-[a-f0-9]{8}\.pdf$/u.test(name)).sort()
+        for (const name of kept.slice(0, Math.max(0, kept.length - 3))) await fsp.rm(path.join(directory, name), { force: true }).catch(() => {})
+        return { sha256: sha256Of(next), backupId, size: next.length }
+      })
     })
   })
 
@@ -7498,18 +7500,20 @@ function registerIpcHandlers() {
     if (!isPlainObject(payload) || typeof payload.relativePath !== 'string' || !/^append-\d+-[a-f0-9]{8}\.pdf$/u.test(payload.backupId ?? '') || !/^[a-f0-9]{64}$/u.test(payload.expectedSha256 ?? '')) {
       throw new Error('Ungültige Anfrage zum Zurücknehmen.')
     }
-    const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
     const logical = normalizeRelativePath(payload.relativePath).split(path.sep).join('/')
-    const backupPath = path.join(pdfAppendBackupDirectory(root, logical), payload.backupId)
-    return queueFileWrite(target, async () => {
-      const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
-      if (sha256Of(current) !== payload.expectedSha256) {
-        throw new Error('Das PDF wurde seit dem Einfügen verändert; die Seiten bleiben, damit nichts verloren geht.')
-      }
-      const previous = await readRegularFileNoFollow(backupPath, MAX_PDF_FILE_BYTES, 'Die Sicherung ist zu groß.')
-      validateWorksheetBytes(previous, '.pdf')
-      await atomicWrite(target, previous, { mode: 0o600 })
-      return { sha256: sha256Of(previous) }
+    return holdingNote(logical, async () => {
+      const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
+      const backupPath = path.join(pdfAppendBackupDirectory(root, logical), payload.backupId)
+      return queueFileWrite(target, async () => {
+        const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
+        if (sha256Of(current) !== payload.expectedSha256) {
+          throw new Error('Das PDF wurde seit dem Einfügen verändert; die Seiten bleiben, damit nichts verloren geht.')
+        }
+        const previous = await readRegularFileNoFollow(backupPath, MAX_PDF_FILE_BYTES, 'Die Sicherung ist zu groß.')
+        validateWorksheetBytes(previous, '.pdf')
+        await atomicWrite(target, previous, { mode: 0o600 })
+        return { sha256: sha256Of(previous) }
+      })
     })
   })
 
