@@ -3956,7 +3956,8 @@ private fun PageSurface(
             page.onNoteTextFieldClosed = { model.focusNoteTextField(null) }
             page.onNoteTextFieldStyle = { id, size, setColor, color, bold -> model.styleNoteTextField(id, size, setColor, color, bold) }
             page.ink.onToggleNoteTextTask = { id, line -> model.toggleNoteTextFieldTask(id, line) }
-            page.ink.onOpenNoteTextLink = { href -> openFollowedLink(page.context, model, href, true) }
+            page.ink.onOpenNoteTextLink = { link -> openFollowedLink(page.context, model, link.target, link.web, link.anchor) }
+            page.ink.onToggleNoteTextFold = { id, at -> model.toggleNoteTextFieldFold(id, at) }
             page.ink.noteTextFontSize = model.noteTextFieldFontSize()
             val pdfPath = path?.takeIf { model.open.value?.kind == NoteKind.PDF && model.open.value?.path == it }
             page.ink.pdfText.setDocument(pdfPath, model.pdfTextPassword()) { pdfPath?.let(model::pdfBytesForText) }

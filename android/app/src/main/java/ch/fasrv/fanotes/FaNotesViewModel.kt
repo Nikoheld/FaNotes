@@ -4810,6 +4810,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (text != field.text) updateNoteTextFieldText(id, text)
     }
 
+    /** A tap on the header of a foldable block of a box at rest: open or closed is part of its Markdown, as in a note. */
+    fun toggleNoteTextFieldFold(id: String, at: Int) {
+        val field = noteTextFields.value.firstOrNull { it.id == id } ?: return
+        ch.fasrv.fanotes.desk.toggleDetailsOpen(field.text, at)?.let { updateNoteTextFieldText(id, it) }
+    }
+
     /** After a save that merged boxes from disk, the open note shows the merged list. */
     private fun adoptSavedTextFields(saved: OpenNote) {
         val fields = ch.fasrv.fanotes.desk.parseNoteTextFields(saved.payload.array("textFields"))

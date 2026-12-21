@@ -3641,12 +3641,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
         val face = if (field.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         if (noteField.typeface != face) noteField.typeface = face
         // The same insets and line height as the drawn box, so the words stay where they are when it opens.
-        val metrics = noteField.paint.fontMetrics
-        noteField.setLineSpacing((NoteTextBoxPainter.LINE * font - (metrics.descent - metrics.ascent)).coerceAtLeast(0f), 1f)
+        val gap = NoteTextBoxPainter.lineGapPx(noteField.paint, font)
+        noteField.setLineSpacing(gap, 1f)
         noteField.includeFontPadding = false
-        val padX = (0.4f * font).toInt()
-        val padY = (0.22f * font).toInt()
-        if (noteField.paddingLeft != padX || noteField.paddingTop != padY) noteField.setPadding(padX, padY, padX, padY)
+        val padX = NoteTextBoxPainter.padXPx(font)
+        val padY = NoteTextBoxPainter.padYPx(font)
+        val bottom = padY + gap.roundToInt()
+        if (noteField.paddingLeft != padX || noteField.paddingTop != padY || noteField.paddingBottom != bottom) noteField.setPadding(padX, padY, padX, bottom)
         applyPaperCaret(noteField, noteField.accent, font)
     }
 

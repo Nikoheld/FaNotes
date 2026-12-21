@@ -317,7 +317,9 @@ class InkSurfaceView @JvmOverloads constructor(
     /** A tap on a rendered task box of a text field: box id and the task's 1-based source line. */
     var onToggleNoteTextTask: (String, Int) -> Unit = { _, _ -> }
     /** A tap on a web or mail link inside a rendered text field. */
-    var onOpenNoteTextLink: (String) -> Unit = {}
+    var onOpenNoteTextLink: (ch.fasrv.fanotes.desk.FollowedLink) -> Unit = {}
+    /** Folds or unfolds the block of a box whose header starts at this place of its text. */
+    var onToggleNoteTextFold: (String, Int) -> Unit = { _, _ -> }
     /** Font size new text fields start with: the one last chosen on this device (desktop behaviour). */
     var noteTextFontSize: Int = ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_FONT
     private val textBoxes = NoteTextBoxPainter()
@@ -815,6 +817,7 @@ class InkSurfaceView @JvmOverloads constructor(
         val span = ch.fasrv.fanotes.desk.noteTextFieldWidthFraction(field, pageFrames, sheetWidth)
         val density = resources.displayMetrics.density
         val boxWidth = max(96f * density, (span * sheetWidth * scale).toFloat())
+        textBoxes.accent = accentColor
         val layout = textBoxes.layout(field, boxWidth, noteTextFontPx(field, scale), 38f * density, android.graphics.Typeface.DEFAULT, 48f * density)
         return android.graphics.PointF(sx, sy) to layout
     }
@@ -832,13 +835,18 @@ class InkSurfaceView @JvmOverloads constructor(
             val (origin, layout) = noteTextBox(field, scale) ?: continue
             val localX = ux - origin.x
             val localY = uy - origin.y
-            val hit = layout.hits.firstOrNull { it.rect.contains(localX, localY) }
+            val hit = textBoxes.hitAt(layout, localX, localY)
             if (hit != null && field.text.isNotEmpty()) {
-                if (hit.taskLine > 0) onToggleNoteTextTask(field.id, hit.taskLine) else hit.href?.let(onOpenNoteTextLink)
+                val link = hit.link
+                when {
+                    hit.taskLine > 0 -> onToggleNoteTextTask(field.id, hit.taskLine)
+                    link != null -> onOpenNoteTextLink(link)
+                    hit.foldAt >= 0 -> onToggleNoteTextFold(field.id, hit.foldAt)
+                }
                 return true
             }
             if (localX >= 0 && localX <= layout.width && localY >= 0 && localY <= layout.height) {
-                val cell = layout.cells.firstOrNull { it.rect.contains(localX, localY) }
+                val cell = layout.cellAt(localX, localY)
                 val font = noteTextFontPx(field, scale)
                 noteTextTap = NoteTextTap(field.id, localX / font, localY / font, cell)
                 onEditTextField(field.id)
