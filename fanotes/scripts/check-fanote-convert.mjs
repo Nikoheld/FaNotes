@@ -12,7 +12,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { armFault, BOOKKEEPING, buildVault, FAULTS, famdFor, fakePdf, ink, LEGACY_FAMILY, noise, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
+import { armFault, BOOKKEEPING, buildVault, fakePdf, FAMD_OWNERS, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, ownerOfNote, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
 const convert = require('../electron/fanote-convert.cjs')
@@ -661,6 +661,315 @@ await test('a retried conversion (verify failed once, state back to planned) kee
   assert.equal(await (await store.readFanoteFile(path.join(root, konflikt[0]))).archive.readText('note.md'), '# Zelle\n\nMembran und Kern.\n')
   const [backup] = await converter.listBackups(root)
   assert.equal(await exists(root, `.fanotes/legacy-backup/${backup.id}/edited-archives/Zelle.fanote`), false, 'the newer archive is never moved into the backup')
+})
+
+// Files made between two starts, or while the conversion runs -----------------------------------------------------------
+// A note left for later (busy, or the app was closed) is converted from the files it has then, not from the list the
+// first start wrote down: nothing of it becomes a note of its own, and nothing stays behind.
+const HANDWRITING = famdFor('', { ink: ink(21) })
+const SIDE = '.fanotes/pdf-side/Skript.pdf.famd'
+const smallVault = async (files) => {
+  counter += 1
+  const root = path.join(scratch, `vault-${counter}`)
+  for (const [relative, data] of Object.entries({ 'Andere.md': utf8('# Andere\n'), ...files })) await write(root, relative, data, 3)
+  return root
+}
+/** The first start: `held` (its whole name) is busy, everything else converts. */
+const firstStart = async (root, held, during = async () => {}) => {
+  let called = false
+  const result = await converterFor({
+    isBusy: async (relative) => relative.includes(held),
+    renderPreview: async () => { if (!called) { called = true; await during() } return null },
+  }).convertVault(root)
+  assert.equal(result.finished, false)
+  assert.equal(result.pending, 1)
+}
+/** The next starts, and the archives of the vault with their entries. No old file of a note is left. */
+const nextStarts = async (root) => {
+  for (let start = 0; start < 2; start += 1) assert.equal((await converterFor().convertVault(root)).failed, 0)
+  const files = await walkFiles(root, '', BOOKKEEPING)
+  assert.deepEqual(files.filter((file) => LEGACY_FAMILY(file)), [], 'no old file is left')
+  const notes = {}
+  for (const file of files) if (file.endsWith('.fanote') && file !== 'Andere.fanote') notes[file] = (await store.readFanoteFile(path.join(root, file))).archive
+  return notes
+}
+const entriesOf = (archive) => archive.names.filter((name) => name !== 'preview.pdf').sort()
+const only = (notes, name) => { assert.deepEqual(Object.keys(notes), [name]); return notes[name] }
+const skript = () => ({ 'Skript.pdf': fakePdf(900, 31) })
+
+await test('between two starts: handwriting and side pages made for a PDF stay with it', async () => {
+  const root = await smallVault(skript())
+  await firstStart(root, 'Skript')
+  await write(root, 'Skript.famd', HANDWRITING)
+  await write(root, SIDE, famdFor('', { ink: ink(22) }))
+  const note = only(await nextStarts(root), 'Skript.fanote')
+  assert.deepEqual(entriesOf(note), ['document.pdf', 'note.famd', 'side-pages.famd'])
+  assert.equal(await note.readText('note.famd'), HANDWRITING.toString())
+})
+
+await test('between two starts: text, handwriting and a picture stay with their note', async () => {
+  const root = await smallVault({ 'Blatt.md': utf8('# Blatt\n') })
+  await firstStart(root, 'Blatt')
+  const id = 'cccccccc-3333-4333-8333-cccccccccccc'
+  const text = `# Blatt\n\nNeu\n\n<!-- fanotes-worksheet:${id} -->\n`
+  await write(root, 'Blatt.md', utf8(text))
+  await write(root, 'Blatt.famd', famdFor(text, { ink: ink(23) }))
+  await write(root, `.fanotes/worksheets/${id}.png`, noise(300, 24))
+  const note = only(await nextStarts(root), 'Blatt.fanote')
+  assert.deepEqual(entriesOf(note), ['note.famd', 'note.md', `pictures/${id}.png`])
+  assert.equal(await note.readText('note.md'), text)
+})
+
+await test('between two starts: the handwriting changed, was deleted, or was renamed', async () => {
+  const before = { ...skript(), 'Skript.famd': famdFor('', { ink: ink(25) }) }
+  const changed = await smallVault(before)
+  await firstStart(changed, 'Skript')
+  await write(changed, 'Skript.famd', HANDWRITING)
+  assert.equal(await only(await nextStarts(changed), 'Skript.fanote').readText('note.famd'), HANDWRITING.toString())
+  const deleted = await smallVault(before)
+  await firstStart(deleted, 'Skript')
+  await fsp.unlink(path.join(deleted, 'Skript.famd'))
+  assert.deepEqual(entriesOf(only(await nextStarts(deleted), 'Skript.fanote')), ['document.pdf'])
+  const renamed = await smallVault(before)
+  await firstStart(renamed, 'Skript')
+  for (const kind of ['pdf', 'famd']) await fsp.rename(path.join(renamed, `Skript.${kind}`), path.join(renamed, `Neu.${kind}`))
+  assert.deepEqual(entriesOf(only(await nextStarts(renamed), 'Neu.fanote')), ['document.pdf', 'note.famd'])
+})
+
+await test('between two starts: the PDF the sync brings after its handwriting joins it', async () => {
+  const root = await smallVault({ 'Skript.famd': HANDWRITING })
+  await firstStart(root, 'Skript')
+  await write(root, 'Skript.pdf', fakePdf(900, 31))
+  const note = only(await nextStarts(root), 'Skript.fanote')
+  assert.equal(note.kind, 'pdf')
+  assert.deepEqual(entriesOf(note), ['document.pdf', 'note.famd'])
+})
+
+await test('handwriting of a text note never goes to the PDF of the same name', async () => {
+  const root = await smallVault({ 'Mix.md': utf8('# Mix Text\n'), 'Mix.pdf': fakePdf(900, 32) })
+  await converterFor({ isBusy: async (relative) => relative.startsWith('Mix') }).convertVault(root)
+  await write(root, 'Mix.famd', famdFor('# Mix Text\n', { ink: ink(26) }))
+  const notes = Object.values(await nextStarts(root))
+  assert.deepEqual(notes.map((note) => [note.kind, entriesOf(note)]).sort(), [['markdown', ['note.famd', 'note.md']], ['pdf', ['document.pdf']]])
+})
+
+await test('who gets the .famd of several notes of one name: the text it mirrors, else the PDF, else the .md', async () => {
+  for (const [files, text, owner] of FAMD_OWNERS) for (const late of [false, true]) {
+    const root = await smallVault({ ...files, ...(late ? {} : { 'Mix.famd': famdFor(text, { ink: ink(33) }) }) })
+    if (late) {
+      await converterFor({ isBusy: async (relative) => relative.startsWith('Mix') }).convertVault(root)
+      await write(root, 'Mix.famd', famdFor(text, { ink: ink(33) }))
+    }
+    const notes = Object.values(await nextStarts(root)).filter((note) => note.has('note.famd'))
+    assert.deepEqual(notes.map(ownerOfNote), [owner], `${Object.keys(files)} ${JSON.stringify(text)} ${late ? 'later' : 'at once'}`)
+  }
+})
+
+await test('loose handwriting of a typed note that is an archive goes there, also when a PDF of the name waits', async () => {
+  for (const [text, owner] of [['# Mix\n', 'left for the importer'], ['', '.pdf']]) {
+    const root = await smallVault({ 'Mix.md': utf8('# Mix\n') })
+    await converterFor().convertVault(root)
+    await write(root, 'Mix.pdf', fakePdf(900, 36))
+    await write(root, 'Mix.famd', famdFor(text, { ink: ink(36) }))
+    await converterFor().convertStragglers(root)
+    await converterFor().convertStragglers(root)
+    const notes = []
+    for (const file of (await fsp.readdir(root)).filter((name) => /^Mix.*\.fanote$/u.test(name))) notes.push((await store.readFanoteFile(path.join(root, file))).archive)
+    const kinds = notes.map((note) => note.kind).sort()
+    assert.deepEqual(kinds, ['markdown', 'pdf'])
+    for (const note of notes.splice(0)) if (note.has('note.famd')) notes.push(note)
+    assert.deepEqual(notes.length ? notes.map(ownerOfNote) : ['left for the importer'], [owner], JSON.stringify(text))
+    assert.equal(await exists(root, 'Mix.famd'), owner !== '.pdf')
+  }
+})
+
+await test('in the same run: handwriting made while its PDF waits is not taken for a page of its own, also by a list that says so', async () => {
+  const root = await smallVault(skript())
+  let waits = true
+  await converterFor({
+    isBusy: async (relative) => waits && relative === 'Skript.pdf',
+    renderPreview: async (family) => { if (family.logicalPath === 'Andere.md') await write(root, 'Skript.famd', HANDWRITING); return null },
+  }).convertVault(root)
+  assert.deepEqual(await walkFiles(root, '', BOOKKEEPING), ['Andere.fanote', 'Skript.famd', 'Skript.pdf'])
+  // The list of an earlier version: the .famd as an item of its own, before or after the PDF.
+  const journalFile = path.join(root, '.fanotes/fanote-migration.json')
+  const listed = JSON.parse(await fsp.readFile(journalFile, 'utf8'))
+  const page = { ...listed.items.find((item) => item.mainPath === 'Skript.pdf'), kind: 'famd', mainPath: 'Skript.famd', target: 'Skript (2).fanote', legacy: { 'Skript.famd': sha(HANDWRITING) }, sizes: {}, entries: { 'note.famd': 'Skript.famd' } }
+  for (const items of [[...listed.items, page], [page, ...listed.items]]) {
+    const copy = await smallVault({ ...skript(), 'Skript.famd': HANDWRITING })
+    await fsp.rename(path.join(copy, 'Andere.md'), path.join(copy, 'Andere.fanote')).catch(() => {})
+    await fsp.copyFile(path.join(root, 'Andere.fanote'), path.join(copy, 'Andere.fanote'))
+    await write(copy, '.fanotes/fanote-migration.json', utf8(JSON.stringify({ ...listed, items })))
+    assert.deepEqual(entriesOf(only(await nextStarts(copy), 'Skript.fanote')), ['document.pdf', 'note.famd'])
+  }
+  waits = false
+  assert.deepEqual(entriesOf(only(await nextStarts(root), 'Skript.fanote')), ['document.pdf', 'note.famd'])
+})
+
+await test('while a note is converted: handwriting and side pages saved then are in the archive, not beside it', async () => {
+  for (const [file, entry] of [['Skript.famd', 'note.famd'], [SIDE, 'side-pages.famd']]) {
+    const root = await smallVault(skript())
+    let made = false
+    const result = await converterFor({ renderPreview: async (family) => { if (!made && family.logicalPath === 'Skript.pdf') { made = true; await write(root, file, HANDWRITING) } return null } }).convertVault(root)
+    assert.ok(made && result.finished)
+    const note = only(await nextStarts(root), 'Skript.fanote')
+    assert.deepEqual(entriesOf(note), ['document.pdf', entry])
+  }
+})
+
+await test('a PDF that a killed run removed already comes back for handwriting the next start finds', async () => {
+  const root = await smallVault(skript())
+  await converterFor().convertVault(root)
+  // The state after a kill between the delete and the next write of the list.
+  const journalFile = path.join(root, '.fanotes/fanote-migration.json')
+  const journal = JSON.parse(await fsp.readFile(journalFile, 'utf8'))
+  delete journal.migrations[journal.id].finishedAt
+  for (const item of journal.items) if (item.mainPath === 'Skript.pdf') item.state = 'verified'
+  await fsp.writeFile(journalFile, JSON.stringify(journal))
+  await write(root, 'Skript.famd', HANDWRITING)
+  const note = only(await nextStarts(root), 'Skript.fanote')
+  assert.deepEqual(entriesOf(note), ['document.pdf', 'note.famd'])
+  assert.equal(sha(Buffer.from(await note.read('document.pdf'))), sha(fakePdf(900, 31)))
+})
+
+// Killed anywhere, then a file of the note arrives before the next start: `planned` in the journal says nothing about
+// the archive, which may be written and its old files half removed.
+const KILLED_KINDS = [
+  { name: 'Skript', files: skript, arrives: 'Skript.famd', data: HANDWRITING, entries: ['document.pdf', 'note.famd'] },
+  { name: 'Blatt', files: () => ({ 'Blatt.md': utf8('# Blatt\n') }), arrives: 'Blatt.famd', data: famdFor('# Blatt\n', { ink: ink(27) }), entries: ['note.famd', 'note.md'] },
+  { name: 'Roman', files: () => ({ 'Roman.story/story.json': utf8('{"title":"Roman"}'), 'Roman.story/scenes/a.md': utf8('A\n') }), arrives: 'Roman.story/scenes/neu.md', data: utf8('Neue Szene\n'), entries: ['scenes/a.md', 'scenes/neu.md', 'story.json'] },
+]
+const killAt = (root, fault) => spawnSync(process.execPath, [CHILD_FILE, '--child', root, JSON.stringify(fault)], { encoding: 'utf8', timeout: 60_000 }).signal === 'SIGKILL'
+const itemOf = async (root, name) => JSON.parse(await fsp.readFile(path.join(root, '.fanotes/fanote-migration.json'), 'utf8').catch(() => '{"items":[]}')).items.filter((item) => item.mainPath.startsWith(name)).at(-1)
+for (const kind of KILLED_KINDS) {
+  await test(`${kind.name}: killed at every file operation, then ${kind.arrives} arrives: one note that has it`, async () => {
+    let kills = 0
+    for (const fn of ['open', 'link', 'rename', 'unlink', 'writeFile', 'copyFile', 'rmdir']) for (const when of ['before', 'after']) for (let n = 1; ; n += 1) {
+      const root = await smallVault(kind.files())
+      if (!killAt(root, { fn, when, n })) break
+      kills += 1
+      if ((await itemOf(root, kind.name))?.state === 'removed') continue // done and written down: a file that comes later is the importer's business
+      await write(root, kind.arrives, kind.data)
+      const label = `${when} ${fn} ${n}`
+      const notes = await nextStarts(root)
+      assert.deepEqual(Object.keys(notes), [`${kind.name}.fanote`], label)
+      assert.deepEqual(entriesOf(notes[`${kind.name}.fanote`]), kind.entries, label)
+    }
+    assert.ok(kills > 20, `${kills} kills`)
+  })
+}
+
+await test('text and PDF of one name, killed at every file operation: handwriting made for the PDF afterwards goes to the PDF', async () => {
+  const text = famdFor('# Mix\n', { ink: ink(34) })
+  const drawn = famdFor('', { ink: ink(35) })
+  let kills = 0
+  let after = 0
+  const wrong = []
+  for (const fn of ['open', 'link', 'rename', 'unlink', 'writeFile', 'copyFile', 'rmdir']) for (const when of ['before', 'after']) for (let n = 1; ; n += 1) {
+    const root = await smallVault({ 'Mix.md': utf8('# Mix\n'), 'Mix.pdf': fakePdf(900, 34), 'Mix.famd': text })
+    if (!killAt(root, { fn, when, n })) break
+    kills += 1
+    // The app gives the PDF a .famd of its own only once that of the text is gone.
+    const draws = await exists(root, 'Mix.pdf') && !await exists(root, 'Mix.famd') && !await exists(root, 'Mix.md')
+    if (draws) { after += 1; await write(root, 'Mix.famd', drawn) }
+    const notes = Object.values(await nextStarts(root)).filter((note) => note.kind !== undefined)
+    const inkOf = async (kind) => { const note = notes.find((one) => one.kind === kind); return note?.has('note.famd') ? note.readText('note.famd') : null }
+    const got = [notes.map((note) => note.kind).sort().join(), (await inkOf('markdown')) === text, await inkOf('pdf') === (draws ? drawn : null)]
+    if (JSON.stringify(got) !== '["markdown,pdf",true,true]') wrong.push(`${when} ${fn} ${n} ${draws ? 'drawn' : ''}: ${got}`)
+  }
+  assert.ok(kills > 20 && after > 0, `${kills} kills, ${after} drawn`)
+  assert.deepEqual(wrong, [])
+})
+
+await test('after a kill: an archive that was edited since, or that is not of this run, is never moved', async () => {
+  const other = async (entries) => Buffer.from((await core.writeFanote({
+    kind: 'pdf', title: 'Skript', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z', generator: store.generatorFor('test'),
+    entries: new Map([...entries, ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+  })).bytes)
+  const edited = await smallVault(skript())
+  // The first delete of an old file: the archive is written, the journal does not say so yet.
+  let n = 1
+  for (; ; n += 1) {
+    await fsp.rm(edited, { recursive: true, force: true })
+    for (const [relative, data] of Object.entries({ 'Andere.md': utf8('# Andere\n'), ...skript() })) await write(edited, relative, data, 3)
+    assert.ok(killAt(edited, { fn: 'unlink', when: 'before', n }), 'killed')
+    const [run] = await fsp.readdir(path.join(edited, '.fanotes/legacy-backup')).catch(() => [])
+    const log = await fsp.readFile(path.join(edited, '.fanotes/legacy-backup', run ?? '-', '.written.jsonl'), 'utf8').catch(() => '')
+    if (log.split('\n').some((line) => line.includes('"Skript.pdf"') && line.includes('"done":true'))) break
+  }
+  assert.equal((await itemOf(edited, 'Skript')).state, 'planned')
+  const users = await other([['document.pdf', fakePdf(900, 31)], ['note.famd', Buffer.from(famdFor('', { ink: ink(28) }))]])
+  await write(edited, 'Skript.fanote', users)
+  await write(edited, 'Skript.famd', HANDWRITING)
+  const notes = await nextStarts(edited)
+  assert.equal(sha(await fsp.readFile(path.join(edited, 'Skript.fanote'))), sha(users), 'the edited note is where it was')
+  assert.equal(Object.keys(notes).length, 2)
+  assert.ok(Object.keys(notes).some((name) => name.startsWith('Skript (Konflikt ')), Object.keys(notes).join())
+  // The same PDF as a note of the user, there before anything was written: no line of the run names it.
+  const foreign = await smallVault(skript())
+  await firstStart(foreign, 'Skript')
+  const theirs = await other([['document.pdf', fakePdf(900, 31)]])
+  await write(foreign, 'Skript.fanote', theirs)
+  await write(foreign, 'Skript.famd', HANDWRITING)
+  await nextStarts(foreign)
+  assert.equal(sha(await fsp.readFile(path.join(foreign, 'Skript.fanote'))), sha(theirs))
+})
+
+await test('a save that lands right before the PDF is deleted goes into the archive, not beside it', async () => {
+  for (const [file, entry] of [['Skript.famd', 'note.famd'], [SIDE, 'side-pages.famd']]) {
+    const root = await smallVault(skript())
+    const unlink = fsp.unlink
+    let saved = false
+    fsp.unlink = async (target) => { if (!saved && target === path.join(root, 'Skript.pdf')) { saved = true; await write(root, file, HANDWRITING) } return unlink(target) }
+    try { await converterFor().convertVault(root) } finally { fsp.unlink = unlink }
+    assert.ok(saved)
+    assert.deepEqual(entriesOf(only(await nextStarts(root), 'Skript.fanote')), ['document.pdf', entry])
+  }
+})
+
+await test('the last looks at a note do not go through the pictures of all the others', async () => {
+  const files = {}
+  for (let index = 0; index < 40; index += 1) files[`n${index}.md`] = utf8(`# n${index}\n\n<!-- fanotes-worksheet:worksheet-${1000 + index} -->\n`)
+  for (let index = 0; index < 600; index += 1) files[`.fanotes/worksheets/worksheet-${1000 + index}.png`] = noise(50, index)
+  const root = path.join(scratch, `many-pictures-${Date.now()}`)
+  for (const [relative, data] of Object.entries(files)) await write(root, relative, data, 3)
+  const { lstat, readdir } = fsp
+  let looks = 0
+  const counts = (target) => { if (String(target).includes(`${path.sep}worksheets`)) looks += 1 }
+  fsp.lstat = async (target, ...more) => { counts(target); return lstat(target, ...more) }
+  fsp.readdir = async (target, ...more) => { const names = await readdir(target, ...more); if (String(target).endsWith('worksheets')) looks += names.length; return names }
+  try { assert.equal((await converterFor().convertVault(root)).converted, 40) } finally { Object.assign(fsp, { lstat, readdir }) }
+  assert.ok(looks < 6_000, `${looks} files looked at`)
+})
+
+await test('every save of handwriting, side pages, text boxes, links and marks waits for the conversion of its note', async () => {
+  const main = await fsp.readFile(fileURLToPath(new URL('../electron/main.cjs', import.meta.url)), 'utf8')
+  const part = (from, to) => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)))
+  assert.match(main, /const holdingNote = \(relativePath, save\) => queueLogicalFileWrite\(currentVaultPath, currentVaultGeneration, relativePath, save\)/u)
+  assert.match(main, /withNoteLock: \(paths, operation\) => queueLogicalFileWrites\(currentVaultPath, currentVaultGeneration, paths, operation\)/u)
+  // The path is looked up under the lock: it may be an entry of the new archive by then.
+  assert.match(part('handle(IPC.saveDrawing', 'handle(IPC.listDrawings'), /holdingNote\(famdRelativePath, async \(\) => \{\s+const \{ target: famdTarget \} = await resolveVaultPath/u)
+  assert.match(part('handle(IPC.writePdfSidePages', 'handle(IPC.readFamdInk'), /holdingNote\(notePath, async \(\) => \{\s+const root = .*\s+await resolveVaultPath/u)
+  assert.match(part('async function mutateFamdCompanion(', 'async function mutateFamdCompanionNow('), /holdingNote\(companionNotePath\(notePath, '\.famd'\)/u)
+  assert.equal(main.split('mutateFamdCompanionNow(').length, 3, 'nobody goes around it')
+  for (const append of ['handle(IPC.appendPdfNoteBytes', 'handle(IPC.restorePdfNoteBytes']) assert.match(part(append, '\n  })\n'), /holdingNote\(logical, async \(\) => \{\s+const \{ root, target \} = await resolveVaultPath/u, append)
+})
+
+await test('a scene written between two starts stays in its story', async () => {
+  const root = await smallVault({ 'Roman.story/story.json': utf8('{"title":"Roman"}') })
+  await firstStart(root, 'Roman')
+  await write(root, 'Roman.story/scenes/neu.md', utf8('Neue Szene\n'))
+  assert.deepEqual(entriesOf(only(await nextStarts(root), 'Roman.fanote')), ['scenes/neu.md', 'story.json'])
+})
+
+await test('handwriting saved moments ago lets its PDF wait', async () => {
+  const root = await smallVault(skript())
+  await firstStart(root, 'Skript')
+  await write(root, 'Skript.famd', HANDWRITING)
+  const waiting = await converterFor({ isBusy: async (relative) => relative === 'Skript.famd' }).convertVault(root)
+  assert.equal(waiting.finished, false)
+  assert.deepEqual(await walkFiles(root, '', BOOKKEEPING), ['Andere.fanote', 'Skript.famd', 'Skript.pdf'])
+  assert.deepEqual(entriesOf(only(await nextStarts(root), 'Skript.fanote')), ['document.pdf', 'note.famd'])
 })
 
 // Resume after SIGKILL ------------------------------------------------------------------------------------------------

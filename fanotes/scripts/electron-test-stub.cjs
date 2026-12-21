@@ -6,6 +6,8 @@
 // the main window), `quit` (app.quit, as Ctrl+Q, a menu or a tray does), `session-end` (the event Windows sends at logoff).
 // More commands, with their values after tabs, stand next to `withWords` below.
 // With FANOTES_TEST_UPDATER=<file> an update is always staged, and the install it would start is written to that file.
+// With FANOTES_TEST_HOLD_NEW=<path> the first file that is about to get this name (by a link or a rename) is held:
+// `<name>.held` in the folder of FANOTES_TEST_DIALOGS says so, and it goes on once `<name>.go` is there.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -37,6 +39,23 @@ if (process.env.FANOTES_TEST_TRASH) {
       throw new Error(`Test: the trash refused ${path.basename(String(target))}`)
     }
     return realTrash(target)
+  }
+}
+
+if (process.env.FANOTES_TEST_HOLD_NEW) {
+  const held = process.env.FANOTES_TEST_HOLD_NEW
+  const sign = path.join(path.dirname(process.env.FANOTES_TEST_DIALOGS), path.basename(held))
+  let waited = false
+  for (const name of ['link', 'rename']) {
+    const original = fs.promises[name]
+    fs.promises[name] = async (from, target) => {
+      if (!waited && target === held) {
+        waited = true
+        fs.writeFileSync(`${sign}.held`, name)
+        while (!fs.existsSync(`${sign}.go`)) await new Promise((resolve) => { setTimeout(resolve, 50) })
+      }
+      return original(from, target)
+    }
   }
 }
 
