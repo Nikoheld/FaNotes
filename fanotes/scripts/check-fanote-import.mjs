@@ -778,7 +778,7 @@ for (const [what, files, loose, entry] of leftovers) {
     assert.equal((await importerFor().pending(root, { exclude: [] })).notes, count, 'a run starts for it')
     const opened = []
     const result = await importAll(root, { replaceArchive: async (_root, archive, put) => { opened.push(archive); return put() } })
-    assert.deepEqual([result.imported, result.duplicates, result.left, result.renamed], [count, 0, [], []])
+    assert.deepEqual([result.imported, result.duplicates, result.left, result.renamed], [0, count, [], []])
     assert.deepEqual([...new Set([...result.reread, ...opened])], ['A.fanote'], 'an open note is saved before and read again after')
     assert.deepEqual(result.removedPaths.sort(), Object.keys(loose).sort())
     assert.deepEqual(await visible(root), ['A.fanote'])
@@ -800,6 +800,105 @@ for (const [what, files, loose, entry] of leftovers) {
   })
 }
 
+// Both kinds in one folder: a typed note whose archive has other handwriting, and a PDF.
+const HELD = famdFor('# C\n', { ink: { ...ink(5), id: 'ink-c' }, updatedAt: '2026-01-02T00:00:00.000Z' })
+const LOOSE = famdFor('# C\n', { ink: { ...ink(6), id: 'ink-c' }, updatedAt: '2026-01-03T00:00:00.000Z' })
+const twoKinds = async () => {
+  const root = await empty({ 'A.pdf': fakePdf(3000, 1), 'C.md': '# C\n', 'C.famd': HELD })
+  await importAll(root)
+  await write(root, 'A.famd', onPdf, 1)
+  await write(root, SIDE, famdFor('', { ink: ink(4) }), 1)
+  await write(root, 'C.famd', LOOSE, 1)
+  return root
+}
+const textIn = async (root, name) => Buffer.from(await (await archiveOf(root, name)).read('note.famd')).toString('utf8')
+
+await test('convert back: handwriting that came later goes back with its note, as it is now, also when only the note\'s own run is undone', async () => {
+  for (const only of [false, true]) {
+    const root = await twoKinds()
+    const [first] = (await convert.createConverter({ now: () => NOW }).listBackups(root)).filter((backup) => backup.revertible)
+    const { backup } = await importAll(root)
+    // Drawn on afterwards: neither the files of the backup nor what was put in are the state of the note any more.
+    const { archive } = await store.readFanoteFile(at(root, 'A.fanote'))
+    const later = famdFor('', { ink: ink(9), pdfFrame: 2 })
+    const { bytes } = await core.writeFanote({ kind: 'pdf', title: 'A', created: archive.manifest.created, modified: archive.manifest.modified, generator: store.generatorFor('x'), entries: new Map([...await archive.readAll(), ['note.famd', utf8(later)]]), preview: 'current' })
+    await write(root, 'A.fanote', bytes, 1)
+    const typed = await textIn(root, 'C.fanote')
+    const converter = convert.createConverter({ now: () => NOW })
+    const joinedRun = (await converter.listBackups(root)).find((item) => backup.endsWith(item.id))
+    assert.equal(joinedRun.revertible, false, 'what went into a note is no entry of its own')
+    await assert.rejects(converter.revertVault(root, joinedRun.id), { code: 'no-run' })
+    assert.deepEqual(await visible(root), await visible(root).then((list) => list.filter((file) => file.endsWith('.fanote'))))
+    const undone = await converter.revertVault(root, only ? first.id : null, only ? {} : { allArchives: true })
+    assert.deepEqual([undone.failed, undone.gone], [[], []])
+    const read = (file) => fsp.readFile(at(root, file), 'utf8')
+    assert.deepEqual([await read('A.famd'), await read(SIDE), await read('C.famd'), await read('C.md')], [later, famdFor('', { ink: ink(4) }), typed, '# C\n'])
+    const conflict = (await visible(root)).filter((file) => file.includes('(Konflikt'))
+    assert.ok(conflict.length, 'the other handwriting stays visible')
+    assert.equal(sha(await fsp.readFile(at(root, 'A.pdf'))), sha(fakePdf(3000, 1)))
+  }
+})
+
+await test('a text and a PDF of one name are both archives: the loose handwriting goes to the one it was made for', async () => {
+  for (const [what, loose, owner, other] of [
+    ['on the PDF', onPdf, 'A (PDF).fanote', 'A.fanote'],
+    ['on the text', famdFor('# A\n', { ink: ink(3) }), 'A.fanote', 'A (PDF).fanote'],
+  ]) {
+    const root = await empty({ 'A.md': '# A\n', 'A.pdf': fakePdf(3000, 1) })
+    await importAll(root)
+    const was = sha(await fsp.readFile(at(root, other)))
+    await write(root, 'A.famd', loose, 1)
+    const result = await importAll(root)
+    assert.deepEqual([result.duplicates, result.imported, result.reread], [1, 0, [owner]], what)
+    assert.equal(await textIn(root, owner), loose, what)
+    assert.equal(sha(await fsp.readFile(at(root, other))), was, what)
+    assert.deepEqual(await visible(root), ['A (PDF).fanote', 'A.fanote'])
+  }
+  // The PDF has other handwriting already: a page of its own, never a drawing of the text.
+  const full = await empty({ 'A.md': '# A\n', 'A.pdf': fakePdf(3000, 1) })
+  await importAll(full)
+  await write(full, 'A.famd', onPdf, 1)
+  await importAll(full)
+  const kept = await Promise.all(['A.fanote', 'A (PDF).fanote'].map(async (name) => sha(await fsp.readFile(at(full, name)))))
+  await write(full, 'A.famd', famdFor('', { ink: ink(8), pdfFrame: 2 }), 1)
+  assert.equal((await importAll(full)).imported, 1)
+  assert.deepEqual(await visible(full), ['A (Handschrift).fanote', 'A (PDF).fanote', 'A.fanote'])
+  assert.deepEqual(await Promise.all(['A.fanote', 'A (PDF).fanote'].map(async (name) => sha(await fsp.readFile(at(full, name))))), kept)
+  // The text had to take another name, because a story is X.fanote.
+  const root = await empty({ 'A.story/story.json': '{"title":"A"}' })
+  await importAll(root)
+  await write(root, 'A.md', '# A\n', 1)
+  await importAll(root)
+  const [name] = (await visible(root)).filter((file) => file !== 'A.fanote')
+  await write(root, 'A.famd', famdFor('# A\n', { ink: ink(3) }), 1)
+  assert.deepEqual((await importAll(root)).reread, [name])
+  assert.equal(await textIn(root, name), famdFor('# A\n', { ink: ink(3) }))
+})
+
+await test('a program without our lock: handwriting that appears while the originals go brings them back, the next run takes both', async () => {
+  for (const [main, data] of [['A.pdf', fakePdf(3000, 1)], ['A.md', '# A\n']]) {
+    const root = await empty({ [main]: data })
+    const before = await snapshot(root)
+    // No sign of the note in it: later nobody could tell whose it is.
+    const loose = famdFor('', { ink: ink(3) })
+    const { rename } = fsp
+    let came = false
+    fsp.rename = async (from, to) => {
+      const done = await rename.call(fsp, from, to)
+      if (!came && from === at(root, main)) { came = true; await write(root, 'A.famd', loose, 1) }
+      return done
+    }
+    let first
+    try { first = await importAll(root) } finally { fsp.rename = rename }
+    assert.ok(came)
+    assert.deepEqual([first.imported, leftOf(first), await visible(root)], [0, { [main]: 'changed' }, ['A.famd', main]], main)
+    const second = await importAll(root)
+    assert.deepEqual([second.imported, second.left, await visible(root)], [1, [], ['A.fanote']], main)
+    assert.equal(await textIn(root, 'A.fanote'), loose, main)
+    await assertNothingLost(root, before, main)
+  }
+})
+
 await test('handwriting with pictures goes into its note with them; a picture the note has already stays as it is there', async () => {
   const second = 'dddddddd-4444-4444-8444-dddddddddddd'
   const text = `# A\n\n<!-- fanotes-worksheet:${WS} -->\n\n<!-- fanotes-ink:ink-9 -->\n`
@@ -811,7 +910,7 @@ await test('handwriting with pictures goes into its note with them; a picture th
   await write(root, picture(WS), noise(300, 7), 1)
   await write(root, '.fanotes/assets/ink-9.json', utf8('{"strokes":[1]}'), 1)
   const result = await importAll(root)
-  assert.deepEqual([result.imported, result.left], [1, []])
+  assert.deepEqual([result.duplicates, result.left], [1, []])
   const now = await readingOf(root, 'A.fanote')
   assert.equal(now.entries[`pictures/${second}.png`], sha(noise(400, 2)))
   assert.equal(now.entries[`pictures/${WS}.png`], sha(noise(300, 1)))
@@ -827,7 +926,6 @@ await test('handwriting that may belong to a note is left alone, also by a devic
     ['begun after the import', { 'A.pdf': pdf }, { 'A.famd': begunAt(NOW + 3_600_000) }],
     ['begun long before it', { 'A.pdf': pdf }, { 'A.famd': begunAt(T0 - 9e9) }],
     ['no sign at all', { 'A.pdf': pdf }, { 'A.famd': famdFor('', { ink: ink(3) }) }],
-    ['another text', { 'A.md': '# A\n' }, { 'A.famd': famdFor('# B\n', { ink: ink(3) }) }],
     ['no record', { 'A.pdf': pdf }, { 'A.famd': onPdf }, 'forget'],
     ['another PDF in the archive', { 'A.pdf': pdf }, { 'A.famd': onPdf }, 'replace'],
   ]
@@ -900,7 +998,7 @@ await test('the note changes at the very moment its handwriting comes back, or t
     if (who === 'note') assert.equal(sha(await archive.read('note.famd')), sha(utf8(famdFor('', { ink: ink(8) }))))
     else {
       assert.equal(sha(await fsp.readFile(at(root, 'A.fanote'))), was, 'the archive is as before')
-      assert.equal((await importAll(root)).imported, 1)
+      assert.equal((await importAll(root)).duplicates, 1)
       assert.equal(sha(await (await archiveOf(root, 'A.fanote')).read('note.famd')), sha(utf8(famdFor('', { ink: ink(7), pdfFrame: 2 }))), 'the newer handwriting goes in')
     }
   }
@@ -952,19 +1050,21 @@ const killAt = async (fault) => {
 const queue = [...faults]
 await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await killAt(queue.shift()) }))
 // The same for handwriting and side pages that go back into their note.
-const leftVault = async () => {
-  const root = await empty({ 'A.pdf': fakePdf(3000, 1), 'B.pdf': fakePdf(3000, 2), 'C.md': '# C\n' })
-  await importAll(root)
-  await write(root, 'A.famd', onPdf, 1)
-  await write(root, '.fanotes/pdf-side/B.pdf.famd', famdFor('', { ink: ink(4) }), 1)
-  await write(root, 'C.famd', famdFor('# C\n', { ink: ink(5) }), 1)
-  return root
-}
+const leftVault = twoKinds
 const whole = await leftVault()
 await importAll(whole)
 const wholeContent = await contentSnapshot(whole)
 let killedLeft = 0
-const leftFaults = [...['rename', 'unlink', 'open', 'link'].flatMap((fn) => [1, 2, 3, 4, 5, 7, 9].flatMap((n) => ['before', 'after'].map((when) => ({ fn, when, n }))))]
+// Every file operation that changes something, before and after it.
+const leftFaults = []
+{
+  const counts = {}
+  const originals = {}
+  const probe = await leftVault()
+  for (const fn of ['link', 'unlink', 'rename', 'open', 'writeFile', 'rmdir', 'mkdir', 'rm', 'copyFile']) { originals[fn] = fsp[fn]; fsp[fn] = (...args) => { counts[fn] = (counts[fn] || 0) + 1; return originals[fn].apply(fsp, args) } }
+  try { await importAll(probe) } finally { Object.assign(fsp, originals) }
+  for (const [fn, calls] of Object.entries(counts)) for (let n = 1; n <= calls; n += 1) for (const when of ['before', 'after']) leftFaults.push({ fn, when, n })
+}
 const killLeft = async (fault) => {
   const label = JSON.stringify(fault)
   const root = await leftVault()
@@ -973,7 +1073,7 @@ const killLeft = async (fault) => {
     const child = spawn(process.execPath, [CHILD_FILE, '--child', root, label], { stdio: ['ignore', 'ignore', 'pipe'] })
     const [, signal] = await new Promise((resolve) => child.on('close', (...values) => resolve(values)))
     if (signal === 'SIGKILL') killedLeft += 1
-    for (const name of ['A.fanote', 'B.fanote', 'C.fanote']) assert.ok((await archiveOf(root, name)).names.length >= 2, name)
+    for (const name of ['A.fanote', 'C.fanote']) assert.ok((await archiveOf(root, name)).names.length >= 2, name)
     await importAll(root)
     assert.deepEqual((await importAll(root)).left, [])
     assert.deepEqual(await contentSnapshot(root), wholeContent, label)
@@ -984,7 +1084,7 @@ const killLeft = async (fault) => {
 }
 queue.push(...leftFaults)
 await Promise.all(Array.from({ length: 3 }, async () => { while (queue.length) await killLeft(queue.shift()) }))
-await test('most of these kill points were reached too', async () => { assert.ok(killedLeft >= leftFaults.length * 0.6, `killed ${killedLeft} of ${leftFaults.length}`) })
+await test('most of these kill points were reached too', async () => { assert.ok(killedLeft >= leftFaults.length * 0.95, `killed ${killedLeft} of ${leftFaults.length}`) })
 
 await test('most kill points were really reached', async () => { assert.ok(killed >= faults.length * 0.8, `killed ${killed} of ${faults.length}`) })
 

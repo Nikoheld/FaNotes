@@ -20,9 +20,11 @@ export const isOldNote = (relative) => (SIDE_PAGES.test(relative) || (OLD_NOTE.t
  * The one place that knows the importer: old-format notes in the folder become `.fanote` archives. The importer looks
  * through the folder by itself, so `mayConvert(path)` has the last word: it is asked right before a note (or a story
  * folder) is touched, answers true only for what this service has checked, and may throw to end the run.
+ * `mayChange(archive)` is the same for an archive that handwriting is put into: it stays, so its path only has to sync
+ * and to rest. The importer reads and checks it itself before it writes and never replaces what it did not read.
  * `accountReady()` is asked at the start of every run and only answers true when the server just said so.
  */
-export const createConverter = ({ module = bundledImporter, folder, deviceName, appVersion, accountReady, mayConvert, checkFolder, settleMs = 10_000 }) => {
+export const createConverter = ({ module = bundledImporter, folder, deviceName, appVersion, accountReady, mayConvert, mayChange, checkFolder, settleMs = 10_000 }) => {
   if (!module) return null
   const importer = module.createImporter({
     appVersion,
@@ -30,7 +32,8 @@ export const createConverter = ({ module = bundledImporter, folder, deviceName, 
     accountReady: async () => await accountReady() === true,
     // Its own second look, right before it reads. Times on a share are coarse and arrive late.
     settleMs,
-    isBusy: async (relative) => { await checkFolder(); return !mayConvert(relative) },
+    // Of a note that is an archive already the archive counts: the name the app shows it under is no file here.
+    isBusy: async (relative, archive) => { await checkFolder(); return archive ? !mayChange(archive) : !mayConvert(relative) },
   })
   const trouble = (error) => (isShareError(error) ? shareTrouble(error) : error)
   return {

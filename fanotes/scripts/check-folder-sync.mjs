@@ -841,6 +841,34 @@ await check('handwriting and side pages that come after their PDF was converted 
   assert.deepEqual(await entries('three.fanote'), ['document.pdf', 'preview.pdf'])
 })
 
+await check('loose handwriting beside a typed note that is an archive goes into it, without the app; a version that cannot be united stays visible', async () => {
+  if (!sync.bundledImporter) { console.log('       the importer is not in this tree: skipped'); return }
+  const account = await makeAccount()
+  await convertAccount(account)
+  const nas = await folderOf(account, { importer: sync.bundledImporter })
+  const at = Date.now() - 60_000
+  const ink = (id) => ({ version: 1, id: 'ink-t', strokes: [{ id, points: [{ x: 0.1, y: 0.2 }] }] })
+  const texts = { plain: '# plain\n', drawn: '# drawn\n', '.markdown': '# long\n' }
+  nas.write('plain.md', texts.plain, at)
+  nas.write('long.markdown', texts['.markdown'], at)
+  nas.write('drawn.md', texts.drawn, at)
+  nas.write('drawn.famd', serializeFamd(texts.drawn, { updatedAt: '2026-01-01T00:00:00.000Z', ink: ink('one') }), at)
+  const notes = ['plain', 'long', 'drawn']
+  await until(nas, async () => notes.every((name) => nas.has(`${name}.fanote`)), 'converted')
+  for (const name of notes) fs.utimesSync(nas.at(`${name}.fanote`), new Date(at), new Date(at))
+  nas.write('plain.famd', serializeFamd(texts.plain, { ink: ink('two') }), at)
+  nas.write('long.famd', serializeFamd(texts['.markdown'], { ink: ink('two') }), at)
+  nas.write('drawn.famd', serializeFamd(texts.drawn, { updatedAt: '2026-01-02T00:00:00.000Z', ink: ink('three') }), at)
+  const inside = async (name) => Buffer.from(await (await fanoteStore.readFanoteFile(nas.at(name))).archive.read('note.famd')).toString('utf8')
+  await until(nas, async () => notes.every((name) => !nas.has(`${name}.famd`)), 'the loose handwriting is in its notes')
+  assert.match(await inside('plain.fanote'), /two/u)
+  assert.match(await inside('long.fanote'), /two/u)
+  assert.match(await inside('drawn.fanote'), /three/u)
+  await until(nas, async () => (await inAccount(account)).every((name) => name.endsWith('.fanote')) && (await inAccount(account)).length === 4, 'the account has the same notes')
+  const [copy] = (await inAccount(account)).filter((name) => name.includes('(Konflikt'))
+  assert.match(await inside(copy), /one/u)
+})
+
 await check('another account on the same folder is refused', async () => {
   const nas = await filled()
   await nas.current.engine.logout()

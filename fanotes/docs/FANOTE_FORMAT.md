@@ -1078,19 +1078,22 @@ run finishes what was cut short.
 
 **What comes meanwhile.** Right before the archive is written, and again before the originals go, the importer looks for
 files that belong to the note and were not there when it was read: its `.famd`, side pages, pictures, scenes, also the
-PDF or Markdown of a lone `.famd` (`arrivedFile`, the conversion of 11.3 uses the same). If there is one, the note stays
-loose and the next run imports it whole.
+PDF or Markdown of a lone `.famd` (`arrivedFile`, the conversion of 11.3 uses the same). It looks once more when the
+originals are set aside, for programs that do not know our locks. If there is one, the note stays loose (what was set
+aside goes back) and the next run imports it whole.
 
-**What an import left behind.** A lone `X.famd`, or `.fanotes/pdf-side/.../X.pdf.famd` whose PDF is not loose any more, goes
-into the archive of its note (`joinFor`) when that is certain, which needs all of these:
+**What an import left behind.** Whose a lone `X.famd` is, `noteOfCompanion` says, with the rule for loose notes (11.3): the
+typed note whose text it repeats, else the PDF, else the typed note `X.fanote`. For a typed note see "Handwriting beside
+the archive of a typed note" below. Handwriting of a PDF, or `.fanotes/pdf-side/.../X.pdf.famd` whose PDF is not loose any
+more, goes into the archive of the PDF (`joinFor`) when that is certain, which needs all of these:
 
-- this device's import logs or journal say that `X.pdf` or `X.md` of exactly this folder and name went into that archive;
-- the archive still holds the same PDF (by hash), or the `.famd` repeats its text;
+- this device's import logs or journal say that `X.pdf` of exactly this folder and name went into that archive;
+- the archive still holds the same PDF (by hash);
 - it has no such entry yet;
-- handwriting on a PDF also has to say so (`pdfFrame`), or was begun (`ink.createdAt`) while that import ran.
+- the handwriting (not the side pages) says that it is on a PDF (`pdfFrame`), or was begun (`ink.createdAt`) while that import ran.
 
 The entry is added and everything else in the archive stays; the preview counts as old. An open note is saved before and
-read again after. The loose file goes into the backup like any old file, and "convert back" restores it. When it is not
+read again after. The loose file goes into the backup like any old file. When it is not
 certain, the file stays as it is: `X.famd` beside a note without handwriting is listed in Settings as unclear (without
 a notice; under another name it is imported), side pages stay silently. Beside a note that has other handwriting, `X.famd` is a
 page of its own, `X (Handschrift).fanote`.
@@ -1118,14 +1121,17 @@ its own ("Handschrift"); it goes into the archive (`electron/fanote-companion.cj
 - One side has every stroke, box and mark of the other unchanged: it is the note, whatever the times say (a file that was
   only opened later is no newer drawing). Else the newer one counts (time of payload and ink; at the same time the archive).
 - That side still has every stroke of the other (by stroke id), and no box or mark of both differs: one `note.famd` with
-  the boxes, marks and links of both; a deleted box stays deleted.
+  the boxes, marks and links of both; a deleted box stays deleted. The paper is the one chosen last, also when the other
+  side has more strokes; what says where a stroke lies (page size, PDF layout) stays with the strokes.
 - Anything else: the newer one is the note's handwriting and the older version stays beside it as
   `X (Konflikt alte Datei <hash> <date>).fanote` (hash of its `.famd`). An unreadable `note.famd` counts as older.
 - The loose file has another text and neither the drawing nor the text ties it to the note: it also stays as such a copy.
 
-Order: backup, conflict copy, archive (compare-and-swap on its hash, read back), log, then the loose file goes. A killed
-run is repeated and ends the same. These entries are marked `companion` in the log and are not a run of the undo journal:
-undoing one alone would take the archive with the text. Beside a damaged archive, one of a newer version, or a shared
+**One way for all of this** (`carryOut`, `writeInto`): backup, conflict copy, archive (read again, compare-and-swap on its
+hash, read back), log, then the loose file goes. A killed run is repeated and ends the same. What went into an archive
+that was there is marked `companion` in the log and is no entry of the undo journal: the note has one of its own, and
+"convert back" writes out what its archive holds then, with this handwriting and these side pages. An entry of its own
+would take the whole note back, or bring back an old state of it. Beside a damaged archive, one of a newer version, or a shared
 one, the file stays; until it is in the archive the app shows and writes the loose file, and rename, move and delete
 take it along.
 

@@ -43,6 +43,23 @@ const packed = async (check, what) => {
   console.log(`     ${what}: ${files ? 'in the archive' : 'not in the archive'} after ${((Date.now() - began) / 1000).toFixed(1)} s`)
   return files
 }
+/** A crash keeps only what is in the working copy. Measured 0.6 s after the pen is up; autosave waits 0.4 s of that. */
+const SAVED = 5_000
+const workingStrokes = (profile, text) => {
+  let found = null
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) if (entry.isDirectory()) walk(path.join(directory, entry.name))
+    const [note, ink] = ['note.md', 'note.famd'].map((name) => path.join(directory, name))
+    try { if (fs.readFileSync(note, 'utf8').includes(text)) found = strokesOf(fs.readFileSync(ink, 'utf8')) } catch { /* another folder, or no ink yet */ }
+  }
+  try { walk(path.join(profile.userData, 'fanote-work')) } catch { /* no working copy yet, or one that just closed */ }
+  return found
+}
+const inWorkingCopy = async (profile, text, strokes, what) => {
+  const began = Date.now()
+  const saved = await until(() => workingStrokes(profile, text) === strokes, what, SAVED, 100).then(() => true, () => false)
+  ok(`${what}: in the working copy within ${SAVED / 1000} s`, saved, `${((Date.now() - began) / 1000).toFixed(1)} s, strokes ${workingStrokes(profile, text)}`)
+}
 const onlyArchives = (files) => Object.keys(files).every((name) => name.endsWith('.fanote'))
 
 const session = (profile) => {
@@ -119,6 +136,7 @@ try {
   await desk.open('Alt', 'Alter Text')
   ok('converted: the drawing is there', await desk.seesInk())
   await desk.draw(330)
+  await inWorkingCopy(profile, 'Alter Text', 2, 'converted, a new stroke')
   const alt = await packed(async () => { const files = await filesOf(profile); return files['Alt.fanote']?.strokes === 2 ? files : null }, 'the second stroke')
   ok('converted: a new stroke goes into the archive, nothing beside it', Boolean(alt) && onlyArchives(alt), JSON.stringify(alt ?? await filesOf(profile)))
 
@@ -128,6 +146,7 @@ try {
   ok('new: no drawing yet', await desk.seesInk(false))
   await desk.type('Neuer Text')
   await desk.draw(260)
+  await inWorkingCopy(profile, 'Neuer Text', 1, 'new, the first stroke')
   const neu = await packed(async () => { const files = await filesOf(profile); return files['Neu.fanote']?.strokes === 1 && files['Neu.fanote'].text.includes('Neuer Text') ? files : null }, 'text and ink')
   ok('new: text and drawing are in one archive, nothing beside it', Boolean(neu) && onlyArchives(neu), JSON.stringify(neu ?? await filesOf(profile)))
   await desk.open('Alt', 'Alter Text')

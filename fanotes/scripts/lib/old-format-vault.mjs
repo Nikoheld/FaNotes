@@ -117,7 +117,7 @@ export const armFault = (fault) => {
     counters[`${name}:${phase}`] = (counters[`${name}:${phase}`] || 0) + 1
     if (counters[`${name}:${phase}`] === fault.n) process.kill(process.pid, 'SIGKILL')
   }
-  for (const name of ['link', 'unlink', 'rename', 'open', 'copyFile', 'writeFile', 'rmdir']) {
+  for (const name of ['link', 'unlink', 'rename', 'open', 'copyFile', 'writeFile', 'rmdir', 'mkdir', 'rm']) {
     const original = fsp[name].bind(fsp)
     fsp[name] = async (...args) => {
       hit(name, 'before')
