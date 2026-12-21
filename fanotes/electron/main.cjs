@@ -2486,9 +2486,9 @@ function ensureVaultWatch(root) {
   })
   vaultWatcher.start()
 
-  // Physical added-only view for companions/PDF side pages hidden by the UI tree. Existing-file changes never hint;
-  // first creation can hint once. No adopt() from UI/own-write trees: that could hide a real arrival. Fs.watch or the
-  // periodic/full scan covers own mutations; stamp-based retries bound any resulting own hints.
+  // Physical added-only view for companions/PDF side pages hidden by the UI tree. Changes to an existing file and
+  // ordinary autosaves never hint; a first creation can hint once. No adopt() from UI/own-write trees: that could hide
+  // a real arrival. Fs.watch or the periodic/full scan covers own mutations; stamp-based retries bound any own hints.
   const scanImports = async (folders = null) => {
     if (currentVaultPath !== root) throw new Error('vault changed')
     if (!fanoteFormatEnabled()) return []

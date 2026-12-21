@@ -2419,6 +2419,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
       // The boolean hint covers physical additions hidden by the UI tree without naming internal paths.
+      // Existing-file changes and ordinary autosaves never set it; a first creation can set it once.
       fanoteMigration.noteApplied({ written: change.added, importHint: change.importHint })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
       if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)

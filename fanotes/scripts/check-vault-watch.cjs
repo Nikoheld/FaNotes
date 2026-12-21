@@ -544,9 +544,20 @@ async function importArrivalWatcher() {
     await targeted.rescan()
     put('Fach/Case.famd'); handler('rename', 'fach/Case.famd')
     await waitFor(() => hints().includes('Fach/Case.famd'), 'case-varied event')
-    put('Roman.story/scenes/new.md'); handler('rename', 'Roman.story/scenes/new.md')
-    await waitFor(() => hints().includes('Roman.story/scenes/new.md'), 'story-inner event')
-    assert.equal(fullScans, 3, 'case variation and story-inner events forced full scans')
+    const originalReaddir = fs.promises.readdir
+    let storyRootListings = 0
+    try {
+      fs.promises.readdir = async (target, ...args) => {
+        if (path.resolve(String(target)) === path.resolve(dir)) storyRootListings += 1
+        return originalReaddir.call(fs.promises, target, ...args)
+      }
+      put('Roman.story/scenes/new.md'); handler('rename', 'Roman.story/scenes/new.md')
+      await waitFor(() => hints().includes('Roman.story/scenes/new.md'), 'story-inner event')
+      assert.equal(fullScans, 3, 'case variation and story-inner events forced full scans')
+      assert.equal(storyRootListings, 1, 'story-inner targeting returns null before walking; exactly one fallback lists the root')
+    } finally {
+      fs.promises.readdir = originalReaddir
+    }
     fs.rmSync(path.join(dir, 'Fach', 'Replace.famd'), { recursive: true })
     put('Fach/Replace.famd', 'now a file'); handler('rename', 'Fach/Replace.famd')
     await waitFor(() => hints().includes('Fach/Replace.famd'), 'directory to file replacement')

@@ -79,6 +79,9 @@ const within = <T, F>(ms: number, answer: Promise<T>, otherwise: F): Promise<T |
 /** Reasons that pass by themselves: tried again soon, each time after twice the wait, then left to the next trigger. */
 const PASSING = new Set(['busy', 'changed', 'locked'])
 const TRIES = 5
+const RETRY_COOLDOWN_MS = 10 * 60_000
+type RetrySequence = { key: string; stamp: string | null; tries: number; exhaustedAt: number | null }
+const keyOf = (target: OldNotesTarget) => JSON.stringify([target.vault, target.account])
 /** Never shown either: the drive is away, or the user wants it so. Trying again changes nothing. */
 const SILENT = new Set([...PASSING, 'offline', 'converted-back'])
 /** A PDF without its end may still be copied: looked at this many times before it is shown as a note that stays. */
@@ -92,6 +95,10 @@ export type OldNotesImporterOptions = {
   onImported?: (result: OldNotesImport) => void
   busyAgainMs?: number
   askMs?: number
+  /** How long an exhausted unchanged sequence suppresses automatic hints (default: the ten-minute sweep). */
+  retryCooldownMs?: number
+  /** Clock for deterministic cooldown tests; defaults to Date.now. */
+  now?: () => number
 }
 
 export class OldNotesImporter {
@@ -99,28 +106,34 @@ export class OldNotesImporter {
   private engine: OldNotesEngine | null = null
   private options: OldNotesImporterOptions = {}
   private running: Promise<OldNotesOutcome> | null = null
+  /** One automatic follow-up when a hint arrived while a pass was running; the pre-pass bound still applies. */
+  private again = false
   private timer: ReturnType<typeof setTimeout> | null = null
-  /** The loose notes as the last pass left them, when nothing but a change to them can make a difference. */
+  /** Pre-pass stamp of the last pass that found nothing retryable; arrivals during a pass therefore remain visible. */
   private settled: string | null = null
-  /** Same-stamp automatic passes continue the bounded sequence; a different stamp starts a new one. Identity is the
-   * importer's existing path/size/mtime stamp: same-metadata byte replacements are not distinguished (out of scope). */
-  private retryStamp: string | null = null
-  /** Passes already used in the current bounded sequence, whether its timer or an automatic hint started them. */
-  private tries = 0
-  private retrying = false
+  /** Pre-pass identity of the current bounded sequence. Path/size/mtime cannot distinguish same-metadata byte edits. */
+  private sequence: RetrySequence | null = null
+  /** Independent budgets per vault and account: switching accounts cannot inherit or reset another account's bound. */
+  private readonly sequences = new Map<string, RetrySequence>()
   private incomplete = new Map<string, number>()
   private readonly announced = new Set<string>()
   private left: FanoteImportLeft[] = []
-  /** The vault `left` and `settled` are about. */
-  private vault: string | null = null
+  /** Vault and account that `left`, `settled`, and `sequence` belong to. */
+  private targetKey: string | null = null
   private readonly listeners = new Set<() => void>()
 
   attach(host: FanoteImportHostApi | undefined, engine: OldNotesEngine | null, options: OldNotesImporterOptions = {}) {
-    if (this.engine !== engine || this.host !== (host ?? null)) { this.settled = this.retryStamp = null; this.tries = 0 }
+    if (this.engine !== engine || this.host !== (host ?? null)) {
+      this.settled = null
+      this.sequence = null
+      this.sequences.clear()
+      this.targetKey = null
+      this.again = false
+      this.clearTimer()
+    }
     this.host = host ?? null
     this.engine = engine
     this.options = options
-    if (!this.host) this.clearTimer()
   }
 
   subscribe = (listener: () => void) => {
@@ -137,7 +150,16 @@ export class OldNotesImporter {
   run(explicit = false): Promise<OldNotesOutcome> {
     // The user's own request is never answered with the result of an automatic pass that skips some notes.
     if (explicit && this.running) return this.running.catch(() => undefined).then(() => this.run(true))
-    this.running ??= this.pass(explicit).finally(() => { this.running = null })
+    if (this.running) {
+      if (!explicit) this.again = true
+      return this.running
+    }
+    this.running = this.pass(explicit).finally(() => {
+      this.running = null
+      if (!this.again) return
+      this.again = false
+      void Promise.resolve().then(() => this.run()).catch(() => undefined)
+    })
     return this.running
   }
 
@@ -146,55 +168,111 @@ export class OldNotesImporter {
     this.timer = null
   }
 
+  private now() { return this.options.now?.() ?? Date.now() }
+
+  private useTarget(key: string | null) {
+    if (this.targetKey === key) return
+    this.targetKey = key
+    this.settled = null
+    if (key === null) this.sequences.clear()
+    this.sequence = key === null ? null : this.sequences.get(key) ?? null
+    this.again = false
+    this.setLeft([])
+  }
+
+  private sequenceFor(key: string): RetrySequence {
+    let sequence = this.sequences.get(key)
+    if (!sequence) {
+      sequence = { key, stamp: null, tries: 0, exhaustedAt: null }
+      this.sequences.set(key, sequence)
+    }
+    this.sequence = sequence
+    return sequence
+  }
+
+  private resetSequence(key: string | null) {
+    if (key === null) this.sequences.clear()
+    else this.sequences.delete(key)
+    if (this.targetKey === key) this.sequence = null
+    this.settled = null
+  }
+
+  private cooling(sequence: RetrySequence) {
+    const cooldown = this.options.retryCooldownMs ?? RETRY_COOLDOWN_MS
+    return sequence.tries > TRIES && sequence.exhaustedAt !== null && this.now() - sequence.exhaustedAt < cooldown
+  }
+
+  /** Consume one real attempt. The timestamp is set only by the sixth attempt, never by suppressed hints. */
+  private consume(sequence: RetrySequence) {
+    if (sequence.tries > TRIES) {
+      if (this.cooling(sequence)) return false
+      sequence.tries = 0
+      sequence.exhaustedAt = null
+    }
+    sequence.tries += 1
+    if (sequence.tries > TRIES) sequence.exhaustedAt = this.now()
+    return true
+  }
+
+  /** Every permission/share exit consumes the same bound, so hints cannot rearm timers without spending attempts. */
+  private earlyExit(key: string) {
+    return this.consume(this.sequenceFor(key))
+  }
+
+  /** Reconcile the pre-pass stamp before any work. Changed stamps bypass both budget and cooldown. */
+  private reconcile(key: string, stamp: string, explicit: boolean) {
+    const sequence = this.sequenceFor(key)
+    if (explicit || (sequence.stamp !== null && sequence.stamp !== stamp)) {
+      sequence.tries = 0
+      sequence.exhaustedAt = null
+    }
+    sequence.stamp = stamp
+    return sequence
+  }
+
   private async pass(explicit: boolean): Promise<OldNotesOutcome> {
     const outcome: OldNotesOutcome = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], backup: null, waiting: null }
     const host = this.host
     const engine = this.engine
     if (!host || !engine) return { ...outcome, waiting: 'not-allowed' }
     this.clearTimer()
-    const { vaultId } = engine.getState()
-    if (vaultId !== this.vault) {
-      this.vault = vaultId
-      this.settled = null
-      this.retryStamp = null
-      this.tries = 0
-      this.retrying = false
-      this.setLeft([])
-    }
-    const previousTries = this.tries, timerRetry = this.retrying
-    this.retrying = false
-    // Automatic hints keep their count until pending() proves a different stamp; timer retries tentatively consume one.
-    this.tries = explicit ? 0 : timerRetry ? previousTries + 1 : previousTries
+    const tentative = targetOf(engine)
+    this.useTarget(tentative ? keyOf(tentative) : null)
+    if (explicit) this.resetSequence(this.targetKey)
     const permission = await oldNotesMayBeImported(engine)
-    if (!permission.allowed) return { ...outcome, waiting: 'not-allowed' }
+    if (!permission.allowed) {
+      const current = targetOf(engine)
+      if (current) {
+        const key = keyOf(current)
+        if (explicit) this.resetSequence(key)
+        this.earlyExit(key)
+      }
+      return { ...outcome, waiting: 'not-allowed' }
+    }
     const { target } = permission
+    const key = keyOf(target)
+    this.useTarget(key)
+    if (explicit) this.resetSequence(key)
     await this.markKilledRun(host, engine, target)
     const shared = await this.sharedRoots(target)
     if (!shared) {
-      // At the start of the app the list is often not there yet, and with the sync off nothing else would ask again soon.
-      this.runAgain()
+      if (this.earlyExit(key)) this.runAgain()
       return { ...outcome, waiting: 'shares' }
     }
     const found = await host.pending({ exclude: shared, vault: target.vault })
-    if ('waiting' in found) return { ...outcome, waiting: found.waiting }
-    if ('error' in found) throw failure(found.error)
-    const sameRetry = !explicit && this.retryStamp !== null && found.stamp === this.retryStamp
-    const continuing = sameRetry || (!explicit && timerRetry && this.retryStamp === null)
-    if (continuing) {
-      // An exhausted same-stamp hint must not run again (its rollback could hint forever); unfinished conversions still settle.
-      if (previousTries >= TRIES && !found.unfinished) {
-        this.tries = previousTries
-        return { ...outcome, left: this.left }
-      }
-      this.tries = previousTries + 1
-    } else {
-      this.tries = 0
-      this.retryStamp = null
+    if ('waiting' in found || 'error' in found) {
+      // Pending failures have the previous pre-pass identity too; they cannot reset the bound by returning early.
+      if (!this.consume(this.sequenceFor(key))) return { ...outcome, left: this.left }
+      if ('waiting' in found) return { ...outcome, waiting: found.waiting }
+      throw failure(found.error)
     }
+    const sequence = this.reconcile(key, found.stamp, explicit)
     if (!found.unfinished && (!found.notes || (!explicit && found.stamp === this.settled))) {
-      if (!found.notes) this.setLeft([])
+      if (!found.notes) { this.settled = found.stamp; this.setLeft([]) }
       return { ...outcome, left: this.left }
     }
+    // Unfinished, errors, and waiting answers all consume the same bounded pre-pass sequence.
+    if (!this.consume(sequence)) return { ...outcome, left: this.left }
     if (permission.synced) {
       // Right before, not some time before: archives other devices uploaded and whole note families are here first.
       await engine.syncNow('manual')
@@ -243,12 +321,12 @@ export class OldNotesImporter {
       this.incomplete = new Map(outcome.left.filter((note) => note.reason === 'incomplete').map((note) => [note.path, (this.incomplete.get(note.path) ?? 0) + 1]))
       const passes = (note: FanoteImportLeft) => PASSING.has(note.reason) || (note.reason === 'incomplete' && this.incomplete.get(note.path)! < INCOMPLETE_TRIES)
       const passing = outcome.left.some(passes)
+      const retryable = passing || found.unfinished
       outcome.left = outcome.left.filter((note) => !passes(note) && !SILENT.has(note.reason))
       this.setLeft(outcome.left)
-      const after = await host.pending({ exclude: shared, vault: target.vault })
-      this.retryStamp = passing && 'stamp' in after ? after.stamp : null
-      this.settled = !passing && 'stamp' in after ? after.stamp : null
-      if (passing) this.runAgain()
+      // Only the pre-pass stamp is used here: a file arriving during this pass must differ on the next pass.
+      this.settled = retryable ? null : found.stamp
+      if (retryable) this.runAgain()
     } else if (outcome.waiting === 'shares') this.runAgain()
     this.announce(outcome, isTarget(engine, target))
     return outcome
@@ -257,12 +335,12 @@ export class OldNotesImporter {
   /** Another pass after 16 s, 32 s, ..., a few times in a row. */
   private runAgain() {
     this.clearTimer()
-    if (this.tries >= TRIES) return
+    const tries = this.sequence?.tries ?? 0
+    if (tries > TRIES) return // the sweep or a later hint can start one sequence after the cooldown
     this.timer = setTimeout(() => {
       this.timer = null
-      this.retrying = this.running === null
       void this.run().catch(() => undefined)
-    }, (this.options.busyAgainMs ?? BUSY_AGAIN_MS) * 2 ** this.tries)
+    }, (this.options.busyAgainMs ?? BUSY_AGAIN_MS) * 2 ** Math.max(0, tries - 1))
     ;(this.timer as { unref?: () => void }).unref?.()
   }
 

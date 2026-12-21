@@ -1258,7 +1258,8 @@ export type FaNotesApi = {
   fanoteImport?: FanoteImportHostApi
   /** An editable share opened from fanotes://share/<id>. Missing until the desktop build that registers the protocol. */
   /** Files added, changed or removed outside FaNotes. Desktop only. `imported`: written by the import of old notes.
-   * `importHint`: a physical import candidate was added; internal paths are deliberately not sent. */
+   * `importHint`: a physical import candidate was added; internal paths are deliberately not sent. Existing-file
+   * changes/autosaves do not set it; a first creation can set it once. */
   onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean; imported?: string[]; importHint?: boolean }) => void) => () => void
   /** Desktop: a .fanote archive was written (packed, `reason` says why); sync should look at the vault. */
   onFanoteArchiveWritten?: (callback: (change: { archivePath: string; reason?: string }) => void) => () => void

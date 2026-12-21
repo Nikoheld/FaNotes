@@ -131,6 +131,7 @@ export class FanoteMigrationController {
    * Legacy note files that arrive from another device (an older client, a device with the format off) or that something
    * else wrote here are converted in place a few seconds later, silently: nothing is shown unless something was converted.
    * Without this they waited for the next app start, and every start converted (and announced) them again.
+   * `importHint` reports a physical first addition: existing-file changes/autosaves do not set it; creation can set it once.
    */
   noteApplied(change: { written: readonly string[]; removed?: readonly string[]; from?: readonly string[]; importHint?: boolean }) {
     if (!this.host || !(this.enabled || this.state.status?.enabled)) return
@@ -159,6 +160,14 @@ export class FanoteMigrationController {
     this.scheduleStragglerPass(0)
   }
 
+  /** Keep a concrete later trigger after every transient early return, without an immediate blocked/sign-out spin. */
+  private deferStragglerPass() {
+    if (!this.stragglerPending || this.stragglerTimer !== null) return
+    const configured = this.options.sweepMs ?? SWEEP_MS
+    this.scheduleStragglerPass(configured > 0 ? configured : SWEEP_MS)
+    ;(this.stragglerTimer as { unref?: () => void } | null)?.unref?.()
+  }
+
   private scheduleSweep() {
     this.clearSweep()
     const every = this.options.sweepMs ?? SWEEP_MS
@@ -178,10 +187,11 @@ export class FanoteMigrationController {
   /** One pass over the vault for legacy notes, once the account is converted (or the vault is local and converted). */
   async stragglerPass(): Promise<number> {
     const host = this.host
-    if (!host || this.running || this.stragglerBusy) return 0
-    if (!(this.enabled || this.state.status?.enabled) || !this.engine || this.engine.getState().status === 'unavailable') return 0
-    // Only after the conversion itself ran in this session (a started conversion handles everything it finds).
-    if (this.state.phase !== 'finished') return 0
+    if (!host) return 0
+    if (this.running || this.stragglerBusy || !(this.enabled || this.state.status?.enabled) || !this.engine || this.engine.getState().status === 'unavailable' || this.state.phase !== 'finished') {
+      this.deferStragglerPass()
+      return 0
+    }
     this.stragglerBusy = true
     this.lastPassAt = Date.now()
     let ran = false
@@ -194,7 +204,9 @@ export class FanoteMigrationController {
       }
       const from = [...this.arrivedFrom]
       this.arrivedFrom.clear()
-      // Later hints set the bit again and flush in finally; early returns above leave it pending without spinning.
+      if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
+      this.stragglerTimer = null
+      // Later hints set the bit again and flush in finally; early returns above leave a delayed trigger pending.
       this.stragglerPending = false
       ran = true
       const converted = await this.stragglers(host)
@@ -206,6 +218,7 @@ export class FanoteMigrationController {
     } finally {
       this.stragglerBusy = false
       if (ran) this.flushStragglerPass()
+      else this.deferStragglerPass()
     }
   }
 

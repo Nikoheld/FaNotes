@@ -263,8 +263,9 @@ const scanVault = async (root, locator = null, options = {}) => {
 
 /** Physical import candidates, including companions the UI tree hides and PDF side pages, but never other internals. */
 const scanImportCandidates = async (root, locator = null, folders = null) => {
-  const targeted = Array.isArray(folders) && !folders.some((folder) => /\.story\//iu.test(folder)) ? folders : null
-  const scan = await scanVault(root, locator, { folders: targeted, pdfSide: true })
+  // Return before any candidate walk: the watcher will make exactly one full fallback scan for a story-inner event.
+  if (Array.isArray(folders) && folders.some((folder) => /\.story\//iu.test(folder))) return null
+  const scan = await scanVault(root, locator, { folders, pdfSide: true })
   const entries = new Map()
   for (const relative of scan.directories) entries.set(relative, { name: path.posix.basename(relative), relativePath: relative, kind: 'folder', children: [] })
   const candidateFile = (relative, info) => {

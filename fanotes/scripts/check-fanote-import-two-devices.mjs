@@ -192,6 +192,23 @@ const watchImports = (root, onChange, options = {}) => createVaultWatcher({
   scanFolders: async (folders) => importCandidateFolders(await scanImportCandidates(root, null, folders), folders),
   isIgnoredPath: isIgnoredImportWatchPath, fileChangesOnly: true, onChange, debounceMs: 5, intervalMs: 20, healthyIntervalMs: 20, ...options,
 })
+const retryResult = (left = []) => ({ imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left, more: false, removedPaths: [], backup: null })
+const mockRetry = (run, pending = null) => {
+  const state = { account: 'A', now: 1000, runs: 0, pendingCalls: 0, notes: 1, stamp: 'same', unfinished: false, history: false, shared: [] }
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'v', account: { accountId: state.account }, vaultSync: false, failed: [] }),
+    getSession: () => ({ accountId: state.account }), vaultHasSyncHistory: async () => state.history, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined, syncNow: async () => undefined,
+    fanoteFormatState: async () => ({ state: 'converted' }), uploadLimitBytes: async () => 0,
+  }
+  const host = {
+    pending: async () => { state.pendingCalls += 1; return pending ? pending(state) : { notes: state.notes, stamp: state.stamp, unfinished: state.unfinished } },
+    run: async () => { state.runs += 1; return run(state) }, removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(host, engine, { sharedRoots: async () => state.shared, busyAgainMs: 60_000, retryCooldownMs: 600_000, now: () => state.now })
+  return { state, importer, host, engine }
+}
 
 await test('A imports and syncs first, then B (its loose copies are old copies of archived notes)', async () => {
   const { A, B } = await pair('a-first')
@@ -629,6 +646,329 @@ await test('a note that stays locked is tried a few times, not for ever; one the
     await until(() => runs === 8, 'the changed stamp gets its first short retry')
     importer.attach(undefined, null)
   }
+})
+
+await test('pre-pass stamps attempt arrivals during the first and sixth passes', async () => {
+  for (const finalRun of [1, 6]) {
+    const { state, importer } = mockRetry((s) => {
+      if (s.runs === finalRun) { s.stamp = 'arrived'; return retryResult(finalRun === 6 ? [{ path: 'A.md', reason: 'locked' }] : []) }
+      return s.stamp === 'arrived' ? { ...retryResult(), imported: 1 } : retryResult([{ path: 'A.md', reason: 'locked' }])
+    })
+    for (let run = 0; run < finalRun; run += 1) await importer.run()
+    const outcome = await importer.run()
+    assert.equal(state.runs, finalRun + 1, `arrival during attempt ${finalRun} gets a real attempt`)
+    assert.equal(outcome.imported, 1, `arrival during attempt ${finalRun} is imported`)
+    importer.attach(undefined, null)
+  }
+})
+
+await test('external replacement during the sixth failed rollback gets a fresh attempt', async () => {
+  let bytes = 'original', observed = null
+  const { state, importer } = mockRetry((s) => {
+    if (s.runs === 6) { bytes = 'external bytes'; s.stamp = 'external'; return retryResult([{ path: 'A.md', reason: 'locked' }]) }
+    if (s.runs > 6) observed = bytes
+    return s.runs > 6 ? { ...retryResult(), imported: 1 } : retryResult([{ path: 'A.md', reason: 'locked' }])
+  })
+  for (let run = 0; run < 6; run += 1) await importer.run()
+  const outcome = await importer.run()
+  assert.equal(state.runs, 7)
+  assert.equal(outcome.imported, 1)
+  assert.equal(observed, 'external bytes')
+  importer.attach(undefined, null)
+})
+
+await test('unfinished, host errors, and conversion-open waits cannot bypass six attempts', async () => {
+  for (const kind of ['unfinished', 'error', 'waiting']) {
+    const { state, importer } = mockRetry(() => kind === 'error' ? { error: { code: 'failed', message: 'synthetic' } } : kind === 'waiting' ? { waiting: 'conversion-open' } : retryResult())
+    state.unfinished = kind === 'unfinished'
+    if (kind === 'unfinished') {
+      importer.options.busyAgainMs = 1
+      await importer.run()
+      await until(() => state.runs >= 6, 'unfinished timer retries reached the bound')
+      await pause(30)
+    }
+    for (let hint = 0; hint < 10; hint += 1) await importer.run().catch(() => undefined)
+    assert.equal(state.runs, 6, kind)
+    assert.equal(importer.sequence.tries, 6, kind)
+    importer.attach(undefined, null)
+  }
+})
+
+await test('permission and share timer retries plus automatic hints stay bounded', async () => {
+  for (const kind of ['permission', 'share']) {
+    const { state, importer } = mockRetry(() => ({ ...retryResult(), imported: 1 }))
+    importer.options.busyAgainMs = 1
+    if (kind === 'permission') {
+      state.history = true
+      for (let hint = 0; hint < 10; hint += 1) await importer.run()
+      assert.equal(importer.timer, null, 'permission exits schedule no timer')
+    } else {
+      state.shared = null
+      await importer.run()
+      await until(() => (importer.sequence?.tries ?? 0) >= 6, 'share: timer retries reached the bound')
+      await pause(30)
+    }
+    assert.equal(importer.sequence.tries, 6, kind)
+    assert.equal(state.runs, 0, `${kind}: no real run before recovery`)
+    const exhaustedAt = importer.sequence.exhaustedAt
+    for (let hint = 0; hint < 10; hint += 1) await importer.run()
+    assert.equal(importer.sequence.tries, 6, `${kind}: automatic hints do not reset the bound`)
+    assert.equal(importer.sequence.exhaustedAt, exhaustedAt, `${kind}: hints do not extend cooldown`)
+    if (kind === 'permission') state.history = false
+    else state.shared = []
+    await importer.run()
+    assert.equal(state.runs, 0, `${kind}: stamp=null recovery waits for cooldown`)
+    state.now += 600_000
+    const outcome = await importer.run()
+    assert.equal(state.runs, 1, `${kind}: one fresh attempt after cooldown`)
+    assert.equal(outcome.imported, 1)
+    importer.attach(undefined, null)
+  }
+})
+
+await test('pending waiting and error paths preserve stamp=null budget and cooldown', async () => {
+  for (const kind of ['waiting', 'error']) {
+    let mode = kind
+    const { state, importer } = mockRetry(() => ({ ...retryResult(), imported: 1 }), () => mode === 'recovered' ? { notes: 1, stamp: 'recovered', unfinished: false } : kind === 'error' ? { error: { code: 'failed', message: 'synthetic pending error' } } : { waiting: 'conversion-open' })
+    for (let hint = 0; hint < 10; hint += 1) await importer.run().catch(() => undefined)
+    assert.equal(state.runs, 0)
+    assert.equal(importer.sequence.tries, 6, kind)
+    const exhaustedAt = importer.sequence.exhaustedAt
+    for (let hint = 0; hint < 3; hint += 1) await importer.run().catch(() => undefined)
+    assert.equal(importer.sequence.exhaustedAt, exhaustedAt, `${kind}: suppressed hints preserve cooldown`)
+    mode = 'recovered'
+    await importer.run().catch(() => undefined)
+    assert.equal(state.runs, 0, `${kind}: recovered stamp is still bounded before cooldown`)
+    state.now += 600_000
+    const outcome = await importer.run()
+    assert.equal(state.runs, 1, `${kind}: one real recovery attempt after cooldown`)
+    assert.equal(outcome.imported, 1)
+    importer.attach(undefined, null)
+  }
+})
+
+await test('settled and no-notes early returns never clear an exhausted sequence', async () => {
+  const { state, importer } = mockRetry(() => ({ ...retryResult(), imported: 1 }))
+  await importer.run()
+  assert.equal(state.runs, 1)
+  assert.equal(importer.settled, 'same')
+  state.history = true
+  for (let hint = 0; hint < 5; hint += 1) await importer.run()
+  const sequence = importer.sequence
+  const exhaustedAt = sequence.exhaustedAt
+  assert.equal(sequence.tries, 6)
+  assert.equal(state.runs, 1, 'permission exits consume budget without a real run')
+  state.history = false
+  await importer.run()
+  assert.equal(importer.sequence, sequence, 'the settled return retains retry identity')
+  assert.equal(sequence.tries, 6)
+  assert.equal(sequence.exhaustedAt, exhaustedAt)
+  state.notes = 0
+  await importer.run()
+  assert.equal(importer.sequence, sequence, 'the no-notes return retains retry identity')
+  assert.equal(sequence.tries, 6)
+  assert.equal(sequence.exhaustedAt, exhaustedAt)
+  state.notes = 1
+  state.unfinished = true
+  await importer.run()
+  assert.equal(state.runs, 1, 'unfinished work is still suppressed inside cooldown')
+  assert.equal(sequence.exhaustedAt, exhaustedAt)
+  state.now += 600_000
+  const outcome = await importer.run()
+  assert.equal(state.runs, 2, 'one real attempt is allowed after cooldown')
+  assert.equal(outcome.imported, 1)
+  assert.equal(sequence.tries, 1)
+  importer.attach(undefined, null)
+})
+
+await test('exhaustion cooldown suppresses rapid and five-minute hints, then allows one recovery', async () => {
+  let locked = true
+  const { state, importer } = mockRetry(() => locked ? retryResult([{ path: 'A.md', reason: 'locked' }]) : { ...retryResult(), imported: 1 })
+  for (let run = 0; run < 6; run += 1) await importer.run()
+  assert.equal(state.runs, 6)
+  const sequence = importer.sequence
+  const exhaustedAt = sequence.exhaustedAt
+  for (let hint = 0; hint < 10; hint += 1) await importer.run()
+  assert.equal(state.runs, 6, 'rapid hints never execute a seventh run')
+  assert.equal(importer.sequence, sequence)
+  assert.equal(sequence.exhaustedAt, exhaustedAt, 'suppressed hints do not extend cooldown')
+  state.now += 300_000
+  for (let hint = 0; hint < 3; hint += 1) await importer.run()
+  assert.equal(state.runs, 6, 'five simulated minutes are still inside cooldown')
+  assert.equal(sequence.exhaustedAt, exhaustedAt)
+  state.now += 300_000
+  locked = false
+  const recovered = await importer.run()
+  assert.equal(state.runs, 7, 'one fresh sequence starts after cooldown')
+  assert.equal(recovered.imported, 1, 'the cleared lock can succeed')
+  assert.equal(sequence.tries, 1)
+  assert.equal(sequence.exhaustedAt, null)
+  locked = true
+  await importer.run(true)
+  const secondSequence = importer.sequence
+  for (let run = 0; run < 5; run += 1) await importer.run()
+  assert.equal(state.runs, 13)
+  assert.equal(secondSequence.tries, 6)
+  const secondExhaustion = secondSequence.exhaustedAt
+  await importer.run(true)
+  const explicitSequence = importer.sequence
+  assert.equal(state.runs, 14, 'an explicit request bypasses cooldown')
+  assert.equal(explicitSequence.tries, 1)
+  assert.notEqual(explicitSequence.exhaustedAt, secondExhaustion)
+  importer.attach(undefined, null)
+})
+
+await test('a persistent lock gets exactly one fresh bounded sequence after cooldown', async () => {
+  const { state, importer } = mockRetry(() => retryResult([{ path: 'A.md', reason: 'locked' }]))
+  for (let run = 0; run < 6; run += 1) await importer.run()
+  state.now += 600_000
+  for (let run = 0; run < 6; run += 1) await importer.run()
+  assert.equal(state.runs, 12, 'exactly six fresh attempts after cooldown')
+  assert.equal(importer.sequence.tries, 6)
+  const exhaustedAt = importer.sequence.exhaustedAt
+  for (let hint = 0; hint < 10; hint += 1) await importer.run()
+  assert.equal(state.runs, 12)
+  assert.equal(importer.sequence.exhaustedAt, exhaustedAt)
+  importer.attach(undefined, null)
+})
+
+await test('a changed stamp bypasses cooldown without waiting for a timer', async () => {
+  const { state, importer } = mockRetry((s) => s.stamp === 'new' ? { ...retryResult(), imported: 1 } : retryResult([{ path: 'A.md', reason: 'locked' }]))
+  for (let run = 0; run < 6; run += 1) await importer.run()
+  const exhaustedAt = importer.sequence.exhaustedAt
+  state.stamp = 'new'
+  const outcome = await importer.run()
+  assert.equal(state.runs, 7)
+  assert.equal(outcome.imported, 1)
+  assert.equal(importer.sequence.tries, 1)
+  assert.equal(importer.sequence.exhaustedAt, null)
+  assert.notEqual(exhaustedAt, null)
+  importer.attach(undefined, null)
+})
+
+await test('account sequences are independent and account toggling cannot revive an exhausted budget', async () => {
+  const { state, importer } = mockRetry(() => retryResult([{ path: 'A.md', reason: 'locked' }]))
+  for (let run = 0; run < 6; run += 1) await importer.run()
+  const accountA = importer.sequence
+  state.account = 'B'
+  await importer.run()
+  assert.equal(state.runs, 7, 'account B gets its own first attempt with the same vault and stamp')
+  const accountB = importer.sequence
+  assert.notEqual(accountB, accountA)
+  assert.equal(accountB.tries, 1)
+  for (let run = 0; run < 5; run += 1) await importer.run()
+  assert.equal(state.runs, 12)
+  assert.equal(accountB.tries, 6)
+  state.account = 'A'
+  await importer.run()
+  assert.equal(state.runs, 12, 'returning to A cannot reset A\'s exhausted sequence')
+  assert.equal(importer.sequence, accountA)
+  assert.equal(accountA.tries, 6)
+  state.account = 'B'
+  await importer.run()
+  assert.equal(state.runs, 12, 'returning to B cannot reset B\'s exhausted sequence either')
+  assert.equal(importer.sequence, accountB)
+  state.now += 600_000
+  state.account = 'A'
+  await importer.run()
+  assert.equal(state.runs, 13, 'A gets one fresh attempt only after its own cooldown')
+  assert.equal(accountA.tries, 1)
+  assert.ok(importer.timer !== null, 'the fresh locked attempt has a retry timer')
+  importer.attach(undefined, null)
+  assert.equal(importer.timer, null, 'detaching clears the old target\'s timer')
+})
+
+await test('an arrival during the running sixth pass gets one coalesced real follow-up', async () => {
+  let release = null
+  const { state, importer, engine } = mockRetry((s) => {
+    if (s.runs === 6) return new Promise((resolve) => { release = () => resolve(retryResult([{ path: 'A.md', reason: 'locked' }])) })
+    if (s.stamp === 'arrived') { s.recovered = true; return { ...retryResult(), imported: 1 } }
+    return retryResult([{ path: 'A.md', reason: 'locked' }])
+  })
+  for (let run = 0; run < 5; run += 1) await importer.run()
+  const controller = new FanoteMigrationController()
+  Object.assign(controller, {
+    host: {}, engine, enabled: true,
+    state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+    options: { importer, stragglerDelayMs: 5, sweepMs: 0 },
+  })
+  const sixth = importer.run()
+  await until(() => state.runs === 6 && release !== null, 'sixth real pass is running')
+  state.stamp = 'arrived' // the physical arrival; no later watcher event will be sent
+  const coalesced = importer.run()
+  controller.noteApplied({ written: [], importHint: true })
+  await until(() => controller.stragglerBusy, 'migration flush met the running sixth pass')
+  await pause(20)
+  assert.equal(state.runs, 6, 'coalesced callers do not overlap the sixth pass')
+  release()
+  await Promise.all([sixth, coalesced])
+  await until(() => state.runs === 7 && importer.running === null, 'one seventh pass ran after release')
+  assert.equal(state.recovered, true, 'the arrival was really imported')
+  await pause(50)
+  assert.equal(state.runs, 7, 'run coalescing and migration flush produce no eighth pass')
+  controller.attach(undefined, null)
+  importer.attach(undefined, null)
+})
+
+await test('an unconverted view retains one delayed hint until the view becomes converted', async () => {
+  const view = { state: 'pending' }
+  let calls = 0
+  const importer = { available: true, run: async () => { calls += 1; return { waiting: null } } }
+  const engine = {
+    getState: () => ({ status: 'idle', account: { accountId: 'A' }, vaultSync: true }),
+    getSession: () => ({ accountId: 'A' }), vaultHasSyncHistory: async () => true,
+    fanoteFormatState: async () => view,
+  }
+  const controller = new FanoteMigrationController()
+  Object.assign(controller, {
+    host: {}, engine, enabled: true,
+    state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+    options: { importer, stragglerDelayMs: 5, sweepMs: 40 },
+  })
+  controller.noteApplied({ written: [], importHint: true })
+  await until(() => controller.stragglerTimer !== null && controller.lastPassAt > 0, 'first pass met the unconverted view')
+  await pause(10)
+  assert.equal(calls, 0)
+  assert.equal(controller.stragglerPending, true, 'the early return retains the pending bit')
+  assert.ok(controller.stragglerTimer !== null, 'a concrete delayed trigger remains')
+  const retainedTimer = controller.stragglerTimer
+  await pause(10)
+  assert.equal(calls, 0, 'the retained hint does not spin while conversion is open')
+  assert.equal(controller.stragglerTimer, retainedTimer)
+  view.state = 'converted'
+  await until(() => calls === 1, 'the retained hint runs when the view is converted')
+  assert.equal(controller.stragglerPending, false)
+  await pause(60)
+  assert.equal(calls, 1, 'no second arrival and no repeated timer are needed')
+  controller.attach(undefined, null)
+})
+
+await test('a blocked signed-out view retains one delayed hint without spinning', async () => {
+  let history = true, calls = 0
+  const importer = { available: true, run: async () => { calls += 1; return { waiting: null } } }
+  const engine = {
+    getState: () => ({ status: 'idle', account: null, vaultSync: false }),
+    getSession: () => null, vaultHasSyncHistory: async () => history,
+  }
+  const controller = new FanoteMigrationController()
+  Object.assign(controller, {
+    host: {}, engine, enabled: true,
+    state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+    options: { importer, stragglerDelayMs: 5, sweepMs: 40 },
+  })
+  controller.noteApplied({ written: [], importHint: true })
+  await until(() => controller.lastPassAt > 0, 'first pass met the blocked view')
+  assert.equal(calls, 0)
+  assert.equal(controller.stragglerPending, true)
+  assert.ok(controller.stragglerTimer !== null, 'blocked mode leaves a concrete delayed trigger')
+  await pause(10)
+  assert.equal(calls, 0, 'no immediate signed-out spin')
+  history = false
+  await until(() => calls === 1, 'the retained hint runs when import is allowed')
+  assert.equal(controller.stragglerPending, false)
+  await pause(60)
+  assert.equal(calls, 1)
+  controller.attach(undefined, null)
 })
 
 await test('two arrivals during a slow pass retain one follow-up hint', async () => {
