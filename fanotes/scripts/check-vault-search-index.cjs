@@ -133,6 +133,26 @@ const run = async () => {
   assert.deepEqual(await later.search('quarkspeise'), reference('quarkspeise'))
   assert.equal(later.stats().indexReads, 1)
 
+  // An index from before the text boxes: it answers at once, and its notes are read again in the background, without an edit.
+  const lines = require('node:zlib').gunzipSync(fs.readFileSync(persistPath)).toString('utf8').trim().split('\n')
+  const oldPath = `${persistPath}.old`
+  fs.writeFileSync(oldPath, require('node:zlib').gzipSync(`${[JSON.stringify({ ...JSON.parse(lines[0]), format: 'fanotes-vault-search-index-v1' }), ...lines.slice(1)].join('\n')}\n`))
+  const oldDeps = { ...deps('c/Notiz 7.md'), persistPath: oldPath }
+  const taken = createVaultSearchIndex(oldDeps)
+  assert.ok((await taken.search('ableitung')).length > 0, 'the old index answers the first search')
+  assert.ok(taken.stats().indexReads < 10, `without reading the notes first: ${taken.stats().indexReads}`)
+  for (let tries = 0; tries < 200 && !(await taken.search('beschleunigung')).length; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal((await taken.search('beschleunigung'))[0]?.textFieldId, 'tf-2', 'text in boxes is found although no note was edited')
+  for (let tries = 0; tries < 200 && taken.stats().indexReads < 60; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  await taken.flush()
+  taken.dispose()
+  const again = createVaultSearchIndex(oldDeps)
+  assert.equal((await again.search('beschleunigung')).length, 1)
+  assert.equal(again.stats().indexReads, 0, 'the pass runs once')
+  again.dispose()
+  fs.rmSync(oldPath, { force: true })
+
   // A newer query with the same key replaces the older one.
   const slow = createVaultSearchIndex(deps())
   const [older, newer] = await Promise.all([slow.search('zeit', { supersede: 'sidebar' }), slow.search('zeitung', { supersede: 'sidebar' })])

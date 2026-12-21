@@ -2169,9 +2169,19 @@ export default function App({ startupBootstrap }: AppProps) {
     if (activePathRef.current === joinPath) editorRef.current?.flushChanges()
     return latestNoteContent(joinPath)
   } })
-  const textFieldsReadOnly = live.note !== null && !live.note.canWrite
-  const textFieldsReadOnlyRef = useRef(textFieldsReadOnly)
-  textFieldsReadOnlyRef.current = textFieldsReadOnly
+  const textFieldsReadOnly = !live.canWrite
+  const textFieldsReadOnlyRef = useRef(false)
+  const textFieldsReadOnlyPathRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const path = activeTab?.path ?? null
+    // The right to write was taken away while the note is open: the last keys of an open box are saved first.
+    if (textFieldsReadOnly && !textFieldsReadOnlyRef.current && textFieldsReadOnlyPathRef.current === path) {
+      flushNoteTextFieldEditors()
+      toast('Diese geteilte Notiz kannst du jetzt nur noch lesen. Was die anderen noch nicht haben, bleibt auf diesem Gerät.', 'info')
+    }
+    textFieldsReadOnlyRef.current = textFieldsReadOnly
+    textFieldsReadOnlyPathRef.current = path
+  }, [activeTab?.path, textFieldsReadOnly, toast])
   // Text boxes of a note shared live through a link share whose server keeps them in the live document.
   useLiveTextFields(
     live.kind === 'link' ? live.note : null,
@@ -8523,7 +8533,7 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const { collectFolderNotePaths, buildFolderZip, isFolderPdfPath } = await import('./lib/noteExport/folderExport')
       const { createVaultImageResolver } = await import('./lib/noteExport')
-      const { placeWorksheetPagesInMarkdown } = await import('./lib/noteExport/worksheetExport')
+      const { noteWithTextBoxes } = await import('./lib/noteExport/worksheetExport')
       const paths = collectFolderNotePaths(treeRef.current, folderPath)
       const notes: Array<{ path: string; content: string } | { path: string; bytes: Uint8Array }> = []
       const skipped: string[] = []
@@ -8538,7 +8548,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const content = open ?? await window.fanotes.readFile(path).catch(() => null)
         if (content == null || noteInkId(content)) { skipped.push(path); continue }
         const boxes = path === activePathRef.current ? noteTextFieldsRef.current : (await window.fanotes.readNoteCompanion?.(path).catch(() => null))?.textFields ?? []
-        notes.push({ path, content: boxes.length ? placeWorksheetPagesInMarkdown(content, [], () => null, boxes.map((box) => ({ y: box.y * (box.aspect ?? 1), row: null, text: box.text }))) : content })
+        notes.push({ path, content: boxes.length ? noteWithTextBoxes(content, boxes) : content })
       }
       if (!notes.length) { toast('In diesem Ordner gibt es keine Notizen zum Exportieren.', 'info'); return }
       const bytes = await buildFolderZip(notes, folderPath, (notePath) => createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath)))
@@ -10242,8 +10252,8 @@ export default function App({ startupBootstrap }: AppProps) {
                 const slot = penModeToolbarSlot(drawingOpen, isPdfActive)
                 // The PDF slot element must outlive every swap (text box selected, pen mode): PdfNoteView portals
                 // its bar into it once, and a re-created slot left the bar attached to a detached node (empty top bar).
-                const pdfSlot = isPdfActive ? <div key="pdf-slot" id={PDF_TOOLBAR_SLOT_ID} className="pdf-toolbar-slot" hidden={Boolean(selectedTextField) || slot !== 'pdf'} /> : null
-                if (selectedTextField) return <>{pdfSlot}<NoteTextFieldToolbar key="field-bar" field={selectedTextField} hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} onStyle={changeTextFieldStyle} onText={changeTextFieldText} onRemove={removePlacedTextField} onLatexError={(message) => toast(message, 'error')} /></>
+                const pdfSlot = isPdfActive ? <div key="pdf-slot" id={PDF_TOOLBAR_SLOT_ID} className="pdf-toolbar-slot" hidden={Boolean(selectedTextField && !textFieldsReadOnly) || slot !== 'pdf'} /> : null
+                if (selectedTextField && !textFieldsReadOnly) return <>{pdfSlot}<NoteTextFieldToolbar key="field-bar" field={selectedTextField} hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} onStyle={changeTextFieldStyle} onText={changeTextFieldText} onRemove={removePlacedTextField} onLatexError={(message) => toast(message, 'error')} /></>
                 if (slot === 'ink') return <>{pdfSlot}<div id={INK_TOOLBAR_SLOT_ID} className="ink-toolbar-slot" /></>
                 if (slot === 'pdf') return <>{pdfSlot}</>
                 return <>{pdfSlot}<FormattingToolbar customizable hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} disabled={!activeTab || overviewOpen || homeworkOpen || calendarOpen || kantiOpen || glyphenWerkOpen || activeEntryMutating || activeHeld} onFormat={formatMarkdown} onInsertLatex={insertSimpleLatex} onLatexError={(message) => toast(message, 'error')} trackActive showMarks={Boolean(settings.showFormattingMarks)} onToggleMarks={toggleFormattingMarks} /></>

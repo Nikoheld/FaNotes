@@ -24,10 +24,13 @@ const app = await startTextBoxApp({
         box('unten', 0.55, 1.9, 0.4, 'Das **Zauberwort** heisst Drehimpuls.'),
       ],
     },
+    // No line of text at all: only boxes, one of them with a picture of the vault.
+    Kasten: { body: '', boxes: [box('nur', 0.1, 0.2, 0.5, 'Nur im Kasten\n\n![Punkt](punkt.png)'), box('tief', 0.1, 1.2, 0.5, 'Weit unten')] },
   },
 })
 if (!app) process.exit(0)
 const { page } = app
+fs.writeFileSync(path.join(app.vault, 'punkt.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP8z4APMOGVHbHSAEEsAROxCnMTAAAAAElFTkSuQmCC', 'base64'))
 const shots = process.env.FANOTES_SHOT_DIR
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const downloads = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tb-out-'))
@@ -72,20 +75,33 @@ try {
     await page.keyboard.press('Escape')
   })
 
+  const pdfText = async (file) => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(file)), verbosity: 0 }).promise
+    let text = ''
+    let images = 0
+    for (let number = 1; number <= pdf.numPages; number += 1) {
+      const sheet = await pdf.getPage(number)
+      text += `${(await sheet.getTextContent()).items.map((item) => item.str).join(' ')} `
+      images += (await sheet.getOperatorList()).fnArray.filter((fn) => fn === pdfjs.OPS.paintImageXObject || fn === pdfjs.OPS.paintInlineImageXObject).length
+    }
+    return { flat: text.replace(/\s+/gu, ''), images }
+  }
+  const dialog = page.locator('.note-export-dialog')
+  const exportAs = async (format) => {
+    await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
+    await page.locator('[role=menuitem][aria-label="Exportieren …"]').click()
+    await dialog.waitFor({ state: 'visible', timeout: 15_000 })
+    await dialog.locator(`[data-format="${format}"]`).click()
+    const file = await captureDownload(page, { downloads }, () => dialog.locator('.primary-button').click())
+    await dialog.waitFor({ state: 'hidden', timeout: 30_000 })
+    if (shots) fs.copyFileSync(file, path.join(shots, path.basename(file)))
+    return file
+  }
+
   await part('exports', async () => {
     await page.locator('.search-panel button[aria-label="Suche schließen"]').click({ timeout: 2000 }).catch(() => undefined)
     await app.openNote('Physik', 2)
-    const dialog = page.locator('.note-export-dialog')
-    const exportAs = async (format) => {
-      await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
-      await page.locator('[role=menuitem][aria-label="Exportieren …"]').click()
-      await dialog.waitFor({ state: 'visible', timeout: 15_000 })
-      await dialog.locator(`[data-format="${format}"]`).click()
-      const file = await captureDownload(page, { downloads }, () => dialog.locator('.primary-button').click())
-      await dialog.waitFor({ state: 'hidden', timeout: 30_000 })
-      if (shots) fs.copyFileSync(file, path.join(shots, path.basename(file)))
-      return file
-    }
     const markdown = fs.readFileSync(await exportAs('markdown'), 'utf8')
     check('Markdown: the boxes stand at their place in the text', inOrder(markdown, 'Absatz 1:', '| Kraft | Newton |', 'Absatz 20:', 'Zauberwort', 'Absatz 40:'), markdown.replace(/Der schnelle braune Fuchs springt über den faulen Hund\./gu, '…'))
     check('Markdown: the table keeps its lines together', markdown.includes('\n\n| Größe | Einheit |\n| --- | ---: |\n| Kraft | Newton |\n\n- [ ] Formel lernen\n- [x] Heft kaufen\n\n'), markdown.slice(0, 900))
@@ -94,12 +110,21 @@ try {
     const JSZip = require('jszip')
     const xml = await (await JSZip.loadAsync(fs.readFileSync(await exportAs('docx')))).file('word/document.xml').async('string')
     check('Word: the boxes are in it, the table as a table', inOrder(xml, 'Absatz 1:', '<w:tbl>', 'Newton', '</w:tbl>', 'Zauberwort', 'Absatz 40:'))
-    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
-    const pdf = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(await exportAs('pdf'))), verbosity: 0 }).promise
-    let text = ''
-    for (let number = 1; number <= pdf.numPages; number += 1) text += `${(await (await pdf.getPage(number)).getTextContent()).items.map((item) => item.str).join(' ')} `
-    const flat = text.replace(/\s+/gu, '')
+    const { flat } = await pdfText(await exportAs('pdf'))
     check('PDF: the boxes are in it, the table drawn', inOrder(flat, 'Absatz1:', 'Kraft', 'Newton', 'Zauberwort', 'Absatz40:') && !/\|Kraft|---/u.test(flat), flat.slice(0, 700))
+  })
+  await part('a note with only boxes', async () => {
+    await app.openNote('Kasten', 2)
+    const markdown = fs.readFileSync(await exportAs('markdown'), 'utf8')
+    check('only boxes, Markdown: both are there, the picture too', inOrder(markdown, 'Nur im Kasten', '![Punkt](', 'Weit unten'), markdown)
+    const tex = fs.readFileSync(await exportAs('latex'))
+    check('only boxes, LaTeX: a file with the picture', tex.length > 200 && (tex.subarray(0, 2).toString() === 'PK' || tex.toString('utf8').includes('Nur im Kasten')))
+    const JSZip = require('jszip')
+    const word = await JSZip.loadAsync(fs.readFileSync(await exportAs('docx')))
+    const xml = await word.file('word/document.xml').async('string')
+    check('only boxes, Word: text and picture', inOrder(xml, 'Nur im Kasten', '<w:drawing>', 'Weit unten') && Object.keys(word.files).some((name) => /media\//u.test(name)), xml.slice(-800))
+    const { flat, images } = await pdfText(await exportAs('pdf'))
+    check('only boxes, PDF: text and picture', inOrder(flat, 'NurimKasten', 'Weitunten') && images >= 1, `${flat} ${images} pictures`)
   })
   check('no page errors', app.pageErrors.length === 0, app.pageErrors.join(' | '))
 } finally {

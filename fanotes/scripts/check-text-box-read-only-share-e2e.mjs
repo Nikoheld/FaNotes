@@ -100,6 +100,40 @@ try {
   await shoot(pageF, 'reader-new-box.png')
   await sleep(2500)
   ok('the boxes on this device are the owner\'s', JSON.stringify(storedBoxes()) === before && storedBoxes().every((item) => item.text === TEXT), JSON.stringify(storedBoxes()))
+
+  // The owner allows editing while the note is open, then takes it back while the reader is typing.
+  const setRight = async (label) => {
+    await pageO.keyboard.press('Control+,')
+    await pageO.waitForSelector('.settings-nav', { timeout: 15_000 })
+    await pageO.locator('.settings-nav nav button[aria-label="Konto & Sync"]').first().click()
+    await pageO.locator('button', { hasText: label }).first().click({ timeout: 30_000 })
+    await sleep(500)
+    await pageO.keyboard.press('Escape')
+  }
+  await setRight('Bearbeiten erlauben')
+  ok('with the right to edit the box follows', await until(async () => !(await pageF.locator('.note-text-layer.is-read-only').count()), 'editable', 120_000).then(() => true, () => false))
+  await field.locator('.note-text-field-render p').first().click()
+  await pageF.locator('.note-text-field .cm-content').first().waitFor({ timeout: 10_000 })
+  await pageF.keyboard.press('Control+End')
+  await pageF.keyboard.type(' von Ben')
+  ok('typing works', await until(async () => storedBoxes().some((item) => item.text.includes('von Ben')), 'typed', 20_000).then(() => true, () => false), JSON.stringify(storedBoxes()))
+  const back = setRight('Nur lesen')
+  // Goes on typing until the box is read-only.
+  let typed = 0
+  const locked = () => pageF.locator('.note-text-layer.is-read-only').count()
+  for (; typed < 1200 && !(await locked()); typed += 1) { await pageF.keyboard.type('n'); await sleep(60) }
+  await back
+  const shown = (await pageF.locator('.note-text-field .cm-content').first().innerText().catch(() => field.innerText()))
+  const told = await until(async () => (await pageF.locator('.toast, [role="status"], [role="alert"]').allInnerTexts()).join(' ').includes('jetzt nur noch lesen'), 'message', 5_000).then(() => true, () => false)
+  ok('the change of the right is said', Boolean(await locked()) && told)
+  const kept = (/von Ben(n*)/u.exec(shown) ?? ['', ''])[1].length
+  await shoot(pageF, 'reader-right-taken.png')
+  await sleep(3000)
+  const texts = () => fs.readdirSync(path.dirname(friendFiles()[0])).filter((name) => name.endsWith('.famd')).flatMap((name) => parseFamd(fs.readFileSync(path.join(path.dirname(friendFiles()[0]), name), 'utf8')).payload?.textFields ?? []).map((item) => item.text)
+  ok('every key typed until then is on this device', kept > 0 && texts().some((text) => text.includes(`von Ben${'n'.repeat(kept)}`)), `${kept} shown; ${JSON.stringify(texts())}`)
+  await pageF.keyboard.type('XYZ')
+  await sleep(1500)
+  ok('from then on nothing can be typed', !texts().some((text) => text.includes('XYZ')))
 } catch (error) {
   ok('the run', false, error?.stack ?? error)
 } finally {

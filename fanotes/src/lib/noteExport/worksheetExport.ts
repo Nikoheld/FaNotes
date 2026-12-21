@@ -313,6 +313,11 @@ const safeInsertLine = (lines: readonly string[], after: number) => {
   return end
 }
 
+/** The Markdown of a note that is not laid out, with the text of its boxes after it, from top to bottom. */
+export const noteWithTextBoxes = (markdown: string, boxes: ReadonlyArray<{ page: number; y: number; aspect?: number; text: string }>) => (
+  placeWorksheetPagesInMarkdown(markdown, [], () => null, boxes.map((box) => ({ y: box.page * 1000 + box.y * (box.aspect ?? 1), row: null, text: box.text })))
+)
+
 /**
  * Takes the worksheet marker lines out of the note and puts a picture line where the sheet shows each picture:
  * after the text line the floating picture sits beside (`lineAt` answers that, 0-based, for a placed picture),

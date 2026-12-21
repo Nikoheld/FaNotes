@@ -52,8 +52,12 @@ const path = require('node:path')
 const { germanIndexOf, germanSearchExpression } = require('./german-search.cjs')
 const { inkAnchorForQuery, noteSearchExcerpt, readableTranscript, createExcerpt } = require('./search-ink.cjs')
 
-// v2: with the text boxes of a note.
+// v2: with the text boxes of a note. A v1 index is taken over: it answers at once, and its notes are read again one after the
+// other in the background (`old` marks the ones still to do).
 const FORMAT = 'fanotes-vault-search-index-v2'
+const OLD_FORMAT = 'fanotes-vault-search-index-v1'
+/** Pause between two notes of that background pass. */
+const UPGRADE_PAUSE_MS = 5
 const MAX_SEARCH_RESULTS = 250
 const SLICE_MS = 6
 const READ_CONCURRENCY = 8
@@ -319,6 +323,7 @@ const createVaultSearchIndex = (deps) => {
       stream.pipeline(fs.createReadStream(deps.persistPath), gunzip, () => {})
       const lines = readline.createInterface({ input: gunzip, crlfDelay: Infinity })
       let header = true
+      let old = false
       const loaded = new Map()
       const loadedOrder = []
       let sliceStart = performance.now()
@@ -326,13 +331,15 @@ const createVaultSearchIndex = (deps) => {
         if (!line) continue
         const value = JSON.parse(line)
         if (header) {
-          if (value.format !== FORMAT || value.root !== deps.root) return
+          if ((value.format !== FORMAT && value.format !== OLD_FORMAT) || value.root !== deps.root) return
+          old = value.format === OLD_FORMAT
           header = false
           continue
         }
         if ((value.kind !== 'note' && value.kind !== 'drawing') || typeof value.text !== 'string') continue
         value.buffer = Buffer.from(value.text, 'utf8')
         delete value.text
+        if (old && value.kind === 'note') value.old = true
         if (value.kind === 'note' && !value.ownerIds?.length) value.ownerIds = NO_OWNERS
         loaded.set(value.key, value)
         loadedOrder.push(value)
@@ -348,6 +355,28 @@ const createVaultSearchIndex = (deps) => {
     }
   }
 
+  /** The notes of an index from before the text boxes are read again, one at a time; searches go on meanwhile. */
+  const upgrade = async () => {
+    const waiting = order.filter((record) => record.old)
+    for (const record of waiting) {
+      if (disposed) return
+      // Changed or deleted meanwhile: a refresh has read it already.
+      if (records.get(record.key) !== record) continue
+      let read = null
+      try { read = await deps.readNote(record.file) } catch { /* it keeps what it had */ }
+      indexReads += 1
+      const next = read ? noteRecord(record.file, record.fingerprint, read) : null
+      const changed = Boolean(next) && !next.buffer.equals(record.buffer)
+      delete record.old
+      if (next) Object.assign(record, next)
+      if (changed) emit({ added: [], changed: [record.key], removed: [] })
+      await new Promise((resolve) => { setTimeout(resolve, UPGRADE_PAUSE_MS) })
+    }
+    if (!waiting.length) return
+    changedSinceSave = true
+    scheduleSave()
+  }
+
   let readyPromise = null
   const whenReady = () => {
     if (!readyPromise) {
@@ -355,6 +384,7 @@ const createVaultSearchIndex = (deps) => {
         await load()
         await refresh()
       })().catch(() => {})
+      void readyPromise.then(upgrade)
     }
     return readyPromise
   }

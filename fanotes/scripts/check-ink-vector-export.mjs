@@ -466,6 +466,18 @@ await test('text box layout: a table is rows of cells with a frame, tasks have a
   assert.ok(narrow.lines.flatMap((line) => line.runs).every((run) => run.x + run.width <= 240.5), 'words too')
 })
 
+await test('docx: a table of a text box is a Word table, tasks have a box sign', async () => {
+  const { exportInkDocx } = await load('/src/lib/noteExport/inkDocx.ts')
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (char) => char.charCodeAt(0))
+  const bytes = await exportInkDocx([{ png, widthPt: 595, heightPt: 842, fields: ['Vor\n| A & B | Wert |\n| --- | ---: |\n| **x** | 1<br>2 |\n- [ ] offen\n- [x] fertig'] }], { margins: 'normal' }, 'T')
+  const { default: JSZip } = await import('jszip')
+  const xml = await (await JSZip.loadAsync(bytes)).file('word/document.xml').async('string')
+  assert.equal(xml.match(/<w:tbl>/gu)?.length, 1)
+  assert.equal(xml.match(/<w:tr>/gu)?.length, 2)
+  assert.ok(xml.includes('A &amp; B') && xml.includes('☐ ') && xml.includes('☑ ') && !xml.includes('| ') && !xml.includes('---'), xml)
+  for (const tag of ['w:tbl', 'w:tr', 'w:tc', 'w:p']) assert.equal(xml.match(new RegExp(`<${tag}[ >/]`, 'gu')).length, xml.match(new RegExp(`</${tag}>|<${tag}/>`, 'gu')).length, tag)
+})
+
 await test('typed note: its text boxes go into the text where they stand, with their tables', async () => {
   const { placeWorksheetPagesInMarkdown } = await load('/src/lib/noteExport/worksheetExport.ts')
   const note = '# Titel\n\nErster Absatz\ngeht weiter.\n\nZweiter Absatz.'
