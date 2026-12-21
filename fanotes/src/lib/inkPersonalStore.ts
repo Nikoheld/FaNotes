@@ -29,6 +29,15 @@ export type InkLineSample = {
   referenceHeight: number
   origin: InkLineOrigin
   createdAt: string
+  /** What teaching this line changed besides (GlyphenWerk), so it can still be taken back after a restart. */
+  taught?: InkLineTaught
+}
+
+export type InkLineTaught = {
+  /** Words the vocabulary did not have before this line. */
+  newWords: string[]
+  /** The fitted style before this line, put back if it was fitted again since. */
+  before: Pick<InkPersonalProfile, 'style' | 'fittedOn' | 'fittedAt' | 'errorBefore' | 'errorAfter'> | null
 }
 
 export type InkPersonalProfile = {
@@ -38,6 +47,7 @@ export type InkPersonalProfile = {
   enabled: boolean
   style: InkStyle | null
   vocabulary: Record<InkLanguage, string[]>
+  /** How many lines were stored at that fit (it may have used only the newest of them). */
   fittedOn: number
   fittedAt: string
   /** Character error rate (%) of held-out personal lines before and after personalization. */
@@ -181,6 +191,13 @@ export const putInkLineSamples = async (samples: InkLineSample[]) => {
     samples.forEach((sample) => store.put(sample))
   })
 }
+
+/** Adds to a stored line what teaching it changed. */
+export const markInkLineTaught = async (id: string, taught: InkLineTaught) => transact([LINE_STORE], 'readwrite', async (transaction) => {
+  const store = transaction.objectStore(LINE_STORE)
+  const sample = await requestResult(store.get(id) as IDBRequest<InkLineSample | undefined>)
+  if (sample) store.put({ ...sample, taught })
+})
 
 export const deleteInkLineSamples = async (ids: string[]) => {
   if (!ids.length) return

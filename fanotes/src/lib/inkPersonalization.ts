@@ -34,6 +34,7 @@ import {
   putInkPersonalProfile,
   sanitizeInkLineSample,
   type InkLineSample,
+  type InkLineTaught,
   type InkPersonalProfile,
 } from './inkPersonalStore'
 
@@ -227,13 +228,14 @@ export const addInkPromptSamples = async (values: unknown[]) => {
 
 /**
  * Takes one taught line back: the line, the words only it brought, and a style fitted since. Words that another stored line
- * also holds stay, and so does a style when there was no change since.
+ * also holds stay, and so does a style when there was no change since. `before` is undefined for a line of an older version,
+ * which did not keep it: then the style stays until the next fit.
  */
 export const forgetInkTeaching = async (step: {
   sampleId: string
   language: InkLanguage
   newWords: readonly string[]
-  before: Pick<InkPersonalProfile, 'style' | 'fittedOn' | 'fittedAt' | 'errorBefore' | 'errorAfter'> | null
+  before: InkLineTaught['before'] | undefined
 }) => {
   await fitting?.catch(() => undefined)
   await deleteInkLineSamples([step.sampleId])
@@ -244,7 +246,7 @@ export const forgetInkTeaching = async (step: {
   await updateProfile((profile) => ({
     ...profile,
     vocabulary: { ...profile.vocabulary, [step.language]: profile.vocabulary[step.language].filter((word) => !gone.has(word)) },
-    ...(profile.fittedAt !== (step.before?.fittedAt ?? '')
+    ...(step.before !== undefined && profile.fittedAt !== (step.before?.fittedAt ?? '')
       ? step.before ?? { style: null, fittedOn: 0, fittedAt: '', errorBefore: null, errorAfter: null }
       : {}),
   }))
@@ -340,7 +342,8 @@ export type InkStyleFitProgress = { step: number; steps: number }
 export const fitInkPersonalStyle = (onProgress?: (progress: InkStyleFitProgress) => void) => {
   fitting ??= (async () => {
     const manifest = await inkRecognitionManifest()
-    const samples = (await listInkLineSamples()).slice(-(MAX_STYLE_FIT_LINES + MAX_STYLE_FIT_LINES / 3))
+    const stored = await listInkLineSamples()
+    const samples = stored.slice(-(MAX_STYLE_FIT_LINES + MAX_STYLE_FIT_LINES / 3))
     if (samples.length < MIN_STYLE_LINES) {
       throw new Error(`Für die persönliche Anpassung braucht es mindestens ${MIN_STYLE_LINES} bestätigte Zeilen.`)
     }
@@ -385,7 +388,7 @@ export const fitInkPersonalStyle = (onProgress?: (progress: InkStyleFitProgress)
       ...current,
       modelVersion: manifest.version,
       style: accepted ? best : null,
-      fittedOn: samples.length,
+      fittedOn: stored.length,
       fittedAt: new Date().toISOString(),
       errorBefore,
       errorAfter: accepted ? errorAfter : errorBefore,

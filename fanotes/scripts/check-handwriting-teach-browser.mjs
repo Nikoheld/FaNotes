@@ -64,11 +64,11 @@ try {
   }
   const teach = async () => {
     await page.getByRole('button', { name: 'Beibringen', exact: true }).click()
-    await page.waitForFunction(() => /Gemerkt|gemerkt|anderen Text|is-error/u.test(document.querySelector('.hand-teach-outcome').innerHTML))
+    await page.waitForFunction(() => /Gemerkt|gemerkt|anderen Text|Es fehlt|is-error/u.test(document.querySelector('.hand-teach-outcome').innerHTML))
   }
   const undo = async () => {
     await page.getByRole('button', { name: 'Letzte Zeile zurücknehmen' }).click()
-    await page.getByText('Zurückgenommen.').waitFor()
+    await page.getByText('Zurückgenommen:').waitFor()
   }
   /** Everything taught: the lines as stored, and the profile (the order of the words carries no meaning). */
   const state = () => page.evaluate(async () => {
@@ -121,6 +121,31 @@ try {
   assert.deepEqual(await state(), before, 'nothing is learned from another text')
   await page.getByRole('button', { name: 'Neu schreiben' }).click()
 
+  // A half line is not learned as the whole one; the screen says what is missing, and the ink stays to go on.
+  await write(first.split(' ').slice(0, 3).join(' '), 1)
+  await teach()
+  assert.match(await page.locator('.hand-teach-outcome').innerText(), /Es fehlt:.*bequem/u)
+  assert.deepEqual(await state(), before, 'nothing is learned from a half line')
+  await shot('teach-part-light')
+  await page.getByRole('button', { name: 'Weiterschreiben' }).click()
+  assert.equal(await page.getByRole('button', { name: 'Schreibfläche leeren' }).isEnabled(), true, 'the ink is still there')
+  await page.getByRole('button', { name: 'Schreibfläche leeren' }).click()
+
+  // After a restart the newest line can still be taken back completely, one after the other.
+  await write(first, 1)
+  await teach()
+  const one = await state()
+  await write(await prompt(), 3)
+  await teach()
+  assert.equal((await state()).lines.length, 3)
+  await open('light')
+  await undo()
+  assert.deepEqual(await state(), one, 'the newest line is gone, with its words')
+  await open('light')
+  await undo()
+  assert.deepEqual(await state(), before, 'and the one before it')
+  assert.equal(await page.getByRole('button', { name: 'Letzte Zeile zurücknehmen' }).count(), 0, 'a converted line is not a taught line')
+
   // With twelve lines the benefit is measured on held-out lines; the writing does not wait for it.
   const prompts = await page.evaluate(async () => (await import('/src/lib/inkTeachPrompts.ts')).INK_TEACH_PROMPTS.de)
   await taught(prompts.slice(1, 11), 'prompt')
@@ -151,6 +176,23 @@ try {
   await page.getByRole('switch').click()
   await page.waitForFunction(() => document.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true')
   assert.deepEqual(await state(), eleven)
+
+  // With many lines a fit uses the newest ones but counts all: the next line does not start another.
+  const due = await page.evaluate(async () => {
+    const { personal, store } = window.__teach
+    const [line] = await store.listInkLineSamples()
+    const add = (count, name) => store.putInkLineSamples(Array.from({ length: count }, (_, at) => ({ ...line, id: `many-${name}-${at}`, createdAt: `2020-01-01T00:00:${String(at).padStart(2, '0')}.000Z` })))
+    await add(37, 'a')
+    await personal.fitInkPersonalStyle()
+    const { fittedOn } = await store.getInkPersonalProfile()
+    const after = [await personal.inkStyleFitDue()]
+    await add(1, 'b')
+    after.push(await personal.inkStyleFitDue())
+    await add(8, 'c')
+    after.push(await personal.inkStyleFitDue())
+    return { fittedOn, after }
+  })
+  assert.deepEqual(due, { fittedOn: 48, after: [false, false, true] })
 
   await open('dark')
   await write(await prompt(), 1)

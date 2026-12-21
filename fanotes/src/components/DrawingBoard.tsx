@@ -177,7 +177,7 @@ import type { InkInclude, InkRecognitionResult } from '../lib/inkRecognition'
 import { ConversionTokenStrip } from './ConversionTokenStrip'
 import { createRecognitionGate, RecognitionCancelled } from '../lib/recognitionGate'
 import { correctInkToken, inkRecognitionTokens, inkTokensText, isInkLabelId, isInkToken } from '../lib/inkTokens'
-import { placePickedCharacter } from '../lib/pickedCharacter'
+import { pickedCardTexts, placePickedCharacter } from '../lib/pickedCharacter'
 
 /** Recognition test mode: set `localStorage.fanotesInkDebug = '1'` to log per-line diagnostics. */
 const inkRecognitionDebugEnabled = () => {
@@ -11492,7 +11492,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     /** Changes the picked character in the text on the card; what the user typed or read too stays. */
     const place = (before: string, after: string) => {
       const text = placePickedCharacter(before, after, correctionRef.current)
-      if (text === null) setNotice({ kind: 'info', text: 'Diese Stelle hast du selbst geändert. Dein Text bleibt, wie er ist.' })
+      if (text === null) setNotice({ kind: 'info', text: 'Diese Stelle ist in deinem Text nicht mehr eindeutig. Dein Text bleibt, wie er ist.' })
       else setCorrection(text)
       return text !== null
     }
@@ -11522,11 +11522,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       context: undefined,
     } : token)
     const correctedToSingleTextLetter = mode === 'auto' && correctedToText && next.filter((token) => !token.isLayout).length === 1
-    const format = correctedToSingleTextLetter || activeMode !== 'math' ? sentence : (list: RecognitionToken[]) => (
+    const latex = (list: RecognitionToken[]) => (
       recognitionEngine?.recognizedLatex(list, activeResources?.layoutExamples ?? [])
         ?? list.filter((token) => !token.isLayout).map((token) => token.latex || token.char).join('')
     )
-    if (!place(format(tokens), format(next))) return
+    const card = pickedCardTexts(tokens, next, { math: activeMode === 'math', becomesText: correctedToSingleTextLetter }, { latex, sentence })
+    if (!place(card.before, card.after)) return
     setTokens(next)
     if (correctedToSingleTextLetter) {
       setRecognizedMode('text')
@@ -11661,8 +11662,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const loaded = await loadRecognitionResources(true)
       resourcesRef.current = loaded
       setResources(loaded)
-      setTokens([])
-      setCorrection('')
       onTrainingChanged?.(loaded.sampleCount)
       setNotice({ kind: 'success', text: 'Lokales Handschrift-Training wurde vollständig zurückgesetzt.' })
     } catch (error) {

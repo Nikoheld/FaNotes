@@ -14,14 +14,15 @@ const EMPTY: CanvasState = { hasInk: false, canUndo: false, canRedo: false, poin
 type Outcome =
   | { kind: 'learned'; read: string; correct: boolean }
   | { kind: 'other-text'; read: string }
-  | { kind: 'undone' }
+  | { kind: 'part'; missing: string }
+  | { kind: 'undone'; text: string }
   | { kind: 'error'; text: string }
 
 const percent = (value: number) => `${value.toFixed(1)} %`
 
 /**
  * Teaching by writing lines. One line at a time: FaNotes shows a text, reads what was written, and learns it. Every line can
- * be taken back, one after the other; what was taught earlier stays.
+ * be taken back, newest first, also after a restart; everything else stays.
  */
 export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguage: InkLanguage; themeKey: string }) {
   const canvas = useRef<DrawingCanvasHandle>(null)
@@ -30,7 +31,7 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
   const [language, setLanguage] = useState<InkLanguage>(initialLanguage)
   const [position, setPosition] = useState<Record<InkLanguage, number>>({ de: 0, en: 0 })
   const [summary, setSummary] = useState<InkPersonalizationSummary | null>(null)
-  const [steps, setSteps] = useState<InkTeachingStep[]>([])
+  const [last, setLast] = useState<InkTeachingStep | null>(null)
   const [busy, setBusy] = useState<'teach' | 'undo' | 'switch' | null>(null)
   const [fitting, setFitting] = useState(false)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
@@ -40,9 +41,12 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
   const prompt = prompts[position[language] % prompts.length]
 
   const refresh = useCallback(async () => {
-    const { inkPersonalizationSummary } = await import('../lib/inkPersonalization')
-    const next = await inkPersonalizationSummary()
-    if (alive.current) setSummary(next)
+    const [{ inkPersonalizationSummary }, { lastInkTeaching }] = await Promise.all([import('../lib/inkPersonalization'), import('../lib/inkTeaching')])
+    const [next, newest] = await Promise.all([inkPersonalizationSummary(), lastInkTeaching()])
+    if (alive.current) {
+      setSummary(next)
+      setLast(newest)
+    }
     return next
   }, [])
 
@@ -101,13 +105,17 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
     ])
     await activateInkPersonalization(language).catch(() => null)
     const read = (await recognizeInk(written, language, WIDTH, HEIGHT)).text.replace(/\s+/gu, ' ').trim()
+    const missing = anyway ? [] : teaching.missingWords(prompt, read)
+    if (missing.length) {
+      setOutcome({ kind: 'part', missing: missing.join(' ') })
+      return
+    }
     if (!anyway && teaching.looksLikeAnotherText(prompt, read)) {
       setOutcome({ kind: 'other-text', read })
       return
     }
-    const step = await teaching.teachInkLine(prompt, language, written, WIDTH, HEIGHT)
+    await teaching.teachInkLine(prompt, language, written, WIDTH, HEIGHT)
     if (!alive.current) return
-    setSteps((current) => [...current, step])
     setOutcome({ kind: 'learned', read, correct: normalizeInkText(read) === normalizeInkText(prompt) })
     next()
     await refresh()
@@ -116,17 +124,16 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
   })
 
   const undo = () => run('undo', async () => {
-    const step = steps.at(-1)
+    const { lastInkTeaching, undoInkTeaching } = await import('../lib/inkTeaching')
+    const step = await lastInkTeaching()
     if (!step) return
-    const { undoInkTeaching } = await import('../lib/inkTeaching')
     await undoInkTeaching(step)
     if (!alive.current) return
-    setSteps((current) => current.slice(0, -1))
     const index = INK_TEACH_PROMPTS[step.language].indexOf(step.text)
     setLanguage(step.language)
     if (index >= 0) setPosition((current) => ({ ...current, [step.language]: index }))
     clear()
-    setOutcome({ kind: 'undone' })
+    setOutcome({ kind: 'undone', text: step.text })
     await refresh()
   })
 
@@ -187,10 +194,15 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
               <button type="button" className="settings-inline-button" onClick={() => { clear(); setOutcome(null) }}>Neu schreiben</button>
               <button type="button" className="settings-inline-button" onClick={() => void teach(true)}>Trotzdem beibringen</button>
             </>
-              : outcome?.kind === 'undone' ? <span>Zurückgenommen.</span>
+              : outcome?.kind === 'part' ? <>
+                <span><span>Die Zeile ist noch nicht ganz da. Es fehlt:</span> <q data-i18n-ignore="">{outcome.missing}</q></span>
+                <button type="button" className="settings-inline-button" onClick={() => setOutcome(null)}>Weiterschreiben</button>
+                <button type="button" className="settings-inline-button" onClick={() => void teach(true)}>Trotzdem beibringen</button>
+              </>
+              : outcome?.kind === 'undone' ? <span><span>Zurückgenommen:</span> <q data-i18n-ignore="">{outcome.text}</q></span>
                 : outcome?.kind === 'error' ? <span className="is-error">{outcome.text}</span> : null}
-        {steps.length > 0 && outcome?.kind !== 'other-text' && (
-          <button type="button" className="settings-inline-button" disabled={busy !== null} onClick={() => void undo()}><Undo2 size={14} /> Letzte Zeile zurücknehmen</button>
+        {last && outcome?.kind !== 'other-text' && outcome?.kind !== 'part' && (
+          <button type="button" className="settings-inline-button" disabled={busy !== null} title={last.text} onClick={() => void undo()}><Undo2 size={14} /> Letzte Zeile zurücknehmen</button>
         )}
       </div>
 
