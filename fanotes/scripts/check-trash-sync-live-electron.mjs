@@ -190,7 +190,7 @@ try {
   ok('placeholder: no delete is recorded for the server', !pendingDeletes(profileA).some((entry) => entry.includes('Fern')), pendingDeletes(profileA).join(','))
   await rounds(a.page, b.page)
   ok('placeholder: B still has the note', has(path.join(profileB.vault, 'Extern'), 'Fern'), names(path.join(profileB.vault, 'Extern')).join(','))
-  fs.rmdirSync(external)
+  fs.rmSync(external, { recursive: true, force: true })
   fs.renameSync(away, external)
   await rounds(a.page, b.page)
   ok('placeholder: the drive is back with the note, B still has it', has(external, 'Fern') && has(path.join(profileB.vault, 'Extern'), 'Fern'))
