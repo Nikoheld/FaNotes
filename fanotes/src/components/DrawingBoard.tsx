@@ -4032,14 +4032,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (inline && !inputActive) {
-      setConversionOpen(false)
+      // Also ends a running conversion: its result would come back without the selection it belongs to.
+      closeConversion()
       setTextToHandwritingOpen(false)
       setMathSolverSelection(null)
       setMathCorrectionSession(null)
       setMathCorrectorEnabled(false)
       clearRecognitionScope()
     }
-  }, [clearRecognitionScope, inline, inputActive])
+  }, [clearRecognitionScope, closeConversion, inline, inputActive])
 
   const scheduleRedraw = useCallback(() => {
     if (drawFrameRef.current !== null) return
@@ -10347,7 +10348,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           const image = renderEnhancedMathImage(engineStrokes, sourceWidth, sourceHeight)
           if (image) {
             const enhanced = await window.fanotes.recognizeEnhancedMath(image)
-            if (runId !== recognitionRunRef.current) return
             // The independent MathWriting holdout shows a clear gain for
             // fractions, roots, limits, integrals and scripts. Simple linear
             // expressions remain on the existing recognizer: replacing those
@@ -10367,6 +10367,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         } catch {
           // Optional formula model failed; the classic math result stays.
         }
+        if (runId !== recognitionRunRef.current) return
       }
 
       if (include) {
@@ -12591,7 +12592,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.clearTimeout(timer)
       if (idle && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle)
     }
-  }, [closeConversion, inline])
+  }, [inline])
 
   const graphPreview = useMemo(() => {
     try {

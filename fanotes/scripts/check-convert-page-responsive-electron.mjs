@@ -158,6 +158,18 @@ try {
   check('and the ink is unchanged', inkOf() === originalInk)
   if (reopened) await page.locator('.lw-conversion-panel button[aria-label="Konvertierung schließen"]').click()
 
+  // ── 1c. Leaving the pen ends it as well ──
+  await startConversion()
+  for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
+  const beforeLeaving = await progress()
+  await page.keyboard.press('Control+d')
+  await page.waitForFunction(() => !document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+  await sleep(10_000 * slowdown)
+  await page.keyboard.press('Control+d')
+  await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+  await sleep(700)
+  check('no card comes back after typing in between', Boolean(beforeLeaving) && !(await cardShown()), beforeLeaving)
+
   // ── 2. Leaving the note ends the conversion ──
   await startConversion()
   for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)

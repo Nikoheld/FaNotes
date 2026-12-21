@@ -58,6 +58,9 @@ try {
   const again = store.createInkReadings({ directory })
   await again.save(cases.key.expected, '0.2500\tHallo')
   assert.equal((await store.createInkReadings({ directory }).read(strokes)).text, '0.2500\tHallo', 'works again after the folder was deleted')
+  // A failing formula model (an optional download) must not bring a closed card back. Not reachable with test data only.
+  const board = fs.readFileSync(path.join(here, '..', 'src', 'components', 'DrawingBoard.tsx'), 'utf8')
+  assert.match(board, /Optional formula model failed[^\n]*\n\s*\}\n\s*if \(runId !== recognitionRunRef\.current\) return\n/u)
   console.log('ok page reading')
 } finally {
   await server.close()
