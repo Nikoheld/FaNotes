@@ -15,9 +15,12 @@ const val FORM_TAKEN_NOTICE_TEXT = "Form übernommen."
 /** Fill tool results (see `docs/INK_FILL_MARKER_SPEC.md`). */
 const val FILL_OPEN_NOTICE_TEXT = "Diese Fläche ist nicht geschlossen."
 const val FILL_TAP_NOTICE_TEXT = "Tippe in eine geschlossene Fläche."
+/** "Text markieren" in a PDF was switched on. */
+const val PDF_SELECT_NOTICE_TEXT = "Mit dem Stift über den PDF-Text ziehen. Mit dem Finger: lange auf den Text drücken."
 const val INK_TRANSIENT_NOTICE_MS = 4_000L
 
-private val TRANSIENT_NOTICE_TEXT = setOf(SCRIBBLE_ERASE_NOTICE_TEXT, FORM_DETECT_NOTICE_TEXT, FILL_OPEN_NOTICE_TEXT, FILL_TAP_NOTICE_TEXT)
+private val TRANSIENT_NOTICE_TEXT =
+    setOf(SCRIBBLE_ERASE_NOTICE_TEXT, FORM_DETECT_NOTICE_TEXT, FILL_OPEN_NOTICE_TEXT, FILL_TAP_NOTICE_TEXT, PDF_SELECT_NOTICE_TEXT)
 
 data class InkNoticeState(val notice: InkNotice?, val clearAt: Long?)
 

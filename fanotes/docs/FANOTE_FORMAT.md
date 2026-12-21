@@ -583,6 +583,27 @@ At start, and before a session reopens, every session directory is checked:
 5. Dirty, but the pack fails (archive locked or unreadable, disk full): the working copy stays. When its note is
    opened, the working copy is opened as it is (still dirty) instead of a fresh extraction.
 
+**After a power cut** (or a forced restart) the unpacked files are not trusted. They are not synced one by one when a
+note opens, while `session.json` is, so a file can come back empty, short, zeroed in blocks or missing. Before step 1,
+every entry that is not the one the note was opened with is judged. `session.json` lists the files as they were unpacked
+(`unpacked`: size, time, inode). The app drops that stamp itself, after a save is synced and before a file is removed, so
+only a file that still has it can be damaged: when it holds nothing the original does not hold, it is taken from the
+archive again. Every other entry is an edit,
+whatever it looks like (a picture with blocks of zeros, text cut short by an undo, statistics the last pack did not
+write), and is kept and packed. An
+unpacked file with content that neither a save nor a power cut explains goes into a conflict copy and the archive is not
+touched. When the note itself is gone too, the working copy stays.
+
+A `session.json` of the desktop versions up to 2026.12.2-beta.4 has no `unpacked`, only `fileState`, which holds saved files too.
+From such a record a file only counts as damaged when no save can have left it so: it is shorter than recorded though its inode
+and time are the recorded ones, or it has blocks of zeros and its time lies within the unpacking (between the birth of `entries/`
+and `openedAt`), and in both cases the rest equals the original. A missing file counts as removed, except the one entry
+the kind cannot do without (`document.pdf` of a PDF note).
+
+**Killed while the archive is written.** Before the archive is replaced, `session.json` names it (`pending`: its hash, the
+hashes of its entries, and which entries came from the other side). An archive with that hash at the next start is our own,
+not a change from elsewhere, and becomes the merge base.
+
 Recovery of a directory runs under the archive's lock, so a note opened while the start-up recovery runs waits for
 it instead of recovering it a second time. Working copies are kept per vault path; when a vault was moved or
 renamed, recovery also looks at the other vault work folders: a working copy whose old vault root no longer exists

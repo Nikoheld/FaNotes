@@ -137,6 +137,8 @@ class WorkspaceNavTest {
             breadcrumbsFor("Math/Algebra/Sets.md"),
         )
         assertEquals(listOf(Breadcrumb("Welcome", "Welcome.md", true)), breadcrumbsFor("Welcome.md"))
+        assertEquals(listOf(Breadcrumb("Aufgaben", "Aufgaben.fanote", true)), breadcrumbsFor("Aufgaben.fanote"))
+        assertEquals("Aufgaben", switcherNoteFor("Inbox/Aufgaben.fanote").title)
     }
 
     @Test
