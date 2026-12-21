@@ -298,7 +298,8 @@ export const unwrapShareKey = async (wrap: ShareKeyWrap, privateKey: CryptoKey):
 /** Data and id keys of one share, derived from its share key. */
 export const deriveShareKeys = async (shareKey: Uint8Array): Promise<SyncKeys> => deriveSyncKeys(await importVaultSecret(shareKey))
 
-export type ShareTitle = { name: string; kind: 'note' | 'folder'; rootPath: string }
+/** `archivePath`: the .fanote archive that holds the note (a converted note has no `rootPath` file on disk). */
+export type ShareTitle = { name: string; kind: 'note' | 'folder'; rootPath: string; archivePath?: string }
 
 export const encryptShareTitle = async (keys: SyncKeys, title: ShareTitle): Promise<{ iv: string; data: string }> => {
   const blob = await encryptBytes(keys, 'title', new TextEncoder().encode(JSON.stringify(title)))
@@ -309,7 +310,7 @@ export const decryptShareTitle = async (keys: SyncKeys, enc: { iv: string; data:
   const blob = new Uint8Array([...fromBase64(enc.iv), ...fromBase64(enc.data)])
   const parsed = JSON.parse(new TextDecoder().decode(await decryptBytes(keys, 'title', blob))) as Partial<ShareTitle>
   if (typeof parsed.name !== 'string' || (parsed.kind !== 'note' && parsed.kind !== 'folder')) throw new Error('Der Titel der Freigabe ist unvollständig.')
-  return { name: parsed.name, kind: parsed.kind, rootPath: typeof parsed.rootPath === 'string' ? parsed.rootPath : '' }
+  return { name: parsed.name, kind: parsed.kind, rootPath: typeof parsed.rootPath === 'string' ? parsed.rootPath : '', ...(typeof parsed.archivePath === 'string' && parsed.archivePath ? { archivePath: parsed.archivePath } : {}) }
 }
 
 /** A short fingerprint of a public key, shown so two people can compare it out of band. */

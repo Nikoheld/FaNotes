@@ -243,6 +243,10 @@ test('the watching fetch hands back the same response and sends nothing of its o
   await assert.rejects(failing.fetch('https://x', {}), /offline/u)
 })
 
+// Records carry time stamps, and assertNoPersonalData searches the whole record: on the real clock a stamp such as
+// `08:00:00.756Z` looks like a surviving AHV number. Tests that check whole records use this clock.
+const fixedNow = () => new Date('2026-12-10T08:00:00.000Z')
+
 const withRoot = async (run) => {
   const root = await mkdtemp(join(tmpdir(), 'schulnetz-capture-'))
   try { return await run(root) } finally { await rm(root, { recursive: true, force: true }) }
@@ -304,7 +308,7 @@ test('FANOTES_SCHULNETZ_CAPTURE=0 turns it off: the original fetch, no files', a
 
 test('reads keep problem pages, suspiciously empty parses and parse failures, and pass results and errors through', async () => {
   await withRoot(async (root) => {
-    const capture = createPageCapture({ root, env: {} })
+    const capture = createPageCapture({ root, env: {}, now: fixedNow })
     const school = 'https://www.schulnetz-ag.ch/aksa'
     const pages = {
       maintenance: '<html><body><h1>Wartungsarbeiten</h1><p>Bitte später wieder versuchen. Leonie Beispielhaft</p></body></html>',
@@ -430,7 +434,7 @@ const pollTwice = async (pageCapture) => {
 
 test('the poller sends exactly the same requests with capture on, off or broken, and keeps the maintenance page shape', async () => {
   let enabled
-  const on = await pollTwice((root) => { enabled = createPageCapture({ root, env: {} }); return enabled })
+  const on = await pollTwice((root) => { enabled = createPageCapture({ root, env: {}, now: fixedNow }); return enabled })
   const off = await pollTwice((root) => createPageCapture({ root, env: { FANOTES_SCHULNETZ_CAPTURE: '0' } }))
   // A file where the capture directory should be: every store fails.
   const broken = await pollTwice((root) => {

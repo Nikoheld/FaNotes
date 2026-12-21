@@ -172,9 +172,31 @@ const useStep = async (cycle) => {
 }
 
 // --- .fanote: the conversion at start (FANOTES_STALLS_FANOTE=1) ----------------
-const legacyFiles = () => fs.readdirSync(vault, { recursive: true }).map(String).filter((file) => !file.split(path.sep).some((part) => part.startsWith('.')) && /\.(?:md|famd)$/u.test(file))
+// The vault's files below the visible folders. Never into `.fanotes` (or any dot folder): the importer empties
+// `.fanotes/legacy-backup/<id>/.leaving` while this lists, and a folder that vanishes meanwhile means "look again".
+const listVault = () => {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      const found = []
+      const walk = (relative) => {
+        for (const entry of fs.readdirSync(path.join(vault, relative), { withFileTypes: true })) {
+          if (entry.name.startsWith('.')) continue
+          const next = relative ? path.join(relative, entry.name) : entry.name
+          if (entry.isDirectory()) walk(next)
+          else found.push(next)
+        }
+      }
+      walk('')
+      return found
+    } catch (error) {
+      if (error?.code !== 'ENOENT' || attempt === 4) throw error
+    }
+  }
+  return []
+}
+const legacyFiles = () => listVault().filter((file) => /\.(?:md|famd)$/u.test(file))
 const legacyLeft = () => legacyFiles().length
-const archives = () => fs.readdirSync(vault, { recursive: true }).map(String).filter((file) => file.endsWith('.fanote')).length
+const archives = () => listVault().filter((file) => file.endsWith('.fanote')).length
 let conversion = null
 if (FANOTE) {
   const legacyBefore = legacyLeft()
