@@ -1814,6 +1814,9 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .unified-paper.has-worksheet > .editor-pane { min-height: 0; }
 .unified-paper.has-worksheet .markdown-editor, .unified-paper.has-worksheet .markdown-editor .cm-editor, .unified-paper.has-worksheet .markdown-editor .cm-scroller { min-height: 0; }
 .unified-paper.has-worksheet .markdown-editor .cm-content { min-height: 0; padding-bottom: 34px; }
+/* CodeMirror writes the text's height on its gutter. Measured before `has-worksheet` came, it still held the writing room
+   (144px) and kept the blocks below the text 110px too low, beside their ink, until the first scroll or click. */
+.unified-paper.has-worksheet .markdown-editor .cm-gutters { min-height: 0 !important; }
 .unified-paper.is-pdf-note {
   min-height: calc(100% - 48px);
   padding: 18px 0 36px;
