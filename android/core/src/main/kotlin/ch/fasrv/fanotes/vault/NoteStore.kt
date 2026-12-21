@@ -1268,9 +1268,9 @@ class NoteStore(
             return item
         } catch (failure: Throwable) {
             for ((from, to) in moved.asReversed()) runCatching { if (io.exists(to) && !io.exists(from)) io.move(to, from) }
-            val prefix = "$bundle/"
-            val left = runCatching { io.walkFiles().any { it.path.startsWith(prefix) && it.path != prefix + TRASH_META } }.getOrDefault(true)
-            if (!left) runCatching { io.delete(bundle) } else runCatching { addToTrashIndex(io, item) }
+            // Folders made only for the move go; a moved folder that could not go back stays, even when empty (its name is all there is).
+            runCatching { pruneEmptyBundleFolders(io, bundle, moved.map { it.second }.filter { io.exists(it) }.toSet()) }
+            if (!bundleHolds(io, bundle)) runCatching { io.delete(bundle) } else runCatching { addToTrashIndex(io, item) }
             throw failure
         }
     }
@@ -1283,23 +1283,40 @@ class NoteStore(
         val item = items.find { it.id == id } ?: throw IllegalArgumentException("Der Eintrag ist nicht mehr im Papierkorb.")
         val bundle = trashBundle(id)
         val files = io.walkFiles().map { it.path }.filter { it.startsWith("$bundle/") }.map { it.removePrefix("$bundle/") }.filter { it != TRASH_META }.sorted()
-        val restored = restoredVaultPath(item.path, item.folder) { io.exists(it) }
+        // An interrupted restore goes on where it was going: a new name would split the note (its text under one name, its
+        // handwriting under another, both pointing at one ink asset). The target is written before the first move.
+        val resume = readTrashRestoreTarget(io, id)
+        val restored = resume ?: restoredVaultPath(item.path, item.folder) { io.exists(it) }
+        if (resume == null) writeTrashMeta(io, item, restored)
+        var leftBehind = false
         if (files.isEmpty()) {
-            if (!item.folder) throw IllegalArgumentException("Der Papierkorb-Eintrag ist leer.")
-            io.mkdir(restored)
+            if (!item.folder && resume == null) throw IllegalArgumentException("Der Papierkorb-Eintrag ist leer.")
+            if (item.folder) io.mkdir(restored)
         } else {
             for (file in files) {
                 val side = file.startsWith("$PDF_SIDE_ROOT/")
                 // The side pages restore beside the restored name (`Name 2` when the name was taken).
                 val dest = if (side) "$PDF_SIDE_ROOT/" + remapRestoredFile(item.path, restored, file.removePrefix("$PDF_SIDE_ROOT/")) else remapRestoredFile(item.path, restored, file)
-                if (side && io.exists(dest)) continue
+                val source = "$bundle/$file"
+                if (io.exists(dest)) {
+                    // Something is there already: the same bytes mean it is restored; anything else stays in the trash, never deleted.
+                    val same = runCatching { io.read(source)?.contentEquals(io.read(dest)) == true }.getOrDefault(false)
+                    if (same) io.delete(source) else leftBehind = true
+                    continue
+                }
                 val parent = dest.substringBeforeLast('/', "")
                 if (parent.isNotEmpty()) io.mkdir(parent)
-                io.move("$bundle/$file", dest)
+                io.move(source, dest)
             }
         }
+        if (leftBehind) {
+            // The rest keeps its place in the trash (listed again); a later restore picks a name of its own.
+            writeTrashMeta(io, item, null)
+            addToTrashIndex(io, item)
+            return restored
+        }
         if (io.exists(bundle)) io.delete(bundle)
-        writeTrashIndex(io, items.filter { it.id != id })
+        writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
         return restored
     }
 

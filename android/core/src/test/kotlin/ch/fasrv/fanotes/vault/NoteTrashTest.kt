@@ -299,6 +299,71 @@ class NoteTrashTest {
         assertTrue(next.listTrash().isEmpty())
     }
 
+    @Test
+    fun anInterruptedRestoreGoesOnWhereItWasGoing() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-resume"))
+        val plain = NoteStore(directory)
+        val path = noteWithInk(plain, "Algebra")
+        directory.write("Algebra.famd", "ink".encodeToByteArray())
+        val item = plain.trashEntry(path, "res-1", "2026-12-21T10:00:00.000Z")
+        var moves = 0
+        // The restore dies after its first move (the process is killed).
+        val dying = object : VaultIo by directory {
+            override fun move(from: String, to: String) {
+                if (moves++ >= 1) throw java.io.IOException("Test: killed")
+                directory.move(from, to)
+            }
+        }
+        assertFailsWith<java.io.IOException> { NoteStore(dying).restoreTrash("res-1") }
+        val restored = NoteStore(directory).restoreTrash("res-1")
+        assertEquals(item.path, restored, "the restore resumes under its own name, not as a second note")
+        assertFalse(directory.walkFiles().any { it.path.contains("Algebra 2") }, "no split note")
+        assertTrue(directory.exists("Algebra.md") && directory.exists("Algebra.famd"))
+        assertTrue(NoteStore(directory).listTrash().isEmpty())
+    }
+
+    @Test
+    fun anEmptyFolderThatCannotGoBackStaysInTheTrash() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-empty"))
+        val plain = NoteStore(directory)
+        plain.createFolder("", "Leer")
+        var moves = 0
+        val failing = object : VaultIo by directory {
+            override fun write(path: String, bytes: ByteArray) {
+                if (path == TRASH_INDEX) throw java.io.IOException("Test: killed before the index")
+                directory.write(path, bytes)
+            }
+            override fun move(from: String, to: String) {
+                if (moves++ >= 1) throw java.io.IOException("Test: provider gone")
+                directory.move(from, to)
+            }
+        }
+        assertFailsWith<java.io.IOException> { NoteStore(failing).trashEntry("Leer", "empty-1", "2026-12-21T10:00:00.000Z") }
+        val next = NoteStore(directory)
+        assertEquals(listOf("empty-1"), next.listTrash().map { it.id }, "the folder is still listed in the trash")
+        assertEquals("Leer", next.restoreTrash("empty-1"))
+        assertTrue(directory.exists("Leer"))
+    }
+
+    @Test
+    fun aPdfSidePageIsNeverDroppedWhenItsPlaceIsTaken() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-side"))
+        val store = NoteStore(directory)
+        val side = ".fanotes/pdf-side/Math/Doc.pdf.famd"
+        directory.mkdir("Math")
+        directory.write("Math/Doc.pdf", "%PDF-1.4".encodeToByteArray())
+        directory.mkdir(".fanotes/pdf-side/Math")
+        directory.write(side, "OLD-MARKS".encodeToByteArray())
+        store.trashEntry("Math/Doc.pdf", "side-1", "2026-12-21T10:00:00.000Z")
+        // Something else wrote a side page of the same name meanwhile.
+        directory.mkdir(".fanotes/pdf-side/Math")
+        directory.write(side, "OTHER".encodeToByteArray())
+        store.restoreTrash("side-1")
+        assertEquals("OTHER", directory.read(side)!!.decodeToString(), "what is there is not overwritten")
+        assertEquals(listOf("side-1"), store.listTrash().map { it.id }, "the page that could not be restored stays in the trash")
+        assertEquals("OLD-MARKS", directory.read(".fanotes/trash/side-1/$side")!!.decodeToString())
+    }
+
     private fun vault(name: String): Pair<DirectoryVault, NoteStore> {
         val directory = DirectoryVault(Files.createTempDirectory(name))
         return directory to NoteStore(directory)

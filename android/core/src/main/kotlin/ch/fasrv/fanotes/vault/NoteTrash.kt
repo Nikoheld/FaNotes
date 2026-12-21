@@ -237,8 +237,9 @@ fun trashVaultFile(io: VaultIo, path: String, id: String, now: String): TrashIte
 /** Written into a bundle before anything moves in, so a bundle can always be listed again, whatever happened to the index. */
 const val TRASH_META = ".trash-item.json"
 
-fun writeTrashMeta(io: VaultIo, item: TrashItem) {
+fun writeTrashMeta(io: VaultIo, item: TrashItem, restoreTo: String? = null) {
     val obj = JsonValue.Obj().apply {
+        if (restoreTo != null) put("restoreTo", jsonString(restoreTo))
         put("id", jsonString(item.id))
         put("path", jsonString(item.path))
         put("folder", jsonBool(item.folder))
@@ -246,6 +247,26 @@ fun writeTrashMeta(io: VaultIo, item: TrashItem) {
         put("name", jsonString(item.name))
     }
     io.write("${trashBundle(item.id)}/$TRASH_META", obj.stringify().encodeToByteArray())
+}
+
+/** Where an interrupted restore of this bundle was going (written before its first move), so it resumes there and not under a new name. */
+internal fun readTrashRestoreTarget(io: VaultIo, id: String): String? {
+    val raw = runCatching { io.read("${trashBundle(id)}/$TRASH_META")?.decodeToString() }.getOrNull() ?: return null
+    val obj = runCatching { parseJson(raw) as? JsonValue.Obj }.getOrNull() ?: return null
+    return obj.string("restoreTo")?.replace('\\', '/')?.trim('/')?.takeIf { it.isNotEmpty() }
+}
+
+/** True when the bundle holds anything but its record: a file or a (also empty) folder. Unknown counts as holding. */
+internal fun bundleHolds(io: VaultIo, bundle: String): Boolean =
+    runCatching { io.list(bundle).any { it.path.substringAfterLast('/') != TRASH_META } }.getOrDefault(true)
+
+/** Deletes folders of the bundle that hold nothing, except those in [keep] (a moved, perhaps empty, folder). */
+internal fun pruneEmptyBundleFolders(io: VaultIo, dir: String, keep: Set<String>) {
+    for (child in runCatching { io.list(dir) }.getOrDefault(emptyList())) {
+        if (!child.directory || child.path in keep) continue
+        pruneEmptyBundleFolders(io, child.path, keep)
+        if (runCatching { io.list(child.path).isEmpty() }.getOrDefault(false)) runCatching { io.delete(child.path) }
+    }
 }
 
 private fun readTrashMeta(io: VaultIo, id: String): TrashItem? {
@@ -268,10 +289,8 @@ fun readTrashItems(io: VaultIo): List<TrashItem> {
         .map { it.path.substringAfterLast('/') }
         .filter { it !in known && TRASH_ID.matches(it) }
     if (bundles.isEmpty()) return indexed
-    val files = runCatching { io.walkFiles().map { it.path } }.getOrNull() ?: return indexed
     val found = bundles.mapNotNull { id ->
-        val prefix = "${trashBundle(id)}/"
-        if (files.none { it.startsWith(prefix) && it != prefix + TRASH_META }) return@mapNotNull null
+        if (!bundleHolds(io, trashBundle(id))) return@mapNotNull null
         readTrashMeta(io, id)
     }
     if (found.isEmpty()) return indexed

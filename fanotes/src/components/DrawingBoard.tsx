@@ -64,6 +64,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useToolbarSurface } from '../lib/toolbar/layout'
+import { ConversionLeftOut, type ConversionExtras } from './ConversionLeftOut'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
 import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
@@ -172,7 +173,7 @@ import {
 } from '../lib/recognitionModeSelection'
 import type { MathSolverAction, MathSolverResult } from '../lib/mathSolver'
 import { polishRecognizedText } from '../lib/recognitionPolish'
-import type { InkRecognitionResult } from '../lib/inkRecognition'
+import type { InkInclude, InkRecognitionResult } from '../lib/inkRecognition'
 import { ConversionTokenStrip } from './ConversionTokenStrip'
 import { createRecognitionGate, RecognitionCancelled } from '../lib/recognitionGate'
 import { correctInkToken, inkRecognitionTokens, isInkLabelId, isInkToken } from '../lib/inkTokens'
@@ -1133,6 +1134,10 @@ export type DrawingBoardHandle = {
   finishCanvasExport: () => void
   /** Lowest written stroke, in paper widths from the top of the sheet; 0 when there is no ink. */
   inkBottom: () => number
+  /** How many steps the board can take back and bring back; null while its page is still loading. */
+  historyDepth: () => { undo: number; redo: number } | null
+  /** Px of the sheet that the page as it is stored covers now; null while it is still loading. */
+  storedPageHeight: () => number | null
 }
 
 /** See `DrawingBoardProps.foreignErase`. Points and radius are client pixels. */
@@ -1206,6 +1211,8 @@ export type DrawingBoardProps = {
    * eraser takes them off too, and one undo step brings back both.
    */
   foreignErase?: ForeignEraseHost
+  /** Asked before the board's own undo or redo; true when the step was one of the whole note (an inserted note). */
+  onHistoryStep?: (direction: 'undo' | 'redo') => boolean
   onOpenGlyphenWerk?: () => void
   onClose?: () => void
   pagePaperStyle?: PaperStyle
@@ -1821,6 +1828,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onInkActivity,
   onTrainingChanged,
   foreignErase,
+  onHistoryStep,
   onOpenGlyphenWerk,
   onClose,
   pagePaperStyle,
@@ -2122,6 +2130,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const redoRef = useRef<InkStroke[][]>([])
   const foreignEraseRef = useRef(foreignErase)
   foreignEraseRef.current = foreignErase
+  const onHistoryStepRef = useRef(onHistoryStep)
+  onHistoryStepRef.current = onHistoryStep
   /** Foreign erase step of an undo or redo entry (see ForeignEraseHost). */
   const foreignStepsRef = useRef(new WeakMap<InkStroke[], number>())
   const drawFrameRef = useRef<number | null>(null)
@@ -2345,9 +2355,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [recognizedMode, setRecognizedMode] = useState<RecognitionMode>(
     settings.recognitionMode === 'auto' ? settings.lastRecognitionMode : settings.recognitionMode,
   )
+  const [conversionLeftOut, setConversionLeftOut] = useState<ConversionExtras>({ words: 0, drawing: false, include: {} })
   const [automaticResult, setAutomaticResult] = useState<Pick<AutomaticRecognitionResult, 'confidence' | 'reason' | 'textScore' | 'mathScore'> | null>(null)
   const [tokens, setTokens] = useState<RecognitionToken[]>([])
   const [correction, setCorrection] = useState('')
+  const correctionRef = useRef('')
+  correctionRef.current = correction
   const [wholeFormulaResult, setWholeFormulaResult] = useState(false)
   /** The ink reading behind the current conversion: its lines and strokes become training lines on insert. */
   const inkConversionRef = useRef<{ result: InkRecognitionResult; strokes: Stroke[] } | null>(null)
@@ -9223,6 +9236,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       scheduleRedraw()
       return
     }
+    if (onHistoryStepRef.current?.('undo')) return
     const previous = undoRef.current.pop()
     if (!previous) {
       setNotice({ kind: 'info', text: 'Nichts rückgängig zu machen.' })
@@ -9270,6 +9284,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const redo = useCallback(() => {
     keepBoardFocus()
+    if (onHistoryStepRef.current?.('redo')) return
     const next = redoRef.current.pop()
     if (!next) {
       setNotice({ kind: 'info', text: 'Nichts wiederherzustellen.' })
@@ -10025,8 +10040,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     exportInkDocument,
     exportPdfNoteMarks,
     finishCanvasExport,
+    historyDepth: () => (inkHydratingRef.current || inkLoadPendingRef.current ? null : { undo: undoRef.current.length, redo: redoRef.current.length }),
+    storedPageHeight: () => {
+      const height = resolvePaperElement()?.offsetHeight ?? 0
+      if (inkHydratingRef.current || inkLoadPendingRef.current || !height) return null
+      return height * frameScaleRef.current.y / (baseScaleRef.current.y || 1)
+    },
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
-  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
+  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, resolvePaperElement, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
   // would change the strokes of a gone board and mark its note dirty again.
@@ -10073,6 +10094,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const recognize = useCallback(async (
     requestedMode: RecognitionPreference = mode,
     scopedStrokes?: InkStroke[],
+    include?: InkInclude,
   ) => {
     if (!settings.experimentalHandwritingToText) {
       setNotice({ kind: 'info', text: 'Handschrift zu Text ist experimentell und in den Einstellungen ausgeschaltet.' })
@@ -10215,7 +10237,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
 
-      inkConversionRef.current = null
+      // Reading left-out ink too adds to a conversion the user may have corrected already.
+      const shown = include ? inkConversionRef.current : null
+      // Stored only together with the text on the card: a run that fails or is cancelled leaves both as they were.
+      let read = shown
       if (requestedMode !== 'math' && !qwenVisionUsed) {
         try {
           const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([
@@ -10233,6 +10258,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               cooperative: true,
               isCancelled: runCancelled,
               onProgress: reportProgress,
+              include,
               // Leave cores for the pen, the painting and the rest of the machine.
               threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
             },
@@ -10252,7 +10278,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             recognized = inkRecognitionTokens(ink)
             resolvedMode = 'text'
             value = ink.text
-            inkConversionRef.current = { result: ink, strokes: engineStrokes }
+            read = { result: ink, strokes: engineStrokes }
             if (automaticDetection) {
               const inkTextScore = 1.1 + ink.confidence / 45 + Math.min(1.4, letters * 0.08)
               automaticDetection = {
@@ -10275,7 +10301,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
       // The line model gave nothing for a text conversion: the glyph recognizer reads the page after all.
-      if (inkFirst && !inkConversionRef.current && !await runClassic()) return
+      if (inkFirst && !read && !await runClassic()) return
 
       if (
         resolvedMode === 'math'
@@ -10310,6 +10336,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
 
+      if (include) {
+        if (!shown || !read || read === shown) { setNotice({ kind: 'error', text: 'Das Ausgelassene konnte nicht gelesen werden.' }); return }
+        const { mergeReading } = await import('../lib/readingMerge')
+        // A pen stroke meanwhile emptied the card: this reading belongs to the page before it.
+        if (runId !== recognitionRunRef.current || !correctionRef.current.trim()) return
+        const merged = mergeReading(shown.result.text, read.result.text, correctionRef.current)
+        if (merged === null) {
+          setNotice({ kind: 'info', text: 'Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.' })
+          return
+        }
+        value = merged
+      }
+      inkConversionRef.current = read
       setAutomaticResult(automaticDetection ? {
         confidence: automaticDetection.confidence,
         reason: automaticDetection.reason,
@@ -10327,6 +10366,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // sequence.
       setTokens(enhancedMathUsed || qwenVisionUsed ? [] : recognized)
       setWholeFormulaResult(enhancedMathUsed)
+      setConversionLeftOut((current) => ({
+        words: include?.words ? current.words : read?.result.leftOut.words.length ?? 0,
+        drawing: include?.drawing ? current.drawing : Boolean(read?.result.leftOut.drawing.length),
+        include: include ?? {},
+      }))
       setCorrection(value)
       setConversionOpen(true)
     } catch (error) {
@@ -11275,6 +11319,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               recognitionLanguage,
               sourceWidth,
               sourceHeight,
+              // Nothing tells the user what a search cannot find, so it finds everything.
+              { readEverything: true },
             )
             const inkModeAssessment = assessNeuralTextModeCandidate(
               ink.text,
@@ -11518,6 +11564,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const cleaned = correction.trim().replace(/^\$+|\$+$/gu, '')
     if (!cleaned) return
     setNotice(null)
+    const inkConversion = inkConversionRef.current // of this text: a run may end while it is inserted
     try {
       const inserted = await onInsertMarkdown(activeMode === 'math' ? `$${cleaned}$` : cleaned)
       if (!inserted) {
@@ -11525,9 +11572,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
 
       const loaded = resourcesRef.current
-      const inkConversion = inkConversionRef.current
       if (inkConversion && activeMode === 'text') {
         inkConversionRef.current = null
+        setConversionLeftOut({ words: 0, drawing: false, include: {} })
         void import('../lib/inkPersonalization').then(({ recordInkConversion }) => recordInkConversion(
           inkConversion.result,
           inkConversion.strokes,
@@ -14211,6 +14258,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
               <ConversionTokenStrip tokens={tokens} onPick={updateToken} />
             </>}
+
+            {!isRecognizing && activeMode === 'text' && correction.trim() && <ConversionLeftOut {...conversionLeftOut} onInclude={(include) => void recognize(mode, recognitionStrokesRef.current ?? strokesRef.current, include)} />}
 
             <label className="lw-correction-field">
               <span>{activeMode === 'math' ? 'LaTeX prüfen oder korrigieren' : 'Text prüfen oder korrigieren'}</span>

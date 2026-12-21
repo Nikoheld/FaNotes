@@ -30,6 +30,10 @@ if (process.env.FANOTES_TEST_TRASH) {
       if (rule.mode === 'half') await realTrash(target)
       // `vanish`: the drive of a linked folder goes away at this moment (rename), and the trash fails.
       if (rule.mode === 'vanish') fs.renameSync(rule.from, rule.to)
+      // `placeholder`: the same, but the mount point stays behind as an empty folder.
+      if (rule.mode === 'placeholder') { fs.renameSync(rule.from, rule.to); fs.mkdirSync(rule.from) }
+      // `kill-after`: the file goes to the trash and the process dies right after it (between the moves of two files).
+      if (rule.mode === 'kill-after') { await realTrash(target); process.kill(process.pid, 'SIGKILL') }
       throw new Error(`Test: the trash refused ${path.basename(String(target))}`)
     }
     return realTrash(target)

@@ -180,6 +180,20 @@ try {
   ok('B: the note is still there after the drive came back', has(path.join(profileB.vault, 'Extern'), 'Fern'))
   await a.page.evaluate(() => window.dispatchEvent(new Event('focus')))
   ok('A: the note is in the sidebar again', await yes(until(async () => (await rowCount(a.page, 'Fern')) > 0, 'Fern row', 20_000)), (await a.page.locator('.file-tree__row').allInnerTexts()).join(' | '))
+
+  step('drive away, mount point stays behind empty')
+  fs.writeFileSync(rule, JSON.stringify({ mode: 'placeholder', match: 'Fern', from: external, to: away }))
+  await trashOne(a.page, 'Fern')
+  await sleep(2500)
+  fs.writeFileSync(rule, '{}')
+  ok('placeholder: no "moved to the trash" is claimed (no undo)', (await a.page.locator('.toast-action', { hasText: 'Rückgängig' }).count()) === 0)
+  ok('placeholder: no delete is recorded for the server', !pendingDeletes(profileA).some((entry) => entry.includes('Fern')), pendingDeletes(profileA).join(','))
+  await rounds(a.page, b.page)
+  ok('placeholder: B still has the note', has(path.join(profileB.vault, 'Extern'), 'Fern'), names(path.join(profileB.vault, 'Extern')).join(','))
+  fs.rmdirSync(external)
+  fs.renameSync(away, external)
+  await rounds(a.page, b.page)
+  ok('placeholder: the drive is back with the note, B still has it', has(external, 'Fern') && has(path.join(profileB.vault, 'Extern'), 'Fern'))
 } catch (error) {
   ok('the run finished without an exception', false, error instanceof Error ? error.stack : String(error))
 } finally {
