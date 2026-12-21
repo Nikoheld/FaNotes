@@ -65,9 +65,11 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
 
     private fun write(note: String, root: File?, files: List<NoteFileChange>, pictures: List<String>) {
         val key = key(note)
+        val torn = files.isNotEmpty() && tornBy(key, files)
         val record = JsonValue.Obj()
         record.put("v", jsonNumber(1.0))
         record.put("note", jsonString(note))
+        if (torn) record.put("torn", jsonString("yes"))
         root?.let { record.put("root", jsonString(it.absolutePath)) }
         record.put("pictures", JsonValue.Arr(pictures.mapTo(mutableListOf()) { jsonString(it) }))
         record.put("files", JsonValue.Arr(files.mapIndexedTo(mutableListOf()) { index, file ->
@@ -81,6 +83,17 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
         }))
         // Last: a record that is there has every copy it names.
         io.write("$key.json", record.stringify().encodeToByteArray())
+    }
+
+    /** The last try of this save failed between its files: what is on the disk now is not what the note was before. */
+    private fun tornBy(key: String, files: List<NoteFileChange>): Boolean {
+        val last = runCatching { parseJson(io.read("$key.json")!!.decodeToString()) as JsonValue.Obj }.getOrNull() ?: return false
+        if (last.string("torn") != null) return true
+        return last.array("files")?.items.orEmpty().any { item ->
+            val file = item as? JsonValue.Obj ?: return@any false
+            val now = files.firstOrNull { it.path == file.string("path") && !it.soft }?.before?.let(::sha256Hex) ?: return@any false
+            now == file.string("after") && now != file.string("before")
+        }
     }
 
     private fun drop(key: String) {
@@ -134,7 +147,7 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
         }
         val deciding = files.filter { !it.soft }
         if (deciding.any { !it.was && !it.done }) return Repaired.NEWER
-        if (deciding.none { it.done && !it.was }) {
+        if (record.string("torn") == null && deciding.none { it.done && !it.was }) {
             // A note that is not here any more was renamed, and the pictures may be shown under its new name.
             if (!(vault.exists(note) || vault.exists(ch.fasrv.fanotes.famd.companionPath(note, ".famd"))) || kept(note)) return Repaired.BEFORE
             for (path in record.array("pictures")?.items.orEmpty()) (path as? JsonValue.Str)?.value?.let { if (vault.exists(it)) vault.delete(it) }

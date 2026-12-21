@@ -133,7 +133,7 @@ class PendingInsertsTest {
             val open = app.store.readNote(path)
             before = open.document
             readInsertSource(app.store, app.vault, "Bio/Zelle.md", path, emptyList()).use { source ->
-                result = insertNote(InsertNote(open.markdown, open.document, open.payload, emptyList()), source.note) { text -> text.split('\n').size * 27.5 }
+                result = insertNote(InsertNote(open.markdown, open.document, open.payload, emptyList()), source.note, { text -> text.split('\n').size * 27.5 })
                 source.writeFiles(app.vault, result.worksheets) { app.pending.expect(path, it) }
             }
             app.pending.expect(path)
@@ -207,6 +207,21 @@ class PendingInsertsTest {
         assertEquals(Repaired.FAILED, App().pending.repair(full).values.single())
         assertEquals(Repaired.COMPLETED, App().pending.repair(DirectoryVault(root.toPath())).values.single())
         assertEquals("neuer Text", File(root, path).readText())
+    }
+
+    @Test
+    fun aSaveThatFailedInTheMiddleAndWasTriedAgainIsCompleted() {
+        val path = "Chemie/Säuren.md"
+        val (text) = torn(path)
+        val ink = "neue Tinte".toByteArray()
+        val app = App()
+        app.pending.expect(path)
+        // The ink is there since the first try; the second is killed before its first file.
+        app.pending.saving(path, null, listOf(NoteFileChange("Chemie/Säuren.famd", ink, "noch neuere Tinte".toByteArray()), NoteFileChange(path, text, "neuer Text".toByteArray())))
+        assertEquals(Repaired.COMPLETED, App().pending.repair(DirectoryVault(root.toPath())).values.single())
+        assertEquals("neuer Text", File(root, path).readText())
+        assertEquals("noch neuere Tinte", File(root, "Chemie/Säuren.famd").readText())
+        assertTrue(File(root, ".fanotes/worksheets/neu.png").exists())
     }
 
     @Test
