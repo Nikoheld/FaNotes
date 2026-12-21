@@ -1,4 +1,4 @@
-import { appendPdfPages, extractPdfPages } from './pdfInsert'
+import { appendPdfPages, extractPdfPages, insertPdfPages, type PdfPagesToInsert } from './pdfInsert'
 import type { PdfInsertJob, PdfInsertJobResult } from './pdfInsertWorker'
 
 let worker: Worker | null = null
@@ -60,3 +60,12 @@ export const appendPagesOffThread = async (target: Uint8Array, source: Uint8Arra
   const { bytes, oldCount } = await appendPdfPages(target, source, pages)
   return { bytes, oldCount }
 }
+
+/** The note's PDF with pages put behind page `after`. Off the main thread; inline when no worker can start. */
+export const insertPagesOffThread = async (target: Uint8Array, insert: PdfPagesToInsert, after: number): Promise<Uint8Array> => {
+  const job = run({ op: 'insert', target, insert, after })
+  return job ? (await job).bytes : insertPdfPages(target, insert, after)
+}
+
+/** Ends running PDF work (a cancelled insertion); the next job starts a new worker. */
+export const cancelPdfInsertJobs = () => { if (pending.size) failAll('Abgebrochen.') }
