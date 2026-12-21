@@ -1256,8 +1256,9 @@ class NoteStore(
                 val assets = referencedAssets(inside)
                 val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
                 if (destParent != bundle) io.mkdir(destParent)
-                io.move(normalized, "$bundle/$normalized")
+                // Recorded before the move: a move that took effect and then reported a failure must still be put back.
                 moved += normalized to "$bundle/$normalized"
+                io.move(normalized, "$bundle/$normalized")
                 moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle, moved)
             } else {
                 val files = noteFiles(normalized)
@@ -1403,8 +1404,8 @@ class NoteStore(
             val dest = "$bundle/$file"
             val parent = dest.substringBeforeLast('/', "")
             if (parent.isNotEmpty()) io.mkdir(parent)
-            io.move(file, dest)
             moved += file to dest
+            io.move(file, dest)
         }
     }
 

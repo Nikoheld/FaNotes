@@ -346,6 +346,21 @@ class NoteTrashTest {
     }
 
     @Test
+    fun aMoveThatTookEffectBeforeItFailedIsPutBackToo() {
+        val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-after"))
+        NoteStore(directory).createFolder("", "Leer")
+        val failing = object : VaultIo by directory {
+            override fun move(from: String, to: String) {
+                directory.move(from, to)
+                if (!from.startsWith(".fanotes/trash/")) throw java.io.IOException("Test: reported a failure after the move")
+            }
+        }
+        assertFailsWith<java.io.IOException> { NoteStore(failing).trashEntry("Leer", "after-1", "2026-12-21T10:00:00.000Z") }
+        assertTrue(directory.exists("Leer"), "the empty folder is back where it was")
+        assertTrue(NoteStore(directory).listTrash().isEmpty())
+    }
+
+    @Test
     fun aPdfSidePageIsNeverDroppedWhenItsPlaceIsTaken() {
         val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-side"))
         val store = NoteStore(directory)
