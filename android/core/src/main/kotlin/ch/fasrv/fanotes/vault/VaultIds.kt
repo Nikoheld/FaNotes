@@ -62,31 +62,38 @@ fun legacySafSyncStateFile(stateDir: File, treeUri: String): File = syncStateFil
  *   (a state held for another account is never adopted: the whole state is left alone).
  * (Desktop-only fields such as pending renames and name twins do not exist in this state.)
  */
-fun adoptLegacySyncState(old: File, current: File, exists: (String) -> Boolean = { false }): Boolean {
+fun adoptLegacySyncState(old: File, current: File, vaultLists: () -> Boolean = { true }, exists: (String) -> Boolean = { false }): Boolean {
     if (!old.isFile || current.exists() || old == current) return false
     val parsed = runCatching { parseJson(old.readText()) as? JsonValue.Obj }.getOrNull() ?: return false
     if (parsed.double("version") != 1.0 || parsed.string("accountId").isNullOrBlank() || parsed.obj("files") == null) return false
     if (parsed.string("foreignVault") != null || parsed.string("foreignAccountId") != null) return false
     val files = parsed.obj("files")!!
+    // The folder must be readable now. A check that fails (a slow or unreadable provider) adopts nothing and leaves the old
+    // file for the next start: marks dropped for good would bring every converted `X.md` back beside its `X.fanote`.
+    val checks = try {
+        val archives = parsed.obj("conversionDeletes")?.fields.orEmpty().mapNotNull { (path, value) -> (value as? JsonValue.Str)?.value?.let { path to (it to exists(it)) } }
+        val copies = parsed.array("conflicts")?.items.orEmpty().map { item -> item to ((item as? JsonValue.Obj)?.string("copyPath")?.let { exists(it) } == true) }
+        archives to copies
+    } catch (_: Throwable) {
+        return false
+    }
+    val (archives, copies) = checks
+    if (archives.isNotEmpty() && archives.none { it.second.second }) {
+        // Every archive "missing": true only if the folder really lists other things; an empty or unlistable folder is unreadable.
+        val listed = runCatching { vaultLists() }.getOrDefault(false)
+        if (!listed) return false
+    }
     val kept = JsonValue.Obj()
     kept.put("version", jsonNumber(1.0))
     kept.put("accountId", parsed["accountId"])
     kept.put("cursor", jsonNumber(0.0))
     kept.put("lastSyncAt", parsed["lastSyncAt"])
     kept.put("files", files)
-    kept.put("conflicts", JsonValue.Arr(
-        parsed.array("conflicts")?.items.orEmpty().filter { item ->
-            val copy = (item as? JsonValue.Obj)?.string("copyPath")
-            copy != null && runCatching { exists(copy) }.getOrDefault(false)
-        }.toMutableList(),
-    ))
+    kept.put("conflicts", JsonValue.Arr(copies.filter { it.second }.map { it.first }.toMutableList()))
     kept.put("pendingDeletes", JsonValue.Arr())
     kept.put("skipped", JsonValue.Arr())
     val marks = JsonValue.Obj()
-    for ((path, value) in parsed.obj("conversionDeletes")?.fields.orEmpty()) {
-        val archive = (value as? JsonValue.Str)?.value ?: continue
-        if (runCatching { exists(archive) }.getOrDefault(false)) marks.put(path, value)
-    }
+    for ((path, check) in archives) if (check.second) marks.put(path, JsonValue.Str(check.first))
     if (marks.fields.isNotEmpty()) kept.put("conversionDeletes", marks)
     val bases = JsonValue.Obj()
     for ((path, value) in parsed.obj("metaBases")?.fields.orEmpty()) if (files.fields.containsKey(path)) bases.put(path, value)
@@ -94,4 +101,17 @@ fun adoptLegacySyncState(old: File, current: File, exists: (String) -> Boolean =
     current.parentFile?.mkdirs()
     writeFileAtomically(current, kept.stringify().encodeToByteArray())
     return true
+}
+
+/**
+ * A leftover working-copy folder under the old name of one vault, kept together with the vault it belongs to. It is
+ * recovered only into that vault: after a switch to another vault it is refused, never packed into the new one (where it
+ * would become a conflict copy of a note of the same name and travel to the other account).
+ */
+class LegacyLeftover(val vaultId: String, val io: VaultIo, val root: File) {
+    /** Null when the present vault is not the one this belongs to. */
+    fun recover(presentVaultId: String, presentIo: VaultIo, options: FanoteWorkspaceOptions): Map<String, FanotePackResult>? {
+        if (presentVaultId != vaultId || presentIo !== io) return null
+        return FanoteWorkspace(io, root, options).recover()
+    }
 }

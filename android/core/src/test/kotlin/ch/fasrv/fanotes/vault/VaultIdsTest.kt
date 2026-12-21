@@ -181,4 +181,115 @@ class VaultIdsTest {
         assertTrue(texts.any { it.contains("Alt") }, "the edit under the old name is kept (merged or as a conflict copy)")
         assertEquals(0, legacy.listFiles()!!.size)
     }
+
+    private fun options() = FanoteWorkspaceOptions(generator = FanoteTestVault.generator, deviceName = { "Tablet" }, writable = { true })
+
+    private fun editLeftover(root: Path, work: File, marker: String) {
+        val store = NoteStore(DirectoryVault(root), deviceName = { "Tablet" }, fanote = workspace(root, work))
+        val note = store.readNote("Bio/Zelle.fanote")
+        store.save(note, note.document, note.markdown + "\n" + marker, guardDisk = true)
+    }
+
+    private fun archives(root: Path): Map<String, String> = Files.walk(root).use { walk ->
+        walk.filter { it.toString().endsWith(".fanote") }.toList().associate { root.relativize(it).toString() to archiveTextOrEmpty(root, root.relativize(it).toString()) }
+    }
+
+    @Test
+    fun aLeftoverOfVaultAIsNeverPackedIntoVaultBWhenBHasTheSameNote() {
+        val rootA = converted()
+        val rootB = converted()
+        val legacyA = legacySafWorkRoot(Files.createTempDirectory("nobackup").toFile(), uri)
+        editLeftover(rootA, legacyA, "SECRET-OF-A")
+        val ioA = DirectoryVault(rootA)
+        val leftover = LegacyLeftover(safVaultId(uri), ioA, legacyA)
+        val ioB = DirectoryVault(rootB)
+        assertEquals(null, leftover.recover(safVaultId("$uri/B"), ioB, options()), "refused: the present vault is another one")
+        assertFalse(archives(rootB).values.any { it.contains("SECRET-OF-A") }, "vault A's edit must not reach vault B")
+        assertTrue(legacyA.listFiles()!!.isNotEmpty(), "the leftover is kept for its own vault")
+        // Its own vault takes it.
+        assertTrue(leftover.recover(safVaultId(uri), ioA, options())!!.isNotEmpty())
+        assertTrue(archives(rootA).values.any { it.contains("SECRET-OF-A") })
+    }
+
+    @Test
+    fun aLeftoverOfVaultAIsNeverPackedIntoVaultBWhenBLacksTheNote() {
+        val rootA = converted()
+        val rootB = Files.createTempDirectory("emptyB")
+        val legacyA = legacySafWorkRoot(Files.createTempDirectory("nobackup").toFile(), uri)
+        editLeftover(rootA, legacyA, "SECRET-OF-A")
+        val ioA = DirectoryVault(rootA)
+        val leftover = LegacyLeftover(safVaultId(uri), ioA, legacyA)
+        assertEquals(null, leftover.recover(safVaultId("$uri/B"), DirectoryVault(rootB), options()))
+        // Same id but another folder object (a re-bound vault): refused too.
+        assertEquals(null, leftover.recover(safVaultId(uri), DirectoryVault(rootB), options()))
+        assertTrue(Files.walk(rootB).use { walk -> walk.filter { it.toString().endsWith(".fanote") }.count() } == 0L, "no note of A appears in B")
+    }
+
+    private class Dying(val inner: VaultIo, var budget: Int) : VaultIo by inner {
+        class Died : RuntimeException("killed")
+        private fun tick() { if (budget-- <= 0) throw Died() }
+        override fun write(path: String, bytes: ByteArray) { tick(); inner.write(path, bytes) }
+        override fun writeStream(path: String, input: java.io.InputStream, maxBytes: Long): Long { tick(); return inner.writeStream(path, input, maxBytes) }
+        override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) { tick(); inner.writeVerified(path, open, size, sha256) }
+        override fun writeDownloaded(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) { tick(); inner.writeDownloaded(path, open, size, sha256) }
+        override fun move(from: String, to: String) { tick(); inner.move(from, to) }
+        override fun delete(path: String) { tick(); inner.delete(path) }
+    }
+
+    @Test
+    fun aKillAtEveryWriteOfTheLegacyRecoveryLosesNothing() {
+        var completed = false
+        var budget = 0
+        while (!completed) {
+            assertTrue(budget < 200, "the recovery never completed")
+            val root = converted()
+            val legacy = legacySafWorkRoot(Files.createTempDirectory("nobackup").toFile(), uri)
+            editLeftover(root, legacy, "LEFTOVER-EDIT")
+            // Another device's newer archive: the leftover then becomes a conflict copy.
+            val otherWorkspace = workspace(root, Files.createTempDirectory("ow").toFile())
+            val other = NoteStore(DirectoryVault(root), deviceName = { "Anderes" }, fanote = otherWorkspace)
+            val note = other.readNote("Bio/Zelle.fanote")
+            other.save(note, note.document, note.markdown + "\nOTHER-EDIT", guardDisk = true)
+            otherWorkspace.packAll()
+            val dying = Dying(DirectoryVault(root), budget)
+            runCatching { FanoteWorkspace(dying, legacy, options()).recover() }
+            completed = dying.budget >= 0
+            // The process is gone: the next start recovers with the real folder, twice.
+            workspace(root, legacy).recover()
+            workspace(root, legacy).recover()
+            val all = archives(root)
+            assertTrue(all.values.any { it.contains("OTHER-EDIT") }, "budget $budget: the other edit is lost: $all")
+            assertTrue(all.values.any { it.contains("LEFTOVER-EDIT") }, "budget $budget: the leftover edit is lost: $all")
+            assertEquals(0, legacy.listFiles()?.size ?: 0, "budget $budget: the leftover folder is not cleaned")
+            budget += 1
+        }
+        assertTrue(budget > 1, "the kill must have hit more than the first write")
+    }
+
+    private fun converted2State(): String =
+        """{"version":1,"accountId":"acc-1","cursor":7,"files":{"A.md":{"id":"1"}},"conflicts":[],"conversionDeletes":{"A.md":"A.fanote"}}"""
+
+    @Test
+    fun anUnreadableFolderAdoptsNothingAndKeepsTheOldFileForTheNextStart() {
+        val dir = Files.createTempDirectory("state").toFile()
+        val old = legacySafSyncStateFile(dir, uri)
+        val current = syncStateFile(dir, safVaultId(uri))
+        old.writeText(converted2State())
+        // The check itself fails.
+        assertFalse(adoptLegacySyncState(old, current, exists = { throw java.io.IOException("provider slow") }))
+        assertTrue(old.exists() && !current.exists())
+        // Every archive "missing" while the folder lists nothing: unreadable, not "empty".
+        assertFalse(adoptLegacySyncState(old, current, vaultLists = { false }, exists = { false }))
+        assertFalse(adoptLegacySyncState(old, current, vaultLists = { throw java.io.IOException("cannot list") }, exists = { false }))
+        assertTrue(old.exists() && !current.exists())
+        // Next start: the folder reads fine and the archive is there.
+        assertTrue(adoptLegacySyncState(old, current, vaultLists = { true }) { it == "A.fanote" })
+        assertTrue(current.readText().contains("conversionDeletes"))
+        // A state the user's session already wrote is never replaced by a later adoption.
+        val kept = current.readText()
+        old.writeText(converted2State().replace("\"cursor\":7", "\"cursor\":9"))
+        assertFalse(adoptLegacySyncState(old, current, vaultLists = { true }) { true })
+        assertEquals(kept, current.readText())
+    }
+
 }

@@ -251,7 +251,7 @@ class AppGraph(context: Context) {
     val remoteListeners = mutableListOf<(List<String>, List<String>) -> Unit>()
     private val stateDir = File(context.filesDir, "sync-state").apply { mkdirs() }
     /** Folders of older versions' first sessions (see [legacySafWorkRoot]) whose working copies are still to be recovered. */
-    @Volatile private var legacyWorkRoot: File? = null
+    @Volatile private var legacyLeftover: ch.fasrv.fanotes.vault.LegacyLeftover? = null
     private val glyphFile = File(context.filesDir, "glyph-samples.json")
 
     val engine: SyncEngine
@@ -424,6 +424,8 @@ class AppGraph(context: Context) {
      * copies follow the new vault, and sessions a killed process left behind are recovered.
      */
     private fun bindVault(io: VaultIo, id: String) {
+        // A leftover belongs to the vault it was found for; whatever vault comes now, it does not.
+        legacyLeftover = null
         val previous = fanoteWorkspace
         if (previous.io !== io) runCatching { previous.packAll() }
         baseVault = io
@@ -435,11 +437,12 @@ class AppGraph(context: Context) {
 
     private fun bindSafVault(io: VaultIo, treeUri: String) {
         bindVault(io, ch.fasrv.fanotes.vault.safVaultId(treeUri))
-        legacyWorkRoot = ch.fasrv.fanotes.vault.legacySafWorkRoot(appContext.noBackupFilesDir, treeUri).takeIf { it.isDirectory }
+        legacySafWorkRoot(treeUri, io)
         runCatching {
             ch.fasrv.fanotes.vault.adoptLegacySyncState(
                 ch.fasrv.fanotes.vault.legacySafSyncStateFile(stateDir, treeUri),
                 ch.fasrv.fanotes.vault.syncStateFile(stateDir, vaultId),
+                vaultLists = { io.list("").isNotEmpty() },
                 exists = { path -> io.exists(path) },
             )
         }
@@ -497,15 +500,22 @@ class AppGraph(context: Context) {
      * newer archive. What cannot be recovered stays where it is.
      */
     private fun recoverLegacyWorkingCopies() {
-        val legacy = legacyWorkRoot ?: return
-        if (!legacy.isDirectory) { legacyWorkRoot = null; return }
+        // Read the pair once; it is refused when the present vault is not the one it belongs to (a switch is under way or done).
+        val leftover = legacyLeftover ?: return
         val workspace = fanoteWorkspace
-        runCatching {
-            val results = ch.fasrv.fanotes.vault.FanoteWorkspace(workspace.io, legacy, workspace.options).recover()
-            if (results.isNotEmpty()) results.keys.forEach { runCatching { noteSaved(it) } }
-            legacy.delete() // only when empty
-        }
-        if (!legacy.exists()) legacyWorkRoot = null
+        val id = vaultId
+        val io = baseVault
+        if (!leftover.root.isDirectory) { legacyLeftover = null; return }
+        if (workspace.io !== io) return
+        val results = runCatching { leftover.recover(id, io, workspace.options) }.getOrNull() ?: return
+        if (results.isNotEmpty()) results.keys.forEach { runCatching { noteSaved(it) } }
+        leftover.root.delete() // only when empty
+        if (!leftover.root.exists()) legacyLeftover = null
+    }
+
+    private fun legacySafWorkRoot(treeUri: String, io: VaultIo) {
+        val root = ch.fasrv.fanotes.vault.legacySafWorkRoot(appContext.noBackupFilesDir, treeUri)
+        legacyLeftover = if (root.isDirectory) ch.fasrv.fanotes.vault.LegacyLeftover(vaultId, io, root) else null
     }
 
     private fun fanoteWorkspaceFor(context: Context, io: VaultIo, id: String) = ch.fasrv.fanotes.vault.FanoteWorkspace(
