@@ -285,19 +285,34 @@ const famdMirrorsMarkdown = (famdText, markdownText) => {
   }
 }
 
+/** Whether the handwriting is that of the typed note X.fanote beside it: of this text, or the drawing the note points at (11.6). */
+const ofTextArchive = async (loc, famdPath, famdText) => {
+  const { dir, stem } = splitStem(famdPath)
+  const file = await loc.physical(layout.archivePathForStem(dir, stem))
+  if (!await exists(file) || (await store.peekFanote(file).catch(() => null))?.kind !== 'markdown') return false
+  try {
+    const text = Buffer.from(await (await store.readFanoteFile(file)).archive.read(layout.ENTRY.noteMd)).toString('utf8')
+    if (famdMirrorsMarkdown(famdText, text)) return true
+    const id = require('./famd.cjs').parseFamd(famdText, { unpack: false }).payload?.ink?.id
+    return typeof id === 'string' && layout.inkIdsIn(text).includes(id)
+  } catch { return false }
+}
+
 /**
  * Which of the loose notes of one name (`mains`: their paths, `.md` first) the `.famd` belongs to: the text it mirrors, else
- * the PDF, else the first text; -1 without any. The rule of FANOTE_FORMAT.md 11.3 for the conversion and the importer, and the
+ * the PDF, else the first text; -1 without any, or when it is that of the typed note X.fanote. The rule of FANOTE_FORMAT.md 11.3 for the conversion and the importer, and the
  * same as `famdOwner` on Android.
  */
 const companionOwnerOf = async (loc, mains, famdPath) => {
-  if (mains.length < 2) return mains.length - 1
   const isPdf = (main) => /\.pdf$/iu.test(main)
+  if (!mains.length || (mains.length === 1 && !isPdf(mains[0]))) return mains.length - 1
   const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
   for (const [index, main] of mains.entries()) {
     if (!isPdf(main) && famdMirrorsMarkdown(famdText, await fsp.readFile(await loc.physical(main), 'utf8').catch(() => ''))) return index
   }
-  return Math.max(0, mains.findIndex(isPdf))
+  const pdf = mains.findIndex(isPdf)
+  if (pdf >= 0 && await ofTextArchive(loc, famdPath, famdText)) return -1
+  return Math.max(0, pdf)
 }
 
 const markerIds = (text, payloadWorksheets) => {

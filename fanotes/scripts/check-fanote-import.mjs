@@ -13,7 +13,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { armFault, BOOKKEEPING, buildVault, fakePdf, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
+import { armFault, BOOKKEEPING, buildVault, fakePdf, FAMD_OWNERS, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, ownerOfNote, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
 const { createImporter, registerFanoteImportIpc, IMPORT_CHANNELS, vaultsInUse } = require('../electron/fanote-import.cjs')
@@ -493,6 +493,35 @@ await test('the result names conflict versions, removed copies and notes that go
   assert.equal(removed, 2)
   await fsp.rm(at(root, conflict))
   assert.deepEqual(await told(), [[], 2])
+})
+
+await test('who gets the .famd of several notes of one name: the rule of the conversion; a typed note that is an archive counts too', async () => {
+  const owners = async (root) => {
+    const found = []
+    for (const file of (await fsp.readdir(root)).filter((name) => name.endsWith('.fanote')).sort()) {
+      const { archive } = await store.readFanoteFile(path.join(root, file))
+      if (archive.has('note.famd')) found.push(ownerOfNote(archive))
+    }
+    return found
+  }
+  for (const [files, text, owner] of FAMD_OWNERS) {
+    const root = await empty()
+    for (const [relative, data] of Object.entries({ ...files, 'Mix.famd': famdFor(text, { ink: ink(33) }) })) await write(root, relative, data, 3)
+    await importAll(root)
+    assert.deepEqual(await owners(root), [owner], `${Object.keys(files)} ${JSON.stringify(text)}`)
+  }
+  // Mix.fanote is the typed note already, its handwriting was written beside it, and a PDF of the name came.
+  const withInk = '# Mix\n\n<!-- fanotes-ink:ink-mix -->\n'
+  for (const [text, id, owner] of [['# Mix\n', undefined, '.md'], ['# Mix, before\n', 'ink-mix', '.md'], ['', undefined, '.pdf']]) {
+    const root = await empty()
+    await write(root, 'Mix.md', utf8(id ? withInk : '# Mix\n'), 3)
+    await importAll(root)
+    await write(root, 'Mix.pdf', fakePdf(900, 36), 2)
+    await write(root, 'Mix.famd', famdFor(text, { ink: { ...ink(36), ...(id ? { id } : {}) } }), 2)
+    await importAll(root)
+    assert.deepEqual(await owners(root), [owner], `beside the archive: ${JSON.stringify(text)}`)
+    assert.deepEqual((await fsp.readdir(root)).filter((name) => name.startsWith('Mix')).length, 2)
+  }
 })
 
 await test('a shared note stays as it is, plain or converted: the share names its path in the old format', async () => {

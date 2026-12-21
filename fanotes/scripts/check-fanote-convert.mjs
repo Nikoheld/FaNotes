@@ -12,7 +12,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { armFault, BOOKKEEPING, buildVault, FAULTS, famdFor, fakePdf, ink, LEGACY_FAMILY, noise, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
+import { armFault, BOOKKEEPING, buildVault, fakePdf, FAMD_OWNERS, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, ownerOfNote, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
 const convert = require('../electron/fanote-convert.cjs')
@@ -753,21 +753,33 @@ await test('handwriting of a text note never goes to the PDF of the same name', 
   assert.deepEqual(notes.map((note) => [note.kind, entriesOf(note)]).sort(), [['markdown', ['note.famd', 'note.md']], ['pdf', ['document.pdf']]])
 })
 
-// The same table as FanoteMigrationCompanionTest.kt (Android): both must give the .famd to the same note.
 await test('who gets the .famd of several notes of one name: the text it mirrors, else the PDF, else the .md', async () => {
-  const [md, markdown, pdf] = [{ 'Mix.md': utf8('# Eins\n') }, { 'Mix.markdown': utf8('# Zwei\n') }, { 'Mix.pdf': fakePdf(900, 32) }]
-  for (const [files, text, owner] of [
-    [{ ...md, ...markdown, ...pdf }, '# Eins\n', '.md'], [{ ...md, ...markdown, ...pdf }, '# Zwei\n', '.markdown'], [{ ...md, ...markdown, ...pdf }, '# Drei\n', '.pdf'], [{ ...md, ...markdown, ...pdf }, '', '.pdf'],
-    [{ ...md, ...markdown }, '# Zwei\n', '.markdown'], [{ ...md, ...markdown }, '', '.md'],
-    [{ 'Mix.md': utf8(''), ...pdf }, '', '.pdf'],
-  ]) for (const late of [false, true]) {
+  for (const [files, text, owner] of FAMD_OWNERS) for (const late of [false, true]) {
     const root = await smallVault({ ...files, ...(late ? {} : { 'Mix.famd': famdFor(text, { ink: ink(33) }) }) })
     if (late) {
       await converterFor({ isBusy: async (relative) => relative.startsWith('Mix') }).convertVault(root)
       await write(root, 'Mix.famd', famdFor(text, { ink: ink(33) }))
     }
     const notes = Object.values(await nextStarts(root)).filter((note) => note.has('note.famd'))
-    assert.deepEqual(notes.map((note) => (note.kind === 'pdf' ? '.pdf' : note.manifest.legacyExtension ?? '.md')), [owner], `${Object.keys(files)} ${JSON.stringify(text)} ${late ? 'later' : 'at once'}`)
+    assert.deepEqual(notes.map(ownerOfNote), [owner], `${Object.keys(files)} ${JSON.stringify(text)} ${late ? 'later' : 'at once'}`)
+  }
+})
+
+await test('loose handwriting of a typed note that is an archive goes there, also when a PDF of the name waits', async () => {
+  for (const [text, owner] of [['# Mix\n', 'left for the importer'], ['', '.pdf']]) {
+    const root = await smallVault({ 'Mix.md': utf8('# Mix\n') })
+    await converterFor().convertVault(root)
+    await write(root, 'Mix.pdf', fakePdf(900, 36))
+    await write(root, 'Mix.famd', famdFor(text, { ink: ink(36) }))
+    await converterFor().convertStragglers(root)
+    await converterFor().convertStragglers(root)
+    const notes = []
+    for (const file of (await fsp.readdir(root)).filter((name) => /^Mix.*\.fanote$/u.test(name))) notes.push((await store.readFanoteFile(path.join(root, file))).archive)
+    const kinds = notes.map((note) => note.kind).sort()
+    assert.deepEqual(kinds, ['markdown', 'pdf'])
+    for (const note of notes.splice(0)) if (note.has('note.famd')) notes.push(note)
+    assert.deepEqual(notes.length ? notes.map(ownerOfNote) : ['left for the importer'], [owner], JSON.stringify(text))
+    assert.equal(await exists(root, 'Mix.famd'), owner !== '.pdf')
   }
 })
 
