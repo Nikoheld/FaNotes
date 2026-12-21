@@ -542,7 +542,8 @@ const createConverter = (config = {}) => {
     const has = async (relative) => (await fsp.lstat(await loc.physical(relative, item.mainPath)).catch(() => null))?.isFile() === true
     const claimedBy = (relative) => journal.items.find((other) => other !== item && !FINAL_STATES.has(other.state) && other.legacy[relative] !== undefined)
     const mayTake = (famd) => { const claim = claimedBy(famd); return !claim || plannedPage(claim, item) }
-    return arrivedFile({ root, loc, kind: item.kind, mainPath: item.mainPath, entries: item.entries, known, has, mayTake })
+    const readAs = (relative) => journal.items.some((other) => !FINAL_STATES.has(other.state) && Object.keys(other.legacy).some((file) => fold(file) === fold(relative)))
+    return arrivedFile({ root, loc, kind: item.kind, mainPath: item.mainPath, entries: item.entries, known, has, readAs, mayTake })
   }
 
   /**
@@ -1141,14 +1142,21 @@ const createConverter = (config = {}) => {
 
   // Convert back -----------------------------------------------------------------------------------------------------
 
+  /** Whole or not at all: half a file of a killed undo would be other content for the next one. Never replaces a file. */
   const writeExclusive = async (target, data) => {
     await fsp.mkdir(path.dirname(target), { recursive: true })
-    const handle = await fsp.open(target, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), 0o600)
+    const temporary = temporaryBeside(target)
     try {
-      await handle.writeFile(data)
-      await handle.sync()
+      const handle = await fsp.open(temporary, 'wx', 0o600)
+      try {
+        await handle.writeFile(data)
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
+      if (await moveExclusive(temporary, target) !== 'moved') throw errorOf('EEXIST', `${target} exists`)
     } finally {
-      await handle.close()
+      await fsp.rm(temporary, { force: true }).catch(() => {})
     }
   }
 
@@ -1249,8 +1257,9 @@ const createConverter = (config = {}) => {
     }
   }
 
+  const asidePathOf = (root, id, relative) => path.join(backupDirOf(root, id), 'edited-archives', ...relative.split('/'))
   const moveAside = async (root, id, relative) => {
-    const destination = path.join(backupDirOf(root, id), 'edited-archives', ...relative.split('/'))
+    const destination = asidePathOf(root, id, relative)
     await fsp.mkdir(path.dirname(destination), { recursive: true })
     let final = destination
     for (let number = 2; await exists(final); number += 1) final = `${destination}.${number}`
@@ -1260,6 +1269,49 @@ const createConverter = (config = {}) => {
       await fsp.copyFile(source, final, fs.constants.COPYFILE_EXCL)
       await fsp.unlink(source)
     }
+  }
+
+  /** Whether the files of a plan can be written: each name is free or has this content already (a killed undo). */
+  const planIsFree = async (root, planned, all, hint) => {
+    for (const { entry, relative, sharedAsset } of planned) {
+      if (sharedAsset) continue
+      const file = await at(root, relative, hint)
+      if (await exists(file) && await hashFileStreaming(file) !== sha256(all.get(entry))) return false
+    }
+    return true
+  }
+
+  /**
+   * Where the files of an edited archive go: `[{ entry, relative, sharedAsset }]`, always one family that the app and the
+   * next import take for one note. The note gets its old name back, also the side pages or scenes it did not have before.
+   * Only a note whose archive had to take another name (`X.pdf` beside `X.md`: `X (PDF).fanote`) can keep that name, whole:
+   * - with handwriting it did not have before: `X.famd` would be that of `X.md` too;
+   * - when a file it did not have before finds its old name taken; then with a number when that name is taken as well.
+   */
+  const legacyPlanOf = async (root, item, { archive, all }) => {
+    const { dir, stem } = splitStem(item.mainPath)
+    const planFor = (name, extras) => layout.legacyPathsForArchive(`${name}${layout.FANOTE_EXTENSION}`, archive.kind, archive.names, archive.manifest.legacyExtension)
+      .map(({ entry, legacyPath, sharedAsset }) => ({ entry, sharedAsset, relative: legacyPath || `${INTERNAL}/fanote-extras/${path.posix.basename(extras)}/${entry}` }))
+    // `X.PDF` has its side pages in `X.PDF.famd`.
+    const old = planFor(`${dir}${stem}`, item.desired.slice(0, -layout.FANOTE_EXTENSION.length))
+      .map((file) => ({ ...file, relative: item.entries[file.entry] || (archive.kind === 'pdf' && file.entry === layout.ENTRY.sidePages ? sidePagesOf(item.mainPath)[0] : file.relative) }))
+    const target = item.target.slice(0, -layout.FANOTE_EXTENSION.length)
+    if (target === `${dir}${stem}`) return old
+    // Pictures are stored by id, whatever the note is called.
+    const named = (planned) => planned.filter(({ relative }) => !relative.startsWith(layout.WORKSHEETS_PREFIX))
+    const added = named(old).filter(({ entry, sharedAsset }) => !sharedAsset && !item.entries[entry])
+    if (!added.length) return old
+    // Of a conversion that did not finish, the old files can still be there: the handwriting joins them.
+    const shared = item.state === 'removed' && added.some(({ entry }) => entry === layout.ENTRY.noteFamd)
+    if (!shared && await planIsFree(root, named(old), all, item.target)) return old
+    for (let number = 1; number <= 1000; number += 1) {
+      const name = number === 1 ? target : `${target} (${number})`
+      const planned = planFor(name, name)
+      // An archive of that name shows its note under these paths.
+      if (number > 1 && await exists(await at(root, `${name}${layout.FANOTE_EXTENSION}`, item.target))) continue
+      if (await planIsFree(root, named(planned), all, item.target)) return planned
+    }
+    throw errorOf('exists', `Für ${item.target} gibt es keinen freien Namen.`)
   }
 
   /**
@@ -1284,15 +1336,8 @@ const createConverter = (config = {}) => {
     const baseStem = path.posix.basename(relative).slice(0, -layout.FANOTE_EXTENSION.length)
     const planFor = (stem) => layout.legacyPathsForArchive(`${dir}${stem}${layout.FANOTE_EXTENSION}`, archive.kind, archive.names, archive.manifest.legacyExtension)
       .map(({ entry, legacyPath, sharedAsset }) => ({ entry, sharedAsset, relative: legacyPath || `${INTERNAL}/fanote-extras/${dir}${stem}/${entry}` }))
-    const usable = async (planned) => {
-      for (const { entry, relative: file, sharedAsset } of planned) {
-        if (sharedAsset || !await exists(await at(root, file, relative))) continue
-        if (await hashFileStreaming(await at(root, file, relative)) !== sha256(all.get(entry))) return false
-      }
-      return true
-    }
     let planned = planFor(baseStem)
-    for (let number = 2; !await usable(planned); number += 1) {
+    for (let number = 2; !await planIsFree(root, planned, all, relative); number += 1) {
       if (number > 1000) throw errorOf('exists', `Für ${relative} gibt es keinen freien Namen.`)
       planned = planFor(`${baseStem} (${number})`)
     }
@@ -1368,6 +1413,8 @@ const createConverter = (config = {}) => {
           const target = await at(root, item.target, item.mainPath)
           const state = await archiveMatchesJournal(target, item)
           const backup = (relative) => backupPathOf(root, item, relative)
+          // An undo that was killed before it wrote its journal: the archive goes last, so this note is done.
+          if (!state.present && await exists(asidePathOf(root, id, item.target))) return { rewritten: true, removed: item.target }
           if (!state.present && item.state === 'removed') {
             // Renamed, moved or deleted after the conversion: bringing the old files back would duplicate the
             // renamed note or undo the delete. The backup keeps them.
@@ -1397,12 +1444,7 @@ const createConverter = (config = {}) => {
             return { restored: true }
           }
           // Edited since: the current archive wins; the backup keeps the original files.
-          const mapped = layout.legacyPathsForArchive(item.desired, state.archive.kind, state.archive.names, state.archive.manifest.legacyExtension)
-          const planned = []
-          for (const { entry, legacyPath, sharedAsset } of mapped) {
-            const relative = item.entries[entry] || legacyPath || `${INTERNAL}/fanote-extras/${path.posix.basename(item.desired, layout.FANOTE_EXTENSION)}/${entry}`
-            planned.push({ entry, relative, sharedAsset })
-          }
+          const planned = await legacyPlanOf(root, item, state)
           for (const { entry, relative, sharedAsset } of planned) {
             const destination = await at(root, relative, item.target)
             if (await exists(destination)) {

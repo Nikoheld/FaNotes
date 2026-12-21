@@ -1033,7 +1033,11 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      - **unchanged since the conversion:** the `contentHash` equals the journal's → restore the backup files and
        remove the `.fanote`;
      - **edited since:** write the legacy family from the current archive (newer content), and move the `.fanote`
-       into the backup.
+       into the backup. The note gets its old name, also for side pages (`.fanotes/pdf-side/.../X.pdf.famd`) or scenes
+       it did not have before. Only when its archive had another name (`X (PDF).fanote` beside `X.md`) can the whole
+       family keep that name instead (`X (PDF).pdf`, `X (PDF).famd`, its side pages): with handwriting it did not have
+       before, since `X.famd` would be shown with `X.md` too, or when the old name of an added file is taken. A name
+       that is taken as well gets a number. Links to `X.pdf` in other notes do not follow, as in the import (11.6).
   3. Only the alias map is removed; path-keyed metadata never changed (2.7).
   4. Every run that is not converted back yet is reverted (the first conversion and every straggler run), newest
      first. The feature flag stays on until the revert and `done` succeeded (the steps need the capability), then it
@@ -1129,7 +1133,7 @@ its own ("Handschrift"); it goes into the archive (`electron/fanote-companion.cj
 
 **One way for all of this** (`carryOut`, `writeInto`): backup, conflict copy, archive (read again, compare-and-swap on its
 hash, read back), log, then the loose file goes. A killed run is repeated and ends the same. What went into an archive
-that was there is marked `companion` in the log and is no entry of the undo journal: the note has one of its own, and
+that was there, or that it had already, is marked `companion` in the log and is no entry of the undo journal: the note has one of its own, and
 "convert back" writes out what its archive holds then, with this handwriting and these side pages. An entry of its own
 would take the whole note back, or bring back an old state of it. Beside a damaged archive, one of a newer version, or a shared
 one, the file stays; until it is in the archive the app shows and writes the loose file, and rename, move and delete

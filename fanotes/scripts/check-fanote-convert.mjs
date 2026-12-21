@@ -191,6 +191,32 @@ await test('revertVault: a note edited since the conversion is written from the 
   for (const [name, hash] of Object.entries(before)) if (name !== 'Zelle.md') assert.equal(after[name], hash, name)
 })
 
+await test('revertVault: handwriting that a PDF beside a text got later stays with the PDF, never with the text', async () => {
+  for (const finished of [true, false]) {
+    const root = path.join(scratch, `later-ink-${finished}`)
+    const pdf = Buffer.from('%PDF-1.4\nx\n%%EOF\n')
+    await write(root, 'X.md', '# X\n')
+    await write(root, 'X.pdf', pdf)
+    const converter = converterFor()
+    const { migrationId } = await converter.convertVault(root)
+    const file = path.join(root, 'X (2).fanote')
+    const { archive } = await store.readFanoteFile(file)
+    const { bytes } = await core.writeFanote({ kind: 'pdf', title: 'X', created: archive.manifest.created, modified: '2026-04-01T00:00:00.000Z', generator: { app: 'FaNotes', version: 'y', platform: 'linux' }, entries: new Map([...await archive.readAll(), ['note.famd', utf8('ink\n')]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+    await fsp.writeFile(file, bytes)
+    if (!finished) {
+      // Killed before the old files were removed.
+      const journalFile = path.join(root, '.fanotes/fanote-migration.json')
+      const journal = JSON.parse(await fsp.readFile(journalFile, 'utf8'))
+      journal.items.find((item) => item.mainPath === 'X.pdf').state = 'verified'
+      await fsp.writeFile(journalFile, JSON.stringify(journal))
+      await write(root, 'X.pdf', pdf)
+    }
+    assert.deepEqual((await converter.revertVault(root, migrationId)).failed, [])
+    const files = Object.keys(await snapshot(root)).filter((name) => !name.startsWith('.fanotes')).sort()
+    assert.deepEqual(files, finished ? ['X (2).famd', 'X (2).pdf', 'X.md'] : ['X.famd', 'X.md', 'X.pdf'])
+  }
+})
+
 await test('hard-link backup: no copies are made, the link count holds until the originals are gone; the copy fallback works too', async () => {
   const { root } = await fresh()
   const copyFile = fsp.copyFile

@@ -509,10 +509,19 @@ const sidePagesOf = (main) => {
  * Changed and deleted files are the caller's business.
  *   entries   entry -> path, of the files the note was read with
  *   has       (path) -> whether the file is there; `mayTake` whether the `.famd` is free
+ *   readAs    (path) -> whether a file was read under this name or one that differs only in case or Unicode form. On a
+ *             drive that ignores case, `has` finds that file (`x.famd` for `X.famd`): it is no new one. On other drives
+ *             both can be there, so the names in the folder decide
  */
-const arrivedFile = async ({ root, loc, kind, mainPath, entries, known, has, mayTake = () => true }) => {
+const arrivedFile = async ({ root, loc, kind, mainPath, entries, known, has: found, readAs, mayTake = () => true }) => {
   if (kind === 'story') return (await storyFiles(await loc.physical(mainPath), mainPath)).find((file) => !known.has(file.path))?.path ?? null
   const { dir, stem } = splitStem(mainPath)
+  const has = async (relative) => {
+    if (!await found(relative)) return false
+    if (known.has(relative) || !readAs(relative)) return true
+    const names = await fsp.readdir(path.dirname(await loc.physical(relative, mainPath))).catch(() => null)
+    return !names || names.includes(path.posix.basename(relative))
+  }
   const mains = []
   for (const extension of MAIN_EXTENSIONS) {
     // `X.PDF` is this note itself, also on a drive where `X.pdf` finds it.
@@ -1594,17 +1603,19 @@ const createImporter = (config = {}) => {
       keep: taken.filter((file) => file.role === 'asset').map((file) => file.path),
       ...(family.kind === 'markdown' && family.main.extension !== '.md' ? { legacyExtension: family.main.extension } : {}),
       ...(target.covered || target.join ? { adopted: true } : {}),
-      // It is a part of the note in that archive, which has an entry of its own (see addToOldJournal).
-      ...(target.join || family.side ? { companion: true } : {}),
+      // It is a part of the note in that archive, which has an entry of its own (see addToOldJournal). Also when the
+      // archive has it already (a run killed after it was written): undoing it alone would take the whole note away.
+      ...(target.join || family.side || (target.covered && family.kind === 'famd' && target.opened.archive.kind !== 'famd') ? { companion: true } : {}),
       ...(target.conflict ? { conflict: true } : {}),
       created: new Date(Math.min(...births, ...mtimes)).toISOString(),
       modified: new Date(Math.max(...mtimes)).toISOString(),
     }
-    const known = new Set([...ctx.scanned, ...files.map((file) => file.path)])
+    const own = new Set(files.map((file) => file.path))
+    const known = { has: (relative) => own.has(relative) || ctx.scanned.has(relative) }
     /** Something that belongs to this note came since it was read: it stays loose, and the next run imports it whole. */
     const arrived = async () => {
       const file = family.side ? null : await arrivedFile({
-        root: ctx.root, loc: ctx.loc, kind: family.kind, mainPath: family.main.path, entries: item.entries, known,
+        root: ctx.root, loc: ctx.loc, kind: family.kind, mainPath: family.main.path, entries: item.entries, known, readAs: (relative) => ctx.scannedFolded.has(fold(relative)),
         has: async (relative) => (await fsp.lstat(await ctx.loc.physical(relative, family.main.path)).catch(() => null))?.isFile() === true,
       })
       if (file) cfg.log('fanote import: a file of the note came meanwhile, the next run imports both', { path: family.main.path, file })
@@ -1828,6 +1839,7 @@ const createImporter = (config = {}) => {
       const sidePages = await leftSidePages(root, scan, prefixes)
       families.push(...sidePages)
       ctx.scanned = new Set([...scan.files.keys(), ...[...scan.stories.values()].flat().map((file) => file.path)])
+      ctx.scannedFolded = new Set([...ctx.scanned].map(fold))
       for (const relative of scan.archives) { ctx.archives.set(fold(relative), relative); ctx.names.add(relative) }
       if (families.length) {
         ctx.worksheets = indexById(await listDirFiles(root, `${INTERNAL}/worksheets`))
