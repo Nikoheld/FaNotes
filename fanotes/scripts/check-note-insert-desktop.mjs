@@ -592,6 +592,8 @@ try {
     const undoFromMessage = () => page.evaluate(() => { document.querySelector('.toast-action')?.click() })
     const undoInNote = () => page.evaluate(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true })) })
     const insertBox = async () => {
+      // The message of an earlier insertion has the same button.
+      await until(() => page.locator('.toast-action').count().then((n) => n === 0), 'older messages are gone', 20_000)
       await insertNamed(page, 'kastenquelle')
       await until(() => page.locator('.note-text-field').count().then((n) => n === 1), 'inserted text box')
       const began = Date.now()

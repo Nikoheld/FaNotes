@@ -429,6 +429,7 @@ const pdfPath = join(mkdtempSync(join(tmpdir(), 'fanotes-pdf-text-')), 'Textfeld
 writeFileSync(pdfPath, buildPdf(2))
 
 const address = server.httpServer.address()
+const built = Boolean(process.env.FANOTES_CHECK_URL)
 const base = process.env.FANOTES_CHECK_URL ?? `http://127.0.0.1:${address.port}/?web`
 const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US' })
@@ -501,6 +502,16 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.waitForSelector(startupSelector, { timeout: 90_000 })
   })
+  if (!built) {
+    // A development server that meets a dependency for the first time bundles it and reloads the page. That happens here, not later.
+    await page.evaluate(async () => { await Promise.all(['/src/lib/noteTextFieldEditors.ts', '/src/components/PdfNoteView.tsx'].map((name) => import(name))).then(([editors]) => editors.loadNoteTextFieldEditor()) }).catch(() => undefined)
+    await settle(4000)
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForSelector(startupSelector, { timeout: 90_000 })
+  }
+  // From here on the page must never load again by itself: what was just typed would be gone.
+  let loads = 0
+  page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) loads += 1 })
   for (let step = 0; step < 6 && await page.locator('.first-run-continue').count(); step += 1) {
     await page.locator('.first-run-continue').first().click()
     await settle(900)
@@ -511,7 +522,11 @@ try {
   await page.waitForSelector('[data-pdf-page="2"]', { timeout: 40_000 }).catch(async (e) => { await page.screenshot({ path: '/srv/agents/fanotes/.site-redesign-tools/pdftext/fail.png' }); throw e })
   await settle(2500)
   // A box opened before the editor has loaded is edited in a plain field; on a busy computer the development server is that slow.
-  await page.evaluate(async () => { await (await import('/src/lib/noteTextFieldEditors.ts')).loadNoteTextFieldEditor() })
+  if (built) {
+    await page.locator(TOOL).click()
+    await settle(1500)
+    await page.keyboard.press('Escape')
+  } else await page.evaluate(async () => { await (await import('/src/lib/noteTextFieldEditors.ts')).loadNoteTextFieldEditor() })
 
   // zoom in once so placement is checked on a zoomed sheet
   await page.locator('button[aria-label="Zoom in"]').last().click()
@@ -649,6 +664,7 @@ try {
   assert.deepEqual(await page.evaluate(() => document.querySelectorAll('.note-text-field-toolbar').length), 0)
 
   // 8. persistence: reload the app and reopen the note
+  assert.equal(loads, 0, 'the page does not load again by itself while boxes are written')
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
   await page.locator('.file-tree__entry-button', { hasText: 'Textfelder' }).first().click()
@@ -775,10 +791,9 @@ try {
   await openNoteIn(reopened)
   assert.ok((await valuesIn(reopened)).includes('typed then closed'), 'text typed right before closing the tab is saved')
   // 13. another save of the same note that overlaps the save of a box (page statistics, links, backups, annotations) keeps the box.
-  const overlapped = await reopened.evaluate(async (path) => {
+  const withStats = famdTs.writePageStatsIntoNote('', { ...famdTs.readPageStatsFromNote(''), modifiedAt: new Date().toISOString() })
+  const overlapped = await reopened.evaluate(async ({ path, withStats }) => {
     const api = window.fanotes
-    const { writePageStatsIntoNote, readPageStatsFromNote } = await import('/src/lib/famd.ts')
-    const withStats = writePageStatsIntoNote('', { ...readPageStatsFromNote(''), modifiedAt: new Date().toISOString() })
     const others = {
       statistics: () => api.writeFile(path.replace(/\.pdf$/iu, '.famd'), withStats),
       links: () => api.writeNoteLinks(path, []),
@@ -799,7 +814,7 @@ try {
       }
     }
     return lost
-  }, await noteOnDisk())
+  }, { path: await noteOnDisk(), withStats })
   assert.deepEqual(overlapped, [], 'an overlapping save of the same note never takes a box back')
   await reopened.close()
   assert.deepEqual(pageErrors, [], 'no page errors')
