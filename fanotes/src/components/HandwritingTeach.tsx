@@ -158,11 +158,10 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
 
       <div className="hand-teach-sheet" aria-busy={busy === 'teach'}>
         <DrawingCanvas
-          key={themeKey}
           ref={canvas}
           brushSize={3}
           pressureEnabled
-          themedInk
+          inkTheme={themeKey}
           label="Schreibfläche für diese Zeile"
           sourceWidth={WIDTH}
           sourceHeight={HEIGHT}

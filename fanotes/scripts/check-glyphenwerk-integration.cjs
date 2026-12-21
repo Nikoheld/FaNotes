@@ -67,6 +67,12 @@ assert.match(app, /onImportTraining=\{importTrainingFromSettings\}/u)
 assert.match(glyphenWerkApp, /glyphenwerk:navigate/u)
 assert.match(glyphenWerkApp, /glyphenwerk:view-changed/u)
 assert.match(glyphenWerkApp, /glyphenwerk:appearance/u)
+// The character pages must follow every theme of the app: an unknown name would keep the colours of the theme before.
+const themeMode = /export type ThemeMode = ([^\n]+)/u.exec(read('src/types.ts'))[1]
+const knownThemes = /FANOTES_THEMES = new Set\(\[([^\]]+)\]/u.exec(glyphenWerkApp)[1]
+for (const [theme] of themeMode.matchAll(/'[a-z]+'/gu)) if (theme !== "'system'") assert.ok(knownThemes.includes(theme), `GlyphenWerk does not know the theme ${theme}`)
+assert.match(panel, /dark: !computed\.colorScheme/u)
+assert.match(glyphenWerkApp, /fanotesScheme = message\.dark === true/u)
 assert.match(glyphenWerkApp, /glyphenwerk:ready/u)
 assert.match(glyphenWerkApp, /glyphenwerk:recognize-neural/u)
 assert.match(glyphenWerkApp, /glyphenwerk:neural-result/u)

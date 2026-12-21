@@ -29,8 +29,9 @@ type Props = {
   /** Size of the surface in its own pixels; strokes are stored relative to it. */
   sourceWidth?: number
   sourceHeight?: number
-  /** Draws with the text colour of the surface (light and dark) instead of the fixed ink colour. */
-  themedInk?: boolean
+  /** Names the current theme: ink takes the canvas's own text colour and is drawn again when the theme changes.
+      Without it ink has the fixed colour. Exported pictures always have dark ink on white. */
+  inkTheme?: string
   label?: string
 }
 
@@ -47,7 +48,7 @@ const pressureWidth = (stroke: Stroke, pressure: number) => {
 
 const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
   ({
-    brushSize, pressureEnabled, onStateChange, onStrokesChange, themedInk = false, label = 'Zeichenfläche für Handschrift',
+    brushSize, pressureEnabled, onStateChange, onStrokesChange, inkTheme, label = 'Zeichenfläche für Handschrift',
     sourceWidth: SOURCE_WIDTH = DEFAULT_WIDTH, sourceHeight: SOURCE_HEIGHT = DEFAULT_HEIGHT,
   }, ref) => {
     const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -63,11 +64,11 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
       if (!context) return null
       context.lineCap = 'round'
       context.lineJoin = 'round'
-      const ink = themedInk ? getComputedStyle(canvas).color : DEFAULT_INK
+      const ink = inkTheme !== undefined ? getComputedStyle(canvas).color : DEFAULT_INK
       context.strokeStyle = ink
       context.fillStyle = ink
       return context
-    }, [themedInk])
+    }, [inkTheme])
 
     const notify = useCallback(() => {
       onStateChange({
@@ -131,6 +132,8 @@ const DrawingCanvas = forwardRef<DrawingCanvasHandle, Props>(
     }, [SOURCE_HEIGHT, SOURCE_WIDTH, drawStroke, getContext])
 
     useEffect(() => {
+      // "Reduce motion" gives everything a .01 ms transition; ink would then read the colour of the theme before.
+      canvasRef.current?.style.setProperty('transition', 'none', 'important')
       redraw()
       notify()
       const handleResize = () => redraw()

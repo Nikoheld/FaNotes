@@ -225,6 +225,7 @@ export function GlyphenWerkWorkspace({ activeView, recognitionLanguage, appearan
       type: 'glyphenwerk:appearance',
       schemaVersion: 1,
       theme: appearance.theme,
+      dark: !computed.colorScheme.includes('light'),
       reduceMotion: appearance.reduceMotion,
       palette,
     }, '*')
