@@ -92,3 +92,16 @@ test('logical writes serialise per vault, generation and path', async () => {
   await Promise.all([a, b])
   assert.deepEqual(order, ['c', 'a', 'b'])
 })
+
+test('several notes at once: two that name the same ones in opposite order do not block each other, a name twice does not block itself', async () => {
+  const { queueLogicalFileWrite, queueLogicalFileWrites, pendingWrites } = createFileWriteCoordinator()
+  const order = []
+  const run = (name, paths) => queueLogicalFileWrites('/v', 1, paths, async () => { order.push(`${name} in`); await tick(); await tick(); order.push(`${name} out`); return name })
+  const all = Promise.all([run('conversion', ['X.md', 'X.famd']), run('importer', ['X.famd', 'X.md', 'X.md']), queueLogicalFileWrite('/v', 1, 'X.famd', async () => { order.push('save') })])
+  const late = new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('blocked')), 2_000).unref() })
+  assert.deepEqual((await Promise.race([all, late])).slice(0, 2), ['conversion', 'importer'])
+  assert.deepEqual(order.filter((step) => step !== 'save'), ['conversion in', 'conversion out', 'importer in', 'importer out'])
+  assert.equal(order.includes('save'), true)
+  await tick()
+  assert.equal(pendingWrites().length, 0)
+})
