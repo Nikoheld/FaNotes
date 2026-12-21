@@ -1912,6 +1912,285 @@ await test('review: an older refusal cannot replace a newer generation timer or 
   }
 })
 
+const overlapEngine = (state) => ({
+  getState: () => ({
+    status: 'idle', vaultId: state.vault, account: state.account ? { accountId: state.account } : null,
+    vaultSync: state.vaultSync, failed: [], pendingLocal: 0, heldRemote: 0, formatHeld: 0,
+  }),
+  getSession: () => state.account ? { accountId: state.account } : null,
+  vaultHasSyncHistory: async () => state.history,
+  fanoteFormatState: async () => ({ state: 'converted' }),
+  heldLegacyPaths: () => [], whileQuiet: (body) => body(), markDeleted: () => undefined,
+  syncNow: async () => undefined, uploadLimitBytes: async () => 0,
+})
+const overlapHost = () => ({
+  status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}),
+  stragglers: async () => ({ converted: 0, duplicates: 0, removedPaths: [] }),
+})
+
+const vaultSwitchOverlap = async (sweepMs, rawFirstEvent) => {
+  const state = { vault: 'A', account: null, vaultSync: false, history: false, remaining: { A: 1, B: 1 }, version: 0 }
+  const engine = overlapEngine(state)
+  const runs = []
+  let releaseOld = null, blockOld = true
+  const importHost = {
+    pending: async ({ vault }) => ({
+      notes: state.remaining[vault] ?? 0,
+      stamp: `${vault}/${state.version}/${state.remaining[vault] ?? 0}`,
+      unfinished: false,
+    }),
+    run: async ({ vault }) => {
+      runs.push([vault, state.account])
+      if (vault === 'A' && blockOld) {
+        blockOld = false
+        await new Promise((resolve) => { releaseOld = resolve })
+      }
+      const imported = state.remaining[vault] ?? 0
+      state.remaining[vault] = 0
+      state.version += 1
+      return { ...retryResult(), imported }
+    },
+    removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(importHost, engine, { sharedRoots: async () => [], busyAgainMs: 60_000 })
+  const host = overlapHost()
+  const controller = new FanoteMigrationController()
+  const options = { importer, sweepMs, stragglerDelayMs: 5, retryMs: 10 }
+  try {
+    controller.attach(host, engine, true, options)
+    await until(() => controller.getState().status?.enabled === true, 'initial identity attach refreshed')
+    const starting = controller.start()
+    await until(() => releaseOld !== null, 'the old-vault import is in flight')
+    let rawPhysicalCalls = () => 0
+    if (rawFirstEvent) {
+      state.vault = 'B'
+      let physicalCalls = 0
+      const physicalHint = importer.physicalHint.bind(importer)
+      importer.physicalHint = () => { physicalCalls += 1; physicalHint() }
+      // The first raw event is dropped for isolation; the current-identity full scan must still import B.
+      controller.noteApplied({ written: [], importHint: true })
+      assert.equal(physicalCalls, 0, 'the old event is not recorded as a physical hint under B')
+      // No maybeStart() call here: identityChanged alone must hand off to a full B scan.
+      rawPhysicalCalls = () => physicalCalls
+    } else {
+      // App ordering: setBootstrap first, then syncEngine.switchVault updates vaultId.
+      controller.attach(host, engine, true, options)
+      void controller.maybeStart()
+      state.vault = 'B'
+      controller.attach(host, engine, true, options)
+      void controller.maybeStart()
+      controller.noteApplied({ written: [], importHint: true })
+    }
+    releaseOld()
+    await starting
+    await until(() => !controller.running && controller.getState().phase === 'finished' && state.remaining.B === 0,
+      `vault handoff imports B with sweepMs:${sweepMs}`)
+    assert.deepEqual(runs.map(([vault]) => vault), ['A', 'B'], 'one coalesced B start and no new old-A run')
+    assert.equal(rawPhysicalCalls(), 0, 'handoff does not fabricate a physical-arrival reset')
+    state.remaining.B = 1
+    state.version += 1
+    controller.noteApplied({ written: [], importHint: true })
+    await until(() => state.remaining.B === 0 && runs.filter(([vault]) => vault === 'B').length === 2,
+      'a later real importHint is imported after the handoff')
+    await pause(30)
+    assert.deepEqual(runs.map(([vault]) => vault), ['A', 'B', 'B'], 'no duplicate start or retry loop')
+    assert.equal(controller.getState().phase, 'finished')
+  } finally {
+    releaseOld?.()
+    controller.attach(undefined, null)
+    importer.attach(undefined, null)
+  }
+}
+
+await test('review follow-up: raw vault-switch overlap hands off and imports with sweepMs:0', async () => {
+  await vaultSwitchOverlap(0, true)
+})
+
+await test('review follow-up: App-ordered vault-switch overlap recovers with sweeps enabled', async () => {
+  await vaultSwitchOverlap(20, false)
+})
+
+await test('review follow-up: sign-in during a 120-note import hands off the remaining 20 and a later hint', async () => {
+  const state = { vault: 'V', account: null, vaultSync: false, history: false, remaining: 120, version: 0 }
+  const engine = overlapEngine(state)
+  const runCalls = []
+  let imported = 0, releaseSecond = null
+  const importHost = {
+    pending: async () => ({ notes: state.remaining, stamp: `V/${state.version}/${state.remaining}`, unfinished: false }),
+    run: async ({ synced }) => {
+      runCalls.push({ account: state.account, synced })
+      if (runCalls.length === 2) await new Promise((resolve) => { releaseSecond = resolve })
+      const count = runCalls.length <= 2 ? Math.min(50, state.remaining) : state.remaining
+      state.remaining -= count
+      imported += count
+      state.version += 1
+      return { ...retryResult(), imported: count, more: state.remaining > 0 }
+    },
+    removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(importHost, engine, { sharedRoots: async () => [], busyAgainMs: 60_000 })
+  const host = overlapHost()
+  const controller = new FanoteMigrationController()
+  try {
+    controller.attach(host, engine, true, { importer, sweepMs: 0, stragglerDelayMs: 5, retryMs: 10 })
+    await until(() => controller.getState().status?.enabled === true, 'local attach refreshed')
+    const starting = controller.start()
+    await until(() => runCalls.length === 2 && releaseSecond !== null, 'the second old-account batch is in flight')
+    assert.equal(state.remaining, 70, '50 notes finished before the long second batch')
+    state.account = 'A'; state.vaultSync = true; state.history = true
+    controller.attach(host, engine, true, { importer, sweepMs: 0, stragglerDelayMs: 5, retryMs: 10 })
+    void controller.maybeStart()
+    releaseSecond()
+    await starting
+    await until(() => !controller.running && controller.getState().phase === 'finished' && state.remaining === 0,
+      'the current account imports the remaining 20 after sign-in')
+    assert.equal(imported, 120)
+    assert.deepEqual(runCalls.map(({ account }) => account), [null, null, 'A'], 'no old-account batch starts after sign-in')
+    assert.equal(runCalls[2].synced, true)
+    state.remaining = 1
+    state.version += 1
+    controller.noteApplied({ written: [], importHint: true })
+    await until(() => imported === 121 && runCalls.length === 4, 'a later hint imports under the signed-in account')
+    await pause(30)
+    assert.equal(runCalls.length, 4, 'the handoff and later hint do not create a retry loop')
+    assert.equal(controller.getState().phase, 'finished')
+  } finally {
+    releaseSecond?.()
+    controller.attach(undefined, null)
+    importer.attach(undefined, null)
+  }
+})
+
+await test('review follow-up: a refused old-identity pass cannot spend the new account budget', async () => {
+  const state = { vault: 'V', account: 'A', vaultSync: false, history: true }
+  const engine = overlapEngine(state)
+  let releasePermission = null, permissionCalls = 0
+  engine.vaultHasSyncHistory = async () => {
+    permissionCalls += 1
+    if (permissionCalls === 1) await new Promise((resolve) => { releasePermission = resolve })
+    return true
+  }
+  const importHost = {
+    pending: async () => { throw new Error('pending must not be reached for a refused permission') },
+    run: async () => { throw new Error('run must not be reached for a refused permission') },
+    removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(importHost, engine, { sharedRoots: async () => [], busyAgainMs: 60_000 })
+  try {
+    const refused = importer.run()
+    await until(() => permissionCalls === 1 && releasePermission !== null, 'the A permission answer is in flight')
+    state.account = 'B'
+    releasePermission()
+    assert.equal((await refused).waiting, 'not-allowed')
+    const keyB = JSON.stringify(['V', 'B'])
+    assert.equal(importer.sequences.get(keyB)?.tries ?? 0, 0, 'the refused A pass did not consume B identity budget')
+    await importer.run()
+    assert.equal(importer.sequences.get(keyB)?.tries, 1, 'B receives its own first attempt, not A leftover accounting')
+  } finally {
+    releasePermission?.()
+    importer.attach(undefined, null)
+  }
+})
+
+await test('review follow-up: synced in-progress handoff remains retryable instead of looking complete', async () => {
+  const state = { vault: 'V', account: 'A', vaultSync: true, history: true }
+  const engine = overlapEngine(state)
+  let importerCalls = 0, conversionCalls = 0
+  const importer = { available: true, run: async () => {
+    importerCalls += 1
+    return importerCalls === 1 ? { waiting: 'conversion-open', retry: true, imported: 0 } : { waiting: null, retry: false, imported: 1 }
+  } }
+  const host = {
+    ...overlapHost(),
+    stragglers: async () => { conversionCalls += 1; return { skipped: 'in-progress', converted: 0, removedPaths: [] } },
+  }
+  const controller = new FanoteMigrationController()
+  try {
+    controller.attach(host, engine, true, { importer, sweepMs: 0, stragglerDelayMs: 5, retryMs: 10 })
+    await until(() => controller.getState().status?.enabled === true, 'synced attach refreshed')
+    await controller.start()
+    assert.equal(conversionCalls, 1)
+    assert.equal(controller.stragglerPending, true, 'skipped:in-progress is not a completed active handoff')
+    assert.ok(controller.stragglerTimer !== null, 'the active start retains a bounded recovery trigger')
+    await controller.stragglerPass()
+    assert.equal(importerCalls, 2, 'the retained pass reaches the importer again')
+    assert.equal(controller.stragglerPending, false)
+    assert.equal(controller.getState().phase, 'finished')
+  } finally {
+    controller.attach(undefined, null)
+  }
+})
+
+await test('review follow-up: handoff preserves failure pause and an explicit retry request', async () => {
+  const state = { vault: 'V', account: null, vaultSync: false, history: false }
+  const engine = overlapEngine(state)
+  const explicitCalls = []
+  let release = null
+  const importer = { available: true, run: async (explicit) => {
+    explicitCalls.push(explicit)
+    if (explicitCalls.length === 1) await new Promise((resolve) => { release = resolve })
+    return { waiting: null, retry: false, imported: 0 }
+  } }
+  const host = overlapHost()
+  const controller = new FanoteMigrationController()
+  try {
+    controller.attach(host, engine, true, { importer, sweepMs: 0, stragglerDelayMs: 5, retryMs: 10 })
+    await until(() => controller.getState().status?.enabled === true, 'attach refreshed')
+    const starting = controller.start()
+    await until(() => explicitCalls.length === 1 && release !== null, 'the older start is running')
+    controller.lastFailureAt = Date.now()
+    await controller.maybeStart()
+    assert.equal(controller.startWanted, false, 'an automatic request does not bypass the failure pause')
+    await controller.retry()
+    assert.equal(controller.startWanted, true, 'the explicit request is coalesced while the older start runs')
+    release()
+    await starting
+    await until(() => explicitCalls.length === 2 && !controller.running, 'the wanted handoff ran once')
+    assert.deepEqual(explicitCalls, [false, true], 'the older completion cannot clear the newer explicit request')
+    await pause(30)
+    assert.equal(explicitCalls.length, 2, 'no automatic retry loop follows the explicit handoff')
+  } finally {
+    release?.()
+    controller.attach(undefined, null)
+  }
+})
+
+await test('review follow-up: an explicit request never leaks into a different vault handoff', async () => {
+  const state = { vault: 'A', account: null, vaultSync: false, history: false }
+  const engine = overlapEngine(state)
+  const calls = []
+  let release = null
+  const importer = { available: true, run: async (explicit) => {
+    calls.push({ vault: state.vault, explicit })
+    if (calls.length === 1) await new Promise((resolve) => { release = resolve })
+    return { waiting: null, retry: false, imported: 0 }
+  } }
+  const host = overlapHost()
+  const controller = new FanoteMigrationController()
+  const options = { importer, sweepMs: 0, stragglerDelayMs: 5, retryMs: 10 }
+  try {
+    controller.attach(host, engine, true, options)
+    await until(() => controller.getState().status?.enabled === true, 'attach refreshed')
+    const starting = controller.retry() // explicit for A, then blocked in its first import
+    await until(() => calls.length === 1 && release !== null, 'the explicit A start is running')
+    state.vault = 'B'
+    controller.attach(host, engine, true, options)
+    void controller.maybeStart() // automatic for B; A's explicit request must not follow it
+    release()
+    await starting
+    await until(() => calls.length === 2 && !controller.running, 'the B handoff finished')
+    assert.deepEqual(calls, [{ vault: 'A', explicit: true }, { vault: 'B', explicit: false }])
+    await pause(30)
+    assert.equal(calls.length, 2)
+  } finally {
+    release?.()
+    controller.attach(undefined, null)
+  }
+})
+
 await test('a damaged note is named once, stays on every device, and does not stop the others', async () => {
   const { A, B } = await pair('damaged')
   loose(A)

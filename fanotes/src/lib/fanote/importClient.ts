@@ -275,15 +275,17 @@ export class OldNotesImporter {
     if (!host || !engine) return { ...outcome, waiting: 'not-allowed', retry: true }
     this.clearTimer()
     const tentative = targetOf(engine)
-    this.useTarget(tentative ? keyOf(tentative) : null)
+    const tentativeKey = tentative ? keyOf(tentative) : null
+    this.useTarget(tentativeKey)
     if (explicit) this.resetSequence(this.targetKey)
     const permission = await oldNotesMayBeImported(engine)
     if (!permission.allowed) {
       const current = targetOf(engine)
-      if (current) {
-        const key = keyOf(current)
-        if (explicit) this.resetSequence(key)
-        this.earlyExit(key)
+      const currentKey = current ? keyOf(current) : null
+      // A refusal that began under another vault/account must not spend or reset the new identity's budget.
+      if (currentKey !== null && currentKey === tentativeKey) {
+        if (explicit) this.resetSequence(currentKey)
+        this.earlyExit(currentKey)
       }
       return { ...outcome, waiting: 'not-allowed', retry: true }
     }
