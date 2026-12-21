@@ -294,9 +294,12 @@ try {
   const mode = (name) => page.locator('.lw-conversion-panel .lw-mode-switch button', { hasText: name }).click()
   const shot = async (name) => {
     if (!process.env.CONVERT_SHOTS) return
-    const view = await page.evaluate(() => [...document.querySelectorAll('.paper-view, .paper-view *')].filter((node) => node.scrollHeight > node.clientHeight + 4 && node.clientHeight > 200).map((node) => [node.className.toString().slice(0, 50), Math.round(node.scrollTop), node.scrollHeight, node.clientHeight]))
-    const canvases = await page.evaluate(() => [...document.querySelectorAll('.unified-paper canvas')].map((node) => { const box = node.getBoundingClientRect(); return [node.className.toString().slice(0, 60), node.width, node.height, Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)] }))
-    console.log('VIEW', JSON.stringify({ view, canvases }))
+    // The note opens in the middle of its sheet: show the top of the ink.
+    await page.evaluate(() => {
+      const view = document.querySelector('.paper-view')
+      view.scrollTop += document.querySelector('.unified-paper canvas').getBoundingClientRect().top - view.getBoundingClientRect().top
+    })
+    await sleep(700)
     await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, name) })
   }
   await openNote('Klartext')
