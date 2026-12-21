@@ -652,11 +652,11 @@ const createConverter = (config = {}) => {
   }
 
   /** Reads every legacy file of the item (from the vault, else from the backup) and checks the journal's hash. */
-  const loadBytes = async (root, item) => {
+  const loadBytes = async (root, item, notOurs) => {
     const bytes = new Map()
     for (const relative of Object.keys(item.legacy)) {
       let data = null
-      try { data = await fsp.readFile(await at(root, relative)) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+      if (relative !== notOurs) try { data = await fsp.readFile(await at(root, relative)) } catch (error) { if (error?.code !== 'ENOENT') throw error }
       if (data) {
         if (sha256(data) !== item.legacy[relative]) return { changed: relative }
       } else {
@@ -762,15 +762,31 @@ const createConverter = (config = {}) => {
     await fsp.rmdir(await at(root, stopAt, relative)).catch(() => {})
   }
 
+  /**
+   * The `.famd` of a text note whose text a killed run removed already, when it is a new one that the PDF of the same name
+   * got since. It must not go into the text note, whose own one is in the archive and the backup. Null otherwise.
+   */
+  const madeForThePdf = async (root, item) => {
+    const famd = item.kind === 'markdown' ? item.entries[layout.ENTRY.noteFamd] : null
+    if (!famd || await exists(await at(root, item.mainPath))) return null
+    const { dir, stem } = splitStem(item.mainPath)
+    if (!await exists(await at(root, `${dir}${stem}.pdf`, item.mainPath))) return null
+    const file = await at(root, famd, item.mainPath)
+    if (!await exists(file) || await hashFileStreaming(file) === item.legacy[famd]) return null
+    const text = await fsp.readFile(backupPathOf(root, item, item.mainPath), 'utf8').catch(() => null)
+    return text !== null && !famdMirrorsMarkdown(await fsp.readFile(file, 'utf8'), text) ? famd : null
+  }
+
   /** The locked part of one note. Returns 'removed' | 'replan' | 'gone'. */
   const convertLocked = async (root, journal, item) => {
     const backupId = item.migrationId
-    const removable = Object.keys(item.legacy).filter((relative) => !item.keep.includes(relative))
+    const notOurs = await madeForThePdf(root, item)
+    const removable = Object.keys(item.legacy).filter((relative) => relative !== notOurs && !item.keep.includes(relative))
     // 1. bytes of the legacy files (or of the backup for files an interrupted run already removed)
     let bytes = null
     if (item.state === 'planned') {
       if (!item.wroteTarget && await wroteItself(root, item)) item.wroteTarget = true
-      const loaded = await loadBytes(root, item)
+      const loaded = await loadBytes(root, item, notOurs)
       if (loaded.changed || (!loaded.missing && await arrivedSince(root, journal, item))) return 'replan'
       if (loaded.missing) {
         // A legacy file vanished (deleted or moved by the user) before anything was written and it is in no backup:

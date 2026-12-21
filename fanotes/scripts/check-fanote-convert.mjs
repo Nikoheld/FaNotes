@@ -847,6 +847,28 @@ for (const kind of KILLED_KINDS) {
   })
 }
 
+await test('text and PDF of one name, killed at every file operation: handwriting made for the PDF afterwards goes to the PDF', async () => {
+  const text = famdFor('# Mix\n', { ink: ink(34) })
+  const drawn = famdFor('', { ink: ink(35) })
+  let kills = 0
+  let after = 0
+  const wrong = []
+  for (const fn of ['open', 'link', 'rename', 'unlink', 'writeFile', 'copyFile', 'rmdir']) for (const when of ['before', 'after']) for (let n = 1; ; n += 1) {
+    const root = await smallVault({ 'Mix.md': utf8('# Mix\n'), 'Mix.pdf': fakePdf(900, 34), 'Mix.famd': text })
+    if (!killAt(root, { fn, when, n })) break
+    kills += 1
+    // The app gives the PDF a .famd of its own only once that of the text is gone.
+    const draws = await exists(root, 'Mix.pdf') && !await exists(root, 'Mix.famd') && !await exists(root, 'Mix.md')
+    if (draws) { after += 1; await write(root, 'Mix.famd', drawn) }
+    const notes = Object.values(await nextStarts(root)).filter((note) => note.kind !== undefined)
+    const inkOf = async (kind) => { const note = notes.find((one) => one.kind === kind); return note?.has('note.famd') ? note.readText('note.famd') : null }
+    const got = [notes.map((note) => note.kind).sort().join(), (await inkOf('markdown')) === text, await inkOf('pdf') === (draws ? drawn : null)]
+    if (JSON.stringify(got) !== '["markdown,pdf",true,true]') wrong.push(`${when} ${fn} ${n} ${draws ? 'drawn' : ''}: ${got}`)
+  }
+  assert.ok(kills > 20 && after > 0, `${kills} kills, ${after} drawn`)
+  assert.deepEqual(wrong, [])
+})
+
 await test('after a kill: an archive that was edited since, or that is not of this run, is never moved', async () => {
   const other = async (entries) => Buffer.from((await core.writeFanote({
     kind: 'pdf', title: 'Skript', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z', generator: store.generatorFor('test'),

@@ -275,8 +275,9 @@ const splitStem = (relative) => {
 /** Does the companion's prose mirror this markdown note? Decides which of X.md / X.pdf keeps the shared X.famd. */
 const famdMirrorsMarkdown = (famdText, markdownText) => {
   try {
-    const { parseFamd } = require('./famd.cjs')
-    const body = String(parseFamd(famdText).markdown || '').replace(/\r\n/gu, '\n').trim()
+    // Only the text in front counts: handwriting that cannot be read does not take the file from its note.
+    const { stripFamdPayload } = require('./famd.cjs')
+    const body = stripFamdPayload(famdText).replace(/\r\n/gu, '\n').trim()
     return body.length > 0 && body === String(markdownText).replace(/\r\n/gu, '\n').trim()
   } catch {
     return false
