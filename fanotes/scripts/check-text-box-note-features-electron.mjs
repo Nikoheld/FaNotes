@@ -30,7 +30,7 @@ const boxes = Object.entries(TEXTS).map(([key, [x, y, text]]) => ({ id: `tf-${ke
 const app = await startTextBoxApp({
   label: 'text box note features',
   settings: { theme: 'dark' },
-  notes: { Kurz: { body: TABLE }, Kasten: { body: `# Kasten\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}.`).join('\n\n')}\n`, boxes }, Zweite: { body: `# Zweite\n\n${paragraph(1)}\n` } },
+  notes: { Kurz: { body: `${TABLE}\nNach` }, Kasten: { body: `# Kasten\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}.`).join('\n\n')}\n`, boxes }, Zweite: { body: `# Zweite\n\n${paragraph(1)}\n` } },
 })
 if (!app) process.exit(0)
 const { page } = app
@@ -98,13 +98,12 @@ let failure = null
 try {
   // ── 0. A short note has the same table ────────────────────────────────────────────────────────
   await app.openNote('Kurz', 0)
-  // It opens with the caret in front of the table, which shows the source; the table is drawn once the caret is elsewhere.
-  await page.locator('.markdown-editor .cm-line').first().click()
-  await page.keyboard.press('Control+End')
+  // A caret in the table's lines shows its source; the table is drawn once the caret is in another line.
+  await page.locator('.markdown-editor .cm-line', { hasText: 'Nach' }).click()
   await page.locator('.markdown-editor td').first().click()
   await page.keyboard.type('X')
   await sleep(2500)
-  check('a note that is only a table: the cell keeps the keyboard after the spell check', (await focusedCell()).text?.includes('X'), JSON.stringify(await focusedCell()))
+  check('a short note with a table: the cell keeps the keyboard after the spell check', (await focusedCell()).text?.includes('X'), JSON.stringify(await focusedCell()))
 
   await app.openNote('Kasten', Object.keys(TEXTS).length)
 

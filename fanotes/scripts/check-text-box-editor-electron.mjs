@@ -129,9 +129,11 @@ try {
   check('typing and Tab edit the cells and save as Markdown', /\| Alpha ?X? ?\| ?1/u.test(afterCells) || afterCells.includes('X'), afterCells)
   check('the table stays a Markdown pipe table', afterCells.split('\n').filter((line) => line.startsWith('|')).length === 4, afterCells)
   // Tab out of the last cell adds a row, like in a note.
-  for (let i = 0; i < 6; i += 1) await page.keyboard.press('Tab')
+  // From the second cell of the first row: two cells of the second row, then the new row.
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press('Tab')
   await waitStored('table', (text) => text.split('\n').filter((line) => line.startsWith('|')).length === 5, 'new row')
-  check('Tab out of the last cell adds a row', true)
+  const added = await page.evaluate(() => { const a = document.activeElement; return { row: a?.parentElement?.rowIndex, column: a?.cellIndex, text: a?.textContent } })
+  check('Tab out of the last cell adds one row and goes to its first cell', added.row === 3 && added.column === 0 && added.text === '', JSON.stringify(added))
   await page.locator('.note-text-layer .cm-table-tool[aria-label="Zeile unterhalb einfügen"]').first().click()
   await waitStored('table', (text) => text.split('\n').filter((line) => line.startsWith('|')).length === 6, 'toolbar row')
   check('the table toolbar of the note works in a box (row below)', true)
