@@ -128,6 +128,13 @@ class RecognitionController(
         return RecognitionPage(strokes, document.sourceWidth, document.sourceHeight, language, graph.inkRecognizer.neuralInstalled)
     }
 
+    /** Text of some strokes, for an AI model that takes no pictures. Empty while handwriting recognition is switched off. */
+    suspend fun readArea(strokes: List<InkStroke>): String {
+        val usable = handwritingStrokes(strokes)
+        if (!enabled || usable.isEmpty()) return ""
+        return graph.inkRecognizer.recognize(page(usable), preference, lastMode).value.trim()
+    }
+
     private fun requireEnabled(): Boolean {
         if (!enabled) {
             notice("Handschrift zu Text ist experimentell und in den Einstellungen ausgeschaltet.")
