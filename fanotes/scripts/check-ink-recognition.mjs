@@ -16,6 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createNativeOcrHost } from '../electron/native-ocr.cjs'
 import { initSync, inkDecode, inkGroupLines, inkLineImage, inkSpanBoxes, setInkExactWords, setInkLanguageModel, setInkLexicon } from '../src/lib/recogWasm/fanotes_recog_wasm.js'
+import { lowestConfidence, wordsWithConfidence, wordWith } from '../src/lib/inkLetterEvidence.ts'
 import { BRACKET_COMMA_MARGIN, BRACKET_STRETCH, FIRST_LETTER_MARGIN, INK_RETRY_VARIANTS, INK_SHEAR_RETRY, LARGER_SCALE, MERGE_SCORE_MARGIN, MIXED_CASE_SCALE, NARROW_LINE_MARGIN, NARROW_SCALE, NARROW_STRETCH, NARROW_STRETCH_MARGIN, NARROW_WORD_MARGIN, SHEAR_SCORE_MARGIN, SPLICE_SCORE_MARGIN, WIDTH_RETRY_MARGIN, capitalizesOnlyTheFirstLetter, charactersWithWordEdits, aToAeIndexes, charactersSeparatingFinalB, dToBIndexes, separateFinalBIndexes, fToLowerIndexes, finalLetterApostropheIndexes, rToNIndexes, foldInkWord, hasLongUnknownWord, hasMixedInteriorCase, longUnknownWordEdits, narrowScaleKeepsKnownWords, capitalCompoundIndex, charactersJoiningWords, insertedLetterInOneKnownWord, kraftPluralFromReading, capitalizedNounAfterDeterminer, capitalizedSentenceAdverb, capitalizeLoneLowercase, largerScaleGrowsOneWord, tripleLetterFromNarrowGreedy, hasOneOddLetterGroup, longerKnownCropWord, quotedWordAfterDoubleSix, leadingStrokesAreTicks, COMPOUND_PEN, COMPOUND_SHEAR, COMPOUND_SCALE, dictionaryCompound, isolatedWideGroups, lowercaseShortBeamWord, lowercaseInitialFromBeam, capitalizeEnglishPronoun, periodBeforeCapitals, quoteAfterParenthesis, closeBracketAfterLetter, openingBracketFromTrace, spaceBetweenDifferentQuotes, spaceBetweenSymbolRuns, oneLetterFromCloseReading, laterDictionaryCaseFromBeam, lowercaseMidSentenceAdverb, unknownWordFromReading, repeatedLetterGroup, nearTripleLetterGroup, loneLetterBesideTriples, capitalizeWordAfterInitial, shorterTraceBeforePeriod, trailingTraceDeletion, restoreMitFromTopReading, restoreAllCapsTraceWord, joinReadingWithoutSpace, traceAgreedUnknownWord, unlistedWordFromReading, knownEndingFromReading, tracedShorterKnownWord, tracedUnlistedWord, knownSuffixFromReading, joinedReadingFromClose, knownVowelFromReading, camelSplitFromReading, shortKnownWordFromReading, functionWordBeforeStem, knownConsonantFromReading, splitAndFinalLetterFromReading, greedyDigitFromTrace, endingAndDigitFromReading, capitalizedNounAfterAdjective, unlistedEndingFromReading, greedyFunctionTailJoin, partialReadingWordEdits, penFiveFromTopReading, dictionaryJoinFromReading, splitFunctionWordJoin, strayParenBeforeCapital, tracedFinalComma, accusativeDer, trailingTracedLetter, transposedTraceWord, personalNeighborEdits, finalizeInkLineText, interiorCapitalNeighbor, lowercaseVerbSein, umlautAndOneOtherLetter, nounAfterAttributiveAdjective, oneLetterInALongUnknownWord, oneUnknownWordBecomesKnown, replacesBracketPeriodWithComma, rewriteSameLengthWord, rewriteWord, sameLettersAllowingCapsJoin, shearReadingRewritesTwoWords, stretchedReadingKeepsKnownWords, textWithWordEdits, widthReadingKeepsKnownWords, widthReadingMergesTwoWords } from '../src/lib/inkWidthChoice.ts'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -730,6 +731,21 @@ const knownWord = (language) => (word) => exactWords[language].has(foldInkWord(w
     [{ text: 'tears were.', score: 0 }, { text: 'tears ware.', score: -1.71 }],
     always,
   ), null)
+  assert.equal(knownVowelFromReading(
+    'Größe und Gewicht',
+    'Größe und Gewicht',
+    [{ text: 'Größe und Gewicht', score: 0 }, { text: 'Große und Gewicht', score: -0.4 }],
+    always,
+  ), null, 'dots the pen drew stay')
+  {
+    const letters = (text, low = {}) => [...text].map((char, index) => ({ char, confidence: low[index] ?? 0.95 }))
+    const line = letters('Wir schreiben', { 3: 0.01, 7: 0.4 })
+    assert.equal(lowestConfidence(line), 0.4, 'a space does not count')
+    assert.deepEqual(wordWith(line, 7, 'n'), { before: 'schreiben', after: 'schneiben' })
+    assert.deepEqual(wordsWithConfidence(line), [{ word: 'Wir', lowest: 0.95 }, { word: 'schreiben', lowest: 0.4 }])
+    assert.deepEqual(wordsWithConfidence(letters('"Zeile" 12, gut')).map(({ word }) => word), ['Zeile', 'gut'])
+    assert.equal(lowestConfidence([]), 1)
+  }
   assert.equal(camelSplitFromReading(
     joinChars('als OperationAl, war'),
     'als Operation Ai, war',
