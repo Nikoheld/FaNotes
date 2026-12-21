@@ -125,7 +125,9 @@ class BacklinksTest {
         repeat(40_000) {
             val paths = List(1 + random.nextInt(8)) { folders.random(random) + stems.random(random) + endings.random(random) }.distinct()
             val source = listOf(null, folders.random(random) + "Text.md", paths.random(random)).random(random)
-            val target = listOf("", "", "", "Mathe/", "Mathe/Teil/", "bio/", "/", "Teil/", "Mathe\\").random(random) + stems.random(random) + (endings + listOf("", "", ".fanote")).random(random)
+            // Every second link names a note of this vault: by its path, its path without the ending, or its title.
+            val target = if (random.nextBoolean()) paths.random(random).let { listOf(it, it.substringBeforeLast('.'), it.substringAfterLast('/').substringBeforeLast('.')).random(random) }
+            else listOf("", "", "", "Mathe/", "Mathe/Teil/", "bio/", "/", "Teil/", "Mathe\\").random(random) + stems.random(random) + (endings + listOf("", "", ".fanote")).random(random)
             val before = resolverBeforePages(target, paths, source)
             val now = resolveWikiTarget(target, paths, source)
             when {

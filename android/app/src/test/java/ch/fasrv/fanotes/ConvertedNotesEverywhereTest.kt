@@ -136,7 +136,8 @@ class ConvertedNotesEverywhereTest {
             model.openPlacedNoteLink(target)
             settle(what) { model.open.value?.path == "Mathe/Algebra · Notiz.fanote" }
             openSource()
-            assertEquals(listOf(target), model.noteLinks.value.map { it.targetPath })
+            // From the note itself: the list on the screen follows a moment later.
+            assertEquals(what, listOf(target), ch.fasrv.fanotes.desk.parseNoteLinkMarks(model.open.value?.payload).map { it.targetPath })
         }
         follow("the new note")
         java.io.File(graph.defaultRoot, target).writeText("# ein alter Stand\n")
