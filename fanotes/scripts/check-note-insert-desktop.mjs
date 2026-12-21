@@ -587,8 +587,9 @@ try {
       await until(() => page.evaluate(() => Boolean(document.activeElement?.closest('.note-text-field-editor'))), 'the box has the keyboard')
       await page.keyboard.press('Control+End')
     }
-    /** The button of the message, pressed without taking the keyboard out of the box. */
-    const undoFromMessage = () => page.evaluate(() => document.querySelector('.toast-action')?.click())
+    /** The step of the note without taking the keyboard out of the box: the button of the message, or the key next to it. */
+    const undoFromMessage = () => page.evaluate(() => { document.querySelector('.toast-action')?.click() })
+    const undoInNote = () => page.evaluate(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true })) })
     const insertBox = async () => {
       await insertNamed(page, 'kastenquelle')
       await until(() => page.locator('.note-text-field').count().then((n) => n === 1), 'inserted text box')
@@ -616,7 +617,7 @@ try {
 
     // Typed a moment ago: neither the box's editor nor the app has saved it yet.
     await page.keyboard.type(' und mehr')
-    await undoFromMessage()
+    await undoInNote()
     await until(() => page.getByText('Der eingefügte Teil wurde seither verändert').count(), 'the undo is refused')
     ok('typed in the open box: undo of the insertion is refused, the text stays', inserted() && boxText() === 'Aus der **Quelle** und mehr' && await editor.count() === 1, String(boxText()))
     await page.keyboard.type('!')
