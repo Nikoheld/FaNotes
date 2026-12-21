@@ -3,10 +3,10 @@
 // Bug (web build and desktop): switching to a note in pen mode mounts its ink board at once, empty; the note's saved
 // page arrives a read later and was then taken as the board's page, replacing every stroke written meanwhile. The
 // stroke was neither painted nor saved, with no sign. Real Chromium over raw CDP, driving the production web build
-// (`?web`): import a blank PDF, write one stroke, slow the read of the note's saved ink down (3 s), reload, write a
-// second stroke the moment the page shows, and require both strokes painted and in the note's record.
+// (`?web`): import a blank PDF, write one stroke, hold the read of the note's saved ink back, reload, write a second
+// stroke the moment the page shows, let the read go on, and require both strokes painted and in the note's record.
 // Set FANOTES_SKIP_BROWSER=1 to skip, FANOTES_CHROMIUM to pick the browser, PDF_INK_SLOW_READ_DIST=<dir> to reuse a
-// build, PDF_INK_SLOW_READ_MS to change the delay.
+// build, PDF_INK_THROTTLE=<rate> to slow the page down.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -16,6 +16,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+/** The read goes on by itself after this long, so that a hang ends in a message. */
+const HOLD_LIMIT_MS = 120_000
+const AUTOSAVE_WAIT_MS = 4_000
 const verbose = process.env.PDF_INK_SLOW_READ_VERBOSE === '1'
 
 const chromiumCandidates = [process.env.FANOTES_CHROMIUM, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'].filter(Boolean)
@@ -351,6 +354,15 @@ try {
   // Every write of a page record, before the app's own code sees the API object.
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
     let api
+    // The note's saved ink is read through readFamdInk and readDrawing: with __holdInk in sessionStorage, a page starts with
+    // both held back until the check calls __releaseInk.
+    let held = null
+    if (sessionStorage.getItem('__holdInk') === '1') {
+      held = new Promise((resolve) => {
+        window.__releaseInk = resolve
+        setTimeout(() => { window.__inkHoldExpired = true; resolve() }, ${HOLD_LIMIT_MS})
+      })
+    }
     Object.defineProperty(window, 'fanotes', {
       configurable: true,
       get: () => api,
@@ -359,9 +371,8 @@ try {
         const saveDrawing = value.saveDrawing.bind(value)
         api = Object.assign(Object.create(value), {
           __reloadCheck: true,
-          // The note's saved ink is read through these two: a check holds the answer back by the ms in sessionStorage __delayInk.
-          readFamdInk: async (...args) => { const d = Number(sessionStorage.getItem('__delayInk') || 0); if (d) await new Promise((r) => setTimeout(r, d)); window.__inkReadAnswered = true; return value.readFamdInk?.(...args) },
-          readDrawing: async (...args) => { const d = Number(sessionStorage.getItem('__delayInk') || 0); if (d) await new Promise((r) => setTimeout(r, d)); window.__inkReadAnswered = true; return value.readDrawing(...args) },
+          readFamdInk: async (...args) => { await held; window.__inkReadAnswered = true; return value.readFamdInk?.(...args) },
+          readDrawing: async (...args) => { await held; window.__inkReadAnswered = true; return value.readDrawing(...args) },
           saveDrawing: async (payload) => {
             let strokes = -1
             try { strokes = JSON.parse(payload.drawingJson).strokes?.length ?? 0 } catch { /* logged as -1 */ }
@@ -412,8 +423,7 @@ try {
   await importPdf('Blatt-1.pdf', 1000, 820)
   const first = await tick(0.3, 0.2, 'first stroke', 1)
   await sleep(1500)
-  const delay = Number(process.env.PDF_INK_SLOW_READ_MS ?? 3000)
-  await evaluate(`(sessionStorage.setItem('__delayInk', '${delay}'), true)`)
+  await evaluate(`(sessionStorage.setItem('__holdInk', '1'), true)`)
   await reloadPage()
   // The page shows, its saved ink is still being read: write now, with no wait.
   await waitFor(`Boolean(document.querySelector('[data-pdf-page="1"]'))`, 60_000)
@@ -426,8 +436,14 @@ try {
   await stroke(points)
   const readAnsweredAfter = await evaluate(`Boolean(window.__inkReadAnswered)`)
   const guards = await evaluate(`window.__inkDropTrace`)
-  if (readAnsweredBefore || readAnsweredAfter) failures.push(`the note's ink was read before the stroke was finished: the check did not hit the window (raise PDF_INK_SLOW_READ_MS)`)
-  await evaluate(`(sessionStorage.removeItem('__delayInk'), true)`)
+  if (readAnsweredBefore || readAnsweredAfter) failures.push(`the note's ink was read before the stroke was finished: the check did not hit the window${await evaluate(`Boolean(window.__inkHoldExpired)`) ? ` (the read was held back for ${HOLD_LIMIT_MS / 1000} s, and the stroke was still not finished)` : ''}`)
+  // The read goes on after the time an autosave takes (900 ms after the pen rests, then an idle callback): the page holds
+  // only the new stroke then, and must not be written over the saved one. `inkPending` of DrawingBoard sees to that.
+  const savesBefore = (await saves()).length
+  await sleep(AUTOSAVE_WAIT_MS)
+  const early = (await saves()).slice(savesBefore)
+  if (early.length) failures.push(`the page was saved while the note's saved ink was still being read: ${JSON.stringify(early)}`)
+  await evaluate(`(sessionStorage.removeItem('__holdInk'), window.__releaseInk(), true)`)
   // The note's ink arrives; autosave then writes the page.
   await waitFor(`Boolean(window.__inkReadAnswered)`, 30_000)
   await waitFor(`(async () => (await window.__pdfInkRecord())?.strokes === 2)()`, 30_000).catch(async () => {
