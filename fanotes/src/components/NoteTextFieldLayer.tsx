@@ -140,12 +140,16 @@ const lockTextSelection = (box: Element | null): (() => void) => {
 
 const MIN_BOX_HEIGHT = 1.9 // em
 
-const fitTextArea = (node: HTMLTextAreaElement) => {
+/** All at once: written, read, written. One by one, the page was laid out again for every box of the note. */
+const fitTextAreas = (nodes: Iterable<HTMLTextAreaElement>) => {
   // One character per box, or a tick: the height is the field's.
-  if (node.dataset.formFixed) return
-  node.style.height = '0px'
-  node.style.height = `${Math.max(node.scrollHeight, 0)}px`
+  const areas = [...nodes].filter((node) => !node.dataset.formFixed)
+  for (const node of areas) node.style.height = '0px'
+  const heights = areas.map((node) => node.scrollHeight)
+  areas.forEach((node, index) => { node.style.height = `${Math.max(heights[index], 0)}px` })
 }
+
+const fitTextArea = (node: HTMLTextAreaElement) => fitTextAreas([node])
 
 /**
  * Runs one edit (markdown toolbar action, simple LaTeX button or shortcut) on the textarea of a text box:
@@ -617,7 +621,7 @@ export function NoteTextFieldLayer({
   useLayoutEffect(() => {
     const layer = layerRef.current
     if (!layer) return
-    layer.querySelectorAll<HTMLTextAreaElement>('[data-note-text-field]').forEach(fitTextArea)
+    fitTextAreas(layer.querySelectorAll<HTMLTextAreaElement>('[data-note-text-field]'))
   }, [fields, layout])
 
   // A freshly placed box takes the keyboard at once, without scrolling the sheet.

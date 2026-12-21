@@ -1,0 +1,111 @@
+// The text of the boxes on a sheet is the note's text: it is found by the search through all notes, and it is in every export.
+//   - a word that stands only in a box is found; the hit opens the note with that box on screen
+//   - a typed note exported as Markdown, LaTeX, Word and PDF has its boxes at the line they stand at, tables as tables
+// Drives the real app (Electron under Xvfb) over CDP with a synthetic vault. Needs a built renderer (`vite build`), xvfb-run and
+// playwright-core (PLAYWRIGHT_CORE). FANOTES_SHOT_DIR=<dir> saves screenshots and the exported files.
+import './lib/test-run.cjs'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
+import { captureDownload } from './lib/desktop-flow.mjs'
+import { paragraph, sleep, startTextBoxApp } from './lib/text-box-app.mjs'
+
+const require = createRequire(import.meta.url)
+const long = Array.from({ length: 40 }, (_, i) => paragraph(i + 1)).join('\n\n')
+const box = (key, x, y, width, text) => ({ id: `tf-${key}`, page: 1, x, y, width, fontSize: 16, text, updatedAt: 1000, aspect: 1 })
+const app = await startTextBoxApp({
+  label: 'text boxes everywhere',
+  notes: {
+    Physik: {
+      body: `# Physik\n\n${long}\n`,
+      boxes: [
+        box('oben', 0.55, 0.25, 0.4, '| Größe | Einheit |\n| --- | ---: |\n| Kraft | Newton |\n\n- [ ] Formel lernen\n- [x] Heft kaufen'),
+        box('unten', 0.55, 1.9, 0.4, 'Das **Zauberwort** heisst Drehimpuls.'),
+      ],
+    },
+  },
+})
+if (!app) process.exit(0)
+const { page } = app
+const shots = process.env.FANOTES_SHOT_DIR
+if (shots) fs.mkdirSync(shots, { recursive: true })
+const downloads = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tb-out-'))
+const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, name) }) }
+let failed = 0
+const check = (label, condition, detail = '') => {
+  if (!condition) failed += 1
+  console.log(`${condition ? 'ok' : 'FAILED'} ${label}${condition || !detail ? '' : ` (${String(detail).slice(0, 400)})`}`)
+}
+const part = async (name, run) => {
+  try { await run() } catch (error) {
+    failed += 1
+    console.log(`FAILED ${name}: ${String(error?.message ?? error).split('\n')[0]}`)
+    await shot(`failure-${name.replace(/[^a-z0-9]+/giu, '-')}.png`).catch(() => undefined)
+  }
+}
+/** `a`, `b`, … stand in `text` in this order. */
+const inOrder = (text, ...parts) => { let from = 0; return parts.every((part) => { const at = text.indexOf(part, from); from = at + part.length; return at >= 0 }) }
+
+try {
+  await part('search', async () => {
+    await page.locator('.file-tree__entry-button[data-path="Anfang.md"]').first().click()
+    await page.locator('.cm-content', { hasText: 'beim Start offen' }).waitFor({ timeout: 30_000 })
+    await page.keyboard.press('Control+Shift+F')
+    await page.locator('.search-panel input').fill('Drehimpuls')
+    const hit = page.locator('.search-results button', { hasText: 'Physik' }).first()
+    const found = await hit.waitFor({ timeout: 15_000 }).then(() => true, () => false)
+    check('a word that stands only in a text box is found', found, await page.locator('.search-panel').innerText())
+    if (!found) return
+    check('the hit shows the words of the box', (await hit.innerText()).includes('Zauberwort'), await hit.innerText())
+    await shot('search-hit.png')
+    await hit.click()
+    const seen = await page.waitForFunction(() => {
+      const field = document.querySelector('[data-note-text-field="tf-unten"]')?.closest('.note-text-field')
+      const r = field?.getBoundingClientRect()
+      return Boolean(r && getComputedStyle(field).opacity !== '0' && r.top >= 80 && r.bottom <= innerHeight)
+    }, null, { timeout: 15_000 }).then(() => true, () => false)
+    await sleep(1500)
+    const still = await page.locator('.note-text-field:has([data-note-text-field="tf-unten"])').evaluate((node) => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: innerHeight } })
+    check('the hit opens the note with that box on screen, and it stays there', seen && still.top >= 80 && still.bottom <= still.height, JSON.stringify(still))
+    await shot('search-opened.png')
+    await page.keyboard.press('Escape')
+  })
+
+  await part('exports', async () => {
+    await page.locator('.search-panel button[aria-label="Suche schließen"]').click({ timeout: 2000 }).catch(() => undefined)
+    await app.openNote('Physik', 2)
+    const dialog = page.locator('.note-export-dialog')
+    const exportAs = async (format) => {
+      await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
+      await page.locator('[role=menuitem][aria-label="Exportieren …"]').click()
+      await dialog.waitFor({ state: 'visible', timeout: 15_000 })
+      await dialog.locator(`[data-format="${format}"]`).click()
+      const file = await captureDownload(page, { downloads }, () => dialog.locator('.primary-button').click())
+      await dialog.waitFor({ state: 'hidden', timeout: 30_000 })
+      if (shots) fs.copyFileSync(file, path.join(shots, path.basename(file)))
+      return file
+    }
+    const markdown = fs.readFileSync(await exportAs('markdown'), 'utf8')
+    check('Markdown: the boxes stand at their place in the text', inOrder(markdown, 'Absatz 1:', '| Kraft | Newton |', 'Absatz 20:', 'Zauberwort', 'Absatz 40:'), markdown.replace(/Der schnelle braune Fuchs springt über den faulen Hund\./gu, '…'))
+    check('Markdown: the table keeps its lines together', markdown.includes('\n\n| Größe | Einheit |\n| --- | ---: |\n| Kraft | Newton |\n\n- [ ] Formel lernen\n- [x] Heft kaufen\n\n'), markdown.slice(0, 900))
+    const tex = fs.readFileSync(await exportAs('latex'), 'utf8')
+    check('LaTeX: the boxes are in it, the table as a table', inOrder(tex, 'Absatz 1:', 'Kraft & Newton', 'Zauberwort', 'Absatz 40:'), tex.slice(-1500))
+    const JSZip = require('jszip')
+    const xml = await (await JSZip.loadAsync(fs.readFileSync(await exportAs('docx')))).file('word/document.xml').async('string')
+    check('Word: the boxes are in it, the table as a table', inOrder(xml, 'Absatz 1:', '<w:tbl>', 'Newton', '</w:tbl>', 'Zauberwort', 'Absatz 40:'))
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(await exportAs('pdf'))), verbosity: 0 }).promise
+    let text = ''
+    for (let number = 1; number <= pdf.numPages; number += 1) text += `${(await (await pdf.getPage(number)).getTextContent()).items.map((item) => item.str).join(' ')} `
+    const flat = text.replace(/\s+/gu, '')
+    check('PDF: the boxes are in it, the table drawn', inOrder(flat, 'Absatz1:', 'Kraft', 'Newton', 'Zauberwort', 'Absatz40:') && !/\|Kraft|---/u.test(flat), flat.slice(0, 700))
+  })
+  check('no page errors', app.pageErrors.length === 0, app.pageErrors.join(' | '))
+} finally {
+  await app.quit()
+  app.cleanup()
+  fs.rmSync(downloads, { recursive: true, force: true })
+}
+console.log(failed ? `text boxes everywhere: ${failed} failed` : 'text boxes everywhere: ok')
+process.exit(failed ? 1 : 0)

@@ -1,0 +1,112 @@
+// A note shared with another FaNotes user for reading only: its text boxes can be read there, not changed.
+// The real desktop app (Electron under Xvfb, two temp profiles, synthetic vaults) against fanotes-site run locally with temp data.
+// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-text-box-read-only-share-e2e.mjs
+// FANOTES_SHOT_DIR=<dir> writes screenshots.
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { connect, createProfile, createReporter, dismissNotices, launch, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+
+const require = createRequire(import.meta.url)
+const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
+const { ok, failed } = createReporter()
+const shots = process.env.FANOTES_SHOT_DIR || ''
+if (shots) fs.mkdirSync(shots, { recursive: true })
+const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'box-share-e2e-'))
+const PASSWORD = 'correct horse battery staple'
+const site = await startSite(base)
+const owner = createProfile('bs-owner-', { experimentalFanoteFormat: false })
+const friend = createProfile('bs-friend-', { experimentalFanoteFormat: false })
+const at = '2026-11-01T00:00:00.000Z'
+const TEXT = 'Kasten von Anna\n\n- [ ] Aufgabe'
+fs.writeFileSync(path.join(owner.vault, 'Tafel.famd'), serializeFamd('# Tafel\n\nText der Notiz\n', {
+  ...emptyFamdPayload(at), paperStyle: 'lines', textFields: [{ id: 'tf-anna', page: 1, x: 0.2, y: 0.3, width: 0.4, fontSize: 16, text: TEXT, updatedAt: 1000, aspect: 1 }],
+}))
+const apps = []
+const shoot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, name) }).catch(() => undefined) }
+const register = async (page, name) => {
+  await page.keyboard.press('Control+,')
+  await page.waitForSelector('.settings-nav', { timeout: 15_000 })
+  await page.locator('.settings-nav nav button[aria-label="Konto & Sync"]').first().click()
+  await sleep(500)
+  await page.locator('.sync-mode-switch button', { hasText: 'Konto erstellen' }).click()
+  const form = page.locator('form.sync-form').first()
+  await form.locator('input[type=text]').first().fill(name)
+  await form.locator('input[type=password]').first().fill(PASSWORD)
+  await form.locator('input[type=password]').nth(1).fill(PASSWORD)
+  await form.locator('button[type=submit]').click()
+  await until(async () => (await page.locator('#settings-sync-account .sync-account-name').first().innerText({ timeout: 1000 }).catch(() => null)) === name, `account ${name}`, 90_000)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.settings-nav', { state: 'detached', timeout: 5000 }).catch(() => undefined)
+}
+const start = async (profile, name) => {
+  const front = await startSyncFront(site, base)
+  const app = launch(profile, front.args)
+  apps.push(app)
+  const { page } = await connect(app)
+  await dismissNotices(page)
+  await register(page, name)
+  return page
+}
+const friendFiles = () => {
+  const out = []
+  const walk = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else out.push(full) } }
+  walk(friend.vault)
+  return out.filter((file) => /Tafel\.famd$/u.test(file))
+}
+const storedBoxes = () => friendFiles().flatMap((file) => parseFamd(fs.readFileSync(file, 'utf8')).payload?.textFields ?? [])
+
+try {
+  const pageO = await start(owner, 'anna.f')
+  const pageF = await start(friend, 'ben.k')
+  await pageO.locator('.file-tree__row', { hasText: 'Tafel' }).first().click({ button: 'right' })
+  await pageO.locator('.file-tree__disclosure', { hasText: 'Teilen' }).first().click()
+  await pageO.locator('.file-tree__share-choice', { hasText: 'Mit FaNotes-Benutzer teilen' }).click()
+  await pageO.locator('.share-user-dialog input[type=text]').fill('ben.k')
+  await sleep(1500)
+  // The default is reading only.
+  await pageO.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
+  await sleep(2500)
+  await pageO.keyboard.press('Escape')
+  if (await pageF.locator('.shared-with-me__head[aria-expanded="false"]').count()) await pageF.locator('.shared-with-me__head').click()
+  await until(async () => (await pageF.locator('.shared-with-me__request').count()) > 0, 'request', 90_000)
+  await pageF.locator('.shared-with-me__request .primary-button').first().click()
+  await until(async () => (await pageF.locator('.shared-with-me__item').count()) > 0, 'shared note', 60_000)
+  await pageF.locator('.shared-with-me__item').first().click()
+  const field = pageF.locator('.note-text-field').first()
+  await field.locator('.note-text-field-render').waitFor({ timeout: 60_000 })
+  // Live: the note's own text cannot be typed in either.
+  ok('the note is joined read-only', await until(async () => pageF.evaluate(() => document.querySelector('.cm-content')?.getAttribute('contenteditable') === 'false'), 'read-only text', 60_000).then(() => true, () => false))
+  ok('the box of the owner is shown', (await field.innerText()).includes('Kasten von Anna'), await field.innerText())
+  await shoot(pageF, 'reader-box.png')
+  const before = JSON.stringify(storedBoxes())
+  await field.locator('.note-text-field-render p').first().click()
+  await sleep(600)
+  await pageF.keyboard.type('XYZ')
+  await sleep(400)
+  await shoot(pageF, 'reader-box-open.png')
+  await pageF.keyboard.press('Escape')
+  await sleep(400)
+  ok('typing in a box changes nothing', !(await pageF.locator('.note-text-layer').innerText()).includes('XYZ'))
+  await field.locator('.note-text-md-check').click()
+  await sleep(400)
+  ok('a task cannot be ticked', (await field.locator('.note-text-md-check').getAttribute('aria-checked')) === 'false')
+  await field.hover()
+  ok('no handles to move or widen it', !(await field.locator('.note-text-field-move').isVisible()) && !(await field.locator('.note-text-field-resize').isVisible()))
+  await pageF.keyboard.press('Alt+Shift+T')
+  await sleep(500)
+  const said = (await pageF.locator('.toast, [role="status"], [role="alert"]').allInnerTexts()).join(' ')
+  ok('a new box is refused with a reason', said.includes('Diese geteilte Notiz kannst du nur lesen.') && !(await pageF.locator('.note-text-layer.is-placing').count()), said)
+  await shoot(pageF, 'reader-new-box.png')
+  await sleep(2500)
+  ok('the boxes on this device are the owner\'s', JSON.stringify(storedBoxes()) === before && storedBoxes().every((item) => item.text === TEXT), JSON.stringify(storedBoxes()))
+} catch (error) {
+  ok('the run', false, error?.stack ?? error)
+} finally {
+  for (const app of apps) await stop(app).catch(() => undefined)
+  await site.stop().catch(() => undefined)
+  owner.dispose()
+  friend.dispose()
+  fs.rmSync(base, { recursive: true, force: true })
+}
+process.exit(failed() ? 1 : 0)
