@@ -857,11 +857,8 @@ const createImporter = (config = {}) => {
     return found
   }
 
-  /**
-   * Side pages whose PDF is in an archive by now: written while it was imported, or by a device that did not know yet.
-   * Only those this device has a record of; `main` is the file itself, `side` says that its stem is not the note's.
-   */
-  const leftSidePages = async (root, scan, prefixes) => {
+  /** Every physical PDF side page, including pages this device has no ownership record for yet. */
+  const physicalSidePagePaths = async (root) => {
     const found = []
     const walk = async (relDir) => {
       for (const entry of await fsp.readdir(abs(root, relDir), { withFileTypes: true }).catch(() => [])) {
@@ -872,6 +869,15 @@ const createImporter = (config = {}) => {
       }
     }
     await walk(layout.PDF_SIDE_PREFIX.slice(0, -1))
+    return found.sort()
+  }
+
+  /**
+   * Side pages whose PDF is in an archive by now: written while it was imported, or by a device that did not know yet.
+   * Only those this device has a record of; `main` is the file itself, `side` says that its stem is not the note's.
+   */
+  const leftSidePages = async (root, scan, prefixes, found = null) => {
+    found ??= await physicalSidePagePaths(root)
     if (!found.length) return []
     const taken = new Set([...scan.files.keys()].filter((relative) => /\.pdf$/iu.test(relative)).flatMap(sidePagesOf))
     const free = found.filter((relative) => !taken.has(relative) && !underPrefix(relative, prefixes))
@@ -1757,8 +1763,21 @@ const createImporter = (config = {}) => {
     const loc = await locatorOf(root)
     const scan = await scanVault(root, loc)
     const families = (await familiesOf(scan, loc)).filter((family) => !isExcluded(family, prefixes) && (family.kind !== 'story' || family.main.files.length > 0))
-    families.push(...await leftSidePages(root, scan, prefixes))
-    const stamp = families.flatMap((family) => (family.kind === 'story' ? family.main.files : [family.main, ...(family.famd ? [family.famd] : [])]).map((file) => `${file.path}\0${file.size}\0${file.mtimeMs}`))
+    const sidePages = await physicalSidePagePaths(root)
+    families.push(...await leftSidePages(root, scan, prefixes, sidePages))
+    const familyStamp = families.flatMap((family) => (family.kind === 'story' ? family.main.files : [family.main, ...(family.famd ? [family.famd] : [])]).map((file) => `${file.path}\0${file.size}\0${file.mtimeMs}`))
+    // A page beside an included loose PDF is actionable before history knows it. Unknown internal pages with no such
+    // owner stay untouched and must not reset retry identity; known leftSidePages already contribute to familyStamp.
+    const representedSidePages = new Set(families.filter((family) => family.side).map((family) => family.main.path))
+    const loosePdfSidePages = new Set(families.filter((family) => family.kind === 'pdf').flatMap((family) => sidePagesOf(family.main.path)))
+    const sidePageStamp = await Promise.all(sidePages.map(async (relative) => {
+      if (representedSidePages.has(relative) || !loosePdfSidePages.has(relative) || underPrefix(relative, prefixes)) return null
+      const info = await fsp.lstat(abs(root, relative)).catch(() => null)
+      if (!info?.isFile()) return null
+      const stat = statOf(info)
+      return `${relative}\0${stat.size}\0${stat.mtimeMs}`
+    }))
+    const stamp = [...familyStamp, ...sidePageStamp.filter((value) => value !== null)]
     return { notes: families.length, stamp: sha256(stamp.join('\n')), unfinished: await hasUnfinished(root) }
   }
   const hasUnfinished = async (root) => {

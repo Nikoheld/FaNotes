@@ -12,7 +12,7 @@
 import type { FanoteBackupInfo, FanoteBatchResult, FanoteConvertError, FanoteConvertHostApi, FanoteConvertStatus, FanoteNewNotePolicy, FanoteRevertResult, FanoteRunOptions } from '../../types'
 import { SyncApiError, type FanoteBlockingDevice, type FanoteFormatView, type FanoteStep } from '../sync/api'
 import type { SyncEngine } from '../sync/engine'
-import type { OldNotesImporter } from './importClient'
+import type { OldNotesImporter, OldNotesOutcome } from './importClient'
 
 export type FanoteMigrationPhase = 'off' | 'idle' | 'checking' | 'waiting-devices' | 'converting' | 'reverting' | 'finished' | 'error'
 
@@ -43,6 +43,8 @@ export type FanoteMigrationOptions = {
   stragglerDelayMs?: number
   /** Milliseconds between sweeps for legacy files created here by something else (default 10 min; 0 turns it off). */
   sweepMs?: number
+  /** First retained-hint retry delay; consecutive transient refusals back off exponentially (default: the straggler delay). */
+  retryMs?: number
   /**
    * A straggler pass converted something that was new (never called for a pass that found nothing). `from` names the
    * other devices whose files arrived since the last pass, when known.
@@ -66,6 +68,8 @@ const BUSY_RETRIES = 3
 const BUSY_WAIT_MS = 10_000
 const RECHECK_MS = 15 * 60_000
 const FAILURE_PAUSE_MS = 10 * 60_000
+/** Refusals that can clear without another physical arrival. Other-vault is handled by the vault-generation reset. */
+const transientImportWaiting = (waiting: OldNotesOutcome['waiting']) => waiting === 'not-allowed' || waiting === 'sync' || waiting === 'shares' || waiting === 'disabled'
 
 const isError = <T extends object>(value: T | FanoteConvertError): value is FanoteConvertError => Boolean((value as FanoteConvertError).error)
 const unwrap = <T extends object>(value: T | FanoteConvertError): T => {
@@ -95,8 +99,14 @@ export class FanoteMigrationController {
   private stragglerTimer: ReturnType<typeof setTimeout> | null = null
   private sweepTimer: ReturnType<typeof setTimeout> | null = null
   private stragglerBusy = false
-  /** An arrival hint whose pass has not started yet; unlike a one-shot timer, this survives busy/unfinished states. */
+  /** An arrival hint whose pass has not finished; unlike a one-shot timer, this survives busy/unfinished states. */
   private stragglerPending = false
+  /** Identifies the newest hint, so an older pass cannot clear an arrival that happened while it ran. */
+  private stragglerGeneration = 0
+  /** Vault whose hints are retained; changing it invalidates the old vault's pending work. */
+  private attachedVault: string | null | undefined
+  /** Consecutive transient completions. New hint generations keep this backoff; definitive passes and vault changes reset it. */
+  private stragglerRetries = 0
   private lastPassAt = 0
   /** Devices whose legacy files arrived since the last straggler pass. */
   private arrivedFrom = new Set<string>()
@@ -117,11 +127,30 @@ export class FanoteMigrationController {
   attach(host: FanoteConvertHostApi | undefined, engine: FanoteMigrationEngine | null, enabled: boolean, options: FanoteMigrationOptions = {}) {
     // Turning on here is not a user request: the app attaches with its defaults and again with the saved settings, and
     // a default may be on. Only `userTurnedOn()` (the Settings toggle) converts notes converted back before.
+    const vault = engine?.getState().vaultId ?? null
+    if (this.attachedVault !== vault) {
+      this.attachedVault = vault
+      this.stragglerPending = false
+      this.stragglerGeneration += 1 // an older pass must not recreate this vault's cleared hint
+      this.stragglerRetries = 0
+      this.arrivedFrom.clear()
+      if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
+      this.stragglerTimer = null
+    }
     this.host = host ?? null
     this.engine = engine
     this.enabled = enabled
     this.options = options
-    if (!this.host) { this.set({ phase: 'off' }); this.stragglerPending = false; this.clearSweep(); return }
+    if (!this.host) {
+      this.set({ phase: 'off' })
+      this.stragglerPending = false
+      this.stragglerGeneration += 1
+      this.stragglerRetries = 0
+      if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
+      this.stragglerTimer = null
+      this.clearSweep()
+      return
+    }
     if (!enabled && !this.running) this.set({ phase: 'off' })
     this.scheduleSweep()
     void this.refresh()
@@ -143,6 +172,7 @@ export class FanoteMigrationController {
     const delay = this.options.stragglerDelayMs ?? STRAGGLER_DELAY_MS
     if (archive && Date.now() - this.lastPassAt < ARCHIVE_HINT_SPACING_MS) return
     for (const name of legacy ? change.from ?? [] : []) this.arrivedFrom.add(name)
+    this.stragglerGeneration += 1
     this.stragglerPending = true
     this.scheduleStragglerPass(delay)
   }
@@ -160,11 +190,22 @@ export class FanoteMigrationController {
     this.scheduleStragglerPass(0)
   }
 
-  /** Keep a concrete later trigger after every transient early return, without an immediate blocked/sign-out spin. */
-  private deferStragglerPass() {
-    if (!this.stragglerPending || this.stragglerTimer !== null) return
-    const configured = this.options.sweepMs ?? SWEEP_MS
-    this.scheduleStragglerPass(configured > 0 ? configured : SWEEP_MS)
+  /** Keep a concrete later trigger without an immediate spin. A completed transient refusal also replaces short timers
+   * and uses the responsive straggler delay; early blocked/running returns retain the slower sweep-based defer. */
+  private deferStragglerPass(transient = false) {
+    if (!this.stragglerPending || (this.stragglerTimer !== null && !transient)) return
+    let delay: number
+    if (transient) {
+      const configured = this.options.retryMs ?? this.options.stragglerDelayMs ?? STRAGGLER_DELAY_MS
+      const base = configured > 0 ? configured : STRAGGLER_DELAY_MS
+      const sweep = this.options.sweepMs ?? SWEEP_MS
+      const cap = Math.max(base, sweep > 0 ? sweep : SWEEP_MS)
+      delay = Math.min(cap, base * 2 ** Math.min(this.stragglerRetries, 30))
+      this.stragglerRetries += 1
+    } else {
+      delay = this.options.retryMs ?? this.options.sweepMs ?? SWEEP_MS
+    }
+    this.scheduleStragglerPass(delay > 0 ? delay : SWEEP_MS)
     ;(this.stragglerTimer as { unref?: () => void } | null)?.unref?.()
   }
 
@@ -194,7 +235,7 @@ export class FanoteMigrationController {
     }
     this.stragglerBusy = true
     this.lastPassAt = Date.now()
-    let ran = false
+    let ran = false, retry = false
     try {
       const mode = await this.mode()
       if (mode === 'blocked') return 0
@@ -202,14 +243,20 @@ export class FanoteMigrationController {
         const view = await this.engine.fanoteFormatState()
         if (view.state !== 'converted') return 0
       }
+      const generation = this.stragglerGeneration
+      const hadPending = this.stragglerPending
       const from = [...this.arrivedFrom]
       this.arrivedFrom.clear()
       if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
       this.stragglerTimer = null
-      // Later hints set the bit again and flush in finally; early returns above leave a delayed trigger pending.
-      this.stragglerPending = false
       ran = true
-      const converted = await this.stragglers(host)
+      const result = await this.stragglers(host).catch(() => ({ converted: 0, retry: true }))
+      retry = result.retry
+      if (!retry) this.stragglerRetries = 0
+      // Keep the current hint while it runs. Only the newest generation may be cleared by this pass; a bare sweep
+      // with no hint must not manufacture one merely because the importer refused transiently.
+      if (generation === this.stragglerGeneration) this.stragglerPending = hadPending && retry
+      const converted = result.converted
       if (converted > 0) {
         await this.refresh()
         this.options.onStragglers?.({ converted, from })
@@ -217,7 +264,8 @@ export class FanoteMigrationController {
       return converted
     } finally {
       this.stragglerBusy = false
-      if (ran) this.flushStragglerPass()
+      if (retry) this.deferStragglerPass(true) // also replace a newer hint's short timer: never spin on a refusal
+      else if (ran) this.flushStragglerPass()
       else this.deferStragglerPass()
     }
   }
@@ -418,7 +466,8 @@ export class FanoteMigrationController {
 
   private async convertLocal(host: FanoteConvertHostApi) {
     this.set({ phase: 'converting' })
-    if (await this.importOldNotes()) {
+    const imported = await this.importOldNotes()
+    if (imported && imported.waiting !== 'conversion-open') {
       this.set({ phase: 'finished', progress: null })
       return
     }
@@ -428,10 +477,10 @@ export class FanoteMigrationController {
     this.set({ phase: 'finished', progress: null })
   }
 
-  /** The importer's pass. False: there is none, or a run of the conversion has to finish first (this controller does it). */
-  private async importOldNotes(): Promise<boolean> {
+  /** The importer's complete outcome; null means that this controller has no importer and must use its own conversion. */
+  private async importOldNotes(): Promise<OldNotesOutcome | null> {
     const importer = this.options.importer
-    return Boolean(importer?.available) && (await importer!.run(this.explicit)).waiting !== 'conversion-open'
+    return importer?.available ? await importer.run(this.explicit) : null
   }
 
   /** Batches until the migration is finished; `afterBatch` runs between them (sync + lease renewal when synced). */
@@ -459,7 +508,7 @@ export class FanoteMigrationController {
     let view = await this.engine.fanoteFormatState(this.explicit ? { maxAgeMs: 0 } : this.passView())
     this.set({ server: view })
     if (view.state === 'converted') {
-      const converted = await this.stragglers(host)
+      const { converted } = await this.stragglers(host)
       this.set({ phase: 'finished' })
       if (converted > 0) this.options.onStragglers?.({ converted, from: [] })
       return
@@ -524,10 +573,12 @@ export class FanoteMigrationController {
   }
 
   /** Legacy notes that show up after the conversion (11.4); never while the account is reverting. */
-  private async stragglers(host: FanoteConvertHostApi): Promise<number> {
-    let converted = 0
+  private async stragglers(host: FanoteConvertHostApi): Promise<{ converted: number; retry: boolean }> {
+    let converted = 0, retry = false
     try {
-      if (await this.importOldNotes()) return 0
+      const imported = await this.importOldNotes()
+      if (imported?.waiting === 'conversion-open') retry = true // a standalone pass is not the active start() conversion
+      else if (imported) return { converted, retry: transientImportWaiting(imported.waiting) }
       const options = await this.runOptions(this.isSynced())
       const run = async () => {
         const result = unwrap(await host.stragglers(options))
@@ -536,8 +587,8 @@ export class FanoteMigrationController {
         converted = Math.max(0, (Number(result.converted) || 0) - (Number(result.duplicates) || 0))
       }
       await (this.engine ? this.engine.whileQuiet(run) : run())
-    } catch { /* retried on the next pass or start */ }
-    return converted
+    } catch { retry = true }
+    return { converted, retry }
   }
 
   /**

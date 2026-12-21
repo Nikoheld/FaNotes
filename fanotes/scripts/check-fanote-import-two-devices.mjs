@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const require = createRequire(import.meta.url)
+const { Readable } = require('node:stream')
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const { createSyncHost, knownSyncPaths } = require('../electron/sync.cjs')
 const convert = require('../electron/fanote-convert.cjs')
@@ -147,6 +148,10 @@ const pair = async (label, { converted = true, options = {} } = {}) => {
   return { A, B }
 }
 const PDF = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(4000, 3), Buffer.from('\n%%EOF\n')])
+const sidePageFamd = (id) => {
+  const at = new Date(T0).toISOString()
+  return famd.serializeFamd('', { updatedAt: at, ink: { id: `${id}-ink`, updatedAt: at, strokes: [{ id: `${id}-stroke`, tool: 'pen', points: [{ x: 0.1, y: 0.2 }, { x: 0.3, y: 0.4 }] }] } }, 'v2')
+}
 const LOOSE = {
   'Bio/Zelle.md': '# Zelle\n\nMembran und Kern.\n', 'Bio/Zelle.famd': '---\nfanotes: 1\n---\n# Zelle\n\nMembran und Kern.\n',
   'Mathe.md': '# Mathe\n\nPythagoras\n', 'Mathe.pdf': PDF, 'Fach/Skript.pdf': PDF, 'Roman.story/story.json': '{"title":"Roman"}', 'Roman.story/scenes/1.md': 'Es war einmal\n', 'Hausaufgaben.md': '- [ ] Blatt 3\n',
@@ -910,6 +915,221 @@ await test('an arrival during the running sixth pass gets one coalesced real fol
   importer.attach(undefined, null)
 })
 
+await test('transient importer refusals retain delayed hints, in-flight arrivals, and recovery with sweepMs:0', async () => {
+  for (const waiting of ['sync', 'not-allowed', 'disabled', 'conversion-open']) {
+    let calls = 0, releaseSecond = null, recovered = false, imported = 0, modeChecks = 0, conversionCalls = 0
+    const importer = { available: true, run: async () => {
+      calls += 1
+      if (calls === 2) await new Promise((resolve) => { releaseSecond = resolve })
+      if (recovered) { imported += 1; return { waiting: null, imported: 1 } }
+      return { waiting, imported: 0 }
+    } }
+    const engine = {
+      getState: () => ({ status: 'idle', account: { accountId: 'A' }, vaultSync: true }),
+      getSession: () => ({ accountId: 'A' }), vaultHasSyncHistory: async () => true,
+      fanoteFormatState: async () => { modeChecks += 1; return { state: 'converted' } },
+      uploadLimitBytes: async () => 0, whileQuiet: (body) => body(), markDeleted: () => undefined,
+    }
+    const host = { stragglers: async () => { conversionCalls += 1; return { converted: 0, duplicates: 0, removedPaths: [] } } }
+    const controller = new FanoteMigrationController()
+    Object.assign(controller, {
+      host, engine, enabled: true,
+      state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+      options: { importer, stragglerDelayMs: 5, retryMs: 40, sweepMs: 0 },
+    })
+    controller.noteApplied({ written: [], importHint: true })
+    await until(() => calls === 1 && !controller.stragglerBusy, `${waiting}: first transient pass finished`)
+    assert.equal(controller.stragglerPending, true, `${waiting}: the refused physical hint is retained`)
+    assert.ok(controller.stragglerTimer !== null, `${waiting}: a delayed retry exists with sweepMs:0`)
+    assert.ok(modeChecks >= 1, `${waiting}: the controller's converted-mode check passed`)
+    assert.equal(conversionCalls, waiting === 'conversion-open' ? 1 : 0, `${waiting}: only conversion-open enters the host conversion`)
+    await until(() => calls === 2 && releaseSecond !== null, `${waiting}: second transient pass is running`)
+    controller.noteApplied({ written: [], importHint: true })
+    const generation = controller.stragglerGeneration
+    releaseSecond()
+    await until(() => !controller.stragglerBusy, `${waiting}: second transient pass finished`)
+    assert.equal(controller.stragglerPending, true, `${waiting}: the newer in-flight hint survives`)
+    assert.equal(controller.stragglerGeneration, generation, `${waiting}: finishing the older pass does not clear the newer generation`)
+    assert.ok(controller.stragglerTimer !== null)
+    await pause(15)
+    assert.equal(calls, 2, `${waiting}: transient completion defers instead of spinning`)
+    recovered = true
+    await until(() => calls === 3 && imported === 1, `${waiting}: recovery eventually imports`)
+    assert.equal(controller.stragglerPending, false)
+    assert.ok(modeChecks >= 3)
+    assert.equal(conversionCalls, waiting === 'conversion-open' ? 2 : 0, `${waiting}: even a completed host handoff retains the standalone hint`)
+    await pause(80)
+    assert.equal(calls, 3, `${waiting}: definitive recovery leaves no retry loop`)
+    controller.attach(undefined, null)
+  }
+})
+
+await test('the default transient defer is responsive with sweepMs:0 and cannot spin', async () => {
+  let calls = 0, recovered = false
+  const times = []
+  const importer = { available: true, run: async () => {
+    calls += 1
+    times.push(Date.now())
+    return recovered ? { waiting: null, imported: 1 } : { waiting: 'sync', imported: 0 }
+  } }
+  const engine = { getState: () => ({ status: 'idle', account: null, vaultSync: false }), getSession: () => null, vaultHasSyncHistory: async () => false }
+  const controller = new FanoteMigrationController()
+  Object.assign(controller, {
+    host: {}, engine, enabled: true,
+    state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+    // Deliberately no retryMs: the normal straggler delay is the responsive default, even with sweeps disabled.
+    options: { importer, stragglerDelayMs: 40, sweepMs: 0 },
+  })
+  controller.noteApplied({ written: [], importHint: true })
+  await until(() => calls === 3 && !controller.stragglerBusy, 'two default-delay transient retries ran')
+  assert.ok(times[1] - times[0] >= 25 && times[2] - times[1] >= 25, `retry gaps were ${times.map((time, index) => index ? time - times[index - 1] : 0).slice(1)}`)
+  assert.equal(controller.stragglerPending, true)
+  recovered = true
+  await until(() => calls === 4 && !controller.stragglerBusy, 'the default-delay retained hint recovered')
+  assert.equal(controller.stragglerPending, false)
+  await pause(100)
+  assert.equal(calls, 4, 'definitive recovery leaves no timer loop')
+  controller.attach(undefined, null)
+})
+
+await test('persistent refusals back off to a cap and recovery resets the delay', async () => {
+  let calls = 0, refuse = true
+  const times = [], delays = []
+  const importer = { available: true, run: async () => {
+    calls += 1
+    times.push(Date.now())
+    return refuse ? { waiting: 'sync', imported: 0 } : { waiting: null, imported: 1 }
+  } }
+  const engine = { getState: () => ({ status: 'idle', account: null, vaultSync: false }), getSession: () => null, vaultHasSyncHistory: async () => false }
+  const controller = new FanoteMigrationController()
+  Object.assign(controller, {
+    host: {}, engine, enabled: true,
+    state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+    options: { importer, retryMs: 20, stragglerDelayMs: 5, sweepMs: 60 },
+  })
+  const schedule = controller.scheduleStragglerPass.bind(controller)
+  controller.scheduleStragglerPass = (ms) => { delays.push(ms); schedule(ms) }
+  controller.noteApplied({ written: [], importHint: true })
+  await until(() => calls === 5 && !controller.stragglerBusy, 'five persistent transient passes finished')
+  assert.deepEqual(delays.slice(0, 6), [5, 20, 40, 60, 60, 60], 'the requested delays double and then remain capped')
+  const gaps = times.slice(1).map((time, index) => time - times[index])
+  assert.ok(gaps[0] >= 15 && gaps[1] >= 30 && gaps[2] >= 45 && gaps[3] >= 45, `real retry gaps were ${gaps}`)
+  assert.equal(controller.stragglerRetries, 5)
+  refuse = false
+  await until(() => calls === 6 && !controller.stragglerBusy, 'the persistent refusal recovered')
+  assert.equal(controller.stragglerRetries, 0, 'definitive success resets backoff')
+  assert.equal(controller.stragglerPending, false)
+  refuse = true
+  controller.noteApplied({ written: [], importHint: true })
+  await until(() => calls === 7 && !controller.stragglerBusy, 'a new refusal after recovery used the first delay')
+  assert.equal(delays[delays.length - 1], 20, 'recovery restarts at the responsive base delay, not the cap')
+  assert.equal(controller.stragglerRetries, 1)
+  refuse = false
+  await until(() => calls === 8 && !controller.stragglerBusy, 'the second recovery finished')
+  await pause(80)
+  assert.equal(calls, 8, 'no hot loop remains after definitive recovery')
+  controller.attach(undefined, null)
+})
+
+await test('a bare transient sweep does not manufacture a pending hint', async () => {
+  let calls = 0
+  const importer = { available: true, run: async () => { calls += 1; return { waiting: 'sync', imported: 0 } } }
+  const engine = { getState: () => ({ status: 'idle', account: null, vaultSync: false }), getSession: () => null, vaultHasSyncHistory: async () => false }
+  const controller = new FanoteMigrationController()
+  Object.assign(controller, {
+    host: {}, engine, enabled: true,
+    state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+    options: { importer, retryMs: 5, sweepMs: 0 },
+  })
+  await controller.stragglerPass()
+  assert.equal(calls, 1)
+  assert.equal(controller.stragglerPending, false)
+  assert.equal(controller.stragglerTimer, null)
+  await pause(20)
+  assert.equal(calls, 1, 'no physical hint means no self-created retry loop')
+  controller.attach(undefined, null)
+})
+
+await test('other-vault cannot carry a hint across vaults and a new physical arrival re-hints', async () => {
+  const root = fs.mkdtempSync(path.join(temporary, 'other-vault-hint-'))
+  let vault = 'old', importCalls = 0, watcher = null
+  const targets = []
+  const importer = { available: true, run: async () => {
+    importCalls += 1
+    targets.push(vault)
+    return importCalls === 1 ? { waiting: 'other-vault', imported: 0 } : { waiting: null, imported: 1 }
+  } }
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: vault, account: null, vaultSync: false, failed: [] }),
+    getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = { status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}) }
+  const controller = new FanoteMigrationController()
+  const options = { importer, stragglerDelayMs: 5, retryMs: 20, sweepMs: 0 }
+  try {
+    controller.attach(host, engine, true, options)
+    Object.assign(controller, { state: { ...controller.getState(), phase: 'finished', status: { enabled: true } } })
+    controller.noteApplied({ written: [], importHint: true })
+    await until(() => importCalls === 1 && !controller.stragglerBusy, 'the old vault refused the hint')
+    assert.equal(controller.stragglerPending, false, 'other-vault consumes only the old vault hint')
+    vault = 'new'
+    controller.attach(host, engine, true, options) // the App attach effect after switchVault()
+    Object.assign(controller, { state: { ...controller.getState(), phase: 'finished', status: { enabled: true } } })
+    await pause(30)
+    assert.equal(importCalls, 1, 'attaching the new vault does not run the old hint')
+    watcher = watchImports(root, (diff) => { if (diff.added.length) controller.noteApplied({ written: [], importHint: true }) }, { intervalMs: 3_600_000, healthyIntervalMs: 3_600_000 })
+    await watcher.rescan()
+    await pause(30)
+    assert.equal(importCalls, 1, 'the new watcher baseline is silent')
+    put(root, 'New.md', '# New vault arrival\n')
+    await watcher.rescan()
+    await until(() => importCalls === 2, 'the new vault physical arrival produces its own hint')
+    assert.deepEqual(targets, ['old', 'new'])
+    assert.equal(controller.stragglerPending, false)
+  } finally {
+    watcher?.stop()
+    controller.attach(undefined, null)
+  }
+})
+
+await test('conversion-open in an active start conversion flushes a newer hint after finishing', async () => {
+  let importCalls = 0, batchCalls = 0, releaseBatch = null, imported = 0
+  const importer = { available: true, run: async () => {
+    importCalls += 1
+    if (importCalls > 1) { imported += 1; return { waiting: null, imported: 1 } }
+    return { waiting: 'conversion-open', imported: 0 }
+  } }
+  const host = {
+    status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}),
+    batch: async () => {
+      batchCalls += 1
+      await new Promise((resolve) => { releaseBatch = resolve })
+      return { done: 0, total: 0, empty: true, finished: true, stopped: false, converted: 0, failed: 0, pending: 0, removedPaths: [] }
+    },
+  }
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'v', account: null, vaultSync: false, failed: [] }),
+    getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const controller = new FanoteMigrationController()
+  controller.attach(host, engine, true, { importer, sweepMs: 0, stragglerDelayMs: 5, retryMs: 20 })
+  await pause(0)
+  const starting = controller.start()
+  await until(() => batchCalls === 1 && releaseBatch !== null, 'the active controller conversion is running')
+  assert.equal(controller.running, true)
+  assert.equal(controller.getState().phase, 'converting')
+  controller.noteApplied({ written: [], importHint: true })
+  releaseBatch()
+  await starting
+  await until(() => importCalls === 2 && imported === 1, 'start() finally flushed the newer hint')
+  assert.equal(controller.running, false)
+  assert.equal(controller.getState().phase, 'finished')
+  assert.equal(controller.stragglerPending, false)
+  controller.attach(undefined, null)
+})
+
 await test('an unconverted view retains one delayed hint until the view becomes converted', async () => {
   const view = { state: 'pending' }
   let calls = 0
@@ -978,7 +1198,7 @@ await test('two arrivals during a slow pass retain one follow-up hint', async ()
     enabled: true, state: { ...controller.getState(), phase: 'finished', status: { enabled: true } }, options: { stragglerDelayMs: 5, sweepMs: 0 },
   })
   let calls = 0, release = null
-  controller.stragglers = async () => { calls += 1; if (calls === 1) await new Promise((resolve) => { release = resolve }); return 0 }
+  controller.stragglers = async () => { calls += 1; if (calls === 1) await new Promise((resolve) => { release = resolve }); return { converted: 0, retry: false } }
   controller.noteApplied({ written: [], importHint: true })
   await until(() => calls === 1, 'first pass started')
   controller.noteApplied({ written: [], importHint: true })
@@ -1007,6 +1227,197 @@ await test('an arrival during the finishing conversion flushes after start()', a
   release(); await starting
   await until(() => calls === 2, 'pending hint flushed after finishing')
   controller.attach(undefined, null)
+})
+
+await test('an unknown zero-family side page stays untouched and cannot reset retry identity', async () => {
+  const root = fs.mkdtempSync(path.join(temporary, 'unknown-side-page-'))
+  const physical = createImporter({ appVersion: 'test', deviceName: 'unknown-side', settleMs: 0 })
+  let history = false, realRuns = 0
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'unknown-side', account: null, vaultSync: false, failed: [], pendingLocal: 0, heldRemote: 0 }),
+    getSession: () => null, vaultHasSyncHistory: async () => history, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = {
+    pending: async () => physical.pending(root, { exclude: [] }),
+    run: async () => { realRuns += 1; return physical.run(root, { exclude: [], synced: false }) },
+    removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(host, engine, { busyAgainMs: 60_000, retryCooldownMs: 600_000, now: () => 1000 })
+  try {
+    const before = await host.pending()
+    assert.equal(before.notes, 0)
+    await importer.run() // settles the empty stamp without an import attempt
+    history = true
+    for (let attempt = 0; attempt < 6; attempt += 1) assert.equal((await importer.run()).waiting, 'not-allowed')
+    const sequence = importer.sequence
+    const exhaustedAt = sequence.exhaustedAt
+    assert.equal(sequence.tries, 6)
+    history = false
+    const side = sidePageFamd('unknown-zero-family')
+    put(root, '.fanotes/pdf-side/Unknown.pdf.famd', side)
+    const after = await host.pending()
+    const outcome = await importer.run()
+    assert.equal(after.notes, 0, 'an unowned internal page is deliberately not an import family')
+    assert.equal(after.stamp, before.stamp, 'a non-actionable internal page does not change retry identity')
+    assert.equal(outcome.imported, 0)
+    assert.equal(realRuns, 0, 'the zero-family early return is intentional and safe')
+    assert.equal(importer.sequence, sequence)
+    assert.equal(sequence.tries, 6)
+    assert.equal(sequence.exhaustedAt, exhaustedAt)
+    assert.equal(fs.readFileSync(path.join(root, '.fanotes/pdf-side/Unknown.pdf.famd'), 'utf8'), side, 'the unknown page stays byte for byte')
+  } finally {
+    importer.attach(undefined, null)
+  }
+})
+
+await test('a history-known side page arrives during cooldown and imports', async () => {
+  const root = fs.mkdtempSync(path.join(temporary, 'known-side-page-'))
+  put(root, 'A.pdf', PDF)
+  const physical = createImporter({ appVersion: 'test', deviceName: 'known-side', settleMs: 0 })
+  assert.equal((await physical.run(root, { exclude: [], synced: false })).imported, 1) // writes the ownership history
+  const archivedAt = new Date(T0)
+  fs.utimesSync(path.join(root, 'A.fanote'), archivedAt, archivedAt) // outside joinFor's 15 s quiet period
+  put(root, 'B.md', '# B\n')
+  let refuse = true, realRuns = 0
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'known-side', account: null, vaultSync: false, failed: [], pendingLocal: 0, heldRemote: 0 }),
+    getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = {
+    pending: async () => physical.pending(root, { exclude: [] }),
+    run: async () => {
+      if (refuse) return { waiting: 'conversion-open' }
+      realRuns += 1
+      return physical.run(root, { exclude: [], synced: false })
+    },
+    removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(host, engine, { busyAgainMs: 60_000, retryCooldownMs: 600_000, now: () => 1000 })
+  try {
+    const before = await host.pending()
+    assert.equal(before.notes, 1)
+    for (let attempt = 0; attempt < 6; attempt += 1) await importer.run()
+    assert.equal(importer.sequence.tries, 6)
+    assert.equal(realRuns, 0)
+    refuse = false
+    put(root, '.fanotes/pdf-side/A.pdf.famd', sidePageFamd('known-side'))
+    const after = await host.pending()
+    assert.equal(after.notes, 2, 'B.md and the history-known side page are both actionable')
+    const outcome = await importer.run()
+    assert.notEqual(after.stamp, before.stamp)
+    assert.equal(realRuns, 1, 'the known arrival bypasses the exhausted same-stamp cooldown')
+    assert.equal(outcome.imported, 1, 'B.md imports')
+    assert.equal(outcome.duplicates, 1, `the known page joins A.fanote: ${JSON.stringify({ outcome, files: walk(root) })}`)
+    assert.ok((await (await openArchive(root, 'A.fanote')).readAll()).has('side-pages.famd'))
+    assert.equal(has(root, 'B.fanote'), true)
+    assert.equal(has(root, 'B.md'), false)
+    assert.equal(has(root, '.fanotes/pdf-side/A.pdf.famd'), false)
+  } finally {
+    importer.attach(undefined, null)
+  }
+})
+
+await test('a new physical side page changes the retry stamp and imports during cooldown', async () => {
+  const root = fs.mkdtempSync(path.join(temporary, 'side-page-stamp-'))
+  put(root, 'A.pdf', PDF)
+  const physical = createImporter({ appVersion: 'test', deviceName: 'side-stamp', settleMs: 0 })
+  let now = 1000, refuse = true, refusals = 0, realRuns = 0
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'side-stamp', account: null, vaultSync: false, failed: [], pendingLocal: 0, heldRemote: 0 }),
+    getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = {
+    pending: async () => physical.pending(root, { exclude: [] }),
+    run: async () => {
+      if (refuse) { refusals += 1; return { waiting: 'conversion-open' } }
+      realRuns += 1
+      return physical.run(root, { exclude: [], synced: false })
+    },
+    removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(host, engine, { busyAgainMs: 60_000, retryCooldownMs: 600_000, now: () => now })
+  try {
+    const before = await host.pending()
+    assert.equal(before.notes, 1)
+    for (let attempt = 0; attempt < 6; attempt += 1) assert.equal((await importer.run()).waiting, 'conversion-open')
+    assert.equal(refusals, 6)
+    assert.equal(realRuns, 0)
+    assert.equal(importer.sequence.tries, 6)
+    refuse = false
+    put(root, '.fanotes/pdf-side/A.pdf.famd', sidePageFamd('loose-pdf-side'))
+    const after = await host.pending()
+    const outcome = await importer.run()
+    assert.equal(realRuns, 1, `the side-page arrival must bypass cooldown: before=${before.stamp} after=${after.stamp}`)
+    assert.notEqual(after.stamp, before.stamp, 'physical PDF-side identity is part of the pre-pass stamp')
+    assert.equal(outcome.imported, 1)
+    const archive = await openArchive(root, 'A.fanote')
+    assert.ok((await archive.readAll()).has('side-pages.famd'), 'the arriving page is imported with its loose PDF')
+    assert.equal(has(root, 'A.pdf'), false)
+    assert.equal(has(root, '.fanotes/pdf-side/A.pdf.famd'), false)
+  } finally {
+    importer.attach(undefined, null)
+  }
+})
+
+await test('the importer\'s own side-page restorations keep one bounded stamp', async () => {
+  const root = fs.mkdtempSync(path.join(temporary, 'side-page-rollback-'))
+  const relative = '.fanotes/pdf-side/A.pdf.famd'
+  const absolute = path.join(root, '.fanotes/pdf-side/A.pdf.famd')
+  const side = sidePageFamd('rollback-side')
+  put(root, 'A.pdf', PDF)
+  put(root, relative, side)
+  const physical = createImporter({ appVersion: 'test', deviceName: 'side-rollback', settleMs: 0, quietMs: 0 })
+  const originalCreateReadStream = fs.createReadStream, originalLink = fs.promises.link
+  let now = 1000, realRuns = 0, restorations = 0
+  const stamps = []
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'side-rollback', account: null, vaultSync: false, failed: [], pendingLocal: 0, heldRemote: 0 }),
+    getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = {
+    pending: async () => { const answer = await physical.pending(root, { exclude: [] }); stamps.push(answer.stamp); return answer },
+    run: async () => { realRuns += 1; return physical.run(root, { exclude: [], synced: false }) },
+    removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(host, engine, { busyAgainMs: 60_000, retryCooldownMs: 600_000, now: () => now })
+  fs.createReadStream = (target, ...args) => {
+    if (String(target).includes(`${path.sep}.leaving${path.sep}`) && path.basename(String(target)) === 'A.pdf.famd') {
+      const stream = new Readable({ read() {} })
+      process.nextTick(() => stream.emit('error', Object.assign(new Error('synthetic side-page read lock'), { code: 'EBUSY' })))
+      return stream
+    }
+    return originalCreateReadStream.call(fs, target, ...args)
+  }
+  fs.promises.link = async (from, to) => {
+    if (String(from).includes(`${path.sep}.leaving${path.sep}`) && path.basename(String(from)) === 'A.pdf.famd' && String(to) === absolute) restorations += 1
+    return originalLink.call(fs.promises, from, to)
+  }
+  try {
+    for (let attempt = 0; attempt < 6; attempt += 1) await importer.run()
+    assert.equal(realRuns, 6)
+    assert.equal(importer.sequence.tries, 6)
+    const exhaustedAt = importer.sequence.exhaustedAt
+    now += 300_000
+    for (let hint = 0; hint < 3; hint += 1) await importer.run()
+    assert.equal(realRuns, 6, 'restored side-page hints cannot restart the bounded sequence')
+    assert.equal(importer.sequence.exhaustedAt, exhaustedAt)
+    assert.ok(restorations >= 6, `real putBack restorations happened: ${restorations}`)
+    assert.equal(new Set(stamps).size, 1, `own removal/restoration changed the stamp: ${[...new Set(stamps)]}`)
+    assert.ok(fs.readFileSync(path.join(root, 'A.pdf')).equals(PDF))
+    assert.equal(fs.readFileSync(absolute, 'utf8'), side)
+  } finally {
+    fs.createReadStream = originalCreateReadStream
+    fs.promises.link = originalLink
+    importer.attach(undefined, null)
+  }
 })
 
 await test('hidden delayed restoration hints keep one bounded retry sequence', async () => {
