@@ -895,6 +895,13 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
         if (w != oldw && paperImages.isNotEmpty()) paintPreview()
     }
 
+    /** Tables, formulas and check boxes are drawn for one text size: a box that is zoomed needs them drawn again. */
+    override fun setTextSize(unit: Int, size: Float) {
+        val before = textSize
+        super.setTextSize(unit, size)
+        if (ready && textSize != before) paintPreview()
+    }
+
     private fun paintPreview() {
         if (painting) return
         val editable = text ?: return

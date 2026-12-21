@@ -176,4 +176,21 @@ class NoteBoxEditorTest {
         assertEquals(0, page.editor.scrollY)
         assertTrue(page.editor.layout.height + page.editor.paddingTop <= page.host.height)
     }
+
+    @Test
+    fun anOpenTableGrowsWithTheSheet() {
+        val page = Page("a" to "$table\n\nnach")
+        page.open("a")
+        fun rowHeight(): Float {
+            page.view.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(1200, 1600, android.graphics.Bitmap.Config.ARGB_8888)))
+            val text = page.editor.text!!
+            return text.getSpans(0, text.length, TableBlockSpan::class.java).single().geometry!!.rowHeight
+        }
+        val before = rowHeight()
+        val size = page.editor.textSize
+        page.view.ink.setCameraZoom(3f)
+        page.layout()
+        assertTrue("the text grew: $size -> ${page.editor.textSize}", page.editor.textSize > size * 1.2f)
+        assertEquals("the rows grew with it", before * page.editor.textSize / size, rowHeight(), 1f)
+    }
 }
