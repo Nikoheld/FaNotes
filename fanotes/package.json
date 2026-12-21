@@ -80,6 +80,7 @@
     "check:fanote-convert-app": "node scripts/check-fanote-convert-app.mjs",
     "check:fanote-migration": "node scripts/check-fanote-migration.mjs",
     "check:fanote-import": "node scripts/check-fanote-import.mjs && node scripts/check-fanote-companion.mjs && node scripts/check-fanote-import-two-devices.mjs",
+    "check:fanote-save-waits-app": "node scripts/check-fanote-save-waits-app.mjs",
     "check:fanote-typed-ink-app": "node scripts/check-fanote-typed-ink-app.mjs",
     "check:fanote-linked": "node scripts/check-fanote-linked.mjs",
     "build:fanote-core": "node scripts/build-fanote-core.mjs",

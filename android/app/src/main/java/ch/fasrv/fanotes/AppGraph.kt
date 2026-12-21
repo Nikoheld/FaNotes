@@ -250,6 +250,8 @@ class AppGraph(context: Context) {
     @Volatile var openStories: Set<ch.fasrv.fanotes.sync.OpenStoryGate> = emptySet()
     val remoteListeners = mutableListOf<(List<String>, List<String>) -> Unit>()
     private val stateDir = File(context.filesDir, "sync-state").apply { mkdirs() }
+    /** Folders of older versions' first sessions (see [legacySafWorkRoot]) whose working copies are still to be recovered. */
+    @Volatile private var legacyLeftover: ch.fasrv.fanotes.vault.LegacyLeftover? = null
     private val glyphFile = File(context.filesDir, "glyph-samples.json")
 
     val engine: SyncEngine
@@ -263,7 +265,7 @@ class AppGraph(context: Context) {
                 permission.uri == uri && permission.isReadPermission && permission.isWritePermission
             }
             if (allowed) {
-                bindVault(SafVault(context, uri), fingerprint(savedUri))
+                bindSafVault(SafVault(context, uri), savedUri)
                 initialVaultLabel = "Ausgewählter Ordner"
             } else {
                 // The stored folder stays remembered; the user is told to choose it again (B-17).
@@ -425,6 +427,8 @@ class AppGraph(context: Context) {
      */
     @Synchronized
     private fun bindVault(io: VaultIo, id: String) {
+        // A leftover belongs to the vault it was found for; whatever vault comes now, it does not.
+        legacyLeftover = null
         val previous = fanoteWorkspace
         if (previous.io !== io) runCatching { previous.packAll() }
         baseVault = io
@@ -432,6 +436,19 @@ class AppGraph(context: Context) {
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
         store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator)
+    }
+
+    private fun bindSafVault(io: VaultIo, treeUri: String) {
+        bindVault(io, ch.fasrv.fanotes.vault.safVaultId(treeUri))
+        legacySafWorkRoot(treeUri, io)
+        runCatching {
+            ch.fasrv.fanotes.vault.adoptLegacySyncState(
+                ch.fasrv.fanotes.vault.legacySafSyncStateFile(stateDir, treeUri),
+                ch.fasrv.fanotes.vault.syncStateFile(stateDir, vaultId),
+                vaultLists = { io.list("").isNotEmpty() },
+                exists = { path -> io.exists(path) },
+            )
+        }
     }
 
     /**
@@ -477,11 +494,36 @@ class AppGraph(context: Context) {
     /** Sessions a killed process left behind are packed (or kept, when they cannot be read). */
     fun recoverFanotes() {
         runCatching { fanoteWorkspace.recover() }
+        recoverLegacyWorkingCopies()
+    }
+
+    /**
+     * Working copies the first session of a chosen folder kept under its old name (see [legacySafWorkRoot]) are recovered
+     * like any leftover: packed into their archive unless that changed meanwhile (then a conflict copy), never over a
+     * newer archive. What cannot be recovered stays where it is.
+     */
+    private fun recoverLegacyWorkingCopies() {
+        // Read the pair once; it is refused when the present vault is not the one it belongs to (a switch is under way or done).
+        val leftover = legacyLeftover ?: return
+        val workspace = fanoteWorkspace
+        val id = vaultId
+        val io = baseVault
+        if (!leftover.root.isDirectory) { legacyLeftover = null; return }
+        if (workspace.io !== io) return
+        val results = runCatching { leftover.recover(id, io, workspace.options) }.getOrNull() ?: return
+        if (results.isNotEmpty()) results.keys.forEach { runCatching { noteSaved(it) } }
+        leftover.root.delete() // only when empty
+        if (!leftover.root.exists()) legacyLeftover = null
+    }
+
+    private fun legacySafWorkRoot(treeUri: String, io: VaultIo) {
+        val root = ch.fasrv.fanotes.vault.legacySafWorkRoot(appContext.noBackupFilesDir, treeUri)
+        legacyLeftover = if (root.isDirectory) ch.fasrv.fanotes.vault.LegacyLeftover(vaultId, io, root) else null
     }
 
     private fun fanoteWorkspaceFor(context: Context, io: VaultIo, id: String) = ch.fasrv.fanotes.vault.FanoteWorkspace(
         io,
-        File(context.noBackupFilesDir, "fanote-work/" + fingerprint(id)),
+        ch.fasrv.fanotes.vault.fanoteWorkRoot(context.noBackupFilesDir, id),
         ch.fasrv.fanotes.vault.FanoteWorkspaceOptions(
             generator = fanoteGenerator(),
             deviceName = { prefs.getString("device-name", null)?.ifBlank { null } ?: Build.MODEL.ifBlank { "Android tablet" } },
@@ -505,7 +547,7 @@ class AppGraph(context: Context) {
     fun useDirectory(root: File) {
         // The links of the vault being left are tied to it first (see ShareService).
         shares
-        bindVault(DirectoryVault(root.toPath()), fingerprint(root.absolutePath))
+        bindVault(DirectoryVault(root.toPath()), ch.fasrv.fanotes.vault.directoryVaultId(root.absolutePath))
         engine.attach(host())
         handwritingLearning.attach()
         docIndex.changed()
@@ -517,9 +559,10 @@ class AppGraph(context: Context) {
         if (reminders.settings.value.enabled) reminders.requestReplan(0)
     }
 
-    fun useSaf(io: VaultIo, id: String) {
+    /** A folder chosen through the picker: its id is the one the next start gives it ([safVaultId]). */
+    fun useSaf(io: VaultIo, treeUri: String) {
         shares
-        bindVault(io, id)
+        bindSafVault(io, treeUri)
         engine.attach(host())
         handwritingLearning.attach()
         docIndex.changed()
@@ -646,13 +689,10 @@ class AppGraph(context: Context) {
         return IoSyncHost(
             io = { boundVault },
             currentVaultId = { boundId },
-            stateFile = { File(stateDir, fingerprint(it) + ".json") },
+            stateFile = { ch.fasrv.fanotes.vault.syncStateFile(stateDir, it) },
             secrets = secrets,
         )
     }
 }
 
-private fun fingerprint(value: String): String {
-    val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
-    return digest.joinToString("") { "%02x".format(it) }.take(32)
-}
+private fun fingerprint(value: String): String = ch.fasrv.fanotes.vault.vaultFingerprint(value)
