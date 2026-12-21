@@ -5,6 +5,8 @@
 //   - trash each one: its tree row, its tab and every other list of the sidebar lose it; the file is gone on disk;
 //   - undo (toast): row and file come back and the note opens;
 //   - several selected at once;
+//   - the Delete key on a row, for a note and a folder, gone at once and not back after the window is focused again;
+//   - a note put back out of the system trash by a file manager returns to the sidebar without a restart;
 //   - quit right after trashing (the tree cache that seeds the next start is written at most once a minute) and start
 //     again: the first paint of the sidebar must not show the trashed entries.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE). FANOTES_SKIP_BROWSER=1 skips.
@@ -23,7 +25,7 @@ if (skipReason) { console.log(`trash sidebar: skipped (${skipReason})`); process
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('trash sidebar: skipped (no playwright-core)'); process.exit(0) }
 
 const { ok, failed } = createReporter()
-setTimeout(() => { console.error('trash sidebar: timed out'); process.exit(1) }, 420_000).unref()
+setTimeout(() => { console.error('trash sidebar: timed out'); process.exit(1) }, 480_000).unref()
 const shots = process.env.FANOTES_TRASH_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const profile = createProfile('trash-sidebar-')
@@ -36,6 +38,9 @@ fs.writeFileSync(path.join(profile.vault, 'Altnotiz.md'), '# Altnotiz\n\nalt\n')
 fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf())
 fs.writeFileSync(path.join(profile.vault, 'Dritte.md'), '# Dritte\n\ndritte\n')
 fs.writeFileSync(path.join(profile.vault, 'Vierte.md'), '# Vierte\n\nvierte\n')
+fs.writeFileSync(path.join(profile.vault, 'Tippen.md'), '# Tippen\n\ntippen\n')
+fs.mkdirSync(path.join(profile.vault, 'Kiste'))
+fs.writeFileSync(path.join(profile.vault, 'Kiste', 'Inhalt.md'), '# Inhalt\n\ninhalt\n')
 
 const treeNames = (page) => page.locator('.file-tree__row').evaluateAll((rows) => rows.map((row) => row.textContent.replace(/\s+/gu, ' ').trim()))
 const sidebarHas = (page, name) => page.evaluate((text) => [...document.querySelectorAll('.sidebar, aside, .file-tree')].some((node) => node.textContent.includes(text)), name)
@@ -123,6 +128,53 @@ try {
   ok('several selected: both rows leave the tree', await gone(page, 'Dritte') && await gone(page, 'Vierte'), (await treeNames(page)).join(' | '))
   await undo(page)
   ok('several selected: one undo brings both back', await back(page, 'Dritte') && await back(page, 'Vierte'))
+
+  // The owner's gestures, timed from the confirmation: right-click and "In Papierkorb", and the Delete key on a row.
+  const confirmAndTime = async (name) => {
+    const started = Date.now()
+    await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+    const left = await gone(page, name, 4000)
+    return { left, ms: Date.now() - started }
+  }
+  const staysGone = async (name) => {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await sleep(2500)
+    return (await rowCount(page, name)) === 0
+  }
+  await shot(page, '20-menu-before')
+  await page.locator('.file-tree__row', { hasText: 'Altnotiz' }).first().click({ button: 'right' })
+  await page.locator('[role=menuitem], .context-menu button', { hasText: 'In Papierkorb' }).first().click()
+  let timed = await confirmAndTime('Altnotiz')
+  await shot(page, '21-menu-after')
+  ok(`context menu: the row is gone at once (${timed.ms} ms)`, timed.left && timed.ms < 3000)
+  ok('context menu: still gone after the window is focused again', await staysGone('Altnotiz'))
+
+  await page.locator('.file-tree__row', { hasText: 'Tippen' }).first().click()
+  await page.waitForSelector('.cm-content', { timeout: 30_000 }).catch(() => {})
+  await sleep(800)
+  await shot(page, '22-key-before')
+  await page.keyboard.press('Delete')
+  const asked = await yes(page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).waitFor({ timeout: 4000 }))
+  ok('Delete key on a clicked note: it asks to move the note to the trash', asked)
+  if (asked) {
+    timed = await confirmAndTime('Tippen')
+    await shot(page, '23-key-after')
+    ok(`Delete key: the row is gone at once (${timed.ms} ms)`, timed.left && timed.ms < 3000)
+    ok('Delete key: tab closed, file in the system trash, still gone after focus', !(await tabOpen(page, 'Tippen')) && fs.existsSync(path.join(trashFiles, 'Tippen.md')) && await staysGone('Tippen'))
+  }
+
+  await shot(page, '24-folder-key-before')
+  await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Kiste' }).first().focus()
+  await page.keyboard.press('Delete')
+  timed = await confirmAndTime('Kiste')
+  await shot(page, '25-folder-key-after')
+  ok(`Delete key on a folder: folder and content are gone at once (${timed.ms} ms)`, timed.left && (await rowCount(page, 'Inhalt')) === 0 && await staysGone('Kiste'))
+
+  // Restore out of the system trash, as a file manager does it, with the app running.
+  await shot(page, '26-restore-before')
+  fs.renameSync(path.join(trashFiles, 'Tippen.md'), path.join(profile.vault, 'Tippen.md'))
+  ok('restored from the system trash: the row returns without a restart', await back(page, 'Tippen'), (await treeNames(page)).join(' | '))
+  await shot(page, '27-restore-after')
 
   // 4. Trash and quit within a minute; the next start must not list the ghosts.
   await page.locator('.file-tree__row', { hasText: 'Dritte' }).first().click()

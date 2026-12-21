@@ -1,6 +1,8 @@
 // Trash with sync on, two real devices (Electron under Xvfb, temp profiles, synthetic vault) against fanotes-site run locally.
 //   good case  : a trash that reports an error although the note is gone (half-failed) is a trash: the note is deleted on the
 //                second device and does not come back.
+//   other device: notes and a folder trashed there (context menu, Delete key) leave this window's sidebar with the next
+//                sync, no restart; a note put back out of that device's system trash returns here.
 //   drive away : the drive of a linked folder disappears while the note is trashed (the system trash fails): the note is NOT
 //                marked deleted, it stays on the server and on the second device, and is back on the first device with the drive.
 // FANOTES_TEST_TRASH (scripts/electron-test-stub.cjs) makes the system trash fail. Not in CI (Xvfb, vite build, playwright-core).
@@ -42,7 +44,7 @@ setTimeout(async () => {
   for (const [index, app] of apps.entries()) await stop(app, browsers[index]).catch(() => undefined)
   await site.stop().catch(() => undefined)
   process.exit(1)
-}, 520_000).unref()
+}, 760_000).unref()
 
 const note = (name) => serializeFamd(`# ${name}\n\n`, {
   ...emptyFamdPayload(at),
@@ -54,6 +56,10 @@ fs.mkdirSync(external)
 fs.writeFileSync(path.join(profileA.vault, 'Gut.famd'), note('Gut'))
 fs.writeFileSync(path.join(profileA.vault, 'Halb.famd'), note('Halb'))
 fs.writeFileSync(path.join(external, 'Fern.famd'), note('Fern'))
+fs.writeFileSync(path.join(profileA.vault, 'Menue.famd'), note('Menue'))
+fs.writeFileSync(path.join(profileA.vault, 'Taste.famd'), note('Taste'))
+fs.mkdirSync(path.join(profileA.vault, 'Kiste'))
+fs.writeFileSync(path.join(profileA.vault, 'Kiste', 'Inhalt.famd'), note('Inhalt'))
 
 const signIn = async (page, mode) => {
   await page.locator('.sync-mode-switch button', { hasText: mode === 'register' ? 'Konto erstellen' : 'Anmelden' }).click()
@@ -163,6 +169,40 @@ try {
   ok('A: the note did not come back', !has(profileA.vault, 'Halb') && (await rowCount(a.page, 'Halb')) === 0, names(profileA.vault).join(','))
   ok('B: still not back', !has(profileB.vault, 'Halb'))
   ok('the other note is untouched on both', has(profileA.vault, 'Gut') && has(profileB.vault, 'Gut'))
+
+  step('other device: B trashes two notes and a folder, A keeps running')
+  const shots = process.env.FANOTES_TRASH_SHOTS || ''
+  if (shots) fs.mkdirSync(shots, { recursive: true })
+  const shot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
+  // B syncs first, then A: A's window is never reloaded.
+  const fromB = async () => { for (let i = 0; i < 2; i += 1) { await syncNow(b.page); await sleep(2000); await syncNow(a.page); await sleep(2000) } }
+  const goneOn = (page, name, timeout = 20_000) => yes(until(async () => (await rowCount(page, name)) === 0, `${name} gone`, timeout))
+  await fromB()
+  ok('A and B list the notes and the folder', (await rowCount(a.page, 'Menue')) === 1 && (await rowCount(a.page, 'Taste')) === 1 && (await rowCount(a.page, 'Kiste')) === 1 && (await rowCount(b.page, 'Menue')) === 1 && (await rowCount(b.page, 'Taste')) === 1 && (await rowCount(b.page, 'Kiste')) === 1)
+  await shot(a.page, '30-other-device-before')
+  await trashOne(b.page, 'Menue')
+  ok('B: context menu, the row is gone at once', await goneOn(b.page, 'Menue', 3000))
+  await b.page.locator('.file-tree__row', { hasText: 'Taste' }).first().focus()
+  await b.page.keyboard.press('Delete')
+  await b.page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+  ok('B: Delete key, the row is gone at once', await goneOn(b.page, 'Taste', 3000))
+  await trashOne(b.page, 'Kiste')
+  ok('B: folder, the row is gone at once', await goneOn(b.page, 'Kiste', 3000))
+  await fromB()
+  ok('A: both notes left the sidebar, no restart', await goneOn(a.page, 'Menue') && await goneOn(a.page, 'Taste'), (await a.page.locator('.file-tree__row').allInnerTexts()).join(' | '))
+  ok('A: the folder left the sidebar, no restart', await goneOn(a.page, 'Kiste') && (await rowCount(a.page, 'Inhalt')) === 0, `${(await a.page.locator('.file-tree__row').allInnerTexts()).join(' | ')} || ${names(path.join(profileA.vault, 'Kiste')).join(',')}`)
+  await shot(a.page, '31-other-device-after')
+  ok('neither device has them back', !has(profileA.vault, 'Menue') && !has(profileB.vault, 'Menue') && !has(profileA.vault, 'Taste') && !has(profileB.vault, 'Taste'))
+
+  step('restore on B out of the system trash, A gets it back')
+  const trashedOnB = path.join(profileB.home, '.local', 'share', 'Trash', 'files')
+  const archive = names(trashedOnB).find((name) => name.startsWith('Menue.'))
+  if (archive) fs.renameSync(path.join(trashedOnB, archive), path.join(profileB.vault, archive))
+  await b.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  ok('B: the restored note is listed again without a restart', Boolean(archive) && await yes(until(async () => (await rowCount(b.page, 'Menue')) === 1, 'back on B', 20_000)), String(archive))
+  await fromB()
+  ok('A: the restored note is listed again without a restart', await yes(until(async () => (await rowCount(a.page, 'Menue')) === 1, 'back on A', 20_000)), (await a.page.locator('.file-tree__row').allInnerTexts()).join(' | '))
+  await shot(a.page, '32-restored-on-other-device')
 
   step('drive away: the drive of the linked folder vanishes while the note is trashed')
   fs.writeFileSync(rule, JSON.stringify({ mode: 'vanish', match: 'Fern', from: external, to: away }))
