@@ -41,7 +41,9 @@ try {
   page.setDefaultTimeout(120_000)
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
+  let reading = Promise.resolve() // set to hold the model back, like a slow computer
   await page.exposeFunction('__infer', async (input, width, height) => {
+    await reading
     const bytes = Buffer.from(input, 'base64')
     const result = await model.recognize({ input: new Float32Array(new Uint8Array(bytes).buffer), width, height, threads: 2 })
     const { buffer, byteOffset, byteLength } = result.probabilities
@@ -62,12 +64,16 @@ try {
       await page.mouse.up()
     }
   }
+  /** The text of the step before may still be shown: only when the screen is done does it belong to this one. */
+  const done = () => page.locator('.hand-teach-sheet[aria-busy="false"]').waitFor().then(() => page.locator('.hand-teach-languages button:enabled').first().waitFor())
   const teach = async () => {
     await page.getByRole('button', { name: 'Beibringen', exact: true }).click()
+    await done()
     await page.waitForFunction(() => /Gemerkt|gemerkt|anderen Text|Es fehlt|is-error/u.test(document.querySelector('.hand-teach-outcome').innerHTML))
   }
   const undo = async () => {
     await page.getByRole('button', { name: 'Letzte Zeile zurücknehmen' }).click()
+    await done()
     await page.getByText('Zurückgenommen:').waitFor()
   }
   /** Everything taught: the lines as stored, and the profile (the order of the words carries no meaning). */
@@ -99,7 +105,17 @@ try {
   const first = await prompt()
   await write(first, 1)
   await shot('teach-written-light')
+  // The app may close between two writes: every write of a taught line must already hold what taking it back needs.
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put
+    window.__linePuts = []
+    IDBObjectStore.prototype.put = function (value, ...rest) {
+      if (this.name === 'lines') window.__linePuts.push(Boolean(value.taught))
+      return put.call(this, value, ...rest)
+    }
+  })
   await teach()
+  assert.deepEqual(await page.evaluate(() => window.__linePuts), [true], 'the line is stored whole, in one write')
   let now = await state()
   assert.equal(now.lines.length, 2, `the line is stored: ${await page.locator('.hand-teach-outcome').innerText()}`)
   assert.equal(now.lines.at(-1).text, first)
@@ -136,7 +152,18 @@ try {
   await teach()
   const one = await state()
   await write(await prompt(), 3)
-  await teach()
+  const outcome = () => page.locator('.hand-teach-outcome').innerText()
+  assert.doesNotMatch(await outcome(), /gemerkt/iu, 'the message about the line before goes when the next one begins')
+  let release
+  reading = new Promise((resolve) => { release = resolve })
+  await page.getByRole('button', { name: 'Beibringen', exact: true }).click()
+  await page.waitForTimeout(500)
+  assert.match(await outcome(), /Wird gelesen/u)
+  assert.doesNotMatch(await outcome(), /gemerkt/iu, 'nothing is called kept before it is stored')
+  assert.equal((await state()).lines.length, 2)
+  release()
+  await done()
+  assert.match(await outcome(), /gemerkt/iu)
   assert.equal((await state()).lines.length, 3)
   await open('light')
   await undo()

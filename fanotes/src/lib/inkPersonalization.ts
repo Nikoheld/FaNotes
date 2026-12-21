@@ -205,11 +205,11 @@ export const recordInkConversion = async (
 }
 
 /** Lines written against a prompt in GlyphenWerk (already validated by the caller), and the words that were new. */
-export const addInkPromptSamples = async (values: unknown[]) => {
+/** `before` (the profile as it was) goes with lines that can be taken back, stored in the same step as the line. */
+export const addInkPromptSamples = async (values: unknown[], before?: InkLineTaught['before']) => {
   const samples = values
     .map((value) => sanitizeInkLineSample(value, 'prompt'))
     .filter((sample): sample is InkLineSample => Boolean(sample))
-  await putInkLineSamples(samples)
   const newWords: Record<InkLanguage, string[]> = { de: [], en: [] }
   for (const language of ['de', 'en'] as const) {
     const words = samples.filter((sample) => sample.language === language).flatMap((sample) => wordsOf(sample.text, language))
@@ -221,6 +221,8 @@ export const addInkPromptSamples = async (values: unknown[]) => {
       })
     }
   }
+  // After the words: the app may close at any point, and a stored line always has what taking it back needs.
+  await putInkLineSamples(before === undefined ? samples : samples.map((sample) => ({ ...sample, taught: { newWords: newWords[sample.language], before } })))
   await reactivate()
   scheduleStyleRefit()
   return { stored: samples.length, newWords }

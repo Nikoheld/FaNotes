@@ -111,6 +111,7 @@ export type GlyphenWerkWorkspaceProps = {
   onViewChange?: (view: GlyphenWerkView) => void
   onTrainingChanged?: (sampleCount: number) => void | Promise<void>
   onImportTraining?: (file: File) => Promise<void>
+  onLineNotKept?: () => void
 }
 
 const isGlyphenWerkView = (value: unknown): value is GlyphenWerkView => value === 'capture' || value === 'test' || value === 'collection' || value === 'export'
@@ -142,7 +143,7 @@ const stringIds = (value: unknown) => {
   return [...new Set(ids as string[])]
 }
 
-export function GlyphenWerkWorkspace({ activeView, recognitionLanguage, appearance, onClose, onViewChange, onTrainingChanged, onImportTraining }: GlyphenWerkWorkspaceProps) {
+export function GlyphenWerkWorkspace({ activeView, recognitionLanguage, appearance, onClose, onViewChange, onTrainingChanged, onImportTraining, onLineNotKept }: GlyphenWerkWorkspaceProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   const synchronizationRef = useRef<Promise<void>>(Promise.resolve())
@@ -388,7 +389,7 @@ export function GlyphenWerkWorkspace({ activeView, recognitionLanguage, appearan
       </>}
       <button type="button" className="glyphenwerk-close" onClick={onClose} aria-label="GlyphenWerk schließen" title="GlyphenWerk schließen"><X size={17} /></button>
     </header>
-    {activeView === 'teach' && <HandwritingTeach initialLanguage={recognitionLanguage === 'en' ? 'en' : 'de'} themeKey={appearance.theme} />}
+    {activeView === 'teach' && <HandwritingTeach initialLanguage={recognitionLanguage === 'en' ? 'en' : 'de'} themeKey={appearance.theme} onLineNotKept={onLineNotKept} />}
     <iframe
       ref={iframeRef}
       hidden={activeView === 'teach'}

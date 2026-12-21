@@ -5,6 +5,7 @@ import type { CanvasState, Stroke } from '../../../src/types'
 import type { InkLanguage } from '../lib/inkRecognition'
 import { INK_TEACH_PROMPTS } from '../lib/inkTeachPrompts'
 import type { InkTeachingStep } from '../lib/inkTeaching'
+import { keepUntilTaught } from '../lib/teachingInProgress'
 import type { InkPersonalizationSummary } from '../lib/inkPersonalization'
 
 const WIDTH = 1_200
@@ -24,7 +25,12 @@ const percent = (value: number) => `${value.toFixed(1)} %`
  * Teaching by writing lines. One line at a time: FaNotes shows a text, reads what was written, and learns it. Every line can
  * be taken back, newest first, also after a restart; everything else stays.
  */
-export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguage: InkLanguage; themeKey: string }) {
+export function HandwritingTeach({ initialLanguage, themeKey, onLineNotKept }: {
+  initialLanguage: InkLanguage
+  themeKey: string
+  /** The user left while the line was read, and it needed an answer or could not be read. */
+  onLineNotKept?: () => void
+}) {
   const canvas = useRef<DrawingCanvasHandle>(null)
   const strokes = useRef<Stroke[]>([])
   const [ink, setInk] = useState<CanvasState>(EMPTY)
@@ -64,6 +70,12 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
     return () => { alive.current = false }
   }, [refresh])
 
+  const inkChanged = useCallback((state: CanvasState) => {
+    setInk(state)
+    // The next line has begun: what is said about the one before would look like it is about this one.
+    if (state.hasInk) setOutcome((current) => (current?.kind === 'learned' || current?.kind === 'undone' ? null : current))
+  }, [])
+
   const clear = () => {
     canvas.current?.clear()
     strokes.current = []
@@ -76,10 +88,13 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
   const run = async (kind: NonNullable<typeof busy>, action: () => Promise<void>) => {
     if (busy) return
     setBusy(kind)
+    // "Gemerkt" of the line before must not stand there while this one is not stored yet.
+    if (kind !== 'switch') setOutcome(null)
     try {
-      await action()
+      await keepUntilTaught(action())
     } catch (reason) {
       if (alive.current) setOutcome({ kind: 'error', text: reason instanceof Error ? reason.message : 'Das hat nicht geklappt.' })
+      else if (kind === 'teach') onLineNotKept?.()
     } finally {
       if (alive.current) setBusy(null)
     }
@@ -106,12 +121,11 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
     await activateInkPersonalization(language).catch(() => null)
     const read = (await recognizeInk(written, language, WIDTH, HEIGHT)).text.replace(/\s+/gu, ' ').trim()
     const missing = anyway ? [] : teaching.missingWords(prompt, read)
-    if (missing.length) {
-      setOutcome({ kind: 'part', missing: missing.join(' ') })
-      return
-    }
-    if (!anyway && teaching.looksLikeAnotherText(prompt, read)) {
-      setOutcome({ kind: 'other-text', read })
+    const question: Outcome | null = missing.length ? { kind: 'part', missing: missing.join(' ') }
+      : !anyway && teaching.looksLikeAnotherText(prompt, read) ? { kind: 'other-text', read } : null
+    if (question) {
+      if (alive.current) setOutcome(question)
+      else onLineNotKept?.()
       return
     }
     await teaching.teachInkLine(prompt, language, written, WIDTH, HEIGHT)
@@ -172,7 +186,7 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
           label="Schreibfläche für diese Zeile"
           sourceWidth={WIDTH}
           sourceHeight={HEIGHT}
-          onStateChange={setInk}
+          onStateChange={inkChanged}
           onStrokesChange={(value) => { strokes.current = value }}
         />
         {!ink.hasInk && <span aria-hidden="true"><PenLine size={16} /> Hier schreiben</span>}
@@ -188,7 +202,7 @@ export function HandwritingTeach({ initialLanguage, themeKey }: { initialLanguag
       </div>
 
       <div className="hand-teach-outcome" role="status">
-        {outcome?.kind === 'learned' ? <span>{outcome.correct ? 'Richtig gelesen und gemerkt.' : <><span>Gemerkt. Gelesen wurde:</span> <q data-i18n-ignore="">{outcome.read || '…'}</q></>}</span>
+        {busy === 'teach' ? <span>Wird gelesen …</span> : outcome?.kind === 'learned' ? <span>{outcome.correct ? 'Richtig gelesen und gemerkt.' : <><span>Gemerkt. Gelesen wurde:</span> <q data-i18n-ignore="">{outcome.read || '…'}</q></>}</span>
             : outcome?.kind === 'other-text' ? <>
               <span><span>Das sieht nach einem anderen Text aus:</span> <q data-i18n-ignore="">{outcome.read || '…'}</q></span>
               <button type="button" className="settings-inline-button" onClick={() => { clear(); setOutcome(null) }}>Neu schreiben</button>

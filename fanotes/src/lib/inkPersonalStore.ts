@@ -192,13 +192,6 @@ export const putInkLineSamples = async (samples: InkLineSample[]) => {
   })
 }
 
-/** Adds to a stored line what teaching it changed. */
-export const markInkLineTaught = async (id: string, taught: InkLineTaught) => transact([LINE_STORE], 'readwrite', async (transaction) => {
-  const store = transaction.objectStore(LINE_STORE)
-  const sample = await requestResult(store.get(id) as IDBRequest<InkLineSample | undefined>)
-  if (sample) store.put({ ...sample, taught })
-})
-
 export const deleteInkLineSamples = async (ids: string[]) => {
   if (!ids.length) return
   await transact([LINE_STORE], 'readwrite', (transaction) => {

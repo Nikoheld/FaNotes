@@ -194,6 +194,7 @@ import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { runCloseSavers, unsavedStoryFiles } from './lib/closeSavers'
 import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
+import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
 import { UnsavedAtCloseDialog, UnsavedRecoveryDialog } from './components/UnsavedWorkDialogs'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
@@ -416,7 +417,7 @@ import { getUiContentLanguage, getUiLanguage, getUiLocale, setUiLanguage, transl
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
 import { isPrimaryModifier } from './lib/shortcutModifiers'
-import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
+import type { AppSettings, BootstrapData, CloseRequest, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
@@ -7369,8 +7370,16 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, tabHoldsRef, unsavedNotes])
 
+  /** A line GlyphenWerk still reads is waited for after saving. The window stays usable meanwhile, so it then saves again. */
+  const flushAndKeepTaughtLine = useCallback(async ({ sessionEnding }: CloseRequest) => {
+    const failure = await flushForClose()
+    // At the end of an OS session the main process takes the window after 3 s.
+    if (failure || !await taughtLineStored(sessionEnding ? 1_500 : 8_000)) return failure
+    return flushForClose()
+  }, [flushForClose])
+
   const closeGuard = useCloseGuard({
-    flush: flushForClose,
+    flush: flushAndKeepTaughtLine,
     snapshot: unsavedNotes,
     inProgressRef: closeInProgressRef,
     afterSaved: async () => {
@@ -10398,7 +10407,7 @@ export default function App({ startupBootstrap }: AppProps) {
             <Suspense fallback={<div className="editor-module-loading"><LoaderCircle className="spin" size={20} /><span>Ansicht wird geladen …</span></div>}>
               {glyphenWerkOpen ? (
               <SafeBoundary name="GlyphenWerk" fallbackTitle="GlyphenWerk ist abgestürzt">
-                <GlyphenWerkWorkspace recognitionLanguage={settings.recognitionLanguage} appearance={{ theme, reduceMotion: settings.reduceMotion }} activeView={glyphenWerkView} onViewChange={setGlyphenWerkView} onClose={() => setGlyphenWerkOpen(false)} onTrainingChanged={handleGlyphenWerkTrainingChanged} onImportTraining={importTrainingFromSettings} />
+                <GlyphenWerkWorkspace recognitionLanguage={settings.recognitionLanguage} appearance={{ theme, reduceMotion: settings.reduceMotion }} activeView={glyphenWerkView} onViewChange={setGlyphenWerkView} onClose={() => setGlyphenWerkOpen(false)} onTrainingChanged={handleGlyphenWerkTrainingChanged} onImportTraining={importTrainingFromSettings} onLineNotKept={() => toast('Die letzte Zeile wurde nicht gemerkt. Du kannst sie nochmals schreiben.')} />
               </SafeBoundary>
             ) : calendarOpen ? (
               <SafeBoundary name="Kalender" fallbackTitle="Der Kalender ist abgestürzt">

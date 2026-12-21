@@ -84,6 +84,28 @@ try {
     assert.equal(looksLikeAnotherText(prompt, bad), false, bad)
     for (const other of prompts) if (other !== prompt) assert.ok(looksLikeAnotherText(prompt, other) || missingWords(prompt, other).length, `${other} | ${prompt}`)
   }
+
+  // Closing the app waits for a line that is still read: not at all when there is none, and never for good.
+  const { keepUntilTaught, taughtLineStored } = await server.ssrLoadModule('/src/lib/teachingInProgress.ts')
+  const waited = async (limit) => { const begin = performance.now(); const had = await taughtLineStored(limit); return { had, ms: performance.now() - begin } }
+  assert.equal((await waited()).had, false, 'nothing taught')
+  let stored = false
+  const line = () => new Promise((resolve) => { setTimeout(() => { stored = true; resolve() }, 150) })
+  void keepUntilTaught(line())
+  assert.equal((await waited()).had, true)
+  assert.ok(stored, 'the line is stored first')
+  assert.equal((await waited()).had, false, 'and then nothing is left to wait for')
+  // A second step on the screen (opened again) ends before the line that is still read.
+  stored = false
+  void keepUntilTaught(line())
+  void keepUntilTaught(Promise.resolve())
+  await waited()
+  assert.ok(stored, 'the earlier line is still waited for')
+  await assert.rejects(keepUntilTaught(Promise.reject(new Error('reader'))))
+  assert.ok((await waited()).ms < 100, 'a failed reading does not hold the app')
+  void keepUntilTaught(new Promise(() => {}))
+  const hung = await waited(200)
+  assert.ok(hung.ms > 150 && hung.ms < 600, `a reading that never ends: ${hung.ms} ms`)
   console.log('picked-character ok')
 } finally {
   await server.close()

@@ -6,7 +6,7 @@ import type { Stroke } from '../../../src/types'
 import type { InkLanguage } from './inkRecognition'
 import { normalizeInkText } from './inkRecognition'
 import { addInkPromptSamples, forgetInkTeaching } from './inkPersonalization'
-import { getInkPersonalProfile, listInkLineSamples, markInkLineTaught, type InkLineSample, type InkLineTaught } from './inkPersonalStore'
+import { getInkPersonalProfile, listInkLineSamples, type InkLineSample, type InkLineTaught } from './inkPersonalStore'
 
 /** A taught line and what it changed; `undoInkTeaching` takes exactly this back. */
 export type InkTeachingStep = {
@@ -93,20 +93,16 @@ export const teachInkLine = async (
     referenceHeight: 0,
     createdAt: new Date().toISOString(),
   }
-  const { stored, newWords } = await addInkPromptSamples([sample])
-  if (!stored) throw new Error('Diese Zeile konnte nicht gelernt werden.')
-  const taught: InkLineTaught = {
-    newWords: newWords[language],
-    before: profile && {
-      style: profile.style,
-      fittedOn: profile.fittedOn,
-      fittedAt: profile.fittedAt,
-      errorBefore: profile.errorBefore,
-      errorAfter: profile.errorAfter,
-    },
+  const before: InkLineTaught['before'] = profile && {
+    style: profile.style,
+    fittedOn: profile.fittedOn,
+    fittedAt: profile.fittedAt,
+    errorBefore: profile.errorBefore,
+    errorAfter: profile.errorAfter,
   }
-  await markInkLineTaught(sample.id as string, taught)
-  return { sampleId: sample.id as string, text, language, ...taught }
+  const { stored, newWords } = await addInkPromptSamples([sample], before)
+  if (!stored) throw new Error('Diese Zeile konnte nicht gelernt werden.')
+  return { sampleId: sample.id as string, text, language, newWords: newWords[language], before }
 }
 
 /** The newest line taught here, also from an earlier start of the app. */
