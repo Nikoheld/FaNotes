@@ -39,7 +39,8 @@ function applyFormerPaths(entries, former) {
   for (const entry of entries) {
     if (entry.kind === 'folder') applyFormerPaths(entry.children ?? [], former)
     else if (entry.archivePath && entry.archivePath !== entry.relativePath) {
-      const paths = former.get(entry.archivePath)?.filter((old) => /\.pdf$/iu.test(old) === (entry.extension === 'pdf'))
+      // The tablet notes every converted note; the name the note has anyway is no former one.
+      const paths = former.get(entry.archivePath)?.filter((old) => old !== entry.relativePath && /\.pdf$/iu.test(old) === (entry.extension === 'pdf'))
       if (paths?.length) entry.formerPaths = paths
     }
   }

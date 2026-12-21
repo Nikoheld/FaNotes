@@ -137,6 +137,7 @@ fun ShareSettingsCard(model: FaNotesViewModel, modifier: Modifier = Modifier) {
 private fun ShareRow(share: ShareLinkRecord, divider: Boolean, onCopy: () -> Unit, onSend: () -> Unit, onStop: () -> Unit, onForget: () -> Unit) {
     val kind = when {
         share.stopped -> "beendet"
+        share.mode == ShareMode.LIVE && share.notUpdated -> "live, wird nicht aktualisiert"
         share.mode == ShareMode.LIVE -> "live"
         else -> "Kopie"
     }

@@ -357,6 +357,14 @@ data class ShareLinkRecord(
     val stopped: Boolean = false,
     /** Empty for a link made before owner keys; [withOwnerKeys] gives it one, which the server adopts on the next change. */
     val ownerKey: String = "",
+    /** The archive the root note was converted into, remembered at the conversion or the last upload from it. */
+    val archive: String = "",
+    /** An archive that had the old root name while the root was still a file of its own: another note, never followed. */
+    val otherArchive: String = "",
+    /** The vault the root is in: the same path in another folder is another note. Empty in a record from before. */
+    val vault: String = "",
+    /** The last automatic upload sent nothing because the note is unknown or unreadable; the server keeps its last version. */
+    val notUpdated: Boolean = false,
 )
 
 fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
@@ -376,6 +384,10 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             createdAt = obj.string("createdAt").orEmpty(),
             stopped = obj.bool("stopped") == true,
             ownerKey = obj.string("ownerKey")?.takeIf(::isShareOwnerKey).orEmpty(),
+            archive = obj.string("archive").orEmpty(),
+            otherArchive = obj.string("otherArchive").orEmpty(),
+            vault = obj.string("vault").orEmpty(),
+            notUpdated = obj.bool("notUpdated") == true,
         )
     }.take(200)
 }
@@ -400,6 +412,10 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "createdAt" to jsonString(it.createdAt),
                 "stopped" to JsonValue.Bool(it.stopped),
                 "ownerKey" to jsonString(it.ownerKey),
+                "archive" to jsonString(it.archive),
+                "otherArchive" to jsonString(it.otherArchive),
+                "vault" to jsonString(it.vault),
+                "notUpdated" to JsonValue.Bool(it.notUpdated),
             ) as JsonValue
         }.toMutableList(),
     ),
@@ -412,18 +428,27 @@ fun rememberShare(shares: List<ShareLinkRecord>, record: ShareLinkRecord): List<
 fun markShareStopped(shares: List<ShareLinkRecord>, id: String): List<ShareLinkRecord> =
     shares.map { if (it.id == id) it.copy(stopped = true) else it }
 
+/**
+ * The conversion of [vault] turned [legacy] into [archive]: the note links of that file remember it. An archive they
+ * already follow stays.
+ */
+fun rememberConverted(shares: List<ShareLinkRecord>, vault: String, legacy: String, archive: String): List<ShareLinkRecord> = shares.map {
+    if (it.stopped || it.kind == "folder" || it.archive.isNotEmpty() || it.vault != vault || it.rootPath.trim('/') != legacy.trim('/')) it
+    else it.copy(archive = archive)
+}
+
 /** Live links whose root is the saved note, or a folder that contains it. */
 fun liveSharesFor(
     shares: List<ShareLinkRecord>,
     notePath: String,
-    /** The file a share's root means now ([ch.fasrv.fanotes.vault.noteFileOf]): a link made before the conversion names the old file. */
-    fileOf: (String) -> String = { it },
+    /** The file a share's root means now ([ch.fasrv.fanotes.vault.shareFileOf]), or null when unknown: a link made before the conversion names the old file. */
+    fileOf: (ShareLinkRecord) -> String? = { it.rootPath.trim('/') },
 ): List<ShareLinkRecord> {
     val path = notePath.trim('/')
     return shares.filter { share ->
         val root = share.rootPath.trim('/')
         !share.stopped && share.mode == ShareMode.LIVE &&
-            (root == path || if (share.kind == "folder") path.startsWith("$root/") else fileOf(root) == path)
+            (root == path || if (share.kind == "folder") path.startsWith("$root/") else fileOf(share) == path)
     }
 }
 

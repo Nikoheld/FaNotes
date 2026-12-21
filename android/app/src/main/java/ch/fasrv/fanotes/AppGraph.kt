@@ -373,6 +373,7 @@ class AppGraph(context: Context) {
         try {
             packFanotes()
             val io = baseVault
+            val boundVaultId = vaultId
             val signedIn = engine.currentSession() != null
             val rollout = ch.fasrv.fanotes.sync.FanoteRollout(
                 api = if (signedIn) syncApi else null,
@@ -385,7 +386,8 @@ class AppGraph(context: Context) {
                         deviceName = { deviceName().ifBlank { Build.MODEL.ifBlank { "Android tablet" } } },
                         lease = lease,
                         // The sync learns every file the conversion removes or writes back (FANOTE-REVIEW-1 blocker 1).
-                        hooks = ch.fasrv.fanotes.sync.syncHooksFor(engine),
+                        // This device's live links learn it too, before the old file goes.
+                        hooks = shares.rememberingConversion(boundVaultId, ch.fasrv.fanotes.sync.syncHooksFor(engine)),
                         inUse = { path -> path in openNotes || path in busy },
                         busyWaitMs = fanoteBusyWaitMs,
                     )
@@ -421,6 +423,7 @@ class AppGraph(context: Context) {
      * Makes [io] the vault: its edits of open `.fanote` notes are packed first, then sync, the store and the working
      * copies follow the new vault, and sessions a killed process left behind are recovered.
      */
+    @Synchronized
     private fun bindVault(io: VaultIo, id: String) {
         val previous = fanoteWorkspace
         if (previous.io !== io) runCatching { previous.packAll() }
@@ -493,7 +496,15 @@ class AppGraph(context: Context) {
         ),
     )
 
+    /** The open vault with its id, as one: a switch cannot come between them. */
+    class BoundVault(val id: String, val io: VaultIo, val store: NoteStore)
+
+    @Synchronized
+    fun boundVault() = BoundVault(vaultId, vault, store)
+
     fun useDirectory(root: File) {
+        // The links of the vault being left are tied to it first (see ShareService).
+        shares
         bindVault(DirectoryVault(root.toPath()), fingerprint(root.absolutePath))
         engine.attach(host())
         handwritingLearning.attach()
@@ -507,6 +518,7 @@ class AppGraph(context: Context) {
     }
 
     fun useSaf(io: VaultIo, id: String) {
+        shares
         bindVault(io, id)
         engine.attach(host())
         handwritingLearning.attach()

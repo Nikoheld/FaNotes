@@ -25,9 +25,9 @@ fun withoutNoteEnding(path: String): String = path.dropLast(noteEndingOf(path).l
 fun isMarkdownFile(path: String): Boolean = noteEndingOf(path) in MARKDOWN_ENDINGS
 
 /**
- * The file a path means that the user picked or the app remembered (a shared link, a note linked to a scene): that very
- * file while it exists. An `X.md` beside `X.fanote` can be a different note. Only when the file is gone, the archive the
- * conversion put it in ([convertedPathOf]).
+ * The file to open for a path that the user picked or the app remembered (a placed link, a note linked to a scene):
+ * that very file while it exists. An `X.md` beside `X.fanote` can be a different note. Only when the file is gone, the
+ * archive the conversion put it in ([convertedPathOf]). Uploads use [shareFileOf], which never guesses.
  */
 fun noteFileOf(io: VaultIo, path: String): String = convertedPathOf(io, path) ?: path
 

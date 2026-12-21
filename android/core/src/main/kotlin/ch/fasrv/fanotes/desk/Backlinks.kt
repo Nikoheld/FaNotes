@@ -161,7 +161,8 @@ fun resolveWikiTarget(
     val (archives, files) = paths.filter(::named).partition { noteEndingOf(it) == FANOTE_EXTENSION }
     val converted = archives.map { archive -> archive to (oldPathOf?.invoke(archive)?.takeIf { noteEndingOf(it) != FANOTE_EXTENSION } ?: textFormOf(archive, isPdf(archive))) }
     val renamed = if (aliases.isEmpty()) emptyList() else aliases.entries
-        .filter { (old, archive) -> named(old) && archive in paths && (noteEndingOf(oldPathOf?.invoke(archive) ?: textFormOf(archive, isPdf(archive))) == ".pdf") == (noteEndingOf(old) == ".pdf") }
+        // Only the numbered ones say anything a name does not: the others would only change which of two equals wins.
+        .filter { (old, archive) -> withoutNoteEnding(old) != withoutNoteEnding(archive) && named(old) && archive in paths && (noteEndingOf(oldPathOf?.invoke(archive) ?: textFormOf(archive, isPdf(archive))) == ".pdf") == (noteEndingOf(old) == ".pdf") }
         .map { (old, archive) -> archive to old }
     // Without an ending the link is a title, and the note that has the title now comes first.
     val forms = files.map { it to it } + if (ending.isEmpty() || ending == FANOTE_EXTENSION) converted + renamed else renamed + converted

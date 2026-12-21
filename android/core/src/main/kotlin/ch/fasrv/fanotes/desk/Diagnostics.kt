@@ -57,6 +57,23 @@ private const val WORDCH = "A-Za-z0-9_"
 private const val B = "(?:(?<=[$WORDCH])(?![$WORDCH])|(?<![$WORDCH])(?=[$WORDCH]))"
 private const val S = " \\t\\n\\u000b\\f\\r\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff"
 
+/** Longest comment a report field takes. It is cleaned as a whole and only then cut to [DIAGNOSTICS_MAX_COMMENT]. */
+const val DIAGNOSTICS_MAX_COMMENT_INPUT = 8000
+
+private const val FILE_ENDINGS = "md|markdown|famd|fanote|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg"
+// What no note name can hold on the devices a vault syncs to; a comma, a dash or an apostrophe it can.
+private const val NOT_IN_A_NAME = "\\n\"?*|<>:"
+private val NOTE_NAME_LINK = Regex("\\[\\[[^\\n]*?(?:\\]\\]|$)", RegexOption.MULTILINE)
+private val NOTE_NAME_FILE = Regex("(?<=^|[$NOT_IN_A_NAME])[^$NOT_IN_A_NAME]*\\.(?:$FILE_ENDINGS)\\b", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
+
+/**
+ * A typed comment names notes with spaces ("Mein Tagebuch.fanote"): nobody can tell where such a name starts, so all
+ * before the ending goes, back to a line break or a character no name can hold, and everything inside [[ ]]. Runs
+ * before the cleaning and before the comment is cut: that would only replace the last word, or cut the ending off.
+ */
+internal fun withoutNoteNames(comment: String): String =
+    comment.replace(NOTE_NAME_LINK, "<name>").replace(NOTE_NAME_FILE, " <file>")
+
 private fun rx(pattern: String, ignoreCase: Boolean = false): Regex =
     if (ignoreCase) Regex(pattern, setOf(RegexOption.IGNORE_CASE)) else Regex(pattern)
 
@@ -343,7 +360,7 @@ fun buildDiagnosticsPayload(
         payload.put("logs", jsonArray(*entries.toTypedArray()))
         hasLogs = true
     }
-    if (manual && !comment.isNullOrBlank()) payload.put("comment", jsonString(scrubText(comment, context, DIAGNOSTICS_MAX_COMMENT)))
+    if (manual && !comment.isNullOrBlank()) payload.put("comment", jsonString(scrubText(withoutNoteNames(comment), context, DIAGNOSTICS_MAX_COMMENT)))
     if (!hasUsage && !hasLogs) return null
     return payload
 }

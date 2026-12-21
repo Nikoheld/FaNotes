@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.vault
 
+import ch.fasrv.fanotes.fanote.ByteArrayFanoteSource
 import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.fanote.ENTRY_MANIFEST
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
@@ -88,9 +89,23 @@ fun fanoteKindOf(io: VaultIo, entry: VaultEntry): FanoteKind? {
     val key = "${entry.path}\u0000${entry.size}\u0000${entry.mtimeMs}"
     synchronized(kindCache) { if (kindCache.containsKey(key)) return kindCache[key] }
     val kind = runCatching { io.readHead(entry, PEEK_BYTES)?.bytes?.let(::peekFanoteManifest)?.let { FanoteKind.of(it.kind) } }.getOrNull()
-        ?: runCatching { openVaultFanote(io, entry.path)?.use { it.kind } }.getOrNull()
-    synchronized(kindCache) { kindCache[key] = kind }
+        ?: runCatching { openListedFanote(io, entry)?.use { it.kind } }.getOrNull()
+    // Unknown is not remembered: a folder that was offline for a moment would hide the note until the file changes.
+    if (kind != null) synchronized(kindCache) { kindCache[key] = kind }
     return kind
+}
+
+/** [openVaultFanote] for a listed file: by the listing's handle, without looking the path up again (SAF). */
+private fun openListedFanote(io: VaultIo, entry: VaultEntry): FanoteArchive? {
+    val source = io.openSource(entry)
+        ?: io.readHead(entry, Int.MAX_VALUE - 16)?.takeIf { it.complete }?.let { ByteArrayFanoteSource(it.bytes) }
+        ?: return null
+    return try {
+        openFanote(source, ownsSource = true)
+    } catch (_: Exception) {
+        source.close()
+        null
+    }
 }
 
 /** Opens [path] for ranged reads (fully checked directory and manifest); null when it is missing or refused. */

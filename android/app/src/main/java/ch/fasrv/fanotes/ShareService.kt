@@ -28,6 +28,7 @@ import ch.fasrv.fanotes.share.parseShareDirectory
 import ch.fasrv.fanotes.share.profileViewUrl
 import ch.fasrv.fanotes.share.publishProfile
 import ch.fasrv.fanotes.share.publishShare
+import ch.fasrv.fanotes.share.rememberConverted
 import ch.fasrv.fanotes.share.rememberShare
 import ch.fasrv.fanotes.share.serializeShareDirectory
 import ch.fasrv.fanotes.share.shareNoteFrom
@@ -114,28 +115,60 @@ internal fun applyOverviewFetch(current: ProfileState, result: Result<PublicProf
 internal fun keepTypedUsername(result: ProfileState, current: ProfileState): ProfileState = result.copy(username = current.username)
 
 /**
+ * What an upload of a note or folder sends. [file] is the note's file (empty for a folder or when nothing is sent),
+ * [otherArchive] an archive that has the note's old name although the note is still a file of its own.
+ */
+internal data class ShareContent(val notes: List<ShareNote>, val file: String = "", val otherArchive: String = "")
+
+/**
  * The notes below [rootPath]: the note itself, or every Markdown note of the folder, converted ones too. What is
  * sent is the text and the handwriting, never the archive, under the path the note has on every device (`X.md`).
  * That path is only sent: the note is read from its real file. An `X.md` beside `X.fanote` is a note of its own.
+ *
+ * Uploads happen on their own, so nothing here guesses ([ch.fasrv.fanotes.vault.shareFileOf]): a note that is unknown
+ * or gone gives no notes, and one that cannot be read throws, so the server keeps the last version.
  */
-internal fun shareNotesOf(vault: ch.fasrv.fanotes.vault.VaultIo, store: ch.fasrv.fanotes.vault.NoteStore, rootPath: String, isFolder: Boolean): List<ShareNote> {
+internal fun shareContentOf(
+    vault: ch.fasrv.fanotes.vault.VaultIo,
+    store: ch.fasrv.fanotes.vault.NoteStore,
+    rootPath: String,
+    isFolder: Boolean,
+    remembered: String = "",
+    otherArchive: String = "",
+): ShareContent {
     if (!isFolder) {
-        val file = ch.fasrv.fanotes.vault.noteFileOf(vault, rootPath)
-        // A note that is gone reads as an empty one: a live link keeps its last text instead of getting that.
-        if (!vault.exists(file) && !vault.exists(companionPath(file, FAMD_EXTENSION))) return emptyList()
-        return listOfNotNull(runCatching { shareNoteOf(store, file, ch.fasrv.fanotes.vault.notePathOutside(vault, rootPath)) }.getOrNull())
+        val root = rootPath.trim('/')
+        val file = ch.fasrv.fanotes.vault.shareFileOf(vault, root, remembered, otherArchive) ?: return ShareContent(emptyList())
+        val other = if (file != root) "" else ch.fasrv.fanotes.vault.noteAliases(vault)[root]?.takeIf { vault.exists(it) }.orEmpty()
+        return ShareContent(listOf(shareNoteOf(store, file, ch.fasrv.fanotes.vault.notePathOutside(vault, root))), file, other)
     }
     val prefix = rootPath.trim('/') + "/"
-    return ch.fasrv.fanotes.vault.markdownNoteFiles(vault, vault.walkFiles().filter { it.path.startsWith(prefix) })
-        .sortedBy { it.textPath }
-        .take(SHARE_MAX_NOTES + 1)
-        .mapNotNull { file -> runCatching { shareNoteOf(store, file.path, file.textPath) }.getOrNull() }
+    val below = vault.walkFiles().filter { it.path.startsWith(prefix) }
+    // An archive that cannot say what it holds would silently drop out of the link: it may be a note.
+    below.firstOrNull { !it.directory && ch.fasrv.fanotes.vault.isFanotePath(it.path) && ch.fasrv.fanotes.vault.isVisibleNotePath(it.path) && ch.fasrv.fanotes.vault.fanoteKindOf(vault, it) == null }
+        ?.let { throw unreadable(it.path) }
+    return ShareContent(
+        ch.fasrv.fanotes.vault.markdownNoteFiles(vault, below)
+            .sortedBy { it.textPath }
+            .take(SHARE_MAX_NOTES + 1)
+            .map { shareNoteOf(store, it.path, it.textPath) },
+    )
 }
 
-private fun shareNoteOf(store: ch.fasrv.fanotes.vault.NoteStore, file: String, path: String): ShareNote {
-    val open = store.peekNote(file)
+internal fun shareNotesOf(vault: ch.fasrv.fanotes.vault.VaultIo, store: ch.fasrv.fanotes.vault.NoteStore, rootPath: String, isFolder: Boolean): List<ShareNote> =
+    shareContentOf(vault, store, rootPath, isFolder).notes
+
+private fun unreadable(file: String) =
+    ShareException("„${file.substringAfterLast('/').take(60)}“ konnte nicht gelesen werden. Es wurde nichts gesendet.")
+
+private fun shareNoteOf(store: ch.fasrv.fanotes.vault.NoteStore, file: String, path: String): ShareNote = try {
+    val open = store.peekExactNote(file)
     val markdown = open.markdown.replace(Regex("<!--\\s*fanotes-ink:[a-zA-Z0-9_-]+\\s*-->\\n?"), "").trimEnd() + "\n"
-    return shareNoteFrom(path, markdown, open.document, open.payload)
+    shareNoteFrom(path, markdown, open.document, open.payload)
+} catch (_: Exception) {
+    throw unreadable(file)
+} catch (_: OutOfMemoryError) {
+    throw unreadable(file)
 }
 
 /**
@@ -156,8 +189,9 @@ class ShareService(
 
     init {
         // Links made before owner keys get one now; the server adopts it with the link's next change or stop.
-        val keyed = withOwnerKeys(shares.value)
-        if (keyed != shares.value) saveShares(keyed)
+        changeShares { withOwnerKeys(it) }
+        // Links from before belong to the vault that is open; not while its folder is gone and another stands in.
+        if (!graph.vaultPermissionLost) changeShares { list -> list.map { if (it.vault.isEmpty()) it.copy(vault = graph.vaultId) else it } }
     }
     val dialog = MutableStateFlow<ShareDialogState?>(null)
     val profile = MutableStateFlow(
@@ -170,10 +204,18 @@ class ShareService(
 
     private val liveJobs = HashMap<String, Job>()
 
-    private fun saveShares(next: List<ShareLinkRecord>) {
+    /** Every change of the list: uploads, the conversion and the screen all change it, each from its own thread. */
+    @Synchronized
+    private fun changeShares(durably: Boolean = false, change: (List<ShareLinkRecord>) -> List<ShareLinkRecord>) {
+        val next = change(shares.value)
+        if (next == shares.value) return
         shares.value = next
-        prefs.edit().putString("directory", serializeShareDirectory(next)).apply()
+        val edit = prefs.edit().putString("directory", serializeShareDirectory(next))
+        if (durably) edit.commit() else edit.apply()
     }
+
+    private fun changeShare(id: String, change: (ShareLinkRecord) -> ShareLinkRecord) =
+        changeShares { list -> list.map { if (it.id == id) change(it) else it } }
 
     fun openDialog(rootPath: String, isFolder: Boolean = false) {
         dialog.value = ShareDialogState(rootPath.trim('/'), isFolder)
@@ -183,7 +225,23 @@ class ShareService(
         dialog.value = null
     }
 
-    private fun collectNotes(rootPath: String, isFolder: Boolean) = shareNotesOf(graph.vault, graph.store, rootPath, isFolder)
+    private fun contentOf(open: AppGraph.BoundVault, rootPath: String, isFolder: Boolean, remembered: String = "", otherArchive: String = "") =
+        shareContentOf(open.io, open.store, rootPath, isFolder, remembered, otherArchive)
+
+    /**
+     * The record after [content] went out for [rootPath], made from the record [before] it was read: the link now
+     * follows that file. A conversion that ran meanwhile wrote a newer archive; that one stays.
+     */
+    private fun ShareLinkRecord.sent(before: ShareLinkRecord, content: ShareContent): ShareLinkRecord {
+        val root = rootPath.trim('/')
+        val next = copy(notUpdated = false)
+        return when {
+            content.file.isEmpty() -> next
+            content.file != root -> next.copy(archive = content.file)
+            ch.fasrv.fanotes.vault.isFanotePath(root) || archive != before.archive -> next
+            else -> next.copy(archive = "", otherArchive = content.otherArchive)
+        }
+    }
 
     /** A shared note is its own root, under the path it was sent with. */
     private fun sentRoot(rootPath: String, isFolder: Boolean, notes: List<ShareNote>) = if (isFolder) rootPath else notes.firstOrNull()?.path ?: rootPath
@@ -194,9 +252,12 @@ class ShareService(
         dialog.value = state.copy(busy = true, error = null, created = null)
         scope.launch {
             val next = try {
-                val notes = collectNotes(state.rootPath, state.isFolder)
-                val record = publishShare(transport, createShareId(), mode, state.rootPath, notes, isoNow(), ownerKey = createShareOwnerKey(), sentRoot = sentRoot(state.rootPath, state.isFolder, notes))
-                saveShares(rememberShare(shares.value, record))
+                val open = graph.boundVault()
+                val content = contentOf(open, state.rootPath, state.isFolder)
+                val notes = content.notes
+                val made = publishShare(transport, createShareId(), mode, state.rootPath, notes, isoNow(), ownerKey = createShareOwnerKey(), sentRoot = sentRoot(state.rootPath, state.isFolder, notes))
+                val record = made.sent(made, content).copy(vault = open.id)
+                changeShares { rememberShare(it, record) }
                 state.copy(busy = false, created = record)
             } catch (error: ShareException) {
                 state.copy(busy = false, error = error.message)
@@ -211,7 +272,7 @@ class ShareService(
         scope.launch {
             val text = try {
                 stopShare(transport, id, ownerKey = shares.value.firstOrNull { it.id == id }?.ownerKey.orEmpty())
-                saveShares(markShareStopped(shares.value, id))
+                changeShares { markShareStopped(it, id) }
                 "Freigabe beendet."
             } catch (error: ShareException) {
                 error.message ?: "Freigabe konnte nicht beendet werden."
@@ -222,20 +283,37 @@ class ShareService(
     }
 
     fun forget(id: String) {
-        saveShares(shares.value.filter { it.id != id })
+        changeShares { list -> list.filter { it.id != id } }
     }
 
-    /** Asks the server which remembered links still answer, and marks the ended ones. */
+    /** Asks the server which remembered links still answer, and marks the ended ones and those whose note is unknown. */
     fun checkLinks() {
         scope.launch {
-            var next = shares.value
-            for (share in shares.value.filter { !it.stopped }.take(30)) {
-                val active = runCatching { shareStillActive(transport, share.id) }.getOrNull()
-                if (active == false) next = markShareStopped(next, share.id)
-            }
-            if (next != shares.value) saveShares(next)
+            markUnknownLinks()
+            val ended = shares.value.filter { !it.stopped }.take(30)
+                .filter { runCatching { shareStillActive(transport, it.id) }.getOrNull() == false }
+                .map { it.id }.toSet()
+            changeShares { list -> list.map { if (it.id in ended) it.copy(stopped = true) else it } }
         }
     }
+
+    /**
+     * A live link whose note or folder cannot be told apart any more gets nothing from any save, so no upload would
+     * say so: its state does.
+     */
+    private fun markUnknownLinks() {
+        val open = graph.boundVault()
+        for (share in shares.value.filter { it.mode == ShareMode.LIVE && !it.stopped }) {
+            val known = runCatching {
+                if (share.kind == "folder") share.vault == open.id && open.io.exists(share.rootPath.trim('/')) else fileOf(open, share) != null
+            }.getOrDefault(false)
+            if (!known) changeShare(share.id) { it.copy(notUpdated = true) }
+        }
+    }
+
+    /** The file [share] means in the open vault, or null: unknown, or the link belongs to another vault. */
+    private fun fileOf(open: AppGraph.BoundVault, share: ShareLinkRecord) =
+        if (share.vault != open.id) null else ch.fasrv.fanotes.vault.shareFileOf(open.io, share.rootPath, share.archive, share.otherArchive)
 
     /** A note was saved: its live links are uploaded again, once for a burst of saves. */
     fun noteSaved(path: String) {
@@ -246,32 +324,58 @@ class ShareService(
             path
         }
         scope.launch {
-            for (share in liveSharesFor(shares.value, notePath) { ch.fasrv.fanotes.vault.noteFileOf(graph.vault, it) }) {
+            markUnknownLinks()
+            val open = graph.boundVault()
+            for (share in liveSharesFor(shares.value.filter { it.vault == open.id }, notePath) { runCatching { fileOf(open, it) }.getOrNull() }) {
                 synchronized(liveJobs) {
                     liveJobs[share.id]?.cancel()
                     liveJobs[share.id] = scope.launch {
                         delay(liveDelayMs)
-                        refreshLive(share)
+                        refreshLive(share.id)
                     }
                 }
             }
         }
     }
 
-    private fun refreshLive(share: ShareLinkRecord) {
+    /** Sends the link's notes as they are now. When that cannot be done for sure, the server keeps the last version. */
+    private fun refreshLive(id: String) {
+        // The record as it is now: the conversion may have changed it since the save.
+        val share = shares.value.firstOrNull { it.id == id && it.mode == ShareMode.LIVE && !it.stopped } ?: return
         runCatching {
-            val notes = collectNotes(share.rootPath, share.kind == "folder")
-            if (notes.isEmpty()) return
-            publishShare(transport, share.id, ShareMode.LIVE, share.rootPath, notes, isoNow(), ownerKey = share.ownerKey, sentRoot = sentRoot(share.rootPath, share.kind == "folder", notes))
+            // The vault may have changed while the upload waited.
+            val open = graph.boundVault()
+            if (share.vault != open.id) {
+                changeShare(id) { it.copy(notUpdated = true) }
+                return
+            }
+            val content = contentOf(open, share.rootPath, share.kind == "folder", share.archive, share.otherArchive)
+            val notes = content.notes
+            if (notes.isEmpty()) {
+                changeShare(id) { it.copy(notUpdated = true) }
+                return
+            }
+            publishShare(transport, id, ShareMode.LIVE, share.rootPath, notes, isoNow(), ownerKey = share.ownerKey, sentRoot = sentRoot(share.rootPath, share.kind == "folder", notes))
+            changeShare(id) { it.sent(share, content) }
         }.onFailure { error ->
             // 410: the link was stopped on another device. Remember it so the list is honest.
-            if (error is ShareException && error.status == 410) saveShares(markShareStopped(shares.value, share.id))
+            if (error is ShareException && error.status == 410) changeShares { markShareStopped(it, id) }
+            else changeShare(id) { it.copy(notUpdated = true) }
         }
     }
 
     fun refreshAllLive() {
-        scope.launch { shares.value.filter { it.mode == ShareMode.LIVE && !it.stopped }.take(10).forEach { refreshLive(it) } }
+        scope.launch { shares.value.filter { it.mode == ShareMode.LIVE && !it.stopped }.take(10).forEach { refreshLive(it.id) } }
     }
+
+    /** The conversion's hooks, plus this device's note links learning where each converted note went. */
+    fun rememberingConversion(vault: String, hooks: ch.fasrv.fanotes.vault.MigrationSyncHooks): ch.fasrv.fanotes.vault.MigrationSyncHooks =
+        object : ch.fasrv.fanotes.vault.MigrationSyncHooks by hooks {
+            override fun legacyRemoved(legacy: String, archive: String) {
+                changeShares(durably = true) { rememberConverted(it, vault, legacy, archive) }
+                hooks.legacyRemoved(legacy, archive)
+            }
+        }
 
     // ---- profile ----
 

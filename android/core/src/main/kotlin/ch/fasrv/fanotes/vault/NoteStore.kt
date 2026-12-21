@@ -149,6 +149,9 @@ interface VaultIo {
      */
     fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = null
 
+    /** [openSource] for an entry that [list] returned: opens it by [VaultEntry.handle] when there is one. */
+    fun openSource(entry: VaultEntry): ch.fasrv.fanotes.fanote.FanoteSource? = openSource(entry.path)
+
     /** A stream of a file's bytes, or null when it is missing. The default holds the file in memory. */
     fun openInput(path: String): java.io.InputStream? = read(path)?.inputStream()
 
@@ -451,12 +454,29 @@ class NoteStore(
         return if (fanote?.sessionIfOpen(normalized) != null) readNote(normalized).markdown else fanoteNoteText(io, normalized, limit)
     }
 
-    fun readNote(path: String, limit: Long = noteReadLimit()): OpenNote {
+    fun readNote(path: String, limit: Long = noteReadLimit()): OpenNote = readNote(path, limit, exact = false)
+
+    /**
+     * [peekNote] for an upload: the file [path] itself and no other ([readNote] follows a file that is gone to an
+     * archive), and only with what it holds. Throws when it is gone or cannot be read: an upload never sends an empty
+     * text in place of one it did not get.
+     */
+    fun peekExactNote(path: String): OpenNote {
         val normalized = normalize(path)
-        if (isFanotePath(normalized)) return readFanoteNote(normalized, limit)
+        if (!io.exists(normalized)) throw java.io.IOException("$normalized is gone")
+        val limit = noteReadLimit()
+        if (isFanotePath(normalized) && (fanote == null || fanote.sessionIfOpen(normalized) == null)) {
+            readFanoteNoteSnapshot(io, normalized, limit)?.let { return it }
+        }
+        return readNote(normalized, limit, exact = true)
+    }
+
+    private fun readNote(path: String, limit: Long, exact: Boolean): OpenNote {
+        val normalized = normalize(path)
+        if (isFanotePath(normalized)) return readFanoteNote(normalized, limit, exact)
         // A path from before the conversion (a link, a reminder, a tab kept open) opens its archive, so an edit never
         // brings back a legacy file beside it.
-        if (fanote != null) convertedPathOf(io, normalized)?.let { return readFanoteNote(it, limit) }
+        if (!exact && fanote != null) convertedPathOf(io, normalized)?.let { return readFanoteNote(it, limit, exact) }
         val extension = extensionOf(normalized)
         // Media and story folders are no notes: never decode them as text.
         if (fileKindOf(normalized) != null || StoryFiles.isStoryFolder(normalized)) {
@@ -502,6 +522,10 @@ class NoteStore(
             markdownPath == null -> null
             mdTooBig -> io.readHead(markdownPath, NOTE_TEXT_HEAD_BYTES)?.bytes
             else -> try { io.read(markdownPath) } catch (_: OutOfMemoryError) { tooLarge = true; null }
+        }
+        // The text, or the handwriting beside it, is there but was not handed over (an offline cloud folder).
+        if (exact && ((markdownPath != null && mdBytes == null) || (!tooLarge && !famdFound && io.exists(famdPath)))) {
+            throw java.io.IOException("$normalized could not be read")
         }
         // Ink that lives only inside the markdown, with no sidecar yet, is still the note.
         var embedded: EditableFamd? = null
@@ -654,12 +678,12 @@ class NoteStore(
      * A `.fanote` note: its working copy is read like a legacy note, under the archive's path. A store without a
      * workspace (an app that does not edit archives) reads it from its entries, to show it; it cannot save it.
      */
-    private fun readFanoteNote(path: String, limit: Long): OpenNote {
+    private fun readFanoteNote(path: String, limit: Long, exact: Boolean): OpenNote {
         if (fanote == null) {
             return readFanoteNoteSnapshot(io, path, limit) ?: throw IllegalStateException("Notizen im neuen Format (.fanote) können hier nicht geöffnet werden.")
         }
         return workspaceFor().editing(path) { session ->
-            val opened = session.store.readNote(session.mainTreePath, limit)
+            val opened = session.store.readNote(session.mainTreePath, limit, exact)
             opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN)
         }
     }

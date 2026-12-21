@@ -216,7 +216,9 @@ class ConvertedNotesEverywhereTest {
         assertEquals("# ein neuer Stand\n", sent.uploads.last().only().getString("content"))
         service.shares.value = service.shares.value.filter { it.rootPath != "Mathe/Algebra.md" }
         assertTrue(old.delete())
-        // A link from before the conversion knows only the old name.
+        // A link from before the conversion knows only the old name; the conversion wrote down which archive it became.
+        java.io.File(graph.defaultRoot, ".fanotes").mkdirs()
+        java.io.File(graph.defaultRoot, ".fanotes/fanote-aliases.json").writeText("""{"v":1,"aliases":{"Mathe/Algebra.md":"Mathe/Algebra.fanote"}}""")
         val live = service.shares.value.first { it.mode == ch.fasrv.fanotes.share.ShareMode.LIVE }
         service.shares.value = service.shares.value + live.copy(id = ch.fasrv.fanotes.share.createShareId(), rootPath = "Mathe/Algebra.md")
         // The note is open and its edit is saved, but only in the working copy: the archive still holds the text before it.

@@ -177,17 +177,38 @@ fun noteAliases(io: VaultIo): Map<String, String> = runCatching {
 }.getOrNull().orEmpty().filterValues { isFanotePath(it) && isVisibleNotePath(it) && '\\' !in it && it.split('/').none(String::isEmpty) }
 
 /**
- * Where a path from before the conversion lives now (a link, a reminder, a remembered open note): null when [path]
- * exists or nothing took its place, else the archive named in `.fanotes/fanote-aliases.json` or the `.fanote` of the
- * same stem. A PDF never becomes a text note here and a text never a PDF: that archive holds the other note of the name.
+ * LOOKUP FOR OPENING (a tapped link, a reminder, a remembered open note), never for an upload: [shareFileOf] is that.
+ *
+ * Where a path from before the conversion lives now: null when [path] exists or nothing took its place, else the archive
+ * named in `.fanotes/fanote-aliases.json` or, searching more widely, the `.fanote` of the same stem. A PDF never becomes
+ * a text note here and a text never a PDF: that archive holds the other note of the name.
  */
 fun convertedPathOf(io: VaultIo, path: String): String? {
     val clean = path.trim('/')
     if (clean.isEmpty() || isFanotePath(clean) || io.exists(clean)) return null
-    val ending = clean.substringAfterLast('/').substringAfterLast('.', "").lowercase()
-    if (ending !in setOf("md", "markdown", "famd", "pdf")) return null
-    return listOfNotNull(noteAliases(io)[clean], fanoteTwinOf(clean)).firstOrNull { archive ->
-        // An archive that cannot be read stays the answer: opening it says what is wrong with it.
-        io.exists(archive) && (ending == "famd" || openVaultFanote(io, archive)?.use { it.kind }?.let { (it == FanoteKind.PDF) == (ending == "pdf") } != false)
-    }
+    val ending = convertibleEnding(clean) ?: return null
+    return listOfNotNull(noteAliases(io)[clean], fanoteTwinOf(clean)).firstOrNull { archiveFits(io, it, ending) }
 }
+
+/**
+ * LOOKUP FOR UPLOADS (live links, folder shares): what goes out on its own must be the note the link was made for.
+ * The exact file while it exists. Else the archive [remembered] in the share record, else the one of the alias. A
+ * remembered or aliased archive that is gone means nothing, and a name that merely fits (`X.fanote` for a missing
+ * `X.md`) never counts: it can be another note. [otherArchive] is an archive that had the old name while the path was
+ * still a file of its own, so it is never that file's conversion. Null = unknown: nothing is sent.
+ */
+fun shareFileOf(io: VaultIo, path: String, remembered: String = "", otherArchive: String = ""): String? {
+    val clean = path.trim('/')
+    if (clean.isEmpty()) return null
+    if (io.exists(clean)) return clean
+    val ending = convertibleEnding(clean) ?: return null
+    val archive = remembered.ifEmpty { noteAliases(io)[clean]?.takeIf { it != otherArchive } ?: return null }
+    return archive.takeIf { isFanotePath(it) && isVisibleNotePath(it) && archiveFits(io, it, ending) }
+}
+
+private fun convertibleEnding(clean: String): String? =
+    clean.substringAfterLast('/').substringAfterLast('.', "").lowercase().takeIf { it in setOf("md", "markdown", "famd", "pdf") }
+
+// An archive that cannot be read stays the answer: opening it says what is wrong with it.
+private fun archiveFits(io: VaultIo, archive: String, ending: String): Boolean =
+    io.exists(archive) && (ending == "famd" || openVaultFanote(io, archive)?.use { it.kind }?.let { (it == FanoteKind.PDF) == (ending == "pdf") } != false)

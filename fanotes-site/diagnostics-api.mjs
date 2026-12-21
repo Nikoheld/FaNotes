@@ -90,11 +90,12 @@ export const scrubText = (input, context = {}, max = 300) => {
 
 /**
  * A typed comment names notes with spaces ("Mein Tagebuch.fanote"): nobody can tell where such a name starts, so all
- * before the ending goes, up to a line break, comma, semicolon or quote, and everything inside [[ ]].
+ * before the ending goes, back to a line break or a character no name can hold (a comma, a dash or an apostrophe it
+ * can), and everything inside [[ ]]. The apps run the same rule before they send.
  */
 const withoutNoteNames = (comment) => comment
   .replace(/\[\[[^\n]*?(?:\]\]|$)/gmu, '<name>')
-  .replace(/(?<=^|[\n,;„“”"«»‹›‚‘’'`´])[^\n,;„“”"«»‹›‚‘’'`´]*\.(?:md|markdown|famd|fanote|pdf)\b/giu, ' <file>')
+  .replace(/(?<=^|[\n"?*|<>:])[^\n"?*|<>:]*\.(?:md|markdown|famd|fanote|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/gimu, ' <file>')
 
 const int = (value, max = 1_000_000) => (Number.isFinite(value) && value >= 0 ? Math.min(max, Math.round(value)) : 0)
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')

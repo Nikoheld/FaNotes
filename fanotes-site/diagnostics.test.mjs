@@ -335,7 +335,11 @@ test('the report shows conflicts by version, kind and reason, and leaves one-day
 test('a note name with spaces in a typed comment goes as a whole', () => {
   const stored = (comment) => validateDiagnosticsPayload(payload({ comment })).record.comment
   assert.equal(stored('Mein Tagebuch.fanote stürzt ab'), '<file> stürzt ab')
-  assert.equal(stored('Hallo, ich öffne Mein Tagebuch.fanote, dann hängt es'), 'Hallo, <file>, dann hängt es')
+  // A comma, a dash or an apostrophe can be part of a name: everything before the ending goes.
+  assert.equal(stored('Hallo, ich öffne Mein Tagebuch.fanote, dann hängt es'), '<file>, dann hängt es')
+  for (const name of ['Brief an Anna, Mai.md', "Anna's Tag.fanote", 'Anna - Mai.pdf', 'Foto von Anna.jpg']) {
+    assert.equal(stored(`Es hängt:\n${name} fehlt`), 'Es hängt: <file> fehlt', name)
+  }
   assert.equal(stored('Es hängt.\nBrief an Oma.md\nimmer'), 'Es hängt. <file> immer')
   assert.equal(stored('Der Link [[Streit mit Papa]] und [[Mein Tagebuch.fanote#Mai]] geht nicht'), 'Der Link <name> und <name> geht nicht')
   assert.equal(stored('Der Link [[Streit mit Papa'), 'Der Link <name>')
