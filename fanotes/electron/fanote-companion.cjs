@@ -37,6 +37,27 @@ const continues = (newer, older) => {
   return b.every((stroke) => have.has(keyOf(stroke)))
 }
 
+/**
+ * True when `one` has every stroke, box and mark of `other` just as it is there (a box it deleted does not count): then it
+ * is the note, whatever the times say. A file that was only opened later is no newer drawing. By content, not by id: a
+ * stroke moved since is another one.
+ */
+const holdsAll = (one, other) => {
+  const has = (mine, theirs) => {
+    const have = new Set((mine ?? []).map((item) => stable(without(item, 'updatedAt'))))
+    return (theirs ?? []).every((item) => have.has(stable(without(item, 'updatedAt'))))
+  }
+  const deleted = new Map((one.textFieldTombstones ?? []).map((item) => [item.id, item.deletedAt]))
+  const lists = Object.keys(other.ink ?? {}).filter((key) => key !== 'strokes' && Array.isArray(other.ink[key]))
+  // Links are united below; the same link at two places is a change, and only the time can say which one is newer.
+  const links = new Map((one.noteLinks ?? []).map((link) => [link.id, stable(link)]))
+  return has(strokesOf(one.ink), strokesOf(other.ink))
+    && (other.noteLinks ?? []).every((link) => !links.has(link.id) || links.get(link.id) === stable(link))
+    && lists.every((key) => Array.isArray(one.ink?.[key]) ? has(one.ink[key], other.ink[key]) : !other.ink[key].length)
+    && has(one.textFields, (other.textFields ?? []).filter((box) => !(deleted.get(box.id) >= (box.updatedAt ?? 0))))
+    && has(one.annotations, other.annotations)
+}
+
 /** Items with an id from both sides, the newer side first, so that uniting the result again changes nothing. Null when one item differs: nobody can say which of the two counts. */
 const uniteById = (newer = [], older = [], gone = () => false) => {
   const out = new Map()
@@ -102,12 +123,15 @@ const planCompanion = ({ loose, held, markdown }) => {
   }
   if (!ours) return { next: null, copy: 'loose' }
   if (!left.payload || payloadOf(left) === payloadOf(right)) return { next: null, copy: null }
-  // At the same time the archive counts as the newer one: an earlier, interrupted repair ends in the same result.
-  const looseIsNewer = timeOf(left.payload) > timeOf(right.payload)
+  // One side that has all of the other is the note. Else the time decides, and at the same time the archive counts as the
+  // newer one: an earlier, interrupted repair ends in the same result.
+  const [looseHasAll, archiveHasAll] = [holdsAll(left.payload, right.payload), holdsAll(right.payload, left.payload)]
+  const looseIsNewer = looseHasAll === archiveHasAll ? timeOf(left.payload) > timeOf(right.payload) : looseHasAll
   const [newer, older] = looseIsNewer ? [left.payload, right.payload] : [right.payload, left.payload]
   const united = unite(newer, older)
   if (!united) return looseIsNewer ? { next: write(left.payload, looseText), copy: 'held' } : { next: null, copy: 'loose' }
-  const next = write({ ...united, updatedAt: newer.updatedAt }, looseText)
+  const updatedAt = (Date.parse(older.updatedAt) || 0) > (Date.parse(newer.updatedAt) || 0) ? older.updatedAt : newer.updatedAt
+  const next = write({ ...united, updatedAt }, looseText)
   return payloadOf(famd.parseFamd(next.toString('utf8'))) === payloadOf(right) ? { next: null, copy: null } : { next, copy: null }
 }
 

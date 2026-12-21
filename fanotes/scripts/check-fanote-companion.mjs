@@ -206,6 +206,77 @@ await test('two drawings, the archive newer: it stays, the loose one is a confli
   assert.deepEqual((await opened(root, copy)).strokes, ['b'])
 })
 
+await test('one side has all of the other: it is the note, whatever the times say', async () => {
+  // Only opened later, and written with a new time: the archive has a stroke more from the tablet.
+  const tablet = await typed(handwriting(['a', 'b'], EARLY, { textFields: [box('one', 'Kasten')] }), handwriting(['a'], LATE))
+  const before = await snapshot(tablet)
+  await importAll(tablet)
+  assert.deepEqual(await visible(tablet), ['Fach/Bio.fanote'])
+  assert.equal((await snapshot(tablet))['Fach/Bio.fanote'], before['Fach/Bio.fanote'])
+  // The other way round: the archive was only opened later.
+  const desktop = await typed(handwriting(['a'], LATE), handwriting(['a', 'b'], EARLY, { textFields: [box('one', 'Kasten')] }))
+  await importAll(desktop)
+  assert.deepEqual(await visible(desktop), ['Fach/Bio.fanote'])
+  const note = await opened(desktop, 'Fach/Bio.fanote')
+  assert.deepEqual([note.strokes, note.boxes, note.payload.updatedAt], [['a', 'b'], ['Kasten'], LATE])
+  // The same file again (a second device brought it): nothing changes.
+  const settled = await snapshot(desktop)
+  await write(desktop, 'Fach/Bio.famd', handwriting(['a', 'b'], EARLY, { textFields: [box('one', 'Kasten')] }))
+  await importAll(desktop)
+  assert.deepEqual(await visible(desktop), ['Fach/Bio.fanote'])
+  assert.equal((await snapshot(desktop))['Fach/Bio.fanote'], settled['Fach/Bio.fanote'])
+})
+
+await test('a text box deleted on one side stays deleted, also when the other side has more strokes and still has the box', async () => {
+  const gone = { textFieldTombstones: [{ id: 'one', deletedAt: 2000 }] }
+  const there = (updatedAt) => ({ textFields: [box('one', 'Kasten', updatedAt), box('two', 'Bleibt')] })
+  const kept = { textFields: [box('two', 'Bleibt')], ...gone }
+  for (const [deleting, having] of [[EARLY, LATE], [LATE, EARLY]]) for (const archiveDeleted of [true, false]) {
+    const run = async (boxTime) => {
+      const [short, long] = [handwriting(['a'], deleting, kept), handwriting(['a', 'b'], having, there(boxTime))]
+      const [held, loose] = archiveDeleted ? [short, long] : [long, short]
+      const root = await typed(held, loose)
+      await importAll(root)
+      const first = await opened(root, 'Fach/Bio.fanote')
+      const settled = await snapshot(root)
+      // The same loose file once more: the box does not come back by it, and nothing is written.
+      await write(root, 'Fach/Bio.famd', loose)
+      await importAll(root)
+      assert.deepEqual(await visible(root), ['Fach/Bio.fanote'], 'one note, no conflict copy')
+      assert.equal((await snapshot(root))['Fach/Bio.fanote'], settled['Fach/Bio.fanote'])
+      return [first.strokes, first.boxes]
+    }
+    const label = `deleted ${archiveDeleted ? 'in the archive' : 'in the loose file'}, ${deleting === LATE ? 'newer' : 'older'} side`
+    assert.deepEqual(await run(1000), [['a', 'b'], ['Bleibt']], label)
+    assert.deepEqual(await run(3000), [['a', 'b'], ['Bleibt', 'Kasten']], `${label}, but the box was changed after that`)
+  }
+})
+
+await test('a link moved since stays where the newer side has it', async () => {
+  const link = (x) => ({ id: 'link-one', sourcePath: 'Fach/Bio.md', targetPath: 'A.md', page: 1, x, y: 0.2, style: 'symbol', label: 'A', aspect: 1, appearance: 'symbol' })
+  const root = await typed(handwriting(['a'], EARLY, { textFields: [box('one', 'Kasten')], noteLinks: [link(0.2)] }), handwriting(['a'], LATE, { noteLinks: [link(0.6)] }))
+  await importAll(root)
+  assert.deepEqual(await visible(root), ['Fach/Bio.fanote'])
+  const note = await opened(root, 'Fach/Bio.fanote')
+  assert.deepEqual([note.boxes, note.payload.noteLinks.map((item) => item.x)], [['Kasten'], [0.6]])
+})
+
+await test('more strokes, but a box or a stroke of the other one is different: the time decides and both stay', async () => {
+  const moved = famd.parseFamd(handwriting(['a', 'b'], EARLY).toString('utf8'))
+  moved.payload.ink.strokes[0].points[0].x += 0.1
+  const cases = [
+    [handwriting(['a'], LATE, { textFields: [box('one', 'neu')] }), handwriting(['a', 'b'], EARLY, { textFields: [box('one', 'alt')] })],
+    [handwriting(['a', 'c'], LATE), utf8(famd.serializeFamd(TEXT, moved.payload, 'v2'))],
+  ]
+  for (const [held, loose] of cases) {
+    const root = await typed(held, loose)
+    const before = await snapshot(root)
+    await importAll(root)
+    assert.equal((await snapshot(root))['Fach/Bio.fanote'], before['Fach/Bio.fanote'], 'the newer archive is the note')
+    assert.deepEqual((await opened(root, (await conflictsOf(root))[0])).strokes, ['a', 'b'])
+  }
+})
+
 await test('the same text box changed on both sides: both stay', async () => {
   const root = await typed(handwriting(['a'], EARLY, { textFields: [box('one', 'alt')] }), handwriting(['a'], LATE, { textFields: [box('one', 'neu')] }))
   await importAll(root)

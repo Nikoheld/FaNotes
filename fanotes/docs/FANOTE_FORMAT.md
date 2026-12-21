@@ -1081,8 +1081,10 @@ its own ("Handschrift"); it goes into the archive (`electron/fanote-companion.cj
 
 - The archive has no `note.famd`: the loose one goes in, with its pictures.
 - The same content: the archive is not written.
-- The newer of the two (time of payload and ink) still has every stroke of the older one (by stroke id), and no box or
-  mark of both differs: one `note.famd` with the boxes, marks and links of both; a deleted box stays deleted.
+- One side has every stroke, box and mark of the other unchanged: it is the note, whatever the times say (a file that was
+  only opened later is no newer drawing). Else the newer one counts (time of payload and ink; at the same time the archive).
+- That side still has every stroke of the other (by stroke id), and no box or mark of both differs: one `note.famd` with
+  the boxes, marks and links of both; a deleted box stays deleted.
 - Anything else: the newer one is the note's handwriting and the older version stays beside it as
   `X (Konflikt alte Datei <hash> <date>).fanote` (hash of its `.famd`). An unreadable `note.famd` counts as older.
 - The loose file has another text and neither the drawing nor the text ties it to the note: it also stays as such a copy.

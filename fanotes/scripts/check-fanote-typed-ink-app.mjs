@@ -32,6 +32,17 @@ const filesOf = async (profile, folder = 'Kurs') => {
   }
   return result
 }
+/**
+ * How long a stroke may take into its archive. It is in the working copy at once (a crash keeps it), but the archive is
+ * written after the preview of a note opened just before, and rendering one takes up to 30 s.
+ */
+const PACKED = 60_000
+const packed = async (check, what) => {
+  const began = Date.now()
+  const files = await until(check, what, PACKED, 400).catch(() => null)
+  console.log(`     ${what}: ${files ? 'in the archive' : 'not in the archive'} after ${((Date.now() - began) / 1000).toFixed(1)} s`)
+  return files
+}
 const onlyArchives = (files) => Object.keys(files).every((name) => name.endsWith('.fanote'))
 
 const session = (profile) => {
@@ -94,7 +105,8 @@ try {
   await desk.open('Alt', 'Alt')
   await desk.type('Alter Text')
   await desk.draw(260)
-  await until(() => strokesOf(fs.readFileSync(path.join(profile.vault, 'Kurs', 'Alt.famd'), 'utf8')) === 1, 'the old-format ink', 20_000)
+  const oldInk = path.join(profile.vault, 'Kurs', 'Alt.famd')
+  await until(() => fs.existsSync(oldInk) && strokesOf(fs.readFileSync(oldInk, 'utf8')) === 1, 'the old-format ink', 20_000)
   await desk.quit()
   for (const name of ['Alt.md', 'Alt.famd']) age(path.join(profile.vault, 'Kurs', name))
   const config = path.join(profile.userData, 'config.json')
@@ -107,7 +119,7 @@ try {
   await desk.open('Alt', 'Alter Text')
   ok('converted: the drawing is there', await desk.seesInk())
   await desk.draw(330)
-  const alt = await until(async () => { const files = await filesOf(profile); return files['Alt.fanote']?.strokes === 2 ? files : null }, 'the second stroke', 20_000, 400).catch(() => null)
+  const alt = await packed(async () => { const files = await filesOf(profile); return files['Alt.fanote']?.strokes === 2 ? files : null }, 'the second stroke')
   ok('converted: a new stroke goes into the archive, nothing beside it', Boolean(alt) && onlyArchives(alt), JSON.stringify(alt ?? await filesOf(profile)))
 
   const created = await desk.page.evaluate(() => window.fanotes.createNote('Kurs', 'Neu'))
@@ -116,7 +128,7 @@ try {
   ok('new: no drawing yet', await desk.seesInk(false))
   await desk.type('Neuer Text')
   await desk.draw(260)
-  const neu = await until(async () => { const files = await filesOf(profile); return files['Neu.fanote']?.strokes === 1 && files['Neu.fanote'].text.includes('Neuer Text') ? files : null }, 'text and ink', 20_000, 400).catch(() => null)
+  const neu = await packed(async () => { const files = await filesOf(profile); return files['Neu.fanote']?.strokes === 1 && files['Neu.fanote'].text.includes('Neuer Text') ? files : null }, 'text and ink')
   ok('new: text and drawing are in one archive, nothing beside it', Boolean(neu) && onlyArchives(neu), JSON.stringify(neu ?? await filesOf(profile)))
   await desk.open('Alt', 'Alter Text')
   ok('converted: closed and opened again, the drawing is there', await desk.seesInk())
@@ -195,7 +207,7 @@ try {
   const rows = await third.page.locator('.file-tree__row:not([data-kind="folder"]) .file-tree__name').allInnerTexts()
   ok('repair: the sidebar has every note once and the conflict copy', ['Ohne', 'Gleich', 'Zwei'].every((name) => rows.filter((row) => row === name).length === 1) && rows.some((row) => row.startsWith('Zwei (Konflikt ')), JSON.stringify(rows))
   await third.draw(420)
-  const drawn = await until(async () => { const later = await filesOf(broken); return later['Ohne.fanote']?.strokes === 2 ? later : null }, 'a stroke after the repair', 20_000, 400).catch(() => null)
+  const drawn = await packed(async () => { const later = await filesOf(broken); return later['Ohne.fanote']?.strokes === 2 ? later : null }, 'a stroke after the repair')
   ok('repair: the next stroke goes into the archive', Boolean(drawn) && onlyArchives(drawn), JSON.stringify(drawn ?? await filesOf(broken)))
   await third.quit()
 } catch (error) { await stopped('repair', third, error) } finally { await third.stop(); broken.dispose() }
