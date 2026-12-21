@@ -3180,7 +3180,8 @@ export const handleSyncRequest = async (request, response, url) => {
           baseHeaders: () => baseHeaders(request),
           loadAccountById,
           vaultRevision: async (accountId) => (await loadTable(accountId)).revision,
-          loadAccountByUsername: async (name) => { try { return await loadAccountByUsername(parseUsername(name, { allowReserved: true }).key) } catch { return null } },
+          // A leading "@" is how people write a name; it is not part of it.
+          loadAccountByUsername: async (name) => { try { return await loadAccountByUsername(parseUsername(String(name ?? '').trim().replace(/^@+/u, ''), { allowReserved: true }).key) } catch { return null } },
           syncRoot,
           safeJoin,
           atomicWrite,
