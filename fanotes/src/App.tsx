@@ -328,7 +328,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { applyShareSources, assignShareVault, chooseShareSource, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { applyShareSources, assignShareVault, chooseShareSource, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, sharedTextMatches, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -6639,9 +6639,13 @@ export default function App({ startupBootstrap }: AppProps) {
             const { token } = await publicShareLive.join(share.id, identity)
             for (const note of notes) {
               if (!note.vaultPath || publicShareLive.isBound(note.vaultPath)) continue
-              await publicShareLive.bind({ shareId: share.id, sharePath: note.sharePath, vaultPath: note.vaultPath, role: 'owner', name: identity.name, token, basis: null,
-                // Its note may have been deleted and another one made: a plain file has to show that it is what the server holds.
-                ...(window.fanotes.shareSource ? { source: share.source?.archive && payload.kind === 'note' ? share.source : { gone: true as const } } : {}) })
+              // What the share remembers decides, not what the tree shows there now: its note may be in the trash. An older share
+              // remembers nothing: its page has to be in the note, which may have grown since. Else the binding only waits.
+              const shared = payload.notes.find((item) => item.path === note.sharePath)?.content ?? ''
+              const known = payload.kind === 'note' ? share.source : share.source?.gone ? { gone: true as const } : undefined
+              const doubt = !share.source && Boolean(window.fanotes.shareSource) && isTextNotePath(note.vaultPath) && !sharedTextMatches(stripFamdPayload(shared), await readLocal(note.vaultPath) ?? '')
+              const source = doubt ? { gone: true as const } : known
+              await publicShareLive.bind({ shareId: share.id, sharePath: note.sharePath, vaultPath: note.vaultPath, role: 'owner', name: identity.name, token, basis: null, ...(source ? { source } : {}) }, false)
             }
           }
           if (!share.vaultId) claimed.push(share.id)

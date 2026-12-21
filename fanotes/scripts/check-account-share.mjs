@@ -1032,7 +1032,7 @@ try {
   assert.equal(joinedShareNotePath(joinedBindings, 's1', 'B.md'), null)
   assert.equal(joinedShareNotePath([], 's1', 'A.md'), null)
   const appSource = read('src/App.tsx')
-  assert.ok(appSource.includes('joinedShareNotePath([...publicShareLive.list(), ...shareJoinDoneRef.current]'))
+  assert.ok(appSource.includes('joinedShareNotePath([...publicShareLive.following(), ...shareJoinDoneRef.current]'))
   assert.ok(appSource.includes('window.fanotes.trashEntry(target).catch'))
   // N1-C4: leaving the shared notes ends the session and the presence header.
   assert.match(appSource, /No open note belongs to the share session any more[\s\S]{0,500}setSharePeople\(null\)[\s\S]{0,200}session\.leave\(\)/u)

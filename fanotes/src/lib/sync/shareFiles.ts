@@ -35,7 +35,7 @@ const fileRefFor = async (path: string, mime: string, strict: boolean): Promise<
     return cached.file
   }
   const bytes = await window.fanotes.readAssetBytes(path)
-  if (strict && !bytes?.length) throw new Error('Die Datei ist leer oder nicht lesbar.')
+  if (strict && !bytes?.length) throw new Error('The file is empty or cannot be read.')
   if (!bytes?.length || bytes.length > SHARE_FILE_MAX_BYTES) return null
   const file: ShareFileRef = { hash: await sha256Hex(bytes), mime, size: bytes.length, name: path.split('/').pop() || path }
   hashes.set(path, { at: Date.now(), file })

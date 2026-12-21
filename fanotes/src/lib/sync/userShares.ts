@@ -736,7 +736,7 @@ export class UserShareManager {
     const local = this.localFor(id)
     // Nobody joins its live session while the server is asked.
     if (verdict.go === 'ask' && !this.standing.has(id)) { this.standing.set(id, 'other'); this.closeLive(id) }
-    const certain = verdict.go === 'send' || (verdict.go === 'ask' && await this.proves(entry, verdict.source).catch(() => false))
+    const certain = verdict.go === 'send' || (verdict.go === 'ask' && await this.proves(entry, verdict.source, verdict.readPath).catch(() => false))
     if (verdict.go !== 'stop' && certain) {
       local.source = verdict.source
       this.standing.delete(id)
@@ -752,7 +752,7 @@ export class UserShareManager {
   }
 
   /** Whether what lies there is what the share holds: the file last synced, or (after edits) the same note as the server's version. */
-  private async proves(entry: Opened, source: ShareSource): Promise<boolean> {
+  private async proves(entry: Opened, source: ShareSource, readPath: string): Promise<boolean> {
     const root = this.rootFor(entry)
     const local = this.persisted?.shares[entry.view.id]
     if (!root || !this.session) return false
@@ -777,7 +777,7 @@ export class UserShareManager {
     }
     if (await sha256Hex(theirs) === await sha256Hex(bytes)) return true
     if (!/\.(md|markdown)$/iu.test(shared)) return false
-    const ours = source.archive ? await window.fanotes.readFile(entry.view.sourcePath!) : new TextDecoder().decode(bytes)
+    const ours = source.archive ? await window.fanotes.readFile(readPath) : new TextDecoder().decode(bytes)
     const text = stripFamdPayload(new TextDecoder().decode(theirs))
     return Boolean(text.trim()) && sameNoteText(text, stripFamdPayload(ours))
   }
@@ -1050,7 +1050,7 @@ export class UserShareManager {
       const path = this.pathFor(dir, rel)
       if (this.hooks.isPathBusy?.(path)) continue
       const bytes = await host.read(path)
-      if (!bytes.length && file.size > 0) throw new Error(`„${basename(path)}“ ist gerade nicht lesbar.`)
+      if (!bytes.length && file.size > 0) throw new Error(sharePauseLabel('unreadable'))
       const sha = await sha256Hex(bytes)
       // A copy this device wrote for a file whose name was taken under another spelling is not its own file until somebody
       // changes it: it is not sent back (the owner would get a duplicate of their own).

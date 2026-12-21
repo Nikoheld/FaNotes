@@ -394,12 +394,15 @@ export class PublicShareLive {
     return { token: issued, editors }
   }
 
-  /** Binds a local note to a share note and starts its live session. Replaces an older binding of the same note. */
-  async bind(binding: PublicShareBinding) {
+  /**
+   * Binds a local note to a share note and starts its live session. Replaces an older binding of the same note. `picked`: the
+   * person chose this note just now, so what the tree shows there is the one; otherwise it has to be found by the share's memory.
+   */
+  async bind(binding: PublicShareBinding, picked = true) {
     const host = this.host
     await this.loaded
-    const picked = binding.source ? undefined : await host?.pickSource?.(binding.vaultPath).catch(() => undefined)
-    if (picked) binding = { ...binding, source: picked }
+    const source = binding.source ?? (picked ? await host?.pickSource?.(binding.vaultPath).catch(() => undefined) : undefined)
+    if (source) binding = { ...binding, source }
     // The vault changed meanwhile: this binding was meant for the previous one.
     if (host && this.host !== host) return
     const clean = sanitizeBinding(binding)
@@ -452,7 +455,7 @@ export class PublicShareLive {
         if (clean) this.bindings = [...this.bindings, clean]
         continue
       }
-      await this.bind(binding)
+      await this.bind(binding, false)
     }
     this.changed()
     await this.persistNow()
@@ -467,7 +470,7 @@ export class PublicShareLive {
       if (session) await this.closeSession(session)
       this.bindings = this.bindings.filter((item) => item !== binding)
       const moved = file === undefined ? { path: `${to}${binding.vaultPath.slice(from.length)}`, source: binding.source } : movedSource(binding.vaultPath, binding.source, { from, file, to })
-      await this.bind({ ...binding, vaultPath: moved.path, source: moved.source, paused: undefined })
+      await this.bind({ ...binding, vaultPath: moved.path, source: moved.source, paused: undefined }, false)
     }
   }
 
@@ -520,7 +523,7 @@ export class PublicShareLive {
       read: async (readPath) => {
         path = readPath
         const value = await read(readPath)
-        if (value === null) throw new Error('Die Notiz ist nicht lesbar.')
+        if (value === null) throw new Error('The note cannot be read.')
         return value
       },
       proves: () => this.proves(binding, path),
@@ -530,8 +533,8 @@ export class PublicShareLive {
       if ('source' in outcome) await this.pause(binding, outcome.why, outcome.source)
       return null
     }
+    if (outcome.readPath !== binding.vaultPath && this.bindingFor(outcome.readPath)) return null
     if (binding.paused || JSON.stringify(binding.source) !== JSON.stringify(outcome.source)) {
-      if (outcome.readPath !== binding.vaultPath && this.bindingFor(outcome.readPath)) return null
       const shown = Boolean(binding.paused)
       binding.source = outcome.source
       delete binding.paused
@@ -543,7 +546,7 @@ export class PublicShareLive {
     const session = this.sessions.get(binding.vaultPath)
     if (session?.binding === binding) await this.closeSession(session)
     this.bindings = this.bindings.filter((item) => item !== binding)
-    await this.bind({ ...binding, vaultPath: outcome.readPath })
+    await this.bind({ ...binding, vaultPath: outcome.readPath }, false)
     return null
   }
 
@@ -680,8 +683,8 @@ export class PublicShareLive {
     // Edits made while no session ran: the file against the basis.
     const file = await this.readBound(binding, (path) => host.readFile(path)).catch(() => null)
     if (session.closed) return
-    if (file === null && binding.paused === 'unreadable') {
-      // Only not readable now: nothing is merged, and the session starts again in a while.
+    if (file === null && shareSourceLookup()) {
+      // Not readable or on the move right now (a missing or replaced note closed the session above): it starts again in a while.
       await note.close().catch(() => undefined)
       return
     }
@@ -692,6 +695,8 @@ export class PublicShareLive {
       return
     }
     this.mergeLocal(session, visibleText(file))
+    // The file may be edited before the write below: then that edit is merged, not written over.
+    session.lastWritten = visibleText(file)
     if (!session.attached) await this.writeFile(session)
     // Handwriting and text boxes made while no session ran join the share; what others drew comes into the file.
     if (session.inkLive) await this.syncPage(session).catch((error) => console.warn('[share-live] page could not be merged', error instanceof Error ? error.message : error))
@@ -735,7 +740,12 @@ export class PublicShareLive {
     if (!host || !note || session.attached) return
     const path = session.binding.vaultPath
     const file = await this.readBound(session.binding, (target) => host.readFile(target))
-    if (file === null || session.attached || session.closed || session.note !== note) return
+    if (session.attached || session.closed || session.note !== note) return
+    if (file === null) {
+      // Not readable or on the move right now: what the others wrote meanwhile comes into the file later.
+      if (shareSourceLookup() && !session.fileTimer) session.fileTimer = setTimeout(() => { session.fileTimer = null; if (!session.attached) void this.writeFile(session).catch(() => undefined) }, OPEN_RETRY_MS)
+      return
+    }
     let visible = visibleText(file)
     if (session.lastWritten !== null && !sameText(visible, session.lastWritten) && !sameText(visible, note.ytext.toString())) {
       // Somebody wrote the file since (sync from another device, an outside editor): merge that first.
@@ -743,6 +753,8 @@ export class PublicShareLive {
     }
     const text = note.ytext.toString()
     if (!sameText(visible, text)) {
+      // Edited while the note was looked up: merged on the next round, not written over.
+      if (shareSourceLookup() && await host.readFile(path) !== file) { this.scheduleFileWrite(session); return }
       await host.writeFile(path, withVisibleText(file, text))
       visible = text
       host.onWritten?.(path)
@@ -990,7 +1002,7 @@ export class PublicShareLive {
     if (gaveUp()) return aborted
     if (!session.note) return { note: null, reason: 'offline' }
     // The editor's text joins only while the note is still the shared one.
-    if (shareSourceLookup() && await this.readBound(binding, (target) => this.host?.readFile(target) ?? Promise.resolve(null)).catch(() => null) === null) return aborted
+    if (shareSourceLookup() && await this.readBound(binding, (target) => this.host?.readFile(target) ?? Promise.resolve(null)).catch(() => null) === null) return binding.paused === 'unreadable' ? { note: null, reason: 'offline' } : aborted
     if (gaveUp()) return aborted
     if (!session.note) return { note: null, reason: 'offline' }
     // A view without a text editor (a PDF note: its text is the .famd body with the text marks): the file stays

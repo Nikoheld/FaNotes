@@ -817,7 +817,7 @@ export const loadShareEntries = async (
     let companion: { ink?: unknown; textFields?: unknown } | null = null
     try {
       content = await readFile(node.path)
-      if (typeof content !== 'string') throw new Error('Die Notiz ist nicht lesbar.')
+      if (typeof content !== 'string') throw new Error('The note cannot be read.')
       if (readCompanion) companion = onFail ? await readCompanion(node.path) : await readCompanion(node.path).catch(() => null)
     } catch (error) {
       if (onFail) { onFail(node.path, error); continue }
@@ -1150,9 +1150,9 @@ export const applyShareSources = (directory: ShareDirectory, changes: readonly S
   return changed ? { shares } : directory
 }
 
-/** Whether the share's note is, or lies under, the tree entry `path` of this vault (`file`: that entry on disk). */
+/** Whether the share's note is, or lies under, the tree entry `path` of this vault (`file`: that entry on disk). Copies follow nothing. */
 const shareIsAt = (share: ShareLinkRecord, vaultId: string | null, path: string, file: string) => (
-  !share.stopped && share.mode === 'live' && shareInVault(share, vaultId) && isSourceAt(share.rootPath, share.source, path, file)
+  !share.stopped && share.mode !== 'copy' && shareInVault(share, vaultId) && isSourceAt(share.rootPath, share.source, path, file)
 )
 
 /** A note or folder was renamed or moved in the app: its live links follow it. */
@@ -1231,7 +1231,7 @@ const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaul
       if (failed.length) {
         // A folder goes on without a note that was never on the page. Dropping one that is on it, or its text, is not for an upload to decide.
         const page = share.kind === 'folder' ? await onServer() : null
-        if (!page || page.notes.some((note) => failed.includes(note.path))) throw new Error(`Nicht lesbar: ${failed.length}`)
+        if (!page || page.notes.some((note) => failed.includes(note.path))) throw new Error(`Not readable: ${failed.length}`)
       }
       // A note keeps its path on the page, whatever its archive is called.
       return collectShareNotes(share.kind === 'folder' ? entries : entries.map((entry) => ({ ...entry, path: share.rootPath })), share.rootPath)
