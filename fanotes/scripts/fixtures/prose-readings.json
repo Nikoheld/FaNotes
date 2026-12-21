@@ -210,6 +210,125 @@
    "confidence": 91,
    "wordCount": 4,
    "knownWordRatio": 0.5
+  },
+  {
+   "kind": "math",
+   "text": "log (ab) = loga) + lageb)\nlog(a) / b) = log(a) - log(b)\nback) sy",
+   "confidence": 84,
+   "wordCount": 9,
+   "knownWordRatio": 0.67
+  },
+  {
+   "kind": "math",
+   "text": "lograb) = log(a) + fog(b,\nlog(a) / b) = log(a) - log(b)\nIn(k) =s",
+   "confidence": 86,
+   "wordCount": 7,
+   "knownWordRatio": 0.86
+  },
+  {
+   "kind": "math",
+   "text": "sin a cos b\ncos a sin b\ntan a tan b",
+   "confidence": 98,
+   "wordCount": 6,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "math",
+   "text": "sein a cos b\ncos a sin b\ntan a tan b",
+   "confidence": 96,
+   "wordCount": 6,
+   "knownWordRatio": 0.83
+  },
+  {
+   "kind": "math",
+   "text": "sein x-COs x\nkam e",
+   "confidence": 69,
+   "wordCount": 3,
+   "knownWordRatio": 0.67
+  },
+  {
+   "kind": "math",
+   "text": "in 30\nCOS GO\nton us",
+   "confidence": 78,
+   "wordCount": 5,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "math",
+   "text": "in 30\ncos Go\nsan s",
+   "confidence": 82,
+   "wordCount": 4,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "math",
+   "text": "sincza) = 2 sinca) costa)\ncosa) = 1-2 sinca)\ntana) = sinca. I costal",
+   "confidence": 89,
+   "wordCount": 8,
+   "knownWordRatio": 0
+  },
+  {
+   "kind": "math",
+   "text": "maria, b)\nminca, b)\nmarx, 3) mincy, 4)",
+   "confidence": 89,
+   "wordCount": 4,
+   "knownWordRatio": 0.5
+  },
+  {
+   "kind": "math",
+   "text": "Dem fC\nexplit exply)\ndet (A) de tLB)",
+   "confidence": 80,
+   "wordCount": 7,
+   "knownWordRatio": 0.43
+  },
+  {
+   "kind": "math",
+   "text": "log a log b\nIn als y\nlog 100",
+   "confidence": 88,
+   "wordCount": 5,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "functionword",
+   "text": "Der Sinus in ist eine Funktion\nund der Kosinus cos auch.",
+   "confidence": 97,
+   "wordCount": 11,
+   "knownWordRatio": 0.91
+  },
+  {
+   "kind": "functionword",
+   "text": "max. 20 Personen\nmin 3 Beispiele",
+   "confidence": 96,
+   "wordCount": 4,
+   "knownWordRatio": 0.75
+  },
+  {
+   "kind": "functionword",
+   "text": "Zuerst log in und dann\npasswort eingeben",
+   "confidence": 99,
+   "wordCount": 7,
+   "knownWordRatio": 0.86
+  },
+  {
+   "kind": "functionword",
+   "text": "max 20 personen im Raum",
+   "confidence": 94,
+   "wordCount": 4,
+   "knownWordRatio": 1
+  },
+  {
+   "kind": "functionword",
+   "text": "Max und Lea spielen\nim Garten",
+   "confidence": 96,
+   "wordCount": 6,
+   "knownWordRatio": 0.83
+  },
+  {
+   "kind": "functionword",
+   "text": "Erkläre sin und cos\nmit einem Dreieck",
+   "confidence": 98,
+   "wordCount": 7,
+   "knownWordRatio": 0.71
   }
  ]
 }

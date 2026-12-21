@@ -143,9 +143,25 @@ try {
   report.cancelBlock = cancelBlock
   check(`the app was not blocked while converting and cancelling (longest ${cancelBlock.max} ms, limit ${limit} ms)`, cancelBlock.max <= limit, JSON.stringify(cancelBlock.worst) + JSON.stringify(cancelBlock.loaf))
 
+  // ── 1b. Closing the card ends the conversion too ──
+  const cardShown = () => page.evaluate(() => Boolean(document.querySelector('.lw-conversion-panel')))
+  await startConversion()
+  for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
+  const during = await progress()
+  await page.locator('.lw-conversion-panel button[aria-label="Konvertierung schließen"]').click({ timeout: 20_000 })
+  await sleep(300)
+  const closed = !(await cardShown())
+  // Longer than the whole page takes to read.
+  let reopened = false
+  for (let tries = 0; tries < 100 * slowdown && !reopened; tries += 1) { await sleep(100); reopened = await cardShown() }
+  check('the card closed during the reading stays closed', Boolean(during) && closed && !reopened, JSON.stringify({ during, closed, reopened }))
+  check('and the ink is unchanged', inkOf() === originalInk)
+  if (reopened) await page.locator('.lw-conversion-panel button[aria-label="Konvertierung schließen"]').click()
+
   // ── 2. Leaving the note ends the conversion ──
   await startConversion()
   for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
+  check('a new conversion starts right after the card was closed', Boolean(await progress()))
   await page.locator('.file-tree__row', { hasText: 'Zweite' }).first().click()
   await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 10_000 }).catch(() => {})
   await sleep(5_000)

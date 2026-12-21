@@ -4085,6 +4085,17 @@ try {
     if (prose) assert.equal(assessNeuralTextModeCandidate(text, 'de', neural, formulaFromHandwriting).shouldUseText, true, `${kind} stays text against a formula: ${JSON.stringify(text)}`)
     assert.equal(readsAsProse(text, { ...neural, knownWordRatio: 0 }), false, 'without a dictionary the glyph recognizer decides as before')
   }
+  // Function names are in the dictionaries: read without a mistake, every word of these formulas is known.
+  const known = (text) => ({ confidence: 96, wordCount: text.match(/\p{L}{2,}/gu).length, knownWordRatio: 1 })
+  for (const text of [
+    'sin(2a) = 2 sin(a) cos(a)\ncos(2a) = 1 - 2 sin(a) sin(a)\ntan(a) = sin(a) / cos(a)', 'log(ab) = log(a) + log(b)', 'sin x - cos x\ntan x',
+    'sin a cos b\ncos a sin b\ntan a tan b', 'max(a, b)\nmin(a, b)\nmax(x, y) min(x, y)', 'lim f(x)\nexp(x) exp(y)\ndet(A) det(B)', 'arcsin x\narccos x\narctan x\nsinh x\ncosh x\ntanh x',
+    'sin 30\ncos 60\ntan 45\nlog 100\nln 5', 'Tg x\nSen x\ncotg x\nsen x cos x',
+  ]) assert.equal(readsAsProse(text, known(text)), false, `a formula: ${JSON.stringify(text)}`)
+  for (const text of [
+    'Der Sinus sin ist eine Funktion', 'max. 20 Personen\nmin. 3 Beispiele', 'max 20 Personen im Raum', 'Bitte zuerst log in und dann weiter', 'Please log in',
+    'Max a mangé une pomme', 'Max e Anna vanno a scuola', 'Erkläre sin und cos mit einem Dreieck', 'Max und Lea spielen im Garten', 'exp. Wachstum und min. Wert',
+  ]) assert.equal(readsAsProse(text, known(text)), true, `writing: ${JSON.stringify(text)}`)
   const ambiguousFraction = {
     ...falselyMathematicalSentence,
     mathValue: '\\frac{2}{3}',
