@@ -40,10 +40,12 @@ const syncMcpRuntime = (userData, sourceDir = __dirname) => {
   }
 }
 
-const createLocalMcpHost = ({ userData, getState, packaged = false, execPath = process.execPath, appImage = '', version }) => {
+/** `ready` settles what an earlier run of the app left half written; no request sees the vault before it. */
+const createLocalMcpHost = ({ userData, getState, ready = async () => {}, packaged = false, execPath = process.execPath, appImage = '', version }) => {
   const server = createLocalMcpServer({
     version,
-    context: () => {
+    context: async () => {
+      await ready()
       const state = getState()
       return {
         enabled: state.settings.mcpEnabled === true && Boolean(state.vaultPath),

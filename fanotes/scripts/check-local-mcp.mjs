@@ -731,6 +731,41 @@ try {
     await new Promise((resolve) => child.once('exit', resolve))
     assert.ok(JSON.parse(out.trim()).result.tools.length > 5)
   })
+  await check('an inserted note that is half written is neither read nor written: the app repairs first, the stdio server waits', async () => {
+    put('Halb.md', 'halb')
+    const settings = { ...SETTINGS, mcpWriteAccess: true }
+    const appData = join(base, 'ready-data')
+    let repaired = false
+    const host = createLocalMcpHost({ userData: appData, getState: () => ({ settings, vaultPath: vault }), ready: async () => { if (repaired) return; await new Promise((resolve) => setTimeout(resolve, 200)); put('Halb.md', 'ganz'); repaired = true } })
+    await host.apply(settings)
+    try {
+      const store = loadTokenStore(appData)
+      const reply = await httpPost(store.port, { body: rpc('tools/call', { name: 'read_note', arguments: { path: 'Halb.md' } }), headers: { Authorization: `Bearer ${store.token}` } })
+      assert.equal(toolData(reply.json).markdown, 'ganz')
+    } finally { await host.stop() }
+    const records = join(userData, 'pending-note-inserts')
+    mkdirSync(records, { recursive: true })
+    const record = join(records, '11111111-1111-4111-8111-111111111111.json')
+    writeConfig(settings)
+    const stdio = new StdioClient()
+    const call = (name, args) => stdio.request('tools/call', { name, arguments: args })
+    try {
+      writeFileSync(record, JSON.stringify({ v: 1, vault: join(base, 'anderer-vault'), files: [] }))
+      assert.equal(toolData(await call('read_note', { path: 'Halb.md' })).markdown, 'ganz', 'the record of another vault does not matter')
+      writeFileSync(record, JSON.stringify({ v: 1, vault, files: [] }))
+      assert.match(toolError(await call('read_note', { path: 'Halb.md' })), /Open FaNotes once/u)
+      assert.match(toolError(await call('append_to_note', { path: 'Halb.md', text: 'x' })), /Open FaNotes once/u)
+      assert.equal(readFileSync(join(vault, 'Halb.md'), 'utf8'), 'ganz')
+      // The app is still writing: the call waits for the end of it.
+      const waiting = call('read_note', { path: 'Halb.md' })
+      setTimeout(() => rmSync(record), 400)
+      assert.equal(toolData(await waiting).markdown, 'ganz')
+    } finally {
+      await stdio.close()
+      rmSync(records, { recursive: true, force: true })
+      writeConfig(SETTINGS)
+    }
+  })
   await check('http: repeated bad tokens are throttled', async () => {
     let last = 0
     for (let index = 0; index < 25; index += 1) last = (await httpPost(port, { body: rpc('ping'), headers: { Authorization: 'Bearer nope' } })).status
