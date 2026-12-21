@@ -70,6 +70,9 @@ const RECHECK_MS = 15 * 60_000
 const FAILURE_PAUSE_MS = 10 * 60_000
 /** Refusals that can clear without another physical arrival. Other-vault is handled by the vault-generation reset. */
 const transientImportWaiting = (waiting: OldNotesOutcome['waiting']) => waiting === 'not-allowed' || waiting === 'sync' || waiting === 'shares' || waiting === 'disabled'
+/** Explicit importer metadata wins over waiting:null; the waiting fallback keeps older callers/mocks unambiguous. */
+const importOutcomeRetry = (outcome: OldNotesOutcome) => outcome.retry === true || transientImportWaiting(outcome.waiting) || outcome.waiting === 'conversion-open'
+type MigrationAttachment = { readonly key: string }
 
 const isError = <T extends object>(value: T | FanoteConvertError): value is FanoteConvertError => Boolean((value as FanoteConvertError).error)
 const unwrap = <T extends object>(value: T | FanoteConvertError): T => {
@@ -103,9 +106,9 @@ export class FanoteMigrationController {
   private stragglerPending = false
   /** Identifies the newest hint, so an older pass cannot clear an arrival that happened while it ran. */
   private stragglerGeneration = 0
-  /** Vault whose hints are retained; changing it invalidates the old vault's pending work. */
-  private attachedVault: string | null | undefined
-  /** Consecutive transient completions. New hint generations keep this backoff; definitive passes and vault changes reset it. */
+  /** Vault AND account (including null) whose hints are retained. Replacing this object invalidates every old pass. */
+  private attached: MigrationAttachment | null = null
+  /** Consecutive transient completions. New hint generations keep this backoff; definitive passes and identity changes reset it. */
   private stragglerRetries = 0
   private lastPassAt = 0
   /** Devices whose legacy files arrived since the last straggler pass. */
@@ -123,31 +126,51 @@ export class FanoteMigrationController {
     for (const listener of [...this.listeners]) listener()
   }
 
+  private identityOf(engine: FanoteMigrationEngine | null) {
+    return JSON.stringify([engine?.getState().vaultId ?? null, engine?.getSession()?.accountId ?? null])
+  }
+
+  private resetHintIdentity() {
+    this.stragglerPending = false
+    this.stragglerGeneration += 1 // an older pass must not recreate the cleared hint
+    this.stragglerRetries = 0
+    this.arrivedFrom.clear()
+    if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
+    this.stragglerTimer = null
+  }
+
+  /** Reject an old vault/account event even before the React attach effect has run. */
+  private reidentify() {
+    if (!this.attached) return false
+    const key = this.identityOf(this.engine)
+    if (this.attached.key === key) return false
+    this.attached = { key }
+    this.resetHintIdentity()
+    return true
+  }
+
+  /** Check the live engine identity as well as the token; an old completion invalidates itself even before App attach. */
+  private attachmentCurrent(attachment: MigrationAttachment | null) {
+    return !this.reidentify() && this.attached === attachment
+  }
+
   /** Desktop only: `host` is `window.fanotes.fanoteConvert`. The flag decides whether anything is converted. */
   attach(host: FanoteConvertHostApi | undefined, engine: FanoteMigrationEngine | null, enabled: boolean, options: FanoteMigrationOptions = {}) {
     // Turning on here is not a user request: the app attaches with its defaults and again with the saved settings, and
     // a default may be on. Only `userTurnedOn()` (the Settings toggle) converts notes converted back before.
-    const vault = engine?.getState().vaultId ?? null
-    if (this.attachedVault !== vault) {
-      this.attachedVault = vault
-      this.stragglerPending = false
-      this.stragglerGeneration += 1 // an older pass must not recreate this vault's cleared hint
-      this.stragglerRetries = 0
-      this.arrivedFrom.clear()
-      if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
-      this.stragglerTimer = null
+    const key = this.identityOf(engine)
+    if (host && this.attached?.key !== key) {
+      this.attached = { key }
+      this.resetHintIdentity()
     }
     this.host = host ?? null
     this.engine = engine
     this.enabled = enabled
     this.options = options
     if (!this.host) {
+      this.attached = null // invalidate old passes even if the same vault/account is attached again later
       this.set({ phase: 'off' })
-      this.stragglerPending = false
-      this.stragglerGeneration += 1
-      this.stragglerRetries = 0
-      if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
-      this.stragglerTimer = null
+      this.resetHintIdentity()
       this.clearSweep()
       return
     }
@@ -163,6 +186,10 @@ export class FanoteMigrationController {
    * `importHint` reports a physical first addition: existing-file changes/autosaves do not set it; creation can set it once.
    */
   noteApplied(change: { written: readonly string[]; removed?: readonly string[]; from?: readonly string[]; importHint?: boolean }) {
+    if (this.reidentify()) return // an event from the old identity must not hint or run under the new one
+    // Only the main process's physical added-only path may reset null-stamp arrival identity. Recording it even while
+    // disabled lets re-enabling/start consume a genuine arrival; ordinary noteApplied/autosave notifications never do.
+    if (change.importHint === true) this.options.importer?.physicalHint?.()
     if (!this.host || !(this.enabled || this.state.status?.enabled)) return
     const legacy = change.importHint === true || change.written.some(isLegacyNotePath)
     // A converted note arriving can meet a legacy file edited here (the other device deleted its old name): that file
@@ -190,9 +217,12 @@ export class FanoteMigrationController {
     this.scheduleStragglerPass(0)
   }
 
-  /** Keep a concrete later trigger without an immediate spin. A completed transient refusal also replaces short timers
-   * and uses the responsive straggler delay; early blocked/running returns retain the slower sweep-based defer. */
-  private deferStragglerPass(transient = false) {
+  /**
+   * Keep a concrete later trigger without an immediate spin. Same-generation refusals apply capped exponential
+   * backoff. An older pass finishing after a newer hint leaves that generation responsive at the base straggler delay
+   * and does not increment its count; the newer pass applies the retained backoff if it refuses too.
+   */
+  private deferStragglerPass(transient = false, generation = this.stragglerGeneration) {
     if (!this.stragglerPending || (this.stragglerTimer !== null && !transient)) return
     let delay: number
     if (transient) {
@@ -200,8 +230,13 @@ export class FanoteMigrationController {
       const base = configured > 0 ? configured : STRAGGLER_DELAY_MS
       const sweep = this.options.sweepMs ?? SWEEP_MS
       const cap = Math.max(base, sweep > 0 ? sweep : SWEEP_MS)
-      delay = Math.min(cap, base * 2 ** Math.min(this.stragglerRetries, 30))
-      this.stragglerRetries += 1
+      if (generation !== this.stragglerGeneration) {
+        const straggler = this.options.stragglerDelayMs ?? STRAGGLER_DELAY_MS
+        delay = straggler > 0 ? straggler : STRAGGLER_DELAY_MS
+      } else {
+        delay = Math.min(cap, base * 2 ** Math.min(this.stragglerRetries, 30))
+        this.stragglerRetries += 1
+      }
     } else {
       delay = this.options.retryMs ?? this.options.sweepMs ?? SWEEP_MS
     }
@@ -228,14 +263,15 @@ export class FanoteMigrationController {
   /** One pass over the vault for legacy notes, once the account is converted (or the vault is local and converted). */
   async stragglerPass(): Promise<number> {
     const host = this.host
-    if (!host) return 0
+    if (!host || this.reidentify()) return 0
+    const attachment = this.attached
     if (this.running || this.stragglerBusy || !(this.enabled || this.state.status?.enabled) || !this.engine || this.engine.getState().status === 'unavailable' || this.state.phase !== 'finished') {
       this.deferStragglerPass()
       return 0
     }
     this.stragglerBusy = true
     this.lastPassAt = Date.now()
-    let ran = false, retry = false
+    let ran = false, retry = false, generation = this.stragglerGeneration
     try {
       const mode = await this.mode()
       if (mode === 'blocked') return 0
@@ -243,7 +279,8 @@ export class FanoteMigrationController {
         const view = await this.engine.fanoteFormatState()
         if (view.state !== 'converted') return 0
       }
-      const generation = this.stragglerGeneration
+      if (!this.attachmentCurrent(attachment)) return 0 // the account/vault changed during either await above
+      generation = this.stragglerGeneration
       const hadPending = this.stragglerPending
       const from = [...this.arrivedFrom]
       this.arrivedFrom.clear()
@@ -251,6 +288,7 @@ export class FanoteMigrationController {
       this.stragglerTimer = null
       ran = true
       const result = await this.stragglers(host).catch(() => ({ converted: 0, retry: true }))
+      if (!this.attachmentCurrent(attachment)) return 0
       retry = result.retry
       if (!retry) this.stragglerRetries = 0
       // Keep the current hint while it runs. Only the newest generation may be cleared by this pass; a bare sweep
@@ -259,20 +297,26 @@ export class FanoteMigrationController {
       const converted = result.converted
       if (converted > 0) {
         await this.refresh()
+        if (!this.attachmentCurrent(attachment)) return 0
         this.options.onStragglers?.({ converted, from })
       }
       return converted
     } finally {
       this.stragglerBusy = false
-      if (retry) this.deferStragglerPass(true) // also replace a newer hint's short timer: never spin on a refusal
-      else if (ran) this.flushStragglerPass()
-      else this.deferStragglerPass()
+      if (this.attachmentCurrent(attachment)) {
+        if (retry) this.deferStragglerPass(true, generation)
+        else if (ran) this.flushStragglerPass()
+        else this.deferStragglerPass()
+      }
     }
   }
 
   /** Called when the flag changes or the sync account changes: starts the conversion when it is due. */
   async maybeStart() {
+    // Like direct start(), a fresh call adopts the current identity; noteApplied/stragglerPass still reject stale events.
+    this.reidentify()
     if (!this.host || this.running) return
+    const attachment = this.attached
     // FANOTES_FANOTE_FORMAT=1 turns the feature on in the main process without the setting.
     if (!this.enabled && !this.state.status?.enabled) return
     // Until the sync engine knows whether this vault has an account, it must not be taken for a local one.
@@ -285,6 +329,7 @@ export class FanoteMigrationController {
     this.passSince = pass
     try {
       await this.refresh()
+      if (!this.attachmentCurrent(attachment)) return // identity changed during refresh; the new attach effect gets its own call
       // An undo that did not finish: nothing converts again by itself (the user finishes the undo or asks).
       if (!this.explicit && this.state.status?.revertPending) {
         this.set({ phase: 'idle', message: 'Das Rückgängigmachen ist nicht abgeschlossen. Die Umwandlung startet nicht von selbst.' })
@@ -424,19 +469,29 @@ export class FanoteMigrationController {
 
   async start() {
     const host = this.host
+    // Fresh direct start/maybeStart calls adopt the current identity; watcher-driven passes reject stale events.
+    // The App attach effect normally performs this update before calling maybeStart().
+    this.reidentify()
     if (!host || this.running) return
+    const attachment = this.attached
+    const generation = this.stragglerGeneration
     this.running = true
     this.clearRecheck()
+    let retry = false
     try {
       this.set({ phase: 'checking', message: null, blocking: [], progress: null, local: !this.isSynced() })
       const mode = await this.mode()
+      if (!this.attachmentCurrent(attachment)) return
       if (mode === 'blocked') throw new StopSilently('idle', SYNC_HISTORY_MESSAGE)
       await this.markLeftovers(host)
-      if (mode === 'local') await this.convertLocal(host)
-      else await this.convertSynced(host)
+      if (!this.attachmentCurrent(attachment)) return
+      // A real active attempt may retain recovery after a transient importer outcome, even without an earlier hint.
+      retry = mode === 'local' ? (await this.convertLocal(host, attachment)) === true : (await this.convertSynced(host, attachment)) === true
+      if (!this.attachmentCurrent(attachment)) return
       this.lastFailureAt = 0
       this.explicit = false
     } catch (error) {
+      if (!this.attachmentCurrent(attachment)) return
       if (error instanceof StopSilently) {
         this.set({ phase: error.phase, message: error.message })
         if (error.recheck) this.scheduleRecheck()
@@ -446,8 +501,14 @@ export class FanoteMigrationController {
       this.set({ phase: 'error', message: error instanceof Error ? error.message : String(error) })
     } finally {
       this.running = false
-      await this.refresh()
-      this.flushStragglerPass()
+      if (this.attachmentCurrent(attachment)) {
+        try { await this.refresh() } finally {
+          if (retry) {
+            this.stragglerPending = true
+            this.deferStragglerPass(true, generation)
+          } else this.flushStragglerPass()
+        }
+      }
     }
   }
 
@@ -464,17 +525,22 @@ export class FanoteMigrationController {
     this.recheckTimer = null
   }
 
-  private async convertLocal(host: FanoteConvertHostApi) {
+  private async convertLocal(host: FanoteConvertHostApi, attachment: MigrationAttachment | null) {
     this.set({ phase: 'converting' })
     const imported = await this.importOldNotes()
+    if (!this.attachmentCurrent(attachment)) return false
     if (imported && imported.waiting !== 'conversion-open') {
       this.set({ phase: 'finished', progress: null })
-      return
+      return importOutcomeRetry(imported)
     }
     const options = await this.runOptions(false)
+    if (!this.attachmentCurrent(attachment)) return false
     if (host.preflight) unwrap(await host.preflight(options))
+    if (!this.attachmentCurrent(attachment)) return false
     await this.runBatches(host, options, async () => {})
+    if (!this.attachmentCurrent(attachment)) return false
     this.set({ phase: 'finished', progress: null })
+    return false // a successful active conversion-open handoff is definitive for this start
   }
 
   /** The importer's complete outcome; null means that this controller has no importer and must use its own conversion. */
@@ -502,16 +568,18 @@ export class FanoteMigrationController {
     }
   }
 
-  private async convertSynced(host: FanoteConvertHostApi) {
+  private async convertSynced(host: FanoteConvertHostApi, attachment: MigrationAttachment | null) {
     if (!this.engine) throw new Error('Nicht angemeldet.')
     // An automatic start uses the state its pass fetched (never one from before it); a request of the user asks again.
     let view = await this.engine.fanoteFormatState(this.explicit ? { maxAgeMs: 0 } : this.passView())
+    if (!this.attachmentCurrent(attachment)) return false
     this.set({ server: view })
     if (view.state === 'converted') {
-      const { converted } = await this.stragglers(host)
+      const { converted, retry } = await this.stragglers(host, true)
+      if (!this.attachmentCurrent(attachment)) return false
       this.set({ phase: 'finished' })
       if (converted > 0) this.options.onStragglers?.({ converted, from: [] })
-      return
+      return retry
     }
     if (view.state === 'reverting' && !view.youAreLeader) throw new StopSilently('idle', 'Ein Gerät macht die Umwandlung gerade rückgängig.', true)
     if (view.state === 'reverting') throw new StopSilently('idle', 'Das Rückgängigmachen ist nicht abgeschlossen. Starte es in den Einstellungen erneut.')
@@ -573,12 +641,16 @@ export class FanoteMigrationController {
   }
 
   /** Legacy notes that show up after the conversion (11.4); never while the account is reverting. */
-  private async stragglers(host: FanoteConvertHostApi): Promise<{ converted: number; retry: boolean }> {
-    let converted = 0, retry = false
+  private async stragglers(host: FanoteConvertHostApi, activeStart = false): Promise<{ converted: number; retry: boolean }> {
+    let converted = 0, retry = false, activeHandoff = false
     try {
       const imported = await this.importOldNotes()
-      if (imported?.waiting === 'conversion-open') retry = true // a standalone pass is not the active start() conversion
-      else if (imported) return { converted, retry: transientImportWaiting(imported.waiting) }
+      if (imported?.waiting === 'conversion-open') {
+        // A standalone pass retains the hint. The active start conversion finishes the handoff itself; only an error
+        // below or a newer physical hint keeps recovery pending.
+        retry = !activeStart
+        activeHandoff = activeStart
+      } else if (imported) return { converted, retry: importOutcomeRetry(imported) }
       const options = await this.runOptions(this.isSynced())
       const run = async () => {
         const result = unwrap(await host.stragglers(options))
@@ -587,6 +659,7 @@ export class FanoteMigrationController {
         converted = Math.max(0, (Number(result.converted) || 0) - (Number(result.duplicates) || 0))
       }
       await (this.engine ? this.engine.whileQuiet(run) : run())
+      if (activeHandoff) retry = false
     } catch { retry = true }
     return { converted, retry }
   }

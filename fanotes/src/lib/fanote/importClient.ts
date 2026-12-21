@@ -68,6 +68,12 @@ export type OldNotesImport = {
 export type OldNotesOutcome = OldNotesImport & {
   /** 'conversion-open': an unfinished conversion or undo of the old kind has to finish first. */
   waiting: 'conversion-open' | 'other-vault' | 'not-allowed' | 'sync' | 'shares' | 'disabled' | null
+  /**
+   * True when this target's physical work is still deferred: the caller must retain its hint and schedule a bounded
+   * later trigger. In particular, waiting:null never means success when cooldown, unfinished work, or retryable
+   * leftovers suppressed the attempt. other-vault is false for the old target; identity invalidation hands off instead.
+   */
+  retry: boolean
 }
 
 /** How long the questions right before a batch may take. */
@@ -113,6 +119,8 @@ export class OldNotesImporter {
   private settled: string | null = null
   /** Pre-pass identity of the current bounded sequence. Path/size/mtime cannot distinguish same-metadata byte edits. */
   private sequence: RetrySequence | null = null
+  /** A dedicated physical addition whose null-stamp reset has not met an actionable successful scan yet. */
+  private physicalArrivalKey: string | null = null
   /** Independent budgets per vault and account: switching accounts cannot inherit or reset another account's bound. */
   private readonly sequences = new Map<string, RetrySequence>()
   private incomplete = new Map<string, number>()
@@ -126,6 +134,7 @@ export class OldNotesImporter {
     if (this.engine !== engine || this.host !== (host ?? null)) {
       this.settled = null
       this.sequence = null
+      this.physicalArrivalKey = null
       this.sequences.clear()
       this.targetKey = null
       this.again = false
@@ -146,13 +155,36 @@ export class OldNotesImporter {
 
   get available() { return Boolean(this.host && this.engine) }
 
+  /**
+   * Records the dedicated physical added-only hint, never an ordinary note save or an importer callback. The reset is
+   * deliberately deferred until an actionable successful pending() scan: an unknown internal page or a permission
+   * error cannot clear a budget. Own rollbacks follow host.run, which always has a committed non-null stamp, so they
+   * cannot use this null-stamp reset.
+   */
+  physicalHint() {
+    if (!this.engine) return
+    const target = targetOf(this.engine)
+    if (!target) return
+    const key = keyOf(target)
+    this.useTarget(key)
+    if (this.sequenceFor(key).stamp === null) this.physicalArrivalKey = key
+  }
+
+  private takePhysicalArrival(key: string) {
+    const arrived = this.physicalArrivalKey === key
+    if (arrived) this.physicalArrivalKey = null
+    return arrived
+  }
+
   /** One pass over the vault. Passes never overlap: a second caller gets the result of the one that runs. */
   run(explicit = false): Promise<OldNotesOutcome> {
     // The user's own request is never answered with the result of an automatic pass that skips some notes.
     if (explicit && this.running) return this.running.catch(() => undefined).then(() => this.run(true))
     if (this.running) {
-      if (!explicit) this.again = true
-      return this.running
+      this.again = true
+      // This caller's own hint still has a follow-up, even when the running pass looks definitive or that follow-up
+      // is itself suppressed. Returning the current waiting:null outcome here would incorrectly clear the new hint.
+      return this.running.then((outcome) => ({ ...outcome, retry: true }))
     }
     this.running = this.pass(explicit).finally(() => {
       this.running = null
@@ -174,6 +206,7 @@ export class OldNotesImporter {
     if (this.targetKey === key) return
     this.targetKey = key
     this.settled = null
+    this.physicalArrivalKey = null // a hint never follows an account/vault change to another target
     if (key === null) this.sequences.clear()
     this.sequence = key === null ? null : this.sequences.get(key) ?? null
     this.again = false
@@ -219,22 +252,27 @@ export class OldNotesImporter {
     return this.consume(this.sequenceFor(key))
   }
 
-  /** Reconcile the pre-pass stamp before any work. Changed stamps bypass both budget and cooldown. */
-  private reconcile(key: string, stamp: string, explicit: boolean) {
+  /**
+   * Reconcile budget identity before any work. Changed non-null stamps bypass budget/cooldown. A dedicated physical
+   * arrival can reset a null sequence, but an ordinary recovery scan cannot. The stamp is committed separately only
+   * after consume() proves that a real attempt will run; suppressed and no-op scans must not invent an identity.
+   */
+  private reconcile(key: string, stamp: string, explicit: boolean, physicalArrival: boolean) {
     const sequence = this.sequenceFor(key)
-    if (explicit || (sequence.stamp !== null && sequence.stamp !== stamp)) {
+    const arrivalReset = physicalArrival && sequence.stamp === null
+    if (explicit || arrivalReset || (sequence.stamp !== null && sequence.stamp !== stamp)) {
       sequence.tries = 0
       sequence.exhaustedAt = null
+      if (arrivalReset) this.settled = null
     }
-    sequence.stamp = stamp
     return sequence
   }
 
   private async pass(explicit: boolean): Promise<OldNotesOutcome> {
-    const outcome: OldNotesOutcome = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], backup: null, waiting: null }
+    const outcome: OldNotesOutcome = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], backup: null, waiting: null, retry: false }
     const host = this.host
     const engine = this.engine
-    if (!host || !engine) return { ...outcome, waiting: 'not-allowed' }
+    if (!host || !engine) return { ...outcome, waiting: 'not-allowed', retry: true }
     this.clearTimer()
     const tentative = targetOf(engine)
     this.useTarget(tentative ? keyOf(tentative) : null)
@@ -247,7 +285,7 @@ export class OldNotesImporter {
         if (explicit) this.resetSequence(key)
         this.earlyExit(key)
       }
-      return { ...outcome, waiting: 'not-allowed' }
+      return { ...outcome, waiting: 'not-allowed', retry: true }
     }
     const { target } = permission
     const key = keyOf(target)
@@ -257,26 +295,30 @@ export class OldNotesImporter {
     const shared = await this.sharedRoots(target)
     if (!shared) {
       if (this.earlyExit(key)) this.runAgain()
-      return { ...outcome, waiting: 'shares' }
+      return { ...outcome, waiting: 'shares', retry: true }
     }
     const found = await host.pending({ exclude: shared, vault: target.vault })
     if ('waiting' in found || 'error' in found) {
       // Pending failures have the previous pre-pass identity too; they cannot reset the bound by returning early.
-      if (!this.consume(this.sequenceFor(key))) return { ...outcome, left: this.left }
-      if ('waiting' in found) return { ...outcome, waiting: found.waiting }
+      if (!this.consume(this.sequenceFor(key))) return { ...outcome, left: this.left, retry: true }
+      if ('waiting' in found) return { ...outcome, waiting: found.waiting, retry: found.waiting !== 'other-vault' }
       throw failure(found.error)
     }
-    const sequence = this.reconcile(key, found.stamp, explicit)
+    // Consume the one-shot physical hint on every successful scan, but let only actionable work use its null reset.
+    const physicalArrival = this.takePhysicalArrival(key) && Boolean(found.unfinished || found.notes)
+    const sequence = this.reconcile(key, found.stamp, explicit, physicalArrival)
     if (!found.unfinished && (!found.notes || (!explicit && found.stamp === this.settled))) {
       if (!found.notes) { this.settled = found.stamp; this.setLeft([]) }
       return { ...outcome, left: this.left }
     }
     // Unfinished, errors, and waiting answers all consume the same bounded pre-pass sequence.
-    if (!this.consume(sequence)) return { ...outcome, left: this.left }
+    if (!this.consume(sequence)) return { ...outcome, left: this.left, retry: true }
+    // Every host.run/rollback now has a successful non-null pre-pass identity; suppressed scans never commit one.
+    sequence.stamp = found.stamp
     if (permission.synced) {
       // Right before, not some time before: archives other devices uploaded and whole note families are here first.
       await engine.syncNow('manual')
-      if (!isCaughtUp(engine)) return { ...outcome, waiting: 'sync' }
+      if (!isCaughtUp(engine)) return { ...outcome, waiting: 'sync', retry: true }
     }
     const maxArchiveBytes = permission.synced ? await engine.uploadLimitBytes() : 0
     for (;;) {
@@ -317,17 +359,19 @@ export class OldNotesImporter {
       }
       if (!done?.more) break
     }
+    let retryable = false
     if (!outcome.waiting && isTarget(engine, target)) {
       this.incomplete = new Map(outcome.left.filter((note) => note.reason === 'incomplete').map((note) => [note.path, (this.incomplete.get(note.path) ?? 0) + 1]))
       const passes = (note: FanoteImportLeft) => PASSING.has(note.reason) || (note.reason === 'incomplete' && this.incomplete.get(note.path)! < INCOMPLETE_TRIES)
       const passing = outcome.left.some(passes)
-      const retryable = passing || found.unfinished
+      retryable = passing || found.unfinished
       outcome.left = outcome.left.filter((note) => !passes(note) && !SILENT.has(note.reason))
       this.setLeft(outcome.left)
       // Only the pre-pass stamp is used here: a file arriving during this pass must differ on the next pass.
       this.settled = retryable ? null : found.stamp
       if (retryable) this.runAgain()
     } else if (outcome.waiting === 'shares') this.runAgain()
+    outcome.retry = outcome.waiting ? outcome.waiting !== 'other-vault' : retryable
     this.announce(outcome, isTarget(engine, target))
     return outcome
   }
@@ -355,7 +399,8 @@ export class OldNotesImporter {
     try { return await this.options.sharedRoots?.() ?? null } catch { return null }
   }
 
-  private announce({ left, ...done }: OldNotesOutcome, sameVault: boolean) {
+  private announce({ left, retry, ...done }: OldNotesOutcome, sameVault: boolean) {
+    void retry // controller metadata is not part of the user-facing OldNotesImport notice
     // Paths of a vault that was closed meanwhile would be looked up in the one that is open now: only the counts remain.
     if (!sameVault) {
       if (done.imported || done.duplicates) this.options.onImported?.({ ...done, conflicts: 0, renamed: [], reread: [], left: [], backup: null })

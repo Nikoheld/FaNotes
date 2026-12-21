@@ -1206,7 +1206,7 @@ export default function App({ startupBootstrap }: AppProps) {
       },
     })
     void fanoteMigration.maybeStart()
-  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
+  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultId, bootstrap?.vaultPath, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
   // Whether new notes may be archives follows the account's state (another device converts or converts back): asked
   // again after sync cycles, at most once a minute.
   useEffect(() => { void fanoteMigration.updateNotePolicy() }, [syncState.lastSyncAt])

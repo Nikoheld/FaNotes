@@ -935,7 +935,8 @@ await test('transient importer refusals retain delayed hints, in-flight arrivals
     Object.assign(controller, {
       host, engine, enabled: true,
       state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
-      options: { importer, stragglerDelayMs: 5, retryMs: 40, sweepMs: 0 },
+      // Keep this older no-spin window shorter than the responsive base; the dedicated generation test below proves 5 ms.
+      options: { importer, stragglerDelayMs: 40, retryMs: 40, sweepMs: 0 },
     })
     controller.noteApplied({ written: [], importHint: true })
     await until(() => calls === 1 && !controller.stragglerBusy, `${waiting}: first transient pass finished`)
@@ -1509,6 +1510,405 @@ await test('external replacement after a failed rollback survives either scan or
       importer.attach(undefined, null)
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  }
+})
+
+await test('review: every deferred importer outcome carries explicit retry metadata', async () => {
+  for (const [kind, expected] of [
+    ['permission', true], ['shares', true], ['pending-disabled', true], ['pending-error-suppressed', true],
+    ['conversion-open', true], ['other-vault', false], ['locked', true], ['damaged', false],
+    ['unfinished', true], ['success', false], ['cooldown', true], ['no-notes', false],
+  ]) {
+    const { state, importer } = mockRetry((s) => {
+      if (kind === 'conversion-open' || kind === 'other-vault') return { waiting: kind }
+      if (kind === 'locked' || kind === 'cooldown') return retryResult([{ path: 'A.md', reason: 'locked' }])
+      if (kind === 'damaged') return retryResult([{ path: 'A.md', reason: 'damaged' }])
+      if (kind === 'success') return { ...retryResult(), imported: 1 }
+      return retryResult()
+    }, (s) => kind === 'pending-disabled' ? { waiting: 'disabled' } : kind === 'pending-error-suppressed' ? { error: { code: 'failed', message: 'synthetic pending error' } } : { notes: s.notes, stamp: s.stamp, unfinished: s.unfinished })
+    try {
+      if (kind === 'permission') state.history = true
+      if (kind === 'shares') state.shared = null
+      if (kind === 'unfinished') state.unfinished = true
+      if (kind === 'no-notes') state.notes = 0
+      if (kind === 'cooldown' || kind === 'pending-error-suppressed') {
+        for (let attempt = 0; attempt < 6; attempt += 1) await importer.run().catch(() => undefined)
+      }
+      const outcome = await importer.run()
+      assert.equal(outcome.retry, expected, `${kind}: ${JSON.stringify(outcome)}`)
+    } finally {
+      importer.attach(undefined, null)
+    }
+  }
+})
+
+await test('review: cooldown suppression and retryable leftovers retain the real controller hint', async () => {
+  for (const kind of ['sync', 'locked']) {
+    let recovered = false
+    const { state, importer, engine } = mockRetry(() => recovered ? { ...retryResult(), imported: 1 } : kind === 'sync' ? { waiting: 'sync' } : retryResult([{ path: 'A.md', reason: 'locked' }]))
+    const controller = new FanoteMigrationController()
+    try {
+      for (let attempt = 0; attempt < 6; attempt += 1) await importer.run()
+      assert.equal(state.runs, 6, kind)
+      assert.equal(importer.sequence.tries, 6, kind)
+      const outcomes = []
+      const run = importer.run.bind(importer)
+      importer.run = (explicit = false) => {
+        const answer = run(explicit)
+        void answer.then((outcome) => outcomes.push(outcome), () => undefined)
+        return answer
+      }
+      Object.assign(controller, {
+        host: {}, engine, enabled: true,
+        state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+        options: { importer, stragglerDelayMs: 1, retryMs: 60_000, sweepMs: 0 },
+      })
+      controller.noteApplied({ written: [], importHint: true })
+      await until(() => outcomes.length >= 1 && !controller.stragglerBusy, `${kind}: the suppressed controller pass finished`)
+      assert.equal(state.runs, 6, `${kind}: suppression executes no seventh real run`)
+      assert.equal(outcomes[0].waiting, null, kind)
+      assert.equal(controller.stragglerPending, true, `${kind}: waiting:null suppression is not definitive success`)
+      assert.ok(controller.stragglerTimer !== null, `${kind}: a bounded later trigger remains with sweepMs:0`)
+      assert.equal(outcomes[0].retry, true, `${kind}: suppression has explicit deferred metadata`)
+      recovered = true
+      state.now += 600_000
+      await controller.stragglerPass() // fire the retained trigger deterministically instead of waiting 60 s
+      assert.equal(state.runs, 7, `${kind}: the cleared refusal recovers after cooldown`)
+      assert.equal(controller.stragglerPending, false, kind)
+    } finally {
+      controller.attach(undefined, null)
+      importer.attach(undefined, null)
+    }
+  }
+})
+
+await test('review: a coalesced caller retains its hint when the follow-up is suppressed', async () => {
+  let release = null, blockSixth = false
+  const { state, importer, engine } = mockRetry((s) => {
+    if (s.runs === 6 && blockSixth) return new Promise((resolve) => { release = () => resolve({ ...retryResult(), imported: 1 }) })
+    if (s.runs < 6) return retryResult([{ path: 'A.md', reason: 'locked' }])
+    return { ...retryResult(), imported: 1 }
+  })
+  const controller = new FanoteMigrationController()
+  try {
+    for (let attempt = 0; attempt < 5; attempt += 1) await importer.run()
+    blockSixth = true
+    const sixth = importer.run()
+    await until(() => state.runs === 6 && release !== null, 'the sixth real pass is running')
+    const coalesced = importer.run()
+    Object.assign(controller, {
+      host: {}, engine, enabled: true,
+      state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+      // The initial hint is responsive; a retained refusal must not spin while this test inspects it.
+      options: { importer, stragglerDelayMs: 1, retryMs: 60_000, sweepMs: 0 },
+    })
+    controller.noteApplied({ written: [], importHint: true })
+    await until(() => controller.stragglerBusy, 'the controller caller joined the running sixth pass')
+    state.unfinished = true // the follow-up bypasses the settled return, then meets the exhausted cooldown
+    release()
+    const [current, joined] = await Promise.all([sixth, coalesced])
+    await until(() => state.pendingCalls >= 7 && importer.running === null, 'the coalesced follow-up was suppressed')
+    await pause(10)
+    assert.equal(state.runs, 6, 'neither the current pass nor its suppressed follow-up executes a seventh run')
+    assert.equal(joined.retry, true, 'the caller joining the current pass receives its own deferred outcome')
+    assert.equal(current.retry, false, 'the current definitive pass remains definitive for its original caller')
+    assert.equal(controller.stragglerPending, true, 'the controller does not clear its hint on the current outcome')
+    assert.ok(controller.stragglerTimer !== null, 'the retained coalesced hint has a bounded later trigger')
+  } finally {
+    release?.()
+    controller.attach(undefined, null)
+    importer.attach(undefined, null)
+  }
+})
+
+await test('review: controller hints are invalidated by account and vault identity before the timer fires', async () => {
+  for (const next of [{ vault: 'v', account: 'B' }, { vault: 'v', account: null }, { vault: 'other', account: 'A' }]) {
+    let vault = 'v', account = 'A'
+    const calls = []
+    const importer = { available: true, run: async () => { calls.push([vault, account]); return { waiting: null, retry: false, imported: 1 } } }
+    const engine = {
+      getState: () => ({ status: 'idle', vaultId: vault, account: account ? { accountId: account } : null, vaultSync: false, failed: [], pendingLocal: 0, heldRemote: 0 }),
+      getSession: () => account ? { accountId: account } : null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+      whileQuiet: (body) => body(), markDeleted: () => undefined,
+    }
+    const host = { status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}) }
+    const controller = new FanoteMigrationController()
+    const options = { importer, stragglerDelayMs: 20, retryMs: 5, sweepMs: 0 }
+    try {
+      controller.attach(host, engine, true, options)
+      await until(() => controller.getState().status?.enabled === true, 'initial attach refreshed')
+      Object.assign(controller, { state: { ...controller.getState(), phase: 'finished' } })
+      controller.noteApplied({ written: [], importHint: true })
+      const generation = controller.stragglerGeneration
+      vault = next.vault; account = next.account
+      // Same host, engine object, enabled flag and options: only vault/account identity changed.
+      controller.attach(host, engine, true, options)
+      assert.equal(controller.stragglerPending, false, JSON.stringify(next))
+      assert.equal(controller.stragglerTimer, null, JSON.stringify(next))
+      assert.equal(controller.stragglerRetries, 0, JSON.stringify(next))
+      assert.equal(controller.stragglerGeneration, generation + 1, JSON.stringify(next))
+      await pause(40)
+      assert.equal(calls.length, 0, `${JSON.stringify(next)}: the old timer cannot execute under the new identity`)
+      Object.assign(controller, { state: { ...controller.getState(), phase: 'finished' } })
+      controller.noteApplied({ written: [], importHint: true })
+      await until(() => calls.length === 1, `${JSON.stringify(next)}: the new identity gets its own physical hint`)
+      assert.deepEqual(calls, [[next.vault, next.account]])
+    } finally {
+      controller.attach(undefined, null)
+    }
+  }
+})
+
+await test('review: an old in-flight pass cannot recreate state after A to B to A', async () => {
+  let account = 'A', release = null
+  const calls = []
+  const importer = { available: true, run: async () => {
+    calls.push(account)
+    if (calls.length === 1) await new Promise((resolve) => { release = resolve })
+    return calls.length === 1 ? { waiting: 'sync', retry: true, imported: 0 } : { waiting: null, retry: false, imported: 1 }
+  } }
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'v', account: { accountId: account }, vaultSync: false, failed: [], pendingLocal: 0, heldRemote: 0 }),
+    getSession: () => ({ accountId: account }), vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = { status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}) }
+  const controller = new FanoteMigrationController()
+  const options = { importer, stragglerDelayMs: 5, retryMs: 60_000, sweepMs: 0 }
+  try {
+    controller.attach(host, engine, true, options)
+    await until(() => controller.getState().status?.enabled === true, 'attach refreshed')
+    Object.assign(controller, { state: { ...controller.getState(), phase: 'finished' } })
+    controller.noteApplied({ written: [], importHint: true })
+    const pass = controller.stragglerPass()
+    await until(() => calls.length === 1 && release !== null, 'the old-account pass is in flight')
+    account = 'B'; controller.attach(host, engine, true, options)
+    account = 'A'; controller.attach(host, engine, true, options)
+    release()
+    await pass
+    await pause(20)
+    assert.equal(calls.length, 1, 'the old completion did not run another pass')
+    assert.equal(controller.stragglerPending, false, 'the old completion did not recreate the cleared hint')
+    assert.equal(controller.stragglerTimer, null, 'the old completion did not recreate a timer')
+  } finally {
+    release?.()
+    controller.attach(undefined, null)
+  }
+})
+
+await test('review: an in-flight pass notices a raw account change even before any attach effect', async () => {
+  let account = 'A', release = null
+  const calls = []
+  const importer = { available: true, run: async () => {
+    calls.push(account)
+    if (calls.length === 1) await new Promise((resolve) => { release = resolve })
+    return { waiting: 'sync', retry: true, imported: 0 }
+  } }
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'v', account: { accountId: account }, vaultSync: false, failed: [], pendingLocal: 0, heldRemote: 0 }),
+    getSession: () => ({ accountId: account }), vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = { status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}) }
+  const controller = new FanoteMigrationController()
+  try {
+    controller.attach(host, engine, true, { importer, stragglerDelayMs: 5, retryMs: 60_000, sweepMs: 0 })
+    await until(() => controller.getState().status?.enabled === true, 'attach refreshed')
+    Object.assign(controller, { state: { ...controller.getState(), phase: 'finished' } })
+    controller.noteApplied({ written: [], importHint: true })
+    const pass = controller.stragglerPass()
+    await until(() => calls.length === 1 && release !== null, 'the A pass is in flight')
+    account = 'B' // deliberately no attach/reidentify call before the old pass completes
+    release()
+    await pass
+    await pause(20)
+    assert.equal(calls.length, 1)
+    assert.equal(controller.stragglerPending, false, 'the raw identity change clears the old hint at the completion checkpoint')
+    assert.equal(controller.stragglerTimer, null, 'the raw identity change leaves no old timer')
+  } finally {
+    release?.()
+    controller.attach(undefined, null)
+  }
+})
+
+await test('review: a fresh maybeStart adopts the current account and vault without a duplicate attach', async () => {
+  let vault = null, account = null
+  const calls = []
+  const importer = { available: true, run: async () => { calls.push([vault, account]); return { waiting: null, retry: false, imported: 0 } } }
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: vault, account: account ? { accountId: account } : null, vaultSync: false, failed: [], pendingLocal: 0, heldRemote: 0 }),
+    getSession: () => account ? { accountId: account } : null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [],
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = { status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}) }
+  const controller = new FanoteMigrationController()
+  try {
+    controller.attach(host, engine, true, { importer, sweepMs: 0 })
+    await until(() => controller.getState().status?.enabled === true, 'initial attach refreshed')
+    vault = 'v'; account = 'B'
+    await controller.maybeStart()
+    assert.deepEqual(calls, [['v', 'B']], 'the fresh call runs under the new identity, not the attachment-time null identity')
+    assert.equal(controller.getState().phase, 'finished')
+  } finally {
+    controller.attach(undefined, null)
+  }
+})
+
+await test('review: the App migration attach effect follows both vault identity dependencies', () => {
+  const source = fs.readFileSync(path.join(appRoot, 'src/App.tsx'), 'utf8')
+  const start = source.indexOf('fanoteMigration.attach(')
+  const end = source.indexOf('// Whether new notes may be archives', start)
+  assert.ok(start >= 0 && end > start, 'the migration attach effect was found')
+  const effect = source.slice(start, end)
+  assert.match(effect, /syncState\.vaultId/u, 'vault id changes reattach even when every other dependency is unchanged')
+  assert.match(effect, /bootstrap\?\.vaultPath|bootstrap\.vaultPath/u, 'vault path changes reattach even when every other dependency is unchanged')
+})
+
+await test('review: recovery without a new physical hint cannot reset an exhausted null stamp', async () => {
+  let mode = 'disabled'
+  const { state, importer } = mockRetry(() => ({ ...retryResult(), imported: 1 }), () => mode === 'disabled' ? { waiting: 'disabled' } : { notes: 1, stamp: 'recovered', unfinished: false })
+  try {
+    for (let attempt = 0; attempt < 6; attempt += 1) await importer.run()
+    assert.equal(state.runs, 0)
+    assert.equal(importer.sequence.stamp, null)
+    assert.equal(importer.sequence.tries, 6)
+    const exhaustedAt = importer.sequence.exhaustedAt
+    mode = 'recovered'
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      const recovered = await importer.run()
+      assert.equal(state.runs, 0, 'a scan recovery alone is not a new physical arrival')
+      assert.equal(recovered.retry, true, 'suppressed recovery remains explicitly deferred')
+      assert.equal(importer.sequence.stamp, null, 'a suppressed scan does not commit retry identity')
+      assert.equal(importer.sequence.tries, 6)
+      assert.equal(importer.sequence.exhaustedAt, exhaustedAt)
+      mode = 'disabled'
+      await importer.run()
+      assert.equal(importer.sequence.exhaustedAt, exhaustedAt, 'alternating errors do not extend or reset cooldown')
+      mode = 'recovered'
+    }
+  } finally {
+    importer.attach(undefined, null)
+  }
+})
+
+await test('review: a dedicated physical hint releases an exhausted null stamp for one real attempt', async () => {
+  let mode = 'disabled'
+  const { state, importer, engine } = mockRetry((s) => { s.recovered = true; return { ...retryResult(), imported: 1 } }, () => mode === 'disabled' ? { waiting: 'disabled' } : { notes: 1, stamp: 'recovered', unfinished: false })
+  const controller = new FanoteMigrationController()
+  try {
+    for (let attempt = 0; attempt < 6; attempt += 1) await importer.run()
+    assert.equal(importer.sequence.stamp, null)
+    assert.equal(importer.sequence.tries, 6)
+    mode = 'recovered'
+    Object.assign(controller, {
+      host: {}, engine, enabled: true,
+      state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+      options: { importer, stragglerDelayMs: 60_000, retryMs: 60_000, sweepMs: 0 },
+    })
+    controller.noteApplied({ written: [], importHint: true })
+    await controller.stragglerPass()
+    assert.equal(state.runs, 1, 'the genuine physical arrival bypasses the exhausted null sequence')
+    assert.equal(state.recovered, true, 'the arrival reached a real host run')
+    assert.equal(importer.sequence.stamp, 'recovered', 'the consumed attempt commits its pre-pass stamp')
+    assert.equal(importer.sequence.tries, 1)
+    assert.equal(controller.stragglerPending, false)
+  } finally {
+    controller.attach(undefined, null)
+    importer.attach(undefined, null)
+  }
+})
+
+await test('review: only the dedicated importHint path notifies physical-arrival identity', () => {
+  let physicalHints = 0
+  const importer = { available: true, physicalHint: () => { physicalHints += 1 }, run: async () => ({ waiting: null, retry: false, imported: 0 }) }
+  const engine = { getState: () => ({ status: 'idle', account: null, vaultSync: false }), getSession: () => null, vaultHasSyncHistory: async () => false }
+  const controller = new FanoteMigrationController()
+  try {
+    Object.assign(controller, {
+      host: {}, engine, enabled: true,
+      state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+      options: { importer, stragglerDelayMs: 60_000, sweepMs: 0 },
+    })
+    controller.noteApplied({ written: ['A.famd'] }) // an ordinary legacy-note notification/autosave path
+    assert.equal(physicalHints, 0, 'ordinary noteApplied does not reset importer arrival identity')
+    controller.noteApplied({ written: [], importHint: true })
+    assert.equal(physicalHints, 1, 'only the physical added-only hint notifies the importer')
+  } finally {
+    controller.attach(undefined, null)
+  }
+})
+
+await test('review: active start propagates a transient importer outcome into bounded recovery', async () => {
+  let calls = 0, recovered = false
+  const importer = { available: true, run: async () => {
+    calls += 1
+    return recovered ? { waiting: null, retry: false, imported: 1 } : { waiting: 'sync', retry: true, imported: 0 }
+  } }
+  const engine = {
+    getState: () => ({ status: 'idle', vaultId: 'v', account: { accountId: 'A' }, vaultSync: true, failed: [], pendingLocal: 0, heldRemote: 0 }),
+    getSession: () => ({ accountId: 'A' }), vaultHasSyncHistory: async () => true, heldLegacyPaths: () => [],
+    fanoteFormatState: async () => ({ state: 'converted' }), syncNow: async () => undefined, uploadLimitBytes: async () => 0,
+    whileQuiet: (body) => body(), markDeleted: () => undefined,
+  }
+  const host = { status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}) }
+  const controller = new FanoteMigrationController()
+  try {
+    controller.attach(host, engine, true, { importer, stragglerDelayMs: 5, retryMs: 20, sweepMs: 0 })
+    await until(() => controller.getState().status?.enabled === true, 'attach refreshed')
+    await controller.start()
+    assert.equal(calls, 1, 'start was the only trigger')
+    assert.equal(controller.getState().phase, 'finished')
+    assert.equal(controller.stragglerPending, true, 'the transient start outcome retains recovery even without noteApplied')
+    assert.ok(controller.stragglerTimer !== null, 'active start schedules a concrete retry with sweepMs:0')
+    recovered = true
+    await until(() => calls === 2 && !controller.stragglerBusy, 'the retained active-start hint recovered')
+    assert.equal(controller.stragglerPending, false)
+    await pause(60)
+    assert.equal(calls, 2, 'definitive recovery leaves no active-start retry loop')
+  } finally {
+    controller.attach(undefined, null)
+  }
+})
+
+await test('review: an older refusal cannot replace a newer generation timer or backoff count', async () => {
+  let calls = 0, block = false, release = null
+  const importer = { available: true, run: async () => {
+    calls += 1
+    if (block) await new Promise((resolve) => { release = resolve })
+    return { waiting: 'sync', retry: true, imported: 0 }
+  } }
+  const engine = { getState: () => ({ status: 'idle', account: null, vaultSync: false }), getSession: () => null, vaultHasSyncHistory: async () => false }
+  const controller = new FanoteMigrationController()
+  const delays = []
+  try {
+    Object.assign(controller, {
+      host: {}, engine, enabled: true,
+      state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
+      options: { importer, retryMs: 20, stragglerDelayMs: 5, sweepMs: 60 },
+    })
+    const schedule = controller.scheduleStragglerPass.bind(controller)
+    // Record the requested delay, but keep the real timer long enough that every pass below is explicitly driven.
+    controller.scheduleStragglerPass = (ms) => { delays.push(ms); schedule(60_000) }
+    controller.noteApplied({ written: [], importHint: true })
+    for (let pass = 0; pass < 4; pass += 1) await controller.stragglerPass()
+    assert.deepEqual(delays, [5, 20, 40, 60, 60])
+    assert.equal(controller.stragglerRetries, 4)
+    block = true
+    const older = controller.stragglerPass()
+    await until(() => calls === 5 && release !== null, 'the older transient pass is in flight')
+    controller.noteApplied({ written: [], importHint: true })
+    assert.equal(delays[delays.length - 1], 5, 'the new hint initially has its responsive timer')
+    release()
+    await older
+    assert.equal(delays[delays.length - 1], 5, 'the older refusal leaves the newer generation at the base straggler delay')
+    assert.equal(controller.stragglerRetries, 4, 'the older refusal does not increment the newer generation count')
+    block = false
+    await controller.stragglerPass()
+    assert.equal(delays[delays.length - 1], 60, 'the newer pass applies the retained capped backoff when it refuses')
+    assert.equal(controller.stragglerRetries, 5, 'only the newer pass increments the retained count')
+  } finally {
+    release?.()
+    controller.attach(undefined, null)
   }
 })
 
