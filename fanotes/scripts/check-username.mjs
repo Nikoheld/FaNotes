@@ -13,6 +13,14 @@ try {
   const profile = await vite.ssrLoadModule('/src/lib/sync/profile.ts')
   const owner = 'ab'.repeat(16)
 
+  // Finding a person to share with: harmless variants of a username are accepted, an e-mail address is not a name.
+  for (const [typed, expected] of [['ben.k', 'ben.k'], ['  Ben.K ', 'Ben.K'], ['@ben.k', 'ben.k'], ['＠ben.k', 'ben.k'], ['ben. k', 'ben.k'], ['https://fanotes.fasrv.ch/user/ben.k', 'ben.k'], ['fanotes.fasrv.ch/user/Ben.K?x=1', 'Ben.K'], ['ben.k.', 'ben.k'], ['ben\u2010k', 'ben-k'], ['\u200bben.k', 'ben.k']]) {
+    assert.deepEqual(names.shareLookupName(typed), { name: expected, email: false }, typed)
+  }
+  assert.deepEqual(names.shareLookupName('ben.k@example.com'), { name: '', email: true })
+  assert.deepEqual(names.shareLookupName('@ben@example.org'), { name: '', email: true })
+  assert.deepEqual(names.shareLookupName(''), { name: '', email: false })
+
   // Signed out: the device name, nothing else.
   assert.deepEqual(names.resolveUsername(null, {}), { name: '', source: 'none', deviceName: '', canClaim: false })
   assert.deepEqual(names.resolveUsername(null, { deviceUsername: ' fabio.d ' }), { name: 'fabio.d', source: 'device', deviceName: 'fabio.d', canClaim: false })
