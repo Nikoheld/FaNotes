@@ -29,6 +29,7 @@ const step = (text) => { lastStep = text; console.log(`STEP ${text}`) }
 const limited = (promise, ms, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} did not answer in ${ms} ms`)), ms))])
 let app = null
 let browser = null
+let bare = null
 // Hard limit: the app is ended by this script itself, whatever step is stuck.
 setTimeout(async () => {
   console.error('trash live: timed out; last step:', lastStep)
@@ -182,10 +183,25 @@ try {
   fs.renameSync(vaultAway, profile.vault)
   ok('entryMissing: with the real vault back a removed note is missing again', (await missing('Geist.md')) === true)
   await shot(page, '11-drive-away')
+
+  // 7. The vault is already an empty mount point when the app opens it: its identity is not taken from that folder.
+  step('7 empty at start')
+  await stop(app, browser)
+  app = null
+  bare = createProfile('trash-bare-')
+  app = launch(bare)
+  ;({ browser: b, page } = await connect(app))
+  browser = b
+  await limited(dismissNotices(page), 15_000, 'dismissNotices')
+  await sleep(1500)
+  ok('entryMissing: nothing is missing in a vault that was empty when opened', (await missing('Top.md')) === false, fs.readdirSync(bare.vault).join(','))
+  fs.mkdirSync(path.join(bare.vault, '.fanotes'), { recursive: true })
+  ok('entryMissing: ...nor after only hidden files were written there', (await missing('Top.md')) === false)
 } catch (error) {
   ok('script ran to the end', false, error?.stack ?? error)
 } finally {
   await stop(app, browser)
   profile.dispose()
+  bare?.dispose()
 }
 process.exit(failed() ? 1 : 0)
