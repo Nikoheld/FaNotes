@@ -124,7 +124,7 @@ try {
   // A half line is not learned as the whole one; the screen says what is missing, and the ink stays to go on.
   await write(first.split(' ').slice(0, 3).join(' '), 1)
   await teach()
-  assert.match(await page.locator('.hand-teach-outcome').innerText(), /Es fehlt:.*bequem/u)
+  assert.match(await page.locator('.hand-teach-outcome').innerText(), /Es fehlt:.*bequem/su)
   assert.deepEqual(await state(), before, 'nothing is learned from a half line')
   await shot('teach-part-light')
   await page.getByRole('button', { name: 'Weiterschreiben' }).click()
