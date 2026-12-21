@@ -18,7 +18,8 @@ const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const { createSyncHost, knownSyncPaths } = require('../electron/sync.cjs')
 const convert = require('../electron/fanote-convert.cjs')
-const { createImporter, registerFanoteImportIpc, IMPORT_CHANNELS } = require('../electron/fanote-import.cjs')
+const { createImporter, importCandidateFolders, registerFanoteImportIpc, scanImportCandidates, IMPORT_CHANNELS } = require('../electron/fanote-import.cjs')
+const { createVaultWatcher, isIgnoredImportWatchPath } = require('../electron/vault-watch.cjs')
 const famd = require('../electron/famd.cjs')
 const store = require('../electron/fanote-store.cjs')
 
@@ -182,6 +183,15 @@ const test = async (name, body) => {
   const started = Date.now()
   try { await body(); results.push(['PASS', `${name} (${Date.now() - started} ms)`]) } catch (error) { results.push(['FAIL', name, error]) }
 }
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+const until = async (predicate, label) => {
+  for (let wait = 0; wait < 250 && !predicate(); wait += 1) await pause(20); assert.ok(predicate(), label)
+}
+const watchImports = (root, onChange, options = {}) => createVaultWatcher({
+  getRoots: () => [root], scan: () => scanImportCandidates(root),
+  scanFolders: async (folders) => importCandidateFolders(await scanImportCandidates(root, null, folders), folders),
+  isIgnoredPath: isIgnoredImportWatchPath, fileChangesOnly: true, onChange, debounceMs: 5, intervalMs: 20, healthyIntervalMs: 20, ...options,
+})
 
 await test('A imports and syncs first, then B (its loose copies are old copies of archived notes)', async () => {
   const { A, B } = await pair('a-first')
@@ -595,12 +605,11 @@ await test('killed after the removal, before the sync was told: the old files do
 })
 
 await test('a note that stays locked is tried a few times, not for ever; one the user converted back is not tried again', async () => {
-  const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
   for (const [reason, passes] of [['locked', 6], ['converted-back', 1]]) {
-    let runs = 0
+    let runs = 0, stamp = 'same', history = false
     const importer = new OldNotesImporter()
-    const engine = { getState: () => ({ status: 'disabled', vaultId: 'v', account: null, vaultSync: false, failed: [] }), getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [], whileQuiet: (body) => body(), markDeleted: () => undefined }
-    const host = { pending: async () => ({ notes: 1, stamp: 'same', unfinished: false }), removed: async () => ({ paths: [] }), run: async () => { runs += 1; return { imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [{ path: 'A.md', reason }], more: false, removedPaths: [], backup: null } } }
+    const engine = { getState: () => ({ status: 'disabled', vaultId: 'v', account: null, vaultSync: false, failed: [] }), getSession: () => null, vaultHasSyncHistory: async () => history, heldLegacyPaths: () => [], whileQuiet: (body) => body(), markDeleted: () => undefined }
+    const host = { pending: async () => ({ notes: 1, stamp, unfinished: false }), removed: async () => ({ paths: [] }), run: async () => { runs += 1; return { imported: 0, conflicts: 0, duplicates: 0, renamed: [], left: [{ path: 'A.md', reason }], more: false, removedPaths: [], backup: null } } }
     const notices = []
     importer.attach(host, engine, { onImported: (result) => notices.push(result), busyAgainMs: 1 })
     await importer.run()
@@ -608,13 +617,147 @@ await test('a note that stays locked is tried a few times, not for ever; one the
     assert.equal(runs, passes, reason)
     assert.deepEqual([notices, importer.getLeft()], [[], []], reason)
     if (reason !== 'locked') continue
-    // Other triggers never lengthen the wait: a file copied in just now is looked at again after the short one.
     importer.attach(host, engine, { busyAgainMs: 60 })
+    history = true; await importer.run(); history = false; await importer.run() // early exit before pending()
+    assert.equal(runs, 6, 'an early permission exit preserves the exhausted same-stamp budget')
     for (let trigger = 0; trigger < 5; trigger += 1) await importer.run()
-    const before = runs
-    await pause(110)
-    assert.equal(runs, before + 1, 'the first retry comes after the short wait')
+    const dateNow = Date.now; Date.now = () => dateNow() + 300_001
+    try { await importer.run() } finally { Date.now = dateNow }
+    assert.equal(runs, 6, 'same-stamp hints stay bounded without age expiry')
+    stamp = 'changed'; await importer.run()
+    assert.equal(runs, 7)
+    await until(() => runs === 8, 'the changed stamp gets its first short retry')
     importer.attach(undefined, null)
+  }
+})
+
+await test('two arrivals during a slow pass retain one follow-up hint', async () => {
+  const controller = new FanoteMigrationController()
+  Object.assign(controller, {
+    host: {}, engine: { getState: () => ({ status: 'idle', account: null, vaultSync: false }), vaultHasSyncHistory: async () => false },
+    enabled: true, state: { ...controller.getState(), phase: 'finished', status: { enabled: true } }, options: { stragglerDelayMs: 5, sweepMs: 0 },
+  })
+  let calls = 0, release = null
+  controller.stragglers = async () => { calls += 1; if (calls === 1) await new Promise((resolve) => { release = resolve }); return 0 }
+  controller.noteApplied({ written: [], importHint: true })
+  await until(() => calls === 1, 'first pass started')
+  controller.noteApplied({ written: [], importHint: true })
+  await pause(30)
+  assert.equal(calls, 1, 'the second timer met the busy pass')
+  release()
+  await until(() => calls === 2, 'pending hint flushed after the active pass')
+  await pause(30)
+  assert.equal(calls, 2, 'the follow-up is coalesced, not a loop')
+  controller.attach(undefined, null)
+})
+
+await test('an arrival during the finishing conversion flushes after start()', async () => {
+  let calls = 0, release = null
+  const importer = { available: true, run: async () => { calls += 1; if (calls === 1) await new Promise((resolve) => { release = resolve }); return { waiting: null } } }
+  const host = { status: async () => ({ enabled: true, backups: [] }), setNewNotePolicy: async () => ({}), removed: async () => ({ paths: [] }) }
+  const engine = { getState: () => ({ status: 'idle', account: null, vaultSync: false, vaultId: 'v' }), getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [] }
+  const controller = new FanoteMigrationController()
+  controller.attach(host, engine, true, { importer, sweepMs: 0, stragglerDelayMs: 5 })
+  await pause(0)
+  const starting = controller.start()
+  await until(() => calls === 1, 'conversion running')
+  controller.noteApplied({ written: [], importHint: true })
+  await pause(30)
+  assert.equal(calls, 1, 'the hint met the running conversion')
+  release(); await starting
+  await until(() => calls === 2, 'pending hint flushed after finishing')
+  controller.attach(undefined, null)
+})
+
+await test('hidden delayed restoration hints keep one bounded retry sequence', async () => {
+  const A = createDevice('bounded-stamp')
+  const originalRename = fs.promises.rename, originalLink = fs.promises.link, dateNow = Date.now
+  let watcher = null, hints = 0, restorations = 0
+  try {
+    await A.engine.start()
+    await A.controller.start()
+    assert.equal(A.controller.getState().phase, 'finished', A.controller.getState().message)
+    put(A.root, 'Rollback.md', '# Rollback\n')
+    put(A.root, 'Rollback.famd', '---\nfanotes: 1\n---\n# Rollback\n')
+    A.importer.attach(A.ipc, A.engine, { sharedRoots: async () => [], busyAgainMs: 40 })
+    watcher = watchImports(A.root, (diff) => { if (diff.added.length) { hints += 1; A.controller.noteApplied({ written: [], importHint: true }) } })
+    await watcher.rescan()
+    watcher.setActive(false) // hidden, no fs.watch: only the explicit delayed rescans below
+    fs.promises.rename = async (from, to) => {
+      if (path.basename(from) === 'Rollback.famd' && String(to).includes(`${path.sep}.leaving${path.sep}`)) {
+        await watcher.rescan() // record the removal before rollback
+        throw Object.assign(new Error('persistent synthetic removal lock'), { code: 'EBUSY' })
+      }
+      return originalRename.call(fs.promises, from, to)
+    }
+    fs.promises.link = async (from, to) => {
+      if (path.basename(from) === 'Rollback.md' && String(from).includes(`${path.sep}.leaving${path.sep}`) && to === path.join(A.root, 'Rollback.md')) restorations += 1
+      return originalLink.call(fs.promises, from, to)
+    }
+    A.controller.noteApplied({ written: [], importHint: true })
+    let seen = 0
+    for (let wait = 0; wait < 400 && A.runs.length < 6; wait += 1) {
+      if (A.runs.length !== seen) {
+        seen = A.runs.length
+        if (seen === 1) Date.now = () => dateNow() + 300_001 // beyond the rejected markers' lifetime
+        await watcher.rescan()
+      }
+      await pause(5)
+    }
+    await watcher.rescan()
+    assert.equal(A.runs.length, 6, 'restoration hints continue, but never restart, the bounded sequence')
+    assert.ok(restorations >= 6, `real rollbacks happened: ${restorations}`)
+    assert.ok(hints > 0, 'restorations are not hidden by path/signature markers')
+    await pause(150)
+    assert.equal(A.runs.length, 6, 'same-stamp hints after the budget cannot run a seventh pass')
+    assert.deepEqual([fs.readFileSync(path.join(A.root, 'Rollback.md'), 'utf8'), fs.readFileSync(path.join(A.root, 'Rollback.famd'), 'utf8')], ['# Rollback\n', '---\nfanotes: 1\n---\n# Rollback\n'])
+  } finally {
+    Date.now = dateNow
+    fs.promises.rename = originalRename
+    fs.promises.link = originalLink
+    watcher?.stop()
+    A.importer.attach(undefined, null)
+    A.engine.dispose()
+  }
+})
+
+await test('external replacement after a failed rollback survives either scan ordering', async () => {
+  for (const mode of ['before', 'after']) {
+    const dir = fs.mkdtempSync(path.join(temporary, `rollback-${mode}-`))
+    const file = path.join(dir, 'Rollback.famd'), aside = path.join(dir, '.aside.famd')
+    fs.writeFileSync(file, 'original')
+    let stamp = 'original', runs = 0, hints = 0, observed = null, watcher = null
+    const importer = new OldNotesImporter()
+    const engine = { getState: () => ({ status: 'disabled', vaultId: mode, account: null, vaultSync: false, failed: [] }), getSession: () => null, vaultHasSyncHistory: async () => false, heldLegacyPaths: () => [], whileQuiet: (body) => body(), markDeleted: () => undefined }
+    const result = (left) => ({ imported: 0, conflicts: 0, duplicates: 0, renamed: [], left, more: false, removedPaths: [], backup: null })
+    const host = {
+      pending: async () => ({ notes: 1, stamp, unfinished: false }), removed: async () => ({ paths: [] }),
+      run: async () => {
+        runs += 1
+        if (runs > 1) { observed = fs.readFileSync(file, 'utf8'); return result([]) }
+        fs.renameSync(file, aside)
+        if (mode === 'after') await watcher.rescan() // baseline the removal before rollback
+        fs.renameSync(aside, file)
+        return result([{ path: 'Rollback.famd', reason: 'locked' }])
+      },
+    }
+    watcher = watchImports(dir, (diff) => { if (diff.added.length) { hints += 1; void importer.run() } }, { intervalMs: 3600000, healthyIntervalMs: 3600000 })
+    importer.attach(host, engine, { busyAgainMs: 100 })
+    try {
+      await watcher.rescan()
+      await importer.run()
+      fs.writeFileSync(file, 'external bytes')
+      const when = new Date(Date.now() + 1000); fs.utimesSync(file, when, when)
+      stamp = 'external'
+      await watcher.rescan()
+      assert.equal(hints, mode === 'after' ? 1 : 0, `${mode}: only an observed removal makes the replacement an addition`)
+      await until(() => runs === 2, `${mode}: changed-stamp retry read the replacement`)
+      assert.equal(observed, 'external bytes')
+    } finally {
+      watcher.stop()
+      importer.attach(undefined, null)
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   }
 })
 

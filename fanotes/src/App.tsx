@@ -2418,8 +2418,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
-      // Old-format files copied into the vault by hand are imported like those a sync brings.
-      fanoteMigration.noteApplied({ written: change.added })
+      // The boolean hint covers physical additions hidden by the UI tree without naming internal paths.
+      fanoteMigration.noteApplied({ written: change.added, importHint: change.importHint })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
       if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current

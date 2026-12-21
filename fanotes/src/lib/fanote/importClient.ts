@@ -102,7 +102,10 @@ export class OldNotesImporter {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** The loose notes as the last pass left them, when nothing but a change to them can make a difference. */
   private settled: string | null = null
-  /** Passes in a row that only the retry timer started. Any other trigger starts again with the short wait. */
+  /** Same-stamp automatic passes continue the bounded sequence; a different stamp starts a new one. Identity is the
+   * importer's existing path/size/mtime stamp: same-metadata byte replacements are not distinguished (out of scope). */
+  private retryStamp: string | null = null
+  /** Passes already used in the current bounded sequence, whether its timer or an automatic hint started them. */
   private tries = 0
   private retrying = false
   private incomplete = new Map<string, number>()
@@ -113,7 +116,7 @@ export class OldNotesImporter {
   private readonly listeners = new Set<() => void>()
 
   attach(host: FanoteImportHostApi | undefined, engine: OldNotesEngine | null, options: OldNotesImporterOptions = {}) {
-    if (this.engine !== engine || this.host !== (host ?? null)) this.settled = null
+    if (this.engine !== engine || this.host !== (host ?? null)) { this.settled = this.retryStamp = null; this.tries = 0 }
     this.host = host ?? null
     this.engine = engine
     this.options = options
@@ -149,14 +152,19 @@ export class OldNotesImporter {
     const engine = this.engine
     if (!host || !engine) return { ...outcome, waiting: 'not-allowed' }
     this.clearTimer()
-    this.tries = this.retrying ? this.tries + 1 : 0
-    this.retrying = false
     const { vaultId } = engine.getState()
     if (vaultId !== this.vault) {
       this.vault = vaultId
       this.settled = null
+      this.retryStamp = null
+      this.tries = 0
+      this.retrying = false
       this.setLeft([])
     }
+    const previousTries = this.tries, timerRetry = this.retrying
+    this.retrying = false
+    // Automatic hints keep their count until pending() proves a different stamp; timer retries tentatively consume one.
+    this.tries = explicit ? 0 : timerRetry ? previousTries + 1 : previousTries
     const permission = await oldNotesMayBeImported(engine)
     if (!permission.allowed) return { ...outcome, waiting: 'not-allowed' }
     const { target } = permission
@@ -170,6 +178,19 @@ export class OldNotesImporter {
     const found = await host.pending({ exclude: shared, vault: target.vault })
     if ('waiting' in found) return { ...outcome, waiting: found.waiting }
     if ('error' in found) throw failure(found.error)
+    const sameRetry = !explicit && this.retryStamp !== null && found.stamp === this.retryStamp
+    const continuing = sameRetry || (!explicit && timerRetry && this.retryStamp === null)
+    if (continuing) {
+      // An exhausted same-stamp hint must not run again (its rollback could hint forever); unfinished conversions still settle.
+      if (previousTries >= TRIES && !found.unfinished) {
+        this.tries = previousTries
+        return { ...outcome, left: this.left }
+      }
+      this.tries = previousTries + 1
+    } else {
+      this.tries = 0
+      this.retryStamp = null
+    }
     if (!found.unfinished && (!found.notes || (!explicit && found.stamp === this.settled))) {
       if (!found.notes) this.setLeft([])
       return { ...outcome, left: this.left }
@@ -225,6 +246,7 @@ export class OldNotesImporter {
       outcome.left = outcome.left.filter((note) => !passes(note) && !SILENT.has(note.reason))
       this.setLeft(outcome.left)
       const after = await host.pending({ exclude: shared, vault: target.vault })
+      this.retryStamp = passing && 'stamp' in after ? after.stamp : null
       this.settled = !passing && 'stamp' in after ? after.stamp : null
       if (passing) this.runAgain()
     } else if (outcome.waiting === 'shares') this.runAgain()

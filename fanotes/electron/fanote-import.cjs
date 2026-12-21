@@ -193,32 +193,48 @@ const storyFiles = async (absolute, relative) => {
 }
 
 /**
- * Walks the vault as the tree and sync see it: note files by logical path, story folders with all their files,
- * existing archives. A linked folder is read from its locations (the vault-root folder of that name is hidden and
- * skipped); an offline one is skipped whole. `locator` defaults to a vault without linked folders.
+ * Walks the vault as the tree and sync see it. The optional folder list prunes only the import watcher's targeted
+ * pass; `pdfSide` additionally admits that internal subtree. Default calls retain the original full walk.
  */
-const scanVault = async (root, locator = null) => {
+const scanVault = async (root, locator = null, options = {}) => {
   const loc = locator || await createLocator(root, {})
+  const onlyFolders = Array.isArray(options.folders) ? [...new Set(options.folders.filter((folder) => typeof folder === 'string'))] : null
+  const targets = new Set(onlyFolders ?? [])
+  const needed = new Set()
+  if (onlyFolders) for (const folder of onlyFolders) {
+    const parts = folder.split('/').filter(Boolean)
+    for (let length = 1; length <= parts.length; length += 1) needed.add(parts.slice(0, length).join('/'))
+  }
+  const limited = onlyFolders !== null
+  const listsFiles = (relative) => !limited || targets.has(relative)
   const files = new Map()
   const stories = new Map()
   const archives = new Set()
+  const directories = new Set()
   /** Notes found in two locations of one linked folder: the first location wins, as in the tree. */
   const duplicates = []
-  const walkDir = async (relDir, directories) => {
+  const walkDir = async (relDir, parentDirectories) => {
     if (relDir && loc.offlineUnder(relDir)) return
-    const sources = (relDir && loc.exact(relDir)) || directories
+    const sources = (relDir && loc.exact(relDir)) || parentDirectories
     const subdirs = new Map()
     for (const directory of sources) {
       let entries
-      try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch { continue }
+      try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch {
+        if (limited) throw new Error(`Cannot list ${relDir || '/'}`)
+        continue
+      }
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
       for (const entry of entries) {
         const relative = relDir ? `${relDir}/${entry.name}` : entry.name
         const absolute = path.join(directory, entry.name)
         if (entry.isFile() && STALE_TEMP.test(entry.name)) { await sweepStaleTemp(absolute, entry.name); continue }
-        if (skippedName(entry.name)) continue
+        const pdfSideRoot = options.pdfSide === true && entry.isDirectory() && (relative === INTERNAL || relative === `${INTERNAL}/pdf-side`)
+        if (options.pdfSide === true && relDir === INTERNAL && (!entry.isDirectory() || entry.name !== 'pdf-side')) continue
+        if (skippedName(entry.name) && !pdfSideRoot) continue
         if (entry.isDirectory()) {
+          directories.add(relative)
           if (/\.story$/iu.test(entry.name) && entry.name.length > '.story'.length) {
+            if (!listsFiles(relative)) continue
             // The first location that has it, as in the tree.
             if (stories.has(relative) || files.has(relative)) { duplicates.push(relative); continue }
             stories.set(relative, await storyFiles(absolute, relative))
@@ -226,7 +242,7 @@ const scanVault = async (root, locator = null) => {
             if (!subdirs.has(entry.name)) subdirs.set(entry.name, [])
             subdirs.get(entry.name).push(absolute)
           }
-        } else if (entry.isFile()) {
+        } else if (entry.isFile() && listsFiles(relDir)) {
           if (files.has(relative) || archives.has(relative)) { duplicates.push(relative); continue }
           if (layout.isFanotePath(relative)) { archives.add(relative); continue }
           const lower = entry.name.toLowerCase()
@@ -236,10 +252,45 @@ const scanVault = async (root, locator = null) => {
         }
       }
     }
-    for (const [name, list] of subdirs) await walkDir(relDir ? `${relDir}/${name}` : name, list)
+    for (const [name, list] of subdirs) {
+      const relative = relDir ? `${relDir}/${name}` : name
+      if (!limited || needed.has(relative)) await walkDir(relative, list)
+    }
   }
   await walkDir('', [root])
-  return { files, stories, archives, duplicates }
+  return { files, stories, archives, duplicates, directories }
+}
+
+/** Physical import candidates, including companions the UI tree hides and PDF side pages, but never other internals. */
+const scanImportCandidates = async (root, locator = null, folders = null) => {
+  const targeted = Array.isArray(folders) && !folders.some((folder) => /\.story\//iu.test(folder)) ? folders : null
+  const scan = await scanVault(root, locator, { folders: targeted, pdfSide: true })
+  const entries = new Map()
+  for (const relative of scan.directories) entries.set(relative, { name: path.posix.basename(relative), relativePath: relative, kind: 'folder', children: [] })
+  const candidateFile = (relative, info) => {
+    if (relative.startsWith(`${INTERNAL}/`) && !(relative.startsWith(layout.PDF_SIDE_PREFIX) && /\.pdf\.famd$/iu.test(relative))) return
+    entries.set(relative, { name: path.posix.basename(relative), relativePath: relative, kind: 'file', modifiedAt: String(info.mtimeMs), size: info.size })
+  }
+  for (const [relative, info] of scan.files) candidateFile(relative, info)
+  for (const files of scan.stories.values()) for (const info of files) candidateFile(info.path, info)
+  return [...entries.values()].sort((a, b) => (a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0))
+}
+
+/** Shallow direct-child listings for a targeted pass; null forces the watcher's full scan. */
+const importCandidateFolders = (entries, folders) => {
+  if (!Array.isArray(entries) || folders.some((folder) => /\.story\//iu.test(folder))) return null
+  const listed = new Map()
+  for (const folder of folders) {
+    // Only an encountered exact name may be empty; case-varied events must force a full scan.
+    if (folder && !entries.some((entry) => entry.kind === 'folder' && entry.relativePath === folder)) return null
+    const prefix = folder ? `${folder}/` : ''
+    listed.set(folder, entries.filter((entry) => {
+      if (!entry.relativePath.startsWith(prefix)) return false
+      const rest = entry.relativePath.slice(prefix.length)
+      return Boolean(rest) && !rest.includes('/')
+    }))
+  }
+  return listed
 }
 
 const listDirFiles = async (root, relDir) => {
@@ -1912,6 +1963,7 @@ module.exports = {
   fold,
   hashFileStreaming,
   idOfFile,
+  importCandidateFolders,
   indexById,
   insideDir,
   listDirFiles,
@@ -1923,6 +1975,7 @@ module.exports = {
   pruneEmptyDirs,
   readJson,
   registerFanoteImportIpc,
+  scanImportCandidates,
   scanVault,
   sha256,
   sidePagesOf,

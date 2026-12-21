@@ -95,6 +95,8 @@ export class FanoteMigrationController {
   private stragglerTimer: ReturnType<typeof setTimeout> | null = null
   private sweepTimer: ReturnType<typeof setTimeout> | null = null
   private stragglerBusy = false
+  /** An arrival hint whose pass has not started yet; unlike a one-shot timer, this survives busy/unfinished states. */
+  private stragglerPending = false
   private lastPassAt = 0
   /** Devices whose legacy files arrived since the last straggler pass. */
   private arrivedFrom = new Set<string>()
@@ -119,7 +121,7 @@ export class FanoteMigrationController {
     this.engine = engine
     this.enabled = enabled
     this.options = options
-    if (!this.host) { this.set({ phase: 'off' }); this.clearSweep(); return }
+    if (!this.host) { this.set({ phase: 'off' }); this.stragglerPending = false; this.clearSweep(); return }
     if (!enabled && !this.running) this.set({ phase: 'off' })
     this.scheduleSweep()
     void this.refresh()
@@ -130,9 +132,9 @@ export class FanoteMigrationController {
    * else wrote here are converted in place a few seconds later, silently: nothing is shown unless something was converted.
    * Without this they waited for the next app start, and every start converted (and announced) them again.
    */
-  noteApplied(change: { written: readonly string[]; removed?: readonly string[]; from?: readonly string[] }) {
+  noteApplied(change: { written: readonly string[]; removed?: readonly string[]; from?: readonly string[]; importHint?: boolean }) {
     if (!this.host || !(this.enabled || this.state.status?.enabled)) return
-    const legacy = change.written.some(isLegacyNotePath)
+    const legacy = change.importHint === true || change.written.some(isLegacyNotePath)
     // A converted note arriving can meet a legacy file edited here (the other device deleted its old name): that file
     // is merged into the archive by the next pass. Archives are frequent, so these hints are spaced out.
     const archive = !legacy && change.written.some((path) => /\.fanote$/iu.test(path))
@@ -140,6 +142,7 @@ export class FanoteMigrationController {
     const delay = this.options.stragglerDelayMs ?? STRAGGLER_DELAY_MS
     if (archive && Date.now() - this.lastPassAt < ARCHIVE_HINT_SPACING_MS) return
     for (const name of legacy ? change.from ?? [] : []) this.arrivedFrom.add(name)
+    this.stragglerPending = true
     this.scheduleStragglerPass(delay)
   }
 
@@ -149,6 +152,11 @@ export class FanoteMigrationController {
       this.stragglerTimer = null
       void this.stragglerPass()
     }, delayMs)
+  }
+
+  private flushStragglerPass() {
+    if (!this.stragglerPending || this.running || this.stragglerBusy || this.state.phase !== 'finished') return
+    this.scheduleStragglerPass(0)
   }
 
   private scheduleSweep() {
@@ -176,6 +184,7 @@ export class FanoteMigrationController {
     if (this.state.phase !== 'finished') return 0
     this.stragglerBusy = true
     this.lastPassAt = Date.now()
+    let ran = false
     try {
       const mode = await this.mode()
       if (mode === 'blocked') return 0
@@ -185,6 +194,9 @@ export class FanoteMigrationController {
       }
       const from = [...this.arrivedFrom]
       this.arrivedFrom.clear()
+      // Later hints set the bit again and flush in finally; early returns above leave it pending without spinning.
+      this.stragglerPending = false
+      ran = true
       const converted = await this.stragglers(host)
       if (converted > 0) {
         await this.refresh()
@@ -193,6 +205,7 @@ export class FanoteMigrationController {
       return converted
     } finally {
       this.stragglerBusy = false
+      if (ran) this.flushStragglerPass()
     }
   }
 
@@ -373,6 +386,7 @@ export class FanoteMigrationController {
     } finally {
       this.running = false
       await this.refresh()
+      this.flushStragglerPass()
     }
   }
 
