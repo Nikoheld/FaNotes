@@ -54,7 +54,7 @@ const profile = createProfile('convert-page-', {
   experimentalHandwritingToText: true,
   experimentalHandwritingToTextSeenVersion: JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version,
   recognitionLanguage: 'de',
-  recognitionMode: process.env.CONVERT_MODE || 'text',
+  recognitionMode: process.env.CONVERT_MODE || (autoOnly ? 'auto' : 'text'),
 })
 const writeNote = (name, strokes, width, height) => {
   const file = path.join(profile.vault, `${name}.famd`)
@@ -292,14 +292,23 @@ try {
     return { text: await panelText(), kind: await page.evaluate(() => document.querySelector('.lw-auto-detection strong')?.textContent ?? '') }
   }
   const mode = (name) => page.locator('.lw-conversion-panel .lw-mode-switch button', { hasText: name }).click()
+  const shot = async (name) => {
+    if (!process.env.CONVERT_SHOTS) return
+    const view = await page.evaluate(() => [...document.querySelectorAll('.paper-view, .paper-view *')].filter((node) => node.scrollHeight > node.clientHeight + 4 && node.clientHeight > 200).map((node) => [node.className.toString().slice(0, 50), Math.round(node.scrollTop), node.scrollHeight, node.clientHeight]))
+    const canvases = await page.evaluate(() => [...document.querySelectorAll('.unified-paper canvas')].map((node) => { const box = node.getBoundingClientRect(); return [node.className.toString().slice(0, 60), node.width, node.height, Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)] }))
+    console.log('VIEW', JSON.stringify({ view, canvases }))
+    await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, name) })
+  }
   await openNote('Klartext')
+  await shot('page.png')
   await startConversion()
   await page.locator('.lw-conversion-panel').waitFor({ timeout: 30_000 })
-  if (!await page.locator('.lw-conversion-panel .lw-mode-switch button.is-active', { hasText: 'Automatisch' }).count()) { await result(); await mode('Automatisch') }
   const autoStarted = Date.now()
+  // Started in text mode (the profile of this check): changing the mode converts again, also before the glyph recognizer was ever loaded.
+  if (!autoOnly) { await result(); await mode('Automatisch') }
   const prose = await result()
   report.autoMs = Date.now() - autoStarted
-  if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'automatic-sentences.png') })
+  await shot('automatic-sentences.png')
   const words = sentences.truth.match(/\p{L}{3,}/gu)
   const found = words.filter((word) => prose.text.toLowerCase().includes(word.toLowerCase())).length
   check('automatic mode reads a page of sentences as text', /Text$/u.test(prose.kind) && found >= words.length * 0.8, JSON.stringify({ kind: prose.kind, words: `${found}/${words.length}`, ms: report.autoMs, text: prose.text.slice(0, 90) }))
@@ -316,7 +325,7 @@ try {
   await result()
   await mode('Automatisch')
   const formula = await result()
-  if (process.env.CONVERT_SHOTS) await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, 'automatic-formulas.png') })
+  await shot('automatic-formulas.png')
   check('automatic mode still reads a page of formulas as a formula', /Mathematik$/u.test(formula.kind) && formula.text.length > 0, JSON.stringify(formula))
   }
 } finally {
