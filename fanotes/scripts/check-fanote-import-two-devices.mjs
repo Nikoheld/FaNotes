@@ -2191,6 +2191,259 @@ await test('review follow-up: an explicit request never leaks into a different v
   }
 })
 
+/** A local vault whose fake importer records every pass; the first pass waits for `release()`. */
+const blockedImport = async (body, hostParts = {}) => {
+  const state = { vault: 'A', account: null, vaultSync: false, history: false }
+  const engine = overlapEngine(state)
+  const calls = []
+  let open = null, fail = null
+  const importer = { available: true, run: async (explicit) => {
+    calls.push(`${state.vault}:${explicit ? 'explicit' : 'automatic'}`)
+    if (calls.length === 1) await new Promise((resolve, reject) => { open = resolve; fail = reject })
+    return { waiting: null, retry: false, imported: 0 }
+  } }
+  const host = { ...overlapHost(), ...hostParts }
+  const controller = new FanoteMigrationController()
+  const appEffect = () => {
+    controller.attach(host, engine, true, { importer, sweepMs: 0, stragglerDelayMs: 5, retryMs: 10 })
+    return controller.maybeStart()
+  }
+  try {
+    controller.attach(host, engine, true, { importer, sweepMs: 0, stragglerDelayMs: 5, retryMs: 10 })
+    await until(() => controller.getState().status?.enabled === true, 'attach refreshed')
+    await body({
+      controller, calls, engine, appEffect,
+      blocked: () => until(() => open !== null, 'the first pass is running'),
+      release: () => open(),
+      failFirst: () => fail(new Error('disk')),
+      switchTo: (vault) => { state.vault = vault; void appEffect() },
+      settled: async (count) => {
+        await until(() => calls.length >= count && !controller.running, `${count} passes finished`)
+        await pause(40) // any duplicate handoff or retry loop would show up here
+      },
+    })
+  } finally {
+    open?.()
+    controller.attach(undefined, null)
+  }
+}
+
+await test('harden: an automatic App follow-up to an explicit start stays automatic', async () => {
+  await blockedImport(async ({ controller, calls, appEffect, blocked, release, settled }) => {
+    const starting = controller.retry()
+    await blocked()
+    await appEffect() // an ordinary App effect, not a new user request
+    release()
+    await starting
+    await settled(2)
+    assert.deepEqual(calls, ['A:explicit', 'A:automatic'], 'one follow-up, without the older explicit request')
+  })
+})
+
+await test('harden: a second user request during an explicit start is served once more', async () => {
+  await blockedImport(async ({ controller, calls, appEffect, blocked, release, settled }) => {
+    const starting = controller.retry()
+    await blocked()
+    await controller.retry()
+    await appEffect()
+    release()
+    await starting
+    await settled(2)
+    assert.deepEqual(calls, ['A:explicit', 'A:explicit'])
+  })
+})
+
+await test('harden: a user request that an automatic start still takes in is not served twice', async () => {
+  await blockedImport(async ({ controller, calls, engine, blocked, release, settled }) => {
+    let answer = null
+    engine.vaultHasSyncHistory = () => new Promise((resolve) => { answer = resolve })
+    const starting = controller.start()
+    await until(() => answer !== null, 'the automatic start asks for the sync history')
+    await controller.retry() // before the start decides which notes it includes
+    engine.vaultHasSyncHistory = async () => false
+    answer(false)
+    await blocked()
+    release()
+    await starting
+    await settled(2)
+    assert.deepEqual(calls, ['A:explicit', 'A:automatic'])
+  })
+})
+
+await test('harden: after a failed explicit start an automatic request waits, a newer user request does not', async () => {
+  for (const newer of [false, true]) {
+    await blockedImport(async ({ controller, calls, appEffect, blocked, failFirst, settled }) => {
+      const starting = controller.retry()
+      await blocked()
+      await appEffect()
+      if (newer) await controller.retry()
+      failFirst()
+      await starting
+      await settled(newer ? 2 : 1)
+      assert.deepEqual(calls, newer ? ['A:explicit', 'A:explicit'] : ['A:explicit'])
+      assert.equal(controller.getState().phase, newer ? 'finished' : 'error')
+    })
+  }
+})
+
+await test('harden: A to B to A drops every older explicit request and honors a newer one once', async () => {
+  // The older request is the running start itself, or was made while an automatic start ran.
+  for (const running of ['explicit', 'automatic']) {
+    for (const newer of [false, true]) {
+      await blockedImport(async ({ controller, calls, blocked, release, switchTo, settled }) => {
+        const starting = running === 'explicit' ? controller.retry() : controller.start()
+        await blocked()
+        if (running === 'automatic') await controller.retry()
+        switchTo('B')
+        switchTo('A')
+        if (newer) await controller.retry()
+        release()
+        await starting
+        await settled(2)
+        assert.deepEqual(calls, [`A:${running}`, newer ? 'A:explicit' : 'A:automatic'], `${running} start, newer request: ${newer}`)
+        await controller.retry()
+        await settled(3)
+        assert.deepEqual(calls.slice(2), ['A:explicit'], 'a request after the handoff is served once')
+      })
+    }
+  }
+})
+
+await test('harden: an undo during the final refresh drops the older explicit request, whether it succeeds or fails', async () => {
+  for (const trigger of ['automatic', 'retry']) {
+    for (const undone of [true, false]) {
+      let blockStatus = false, releaseStatus = null, finishUndo = null, revertPending = false
+      const hostParts = {
+        status: async () => {
+          if (blockStatus) {
+            blockStatus = false
+            await new Promise((resolve) => { releaseStatus = resolve })
+          }
+          return { enabled: true, backups: [], revertPending }
+        },
+        revert: async () => {
+          if (!undone) await new Promise((resolve) => { finishUndo = resolve })
+          revertPending = !undone
+          return { restored: 1, rewritten: 0, removedPaths: [], gone: [], failed: undone ? [] : [{ path: 'Offen.md' }] }
+        },
+      }
+      await blockedImport(async ({ controller, calls, appEffect, blocked, release, settled }) => {
+        const label = `${trigger}, undone: ${undone}`
+        const starting = trigger === 'retry' ? controller.start() : controller.retry()
+        await blocked()
+        await (trigger === 'retry' ? controller.retry() : appEffect())
+        blockStatus = true
+        release()
+        await until(() => releaseStatus !== null, 'the finished start is in its final refresh')
+        const reverting = controller.revert()
+        if (undone) assert.equal(await reverting, true) // finishes inside that refresh
+        else await until(() => finishUndo !== null, 'the undo is still running at the handoff')
+        releaseStatus()
+        await starting
+        finishUndo?.()
+        assert.equal(await reverting, undone)
+        await appEffect()
+        await pause(40)
+        assert.equal(calls.slice(1).includes('A:explicit'), false, `${label}: the undone notes are not requested again`)
+        if (!undone) assert.equal(calls.length, 1, `${label}: nothing starts by itself after an unfinished undo`)
+        const before = calls.length
+        await controller.retry()
+        await settled(before + 1)
+        assert.deepEqual(calls.slice(before), ['A:explicit'], `${label}: a new request is served once`)
+      }, hostParts)
+    }
+  }
+})
+
+await test('harden: a synced account that was converted back during the final refresh stays so until a new request', async () => {
+  const state = { vault: 'V', account: 'A', vaultSync: true, history: true }
+  const engine = overlapEngine(state)
+  let view = { state: 'converted' }, revertFlow = false
+  engine.fanoteFormatState = async () => view
+  engine.fanoteFormatStep = async (step) => {
+    if (step === 'revert') {
+      revertFlow = true
+      return (view = { state: 'reverting', youAreLeader: true, leaseActive: true, leaseMs: 60_000 })
+    }
+    if (step === 'claim') {
+      revertFlow = false
+      return (view = { state: 'leader-leased', youAreLeader: true, leaseActive: true, leaseMs: 60_000 })
+    }
+    if (step === 'progress' || step === 'heartbeat') return view
+    if (step === 'done') {
+      if (revertFlow) {
+        revertFlow = false
+        return (view = { state: 'none', enabled: true, ready: true, revertedAt: new Date().toISOString(), blocking: [] })
+      }
+      return (view = { state: 'converted' })
+    }
+    throw new Error(`unexpected format step ${step}`)
+  }
+  let releaseImport = null, releasePolicy = null, blockPolicy = false
+  const importCalls = []
+  const importHost = {
+    pending: async () => ({ notes: 1, stamp: 'initial', unfinished: false }),
+    run: async (options) => {
+      importCalls.push(options.explicit)
+      if (importCalls.length === 1) await new Promise((resolve) => { releaseImport = resolve })
+      return retryResult()
+    },
+    removed: async () => ({ paths: [] }),
+  }
+  const importer = new OldNotesImporter()
+  importer.attach(importHost, engine, { sharedRoots: async () => [], busyAgainMs: 60_000 })
+  const conversionBatches = []
+  const host = {
+    status: async () => ({ enabled: true, backups: [], revertPending: false }),
+    setNewNotePolicy: async () => {
+      if (blockPolicy) {
+        blockPolicy = false
+        await new Promise((resolve) => { releasePolicy = resolve })
+      }
+      return {}
+    },
+    revert: async () => ({ restored: 1, rewritten: 0, failed: [], removedPaths: [], gone: [] }),
+    archives: async () => ({ paths: [] }),
+    batch: async (options) => {
+      if (options.limit === 0) return { done: 0, total: 1, empty: false, finished: false, stopped: false, converted: 0, failed: 0, pending: 1, removedPaths: [] }
+      conversionBatches.push(options.explicit)
+      return { done: 1, total: 1, empty: true, finished: true, stopped: false, converted: 1, failed: 0, pending: 0, removedPaths: [] }
+    },
+  }
+  const controller = new FanoteMigrationController()
+  const options = { importer, sharedRoots: async () => [], sweepMs: 0, stragglerDelayMs: 5, retryMs: 10 }
+  try {
+    // Forced-format main is enabled even though the controller setting is off.
+    controller.attach(host, engine, false, options)
+    await until(() => controller.getState().status?.enabled === true, 'forced-enabled attach refreshed')
+    const starting = controller.start()
+    await until(() => importCalls.length === 1 && releaseImport !== null, 'the first import is running')
+    await controller.retry() // coalesced; the running start is to hand it off
+    blockPolicy = true // slow settings/policy message during start()'s final refresh
+    releaseImport()
+    await until(() => releasePolicy !== null, 'the old start is in its final refresh')
+    const reverting = controller.revert()
+    assert.equal(await reverting, true, 'revert finishes while the older final refresh is blocked')
+    assert.equal(view.state, 'none')
+    assert.ok(view.revertedAt)
+    releasePolicy()
+    await starting
+    await pause(40)
+    assert.equal(conversionBatches.length, 0, 'the reverted notes are not re-imported by the older saved explicit handoff')
+    assert.equal(importCalls.length, 1)
+    assert.equal(controller.getState().phase, 'idle', 'automatic handoff obeys the reverted-view gate')
+    await controller.retry() // a genuinely new request after revert may be honored
+    await until(() => conversionBatches.length === 1 && !controller.running, 'the new post-revert retry finished')
+    assert.deepEqual(conversionBatches, [true])
+    assert.equal(controller.getState().phase, 'finished')
+  } finally {
+    releaseImport?.()
+    releasePolicy?.()
+    controller.attach(undefined, null)
+    importer.attach(undefined, null)
+  }
+})
+
 await test('a damaged note is named once, stays on every device, and does not stop the others', async () => {
   const { A, B } = await pair('damaged')
   loose(A)

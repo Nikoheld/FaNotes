@@ -96,14 +96,16 @@ export class FanoteMigrationController {
   private running = false
   /** One coalesced eligible maybeStart() request that met a running start and must hand off afterward. */
   private startWanted = false
-  /** Identity of an explicit wanted request; it must not leak into a different vault/account at handoff. */
-  private startWantedExplicitKey: string | null = null
   private enabled = false
   private lastFailureAt = 0
-  /** The user asked for this run (turned the flag on, "Erneut prüfen"): notes converted back or given up are included. */
-  private explicit = false
-  /** Vault/account that owns the explicit request; an old identity's request never leaks into the next one. */
-  private explicitIdentityKey: string | null = null
+  /**
+   * The user's open request (turned the flag on, "Erneut prüfen"): notes converted back or given up are included. Only
+   * retry() and userTurnedOn() set it, each to a new symbol, so that a completed start clears the request it served and
+   * never a newer one. An undo or a change of the vault/account drops it.
+   */
+  private explicit: symbol | null = null
+  /** The request that the running start serves: the one it began with, or a newer one it still took in. */
+  private explicitServed: symbol | null = null
   private recheckTimer: ReturnType<typeof setTimeout> | null = null
   private stragglerTimer: ReturnType<typeof setTimeout> | null = null
   private sweepTimer: ReturnType<typeof setTimeout> | null = null
@@ -136,7 +138,9 @@ export class FanoteMigrationController {
     return JSON.stringify([engine?.getState().vaultId ?? null, engine?.getSession()?.accountId ?? null])
   }
 
-  private resetHintIdentity() {
+  /** Drops what belongs to the vault/account until now: the user's open request and the arrival hints. */
+  private resetIdentity() {
+    this.explicit = null
     this.stragglerPending = false
     this.stragglerGeneration += 1 // an older pass must not recreate the cleared hint
     this.stragglerRetries = 0
@@ -151,11 +155,7 @@ export class FanoteMigrationController {
     const key = this.identityOf(this.engine)
     if (this.attached.key === key) return false
     this.attached = { key }
-    if (this.explicitIdentityKey !== key) {
-      this.explicit = false
-      this.explicitIdentityKey = null
-    }
-    this.resetHintIdentity()
+    this.resetIdentity()
     return true
   }
 
@@ -171,11 +171,7 @@ export class FanoteMigrationController {
     const key = this.identityOf(engine)
     if (host && this.attached?.key !== key) {
       this.attached = { key }
-      if (this.explicitIdentityKey !== key) {
-        this.explicit = false
-        this.explicitIdentityKey = null
-      }
-      this.resetHintIdentity()
+      this.resetIdentity()
     }
     this.host = host ?? null
     this.engine = engine
@@ -184,9 +180,8 @@ export class FanoteMigrationController {
     if (!this.host) {
       this.attached = null // invalidate old passes even if the same vault/account is attached again later
       this.startWanted = false
-      this.startWantedExplicitKey = null
       this.set({ phase: 'off' })
-      this.resetHintIdentity()
+      this.resetIdentity()
       this.clearSweep()
       return
     }
@@ -340,7 +335,6 @@ export class FanoteMigrationController {
     if (!this.explicit && Date.now() - this.lastFailureAt < FAILURE_PAUSE_MS) return
     if (this.running) {
       this.startWanted = true // coalesce requests; the running start hands off to this current identity in finally
-      if (this.explicit) this.startWantedExplicitKey = this.explicitIdentityKey ?? this.attached?.key ?? null
       return
     }
     const attachment = this.attached
@@ -476,7 +470,14 @@ export class FanoteMigrationController {
     return this.engine ? this.engine.whileQuiet(run) : run()
   }
 
-  private async runOptions(synced: boolean): Promise<FanoteRunOptions> {
+  /** For the running start only: takes in the user's open request, also one made since the start began. */
+  private serveExplicit() {
+    this.explicitServed = this.explicit
+    return this.explicit !== null
+  }
+
+  /** `activeStart`: for the running start, which serves the user's request; a straggler pass never does. */
+  private async runOptions(synced: boolean, activeStart = true): Promise<FanoteRunOptions> {
     // Signed in with the sync off, notes of this vault can be shared all the same.
     const exclude = this.options.sharedRoots && (synced || this.engine?.getSession()) ? await this.options.sharedRoots() : []
     if (exclude === null) throw new StopSilently('idle', SHARES_UNKNOWN_MESSAGE)
@@ -484,7 +485,7 @@ export class FanoteMigrationController {
       exclude,
       // A note bigger than the server's per-file limit stays legacy: as an archive it could never sync.
       ...(synced && this.engine ? { maxArchiveBytes: await this.engine.uploadLimitBytes() } : {}),
-      explicit: this.explicit,
+      explicit: activeStart && this.serveExplicit(),
     }
   }
 
@@ -495,7 +496,7 @@ export class FanoteMigrationController {
     this.reidentify()
     if (!host || this.running) return
     this.startWanted = false // a direct start that wins the race consumes any older wanted request
-    this.startWantedExplicitKey = null
+    this.explicitServed = this.explicit
     const attachment = this.attached
     const generation = this.stragglerGeneration
     this.running = true
@@ -512,8 +513,7 @@ export class FanoteMigrationController {
       retry = mode === 'local' ? (await this.convertLocal(host, attachment)) === true : (await this.convertSynced(host, attachment)) === true
       if (!this.attachmentCurrent(attachment)) return
       this.lastFailureAt = 0
-      this.explicit = false
-      this.explicitIdentityKey = null
+      if (this.explicit === this.explicitServed) this.explicit = null // a newer request stays open for the handoff
     } catch (error) {
       if (!this.attachmentCurrent(attachment)) return
       if (error instanceof StopSilently) {
@@ -522,13 +522,13 @@ export class FanoteMigrationController {
         return
       }
       this.lastFailureAt = Date.now()
+      // The failed request stays open, but an automatic request does not repeat it at once: only a newer one hands off.
+      if (this.explicit === this.explicitServed) this.startWanted = false
       this.set({ phase: 'error', message: error instanceof Error ? error.message : String(error) })
     } finally {
       this.running = false
       const wanted = this.startWanted
-      const explicitKey = this.startWantedExplicitKey
       this.startWanted = false
-      this.startWantedExplicitKey = null
       const identityChanged = !this.attachmentCurrent(attachment)
       if (identityChanged && (this.state.phase === 'checking' || this.state.phase === 'converting')) {
         this.set({ phase: 'idle', message: null, blocking: [], progress: null })
@@ -545,15 +545,8 @@ export class FanoteMigrationController {
       } finally {
         // Hand off through maybeStart(), never direct start(): current enablement, explicit and failure-pause checks
         // still apply. The running guard serializes actual starts and the rejection handler prevents an unhandled rejection.
-        if (wanted || identityChanged) {
-          this.reidentify()
-          // An older completion may clear its own explicit flag; restore a newer request only for the same identity.
-          if (explicitKey !== null && explicitKey === (this.attached?.key ?? null)) {
-            this.explicit = true
-            this.explicitIdentityKey = explicitKey
-          }
-          void this.maybeStart().catch(() => undefined)
-        }
+        // The handoff is explicit only if a request is open now, so one dropped during the refresh above stays dropped.
+        if (wanted || identityChanged) void this.maybeStart().catch(() => undefined)
       }
     }
   }
@@ -590,9 +583,9 @@ export class FanoteMigrationController {
   }
 
   /** The importer's complete outcome; null means that this controller has no importer and must use its own conversion. */
-  private async importOldNotes(): Promise<OldNotesOutcome | null> {
+  private async importOldNotes(activeStart = true): Promise<OldNotesOutcome | null> {
     const importer = this.options.importer
-    return importer?.available ? await importer.run(this.explicit) : null
+    return importer?.available ? await importer.run(activeStart && this.serveExplicit()) : null
   }
 
   /** Batches until the migration is finished; `afterBatch` runs between them (sync + lease renewal when synced). */
@@ -690,7 +683,7 @@ export class FanoteMigrationController {
   private async stragglers(host: FanoteConvertHostApi, activeStart = false): Promise<{ converted: number; retry: boolean }> {
     let converted = 0, retry = false, activeHandoff = false, activeSkipped: string | undefined
     try {
-      const imported = await this.importOldNotes()
+      const imported = await this.importOldNotes(activeStart)
       if (imported?.waiting === 'conversion-open') {
         // A standalone pass retains the hint. An active start attempts the handoff, but the converter can answer
         // skipped:in-progress while the old run is still open. Only a non-skipped answer completes that handoff;
@@ -698,7 +691,7 @@ export class FanoteMigrationController {
         retry = !activeStart
         activeHandoff = activeStart
       } else if (imported) return { converted, retry: importOutcomeRetry(imported) }
-      const options = await this.runOptions(this.isSynced())
+      const options = await this.runOptions(this.isSynced(), activeStart)
       const run = async () => {
         const result = unwrap(await host.stragglers(options))
         activeSkipped = result.skipped
@@ -722,6 +715,7 @@ export class FanoteMigrationController {
     const host = this.host
     if (!host || this.running) return false
     this.running = true
+    this.explicit = null // the undo replaces an older request, even if it fails
     this.clearRecheck()
     try {
       this.set({ phase: 'reverting', message: null, progress: null })
@@ -775,8 +769,7 @@ export class FanoteMigrationController {
           await this.step('done')
         } else await revertFiles()
       } else await revertFiles()
-      this.explicit = false
-      this.explicitIdentityKey = null
+      this.explicit = null // also a request made while the undo ran
       this.set({ phase: 'idle', message: null })
       return true
     } catch (error) {
@@ -810,8 +803,7 @@ export class FanoteMigrationController {
    */
   userTurnedOn() {
     this.reidentify()
-    this.explicit = true
-    this.explicitIdentityKey = this.attached?.key ?? null
+    this.explicit = Symbol('explicit')
     this.lastFailureAt = 0
   }
 
@@ -819,8 +811,7 @@ export class FanoteMigrationController {
   async retry() {
     this.reidentify()
     this.lastFailureAt = 0
-    this.explicit = true
-    this.explicitIdentityKey = this.attached?.key ?? null
+    this.explicit = Symbol('explicit')
     await this.maybeStart()
   }
 }
