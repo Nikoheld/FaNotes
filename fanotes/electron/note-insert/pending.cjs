@@ -9,15 +9,20 @@
 //   - every file is what it was to become: the step was done, only the record goes
 //   - every file is what it was or what it was to become: all of them go back
 //   - any file is something else: somebody wrote it since (an edit, a sync). Nothing is touched.
+// A vault folder that was moved or renamed in between is known by the note's own files (see `movedHere`).
 
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 
 const VERSION = 1
+/** A record of a vault that was not opened for this long goes: it could only stay for ever. */
+const KEEP_MS = 90 * 24 * 60 * 60 * 1000
 const RECORD = /^([a-f0-9-]{36})\.json$/u
 const COPY = /^([a-f0-9-]{36})\.\d+$/u
 const WORKSHEET_ID = /^[a-zA-Z0-9_-]{1,96}$/u
+/** The files a note of this name has as an archive. */
+const archiveNames = (notePath) => [notePath, notePath.replace(/\.[^./\\]+$/u, '') + '.fanote', `${notePath}.fanote`].filter((name) => name.endsWith('.fanote'))
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const isText = (value) => typeof value === 'string' && value.length > 0
 
@@ -163,6 +168,46 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
     }
   }
 
+  const exists = (target) => fsp.stat(target).then(() => true, () => false)
+  const within = (root, target) => { const relative = path.relative(root, target); return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative) ? relative : null }
+
+  /** The same folder under another spelling (a drive that ignores case). */
+  const sameFolder = async (left, right) => {
+    if (left === right) return true
+    const [a, b] = await Promise.all([left, right].map((folder) => fsp.stat(folder, { bigint: true }).catch(() => null)))
+    return Boolean(a && b && a.ino !== 0n && a.ino === b.ino && a.dev === b.dev)
+  }
+
+  /**
+   * The record with its paths in this vault, when its own vault folder was moved here; else null. As for the working
+   * copies (fanote-mount.cjs, adoptMovedWorkingCopies): the old folder must be gone while its parent is still there,
+   * so neither a copy of the vault nor one on a drive that is just not connected is taken for it. And every file of the
+   * note in the vault must be here with exactly the content the step knows, before or after.
+   */
+  const movedHere = async (record, vault) => {
+    const parent = path.dirname(record.vault)
+    if (!path.isAbsolute(record.vault) || await exists(record.vault) || parent === record.vault || !await exists(parent)) return null
+    const here = (target) => { const relative = isText(target) ? within(record.vault, target) : null; return relative === null ? target : path.join(vault, relative) }
+    let known = 0
+    for (const file of record.files) {
+      if (file.soft || within(record.vault, file.target) === null) continue
+      const now = await hashOf(here(file.target))
+      if (now !== file.before && now !== file.after) return null
+      if (now !== null) known += 1
+    }
+    // An archive is written in its working copy in the profile; the vault only holds the archive itself.
+    if (!known && !(await Promise.all(archiveNames(record.notePath).map((name) => exists(path.join(vault, name))))).some(Boolean)) return null
+    const all = (list) => (Array.isArray(list) ? list : [])
+    return {
+      ...record,
+      vault,
+      files: record.files.map((file) => ({ ...file, target: here(file.target), copy: isText(file.copy) && path.isAbsolute(file.copy) ? here(file.copy) : file.copy })),
+      still: all(record.still).map((file) => ({ ...file, target: here(file.target) })),
+      pictures: all(record.pictures).map((picture) => ({ ...picture, files: all(picture?.files).map(here), packed: all(picture?.packed).map(here) })),
+      created: all(record.created).map((file) => ({ ...file, target: here(file?.target) })),
+    }
+  }
+
   /** Puts every interrupted step of this vault right. Runs before anything of the vault is read; never throws. */
   const repair = async (vault) => {
     const results = []
@@ -180,11 +225,18 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
       if (record !== undefined) records.push({ id, record, at: Number(record?.at) || 0 })
     }
     // The newest first: what it puts back is what the one before it knows.
-    for (const { id, record } of records.sort((left, right) => right.at - left.at)) {
+    for (const { id, record: noted, at } of records.sort((left, right) => right.at - left.at)) {
+      let record = noted
       const copies = names.filter((entry) => COPY.exec(entry)?.[1] === id)
       try {
         if (!record) { await drop(id, copies); results.push({ result: 'unreadable' }); continue }
-        if (record.vault !== vault) continue
+        if (!await sameFolder(record.vault, vault)) {
+          record = await movedHere(record, vault)
+          if (!record) {
+            if (Date.now() - at > KEEP_MS) { await drop(id, copies); results.push({ result: 'expired' }) }
+            continue
+          }
+        }
         const result = await settle(record)
         await clearPictures(record, result)
         await drop(id, copies)
