@@ -898,8 +898,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    their names.
 
    **Collisions:**
-   - `X.md` and `X.pdf` both present: the `.famd` goes to the note whose prose it mirrors (otherwise to the PDF), and
-     the other note gets `X (2).fanote`.
+   - More than one of `X.md`, `X.markdown` and `X.pdf`: the `.famd` goes to the text whose prose it mirrors (an empty one
+     mirrors nothing), else to the PDF, else to `X.md`, and the others get `X (2).fanote`, `X (3).fanote`. A note that
+     is converted already does not count. The same on every device, and in the importer (11.6).
    - An existing `X.fanote`: numbered name.
 
    Each rename is recorded in `.fanotes/fanote-aliases.json` (synced): `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`.

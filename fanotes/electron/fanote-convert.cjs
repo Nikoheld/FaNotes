@@ -30,6 +30,8 @@ const {
 
 const { core } = store
 const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
+/** In the backup folder of a run: the archives it wrote, one line before and one after each (see `wroteItself`). */
+const WRITTEN_LOG = '.written.jsonl'
 /** Archives the beta.5 repair set aside (local, never synced, never restored or deleted automatically). */
 const LEFTOVERS_ROOT = `${INTERNAL}/linked-leftovers`
 const BATCH_SIZE = 50
@@ -45,13 +47,13 @@ const MAIN_EXTENSIONS = ['.md', '.markdown', '.pdf']
 
 /** Which of the notes of one name (`mains`: Markdown first, the PDF last) the `.famd` belongs to; -1 without any. */
 const companionOwnerOf = async (loc, mains, famdPath) => {
-  const markdown = mains.findIndex((main) => !/\.pdf$/iu.test(main))
-  if (mains.length > 1 && markdown >= 0) {
-    const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
-    const markdownText = await fsp.readFile(await loc.physical(mains[markdown]), 'utf8').catch(() => '')
-    if (famdMirrorsMarkdown(famdText, markdownText)) return markdown
+  if (mains.length < 2) return mains.length - 1
+  const isPdf = (main) => /\.pdf$/iu.test(main)
+  const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
+  for (const [index, main] of mains.entries()) {
+    if (!isPdf(main) && famdMirrorsMarkdown(famdText, await fsp.readFile(await loc.physical(main), 'utf8').catch(() => ''))) return index
   }
-  return mains.length - 1
+  return Math.max(0, mains.findIndex(isPdf))
 }
 
 /** Where the blank side pages of a PDF note may be. */
@@ -619,6 +621,36 @@ const createConverter = (config = {}) => {
     }
   }
 
+  /**
+   * The archives of a run are written down one by one: the journal lists every note and is saved only now and then, so a
+   * kill leaves notes that are 'planned' there although their archive is written. `done` false: about to write `sha256`.
+   */
+  const logWritten = async (root, item, line) => {
+    const handle = await fsp.open(path.join(backupDirOf(root, item.migrationId), WRITTEN_LOG), 'a', 0o600)
+    try {
+      await handle.writeFile(`${JSON.stringify({ note: item.mainPath, target: item.target, plan: item.backupSub ?? '', ...line })}\n`)
+      if (!line.done) await handle.sync()
+    } finally { await handle.close() }
+  }
+
+  /**
+   * Whether the archive at the item's name is the one this item wrote before a kill: written to the end, or byte for byte
+   * what it was about to write. An archive of anybody else that has the name is never taken for it.
+   */
+  const wroteItself = async (root, item) => {
+    const archive = await at(root, item.target, item.mainPath)
+    if (!await exists(archive)) return false
+    const text = await fsp.readFile(path.join(backupDirOf(root, item.migrationId), WRITTEN_LOG), 'utf8').catch(() => '')
+    let last = null
+    for (const row of text.split('\n')) {
+      // The last line of a killed run may be cut off.
+      let line = null
+      try { line = JSON.parse(row) } catch { continue }
+      if (line?.note === item.mainPath && line.target === item.target && line.plan === (item.backupSub ?? '')) last = line
+    }
+    return Boolean(last) && (last.done === true || await hashFileStreaming(archive) === last.sha256)
+  }
+
   /** Reads every legacy file of the item (from the vault, else from the backup) and checks the journal's hash. */
   const loadBytes = async (root, item) => {
     const bytes = new Map()
@@ -737,6 +769,7 @@ const createConverter = (config = {}) => {
     // 1. bytes of the legacy files (or of the backup for files an interrupted run already removed)
     let bytes = null
     if (item.state === 'planned') {
+      if (!item.wroteTarget && await wroteItself(root, item)) item.wroteTarget = true
       const loaded = await loadBytes(root, item)
       if (loaded.changed || (!loaded.missing && await arrivedSince(root, journal, item))) return 'replan'
       if (loaded.missing) {
@@ -797,7 +830,10 @@ const createConverter = (config = {}) => {
         const archivePath = await at(root, item.target, item.mainPath)
         await fsp.mkdir(path.dirname(archivePath), { recursive: true })
         try {
+          const hash = sha256(archiveBytes)
+          await logWritten(root, item, { sha256: hash })
           await store.writeFanoteFile(archivePath, archiveBytes, { exclusive: true, expectedEntries: entries })
+          await logWritten(root, item, { sha256: hash, done: true })
         } catch (error) {
           // Someone created the name between the check and the publish: decide again on the next pass.
           if (error?.code === 'EEXIST') return 'retry'
@@ -853,7 +889,9 @@ const createConverter = (config = {}) => {
       removedNow.add(relative)
       if (item.kind === 'story') await removeEmptyDirs(root, relative, item.mainPath)
     }
-    if (keptEdited) return 'replan'
+    // A file of the note may have been saved between the check of step 5 and the delete, by a program or a sync that
+    // takes no lock: its note comes back from the backup and is converted with it.
+    if (keptEdited || (toRemove.length && await arrivedSince(root, journal, item))) return 'replan'
     item.state = 'removed'
     delete item.error
     journal.touch()
@@ -1029,6 +1067,8 @@ const createConverter = (config = {}) => {
         await writeBackupInfo(root, journal.data.id, { finishedAt: journal.migration.finishedAt, notes: summarize(journal).total }).catch(() => {})
       }
       await journal.flush()
+      // Only a run that is still open needs it.
+      if (journal.migration.finishedAt) await fsp.rm(path.join(backupDirOf(root, journal.data.id), WRITTEN_LOG), { force: true }).catch(() => {})
       return { ...summarize(journal), converted, duplicates, deferred, stopped, empty: false, skipped: [...(prepared.skipped || []), ...skippedNow], removedPaths: [...removedNow] }
     } finally {
       running.delete(root)
@@ -1181,7 +1221,7 @@ const createConverter = (config = {}) => {
       const walk = async (dir) => {
         for (const child of await fsp.readdir(dir, { withFileTypes: true }).catch(() => [])) {
           if (child.isDirectory()) await walk(path.join(dir, child.name))
-          else if (child.isFile() && child.name !== BACKUP_INFO) { files += 1; bytes += (await fsp.stat(path.join(dir, child.name)).catch(() => ({ size: 0 }))).size }
+          else if (child.isFile() && child.name !== BACKUP_INFO && child.name !== WRITTEN_LOG) { files += 1; bytes += (await fsp.stat(path.join(dir, child.name)).catch(() => ({ size: 0 }))).size }
         }
       }
       await walk(directory)

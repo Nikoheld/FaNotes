@@ -3478,6 +3478,17 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
  * cannot revive a stale companion over a save that already landed.
  */
 async function mutateFamdCompanion(notePath, mutate) {
+  return holdingNote(companionNotePath(notePath, '.famd'), () => mutateFamdCompanionNow(notePath, mutate))
+}
+
+/**
+ * Runs a save under the lock the conversion and the importer hold on a note (`withNoteLock`), by its vault path. Without it a
+ * save could land between their last look at the files and the delete, beside the archive that is just written. The file is
+ * looked up inside: it may be an entry of that archive by then.
+ */
+const holdingNote = (relativePath, save) => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, save)
+
+async function mutateFamdCompanionNow(notePath, mutate) {
   const markdownPath = noteMarkdownSourcePath(notePath)
   const famdRelative = companionNotePath(notePath, '.famd')
   const { target } = await resolveVaultPath(famdRelative, { allowMissing: true, expected: 'file' })
@@ -6734,16 +6745,18 @@ function registerIpcHandlers() {
         const notePath = normalizeRelativePath(payload.noteRelativePath).split(path.sep).join('/')
         assertNotePath(notePath)
         const famdRelativePath = companionNotePath(notePath, '.famd')
-        const { target: famdTarget } = await resolveVaultPath(famdRelativePath, { allowMissing: true, expected: 'file' })
-        // Read the note text inside the companion queue. A snapshot taken
-        // before this slot runs is already stale once a text save lands first,
-        // and writing it back would drop that text from the only PDF copy.
-        await queueFileWrite(famdTarget, async () => {
-          const markdownPath = noteMarkdownSourcePath(notePath)
-          const noteMarkdown = (await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''
-          await writeFamdCompanion(notePath, stripFamdPayload(noteMarkdown), drawingDocument, {
-            heldQueueTarget: famdTarget,
-            ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
+        await holdingNote(famdRelativePath, async () => {
+          const { target: famdTarget } = await resolveVaultPath(famdRelativePath, { allowMissing: true, expected: 'file' })
+          // Read the note text inside the companion queue. A snapshot taken
+          // before this slot runs is already stale once a text save lands first,
+          // and writing it back would drop that text from the only PDF copy.
+          await queueFileWrite(famdTarget, async () => {
+            const markdownPath = noteMarkdownSourcePath(notePath)
+            const noteMarkdown = (await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''
+            await writeFamdCompanion(notePath, stripFamdPayload(noteMarkdown), drawingDocument, {
+              heldQueueTarget: famdTarget,
+              ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
+            })
           })
         })
       } catch (error) {
@@ -6863,16 +6876,19 @@ function registerIpcHandlers() {
     if (!parsed.payload || parsed.payload.ink?.kind !== PDF_SIDE_PAGES_KIND || !Array.isArray(parsed.payload.ink.ink)) {
       throw new Error('Die leeren PDF-Seiten sind ungültig.')
     }
-    const root = await assertCurrentVaultRoot()
-    await resolveVaultPath(notePath, { expected: 'file' })
-    const side = await pdfSideFileFor(root, notePath)
-    if (!side.archived) {
-      const segments = pdfSideSegments(notePath)
-      await ensurePdfSideDirectory(root, segments.slice(0, -1).join('/'))
-    }
-    const target = side.target
-    await queueFileWrite(target, async () => atomicWrite(target, source, { encoding: 'utf8', mode: 0o600 }))
-    return true
+    // The conversion holds the PDF while it takes its side pages along.
+    return holdingNote(notePath, async () => {
+      const root = await assertCurrentVaultRoot()
+      await resolveVaultPath(notePath, { expected: 'file' })
+      const side = await pdfSideFileFor(root, notePath)
+      if (!side.archived) {
+        const segments = pdfSideSegments(notePath)
+        await ensurePdfSideDirectory(root, segments.slice(0, -1).join('/'))
+      }
+      const target = side.target
+      await queueFileWrite(target, async () => atomicWrite(target, source, { encoding: 'utf8', mode: 0o600 }))
+      return true
+    })
   })
 
   handle(IPC.readFamdInk, async (_event, relativePath) => {
