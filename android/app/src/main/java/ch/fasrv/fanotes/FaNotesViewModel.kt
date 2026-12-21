@@ -2215,6 +2215,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val boxes = worksheetBoxes.value
         val marks = worksheetHighlights.value
         val links = noteLinks.value
+        // A box folded away in a collapsed section stays out of the print, as on screen.
+        val folded = ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds(document)
+        val textFields = noteTextFields.value.filter { it.id !in folded }
         viewModelScope.launch {
             message.value = withContext(Dispatchers.IO) {
                 runCatching {
@@ -2235,6 +2238,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             smoothing = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).smoothing.toFloat(),
                             editorTypeface = loadEditorTypeface(getApplication(), metrics.editorFontId),
                             showLineNumbers = metrics.showLineNumbers,
+                            textFields = textFields,
                         )
                     }
                     val stream = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")

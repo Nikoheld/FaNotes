@@ -17,6 +17,7 @@ import ch.fasrv.fanotes.desk.NoteLinkMark
 import ch.fasrv.fanotes.desk.PDF_PAGE_HEIGHT_PT
 import ch.fasrv.fanotes.desk.PDF_PAGE_MARGIN_PT
 import ch.fasrv.fanotes.desk.PDF_PAGE_WIDTH_PT
+import ch.fasrv.fanotes.desk.NoteTextField
 import ch.fasrv.fanotes.desk.PageFrame
 import ch.fasrv.fanotes.desk.boxOnFrame
 import ch.fasrv.fanotes.desk.worksheetCardHeightPx
@@ -28,6 +29,8 @@ import ch.fasrv.fanotes.desk.WorksheetPageSpec
 import ch.fasrv.fanotes.desk.layoutWorksheetPages
 import ch.fasrv.fanotes.desk.noteLinkAppearanceToken
 import ch.fasrv.fanotes.desk.noteLinkToSheet
+import ch.fasrv.fanotes.desk.noteTextFieldOrigin
+import ch.fasrv.fanotes.desk.noteTextFieldWidthFraction
 import ch.fasrv.fanotes.desk.pdfPageSlices
 import ch.fasrv.fanotes.desk.pdfPaperText
 import ch.fasrv.fanotes.ink.InkDocument
@@ -40,6 +43,38 @@ import kotlin.math.max
 
 private const val TEXT_PAD_X = 72f
 private const val TEXT_PAD_Y = 78f
+
+/** A text box of the sheet ready to draw: its place and layout in sheet px. */
+internal class SheetTextBox(val field: NoteTextField, val left: Float, val top: Float, val layout: NoteTextBoxPainter.BoxLayout)
+
+/** Where the text boxes of a note stand on its sheet, laid out as on screen (tables, tasks, formulas). Empty ones are left out. */
+internal fun layoutSheetTextBoxes(
+    fields: List<NoteTextField>,
+    frames: List<PageFrame>,
+    sourceWidth: Double,
+    sourceHeight: Double,
+    accent: Int,
+): List<SheetTextBox> {
+    val painter = NoteTextBoxPainter().also { it.accent = accent }
+    return fields.filter { it.text.isNotBlank() }.map { field ->
+        val (x, y) = noteTextFieldOrigin(field, frames, sourceWidth, sourceHeight)
+        val width = max(96.0, noteTextFieldWidthFraction(field, frames, sourceWidth) * sourceWidth).toFloat()
+        val layout = painter.layout(field, width, field.fontSize.toFloat().coerceAtLeast(12f), 38f, Typeface.DEFAULT, 48f)
+        SheetTextBox(field, (x * sourceWidth).toFloat(), (y * sourceHeight).toFloat(), layout)
+    }
+}
+
+/** Draws the boxes that touch the sheet between [from] and [to]; the words stay text in the PDF. */
+internal fun drawSheetTextBoxes(canvas: Canvas, boxes: List<SheetTextBox>, scale: Float, from: Double, to: Double) {
+    for (box in boxes) {
+        if (box.top > to || box.top + box.layout.height < from) continue
+        canvas.save()
+        canvas.scale(scale, scale)
+        canvas.translate(box.left + box.layout.padX, box.top + box.layout.padY)
+        box.layout.text.draw(canvas)
+        canvas.restore()
+    }
+}
 
 /**
  * Prints the open note the way the desktop does: paper, text, handwriting,
@@ -60,6 +95,8 @@ fun writeNotePdf(
     smoothing: Float = 0.68f,
     editorTypeface: Typeface = Typeface.create("sans-serif", Typeface.NORMAL),
     showLineNumbers: Boolean = false,
+    textFields: List<NoteTextField> = emptyList(),
+    accent: Int = 0xFF2A6F97.toInt(),
 ) {
     // A picture folded away in a collapsed section stays out of the print, as on screen.
     val folded = hiddenSectionPictureIds(document)
@@ -76,17 +113,22 @@ fun writeNotePdf(
     } else {
         layoutWorksheetPages(sourceWidth, pdfTextBottom(markdown, fontSizePx, lineHeight, contentWidthPx, document.originY), worksheetPages)
     }
-    val virtualHeight = max(sourceHeight, placements.maxOfOrNull { it.top + it.height + 36.0 } ?: 0.0)
-    val slices = pdfPageSlices(sourceWidth, virtualHeight)
     val contentWidth = (PDF_PAGE_WIDTH_PT - PDF_PAGE_MARGIN_PT * 2).toFloat()
     val scale = (contentWidth / sourceWidth).toFloat()
     val pageWidth = (sourceWidth * scale).toFloat()
-    val pageHeight = (virtualHeight * scale).toFloat()
     val frames = if (placements.isNotEmpty()) {
         emptyList()
     } else {
         pdfPageFrames(backdrops)
     }
+    val sheetBoxes = layoutSheetTextBoxes(textFields, frames, sourceWidth, sourceHeight, accent)
+    val virtualHeight = maxOf(
+        sourceHeight,
+        placements.maxOfOrNull { it.top + it.height + 36.0 } ?: 0.0,
+        sheetBoxes.maxOfOrNull { (it.top + it.layout.height).toDouble() } ?: 0.0,
+    )
+    val slices = pdfPageSlices(sourceWidth, virtualHeight)
+    val pageHeight = (virtualHeight * scale).toFloat()
     val paper = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
     val ruling = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -178,6 +220,7 @@ fun writeNotePdf(
                     baseline += lineHeight
                 }
             }
+            drawSheetTextBoxes(canvas, sheetBoxes, scale, slice.sourceTop, slice.sourceTop + slice.sourceHeight)
             links.forEach { link ->
                 val sheet = noteLinkToSheet(link, frames, sourceWidth, sourceHeight)
                 val x = (sheet.first * sourceWidth * scale).toFloat()
