@@ -182,7 +182,7 @@ try {
   await shot(a.page, '30-other-device-before')
   await trashOne(b.page, 'Menue')
   ok('B: context menu, the row is gone at once', await goneOn(b.page, 'Menue', 3000))
-  await b.page.locator('.file-tree__row', { hasText: 'Taste' }).first().focus()
+  await b.page.locator('.file-tree__row .file-tree__entry-button', { hasText: 'Taste' }).first().click({ modifiers: ['Control'] })
   await b.page.keyboard.press('Delete')
   await b.page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
   ok('B: Delete key, the row is gone at once', await goneOn(b.page, 'Taste', 3000))

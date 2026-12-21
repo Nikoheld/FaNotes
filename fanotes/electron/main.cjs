@@ -2530,7 +2530,7 @@ async function recordVaultRootIdentity() {
   const opened = currentVaultPath
   if (!opened) return
   const identity = await folderIdentity(opened, fsp.stat)
-  if (identity && generation === currentVaultGeneration && currentVaultPath === opened && !vaultRootIdentity) vaultRootIdentity = identity
+  if (identity && generation === currentVaultGeneration && currentVaultPath === opened) vaultRootIdentity = identity
 }
 
 /** Called by the tree listing with what it just read in a linked folder's place: the drive is there at this moment. */
@@ -2550,7 +2550,8 @@ async function rememberLinkedPlace(place, entries) {
  */
 async function entryCertainlyMissing(logical) {
   if (!currentVaultPath) return false
-  if (!vaultRootIdentity) await recordVaultRootIdentity()
+  // Only the identity taken when the vault was opened counts, never one taken now: the app writes a first note into a
+  // vault without notes, also into an empty mount point, and that folder must not pass as the vault.
   if (!vaultRootIdentity || await folderIdentity(currentVaultPath, fsp.stat) !== vaultRootIdentity) return false
   let root
   try { root = await assertCurrentVaultRoot() } catch { return false }

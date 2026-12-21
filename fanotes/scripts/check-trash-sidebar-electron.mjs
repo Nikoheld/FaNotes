@@ -149,9 +149,12 @@ try {
   ok(`context menu: the row is gone at once (${timed.ms} ms)`, timed.left && timed.ms < 3000)
   ok('context menu: still gone after the window is focused again', await staysGone('Altnotiz'))
 
+  // The first click opens the note (the editor takes the keyboard); a click on its row again leaves the keyboard there.
   await page.locator('.file-tree__row', { hasText: 'Tippen' }).first().click()
   await page.waitForSelector('.cm-content', { timeout: 30_000 }).catch(() => {})
-  await sleep(800)
+  await sleep(1200)
+  await page.locator('.file-tree__row', { hasText: 'Tippen' }).first().click()
+  await sleep(400)
   await shot(page, '22-key-before')
   await page.keyboard.press('Delete')
   const asked = await yes(page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).waitFor({ timeout: 4000 }))
@@ -164,7 +167,7 @@ try {
   }
 
   await shot(page, '24-folder-key-before')
-  await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Kiste' }).first().focus()
+  await page.locator('.file-tree__row[data-kind="folder"] .file-tree__entry-button', { hasText: 'Kiste' }).first().focus()
   await page.keyboard.press('Delete')
   timed = await confirmAndTime('Kiste')
   await shot(page, '25-folder-key-after')

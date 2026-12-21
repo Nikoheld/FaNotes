@@ -196,7 +196,7 @@ try {
   await sleep(1500)
   ok('entryMissing: nothing is missing in a vault that was empty when opened', (await missing('Top.md')) === false, fs.readdirSync(bare.vault).join(','))
   fs.mkdirSync(path.join(bare.vault, '.fanotes'), { recursive: true })
-  ok('entryMissing: ...nor after only hidden files were written there', (await missing('Top.md')) === false)
+  ok('entryMissing: ...nor after the app or another program wrote there', (await missing('Top.md')) === false)
 } catch (error) {
   ok('script ran to the end', false, error?.stack ?? error)
 } finally {
