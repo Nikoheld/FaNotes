@@ -54,6 +54,8 @@ export const installFanotePreviewRenderer = (deps: FanotePreviewDeps): (() => vo
   if (!api?.onFanotePreviewRequest || !api.fanotePreviewResult) return () => {}
   let busy = Promise.resolve()
   return api.onFanotePreviewRequest((request) => {
+    // At once, before the queue: the main process stops waiting for a request nobody took (it waits 30 s for a render).
+    void Promise.resolve(api.fanotePreviewAck?.(request.requestId)).catch(() => {})
     // One render at a time: printToPDF and the sheet export are heavy.
     busy = busy.then(async () => {
       let bytes: Uint8Array | null = null

@@ -651,6 +651,7 @@ const IPC = Object.freeze({
   fanoteArchiveWritten: 'fanotes:fanote-archive-written',
   noteLayerSaved: 'fanotes:note-layer-saved',
   fanotePreviewRequest: 'fanotes:fanote-preview-request',
+  fanotePreviewAck: 'fanotes:fanote-preview-ack',
   fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
 
@@ -2904,6 +2905,8 @@ async function packFanoteSessions(reason, budgetMs = 15_000) {
 const fanotePreviewWaiters = new Map()
 let fanotePreviewCounter = 0
 const FANOTE_PREVIEW_TIMEOUT_MS = 30_000
+/** A request the window has not acknowledged by then was not taken (no listener at that moment): no preview now. */
+const FANOTE_PREVIEW_ACK_MS = 3_000
 
 /** True when a PDF note's working copy holds no marks: no ink, text boxes, highlights, body text or side pages. */
 async function fanotePdfIsUnmarked(session) {
@@ -2944,12 +2947,17 @@ function askRendererForPreview(request) {
   fanotePreviewCounter += 1
   const requestId = fanotePreviewCounter
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    const finish = () => {
       fanotePreviewWaiters.delete(requestId)
+      clearTimeout(timer)
+      clearTimeout(ackTimer)
       resolve(null)
-    }, FANOTE_PREVIEW_TIMEOUT_MS)
+    }
+    const timer = setTimeout(finish, FANOTE_PREVIEW_TIMEOUT_MS)
+    const ackTimer = setTimeout(finish, FANOTE_PREVIEW_ACK_MS)
     timer.unref?.()
-    fanotePreviewWaiters.set(requestId, { resolve, timer })
+    ackTimer.unref?.()
+    fanotePreviewWaiters.set(requestId, { resolve, timer, ackTimer })
     mainWindow.webContents.send(IPC.fanotePreviewRequest, { requestId, ...request })
   })
 }
@@ -8960,11 +8968,18 @@ function registerIpcHandlers() {
     if (!size.width || !size.height) return null
     return { png: image.toPNG(), width: size.width, height: size.height }
   })
+  handle(IPC.fanotePreviewAck, async (_event, requestId) => {
+    const waiter = fanotePreviewWaiters.get(requestId)
+    if (!waiter) return false
+    clearTimeout(waiter.ackTimer)
+    return true
+  })
   handle(IPC.fanotePreviewResult, async (_event, requestId, bytes) => {
     const waiter = fanotePreviewWaiters.get(requestId)
     if (!waiter) return false
     fanotePreviewWaiters.delete(requestId)
     clearTimeout(waiter.timer)
+    clearTimeout(waiter.ackTimer)
     const data = bytes instanceof Uint8Array ? bytes : ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null
     // Only a PDF is accepted as a preview, and only up to the archive's own limits.
     const valid = data && data.length > 8 && data.length < 512 * 1024 * 1024 && Buffer.from(data.subarray(0, 5)).toString('latin1') === '%PDF-'
