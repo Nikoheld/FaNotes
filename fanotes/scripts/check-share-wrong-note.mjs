@@ -526,6 +526,29 @@ try {
     ok('alias whose archive is gone, old record: nothing is sent', isSafe(await shown(id)), await shown(id))
   })
 
+  await scene('plain alias', async () => {
+    // Every conversion writes `X.md -> X.fanote`. On another device (no journal) with a record that remembers no archive: the
+    // note itself goes on, a later note that got the name X.fanote does not.
+    for (const [what, later] of [['the converted note', null], ['a later note of that name', SECRET]]) {
+      const vault = new Vault()
+      const app = new App(vault)
+      await vault.put('Bio/X.md', SHARED)
+      const id = await app.shareLive('Bio/X.md')
+      app.forget(id)
+      await vault.convert()
+      const aliases = JSON.parse(await fsp.readFile(vault.abs('.fanotes/fanote-aliases.json'), 'utf8').catch(() => '{"aliases":{}}')).aliases
+      ok(`plain alias, ${what}: the conversion wrote it`, aliases['Bio/X.md'] === 'Bio/X.fanote', JSON.stringify(aliases))
+      await fsp.rm(vault.abs('.fanotes/fanote-migration.json'))
+      if (later) {
+        await fsp.rm(vault.abs('Bio/X.fanote'))
+        await vault.create('Bio/X.fanote', later, NATIVE)
+      } else await vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
+      await app.save()
+      if (later) ok('plain alias, a later note of that name: it is not sent', isSafe(await shown(id)) && Boolean(app.record(id).paused), await shown(id))
+      else ok('plain alias, the converted note: goes on', (await shown(id)).includes('Ribosom') && !app.record(id).paused, await shown(id))
+    }
+  })
+
   await scene('two claims', async () => {
     // Two notes had the old name "X.md" and both were renamed by the converter: the alias stays with the first.
     const vault = new Vault()
@@ -663,12 +686,12 @@ try {
     // Deleted outside the app, then another note of that name.
     await fsp.rm(anna.vault.abs('Bio/X.md'))
     await sync(id)
-    if (shareSource) ok('person, deleted: the share says so', problem(id).startsWith('Pausiert'), problem(id))
+    if (shareSource) ok('person, deleted: the share says so', problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
     await anna.vault.put('Bio/X.md', SECRET, 3)
     await sync(id)
     ok('person, deleted and a new note of that name: nothing of it is sent', isSafe(await got(id)) && (await got(id)).includes('Ribosom'), await got(id))
     ok('person, deleted and a new note of that name: no live session', !anna.shares.liveInfoFor('Bio/X.md'))
-    if (shareSource) ok('person, deleted and a new note of that name: the share says so', problem(id).startsWith('Pausiert'), problem(id))
+    if (shareSource) ok('person, deleted and a new note of that name: the share says so', problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
     await anna.vault.put('Bio/X.md', `${SHARED}Ribosom\n`, 2)
     await sync(id)
     await anna.vault.put('Bio/X.md', `${SHARED}Ribosom\nZellwand\n`, 1)
@@ -721,7 +744,7 @@ try {
     await sync(id)
     ok('person, another archive of that name: nothing of it is sent', isSafe(await got(id)) && (await got(id)).includes('Golgi'), await got(id))
     ok('person, another archive of that name: no live session', !anna.shares.liveInfoFor('Bio/X.md'))
-    if (shareSource) ok('person, another archive of that name: the share says so', problem(id).startsWith('Pausiert'), problem(id))
+    if (shareSource) ok('person, another archive of that name: the share says so', problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
     end()
   })
 

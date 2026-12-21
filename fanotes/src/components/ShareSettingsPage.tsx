@@ -6,8 +6,10 @@ import { removeStoppedShare, shareAgeLabel, shareItemLabel, shareModeHint } from
 import { sharePauseLabel } from '../lib/sync/shareSource'
 import { fetchedEditorNames } from '../lib/sync/shareEdit'
 import {
+  currentShareVaultId,
   listRecentShares,
   readShare,
+  shareInVault,
   stopShare as shareStopControl,
   type ShareDirectory,
   type ShareMode,
@@ -51,8 +53,14 @@ export function ShareSettingsPage({
 }) {
   const shares = listRecentShares(directory)
   useSyncExternalStore(publicShareLive.subscribe, publicShareLive.getState, publicShareLive.getState)
+  const [vaultId, setVaultId] = useState<string | null>(null)
+  useEffect(() => { void currentShareVaultId().then(setVaultId, () => {}) }, [])
   /** Why a running link sends nothing right now (an editable one keeps that with its live binding). */
-  const pausedOf = (item: (typeof shares)[number]) => (item.stopped ? null : item.mode === 'edit' ? publicShareLive.pausedFor(item.id) : item.paused ?? null)
+  const pausedOf = (item: (typeof shares)[number]) => {
+    if (item.stopped || item.mode === 'copy') return null
+    if (!shareInVault(item, vaultId) && !(item.mode === 'edit' && publicShareLive.hasShare(item.id))) return 'vault' as const
+    return item.mode === 'edit' ? publicShareLive.pausedFor(item.id) : item.paused ?? null
+  }
   // One link copied at a time shows "Kopiert"; a stop needs a second click within a few seconds (it cannot be undone).
   const [copiedId, setCopiedId] = useState('')
   const [confirmStopId, setConfirmStopId] = useState('')

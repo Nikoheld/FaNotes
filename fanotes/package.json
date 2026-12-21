@@ -79,6 +79,7 @@
     "check:fanote-readers": "node scripts/check-fanote-readers.mjs",
     "check:fanote-convert-app": "node scripts/check-fanote-convert-app.mjs",
     "check:fanote-migration": "node scripts/check-fanote-migration.mjs",
+    "check:fanote-aliases": "node scripts/check-fanote-aliases.mjs",
     "check:fanote-import": "node scripts/check-fanote-import.mjs && node scripts/check-fanote-companion.mjs && node scripts/check-fanote-import-two-devices.mjs",
     "check:fanote-save-waits-app": "node scripts/check-fanote-save-waits-app.mjs",
     "check:fanote-typed-ink-app": "node scripts/check-fanote-typed-ink-app.mjs",

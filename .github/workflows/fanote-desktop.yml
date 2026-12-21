@@ -66,6 +66,8 @@ jobs:
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)
         run: node scripts/check-fanote-import.mjs
+      - name: List of the old note names (before the old file goes, kill points, damaged list, two devices)
+        run: node scripts/check-fanote-aliases.mjs
       - name: Handwriting of typed notes (found in the archive, loose files of earlier versions go in, a kill at every point)
         run: node scripts/check-fanote-companion.mjs
       - name: Importer with sync (two devices in every order, an account that is not ready stays untouched)

@@ -154,13 +154,17 @@ export const chosenShareSource = async (path: string, archive: string | undefine
   return { vaultId: answer.vaultId, source: archive ? { archive, created: answer.created ?? '' } : { file: true, ...(answer.rival !== undefined ? { beside: answer.rival } : {}) } }
 }
 
-/** The line a share that stands still shows (German; translated through en.json). */
-export const sharePauseLabel = (why: SharePause): string => (
+/**
+ * The line a share that stands still shows (German; translated through en.json), in the words of the tablet app. `vault`: the
+ * share belongs to a vault that is not open, so nothing here can update it.
+ */
+export const sharePauseLabel = (why: SharePause | 'vault'): string => (
+  why === 'vault' ? 'Wird nicht aktualisiert: gehört nicht zum geöffneten Vault.' :
   why === 'missing'
-    ? 'Pausiert: nicht mehr gefunden. Der letzte Stand bleibt geteilt.'
+    ? 'Wird nicht aktualisiert: nicht mehr gefunden. Der letzte Stand bleibt geteilt.'
     : why === 'unreadable'
-      ? 'Pausiert: gerade nicht lesbar. Der letzte Stand bleibt geteilt.'
-      : 'Pausiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'
+      ? 'Wird nicht aktualisiert: gerade nicht lesbar. Der letzte Stand bleibt geteilt.'
+      : 'Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'
 )
 
 const isAt = (path: string, place: string) => path === place || path.startsWith(`${place}/`)

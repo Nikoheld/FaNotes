@@ -24,6 +24,7 @@ const os = require('node:os')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
+const { ALIASES_PATH, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 const { planCompanion } = require('./fanote-companion.cjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
 
@@ -31,7 +32,6 @@ const { core } = store
 const INTERNAL = '.fanotes'
 /** The journal of the conversion (fanote-convert.cjs). The importer reads it and adds its finished imports (undo). */
 const JOURNAL_PATH = `${INTERNAL}/fanote-migration.json`
-const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
 const BACKUP_ROOT = `${INTERNAL}/legacy-backup`
 const BACKUP_INFO = '.backup-info.json'
 /** Received shares. Shares stay in the legacy format in v1 (docs/FANOTE_FORMAT.md 9): never converted. */
@@ -1338,6 +1338,7 @@ const createImporter = (config = {}) => {
         const got = back.entries.get(file.entry)
         if (!got || (target.name ? sha256(got) !== file.sha : !sameEntry(file.entry, file.bytes, got))) throw errorOf('verify-failed', `${item.target}: ${file.entry} differs from ${file.path}`)
       }
+      if (!isConflictCopy(item)) await claimAlias(ctx.root, ctx.journal?.items ?? [], item, cfg.log)
       await appendLog(ctx.root, ctx.id, item)
       logged = true
       const outcome = await removeOriginals(ctx, item, noteFiles)
@@ -1377,6 +1378,7 @@ const createImporter = (config = {}) => {
       if (ours && await moveExclusive(written.file, aside).then((how) => how === 'moved', () => false)) {
         store.forgetPeek(written.file)
         forgetArchive(ctx, item.target)
+        await dropAliases(ctx.root, [item], cfg.log)
         let unchanged = true
         for (const [relative, sha] of Object.entries(item.legacy)) if (await hashFileStreaming(await ctx.loc.physical(relative, item.mainPath)).catch(() => null) !== sha) unchanged = false
         if (unchanged) await fsp.unlink(aside).catch(() => {})

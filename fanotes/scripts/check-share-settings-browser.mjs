@@ -1,4 +1,5 @@
-// Browser check of the share settings page: the list of editors is fetched once, not on every re-render of the parent.
+// Browser check of the share settings page: the list of editors is fetched once, not on every re-render of the parent, and a
+// link that is not updated any more says so.
 // Usage: node scripts/check-share-settings-browser.mjs   Env: FANOTES_PLAYWRIGHT, FANOTES_CHROMIUM, FANOTES_CHECK_PORT.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
@@ -26,6 +27,8 @@ try {
   const after = await page.evaluate(() => window.__requests)
   // StrictMode may run the first effect twice; re-rendering the parent must add nothing.
   assert.ok(after <= first, `re-rendering the parent refetched the shares: ${first} -> ${after} requests`)
+  const lines = await page.locator('[data-share-paused]').evaluateAll((nodes) => nodes.map((node) => `${node.parentElement.querySelector('b').textContent}: ${node.textContent}`))
+  assert.deepEqual(lines.sort(), ['Anderswo: Wird nicht aktualisiert: gehört nicht zum geöffneten Vault.', 'Verschwunden: Wird nicht aktualisiert: nicht mehr gefunden. Der letzte Stand bleibt geteilt.'])
   assert.deepEqual(errors, [])
   console.log('share-settings-browser: ok')
 } finally {

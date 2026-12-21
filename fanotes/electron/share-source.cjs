@@ -110,7 +110,9 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
 
     const aliases = await readInternal(root, ALIASES_FILE)
     const alias = aliases?.aliases && Object.prototype.hasOwnProperty.call(aliases.aliases, logical) ? aliases.aliases[logical] : undefined
-    if (alias !== undefined) {
+    // `X.md` -> `X.fanote` (every conversion writes it) says no more than the name does: X.fanote may be a later note, after
+    // the converted one was renamed or deleted. The journal or the text on the server has to prove it, as without an alias.
+    if (alias !== undefined && alias !== candidate.archive) {
       // An alias names an archive beside the old file. One that is gone or something else is no licence to take X.fanote.
       const beside = typeof alias === 'string' && layout.isFanotePath(alias) && layout.splitPath(alias).dir === layout.splitPath(candidate.archive).dir
       const found = beside ? await openArchive(alias) : null

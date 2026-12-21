@@ -84,7 +84,7 @@ try {
   await typeElsewhere(' vier')
   ok('another note took the name: nothing of it was ever on the page', seen.every((text) => !text.includes('GEHEIM')) && (await look()).includes('Skalarprodukt'), inVault().join())
   const line = await pausedLine()
-  ok('the settings say that the share is paused', line.startsWith('Pausiert'), line)
+  ok('the settings say that the share is paused', line.startsWith('Wird nicht aktualisiert'), line)
 
   // The shared note comes back under its name.
   fs.renameSync(at('X.fanote'), at('Tagebuch.fanote'))

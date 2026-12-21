@@ -11,7 +11,7 @@
 //
 // Files (all local, never synced, except the alias map):
 //   .fanotes/fanote-migration.json        journal (this device only)
-//   .fanotes/fanote-aliases.json          { v: 1, aliases } renamed collisions (synced)
+//   .fanotes/fanote-aliases.json          { v: 1, aliases } old path -> archive (synced; fanote-aliases.cjs)
 //   .fanotes/legacy-backup/<id>/<path>    every legacy file that was removed or moved into an archive
 
 const crypto = require('node:crypto')
@@ -20,6 +20,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
+const { ALIASES_PATH, catchUp, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, SHARED_INBOX,
@@ -29,7 +30,6 @@ const {
 } = require('./fanote-import.cjs')
 
 const { core } = store
-const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
 /** In the backup folder of a run: the archives it wrote, one line before and one after each (see `wroteItself`). */
 const WRITTEN_LOG = '.written.jsonl'
 /** Archives the beta.5 repair set aside (local, never synced, never restored or deleted automatically). */
@@ -272,27 +272,6 @@ const createConverter = (config = {}) => {
 
   const migrationOpen = (journal) => Boolean(journal) && !journal.migration.finishedAt && !journal.migration.revertedAt
 
-  // Aliases ----------------------------------------------------------------------------------------------------------
-
-  const readAliases = async (root) => {
-    const data = await readJson(abs(root, ALIASES_PATH))
-    return data && data.v === 1 && data.aliases && typeof data.aliases === 'object' ? data : { v: 1, aliases: {} }
-  }
-
-  /**
-   * An alias stays with the note that had the old name first (links and uploads follow it). `own`: what this note's own alias
-   * was so far; only that one is replaced, or removed (`to` null).
-   */
-  const setAlias = async (root, from, to, own) => {
-    const data = await readAliases(root)
-    const current = Object.prototype.hasOwnProperty.call(data.aliases, from) ? data.aliases[from] : undefined
-    if (current === (to ?? undefined) || (current !== undefined && current !== own)) return
-    if (to === null) delete data.aliases[from]
-    else data.aliases[from] = to
-    const sorted = Object.fromEntries(Object.entries(data.aliases).sort(([a], [b]) => (a < b ? -1 : 1)))
-    await writeJsonAtomic(abs(root, ALIASES_PATH), { v: 1, aliases: sorted })
-  }
-
   // Backup -----------------------------------------------------------------------------------------------------------
 
   const backupDirOf = (root, id) => abs(root, `${BACKUP_ROOT}/${id}`)
@@ -416,7 +395,6 @@ const createConverter = (config = {}) => {
       const planned = items.some((other) => fold(other.target) === fold(item.target))
       if (planned) {
         item.target = freeNumberedName(item.desired, taken, items)
-        item.alias = true
       }
       items.push(item)
     }
@@ -522,9 +500,6 @@ const createConverter = (config = {}) => {
     const fresh = journal || new Journal(root, data)
     await fresh.flush()
     await writeBackupInfo(root, migrationId, { createdAt: data.startedAt, device: cfg.deviceName, mode: data.migrations[migrationId].mode, notes: items.length })
-    for (const item of items) {
-      if (item.alias) await setAlias(root, item.mainPath, item.target)
-    }
     return { journal: fresh, resumed: false, skipped, created: true }
   }
 
@@ -709,6 +684,21 @@ const createConverter = (config = {}) => {
     return Boolean(holder.kind) && !holder.error && !layout.candidateMatches(candidate, holder.kind, holder.legacyExtension)
   }
 
+  const mayHaveOldName = async (root, journal, item) => item.target === item.desired || item.naming === 'numbered' || nameIsUnclaimed(root, journal, item)
+
+  /** Notes of earlier versions, which wrote an alias for numbered names only. */
+  const catchUpAliases = async (root, journal) => {
+    const loc = await locatorFor(root)
+    const changed = await catchUp(root, journal.items, {
+      peek: async (item) => (loc.offlineUnder(item.mainPath) ? null : store.peekFanote(await at(root, item.target, item.mainPath))),
+      mayHave: async (item) => (item.naming === 'import' ? !isConflictCopy(item) : mayHaveOldName(root, journal, item)),
+      log: cfg.log,
+    })
+    if (!changed) return
+    journal.touch()
+    await journal.flush()
+  }
+
   const renderFamilyPreview = async (root, item, entries) => {
     if (!cfg.renderPreview) return null
     const family = { kind: item.kind, title: path.basename(item.target, layout.FANOTE_EXTENSION), logicalPath: item.mainPath, target: item.target, entries, root }
@@ -823,11 +813,9 @@ const createConverter = (config = {}) => {
       }
       const resolved = await resolveTarget(root, journal, item)
       if (resolved.target !== item.target) {
-        const planned = item.target
         item.target = resolved.target
-        item.alias = item.naming === 'numbered' || await nameIsUnclaimed(root, journal, item)
+        delete item.alias
         await journal.flush()
-        if (item.alias) await setAlias(root, item.mainPath, item.target, planned)
       }
       // An archive that already holds exactly these bytes: this legacy file is a leftover (a copy that came back), not
       // a note that was converted now.
@@ -905,6 +893,7 @@ const createConverter = (config = {}) => {
       toRemove.push(relative)
     }
     if (renamedBackup) await journal.flush()
+    if (await mayHaveOldName(root, journal, item)) await claimAlias(root, journal.items, item, cfg.log)
     let keptEdited = false
     for (const relative of toRemove) {
       const file = await at(root, relative, item.mainPath)
@@ -936,6 +925,7 @@ const createConverter = (config = {}) => {
       if (item.wroteTarget && await exists(written)) {
         if (await entriesMatch(written, item)) {
           await moveAside(root, item.migrationId, item.target)
+          await dropAliases(root, [item], cfg.log)
           removedNow.add(item.target)
         } else kept.add(item.mainPath)
       }
@@ -948,10 +938,7 @@ const createConverter = (config = {}) => {
     const backupSub = `found-${crypto.randomBytes(6).toString('hex')}`
     for (const item of fresh) item.backupSub = backupSub
     const useNaming = (item) => (kept.has(item.mainPath) || journal.migration.mode === 'straggler' ? 'konflikt' : 'numbered')
-    for (const item of fresh) {
-      item.naming = useNaming(item)
-      if (item.alias) await setAlias(root, item.mainPath, item.target)
-    }
+    for (const item of fresh) item.naming = useNaming(item)
     journal.items.push(...fresh)
     if (replans.length) await journal.flush()
     journal.migration.notes = journal.items.filter((item) => item.migrationId === journal.data.id && item.state !== 'superseded').length
@@ -1000,6 +987,7 @@ const createConverter = (config = {}) => {
       try {
         if (await entriesMatch(written, item)) {
           await moveAside(root, item.migrationId, item.target)
+          await dropAliases(root, [item], cfg.log)
           removedNow.add(item.target)
         }
       } catch { /* the archive stays; the legacy files stay too */ }
@@ -1024,6 +1012,7 @@ const createConverter = (config = {}) => {
     try {
       await repairQuietly(root)
       const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
+      if (prepared.journal) await catchUpAliases(root, prepared.journal)
       if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [] }
       const { journal } = prepared
       const every = Math.max(cfg.journalEvery, Math.ceil(journal.items.length / 250))
@@ -1474,7 +1463,6 @@ const createConverter = (config = {}) => {
           else result.rewritten += 1
           if (outcome.removed) result.removedPaths.push(outcome.removed)
           journal.touch()
-          if (item.alias) await setAlias(root, item.mainPath, null, item.target)
         }
         handled += 1
         await journal.maybeFlush(every)
@@ -1489,6 +1477,7 @@ const createConverter = (config = {}) => {
           await writeBackupInfo(root, id, { revertedAt: migration.revertedAt }).catch(() => {})
         }
       }
+      await dropAliases(root, journal.items.filter((item) => item.state === 'reverted'), cfg.log)
       await journal.flush()
       // The whole account (`allArchives`, not one backup): what the journal does not cover goes back too (review 2,
       // H2), since an archive left in a synced vault waits unsynced once the account is back in the old format. A

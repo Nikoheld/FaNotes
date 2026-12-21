@@ -148,8 +148,10 @@ read its contents through the format core.
   - `.fanote` goes first in the extension order.
   - A link or path with a legacy extension (`Zelle.md`, `Doc.pdf#page=3`) falls back to the `.fanote` with the same
     stem when the legacy file is gone.
-  - The few notes renamed by the migration (name collisions) are found through `.fanotes/fanote-aliases.json`.
-    An alias stays with the note that had the old name first.
+  - `.fanotes/fanote-aliases.json` says where each converted or imported note went, also when only the ending changed: the
+    tablet's live links follow nothing else. The few renamed ones (name collisions) are found through it alone.
+    An alias stays with the note that had the old name first. A note named `X (Konflikt …)` because `X.fanote` is
+    another text gets none.
   - Links in other notes are **not** rewritten. That would touch every note on every device and multiply conflicts.
 
 ### 2.4 Sync (desktop TS `src/lib/sync/engine.ts`, Kotlin `android/core/.../sync/SyncEngine.kt`, server `fanotes-site/sync-api.mjs`)
@@ -199,9 +201,10 @@ read its contents through the format core.
   removes the friend's copy. See decision 0.5.
 - **Which note an upload sends** (`src/lib/sync/shareSource.ts`, `electron/share-source.cjs`): every upload that happens
   by itself goes through one gate. It sends the exact file, a valid alias of it, or the archive the share remembers
-  (path and manifest `created`), never a note that merely has the name. When that does not decide, only the text the
-  server already has can prove the note. Otherwise nothing is sent, the server keeps the last version, and the share
-  says that it is paused. Exports and AI actions still take the note the tree shows.
+  (path and manifest `created`), never a note that merely has the name. An alias `X.md` → `X.fanote` says no more than
+  the name does (`X.fanote` can be a later note), so the desktop does not take it for proof. When nothing decides, only
+  the text the server already has can prove the note. Otherwise nothing is sent, the server keeps the last version, and
+  the share says "Wird nicht aktualisiert". Exports and AI actions still take the note the tree shows.
 - **Live editing** (Yjs, `live-relay.mjs`, `share-live.mjs`, `collab/`) works on the text, ink and fields, not on
   files. The persistence hooks (`readFile`/`writeFile`, `sharedNotePage.ts` `readPage`/`writePage`) then write
   through the working copy (7.1).
@@ -926,7 +929,11 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      PDF's. The conversion, the importer and the tablet have the same rule; the tablet does not look into `X.fanote` yet.
    - An existing `X.fanote`: numbered name.
 
-   Each rename is recorded in `.fanotes/fanote-aliases.json` (synced): `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`.
+   Each note is recorded in `.fanotes/fanote-aliases.json` (synced, merged per old path):
+   `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`. The entry is written and flushed right before the
+   note's old files go (`electron/fanote-aliases.cjs`). A list that cannot be read is never written over: the note is
+   converted all the same, and the next run adds the entry from the journal. That run also adds the entries of notes
+   converted by versions that recorded renamed notes only.
 3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
    `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
    A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.
@@ -963,8 +970,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    the legacy paths. The leader renews
    its lease. If the lease runs out (the leader crashed or went offline), another capable device may take over and
    continues idempotently: an existing `X.fanote` whose entries match the legacy bytes is accepted as written.
-7. **Metadata.** Nothing is re-keyed: path-keyed records use logical paths (2.7), which the conversion keeps. Only
-   collision renames are added to `.fanotes/fanote-aliases.json`. Then a last sync cycle and
+7. **Metadata.** Nothing is re-keyed: path-keyed records use logical paths (2.7), which the conversion keeps. The
+   old paths are in `.fanotes/fanote-aliases.json`. Then a last sync cycle and
    `POST /formats/fanote/done` (→ `converted`). After the claim every full sync cycle also requires `formatHeld = 0`
    (8.8), so `done` never passes while an archive or a legacy delete waits.
 8. **New notes** (review 2) are `.fanote` only with the flag on and once the state is `converted`, or in a vault that
