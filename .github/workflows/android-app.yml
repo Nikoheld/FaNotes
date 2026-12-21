@@ -5,8 +5,8 @@ name: Android app
 #   the merge fixtures, en.json, App.tsx, DrawingBoard.tsx, and the real sync server and desktop sync engine for
 #   CrossClientSyncTest, which needs fanotes/node_modules). Kanti+ (android-companion.yml) does not run them again.
 # - build: only when the tablet app can be affected (the paths in the "changes" job): both builds (the GitHub
-#   sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks, the versionCode unit test,
-#   the PDF scrolling guard (app: PdfPageStoreTest) and the app's start-up and save tests (ViewModelStartupTest).
+#   sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks, the versionCode unit test
+#   and all of the app's unit tests.
 # Release signing and publishing only happen in release-build.yml and release.yml.
 on:
   pull_request:
@@ -229,7 +229,7 @@ jobs:
         run: |
           if version="$(node fanotes/scripts/next-beta-version.mjs)"; then node fanotes/scripts/set-version.mjs --version "$version" --notes x
           else echo "::warning::The next beta version is unknown; building as the current one."; fi
-      - name: App start-up and PDF page store tests, GitHub APK and Play bundle (release, unsigned)
+      - name: All app tests, GitHub APK and Play bundle (release, unsigned)
         working-directory: android
         env:
           # lintVital needs its own tool download, which Maven Central refuses (429) to uncached pull request runners.
@@ -244,8 +244,8 @@ jobs:
           version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
           # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
           for attempt in 1 2 3 4; do
-            # The core tests run in the core job.
-            if ./gradlew :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' --tests 'ch.fasrv.fanotes.ViewModelStartupTest' --tests 'ch.fasrv.fanotes.AccountStatsViewModelTest' --tests 'ch.fasrv.fanotes.FanoteTabletTest' --tests 'ch.fasrv.fanotes.AreaPictureTest' --tests 'ch.fasrv.fanotes.AiActionsControllerTest' --tests 'ch.fasrv.fanotes.NoteInsertTabletTest' :app:assembleGithubRelease :app:bundlePlayRelease "${skip[@]}" -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            # The core tests run in the core job. The app's run without a filter: a list by hand misses new test classes.
+            if ./gradlew :app:testGithubDebugUnitTest :app:assembleGithubRelease :app:bundlePlayRelease "${skip[@]}" -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
             if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
             echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
             sleep $((attempt * 90))
