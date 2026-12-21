@@ -46,8 +46,9 @@ const simulate = (seed, rules) => {
   let clock = START
   let typed = 0
   const all = new Set()
-  /** Typed text that somebody deleted on purpose, or that lost the same place to a newer edit. */
-  const gone = new Set()
+  /** Typed text that a later edit deleted, and typed text that lost the same place to a newer edit. */
+  const deleted = new Set()
+  const overwritten = new Set()
   const copies = []
   const tick = () => { clock += Math.floor(roll() * 1500) + 1; return clock }
   /** What the rule gives up: both sides changed the same text and it was not joined. */
@@ -57,7 +58,7 @@ const simulate = (seed, rules) => {
       if (l === undefined || r === undefined || m === undefined || l === before.text || r === before.text || l === r) continue
       if (now.mergeNoteTextFieldTexts(before.text, l, r) !== null) continue
       const kept = new Set(tokensOf(m))
-      for (const token of [...tokensOf(l), ...tokensOf(r)]) if (!kept.has(token)) gone.add(token)
+      for (const token of [...tokensOf(l), ...tokensOf(r)]) if (!kept.has(token)) overwritten.add(token)
     }
   }
   const first = { fields: [{ id: 'a', page: 1, x: 0.1, y: 0.1, width: 0.3, text: TEXT, fontSize: 16, updatedAt: START - HOUR }, { id: 'b', page: 1, x: 0.5, y: 0.5, width: 0.3, text: 'Zweiter Kasten\nmit zwei Zeilen', fontSize: 16, updatedAt: START - HOUR }], tombstones: [] }
@@ -123,11 +124,11 @@ const simulate = (seed, rules) => {
     } else if (kind < 0.95) Object.assign(patch, pick([{ x: Math.round(roll() * 700) / 1000 }, { width: 0.4 }, { color: '#c62f4a' }, { fontSize: 20 }]))
     else {
       // Deleted here: what was typed into it goes too, except by who had not seen it deleted.
-      for (const mark of tokensOf(text)) gone.add(mark)
+      for (const mark of tokensOf(text)) deleted.add(mark)
       window.live = window.live.filter((entry) => entry !== box)
       return
     }
-    if (patch.text !== undefined) { const kept = new Set(tokensOf(patch.text)); for (const mark of tokensOf(text)) if (!kept.has(mark)) gone.add(mark) }
+    if (patch.text !== undefined) { const kept = new Set(tokensOf(patch.text)); for (const mark of tokensOf(text)) if (!kept.has(mark)) deleted.add(mark) }
     window.live = window.live.map((entry) => (entry === box ? { ...box, ...patch, ...(roll() < 0.8 ? { updatedAt: time(device) } : {}) } : entry))
   }
   for (let step = 0; step < 30; step += 1) {
@@ -162,20 +163,30 @@ const simulate = (seed, rules) => {
     const marks = tokensOf(text)
     assert.equal(new Set(marks).size, marks.length, `run ${seed}: typed once, there twice: ${JSON.stringify(text)}`)
   }
-  const there = new Set(kept.flatMap(tokensOf))
-  const lost = [...all].filter((mark) => !there.has(mark) && !gone.has(mark))
-  return { rounds, lost, missing: [...all].filter((mark) => !there.has(mark)).length, typed: all.size, copies: copies.length }
+  const inNote = new Set(last.flatMap((box) => tokensOf(box.text)))
+  const inCopy = new Set(kept.flatMap(tokensOf))
+  const result = { rounds, typed: all.size, copies: copies.length, note: 0, copy: 0, deleted: 0, overwritten: 0, lost: [] }
+  for (const mark of all) {
+    if (inNote.has(mark)) result.note += 1
+    else if (inCopy.has(mark)) result.copy += 1
+    else if (deleted.has(mark)) result.deleted += 1
+    else if (overwritten.has(mark)) result.overwritten += 1
+    else result.lost.push(mark)
+  }
+  return result
 }
 
 const series = (label, rulesOf, oldRule = false) => {
-  const total = { rounds: 0, missing: 0, typed: 0, copies: 0 }
+  const total = { rounds: 0, typed: 0, note: 0, copy: 0, deleted: 0, overwritten: 0, lost: 0 }
   for (let seed = 1; seed <= RUNS; seed += 1) {
     const result = simulate(seed, rulesOf(seed))
     if (!oldRule) assert.deepEqual(result.lost, [], `${label}, run ${seed}: typed text is gone though nobody deleted or overwrote it`)
     total.rounds = Math.max(total.rounds, result.rounds)
-    for (const key of ['missing', 'typed', 'copies']) total[key] += result[key]
+    for (const key of ['typed', 'note', 'copy', 'deleted', 'overwritten']) total[key] += result[key]
+    total.lost += result.lost.length
   }
-  console.log(`ok  ${label}: ${RUNS} runs, at rest after at most ${total.rounds} rounds, ${total.typed} inputs, ${total.missing} of them deleted or overwritten, ${total.copies} conflict copies`)
+  assert.equal(total.note + total.copy + total.deleted + total.overwritten + total.lost, total.typed)
+  console.log(`ok  ${label}: ${RUNS} runs, at rest after at most ${total.rounds} rounds. ${total.typed} inputs: ${total.note} in the note, ${total.copy} only in a conflict copy, ${total.deleted} deleted by a later edit, ${total.overwritten} at a place both sides changed (newer edit won), ${total.lost} gone without a reason`)
   return total
 }
 
@@ -208,8 +219,8 @@ try {
   const fresh = series('all devices with this version', (seed) => Array.from({ length: devices(seed) }, () => now))
   const before = series('all devices with the old rule', (seed) => Array.from({ length: devices(seed) }, () => old), true)
   const mixed = series('one device with this version beside the old rule', (seed) => Array.from({ length: devices(seed) }, (_, index) => (index ? old : now)), true)
-  assert.ok(fresh.missing < before.missing, 'less is overwritten than with the old rule')
-  assert.ok(mixed.missing <= before.missing, 'an old device beside a new one loses no more than two old ones')
+  assert.ok(fresh.overwritten < before.overwritten, 'less is overwritten than with the old rule')
+  assert.ok(mixed.overwritten + mixed.lost <= before.overwritten + before.lost, 'an old device beside a new one loses no more than two old ones')
 } finally { await vite.close() }
 console.log('note text field convergence: ok')
 process.exit(0)
