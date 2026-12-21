@@ -39,27 +39,58 @@ fun legacySafSyncStateFile(stateDir: File, treeUri: String): File = syncStateFil
 
 /**
  * Takes the sync state the first session of a chosen folder left under the old name over to the right one, only when
- * none exists under the right name (that one is newer: it is what every later start used).
+ * none exists under the right name (that one is newer: it is what every later start used). [exists] tells whether a
+ * path is in the vault now.
  *
- * Only what cannot do harm is taken: the account, the last-synced base of every file (so a file both sides hold is
- * merged, not copied twice) and the conflict list. NOT taken: the pending deletes and renames (a delete written down
- * in an old session could hit a note the user has brought back since), the cursor (it starts at 0 so every remote
- * entry is looked at again, nothing skipped stays skipped), pending uploads, skipped/too-large lists and every other
- * field. A damaged or foreign file is left alone. Returns whether a state was taken over.
+ * Field by field (the list `encodeState` writes in SyncEngine):
+ * - account, last sync time: taken. A state of another shape, version or without an account is left alone.
+ * - files (the base of every tracked file): taken. Without it a file both sides hold would be seen as new on both and
+ *   differing copies would become conflict copies. A tracked file that is missing here and has no mark below is fetched
+ *   again from the server, never deleted there.
+ * - conversionDeletes (legacy notes a `.fanote` conversion removed, with their archive): taken only for entries whose
+ *   archive is in the vault now. Without the mark the engine would see `X.md` as vanished and bring it back beside its
+ *   `X.fanote`. Without the archive the old file simply comes back, as it would today.
+ * - metaBases (merge bases of `.fanotes/` data): taken for tracked files; an older base only makes the merge compare
+ *   with the last synced version, as it always does.
+ * - conflicts: only those whose conflict copy is still in the vault (the list is shown to the user).
+ * - cursor: starts at 0, so every remote entry is looked at again and nothing stays skipped.
+ * - NOT taken: pendingDeletes (a delete written down in an old session could hit a note the user has brought back
+ *   since; the price is that a note deleted or renamed in that session before it synced comes back once from the server,
+ *   never lost), uploads (a started chunked upload is abandoned on the server and the file is sent again in full),
+ *   skipped/largeWaiting/largeRescan (the cursor reset lists them again), tooLarge (a refused file is offered once more
+ *   and refused again), excluded (null: a folder that syncs again is pulled in full), foreignVault/foreignAccountId
+ *   (a state held for another account is never adopted: the whole state is left alone).
+ * (Desktop-only fields such as pending renames and name twins do not exist in this state.)
  */
-fun adoptLegacySyncState(old: File, current: File): Boolean {
+fun adoptLegacySyncState(old: File, current: File, exists: (String) -> Boolean = { false }): Boolean {
     if (!old.isFile || current.exists() || old == current) return false
     val parsed = runCatching { parseJson(old.readText()) as? JsonValue.Obj }.getOrNull() ?: return false
     if (parsed.double("version") != 1.0 || parsed.string("accountId").isNullOrBlank() || parsed.obj("files") == null) return false
+    if (parsed.string("foreignVault") != null || parsed.string("foreignAccountId") != null) return false
+    val files = parsed.obj("files")!!
     val kept = JsonValue.Obj()
     kept.put("version", jsonNumber(1.0))
     kept.put("accountId", parsed["accountId"])
     kept.put("cursor", jsonNumber(0.0))
     kept.put("lastSyncAt", parsed["lastSyncAt"])
-    kept.put("files", parsed["files"])
-    kept.put("conflicts", parsed.array("conflicts") ?: JsonValue.Arr())
+    kept.put("files", files)
+    kept.put("conflicts", JsonValue.Arr(
+        parsed.array("conflicts")?.items.orEmpty().filter { item ->
+            val copy = (item as? JsonValue.Obj)?.string("copyPath")
+            copy != null && runCatching { exists(copy) }.getOrDefault(false)
+        }.toMutableList(),
+    ))
     kept.put("pendingDeletes", JsonValue.Arr())
     kept.put("skipped", JsonValue.Arr())
+    val marks = JsonValue.Obj()
+    for ((path, value) in parsed.obj("conversionDeletes")?.fields.orEmpty()) {
+        val archive = (value as? JsonValue.Str)?.value ?: continue
+        if (runCatching { exists(archive) }.getOrDefault(false)) marks.put(path, value)
+    }
+    if (marks.fields.isNotEmpty()) kept.put("conversionDeletes", marks)
+    val bases = JsonValue.Obj()
+    for ((path, value) in parsed.obj("metaBases")?.fields.orEmpty()) if (files.fields.containsKey(path)) bases.put(path, value)
+    if (bases.fields.isNotEmpty()) kept.put("metaBases", bases)
     current.parentFile?.mkdirs()
     writeFileAtomically(current, kept.stringify().encodeToByteArray())
     return true

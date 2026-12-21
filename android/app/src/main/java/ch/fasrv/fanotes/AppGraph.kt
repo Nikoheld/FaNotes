@@ -440,6 +440,7 @@ class AppGraph(context: Context) {
             ch.fasrv.fanotes.vault.adoptLegacySyncState(
                 ch.fasrv.fanotes.vault.legacySafSyncStateFile(stateDir, treeUri),
                 ch.fasrv.fanotes.vault.syncStateFile(stateDir, vaultId),
+                exists = { path -> io.exists(path) },
             )
         }
     }

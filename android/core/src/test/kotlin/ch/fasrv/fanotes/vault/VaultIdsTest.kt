@@ -131,4 +131,54 @@ class VaultIdsTest {
         old.writeText("""{"version":2,"accountId":"a","files":{}}""")
         assertFalse(adoptLegacySyncState(old, current))
     }
+
+    @Test
+    fun conversionMarksAreTakenOnlyWhenTheirArchiveIsInTheVault() {
+        val dir = Files.createTempDirectory("state").toFile()
+        val old = legacySafSyncStateFile(dir, uri)
+        val current = syncStateFile(dir, safVaultId(uri))
+        old.writeText(
+            """{"version":1,"accountId":"acc-1","cursor":7,"files":{"A.md":{"id":"1"},"B.md":{"id":"2"}},"conflicts":[{"path":"A.md","copyPath":"A Konflikt.md","at":"x"},{"path":"B.md","copyPath":"B Konflikt.md","at":"x"}],""" +
+                """"conversionDeletes":{"A.md":"A.fanote","B.md":"B.fanote"},"metaBases":{"A.md":{"revision":1},"Z.md":{"revision":1}},"uploads":{"B.md":{}},"tooLarge":{"C.pdf":[1,2]},"excluded":["X"]}""",
+        )
+        val present = setOf("A.fanote", "A Konflikt.md")
+        assertTrue(adoptLegacySyncState(old, current) { it in present })
+        val taken = parseJson(current.readText()) as JsonValue.Obj
+        assertEquals(setOf("A.md"), taken.obj("conversionDeletes")!!.fields.keys, "B.fanote is not in the vault: B.md comes back as today")
+        assertEquals(listOf("A.md"), taken.array("conflicts")!!.items.map { (it as JsonValue.Obj).string("path") })
+        assertEquals(setOf("A.md"), taken.obj("metaBases")!!.fields.keys, "only for tracked files")
+        for (dropped in listOf("uploads", "tooLarge", "excluded")) assertEquals(null, taken[dropped], dropped)
+    }
+
+    @Test
+    fun aStateHeldForAnotherAccountIsNeverTakenOver() {
+        val dir = Files.createTempDirectory("state").toFile()
+        val old = legacySafSyncStateFile(dir, uri)
+        val current = syncStateFile(dir, safVaultId(uri))
+        old.writeText("""{"version":1,"accountId":"acc-1","cursor":7,"files":{},"foreignVault":"Alt","foreignAccountId":"acc-9"}""")
+        assertFalse(adoptLegacySyncState(old, current))
+        assertFalse(current.exists())
+    }
+
+    @Test
+    fun theSameNoteUnderBothNamesLosesNoEdit() {
+        val root = converted()
+        val noBackup = Files.createTempDirectory("nobackup").toFile()
+        val right = fanoteWorkRoot(noBackup, safVaultId(uri))
+        val legacy = legacySafWorkRoot(noBackup, uri)
+        // Two working copies of the same note: one from the old first session, one from a session under the right name.
+        val a = NoteStore(DirectoryVault(root), deviceName = { "Tablet" }, fanote = workspace(root, legacy))
+        val noteA = a.readNote("Bio/Zelle.fanote")
+        a.save(noteA, noteA.document, noteA.markdown + "\nAlt", guardDisk = true)
+        val b = NoteStore(DirectoryVault(root), deviceName = { "Tablet" }, fanote = workspace(root, right))
+        val noteB = b.readNote("Bio/Zelle.fanote")
+        b.save(noteB, noteB.document, noteB.markdown + "\nNeu", guardDisk = true)
+        // The start recovers the right name first, then the old one: the second finds the archive changed.
+        workspace(root, right).recover()
+        workspace(root, legacy).recover()
+        val texts = Files.walk(root).use { walk -> walk.filter { it.toString().endsWith(".fanote") }.map { archiveTextOrEmpty(root, root.relativize(it).toString()) }.toList() }
+        assertTrue(texts.any { it.contains("Neu") }, "the edit under the right name is kept")
+        assertTrue(texts.any { it.contains("Alt") }, "the edit under the old name is kept (merged or as a conflict copy)")
+        assertEquals(0, legacy.listFiles()!!.size)
+    }
 }
