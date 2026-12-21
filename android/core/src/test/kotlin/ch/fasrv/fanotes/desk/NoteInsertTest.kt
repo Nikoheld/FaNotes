@@ -213,7 +213,14 @@ class NoteInsertTest {
         val bytes = newMarkdownFanote("Fremd", "# Fremd\n\nHallo\n".toByteArray(), FanoteTestVault.generator, now)
         readInsertArchive(bytes, null, "Ziel.md", emptyList()).use { assertEquals("# Fremd\n\nHallo", it.note.markdown.trim()) }
         assertEquals("damaged", problem { readInsertArchive(bytes.copyOf(bytes.size / 2), null, "Ziel.md", emptyList()) })
-        assertEquals("damaged", problem { readInsertArchive("kein Archiv".toByteArray(), null, "Ziel.md", emptyList()) })
+        // What never was a note is called that: a text, and an archive of another program (a Word file).
+        assertEquals("not-fanote", problem { readInsertArchive("kein Archiv".toByteArray(), null, "Ziel.md", emptyList()) })
+        val word = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                for (name in listOf("[Content_Types].xml", "word/document.xml")) { zip.putNextEntry(java.util.zip.ZipEntry(name)); zip.write("<w/>".toByteArray()); zip.closeEntry() }
+            }
+        }.toByteArray()
+        assertEquals("not-fanote", problem { readInsertArchive(word, null, "Ziel.md", emptyList()) })
         val flipped = bytes.copyOf().also { data -> String(data, Charsets.ISO_8859_1).indexOf("note.md").let { data[it + 12] = (data[it + 12].toInt() xor 0x55).toByte() } }
         assertEquals("damaged", problem { readInsertArchive(flipped, null, "Ziel.md", emptyList()) })
     }
