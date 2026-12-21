@@ -78,8 +78,9 @@ class ConvertedNotesEverywhereTest {
         java.io.File(graph.defaultRoot, "Mathe/Alt.md").writeText("# Alt\n")
         java.io.File(graph.defaultRoot, "Mathe/Algebra.md").writeText("# ein alter Stand\n")
         val notes = shareNotesOf(graph.vault, graph.store, "Mathe", isFolder = true)
-        assertEquals(listOf("Mathe/Algebra.md", "Mathe/Alt.md", "Mathe/Aufgaben.md"), notes.map { it.path })
-        assertEquals("# Algebra\n\nx + 1\n", notes.first().content)
+        // The old file beside the archive can be another note: both are in the share, each with its own text.
+        assertEquals(listOf("Mathe/Algebra.fanote", "Mathe/Algebra.md", "Mathe/Alt.md", "Mathe/Aufgaben.md"), notes.map { it.path })
+        assertEquals(listOf("# Algebra\n\nx + 1\n", "# ein alter Stand\n"), notes.take(2).map { it.content })
     }
 
     @Test
@@ -90,11 +91,13 @@ class ConvertedNotesEverywhereTest {
         assertEquals(setOf("Mathe/Algebra.md" to "Algebra", "Mathe/Aufgaben.md" to "Aufgaben"),
             (0 until listed.length()).map { listed.getJSONObject(it).getString("path") to listed.getJSONObject(it).getString("name") }.filter { it.first.startsWith("Mathe/") }.toSet())
         assertEquals("# Algebra\n\nx + 1\n", JSONObject(bridge.readFile("Mathe/Algebra.md")).getString("value"))
-        // The old file can still lie beside the converted note: the story shows the converted text.
+        // An old file of that name is there again: its path means that file, and the converted note is listed under its own.
         val old = java.io.File(graph.defaultRoot, "Mathe/Algebra.md").apply { writeText("# ein alter Stand\n") }
-        assertEquals("# Algebra\n\nx + 1\n", JSONObject(bridge.readFile("Mathe/Algebra.md")).getString("value"))
+        assertEquals("# ein alter Stand\n", JSONObject(bridge.readFile("Mathe/Algebra.md")).getString("value"))
+        assertEquals("# Algebra\n\nx + 1\n", JSONObject(bridge.readFile("Mathe/Algebra.fanote")).getString("value"))
+        assertTrue(bridge.listNotes().replace("\\/", "/").let { "\"Mathe/Algebra.fanote\"" in it && "\"Mathe/Algebra.md\"" in it })
         // What the list leaves out cannot be read by its path either.
-        for (hidden in listOf(".fanotes/trash/Alt.md", "Mathe/.versteckt/Alt.md", "Roman.story/Kapitel/Eins.md")) {
+        for (hidden in listOf(".fanotes/trash/Alt.md", "Mathe/.versteckt/Alt.md", "Roman.story/Kapitel/Eins.md", ".fanotes/trash/Alt.fanote")) {
             java.io.File(graph.defaultRoot, hidden).apply { parentFile?.mkdirs(); writeText("geheim\n") }
             val answer = JSONObject(bridge.readFile(hidden))
             assertTrue("$hidden: $answer", !answer.getBoolean("ok") && "geheim" !in answer.toString())
@@ -115,6 +118,29 @@ class ConvertedNotesEverywhereTest {
             settle("the note with the link") { model.open.value?.path == "Mathe/Aufgaben.fanote" }
             model.openWikiTarget(target)
             settle("[[$target]]") { model.open.value?.path == note }
+        }
+    }
+
+    /** A text and a PDF of one name, converted by the app: each link opens its own note, or says that there is none. */
+    @Test
+    fun aPdfLinkNeverOpensTheTextOfTheSameName() {
+        java.io.File(graph.defaultRoot, "Mathe").mkdirs()
+        java.io.File(graph.defaultRoot, "Mathe/Skript.md").writeText("# Text\n")
+        java.io.File(graph.defaultRoot, "Mathe/Skript.pdf").writeBytes(ch.fasrv.fanotes.vault.placeholderPreviewPdf())
+        java.io.File(graph.defaultRoot, "Mathe/Nur Text.md").writeText("# Nur Text\n")
+        val report = ch.fasrv.fanotes.vault.FanoteMigration(graph.vault, java.nio.file.Files.createTempDirectory("mig").toFile(), generator).run()
+        assertEquals(mapOf("Mathe/Skript.pdf" to "Mathe/Skript (2).fanote"), report.aliases)
+        val model = started()
+        for ((target, note) in listOf("Skript.pdf" to "Mathe/Skript (2).fanote", "Mathe/Skript.pdf#page=1" to "Mathe/Skript (2).fanote", "Skript.md" to "Mathe/Skript.fanote", "Skript" to "Mathe/Skript.fanote", "Nur Text.pdf" to null)) {
+            model.openPath("Mathe/Aufgaben.fanote")
+            settle("the note with the link") { model.open.value?.path == "Mathe/Aufgaben.fanote" }
+            model.message.value = null
+            model.openWikiTarget(target)
+            if (note != null) settle("[[$target]]") { model.open.value?.path == note }
+            else {
+                settle("[[$target]]") { model.message.value == "Keine Notiz für [[$target]]." }
+                assertEquals("Mathe/Aufgaben.fanote", model.open.value?.path)
+            }
         }
     }
 
@@ -140,8 +166,6 @@ class ConvertedNotesEverywhereTest {
             assertEquals(what, listOf(target), ch.fasrv.fanotes.desk.parseNoteLinkMarks(model.open.value?.payload).map { it.targetPath })
         }
         follow("the new note")
-        java.io.File(graph.defaultRoot, target).writeText("# ein alter Stand\n")
-        follow("the converted note, not the old file beside it")
     }
 
     /** What the server would get; every request succeeds and nothing leaves the test. */
@@ -155,9 +179,9 @@ class ConvertedNotesEverywhereTest {
 
     private fun JSONObject.only() = getJSONArray("notes").let { assertEquals(1, it.length()); it.getJSONObject(0) }
 
-    /** An old `X.md` can lie beside `X.fanote`: every way of sharing the one note sends the converted note's text. */
+    /** `X.md` beside `X.fanote` can be two notes: each is shared with its own text, at once and on every later update. */
     @Test
-    fun aSharedNoteSendsTheConvertedTextWhileTheOldFileIsStillThere() {
+    fun aSharedNoteSendsItsOwnTextWhileAFileOfTheSameNameLiesBesideIt() {
         val model = started()
         val old = java.io.File(graph.defaultRoot, "Mathe/Algebra.md").apply { writeText("# ein alter Stand\n") }
         // The app's own service reads the stored list once: before this test's links are in it, so it never uploads them.
@@ -176,6 +200,19 @@ class ConvertedNotesEverywhereTest {
             assertEquals("# Algebra\n\nx + 1\n", upload.only().getString("content"))
             assertEquals("the record keeps the real file", "Mathe/Algebra.fanote", service.shares.value.first { it.mode == mode }.rootPath)
         }
+        // The open `Algebra.md` is shared: a friend gets that note, not its neighbour, also after the next save.
+        var count = sent.uploads.size
+        service.openDialog("Mathe/Algebra.md")
+        service.publish(ch.fasrv.fanotes.share.ShareMode.LIVE)
+        settle("the other note's link") { service.dialog.value?.created != null }
+        assertEquals("# ein alter Stand\n", sent.uploads.drop(count).single().only().getString("content"))
+        count = sent.uploads.size
+        old.writeText("# ein neuer Stand\n")
+        service.noteSaved("Mathe/Algebra.md")
+        settle("its update") { sent.uploads.size == count + 1 }
+        assertEquals("# ein neuer Stand\n", sent.uploads.last().only().getString("content"))
+        service.shares.value = service.shares.value.filter { it.rootPath != "Mathe/Algebra.md" }
+        assertTrue(old.delete())
         // A link from before the conversion knows only the old name.
         val live = service.shares.value.first { it.mode == ch.fasrv.fanotes.share.ShareMode.LIVE }
         service.shares.value = service.shares.value + live.copy(id = ch.fasrv.fanotes.share.createShareId(), rootPath = "Mathe/Algebra.md")
@@ -192,7 +229,6 @@ class ConvertedNotesEverywhereTest {
             assertEquals("note", upload.getString("kind"))
             assertEquals("# Algebra\n\nx + 2\n", upload.only().getString("content"))
         }
-        assertEquals("# ein alter Stand\n", old.readText())
         assertTrue(model.tree.value.isNotEmpty())
     }
 }

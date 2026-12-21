@@ -52,11 +52,12 @@ class NoteEndingsTest {
         assertEquals("Chemie/Säuren.md", notePathOutside(io, "Chemie/Säuren.fanote"))
         assertEquals("Skript.pdf", notePathOutside(io, "Skript.fanote"))
         assertEquals("Bio/Alt.md", notePathOutside(io, "Bio/Alt.md"))
-        // An old file beside its converted note is not a second note.
+        // An old file beside a converted note can hold another text: both are listed, under two names.
+        fun acids() = markdownNoteFiles(io).filter { it.path.startsWith("Chemie/Säuren") }.associate { it.path to it.textPath }
         Files.writeString(root.resolve("Chemie/Säuren.md"), "# alt\n")
-        assertEquals(listOf("Chemie/Säuren.fanote"), markdownNoteFiles(io).filter { it.textPath == "Chemie/Säuren.md" }.map { it.path })
+        assertEquals(mapOf("Chemie/Säuren.md" to "Chemie/Säuren.md", "Chemie/Säuren.fanote" to "Chemie/Säuren.fanote"), acids())
         Files.move(root.resolve("Chemie/Säuren.md"), root.resolve("Chemie/Säuren.markdown"))
-        assertEquals(listOf("Chemie/Säuren.fanote" to "Chemie/Säuren.md"), markdownNoteFiles(io).filter { it.path.startsWith("Chemie/Säuren") }.map { it.path to it.textPath })
+        assertEquals(mapOf("Chemie/Säuren.markdown" to "Chemie/Säuren.markdown", "Chemie/Säuren.fanote" to "Chemie/Säuren.md"), acids())
         // Two old files that were never converted are two notes, as before.
         Files.writeString(root.resolve("Neu.md"), "a\n"); Files.writeString(root.resolve("Neu.markdown"), "b\n")
         assertEquals(setOf("Neu.md", "Neu.markdown"), markdownNoteFiles(io).map { it.textPath }.filter { it.startsWith("Neu.") }.toSet())
@@ -84,14 +85,16 @@ class NoteEndingsTest {
     }
 
     @Test
-    fun aRememberedPathMeansTheConvertedNoteAlsoWhileTheOldFileIsStillThere() {
+    fun aRememberedPathMeansItsFileAndOnlyWhenThatIsGoneTheConvertedNote() {
         val root = Files.createTempDirectory("remembered")
         fun archive(name: String) = Files.write(root.resolve("$name.fanote"), newMarkdownFanote(name, "neu\n".toByteArray(), FanoteTestVault.generator, "2026-12-02T10:00:00.000Z"))
         archive("Zelle"); archive("Text")
         for (old in listOf("Zelle.md", "Text.pdf", "Alt.md")) Files.writeString(root.resolve(old), "alt\n")
         val io = DirectoryVault(root)
-        assertEquals("Zelle.fanote", noteFileOf(io, "Zelle.md"))
-        assertEquals("Zelle.fanote", noteFileOf(io, "Zelle.fanote"))
+        assertEquals("Zelle.md", noteFileOf(io, "Zelle.md"), "an old file beside the archive can be another note")
+        Files.delete(root.resolve("Zelle.md"))
+        for (old in listOf("Zelle.md", "Zelle.markdown", "Zelle.famd", "Zelle.fanote")) assertEquals("Zelle.fanote", noteFileOf(io, old), old)
+        assertEquals("Zelle.pdf", noteFileOf(io, "Zelle.pdf"), "the converted text is not the PDF")
         assertEquals("Text.pdf", noteFileOf(io, "Text.pdf"), "a PDF beside a converted text is another note")
         assertEquals("Alt.md", noteFileOf(io, "Alt.md"))
         assertEquals("Fehlt.md", noteFileOf(io, "Fehlt.md"))
@@ -106,6 +109,41 @@ class NoteEndingsTest {
         val mixed = FanoteTestVault.build()
         check(FanoteMigration(DirectoryVault(mixed), Files.createTempDirectory("mig").toFile(), FanoteTestVault.generator, now = { 1_765_000_000_000L }).run().finished)
         assertEquals("Mix (2).fanote", noteFileOf(DirectoryVault(mixed), "Mix.md"))
+        assertEquals("Mix.fanote", noteFileOf(DirectoryVault(mixed), "Mix.pdf"))
+        // A crafted list of names leads nowhere a path could not lead.
+        Files.createDirectories(root.resolve(".geheim")); Files.createDirectories(root.resolve(".fanotes"))
+        Files.copy(root.resolve("Text.fanote"), root.resolve(".geheim/A.fanote"))
+        for (target in listOf(".geheim/A.fanote", "../draussen.fanote", "/etc/x.fanote", "a\\..\\x.fanote", "Alt.md", "Roman.story/x.fanote", "")) {
+            Files.writeString(root.resolve(".fanotes/fanote-aliases.json"), """{"v":1,"aliases":{"Weg.md":${ch.fasrv.fanotes.json.jsonString(target).stringify()},"Zahl.md":7}}""")
+            assertEquals(emptyMap(), noteAliases(io), target)
+            assertEquals("Weg.md", noteFileOf(io, "Weg.md"), target)
+        }
+    }
+
+    /** Flashcards, study and folder shares ask for the kind: 400 pictures or another zip tool put it past the first 16 KiB. */
+    @Test
+    fun aNoteWhoseKindIsNotInTheFirstKilobytesIsListedToo() {
+        val root = Files.createTempDirectory("late-kind")
+        val pictures = (0 until 400).associate { "pictures/%08d-1111-4222-8333-944455556666.png".format(it) to kotlin.random.Random(it).nextBytes(40) }
+        fun archive(kind: String, entries: Map<String, ByteArray>) = ch.fasrv.fanotes.fanote.writeFanote(ch.fasrv.fanotes.fanote.FanoteWriteInput(
+            kind, "T", "2026-12-01T08:00:00.000Z", "2026-12-01T08:00:00.000Z", FanoteTestVault.generator, entries + (ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+            ch.fasrv.fanotes.fanote.FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
+        )).bytes
+        fun packedAgain(bytes: ByteArray) = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                val from = java.util.zip.ZipInputStream(bytes.inputStream())
+                while (true) { val entry = from.nextEntry ?: break; val body = from.readBytes(); zip.putNextEntry(java.util.zip.ZipEntry(entry.name)); zip.write(body); zip.closeEntry() }
+            }
+        }.toByteArray()
+        val text = mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to "Text\n".toByteArray())
+        val pdf = mapOf(ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF to FanoteTestVault.pdfBytes)
+        Files.write(root.resolve("Bilder.fanote"), archive("markdown", text + pictures))
+        Files.write(root.resolve("Gepackt.fanote"), packedAgain(archive("markdown", text)))
+        Files.write(root.resolve("Skript.fanote"), packedAgain(archive("pdf", pdf)))
+        Files.write(root.resolve("Kaputt.fanote"), ByteArray(50_000) { 7 })
+        val io = DirectoryVault(root)
+        assertEquals(listOf("Bilder.md", "Gepackt.md"), markdownNoteFiles(io).map { it.textPath }.sorted())
+        assertEquals(ch.fasrv.fanotes.fanote.FanoteKind.PDF, fanoteKindOf(io, io.walkFiles().first { it.path == "Skript.fanote" }))
     }
 
     /** A list of note endings of its own is how converted notes were forgotten in eight places. */

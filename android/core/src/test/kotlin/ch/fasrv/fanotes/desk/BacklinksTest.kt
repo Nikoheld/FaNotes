@@ -73,11 +73,12 @@ class BacklinksTest {
     }
 
     @Test
-    fun theConvertedNoteWinsAndTheNearestFolderStaysTheChoice() {
-        val twice = listOf("Mathe/Algebra.md", "Mathe/Algebra.famd", "Mathe/Algebra.fanote")
-        for (spelling in listOf("Algebra", "Algebra.md", "Algebra.famd", "Algebra.fanote", "Mathe/Algebra", "Mathe/Algebra.md")) {
-            assertEquals("Mathe/Algebra.fanote", resolveWikiTarget(spelling, twice), spelling)
-            assertEquals("Mathe/Algebra.fanote", resolveWikiTarget(spelling, twice.reversed()), spelling)
+    fun theNearestFolderStaysTheChoiceAndTheExactFileComesFirst() {
+        // An `X.md` beside `X.fanote` can be another note: the link opens the file it names, as on the desktop.
+        val twice = listOf("Mathe/Algebra.md", "Mathe/Algebra.fanote")
+        for ((spelling, note) in listOf("Algebra" to twice[0], "Algebra.md" to twice[0], "Mathe/Algebra" to twice[0], "Mathe/Algebra.md" to twice[0], "Mathe/Algebra.fanote" to twice[1])) {
+            assertEquals(note, resolveWikiTarget(spelling, twice), spelling)
+            assertEquals(note, resolveWikiTarget(spelling, twice.reversed()), spelling)
         }
         // The folder is chosen first, as before: the own folder, then the shortest path. The form only decides inside it.
         val folders = listOf("Mathe/Algebra.fanote", "Deutsch/Algebra.md", "Note.fanote", "Fach/Note.md", "Fach/Sub/Loose.fanote", "Fach/Loose.md")
@@ -90,26 +91,46 @@ class BacklinksTest {
         val script = listOf("Mathe/Skript.fanote", "Mathe/Skript.pdf", "Bio/Blatt.pdf", "Chemie/Blatt.fanote")
         assertEquals("Mathe/Skript.pdf", resolveWikiTarget("Skript.pdf", script))
         assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript", script))
-        assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Mathe/Skript.fanote")))
+        // Another kind is another note, also when it is the only one of the name.
+        for (link in listOf("Skript.pdf", "Mathe/Skript.pdf", "Mathe/Skript.PDF")) assertNull(resolveWikiTarget(link, listOf("Mathe/Skript.fanote", "Mathe/Skript.md", "Mathe/Skript.famd")), link)
+        for (link in listOf("Skript.md", "Skript.markdown", "Skript.famd", "Mathe/Skript.md")) {
+            assertNull(resolveWikiTarget(link, listOf("Mathe/Skript.fanote")) { true }, link)
+            assertNull(resolveWikiTarget(link, listOf("Mathe/Skript.pdf")), link)
+        }
+        assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript.fanote", listOf("Mathe/Skript.fanote")) { true })
         assertEquals("Chemie/Blatt.fanote", resolveWikiTarget("Blatt.md", script, "Bio/Text.fanote"))
         // Two archives of one name: only their content says which is the PDF.
         val archives = listOf("Mathe/Skript.fanote", "Bio/Skript.fanote")
-        val asked = mutableListOf<String>()
-        val bioIsPdf = { path: String -> asked += path; path.startsWith("Bio/") }
+        val bioIsPdf = { path: String -> path.startsWith("Bio/") }
         for (source in listOf(null, "Mathe/Text.fanote", "Bio/Text.fanote")) {
-            assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", archives, source, bioIsPdf), "$source")
-            assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript.md", archives, source, bioIsPdf), "$source")
+            assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", archives, source, isPdf = bioIsPdf), "$source")
+            assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript.md", archives, source, isPdf = bioIsPdf), "$source")
         }
-        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript", archives, "Bio/Text.fanote", bioIsPdf))
-        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Skript.fanote", "Bio/Skript.fanote"), null, bioIsPdf), "not the text in the root")
-        // An old PDF beside a converted text is another note; beside the converted PDF it is the same one.
+        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript", archives, "Bio/Text.fanote", isPdf = bioIsPdf))
+        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Skript.fanote", "Bio/Skript.fanote"), null, isPdf = bioIsPdf), "not the text in the root")
+        // The PDF file itself, whatever lies beside it.
         assertEquals("Mathe/Skript.pdf", resolveWikiTarget("Skript.pdf", listOf("Mathe/Skript.fanote", "Mathe/Skript.pdf")))
-        assertEquals("Mathe/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Mathe/Skript.pdf", "Mathe/Skript.fanote")) { true })
-        asked.clear()
-        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Mathe/Blatt.fanote", "Bio/Skript.fanote", "Text.fanote"), null, bioIsPdf))
-        assertEquals(emptyList(), asked, "one candidate needs no look into the archives")
+        assertEquals("Mathe/Skript.pdf", resolveWikiTarget("Skript.pdf", listOf("Mathe/Skript.pdf", "Mathe/Skript.fanote")) { true })
+        assertEquals("Bio/Skript.fanote", resolveWikiTarget("Skript.pdf", listOf("Mathe/Blatt.fanote", "Bio/Skript.fanote", "Text.fanote"), null, isPdf = bioIsPdf))
         assertEquals("Deutsch/Roman.story", resolveWikiTarget("Deutsch/Roman.story", script + "Deutsch/Roman.story"))
         assertEquals("Mathe/Kapitel 1.2.fanote", resolveWikiTarget("Kapitel 1.2", listOf("Mathe/Kapitel 1.2.fanote")))
+    }
+
+    /** `Skript.md` and `Skript.pdf` of one folder: the conversion numbers one of them and notes it in the aliases. */
+    @Test
+    fun aLinkFindsTheNoteThatGotANumberedName() {
+        val paths = listOf("Mathe/Skript.fanote", "Mathe/Skript (2).fanote", "Bio/Start (2).fanote", "Bio/Start.fanote")
+        val aliases = mapOf("Mathe/Skript.pdf" to "Mathe/Skript (2).fanote", "Bio/Start.md" to "Bio/Start (2).fanote", "Mathe/Weg.md" to "Mathe/Weg (2).fanote")
+        fun open(link: String, source: String? = "Mathe/Text.fanote", known: Map<String, String> = aliases) = resolveWikiTarget(link, paths, source, known) { it == "Mathe/Skript (2).fanote" }
+        for (link in listOf("Skript.pdf", "Mathe/Skript.pdf", "skript.PDF", "Skript (2)", "Skript (2).pdf")) assertEquals("Mathe/Skript (2).fanote", open(link), link)
+        for (link in listOf("Skript", "Skript.md", "Mathe/Skript", "Mathe/Skript.md")) assertEquals("Mathe/Skript.fanote", open(link), link)
+        assertNull(open("Skript.pdf", known = emptyMap()), "without the alias it is not found, and the text is not opened instead")
+        // Two texts of one name: with the ending the link means the old file, without it the note that has the title now.
+        assertEquals("Bio/Start (2).fanote", open("Bio/Start.md"))
+        assertEquals("Bio/Start.fanote", open("Bio/Start"))
+        assertNull(open("Weg.md"), "the numbered note is gone")
+        // An alias to a note of another kind is no answer.
+        assertNull(open("Skript.pdf", known = mapOf("Mathe/Skript.pdf" to "Mathe/Skript.fanote")))
     }
 
     /** Without `.fanote` files every link that opened a note before opens the same one: [resolverBeforePages] is the old code. */
@@ -131,7 +152,11 @@ class BacklinksTest {
             val before = resolverBeforePages(target, paths, source)
             val now = resolveWikiTarget(target, paths, source)
             when {
-                before == null -> if (now != null) added += 1
+                before == null -> if (now != null) {
+                    added += 1
+                    val named = noteEndingOf(target)
+                    if (named.isNotEmpty() && named != ".fanote" && (named == ".pdf") != (noteEndingOf(now) == ".pdf")) changed += "[[$target]] opens another kind: $now $paths"
+                }
                 before == now -> kept += 1
                 else -> changed += "[[$target]] in $source: $before -> $now $paths"
             }
@@ -139,6 +164,31 @@ class BacklinksTest {
         assertEquals(emptyList(), changed.take(5), "${changed.size} links open another note than before")
         assertTrue(kept > 5_000 && added > 500, "the random vaults must hold both cases: $kept kept, $added new")
         println("random vaults: $kept links unchanged, $added found that were dead before")
+    }
+
+    /** Every note becomes an archive, a second one of a name is numbered and has its alias: a link with an ending keeps its note. */
+    @Test
+    fun aLinkWithAnEndingOpensTheSameNoteAfterTheConversion() {
+        val random = kotlin.random.Random(20261221)
+        val lost = mutableListOf<String>()
+        repeat(40_000) {
+            val notes = List(1 + random.nextInt(8)) { listOf("", "Mathe/", "Mathe/Teil/", "Bio/").random(random) + listOf("Skript", "Kapitel 1.2", "Übung", "Blatt").random(random) + listOf(".md", ".markdown", ".famd", ".pdf").random(random) }.distinct()
+            // A page beside a text or a PDF of its name is their companion, not a note.
+            val own = notes.filter { note -> !note.endsWith(".famd") || notes.none { it != note && withoutNoteEnding(it) == withoutNoteEnding(note) } }
+            val now = LinkedHashMap<String, String>()
+            for (note in own.sortedBy { listOf(".md", ".markdown", ".famd", ".pdf").indexOf(noteEndingOf(it)) }) {
+                val stem = withoutNoteEnding(note)
+                now[note] = generateSequence(1) { it + 1 }.map { if (it == 1) "$stem.fanote" else "$stem ($it).fanote" }.first { it !in now.values }
+            }
+            val aliases = now.filter { (old, archive) -> withoutNoteEnding(old) != withoutNoteEnding(archive) }
+            val pdfs = now.filterKeys { it.endsWith(".pdf") }.values.toSet()
+            val source = own.random(random)
+            val target = own.random(random).let { if (random.nextBoolean()) it else it.substringAfterLast('/') }
+            val before = resolveWikiTarget(target, own, source)
+            val after = resolveWikiTarget(target, now.values.toList(), now[source], aliases) { it in pdfs }
+            if (before == null || after != now[before]) lost += "[[$target]] in $source: $before -> $after $own"
+        }
+        assertEquals(emptyList(), lost.take(5), "${lost.size} links open another note after the conversion")
     }
 
     @Test

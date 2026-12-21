@@ -80,11 +80,15 @@ private val kindCache = object : LinkedHashMap<String, FanoteKind?>(256, 0.75f, 
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FanoteKind?>?) = size > 4096
 }
 
-/** The kind of a listed `.fanote` (null when unknown), from its first 16 KiB; remembered per size and time. */
+/**
+ * The kind of a listed `.fanote` (null when unknown), remembered per size and time: from its first 16 KiB, or from its
+ * directory when they do not tell (a long manifest of a note with many pictures, an archive packed by another tool).
+ */
 fun fanoteKindOf(io: VaultIo, entry: VaultEntry): FanoteKind? {
     val key = "${entry.path}\u0000${entry.size}\u0000${entry.mtimeMs}"
     synchronized(kindCache) { if (kindCache.containsKey(key)) return kindCache[key] }
     val kind = runCatching { io.readHead(entry, PEEK_BYTES)?.bytes?.let(::peekFanoteManifest)?.let { FanoteKind.of(it.kind) } }.getOrNull()
+        ?: runCatching { openVaultFanote(io, entry.path)?.use { it.kind } }.getOrNull()
     synchronized(kindCache) { kindCache[key] = kind }
     return kind
 }

@@ -88,6 +88,14 @@ export const scrubText = (input, context = {}, max = 300) => {
 }
 // scrub:end
 
+/**
+ * A typed comment names notes with spaces ("Mein Tagebuch.fanote"): nobody can tell where such a name starts, so all
+ * before the ending goes, up to a line break, comma, semicolon or quote, and everything inside [[ ]].
+ */
+const withoutNoteNames = (comment) => comment
+  .replace(/\[\[[^\n]*?(?:\]\]|$)/gmu, '<name>')
+  .replace(/(?<=^|[\n,;„“”"«»‹›‚‘’'`´])[^\n,;„“”"«»‹›‚‘’'`´]*\.(?:md|markdown|famd|fanote|pdf)\b/giu, ' <file>')
+
 const int = (value, max = 1_000_000) => (Number.isFinite(value) && value >= 0 ? Math.min(max, Math.round(value)) : 0)
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
 
@@ -308,7 +316,7 @@ export const validateDiagnosticsPayload = (body) => {
     const days = cleanUpdateDays(body.updates.days)
     if (days.length) record.updates = { days }
   }
-  if (typeof body.comment === 'string' && body.comment.trim()) record.comment = scrubText(body.comment.slice(0, MAX_COMMENT_INPUT), {}, 1000)
+  if (typeof body.comment === 'string' && body.comment.trim()) record.comment = scrubText(withoutNoteNames(body.comment.slice(0, MAX_COMMENT_INPUT)), {}, 1000)
   if (!record.usage && !record.logs && !record.crashes && !record.perf && !record.sync && !record.updates) return { ok: false, error: 'Leere Nutzlast.' }
   return { ok: true, record }
 }

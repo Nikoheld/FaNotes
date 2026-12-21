@@ -116,7 +116,7 @@ internal fun keepTypedUsername(result: ProfileState, current: ProfileState): Pro
 /**
  * The notes below [rootPath]: the note itself, or every Markdown note of the folder, converted ones too. What is
  * sent is the text and the handwriting, never the archive, under the path the note has on every device (`X.md`).
- * That path is only sent: the note is read from its real file, because an old `X.md` can still lie beside `X.fanote`.
+ * That path is only sent: the note is read from its real file. An `X.md` beside `X.fanote` is a note of its own.
  */
 internal fun shareNotesOf(vault: ch.fasrv.fanotes.vault.VaultIo, store: ch.fasrv.fanotes.vault.NoteStore, rootPath: String, isFolder: Boolean): List<ShareNote> {
     if (!isFolder) return listOfNotNull(runCatching { shareNoteOf(store, ch.fasrv.fanotes.vault.noteFileOf(vault, rootPath), ch.fasrv.fanotes.vault.notePathOutside(vault, rootPath)) }.getOrNull())

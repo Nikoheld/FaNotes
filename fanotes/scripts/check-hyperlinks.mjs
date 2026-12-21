@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
@@ -55,6 +56,23 @@ try {
   for (const spelling of ['Bio/Skizze', 'Bio/Skizze.md', 'Skizze.famd', 'Bio/Skizze.fanote']) assert.equal(resolve(spelling, '', 'Start.md', page1), 'Bio/Skizze.famd', spelling)
   assert.equal(resolve('Skizze.pdf', '', 'Start.md', page1), 'Skizze.pdf')
   assert.equal(resolve('Chemie/Mechanik.fanote', '', 'Start.md', tree), null, 'a path never matches another folder')
+  // Another kind is another note: a PDF link never opens a text or a page, a text link never a PDF.
+  for (const spelling of ['Mechanik.pdf', 'Physik/Mechanik.PDF', 'Mechanik.pdf ']) assert.equal(resolve(spelling, '', 'Start.md', tree), null, spelling)
+  for (const spelling of ['a.md', 'a.markdown', 'a.famd', 'Bio/a.md', 'a.pdf.md']) assert.equal(resolve(spelling, '', 'Start.md', [file('Bio/a.pdf'), file('Roman.story')]), null, spelling)
+  assert.equal(resolve('a.fanote', '', 'Start.md', [file('Bio/a.pdf')]), 'Bio/a.pdf', 'the ending of an archive says nothing about its kind')
+  // Skript.md and Skript.pdf of one folder: the conversion numbered one of them, the tree keeps its old path.
+  const stored = (relativePath, ...formerPaths) => ({ relativePath, kind: 'file', archivePath: relativePath.replace(/\.\w+$/u, '.fanote'), ...(formerPaths.length ? { formerPaths } : {}) })
+  const numbered = [
+    { relativePath: 'Mathe', kind: 'folder', children: [stored('Mathe/Skript.md'), stored('Mathe/Skript (2).pdf', 'Mathe/Skript.pdf')] },
+    { relativePath: 'Bio', kind: 'folder', children: [stored('Bio/Start.md'), stored('Bio/Start (2).md', 'Bio/Start.md')] },
+  ]
+  for (const [target, anchor, note] of [
+    ['Skript.pdf', '', 'Mathe/Skript (2).pdf'], ['Mathe/Skript.pdf', '', 'Mathe/Skript (2).pdf'], ['Skript', 'page=3', 'Mathe/Skript (2).pdf'], ['Skript (2).pdf', '', 'Mathe/Skript (2).pdf'],
+    ['Skript', '', 'Mathe/Skript.md'], ['Skript.md', '', 'Mathe/Skript.md'], ['Skript.fanote', '', 'Mathe/Skript.md'],
+    // Two texts of one name: with the ending the link means the old file, without it the note that has the title now.
+    ['Bio/Start.md', '', 'Bio/Start (2).md'], ['Bio/Start', '', 'Bio/Start.md'],
+  ]) assert.equal(resolve(target, anchor, 'Mathe/Text.md', numbered), note, `${target}#${anchor}`)
+  assert.equal(resolve('Bio/Start.md', '', 'Text.md', [file('Bio/Start.md'), stored('Bio/Start (2).md', 'Bio/Start.md')]), 'Bio/Start.md', 'a file that has the name itself comes first')
 
   // What a link opened before pages counted, it still opens: a page never takes a link from a PDF, a text or an office file.
   const taken = [{ relativePath: 'Mathe', kind: 'folder', children: [{ relativePath: 'Mathe/Teil', kind: 'folder', children: [file('Mathe/Teil/Kapitel 1.2.pdf')] }] }, file('Kapitel 1.2.famd')]
@@ -79,13 +97,45 @@ try {
     const anchor = pick(['', '', 'page=3', 'Gruppen'])
     const old = before(target, anchor, source, entries)
     const now = resolve(target, anchor, source, entries)
-    if (old === null) added += now === null ? 0 : 1
+    if (old === null) {
+      added += now === null ? 0 : 1
+      // A note of another kind is a wrong note, not a dead link that was found.
+      const named = /\.(md|markdown|famd|pdf)$/iu.exec(target)?.[1]
+      if (named && now && (named.toLowerCase() === 'pdf') !== /\.pdf$/iu.test(now)) changed.push(`[[${target}]] in ${source} opens another kind: ${now} (${paths.join(', ')})`)
+    }
     else if (old === now) kept += 1
     else changed.push(`[[${target}#${anchor}]] in ${source}: ${old} -> ${now} (${paths.join(', ')})`)
   }
   assert.deepEqual(changed.slice(0, 5), [], `${changed.length} links open another file than before`)
   assert.ok(kept > 2_000 && added > 500, `the random vaults must hold both cases: ${kept} kept, ${added} new`)
   console.log(`random vaults: ${kept} links unchanged, ${added} found that were dead before`)
+  // The same vaults after the conversion: every note is an archive, a second one of a name is numbered and has its alias.
+  let followed = 0
+  const lost = []
+  for (let round = 0; round < 40_000; round += 1) {
+    const notes = [...new Set(Array.from({ length: 1 + random(8) }, () => inFolder(pick(folders), pick(['Skript', 'Kapitel 1.2', 'Übung', 'Blatt']) + pick(['.md', '.markdown', '.famd', '.pdf']))))]
+    const stemOf = (note) => note.replace(/\.\w+$/u, '')
+    // A page beside a text or a PDF of its name is their companion, not a note.
+    const own = notes.filter((note) => !note.endsWith('.famd') || !notes.some((other) => other !== note && stemOf(other) === stemOf(note)))
+    const names = new Set()
+    const now = new Map()
+    for (const note of [...own].sort((a, b) => endings.indexOf(a.slice(stemOf(a).length)) - endings.indexOf(b.slice(stemOf(b).length)))) {
+      let stem = stemOf(note)
+      for (let number = 2; names.has(stem.toLowerCase()); number += 1) stem = `${stemOf(note)} (${number})`
+      names.add(stem.toLowerCase())
+      now.set(note, stored(`${stem}${note.slice(stemOf(note).length)}`, ...(stem === stemOf(note) ? [] : [note])))
+    }
+    const source = pick(own)
+    const linked = pick(own)
+    const target = pick([linked, linked.split('/').pop(), stemOf(linked), stemOf(linked).split('/').pop()])
+    const anchor = pick(['', 'page=3'])
+    const old = resolve(target, anchor, source, own.map(file))
+    const found = resolve(target, anchor, now.get(source).relativePath, [...now.values()])
+    if (old && found === now.get(old).relativePath) followed += 1
+    else lost.push(`[[${target}#${anchor}]] in ${source}: ${old} -> ${found} (${own.join(', ')})`)
+  }
+  assert.deepEqual(lost.slice(0, 5), [], `${lost.length} links open another note after the conversion`)
+  console.log(`converted vaults: ${followed} links open the same note as before`)
 
   const at = (line, needle) => hyperlinkAt(line, line.indexOf(needle))?.href ?? null
   assert.equal(at('siehe [[Skript#S. 4|hier]] bitte', 'hier'), 'Skript#S.%204')
@@ -174,10 +224,18 @@ const shots = process.env.FANOTES_LINK_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const report = createReporter()
 const profile = createProfile('hyperlinks-', { theme: 'light' })
+// A text and a PDF of one name, converted as the app does it: the PDF gets a numbered name.
+for (const [name, content] of [['Doppel.md', '# Der Text\n'], ['Doppel.pdf', await linkedPdf()]]) {
+  fs.writeFileSync(path.join(profile.vault, name), content)
+  fs.utimesSync(path.join(profile.vault, name), new Date(Date.now() - 5 * 864e5), new Date(Date.now() - 5 * 864e5))
+}
+await createRequire(import.meta.url)('../electron/fanote-convert.cjs').createConverter({ appVersion: 'test', deviceName: 'Test' }).runBatch(profile.vault, { limit: 20 })
+assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile.vault, '.fanotes', 'fanote-aliases.json'), 'utf8')).aliases, { 'Doppel.pdf': 'Doppel (2).fanote' })
 fs.writeFileSync(path.join(profile.vault, 'Skript.pdf'), await linkedPdf())
 fs.writeFileSync(path.join(profile.vault, 'Links.md'), [
   '# Links', '',
   'Zum Skript: [[Skript.pdf#page=4|Seite vier]]', '',
+  'Doppelt: [[Doppel.pdf#page=8|Das andere PDF]]', '',
   'Im Netz: [Beispiel](https://example.org/notiz)', '',
   'Nackt: https://example.org/nackt', '',
   'Zum Ziel: [[Ziel#Zweiter Teil]]', '',
@@ -235,6 +293,18 @@ try {
   await rendered('Seite vier').click(ctrl)
   await waitPdfRendered(page, 4)
   await until(async () => await currentPage() === '4', 'page 4').then(() => report.ok('a page link opens the PDF on that page', true), async (error) => report.ok('a page link opens the PDF on that page', false, `${error.message}, page ${await currentPage()}`))
+
+  // The PDF that got a numbered name in the conversion, not the text that has its name now.
+  await openNote('Links')
+  await page.locator('.cm-line', { hasText: 'Ende.' }).click()
+  await rendered('Das andere PDF').click(ctrl)
+  await until(async () => await currentPage() === '8', 'page 8').then(() => report.ok('a link to a PDF converted under a numbered name opens that PDF', true), async (error) => report.ok('a link to a PDF converted under a numbered name opens that PDF', false, `${error.message}, page ${await currentPage()}`))
+  if (shots) await page.screenshot({ path: path.join(shots, 'numbered.png') })
+  await openNote('Links')
+  await page.locator('.cm-line', { hasText: 'Ende.' }).click()
+  await rendered('Seite vier').click(ctrl)
+  await waitPdfRendered(page, 4)
+  await until(async () => await currentPage() === '4', 'page 4 again')
 
   // Copy link to this page.
   await sleep(800)

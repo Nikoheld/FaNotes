@@ -135,28 +135,34 @@ fun backlinksFor(path: String, notes: List<Pair<String, String>>): List<Backlink
 /**
  * The note a wiki target opens, in whichever form it is stored. First the rule for text and PDF files: an exact vault
  * path, then the title, preferring the folder of the source, then the shortest path. A `.fanote` archive counts there
- * as the file it was (`X.md` or `X.pdf`), and the old file beside it does not count any more. Only when that finds
- * nothing, the ending in the link is the form the note had when the link was written ([noteInAnotherForm]).
+ * as the file it was (`X.md` or `X.pdf`); a file that still has that name comes before it. Only when that finds nothing,
+ * the ending in the link is the form the note had when the link was written ([noteInAnotherForm]).
  * So a link that already opened a file never changes its meaning.
  *
- * [isPdf] tells what an archive holds. It is asked only when several notes could be meant.
+ * [isPdf] tells what an archive holds. [aliases] are the notes that got a numbered name in the conversion
+ * ([ch.fasrv.fanotes.vault.noteAliases]): a link that names the old file with its ending means that note.
  */
-fun resolveWikiTarget(target: String, paths: List<String>, sourcePath: String? = null, isPdf: (String) -> Boolean = { false }): String? {
+fun resolveWikiTarget(
+    target: String,
+    paths: List<String>,
+    sourcePath: String? = null,
+    aliases: Map<String, String> = emptyMap(),
+    isPdf: (String) -> Boolean = { false },
+): String? {
     val trimmed = target.trim()
     val link = trimmed.replace('\\', '/').trim('/')
     if (link.isEmpty()) return null
-    if (noteEndingOf(link) == FANOTE_EXTENSION) paths.firstOrNull { it == link }?.let { return it }
+    val ending = noteEndingOf(link)
+    if (ending == FANOTE_EXTENSION) paths.firstOrNull { it == link }?.let { return it }
     val names = setOf(titleFromPath(link).lowercase(GERMAN), link.substringAfterLast('/').lowercase(GERMAN))
-    val candidates = paths.filter { titleFromPath(it).lowercase(GERMAN) in names }
-    val forms = if (candidates.size < 2) candidates.map { it to textFormOf(it, false) } else {
-        val kinds = candidates.filter { noteEndingOf(it) == FANOTE_EXTENSION }.associateWith(isPdf)
-        val converted = kinds.entries.associate { (path, pdf) -> withoutNoteEnding(path) to pdf }
-        candidates.filter { path ->
-            val ending = noteEndingOf(path)
-            val pdf = converted[withoutNoteEnding(path)]
-            ending == FANOTE_EXTENSION || pdf == null || (ending != FAMD_EXTENSION && pdf != (ending == ".pdf"))
-        }.map { it to textFormOf(it, kinds[it] == true) }
-    }
+    fun named(path: String) = titleFromPath(path).lowercase(GERMAN) in names
+    val (archives, files) = paths.filter(::named).partition { noteEndingOf(it) == FANOTE_EXTENSION }
+    val renamed = if (aliases.isEmpty()) emptyList() else aliases.entries
+        .filter { (old, archive) -> named(old) && archive in paths && isPdf(archive) == (noteEndingOf(old) == ".pdf") }
+        .map { (old, archive) -> archive to old }
+    val converted = archives.map { it to textFormOf(it, isPdf(it)) }
+    // Without an ending the link is a title, and the note that has the title now comes first.
+    val forms = files.map { it to it } + if (ending.isEmpty() || ending == FANOTE_EXTENSION) converted + renamed else renamed + converted
     val found = textOrPdfNamed(trimmed, forms.map { it.second }, sourcePath) ?: noteInAnotherForm(link, forms.map { it.second }, sourcePath)
     return forms.firstOrNull { it.second == found }?.first
 }
@@ -177,13 +183,15 @@ private fun textOrPdfNamed(target: String, paths: List<String>, sourcePath: Stri
 
 /**
  * The ending in [link] fits no file: it names a page or a form the note no longer has. A link with a folder means that
- * path only, any other the path from the vault's root first, then the title. A link that names a `.pdf` means a PDF
- * when there is one, any other ending a text or a page before a PDF.
+ * path only, any other the path from the vault's root first, then the title. A link that names a `.pdf` never means a
+ * text or a page, and a link that names one of those never a PDF: that would be another note.
  */
 private fun noteInAnotherForm(link: String, paths: List<String>, sourcePath: String?): String? {
     val named = noteEndingOf(link)
+    val anyKind = named.isEmpty() || named == FANOTE_EXTENSION
     val wanted = withoutNoteEnding(link).lowercase(GERMAN)
-    val notes = paths.filter { noteEndingOf(it).isNotEmpty() }.sortedBy { if (named == ".pdf" && noteEndingOf(it) == ".pdf") -1 else NOTE_ENDINGS.indexOf(noteEndingOf(it)) }
+    val notes = paths.filter { val ending = noteEndingOf(it); ending.isNotEmpty() && (anyKind || (ending == ".pdf") == (named == ".pdf")) }
+        .sortedBy { NOTE_ENDINGS.indexOf(noteEndingOf(it)) }
     val exact = { found: List<String> -> found.firstOrNull { withoutNoteEnding(it).lowercase(GERMAN) == wanted } }
     if (link.contains('/')) return exact(notes)
     val titled = notes.filter { titleFromPath(it).lowercase(GERMAN) == wanted }

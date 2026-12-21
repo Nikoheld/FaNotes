@@ -170,21 +170,24 @@ fun writeManagedNoteClosing(
     }
 }
 
+/** Old path to archive, for the notes that got a numbered name in the conversion (`Skript.pdf` beside `Skript.md`). */
+fun noteAliases(io: VaultIo): Map<String, String> = runCatching {
+    (ch.fasrv.fanotes.json.parseJson(io.read(FANOTE_ALIASES_PATH)?.decodeToString() ?: "{}") as? ch.fasrv.fanotes.json.JsonValue.Obj)
+        ?.obj("aliases")?.let { map -> map.fields.keys.mapNotNull { old -> map.string(old)?.let { old to it } }.toMap() }
+}.getOrNull().orEmpty().filterValues { isFanotePath(it) && isVisibleNotePath(it) && '\\' !in it && it.split('/').none(String::isEmpty) }
+
 /**
  * Where a path from before the conversion lives now (a link, a reminder, a remembered open note): null when [path]
  * exists or nothing took its place, else the archive named in `.fanotes/fanote-aliases.json` or the `.fanote` of the
- * same stem.
+ * same stem. A PDF never becomes a text note here and a text never a PDF: that archive holds the other note of the name.
  */
 fun convertedPathOf(io: VaultIo, path: String): String? {
     val clean = path.trim('/')
     if (clean.isEmpty() || isFanotePath(clean) || io.exists(clean)) return null
-    val legacy = clean.substringAfterLast('/').substringAfterLast('.', "").lowercase()
-    if (legacy !in setOf("md", "markdown", "famd", "pdf")) return null
-    val aliased = runCatching {
-        (ch.fasrv.fanotes.json.parseJson(io.read(FANOTE_ALIASES_PATH)?.decodeToString() ?: "{}") as? ch.fasrv.fanotes.json.JsonValue.Obj)
-            ?.obj("aliases")?.string(clean)
-    }.getOrNull()
-    if (aliased != null && io.exists(aliased)) return aliased
-    val twin = fanoteTwinOf(clean)
-    return twin.takeIf { io.exists(it) }
+    val ending = clean.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+    if (ending !in setOf("md", "markdown", "famd", "pdf")) return null
+    return listOfNotNull(noteAliases(io)[clean], fanoteTwinOf(clean)).firstOrNull { archive ->
+        // An archive that cannot be read stays the answer: opening it says what is wrong with it.
+        io.exists(archive) && (ending == "famd" || openVaultFanote(io, archive)?.use { it.kind }?.let { (it == FanoteKind.PDF) == (ending == "pdf") } != false)
+    }
 }

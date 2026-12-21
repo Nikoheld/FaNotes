@@ -25,35 +25,32 @@ fun withoutNoteEnding(path: String): String = path.dropLast(noteEndingOf(path).l
 fun isMarkdownFile(path: String): Boolean = noteEndingOf(path) in MARKDOWN_ENDINGS
 
 /**
- * The file that holds the note a remembered path means (a shared link, a note linked to a scene). `X.md` is the
- * converted note of that name once there is one, also while an old `X.md` still lies beside it, as in
- * [markdownNoteFiles]. Any other path stays what it is; [NoteStore.readNote] finds its archive when the file is gone.
+ * The file a path means that the user picked or the app remembered (a shared link, a note linked to a scene): that very
+ * file while it exists. An `X.md` beside `X.fanote` can be a different note. Only when the file is gone, the archive the
+ * conversion put it in ([convertedPathOf]).
  */
-fun noteFileOf(io: VaultIo, path: String): String {
-    if (!isMarkdownFile(path)) return path
-    convertedPathOf(io, path)?.let { return it }
-    val converted = fanoteTwinOf(path)
-    return if (io.exists(converted) && readFanoteParts(io, converted, 0)?.kind == FanoteKind.MARKDOWN) converted else path
-}
+fun noteFileOf(io: VaultIo, path: String): String = convertedPathOf(io, path) ?: path
 
 /**
  * A Markdown note of the vault. [path] is the file. [textPath] is the path the note has outside this device's files (a
- * shared link, a note linked to a scene, the desktop's tree): `A/X.md` also for `A/X.fanote`.
+ * shared link, a note linked to a scene, the desktop's tree): `A/X.md` also for `A/X.fanote`, unless a file of that name
+ * lies beside it. That one is a note of its own and keeps the name, as in the desktop's tree.
  */
 data class MarkdownNoteFile(val path: String, val textPath: String, val entry: VaultEntry)
 
 /**
  * Every Markdown note among [files] in either form: `.md`, `.markdown`, and the `.fanote` archives that hold one (PDF
- * notes and handwriting pages are not among them). Hidden folders and the files of stories are left out. When a
- * converted note's old file (`.md` or `.markdown`) is still there, only the converted note is listed.
+ * notes and handwriting pages are not among them). Hidden folders and the files of stories are left out. An old file
+ * beside a converted note is listed too: it can hold another text.
  */
 fun markdownNoteFiles(io: VaultIo, files: List<VaultEntry> = io.walkFiles()): List<MarkdownNoteFile> {
     val notes = files.filter { !it.directory && isVisibleNotePath(it.path) }
-    val converted = notes.filter { isFanotePath(it.path) && fanoteKindOf(io, it) == FanoteKind.MARKDOWN }.mapTo(HashSet()) { fanoteStem(it.path) }
+    val loose = notes.mapNotNullTo(HashSet()) { entry -> entry.path.takeIf(::isMarkdownFile) }
     return notes.mapNotNull { entry ->
         when {
-            isFanotePath(entry.path) -> fanoteStem(entry.path).takeIf { it in converted }?.let { MarkdownNoteFile(entry.path, "$it.md", entry) }
-            isMarkdownFile(entry.path) -> MarkdownNoteFile(entry.path, entry.path, entry).takeIf { withoutNoteEnding(entry.path) !in converted }
+            isFanotePath(entry.path) -> (fanoteStem(entry.path) + ".md").takeIf { fanoteKindOf(io, entry) == FanoteKind.MARKDOWN }
+                ?.let { MarkdownNoteFile(entry.path, if (it in loose) entry.path else it, entry) }
+            isMarkdownFile(entry.path) -> MarkdownNoteFile(entry.path, entry.path, entry)
             else -> null
         }
     }

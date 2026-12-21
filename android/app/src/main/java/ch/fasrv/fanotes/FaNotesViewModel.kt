@@ -6832,16 +6832,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val hash = anchor?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() }
             ?: target.substringAfter('#', "").trim().takeIf { it.isNotEmpty() }
         if (file.isEmpty()) return
-        // What an archive holds was read when the list was built: no file is read here.
-        val notes = flatNotes().associate { it.path to it.kind }
-        val path = resolveWikiTarget(file, notes.keys.toList(), open.value?.path) { notes[it] == NoteKind.PDF }
-        if (path == null) {
-            message.value = "Keine Notiz für [[${file}]]."
-            return
+        val source = open.value?.path
+        viewModelScope.launch {
+            // What an archive holds was read when the list was built: only the short list of numbered names is read here.
+            val notes = flatNotes().associate { it.path to it.kind }
+            val aliases = withContext(Dispatchers.IO) { ch.fasrv.fanotes.vault.noteAliases(graph.vault) }
+            val path = resolveWikiTarget(file, notes.keys.toList(), source, aliases) { notes[it] == NoteKind.PDF }
+            when {
+                path == null -> { message.value = "Keine Notiz für [[${file}]]."; return@launch }
+                open.value?.path == path -> jumpToHeading(markdown.value, hash)
+                else -> openPath(path, headingAnchor = hash)
+            }
+            destination.value = "notes"
         }
-        if (open.value?.path == path) jumpToHeading(markdown.value, hash)
-        else openPath(path, headingAnchor = hash)
-        destination.value = "notes"
     }
 
     private fun jumpToHeading(markdown: String, anchor: String?) {
