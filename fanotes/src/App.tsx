@@ -2169,19 +2169,20 @@ export default function App({ startupBootstrap }: AppProps) {
     if (activePathRef.current === joinPath) editorRef.current?.flushChanges()
     return latestNoteContent(joinPath)
   } })
-  const textFieldsReadOnly = !live.canWrite
+  const textFieldsReadOnly = live.canWrite === false
   const textFieldsReadOnlyRef = useRef(false)
-  const textFieldsReadOnlyPathRef = useRef<string | null>(null)
+  /** The note one was last known to have the right to edit. */
+  const sharedWritablePathRef = useRef<string | null>(null)
   useLayoutEffect(() => {
     const path = activeTab?.path ?? null
-    // The right to write was taken away while the note is open: the last keys of an open box are saved first.
-    if (textFieldsReadOnly && !textFieldsReadOnlyRef.current && textFieldsReadOnlyPathRef.current === path) {
+    // The right to edit was taken away while the note is open: the last keys of an open box are saved first.
+    if (textFieldsReadOnly && !textFieldsReadOnlyRef.current && sharedWritablePathRef.current === path) {
       flushNoteTextFieldEditors()
       toast('Diese geteilte Notiz kannst du jetzt nur noch lesen. Was die anderen noch nicht haben, bleibt auf diesem Gerät.', 'info')
     }
     textFieldsReadOnlyRef.current = textFieldsReadOnly
-    textFieldsReadOnlyPathRef.current = path
-  }, [activeTab?.path, textFieldsReadOnly, toast])
+    if (live.canWrite !== null || sharedWritablePathRef.current !== path) sharedWritablePathRef.current = live.canWrite ? path : null
+  }, [activeTab?.path, live.canWrite, textFieldsReadOnly, toast])
   // Text boxes of a note shared live through a link share whose server keeps them in the live document.
   useLiveTextFields(
     live.kind === 'link' ? live.note : null,
