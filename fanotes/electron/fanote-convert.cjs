@@ -23,7 +23,7 @@ const layout = require('./fanote-layout.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, SHARED_INBOX,
-  abs, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
+  abs, companionOwnerOf, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
   listDirFiles, markerIds, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
   sleepTick, splitStem, statOf, storyFiles, temporaryBeside, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
@@ -44,17 +44,6 @@ const OPEN_STATES = new Set(['planned', 'written', 'verified'])
 const MAX_ATTEMPTS = 3
 
 const MAIN_EXTENSIONS = ['.md', '.markdown', '.pdf']
-
-/** Which of the notes of one name (`mains`: Markdown first, the PDF last) the `.famd` belongs to; -1 without any. */
-const companionOwnerOf = async (loc, mains, famdPath) => {
-  if (mains.length < 2) return mains.length - 1
-  const isPdf = (main) => /\.pdf$/iu.test(main)
-  const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
-  for (const [index, main] of mains.entries()) {
-    if (!isPdf(main) && famdMirrorsMarkdown(famdText, await fsp.readFile(await loc.physical(main), 'utf8').catch(() => ''))) return index
-  }
-  return Math.max(0, mains.findIndex(isPdf))
-}
 
 /** Where the blank side pages of a PDF note may be. */
 const sidePagesOf = (main) => {
@@ -105,7 +94,13 @@ const findFamilies = async (root, scan, claimed, loc) => {
       notes.push({ dir: g.dir, stem: g.stem, kind: main.kind, main: main.file, famd: companion ? g.famd : null, joins })
     }
     if (g.story) notes.push({ dir: g.dir, stem: g.stem, kind: 'story', main: g.story, famd: null })
-    if (g.famd && mains.length === 0) notes.push({ dir: g.dir, stem: g.stem, kind: 'famd', main: g.famd, famd: null, joins: MAIN_EXTENSIONS.some(claimedHere) })
+    if (g.famd && mains.length === 0) {
+      const joins = MAIN_EXTENSIONS.some(claimedHere)
+      // Handwriting of a typed note that is an archive already: the importer puts it in there (11.6), it is no page of its own.
+      const beside = layout.archivePathForStem(g.dir, g.stem)
+      if (!joins && scan.archives.has(beside) && (await store.peekFanote(await loc.physical(beside)).catch(() => null))?.kind === 'markdown') continue
+      notes.push({ dir: g.dir, stem: g.stem, kind: 'famd', main: g.famd, famd: null, joins })
+    }
   }
   return { notes, skipped }
 }

@@ -66,6 +66,8 @@ jobs:
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)
         run: node scripts/check-fanote-import.mjs
+      - name: Handwriting of typed notes (found in the archive, loose files of earlier versions go in, a kill at every point)
+        run: node scripts/check-fanote-companion.mjs
       - name: Importer with sync (two devices in every order, an account that is not ready stays untouched)
         run: node scripts/check-fanote-import-two-devices.mjs
       - name: Sync engine (.fanote as one note, capability header, server limit, 426)
@@ -100,6 +102,8 @@ jobs:
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: The app with .fanote notes (tree, open/edit/pack, preview, search, new notes, rename, reload, quit, crash recovery)
         run: node scripts/check-fanote-desktop-app.mjs || { echo "::warning::fanote app check failed once; retrying"; node scripts/check-fanote-desktop-app.mjs; }
+      - name: Text and handwriting in one typed note (converted, new, restart, another device, repair, rename, move, delete)
+        run: node scripts/check-fanote-typed-ink-app.mjs || { echo "::warning::typed note ink app check failed once; retrying"; node scripts/check-fanote-typed-ink-app.mjs; }
       - name: Opening and closing a note never rewrites it (statistics are no edit)
         run: node scripts/check-fanote-open-close-app.mjs || { echo "::warning::open/close app check failed once; retrying"; node scripts/check-fanote-open-close-app.mjs; }
       - name: A conflict of a .fanote open in pen mode resolves to exactly the chosen version, the board does not write the old ink back
