@@ -24,7 +24,7 @@ const layout = require('./fanote-layout.cjs')
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, SHARED_INBOX,
   abs, companionOwnerOf, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
-  listDirFiles, markerIds, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
+  listDirFiles, markerIds, moveExclusive, newFileOfIds, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
   sleepTick, splitStem, statOf, storyFiles, temporaryBeside, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
 
@@ -571,11 +571,7 @@ const createConverter = (config = {}) => {
       if (entry === layout.ENTRY.noteFamd) listed.push(...worksheetsOfFamd(body))
     }
     const ids = markerIds(text, listed)
-    for (const [folder, wanted] of [['worksheets', ids.worksheets], ['assets', ids.ink]]) {
-      if (!wanted.length) continue
-      for (const file of await listDirFiles(root, `${INTERNAL}/${folder}`)) if (wanted.includes(idOfFile(file.name)) && !known.has(file.path)) return file.path
-    }
-    return null
+    return await newFileOfIds(root, 'worksheets', ids.worksheets, known) ?? await newFileOfIds(root, 'assets', ids.ink, known)
   }
 
   /**

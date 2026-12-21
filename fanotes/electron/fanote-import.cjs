@@ -254,6 +254,19 @@ const listDirFiles = async (root, relDir) => {
   return result.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
 
+/** What the apps write in `.fanotes/worksheets/` and `.fanotes/assets/` for one id. */
+const ID_FILES = { worksheets: ['.json', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf', '.html'], assets: ['.json', '.png'] }
+/** The first file of `ids` in one of these folders that is not in `known`. Asked by name: the folder can hold thousands of other notes' files. */
+const newFileOfIds = async (root, folder, ids, known) => {
+  for (const id of ids) {
+    for (const extension of ID_FILES[folder]) {
+      const relative = `${INTERNAL}/${folder}/${id}${extension}`
+      if (!known.has(relative) && await fsp.lstat(abs(root, relative)).then((info) => info.isFile(), () => false)) return relative
+    }
+  }
+  return null
+}
+
 const idOfFile = (name) => name.slice(0, name.includes('.') ? name.indexOf('.') : name.length)
 const indexById = (list) => {
   const map = new Map()
@@ -1649,6 +1662,7 @@ module.exports = {
   indexById,
   insideDir,
   listDirFiles,
+  newFileOfIds,
   markerIds,
   moveExclusive,
   newMigrationId,
