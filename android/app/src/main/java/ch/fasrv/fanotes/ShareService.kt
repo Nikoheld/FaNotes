@@ -119,7 +119,12 @@ internal fun keepTypedUsername(result: ProfileState, current: ProfileState): Pro
  * That path is only sent: the note is read from its real file. An `X.md` beside `X.fanote` is a note of its own.
  */
 internal fun shareNotesOf(vault: ch.fasrv.fanotes.vault.VaultIo, store: ch.fasrv.fanotes.vault.NoteStore, rootPath: String, isFolder: Boolean): List<ShareNote> {
-    if (!isFolder) return listOfNotNull(runCatching { shareNoteOf(store, ch.fasrv.fanotes.vault.noteFileOf(vault, rootPath), ch.fasrv.fanotes.vault.notePathOutside(vault, rootPath)) }.getOrNull())
+    if (!isFolder) {
+        val file = ch.fasrv.fanotes.vault.noteFileOf(vault, rootPath)
+        // A note that is gone reads as an empty one: a live link keeps its last text instead of getting that.
+        if (!vault.exists(file) && !vault.exists(companionPath(file, FAMD_EXTENSION))) return emptyList()
+        return listOfNotNull(runCatching { shareNoteOf(store, file, ch.fasrv.fanotes.vault.notePathOutside(vault, rootPath)) }.getOrNull())
+    }
     val prefix = rootPath.trim('/') + "/"
     return ch.fasrv.fanotes.vault.markdownNoteFiles(vault, vault.walkFiles().filter { it.path.startsWith(prefix) })
         .sortedBy { it.textPath }

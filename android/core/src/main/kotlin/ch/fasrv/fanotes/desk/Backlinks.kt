@@ -139,7 +139,8 @@ fun backlinksFor(path: String, notes: List<Pair<String, String>>): List<Backlink
  * the ending in the link is the form the note had when the link was written ([noteInAnotherForm]).
  * So a link that already opened a file never changes its meaning.
  *
- * [isPdf] tells what an archive holds. [aliases] are the notes that got a numbered name in the conversion
+ * [oldPathOf] tells which file an archive was ([ch.fasrv.fanotes.vault.notePathOutside]); it is asked only for notes of
+ * the same name. Without it [isPdf] tells a PDF from a text. [aliases] are the notes that got a numbered name in the conversion
  * ([ch.fasrv.fanotes.vault.noteAliases]): a link that names the old file with its ending means that note.
  */
 fun resolveWikiTarget(
@@ -147,6 +148,7 @@ fun resolveWikiTarget(
     paths: List<String>,
     sourcePath: String? = null,
     aliases: Map<String, String> = emptyMap(),
+    oldPathOf: ((String) -> String)? = null,
     isPdf: (String) -> Boolean = { false },
 ): String? {
     val trimmed = target.trim()
@@ -157,10 +159,10 @@ fun resolveWikiTarget(
     val names = setOf(titleFromPath(link).lowercase(GERMAN), link.substringAfterLast('/').lowercase(GERMAN))
     fun named(path: String) = titleFromPath(path).lowercase(GERMAN) in names
     val (archives, files) = paths.filter(::named).partition { noteEndingOf(it) == FANOTE_EXTENSION }
+    val converted = archives.map { archive -> archive to (oldPathOf?.invoke(archive)?.takeIf { noteEndingOf(it) != FANOTE_EXTENSION } ?: textFormOf(archive, isPdf(archive))) }
     val renamed = if (aliases.isEmpty()) emptyList() else aliases.entries
-        .filter { (old, archive) -> named(old) && archive in paths && isPdf(archive) == (noteEndingOf(old) == ".pdf") }
+        .filter { (old, archive) -> named(old) && archive in paths && (noteEndingOf(oldPathOf?.invoke(archive) ?: textFormOf(archive, isPdf(archive))) == ".pdf") == (noteEndingOf(old) == ".pdf") }
         .map { (old, archive) -> archive to old }
-    val converted = archives.map { it to textFormOf(it, isPdf(it)) }
     // Without an ending the link is a title, and the note that has the title now comes first.
     val forms = files.map { it to it } + if (ending.isEmpty() || ending == FANOTE_EXTENSION) converted + renamed else renamed + converted
     val found = textOrPdfNamed(trimmed, forms.map { it.second }, sourcePath) ?: noteInAnotherForm(link, forms.map { it.second }, sourcePath)

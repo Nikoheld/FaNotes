@@ -2,6 +2,8 @@ package ch.fasrv.fanotes.desk
 
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.vault.noteEndingOf
+import ch.fasrv.fanotes.vault.withoutNoteEnding
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -181,11 +183,11 @@ class BacklinksTest {
                 now[note] = generateSequence(1) { it + 1 }.map { if (it == 1) "$stem.fanote" else "$stem ($it).fanote" }.first { it !in now.values }
             }
             val aliases = now.filter { (old, archive) -> withoutNoteEnding(old) != withoutNoteEnding(archive) }
-            val pdfs = now.filterKeys { it.endsWith(".pdf") }.values.toSet()
+            val old = now.entries.associate { (note, archive) -> archive to withoutNoteEnding(archive) + noteEndingOf(note) }
             val source = own.random(random)
             val target = own.random(random).let { if (random.nextBoolean()) it else it.substringAfterLast('/') }
             val before = resolveWikiTarget(target, own, source)
-            val after = resolveWikiTarget(target, now.values.toList(), now[source], aliases) { it in pdfs }
+            val after = resolveWikiTarget(target, now.values.toList(), now[source], aliases, oldPathOf = old::getValue)
             if (before == null || after != now[before]) lost += "[[$target]] in $source: $before -> $after $own"
         }
         assertEquals(emptyList(), lost.take(5), "${lost.size} links open another note after the conversion")

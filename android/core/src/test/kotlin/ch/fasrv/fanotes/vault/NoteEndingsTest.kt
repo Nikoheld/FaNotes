@@ -114,7 +114,7 @@ class NoteEndingsTest {
         Files.createDirectories(root.resolve(".geheim")); Files.createDirectories(root.resolve(".fanotes"))
         Files.copy(root.resolve("Text.fanote"), root.resolve(".geheim/A.fanote"))
         for (target in listOf(".geheim/A.fanote", "../draussen.fanote", "/etc/x.fanote", "a\\..\\x.fanote", "Alt.md", "Roman.story/x.fanote", "")) {
-            Files.writeString(root.resolve(".fanotes/fanote-aliases.json"), """{"v":1,"aliases":{"Weg.md":${ch.fasrv.fanotes.json.jsonString(target).stringify()},"Zahl.md":7}}""")
+            Files.writeString(root.resolve(".fanotes/fanote-aliases.json"), """{"v":1,"aliases":{"Weg.md":"${target.replace("\\", "\\\\")}","Zahl.md":7}}""")
             assertEquals(emptyMap(), noteAliases(io), target)
             assertEquals("Weg.md", noteFileOf(io, "Weg.md"), target)
         }

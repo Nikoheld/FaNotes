@@ -81,6 +81,9 @@ class ConvertedNotesEverywhereTest {
         // The old file beside the archive can be another note: both are in the share, each with its own text.
         assertEquals(listOf("Mathe/Algebra.fanote", "Mathe/Algebra.md", "Mathe/Alt.md", "Mathe/Aufgaben.md"), notes.map { it.path })
         assertEquals(listOf("# Algebra\n\nx + 1\n", "# ein alter Stand\n"), notes.take(2).map { it.content })
+        // A live link whose note is gone sends nothing, not an empty note, also when a PDF note has the name now.
+        java.io.File(graph.defaultRoot, "Mathe/Blatt.fanote").writeBytes(pdfArchive("Blatt"))
+        for (gone in listOf("Mathe/Weg.md", "Mathe/Blatt.md")) assertEquals(gone, emptyList<ch.fasrv.fanotes.share.ShareNote>(), shareNotesOf(graph.vault, graph.store, gone, isFolder = false))
     }
 
     @Test

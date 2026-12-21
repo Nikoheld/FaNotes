@@ -6834,10 +6834,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (file.isEmpty()) return
         val source = open.value?.path
         viewModelScope.launch {
-            // What an archive holds was read when the list was built: only the short list of numbered names is read here.
-            val notes = flatNotes().associate { it.path to it.kind }
-            val aliases = withContext(Dispatchers.IO) { ch.fasrv.fanotes.vault.noteAliases(graph.vault) }
-            val path = resolveWikiTarget(file, notes.keys.toList(), source, aliases) { notes[it] == NoteKind.PDF }
+            val notes = flatNotes().map { it.path }
+            // Reads the short list of numbered names, and the head of the archives that have the name in the link.
+            val path = withContext(Dispatchers.IO) {
+                resolveWikiTarget(file, notes, source, ch.fasrv.fanotes.vault.noteAliases(graph.vault), oldPathOf = { ch.fasrv.fanotes.vault.notePathOutside(graph.vault, it) })
+            }
             when {
                 path == null -> { message.value = "Keine Notiz für [[${file}]]."; return@launch }
                 open.value?.path == path -> jumpToHeading(markdown.value, hash)
