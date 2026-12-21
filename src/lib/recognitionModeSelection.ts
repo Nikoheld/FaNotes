@@ -191,24 +191,44 @@ const explicitFormulaSyntax = (value: string) => (
   || /(?:^|\s)\p{L}\s*[*/]\s*\p{L}(?:\s|$)/u.test(value)
 )
 
+/** Names of functions as they stand in formulas, also in French and Italian schoolbooks (tg, sen). */
+const FUNCTION_NAME = '(?<![\\p{L}\\p{M}])(?:(?:arc|ar)?(?:sin|cos|tan|cot|tg|cotg|ctg|sen)h?|log|ln|lg|sec|csc|lim|exp|max|min|mod|det|ggt|kgv)(?![\\p{L}\\p{M}])'
+const FUNCTION_NAMES = new RegExp(FUNCTION_NAME, 'giu')
+/** Behind a function: a bracket, a sign or another function; then an argument (`x`, `ab`, `2a`) that no word follows. */
+const FUNCTION_ARGUMENT = new RegExp(`^(?:[([{|=+\\-×÷/*√^_²³]|${FUNCTION_NAME}|\\d*\\p{L}{1,2}(?![\\p{L}\\p{M}])(?![^\\S\\n]*(?!${FUNCTION_NAME})\\p{L}{3}))`, 'iu')
+const SHORT_WORD = /^(?:am|an|du|es|et|il|im|in|is|it|la|le|on|to|un)(?![\p{L}\p{M}])/iu
+
+/**
+ * The function names in a reading that belong to a formula. Many of them are words too: "max. 20 Personen", "log in" and
+ * "Der Sinus sin ist" are writing.
+ */
+const formulaFunctions = (text: string) => [...text.matchAll(FUNCTION_NAMES)].map((match) => {
+  const after = text.slice(match.index + match[0].length).replace(/^[^\S\n]+/u, '')
+  // `sin 30`, but "max 20 Personen"
+  const number = /^\d/u.test(after) && !/^(?:max|min|sec|exp|mod|det)$/iu.test(match[0])
+  return number || (FUNCTION_ARGUMENT.test(after) && !SHORT_WORD.test(after)) ? match[0] : ''
+}).filter(Boolean)
+
 /**
  * Whether the line model's reading is clearly writing and not a formula. The glyph recognizer finds an `=` or `\sum` in
  * almost every page of joined-up letters, so its formula may not veto such a reading (and need not run for it at all).
  * Without a dictionary no word is known: the answer is then no, and the glyph recognizer decides as before.
  */
 export const readsAsProse = (text: string, neural: NeuralTextModeEvidence) => {
+  const functions = formulaFunctions(text.normalize('NFC'))
   const visible = Array.from(text.normalize('NFC')).filter((character) => !/\s/u.test(character))
-  const letters = visible.filter((character) => /^\p{L}$/u.test(character)).length
-  const words = neural.wordCount ?? 0
-  const known = neural.knownWordRatio ?? 0
+  const letters = visible.filter((character) => /^\p{L}$/u.test(character)).length - functions.join('').length
+  // The names of functions are in the dictionaries, but `sin(a)` is no word of a sentence.
+  const words = Math.max(0, (neural.wordCount ?? 0) - functions.length)
+  const known = Math.max(0, (neural.wordCount ?? 0) * (neural.knownWordRatio ?? 0) - functions.length) / Math.max(1, words)
   if (neural.confidence < 60 || words < 3) return false
   // With operators in it only a page of mostly sentences counts (a solution with its explanation).
   if (explicitFormulaSyntax(text)) return words >= 8 && known >= 0.7 && letters >= 30
   if (letters < visible.length * 0.8) return false
   // The dictionaries are German and English; a longer text in another language still has a few words in common with them.
   if (words >= 8) return known >= 0.3
-  // A short note. Products of variables (`ab ac`) read as short words, some of them known.
-  return known >= 0.9 || (known >= 0.6 && letters >= words * 3.5)
+  // A short note, without a function in it. Products of variables (`ab ac`) read as short words, some of them known.
+  return !functions.length && (known >= 0.9 || (known >= 0.6 && letters >= words * 3.5))
 }
 
 /**

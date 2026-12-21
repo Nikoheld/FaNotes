@@ -2966,6 +2966,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // Undo, redo, and clear stay on the keyboard. The bar no longer shows them.
   }, [])
 
+  // Ends a running conversion at once: the run counter changes, so the gates stop the work and nothing it still produces is
+  // shown. The ink of the page is never touched by a conversion.
+  const endRecognition = useCallback(() => {
+    recognitionRunRef.current += 1
+    setIsRecognizing(false)
+    setRecognitionProgress(null)
+  }, [])
+
+  /** Closes the card. A conversion that is still running ends with it: its result would open the card again. */
+  const closeConversion = useCallback(() => {
+    endRecognition()
+    setConversionOpen(false)
+  }, [endRecognition])
+
   const clearRecognitionScope = useCallback(() => {
     selectionStartRef.current = null
     selectionLoopRef.current = null
@@ -6521,7 +6535,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const runId = ++mathCorrectionRunRef.current
     const groups = groupMathInkLines(selectedStrokes, { width: sourceWidth, height: sourceHeight })
     setMathCorrectionSession({ rect, lines: [], status: 'recognizing' })
-    setConversionOpen(false)
+    closeConversion()
     setNotice(null)
     try {
       if (groups.length < 2) {
@@ -6581,7 +6595,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setMathCorrectionSession({ rect, lines: [], status: 'error', error: message })
       setNotice({ kind: 'error', text: message })
     }
-  }, [recognitionLanguage, sourceHeight, sourceWidth, verifyMathCorrectionLines])
+  }, [closeConversion, recognitionLanguage, sourceHeight, sourceWidth, verifyMathCorrectionLines])
 
   const openMathSolverAtPoint = useCallback(async (point: Pick<StrokePoint, 'x' | 'y'>) => {
     const selection = selectMathInkAtPoint(handwritingStrokes(strokesRef.current), point, {
@@ -6591,7 +6605,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!selection) return
     const runId = ++mathSolverRunRef.current
     clearRecognitionScope()
-    setConversionOpen(false)
+    closeConversion()
     setMathSolverInput('')
     setMathSolverVariable('')
     setMathSolverSelection({
@@ -6659,7 +6673,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         error: message,
       })
     }
-  }, [clearRecognitionScope, recognitionLanguage, sourceHeight, sourceWidth])
+  }, [clearRecognitionScope, closeConversion, recognitionLanguage, sourceHeight, sourceWidth])
 
   // ── Collapsible sections ──────────────────────────────────────────────────
   // A section is a title band (typed or handwritten) with a body below it. Collapsing lifts
@@ -7771,7 +7785,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         gestureToolRef.current = 'pen'
         activeStrokeRef.current = null
         clearRecognitionScope()
-        setConversionOpen(false)
+        closeConversion()
         return
       }
       commitPendingSolverTap()
@@ -7915,7 +7929,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // inputActive is a dependency: a board mounted inert (keyboard mode showing
   // saved ink) kept a handler that still saw inputActive=false after the pen
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
-  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
+  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // Only the buffered pen or mouse is held back: a finger (pan, palm) or another pointer keeps working.
@@ -10406,14 +10420,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     recognizeLatestRef.current = recognize
   }, [recognize])
 
-  // Pressing Cancel ends the run at once: the run counter changes, so the gates stop the work and nothing it still
-  // produces is shown. The ink of the page is never touched by a conversion.
   const cancelRecognition = useCallback(() => {
-    recognitionRunRef.current += 1
-    setIsRecognizing(false)
-    setRecognitionProgress(null)
+    endRecognition()
     setNotice({ kind: 'info', text: 'Konvertierung abgebrochen.' })
-  }, [])
+  }, [endRecognition])
 
   // Closing the board (note switch, app close) ends a running conversion: its result belongs to this note only.
   useEffect(() => () => { recognitionRunRef.current += 1 }, [])
@@ -10775,7 +10785,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathSolverSelection()
     closeMathCorrectionSession()
     setMathCorrectorEnabled(false)
-    setConversionOpen(false)
+    closeConversion()
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
     setTapTool(null)
@@ -10786,7 +10796,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionMode(true)
     setSelectionPurpose('edit')
     setSelectionRect(null)
-  }, [closeMathCorrectionSession, closeMathSolverSelection, restoreUnmovedSelection])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, restoreUnmovedSelection])
 
   const aiAskOn = useSyncExternalStore(subscribeAiAskAvailable, aiAskAvailable, aiAskAvailable)
   /** "Mit AI beantworten": the selected strokes go to the AI provider as one picture. */
@@ -11238,18 +11248,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathSolverSelection()
     closeMathCorrectionSession()
     setMathCorrectorEnabled(false)
-    recognitionRunRef.current += 1
     recognitionStrokesRef.current = null
     setRecognitionScope('selection')
     setSelectionMode(true)
     setSelectionPurpose('conversion')
     setSelectionRect(null)
-    setConversionOpen(false)
+    closeConversion()
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
     requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [closeMathCorrectionSession, closeMathSolverSelection, settings.experimentalHandwritingToText])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, settings.experimentalHandwritingToText])
 
   const updateHiddenTranscript = useCallback(async () => {
     if (exportingCanvasRef.current) return
@@ -11900,19 +11909,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       bumpRevision()
       setDirty(true)
     }
-    recognitionRunRef.current += 1
     recognitionStrokesRef.current = null
     setMathCorrectorEnabled(true)
     setSelectionPurpose('math-correction')
     setSelectionMode(true)
     setSelectionRect(null)
     setRecognitionScope('selection')
-    setConversionOpen(false)
+    closeConversion()
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
     requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [bumpRevision, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, mathSolverEnabled, setDirty])
+  }, [bumpRevision, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, mathSolverEnabled, setDirty])
 
   const toggleMathCorrector = useCallback(() => {
     if (!settings.experimentalHandwritingToText) {
@@ -11930,13 +11938,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (settings.experimentalHandwritingToText) return
-    setConversionOpen(false)
+    closeConversion()
     setMathSolverEnabled(false)
     setMathCorrectorEnabled(false)
     setSelectionMode((current) => current && selectionPurpose === 'edit' ? current : false)
     closeMathSolverSelection()
     closeMathCorrectionSession()
-  }, [closeMathCorrectionSession, closeMathSolverSelection, selectionPurpose, settings.experimentalHandwritingToText])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, selectionPurpose, settings.experimentalHandwritingToText])
 
   const updateMathCorrectionLine = useCallback((lineId: string, input: string) => {
     setMathCorrectionSession((current) => current ? {
@@ -11995,7 +12003,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     clearRecognitionScope()
     closeMathSolverSelection()
     closeMathCorrectionSession()
-    setConversionOpen(false)
+    closeConversion()
     setNotice(null)
   }
 
@@ -12583,7 +12591,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.clearTimeout(timer)
       if (idle && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle)
     }
-  }, [inline])
+  }, [closeConversion, inline])
 
   const graphPreview = useMemo(() => {
     try {
@@ -14278,7 +14286,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           <div className="lw-conversion-head">
             <span className="lw-spark"><Sparkles size={17} /></span>
             <div><strong>Intelligente Konvertierung</strong><small>{recognitionScope === 'selection' ? `${recognitionStrokesRef.current?.length ?? 0} Striche im ausgewählten Bereich` : 'Ganze Seite'} · vollständig lokal</small></div>
-            <button type="button" className="lw-draw-icon" aria-label="Konvertierung schließen" onClick={() => { setConversionOpen(false); clearRecognitionScope() }}><X size={17} /></button>
+            <button type="button" className="lw-draw-icon" aria-label="Konvertierung schließen" onClick={() => { closeConversion(); clearRecognitionScope() }}><X size={17} /></button>
           </div>
 
           <div className="lw-mode-switch">
