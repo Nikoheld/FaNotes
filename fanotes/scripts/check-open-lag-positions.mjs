@@ -245,11 +245,22 @@ const settlePacks = () => (archivesMode ? sleep(13_000) : Promise.resolve())
  */
 const drawnInkIsSaved = async (relative, what, since) => {
   const began = Date.now()
-  while (!await noteFileExists(vault, relative)) {
+  const { parseFamd } = require('../electron/famd.cjs')
+  // Strokes, not only the file: another save can write the companion without the ink.
+  const strokes = (source) => {
+    const ink = parseFamd(source).payload?.ink ?? ''
+    return (typeof ink === 'string' ? ink : JSON.stringify(ink)).split('"points"').length - 1
+  }
+  const saved = async () => {
+    if (!await noteFileExists(vault, relative)) return 0
+    // An archive can be replaced while it is read.
+    try { return strokes(await readNoteText(vault, relative)) } catch { return 0 }
+  }
+  let count = 0
+  while (!(count = await saved())) {
     if (Date.now() - began > 60_000) {
       const copies = []
-      const { parseFamd } = require('../electron/famd.cjs')
-      const strokesIn = (file) => { try { const ink = parseFamd(fs.readFileSync(file, 'utf8')).payload?.ink; return `, strokes ${JSON.stringify(ink).split('"points"').length - 1}` } catch { return ', unreadable' } }
+      const strokesIn = (file) => { try { return `, strokes ${strokes(fs.readFileSync(file, 'utf8'))}` } catch { return ', unreadable' } }
       const walk = (directory) => {
         for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
           const file = path.join(directory, entry.name)
@@ -259,11 +270,11 @@ const drawnInkIsSaved = async (relative, what, since) => {
       }
       try { walk(path.join(userData, 'fanote-work')) } catch (error) { copies.push(String(error)) }
       const lines = output.split('\n').filter((line) => /test-diag|FaNotes:|rror/u.test(line) && !/dbus/u.test(line)).slice(-25)
-      assert.fail(`${what}: not in ${relative} after a minute. Working copies: ${copies.join(', ') || 'none'}\n${lines.join('\n')}`)
+      assert.fail(`${what}: no stroke in ${relative} after a minute (the file is ${await noteFileExists(vault, relative) ? 'there' : 'missing'}). Working copies: ${copies.join(', ') || 'none'}\n${lines.join('\n')}`)
     }
     await sleep(250)
   }
-  console.log(`open lag positions: ${relative} there ${((Date.now() - since) / 1000).toFixed(1)} s after the last stroke`)
+  console.log(`open lag positions: ${relative} with ${count} strokes ${((Date.now() - since) / 1000).toFixed(1)} s after the last stroke`)
 }
 
 // Both ports are picked by Electron (0) and read from what it prints: a port guessed from a fixed range could still be
