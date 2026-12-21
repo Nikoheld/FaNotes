@@ -40,7 +40,7 @@ const targetFiles = {
 const picture = () => worksheetJson('eigen', '.png', { placement: { page: 2, x: 0.1, y: 0.2, width: 0.3 } })
 
 /** One start of the app on a vault. `kill` ends it: `{ nth, after }` the n-th write from `arm()` on, before or after it is done. */
-const startApp = (base, inkInside = false) => {
+const startApp = (base, inkInside = false, folder = 'vault') => {
   const state = { armed: 0, after: false, count: 0, dead: false }
   const gate = async (target, operation) => {
     if (state.dead) throw killed()
@@ -52,7 +52,7 @@ const startApp = (base, inkInside = false) => {
     state.at = path.basename(target)
     throw killed()
   }
-  const app = createTestHost({ vault: path.join(base, 'vault'), profile: path.join(base, 'profile'), gate, inkInside })
+  const app = createTestHost({ vault: path.join(base, folder), profile: path.join(base, 'profile'), gate, inkInside })
   return { ...app, state, inserts: createNoteInsert(app.host), arm: (nth, after) => Object.assign(state, { armed: nth, after, count: 0 }), stop: () => { state.dead = true; app.archives.stop() } }
 }
 
@@ -75,9 +75,9 @@ const prepare = async (base, kind, stored) => {
 }
 
 /** Everything that syncs, by content; an archive by its entries. The history and an archive's own header are not the note. */
-const contents = async (base) => {
+const contents = async (base, folder = 'vault') => {
   const found = {}
-  const vault = path.join(base, 'vault')
+  const vault = path.join(base, folder)
   const walk = async (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name)
@@ -261,6 +261,76 @@ try {
   assert.ok(moved >= 5)
   count += 1
   console.log(`ok - the ink beside a typed archive was taken into it before the repair (${moved} kills): nothing is written`)
+
+  // The vault folder was moved or renamed between the kill and the start. Everything lies in a folder of its own, so
+  // the old place can be there, be gone, or be gone together with the drive it was on.
+  let elsewhere = 0
+  const seenMoved = { before: 0, complete: 0 }
+  for (const stored of ['loose', 'archive']) {
+    for (let nth = 1; ; nth += 1) {
+      const run = await killIn('insert', 'note', stored, nth, true)
+      if (!run) break
+      const { base, before } = run
+      const records = () => pendingFiles(base).filter((name) => name.endsWith('.json'))
+      if (!records().length) { fs.rmSync(base, { recursive: true, force: true }); continue }
+      const recordFile = path.join(base, 'profile', 'pending-note-inserts', records()[0])
+      const at = (folder) => path.join(base, folder)
+      const repair = async (folder) => { const app = startApp(base, false, folder); const results = await app.pending.repair(at(folder)); app.stop(); return results.map((item) => item.result) }
+      const where = `${stored}, killed after write ${nth}`
+      const half = await contents(base)
+      // A copy of the vault while the vault itself is still there, and an unrelated vault: neither is touched.
+      fs.cpSync(at('vault'), at('kopie'), { recursive: true })
+      fs.mkdirSync(path.join(at('andere'), 'Fach'), { recursive: true })
+      fs.writeFileSync(path.join(at('andere'), 'Ziel.md'), 'Ein anderes Ziel\n')
+      assert.deepEqual([await repair('kopie'), await repair('andere')], [[], []], where)
+      assert.deepEqual(await contents(base, 'kopie'), half)
+      fs.renameSync(at('vault'), at('umgezogen'))
+      assert.deepEqual(await repair('andere'), [], where)
+      assert.equal(fs.readFileSync(path.join(at('andere'), 'Ziel.md'), 'utf8'), 'Ein anderes Ziel\n')
+      assert.equal(records().length, 1, 'the record waits for its vault')
+      // On a drive that is not connected the folder above is gone too: a copy of that vault is not the vault.
+      const record = JSON.parse(fs.readFileSync(recordFile, 'utf8'))
+      const away = (value) => (typeof value === 'string' ? value.replace(at('vault'), path.join(at('laufwerk'), 'vault')) : value)
+      fs.writeFileSync(recordFile, JSON.stringify(record, (_key, value) => away(value)))
+      assert.deepEqual(await repair('umgezogen'), [], `${where}: its drive is away`)
+      fs.writeFileSync(recordFile, JSON.stringify(record))
+      if (stored === 'loose') {
+        // Edited at the new place since: not touched.
+        const text = path.join(at('umgezogen'), 'Ziel.md')
+        const there = fs.readFileSync(text)
+        fs.writeFileSync(text, 'Neuer\n')
+        assert.deepEqual(await repair('umgezogen'), [], `${where}: edited at the new place`)
+        assert.equal(fs.readFileSync(text, 'utf8'), 'Neuer\n')
+        fs.writeFileSync(text, there)
+      }
+      // Years old, or without a time: another vault does not end it. It is put right when its own vault comes back,
+      // at the new place or (every second time) at the old one.
+      const kept = pendingFiles(base).sort()
+      for (const when of [Date.now() - 2000 * 864e5, undefined]) {
+        fs.writeFileSync(recordFile, JSON.stringify({ ...record, at: when }))
+        assert.deepEqual(await repair('andere'), [], `${where}: an old record`)
+        assert.deepEqual(pendingFiles(base).sort(), kept, 'it stays with its copies')
+      }
+      const home = nth % 2 ? 'vault' : 'umgezogen'
+      if (home === 'vault') fs.renameSync(at('umgezogen'), at('vault'))
+      {
+        const app = startApp(base, false, home)
+        const { problems } = await app.start()
+        app.stop()
+        assert.deepEqual(problems, [], where)
+        const now = await contents(base, home)
+        const complete = record.files.filter((file) => !file.soft).every((file) => now[inVault(base, stored, 'note', file.target)] === file.after)
+        if (!complete) assert.deepEqual(now, before, `${where}: as before, in ${home}`)
+        seenMoved[complete ? 'complete' : 'before'] += 1
+        assert.deepEqual(pendingFiles(base), [], where)
+      }
+      elsewhere += 1
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  }
+  assert.ok(elsewhere >= 10 && seenMoved.before >= 4, `${elsewhere} kills before a move, ${JSON.stringify(seenMoved)}`)
+  count += 1
+  console.log(`ok - the vault was moved in between (${elsewhere} kills): put right at its new place; a copy, another vault, a missing drive and newer text are not touched; a very old record waits for its vault`)
 
   let repairs = 0
   for (let nth = 1; ; nth += 1) {
