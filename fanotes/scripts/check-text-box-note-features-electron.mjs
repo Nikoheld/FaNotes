@@ -53,14 +53,24 @@ const until = async (label, test, ms = 8000) => {
 }
 const focusedCell = () => page.evaluate(() => { const a = document.activeElement; return a?.matches('td, th') ? { row: a.parentElement.rowIndex, column: a.cellIndex, text: a.textContent } : { tag: a?.tagName } })
 const editorText = () => page.evaluate(() => document.querySelector('.note-text-field-editor .cm-content')?.cmTile?.view?.state.doc.toString() ?? null)
+/** With the wheel, as a user does: a note that has just opened holds its place until the first real gesture. */
+const toView = async (key) => {
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const { top, bottom } = await field(key).evaluate((node) => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom } })
+    if (top > 150 && (bottom < 860 || top < 260)) return
+    await page.mouse.move(860, 700)
+    await page.mouse.wheel(0, top - 240)
+    await sleep(350)
+  }
+}
 const clickCell = async (key, n) => {
-  await field(key).scrollIntoViewIfNeeded()
+  await toView(key)
   const cell = await field(key).locator('td').nth(n).boundingBox()
   await page.mouse.click(cell.x + cell.width - 8, cell.y + cell.height / 2)
   await until('the clicked cell has the keyboard', async () => (await focusedCell()).column !== undefined)
 }
 const clickText = async (key, text) => {
-  await field(key).scrollIntoViewIfNeeded()
+  await toView(key)
   await field(key).locator('.note-text-field-render [data-md-from]', { hasText: text }).first().click()
   await until('the box has the keyboard', () => page.evaluate(() => Boolean(document.activeElement?.closest('.note-text-field-editor'))))
 }

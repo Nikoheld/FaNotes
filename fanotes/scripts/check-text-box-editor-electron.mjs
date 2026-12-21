@@ -52,10 +52,8 @@ const waitStored = async (key, test, label) => {
   }
   throw new Error(`${label}: stored text of ${key} is ${JSON.stringify(stored(key))}`)
 }
-const editorText = () => page.evaluate(() => {
-  const content = document.querySelector('.note-text-layer .cm-content')
-  return content ? [...content.querySelectorAll('.cm-line')].map((line) => line.textContent).join('\n') : null
-})
+// The text itself, not the drawn lines: a line without the caret hides its Markdown marks.
+const editorText = () => page.evaluate(() => document.querySelector('.note-text-layer .cm-content')?.cmTile?.view?.state.doc.toString() ?? null)
 const height = (key) => field(key).evaluate((node) => Math.round(node.getBoundingClientRect().height))
 const toView = async (key) => {
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -165,7 +163,8 @@ try {
   await field('sync').locator('.note-text-field-render [data-md-from]').first().click({ position: { x: 2, y: 2 } })
   await sleep(300)
   await page.keyboard.press('Control+End')
-  await page.keyboard.type('\n- a\n- b')
+  // The second and third mark come from Enter, as in a note.
+  await page.keyboard.type('\n- a\nb')
   await sleep(200)
   await page.keyboard.press('Enter')
   await page.keyboard.type('c')
@@ -176,7 +175,7 @@ try {
   check('Ctrl+Z undoes in the box', !(await editorText()).includes('- c'), await editorText())
   await page.keyboard.press('Control+Shift+Z')
   await sleep(150)
-  check('Ctrl+Shift+Z redoes', (await editorText()).endsWith('- c'))
+  check('Ctrl+Shift+Z redoes', (await editorText()).endsWith('- b\n- c'), JSON.stringify(await editorText()))
   await page.keyboard.press('Escape')
   await sleep(300)
   await field('sync').locator('.note-text-field-render [data-md-from]').first().click({ position: { x: 2, y: 2 } })
