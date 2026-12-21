@@ -718,6 +718,28 @@ await test('everything comes in as a parameter: backup folder elsewhere, readine
   assert.equal(loaded.stdout.trim(), 'function', loaded.stderr)
 })
 
+await test('the first handwriting of a note waits while the note is imported, as every other save of it', async () => {
+  const { createFileWriteCoordinator } = require('../electron/file-write-coordinator.cjs')
+  for (const main of ['A.pdf', 'A.md']) {
+    const root = await empty({ [main]: main.endsWith('.pdf') ? fakePdf(400) : 'Text\n' })
+    const { queueLogicalFileWrite, queueLogicalFileWrites } = createFileWriteCoordinator()
+    let save = null
+    let seen = null
+    await importAll(root, {
+      withNoteLock: (paths, operation) => queueLogicalFileWrites(root, 1, paths, operation),
+      // The archive is being made: the pen is up now and the app saves the first stroke.
+      renderPreview: async () => {
+        save ??= queueLogicalFileWrite(root, 1, 'A.famd', async () => { seen = { archive: await has(root, 'A.fanote'), old: await has(root, main) } })
+        await new Promise((resolve) => { setTimeout(resolve, 30) })
+        return null
+      },
+    })
+    assert.ok(save, `${main}: the save came during the import`)
+    await save
+    assert.deepEqual(seen, { archive: true, old: false }, main)
+  }
+})
+
 // Killed at any point ---------------------------------------------------------------------------------------------------
 const reference = await full()
 await importAll(reference)

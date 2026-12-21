@@ -1543,6 +1543,8 @@ const createImporter = (config = {}) => {
         let busy = false
         for (const lock of locks) busy = busy || Boolean(await cfg.isBusy(lock))
         if (busy) { leave(family, 'busy'); continue }
+        // Also the handwriting that is not there yet: the first stroke on this note waits then, as for the conversion.
+        if (['markdown', 'pdf'].includes(family.kind) && !family.famd) locks.push(`${family.dir}${family.stem}.famd`)
         const outcome = await cfg.withNoteLock(locks, () => importLocked(ctx, family, note))
         if (outcome.outcome === 'left') leave(family, outcome.reason)
         else {

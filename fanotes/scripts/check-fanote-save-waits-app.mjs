@@ -1,5 +1,5 @@
-// Saves while the conversion works on their note, in the real app (docs/FANOTE_FORMAT.md 11.3): the archive is written and
-// the old PDF is about to go, held there by the test. Handwriting, side pages and text boxes saved at that moment wait and
+// Saves while the conversion (11.3 in docs/FANOTE_FORMAT.md) or the importer (11.6) works on their note, in the real app:
+// the note has been read and its archive is about to appear, held there by the test. Handwriting, side pages and text boxes saved at that moment wait and
 // then go into the archive; the app says "saved" only after that, and a quit waits too. Without the lock they were
 // written beside the archive as a loose `.famd`, which nobody shows with the PDF.
 // The last part has nothing to do with the conversion: a stroke on the PDF of an archive, and a quit long before the
@@ -16,24 +16,31 @@ const store = require('../electron/fanote-store.cjs')
 const FAST = JSON.stringify({ tickMs: 250, idleMs: 1_000, previewIdleMs: 600_000 })
 const { ok, failed } = createReporter()
 
-const notesIn = (vault) => fs.readdirSync(vault).filter((name) => !name.startsWith('.')).sort()
+// An empty vault gets a first note at the start.
+const notesIn = (vault) => fs.readdirSync(vault).filter((name) => !name.startsWith('.') && !name.startsWith('Erste Notiz.')).sort()
 const payloadIn = async (vault, entry) => {
   const read = await store.readFanoteFile(path.join(vault, 'Skript.fanote')).catch(() => null)
   return read?.archive.names.includes(entry) ? parseFamd(await read.archive.readText(entry)).payload : null
 }
-/** Starts the app with one old PDF and returns when its conversion stands right before the delete of the PDF. */
-const heldApp = async (name) => {
+/** Starts the app with one old PDF and returns when `by` has read it and its archive is about to appear. */
+const heldApp = async (name, by, state) => {
   const profile = createProfile(`fanotes-save-waits-${name}-`, { experimentalFanoteFormat: true })
   const file = path.join(profile.vault, 'Skript.pdf')
-  fs.writeFileSync(file, makePdf(['[0 0 595 842]'], 'Skript'))
-  fs.utimesSync(file, new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000))
-  process.env.FANOTES_TEST_HOLD_DELETE = file
+  const old = () => fs.writeFileSync(file, makePdf(['[0 0 595 842]'], 'Skript'))
+  if (by === 'importer') { old(); fs.utimesSync(file, new Date(Date.now() - 3600_000), new Date(Date.now() - 3600_000)) }
+  process.env.FANOTES_TEST_HOLD_NEW = path.join(profile.vault, 'Skript.fanote')
   process.env.FANOTES_FANOTE_TEST_TIMINGS = FAST
-  const sign = path.join(path.dirname(profile.dialogs), 'Skript.pdf')
-  const app = launch(profile)
-  const { browser, page } = await connect(app)
-  await until(() => fs.existsSync(`${sign}.held`), 'the conversion at the delete of the PDF', 90_000)
-  return { profile, app, browser, page, go: () => fs.writeFileSync(`${sign}.go`, '') }
+  const sign = path.join(path.dirname(profile.dialogs), 'Skript.fanote')
+  Object.assign(state, { profile, go: () => fs.writeFileSync(`${sign}.go`, '') })
+  state.app = launch(profile)
+  Object.assign(state, await connect(state.app))
+  if (by === 'conversion') {
+    // A file this new waits for the importer (15 s), so the conversion called here has it for itself.
+    old()
+    await state.page.evaluate(() => { void window.fanotes.fanoteConvert.batch({}) })
+  }
+  await until(() => fs.existsSync(`${sign}.held`), `the ${by} before the archive appears`, 60_000)
+  ok(`${name}: the ${by} has read the note, its archive is about to appear`, notesIn(profile.vault).join() === 'Skript.pdf', notesIn(profile.vault).join(', '))
 }
 const penStroke = async (page) => {
   await page.locator('button[aria-label="Stift"]').first().click()
@@ -45,20 +52,22 @@ const penStroke = async (page) => {
   for (let step = 1; step <= 16; step += 1) await page.mouse.move(box.x + 120 + step * 10, box.y + 160 + (step % 2) * 6)
   await page.mouse.up()
 }
-const part = async (name, body) => {
-  let state = null
+const part = async (name, by, body) => {
+  const state = {}
   try {
-    state = await heldApp(name)
+    await heldApp(name, by, state)
     await body(state)
   } catch (error) {
     ok(`${name}: ran through`, false, String(error?.stack || error))
-    if (state) console.log(describeApp(state.app))
+    if (state.app) console.log(describeApp(state.app))
   } finally {
-    if (state) { state.go(); await stop(state.app, state.browser); state.profile.dispose() }
+    state.go()
+    if (state.app) await stop(state.app, state.browser)
+    state.profile.dispose()
   }
 }
 
-await part('calls', async ({ profile, page, go }) => {
+await part('calls', 'conversion', async ({ profile, page, go }) => {
   await page.evaluate(() => {
     const stamp = '2026-01-05T10:00:00.000Z'
     const drawing = (id) => ({ schemaVersion: 1, id, title: 'Handschrift', createdAt: stamp, updatedAt: stamp, searchTranscript: '', sourceWidth: 900, sourceHeight: 1273, paperStyle: 'blank', strokes: [{ id: `${id}-1`, tool: 'pen', color: '#112233', baseWidth: 3, points: [{ x: 0.1, y: 0.2, pressure: 0.5, t: 0 }, { x: 0.3, y: 0.25, pressure: 0.5, t: 9 }] }] })
@@ -81,7 +90,7 @@ await part('calls', async ({ profile, page, go }) => {
   ok('one note, no second one', notesIn(profile.vault).join() === 'Skript.fanote', notesIn(profile.vault).join(', '))
 })
 
-await part('pen', async ({ profile, app, page, go }) => {
+await part('pen', 'importer', async ({ profile, app, page, go }) => {
   await dismissNotices(page)
   await openFile(page, 'Skript')
   await waitPdfRendered(page)
@@ -103,7 +112,7 @@ await part('pen', async ({ profile, app, page, go }) => {
 // Drawn and quit at once ------------------------------------------------------------------------------------------------
 for (const wait of [0, 1_500]) {
   const label = `quit ${wait ? 'after the autosave' : 'at once'}`
-  delete process.env.FANOTES_TEST_HOLD_DELETE
+  delete process.env.FANOTES_TEST_HOLD_NEW
   delete process.env.FANOTES_FANOTE_TEST_TIMINGS
   const profile = createProfile('fanotes-save-waits-quit-', { experimentalFanoteFormat: true })
   const { bytes } = await store.core.writeFanote({
