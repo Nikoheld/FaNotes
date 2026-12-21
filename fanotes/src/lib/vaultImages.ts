@@ -26,6 +26,8 @@ export const rememberImageUrl = (key: string, url: string) => {
     imageUrlCacheChars -= value.length
   }
 }
+/** A picture that is not a file yet (inside a note file about to be inserted), shown under `source` for `notePath`. */
+export const primeNoteImage = (notePath: string, source: string, url: string) => rememberImageUrl(imageCacheKey(notePath, source), url)
 export const readVaultImageUrl = async (source: string, notePath: string) => {
   // A file outside the vault: the main process resolves the picture next to the file (relative paths only, picture types only).
   if (isExternalNotePath(notePath) && window.fanotes.externalFile) return window.fanotes.externalFile.readAsset(notePath, source)

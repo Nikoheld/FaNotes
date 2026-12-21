@@ -2,7 +2,7 @@
 // The customize dialog uses them for its live preview; an id without an entry gets the generic icon.
 import {
   Archive, Bold, BookOpen, Bot, Braces, Brush, CalendarDays, ChartSpline, Calculator, Clock, ClipboardCopy, Code, Columns2, Compass, Crosshair, Diameter,
-  Download, Eraser, Files, FileText, FileUp, FolderOpen, Hand, Heading, Highlighter, History, Italic, Lasso, LayoutGrid, Link2, List, ListChecks, ListCollapse,
+  Download, Eraser, Files, FileText, FileInput, FileUp, FolderOpen, Hand, Heading, Highlighter, History, Italic, Lasso, LayoutGrid, Link2, List, ListChecks, ListCollapse,
   ListOrdered, ListTree, Maximize, Maximize2, Minus, MoveHorizontal, PaintBucket, PanelLeft, PanelRightOpen, PenLine, Pilcrow, Quote, Ruler, RotateCw,
   ScanSearch, Search, Shapes, TextCursorInput, Sigma, SquareArrowOutUpRight, SquareSplitHorizontal, Sparkles, Strikethrough, Subscript, Superscript, Table, Tag, Triangle, Type, Underline, SquareDashed,
   type LucideIcon,
@@ -17,7 +17,7 @@ const ICONS: Record<ToolbarSurfaceId, Record<string, LucideIcon>> = {
   },
   main: {
     paper: FileText, tags: Tag, book: BookOpen, backup: Archive, linkStyles: Link2, linkPlace: Link2, textField: TextCursorInput, importSheet: FileUp, ai: Bot,
-    fullscreen: Maximize, focusMode: Maximize2, outline: PanelRightOpen, insertDate: CalendarDays, insertDateTime: Clock, insertPdf: FileUp,
+    fullscreen: Maximize, focusMode: Maximize2, outline: PanelRightOpen, insertDate: CalendarDays, insertDateTime: Clock, insertPdf: FileUp, insertNote: FileInput,
     toggleTask: ListChecks, duplicate: Files, wikiLink: Link2, export: Download, history: History, split: Columns2, popOut: SquareArrowOutUpRight, reveal: FolderOpen,
   },
   ink: {
