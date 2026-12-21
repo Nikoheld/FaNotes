@@ -205,6 +205,8 @@ class FanoteMigrationCompanionTest {
         assertTrue(v.root.resolve("Mix.pdf").toFile().setLastModified(clock))
         assertFalse(v.start(now = { clock }).finished)
         assertTrue(v.has("Mix.fanote") && v.has("Mix.pdf") && !v.has("Mix.md") && !v.has("Mix.famd"))
+        // By the next start that moment is over.
+        assertTrue(v.root.resolve("Mix.pdf").toFile().setLastModified(clock - 60_000))
         v.draw("Mix.pdf")
         v.expectMix(mixInk, v.bytes("Mix.famd"), "waiting PDF")
     }
