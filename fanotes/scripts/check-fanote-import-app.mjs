@@ -164,9 +164,7 @@ await run('leftovers', { experimentalFanoteFormat: true }, async (state) => {
   await sleep(2_000)
   ok('leftovers: no second note and no loose file', fs.readdirSync(path.join(state.profile.vault, 'Fach')).join() === 'Skript.fanote' && !fs.existsSync(path.join(state.profile.vault, '.fanotes/pdf-side/Fach/Skript.pdf.famd')), fs.readdirSync(path.join(state.profile.vault, 'Fach')).join())
   const read = await page.evaluate(async () => (await window.fanotes.readFamdInk('Fach/Skript.famd')) ?? null)
-  const drawing = (() => { try { return JSON.parse(read?.drawingJson ?? '') } catch { return null } })()
-  const strokeIds = Array.isArray(drawing?.strokes) ? drawing.strokes.map((stroke) => stroke?.id) : null
-  ok('leftovers: the open note reads its handwriting', strokeIds?.includes('s1') === true, JSON.stringify({ strokeIds, read }))
+  ok('leftovers: the open note reads its handwriting', JSON.stringify(read).includes('"s1"'), JSON.stringify(read)?.slice(0, 300))
   await shot(page, 'leftovers')
   await openFile(page, 'Skript', 'Fach')
   await quit(state.app, page)

@@ -18,21 +18,6 @@ function isIgnoredWatchPath(relativePath) {
   return false
 }
 
-/** The import candidate watcher also sees PDF side pages; every other internal path stays invisible. */
-function isIgnoredImportWatchPath(relativePath) {
-  if (typeof relativePath !== 'string' || !relativePath) return true
-  const parts = relativePath.split(/[\\/]+/).filter(Boolean)
-  const story = parts.findIndex((part) => /\.story$/iu.test(part))
-  if (story >= 0 && story < parts.length - 1) return true // full rescans cover files inside a story
-  if (parts[0] === '.fanotes' && (parts.length === 1 || parts[1] === 'pdf-side')) {
-    if (parts.length === 1) return false
-    if (parts.slice(2).some((part) => part.startsWith('.'))) return true
-    const leaf = parts[parts.length - 1].toLowerCase()
-    return leaf.endsWith('.tmp') || leaf.endsWith('~') || leaf.endsWith('.part') || leaf.endsWith('.crdownload')
-  }
-  return isIgnoredWatchPath(relativePath)
-}
-
 /** Flatten a tree to Map(path -> signature). Folders only carry their kind. */
 function flattenTree(entries, out = new Map()) {
   for (const entry of Array.isArray(entries) ? entries : []) {
@@ -95,10 +80,6 @@ function isEmptyDiff(diff) {
 function createVaultWatcher(options) {
   const {
     getRoots, scan, scanFolders = null, onChange, watch,
-    isIgnoredPath = isIgnoredWatchPath,
-    fileChangesOnly = false,
-    ignoreAdded = null,
-    deferAdded = null,
     maxTargetedFolders = 12,
     debounceMs = 1200, intervalMs = 20000, healthyIntervalMs = 120000,
     setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
@@ -152,7 +133,7 @@ function createVaultWatcher(options) {
     roots.forEach((root, index) => {
       try {
         const watcher = watch(root, { recursive: true, persistent: false }, (_event, name) => {
-          if (name && isIgnoredPath(String(name))) return
+          if (name && isIgnoredWatchPath(String(name))) return
           if (index !== 0 || !name) fullNeeded = true
           else {
             const parts = String(name).split(/[\\/]+/).filter(Boolean)
@@ -216,17 +197,7 @@ function createVaultWatcher(options) {
       // The renderer was given a newer tree while this walk ran: compare against that one on the next pass.
       if (epoch !== startedAt) { again = true; fullNeeded = true; return null }
       if (signature === null) { signature = next; return null }
-      const raw = diffSignatures(signature, next)
-      const diff = fileChangesOnly ? {
-        added: raw.added.filter((key) => next.get(key) !== 'd'),
-        removed: raw.removed.filter((key) => signature.get(key) !== 'd'),
-        changed: raw.changed.filter((key) => next.get(key) !== 'd' && signature.get(key) !== 'd'),
-      } : raw
-      // A pending importer restoration must not become the baseline: after a failure, a file that appeared at the
-      // destination meanwhile is still reported as an external addition. Confirmed restorations simply adopt it.
-      const deferred = deferAdded ? diff.added.filter((key) => deferAdded(key, next.get(key))) : []
-      if (ignoreAdded) diff.added = diff.added.filter((key) => !ignoreAdded(key, next.get(key), signature.get(key)))
-      for (const key of deferred) next.delete(key)
+      const diff = diffSignatures(signature, next)
       signature = next
       if (isEmptyDiff(diff)) return null
       onChange(diff)
@@ -274,11 +245,7 @@ function createVaultWatcher(options) {
      */
     adopt(entries) {
       if (stopped) return
-      const adopted = flattenTree(entries)
-      if (deferAdded) for (const [key, value] of adopted) {
-        if (!signature?.has(key) && deferAdded(key, value)) adopted.delete(key)
-      }
-      signature = adopted
+      signature = flattenTree(entries)
       epoch += 1
       // With working fs.watch events, a change after this tree schedules its own pass; without them the periodic
       // rescan is the only cue, so look soon.
@@ -300,4 +267,4 @@ function createVaultWatcher(options) {
   }
 }
 
-module.exports = { isIgnoredWatchPath, isIgnoredImportWatchPath, flattenTree, flattenChildren, diffSignatures, isEmptyDiff, createVaultWatcher }
+module.exports = { isIgnoredWatchPath, flattenTree, flattenChildren, diffSignatures, isEmptyDiff, createVaultWatcher }

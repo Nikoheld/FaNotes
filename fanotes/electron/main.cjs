@@ -187,7 +187,7 @@ const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
 const { createSchoolBridge } = require('./school-notify.cjs')
 const { newNoteAsArchiveFor, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
-const { createLocator, importCandidateFolders, registerFanoteImportIpc, scanImportCandidates } = require('./fanote-import.cjs')
+const { registerFanoteImportIpc } = require('./fanote-import.cjs')
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'fanotes-model',
@@ -2411,22 +2411,7 @@ function folderLocationStoreNow() {
 // Notices files added, changed or removed from outside FaNotes (Explorer, other
 // programs, other sync tools) in the vault and its linked folder locations.
 let vaultWatcher = null
-let importWatcher = null
 const importerFiles = createImporterFiles()
-const importSignature = (info) => `f:${Math.floor(info.mtimeMs)}:${info.size}`
-const importSignatures = (info) => [importSignature(info), `f:${info.mtime.toISOString()}:${info.size}`]
-const beginImportRestoration = (root, relative, _destination, source) => {
-  let signatures = []
-  try { const info = fs.lstatSync(source); if (info.isFile()) signatures = importSignatures(info) } catch { /* the move will report the failure */ }
-  importerFiles.beginRestoration(root, relative, signatures)
-}
-const finishImportRestoration = (root, relative, absolute, moved) => {
-  if (!moved) { importerFiles.finishRestoration(root, relative, false); return }
-  try {
-    const info = fs.lstatSync(absolute)
-    importerFiles.finishRestoration(root, relative, info.isFile(), info.isFile() ? importSignatures(info) : null)
-  } catch { importerFiles.finishRestoration(root, relative, false) }
-}
 /** Latest watcher walk (with colors). Reusable once, for the getTree call that follows a change event,
  * and never across one of our own vault mutations (structure generation). */
 const treeScanCache = createTreeScanCache()
@@ -2434,8 +2419,6 @@ let vaultWatcherRoot = null
 function ensureVaultWatch(root) {
   if (vaultWatcher && vaultWatcherRoot === root) return
   vaultWatcher?.stop()
-  importWatcher?.stop()
-  importWatcher = null
   vaultWatcherRoot = root
   // The scan is the same walk getTree does. Keep the latest one so the renderer's
   // refresh after a change event can reuse it once instead of walking the vault again.
@@ -2478,8 +2461,6 @@ function ensureVaultWatch(root) {
     scan: scanRoot,
     scanFolders,
     watch: fs.watch,
-    ignoreAdded: (relative) => importerFiles.isRestorationPending(root, relative),
-    deferAdded: (relative) => importerFiles.isRestorationPending(root, relative),
     onChange: (diff) => {
       vaultSearchIndex?.markDirty()
       const visible = (list) => list.filter((entry) => !vaultWatch.isIgnoredWatchPath(entry))
@@ -2489,56 +2470,18 @@ function ensureVaultWatch(root) {
       const payload = { added: cap(lists[0]), removed: cap(lists[1]), changed: cap(lists[2]), ...(truncated ? { truncated: true } : {}) }
       if (!payload.added.length && !payload.removed.length && !payload.changed.length) return
       treeScanCache.markReusable(root)
-      const possibleRestorations = payload.added.filter((relative) => importerFiles.hasRestoration(root, relative))
       // An archive changed on disk (sync, another program): its working copy reloads (or merges at the next pack)
       // before the renderer re-reads the note.
       void (fanoteVaultInstance ? fanoteVaultInstance.checkArchives(root) : Promise.resolve()).catch(() => {})
         .then(() => fanoteLogicalChange(root, payload))
-        .then(async (logical) => {
-          // Check the physical file rather than the visible tree signature: a hidden companion may have advanced the
-          // note's displayed mtime. Only the exact restored version is marked; a different external arrival still imports.
-          const restored = new Set()
-          if (possibleRestorations.length) {
-            const loc = await createLocator(root, folderLocationMap(root)).catch(() => null)
-            for (const relative of possibleRestorations) {
-              const info = loc ? await fsp.lstat(await loc.physical(relative)).catch(() => null) : null
-              if (info?.isFile() && importerFiles.isRestoration(root, relative, importSignature(info))) restored.add(relative)
-            }
-          }
-          // New files the import of old notes wrote or restored are not "from outside"; the sidebar must not announce
-          // them and App must not use them as a fresh trigger that resets the importer's bounded retry budget.
-          const imported = [...new Set([...importerFiles.among(root, truncated ? null : logical.added), ...restored])]
+        .then((logical) => {
+          // New files the import of old notes wrote are not "from outside"; the sidebar must not announce them.
+          const imported = importerFiles.among(root, truncated ? null : logical.added)
           if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.vaultChanged, imported.length ? { ...logical, imported } : logical)
         })
-        .catch(() => {})
     },
   })
   vaultWatcher.start()
-
-  // Import arrivals need a physical-file view: the UI tree intentionally hides companions and .fanotes/pdf-side.
-  // This separate signature reports newly added files as a boolean hint, without internal paths in the renderer.
-  // Existing-file changes and autosaves never hint; a first creation can hint once. Targeted folder passes keep
-  // autosaves cheap; the same watcher's periodic full rescan covers missing or unreliable fs.watch events.
-  const scanImports = async (folders = null) => {
-    if (!fanoteFormatEnabled()) return []
-    if (folderLocations.isUnreadableStore(folderLocationStoreNow())) throw new Error('folder locations unavailable')
-    return scanImportCandidates(root, await createLocator(root, folderLocationMap(root)), folders)
-  }
-  importWatcher = vaultWatch.createVaultWatcher({
-    getRoots,
-    scan: () => scanImports(),
-    scanFolders: async (folders) => importCandidateFolders(await scanImports(folders), folders),
-    watch: fs.watch,
-    isIgnoredPath: vaultWatch.isIgnoredImportWatchPath,
-    fileChangesOnly: true,
-    ignoreAdded: (relative, signature) => importerFiles.isRestorationPending(root, relative) || importerFiles.isRestoration(root, relative, signature),
-    deferAdded: (relative) => importerFiles.isRestorationPending(root, relative),
-    onChange: (diff) => {
-      if (!diff.added.length || !fanoteFormatEnabled() || currentVaultPath !== root) return
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.vaultChanged, { added: [], removed: [], changed: [], importHint: true })
-    },
-  })
-  importWatcher.start()
   // Build or load the search index after startup work, so the first search needs no file reads.
   const warm = setTimeout(() => { if (currentVaultPath === root) void getVaultSearchIndex(root).whenReady() }, 2500)
   warm.unref?.()
@@ -4903,7 +4846,7 @@ function handle(channel, listener) {
         treeScanCache.bump()
         vaultSearchIndex?.markDirty()
         // Do not wait for the next fs.watch hint (missing for new nested folders on some platforms).
-        if (structural) { vaultWatcher?.nudge(); importWatcher?.nudge() }
+        if (structural) vaultWatcher?.nudge()
       }
     }
   })
@@ -5173,7 +5116,6 @@ function registerUnsavedHandlers() {
     treeScanCache.bump()
     vaultSearchIndex?.markDirty()
     vaultWatcher?.nudge()
-    importWatcher?.nudge()
     return result
   })
 
@@ -8713,8 +8655,6 @@ function registerIpcHandlers() {
       try {
         await persistConfig({ vaultPath: currentVaultPath, settings: nextSettings, preserveProtectedSecrets: true })
         currentSettings = nextSettings
-        // The candidate scan is cheap while the format is off; reevaluate its baseline when the setting changes.
-        importWatcher?.nudge()
         diagnosticsService()?.applySettings(currentSettings)
         applyThemeToShell(currentSettings.theme)
         void localMcpHost().apply(currentSettings).catch(() => {})
@@ -8913,8 +8853,6 @@ function registerIpcHandlers() {
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       isCurrentVault: (root) => root === currentVaultPath,
       onWriting: (root, paths) => importerFiles.add(root, paths),
-      onRestoreStart: beginImportRestoration,
-      onRestoreEnd: finishImportRestoration,
       replaceArchive: (root, archive, write) => fanoteSyncHooks().aroundArchiveWrite(root, archive, write),
       onRenamed: (root, moves) => followImportedNote(root, moves),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
@@ -9406,7 +9344,7 @@ async function createWindow() {
   // surface and the window background both follow the saved theme, so mapping the window as soon as
   // the document is parsed shows no white flash and lets the shell paint right after it renders.
   mainWindow.webContents.once('dom-ready', revealWindow)
-  mainWindow.on('focus', () => { vaultWatcher?.nudge(); importWatcher?.nudge() })
+  mainWindow.on('focus', () => vaultWatcher?.nudge())
   // No periodic rescans while the window is hidden or minimized; showing it rescans at once.
   // A note in its own window counts as a visible window: it shows outside changes too.
   mainWindow.on('minimize', followVisibility)
@@ -9527,9 +9465,7 @@ async function createWindow() {
 /** The vault watcher runs while the main window or a note's own window can be seen. */
 function followVisibility() {
   const seen = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized())
-  const active = seen || Boolean(notePopoutsInstance?.anyVisible())
-  vaultWatcher?.setActive(active)
-  importWatcher?.setActive(active)
+  vaultWatcher?.setActive(seen || Boolean(notePopoutsInstance?.anyVisible()))
 }
 
 // Notes and PDFs in windows of their own (note-popouts.cjs). They never write: the main window owns every note.
@@ -9732,7 +9668,6 @@ async function handleFanoteLaunch(file, { showContents }) {
       treeScanCache.bump()
       vaultSearchIndex?.markDirty()
       vaultWatcher?.nudge()
-      importWatcher?.nudge()
       const identity = path.basename(target)
       const logical = layout.logicalPathFor(identity, loaded.archive.kind, loaded.archive.manifest.legacyExtension)
       if (logical && currentVaultPath === vault) {
@@ -9810,7 +9745,6 @@ async function handleHtmlLaunch(file) {
     treeScanCache.bump()
     vaultSearchIndex?.markDirty()
     vaultWatcher?.nudge()
-    importWatcher?.nudge()
     if (currentVaultPath === vault) {
       queueNoteOpen(path.basename(target), vault)
       deliverNoteOpen()
@@ -10113,7 +10047,6 @@ app.on('before-quit', (event) => {
     void Promise.race([treeCacheWriter.flushAll(), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
     return
   }
-  importWatcher?.stop()
   fanoteVaultInstance?.stop()
   appQuitting = true
   try { localPageStatsStore?.flushAllSync() } catch { /* best effort */ }

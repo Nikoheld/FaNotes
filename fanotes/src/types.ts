@@ -1257,10 +1257,8 @@ export type FaNotesApi = {
   /** The importer for old-format notes (electron/fanote-import.cjs). */
   fanoteImport?: FanoteImportHostApi
   /** An editable share opened from fanotes://share/<id>. Missing until the desktop build that registers the protocol. */
-  /** Files added, changed or removed outside FaNotes. Desktop only. `imported`: written or restored by the importer;
-   * these stay visible but do not schedule another import. `importHint`: a physical candidate was added, without
-   * exposing its intentionally hidden path to the UI. */
-  onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean; imported?: string[]; importHint?: boolean }) => void) => () => void
+  /** Files added, changed or removed outside FaNotes. Desktop only. `imported`: written by the import of old notes. */
+  onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean; imported?: string[] }) => void) => () => void
   /** Desktop: a .fanote archive was written (packed, `reason` says why); sync should look at the vault. */
   onFanoteArchiveWritten?: (callback: (change: { archivePath: string; reason?: string }) => void) => () => void
   /** Desktop: handwriting, text boxes, highlights, pages beside a PDF or a worksheet were saved, in whichever window. */

@@ -196,29 +196,17 @@ const storyFiles = async (absolute, relative) => {
  * Walks the vault as the tree and sync see it: note files by logical path, story folders with all their files,
  * existing archives. A linked folder is read from its locations (the vault-root folder of that name is hidden and
  * skipped); an offline one is skipped whole. `locator` defaults to a vault without linked folders.
- * The optional folder list prunes the walk to those folders and their ancestors for the watcher's targeted passes;
- * `pdfSide` additionally admits only the internal PDF-side-page subtree. Default calls retain the original full walk.
  */
-const scanVault = async (root, locator = null, options = {}) => {
+const scanVault = async (root, locator = null) => {
   const loc = locator || await createLocator(root, {})
-  const onlyFolders = Array.isArray(options.folders) ? [...new Set(options.folders.filter((folder) => typeof folder === 'string'))] : null
-  const targets = new Set(onlyFolders ?? [])
-  const needed = new Set()
-  if (onlyFolders) for (const folder of onlyFolders) {
-    const parts = folder.split('/').filter(Boolean)
-    for (let length = 1; length <= parts.length; length += 1) needed.add(parts.slice(0, length).join('/'))
-  }
-  const limited = onlyFolders !== null
-  const listsFiles = (relative) => !limited || targets.has(relative)
   const files = new Map()
   const stories = new Map()
   const archives = new Set()
-  const directories = new Set()
   /** Notes found in two locations of one linked folder: the first location wins, as in the tree. */
   const duplicates = []
-  const walkDir = async (relDir, parentDirectories) => {
+  const walkDir = async (relDir, directories) => {
     if (relDir && loc.offlineUnder(relDir)) return
-    const sources = (relDir && loc.exact(relDir)) || parentDirectories
+    const sources = (relDir && loc.exact(relDir)) || directories
     const subdirs = new Map()
     for (const directory of sources) {
       let entries
@@ -228,13 +216,9 @@ const scanVault = async (root, locator = null, options = {}) => {
         const relative = relDir ? `${relDir}/${entry.name}` : entry.name
         const absolute = path.join(directory, entry.name)
         if (entry.isFile() && STALE_TEMP.test(entry.name)) { await sweepStaleTemp(absolute, entry.name); continue }
-        const pdfSideRoot = options.pdfSide === true && entry.isDirectory() && (relative === INTERNAL || relative === `${INTERNAL}/pdf-side`)
-        if (options.pdfSide === true && relDir === INTERNAL && (!entry.isDirectory() || entry.name !== 'pdf-side')) continue
-        if (skippedName(entry.name) && !pdfSideRoot) continue
+        if (skippedName(entry.name)) continue
         if (entry.isDirectory()) {
-          directories.add(relative)
           if (/\.story$/iu.test(entry.name) && entry.name.length > '.story'.length) {
-            if (!listsFiles(relative)) continue
             // The first location that has it, as in the tree.
             if (stories.has(relative) || files.has(relative)) { duplicates.push(relative); continue }
             stories.set(relative, await storyFiles(absolute, relative))
@@ -242,7 +226,7 @@ const scanVault = async (root, locator = null, options = {}) => {
             if (!subdirs.has(entry.name)) subdirs.set(entry.name, [])
             subdirs.get(entry.name).push(absolute)
           }
-        } else if (entry.isFile() && listsFiles(relDir)) {
+        } else if (entry.isFile()) {
           if (files.has(relative) || archives.has(relative)) { duplicates.push(relative); continue }
           if (layout.isFanotePath(relative)) { archives.add(relative); continue }
           const lower = entry.name.toLowerCase()
@@ -252,41 +236,11 @@ const scanVault = async (root, locator = null, options = {}) => {
         }
       }
     }
-    for (const [name, list] of subdirs) {
-      const relative = relDir ? `${relDir}/${name}` : name
-      if (!limited || needed.has(relative)) await walkDir(relative, list)
-    }
+    for (const [name, list] of subdirs) await walkDir(relDir ? `${relDir}/${name}` : name, list)
   }
   await walkDir('', [root])
-  return { files, stories, archives, duplicates, directories }
+  return { files, stories, archives, duplicates }
 }
-
-/** Physical import candidates, including companions the UI tree hides and PDF side pages, but never other internals. */
-const scanImportCandidates = async (root, locator = null, folders = null) => {
-  // A shallow listing cannot represent files below a story root; the watcher ignores those inner events and full
-  // rescans cover them. A direct caller still gets a correct answer rather than a partial targeted listing.
-  const targeted = Array.isArray(folders) && !folders.some((folder) => /\.story\//iu.test(folder)) ? folders : null
-  const scan = await scanVault(root, locator, { folders: targeted, pdfSide: true })
-  const entries = new Map()
-  for (const relative of scan.directories) entries.set(relative, { name: path.posix.basename(relative), relativePath: relative, kind: 'folder', children: [] })
-  const candidateFile = (relative, info) => {
-    if (relative.startsWith(`${INTERNAL}/`) && !(relative.startsWith(layout.PDF_SIDE_PREFIX) && /\.pdf\.famd$/iu.test(relative))) return
-    entries.set(relative, { name: path.posix.basename(relative), relativePath: relative, kind: 'file', modifiedAt: String(info.mtimeMs), size: info.size })
-  }
-  for (const [relative, info] of scan.files) candidateFile(relative, info)
-  for (const files of scan.stories.values()) for (const info of files) candidateFile(info.path, info)
-  return [...entries.values()].sort((a, b) => (a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0))
-}
-
-/** Group a flat candidate scan into the shallow direct-child listings the targeted watcher pass expects. */
-const importCandidateFolders = (entries, folders) => new Map(folders.map((folder) => {
-  const prefix = folder ? `${folder}/` : ''
-  return [folder, entries.filter((entry) => {
-    if (!entry.relativePath.startsWith(prefix)) return false
-    const rest = entry.relativePath.slice(prefix.length)
-    return Boolean(rest) && !rest.includes('/')
-  })]
-}))
 
 const listDirFiles = async (root, relDir) => {
   let entries
@@ -719,8 +673,6 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *   withNoteLock(paths, op)       runs `op` while nobody else of this program writes these paths
  *   isCurrentVault(root)          -> boolean, before every note: false stops the run (the app opened another vault)
  *   onWriting(root, paths)        before an archive appears in the vault: its name and the path the app shows it under
- *   onRestoreStart(root, path, destination, source) before a loose original is put back; marks the expected arrival
- *   onRestoreEnd(root, path, destination, moved) after it; confirms the actual file or releases a failed restoration
  *   replaceArchive(root, archive, write)   runs `write`, which puts handwriting into an archive that is there: an open
  *                                 working copy of it is saved before and read again after
  *   onRenamed(root, moves)        a note got another name (`X.pdf` beside `X.md`: `X (PDF).pdf`): what is kept by path
@@ -756,8 +708,6 @@ const createImporter = (config = {}) => {
     accountReady: config.accountReady || null,
     isCurrentVault: config.isCurrentVault || (() => true),
     onWriting: config.onWriting || (() => {}),
-    onRestoreStart: config.onRestoreStart || (() => {}),
-    onRestoreEnd: config.onRestoreEnd || (() => {}),
     replaceArchive: config.replaceArchive || (async (_root, _archive, write) => write()),
     onRenamed: config.onRenamed || (async () => {}),
     beforeRun: config.beforeRun || (async () => {}),
@@ -1278,17 +1228,10 @@ const createImporter = (config = {}) => {
   }
 
   /** Never replaces a file: a name taken meanwhile leaves the version in the backup folder. */
-  const putBack = async (ctx, from, to, relative) => {
-    // Mark first: even a periodic rescan between the move and its completion sees a pending restoration, not a new
-    // external note. A failed move releases the marker so a file that appeared meanwhile is still reported.
-    await Promise.resolve(cfg.onRestoreStart(ctx.root, relative, to, from)).catch(() => {})
-    let moved = false
+  const putBack = async (from, to) => {
     try {
-      moved = await moveExclusive(from, to) === 'moved'
-      return moved
-    } catch { return false } finally {
-      await Promise.resolve(cfg.onRestoreEnd(ctx.root, relative, to, moved)).catch(() => {})
-    }
+      return await moveExclusive(from, to) === 'moved'
+    } catch { return false }
   }
 
   /**
@@ -1311,7 +1254,7 @@ const createImporter = (config = {}) => {
     const moved = []
     const inPlace = []
     const undo = async (outcome) => {
-      for (const entry of moved.reverse()) if (!await putBack(ctx, entry.aside, entry.source, entry.file.path)) cfg.log('fanote import: a file changed meanwhile, this version stays in the backup folder', { path: entry.file.path })
+      for (const entry of moved.reverse()) if (!await putBack(entry.aside, entry.source)) cfg.log('fanote import: a file changed meanwhile, this version stays in the backup folder', { path: entry.file.path })
       return outcome
     }
     for (const entry of todo) {
@@ -1340,15 +1283,8 @@ const createImporter = (config = {}) => {
       const removed = same && await fsp.unlink(entry.source).then(() => true, () => false)
       if (removed) { gone.push(entry); continue }
       for (const before of gone) {
-        await Promise.resolve(cfg.onRestoreStart(ctx.root, before.file.path, before.source, before.file.backup)).catch(() => {})
-        let restored = false
-        try {
-          const handle = await fsp.open(before.source, 'wx', 0o600).catch(() => null)
-          if (handle) try { await handle.writeFile(before.file.bytes ?? await fsp.readFile(before.file.backup)); await handle.sync() } finally { await handle.close() }
-          restored = Boolean(handle)
-        } finally {
-          await Promise.resolve(cfg.onRestoreEnd(ctx.root, before.file.path, before.source, restored)).catch(() => {})
-        }
+        const handle = await fsp.open(before.source, 'wx', 0o600).catch(() => null)
+        if (handle) try { await handle.writeFile(before.file.bytes ?? await fsp.readFile(before.file.backup)); await handle.sync() } finally { await handle.close() }
       }
       return undo(same ? 'locked' : 'changed')
     }
@@ -1498,7 +1434,7 @@ const createImporter = (config = {}) => {
         const known = backups.get(relative)
         const sha = await hashFileStreaming(file)
         if (known?.sha === sha && await hashFileStreaming(path.join(backupDir(ctx.root, id), ...known.name.split('/'))).catch(() => null) === sha) await fsp.unlink(file).catch(() => {}) // still locked: with the next run
-        else if (!ctx.loc.offlineUnder(relative)) await putBack(ctx, file, await ctx.loc.physical(relative), relative)
+        else if (!ctx.loc.offlineUnder(relative)) await putBack(file, await ctx.loc.physical(relative))
       }
     }
     for (const turn of await fsp.readdir(base).catch(() => [])) await walk(path.join(base, turn), '')
@@ -1976,7 +1912,6 @@ module.exports = {
   fold,
   hashFileStreaming,
   idOfFile,
-  importCandidateFolders,
   indexById,
   insideDir,
   listDirFiles,
@@ -1988,7 +1923,6 @@ module.exports = {
   pruneEmptyDirs,
   readJson,
   registerFanoteImportIpc,
-  scanImportCandidates,
   scanVault,
   sha256,
   sidePagesOf,

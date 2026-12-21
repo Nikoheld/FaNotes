@@ -130,11 +130,9 @@ export class FanoteMigrationController {
    * else wrote here are converted in place a few seconds later, silently: nothing is shown unless something was converted.
    * Without this they waited for the next app start, and every start converted (and announced) them again.
    */
-  noteApplied(change: { written: readonly string[]; removed?: readonly string[]; from?: readonly string[]; importHint?: boolean }) {
+  noteApplied(change: { written: readonly string[]; removed?: readonly string[]; from?: readonly string[] }) {
     if (!this.host || !(this.enabled || this.state.status?.enabled)) return
-    // The desktop watcher supplies importHint for a newly added physical file hidden by the UI tree. Changes to an
-    // existing file never hint, so autosaves do not loop; a first companion creation can schedule one pass.
-    const legacy = change.importHint === true || change.written.some(isLegacyNotePath)
+    const legacy = change.written.some(isLegacyNotePath)
     // A converted note arriving can meet a legacy file edited here (the other device deleted its old name): that file
     // is merged into the archive by the next pass. Archives are frequent, so these hints are spaced out.
     const archive = !legacy && change.written.some((path) => /\.fanote$/iu.test(path))
