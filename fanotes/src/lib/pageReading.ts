@@ -99,10 +99,18 @@ const positionMap = (stored: Array<{ y: number; text: string }>, fresh: readonly
 /**
  * The note's transcript after the page was read: the read lines, except where the user corrected a line. A corrected
  * line goes only when its ink is gone. `strokeYs`: centre of every handwriting stroke.
+ *
+ * Corrections made before lines were marked: the correction also went into the personal dictionary, so a line of the note
+ * with such a word (`personal`) that the new reading does not have counts as corrected too.
  */
-export const mergeReadLines = (existing: string, fresh: readonly ReadLine[], strokeYs: readonly number[]): string => {
+export const mergeReadLines = (existing: string, fresh: readonly ReadLine[], strokeYs: readonly number[], personal?: ReadonlySet<string>): string => {
+  /** Spelled as the personal dictionary keeps words. */
+  const listed = (text: string) => words(text).map((word) => word.replaceAll('ß', 'ss'))
+  const read = new Set(personal?.size ? listed(fresh.map((line) => line.text).join(' ')) : [])
+  const correctedBefore = (text: string) => Boolean(personal?.size) && !text.includes('\\') && listed(text).some((word) => personal!.has(word) && !read.has(word))
   const stored = existing.split('\n').map((line) => line.trim()).filter(Boolean)
-    .map((line) => ({ ...parseTranscriptLine(line), corrected: isCorrectedLine(line) }))
+    .map((line) => ({ line, ...parseTranscriptLine(line) }))
+    .map(({ line, y, text }) => ({ y, text, corrected: isCorrectedLine(line) || correctedBefore(text) }))
     .filter((line): line is { y: number; text: string; corrected: boolean } => line.y !== null && Boolean(line.text))
   const out = fresh.map((line) => ({ y: line.y, text: line.text, corrected: false }))
   if (stored.some((line) => line.corrected)) {

@@ -21,6 +21,10 @@ try {
   const { inkReadingKey } = await server.ssrLoadModule('/src/lib/pageReadingKey.ts')
   assert.equal(store.SEARCH_READER_VERSION, reading.SEARCH_READER_VERSION, 'the store and the reader have the same version')
   for (const item of cases.merge) assert.equal(reading.mergeReadLines(item.existing, item.fresh, item.strokeYs), item.expected, item.name)
+  const line = [{ y: 0.3, half: 0.01, text: 'Der Straßenbau ruht' }]
+  const personal = new Set(['strassenbahn'])
+  assert.equal(reading.mergeReadLines('0.3000\tDer Straßenbahn ruht', line, [0.3], personal), '0.30000\tDer Straßenbahn ruht', 'a correction from before the mark, known from the personal dictionary')
+  assert.equal(reading.mergeReadLines('0.3000\tDer Straßenbauer ruht', line, [0.3], personal), '0.3000\tDer Straßenbau ruht', 'any other old line is read anew')
   for (const item of cases.search) {
     assert.equal(reading.searchableTranscript(item.stored, item.reading), item.expected, item.name)
     assert.equal(store.searchableTranscript(item.stored, item.reading), item.expected, `${item.name} (main process)`)

@@ -5,6 +5,7 @@ import { inkReadingKey } from '../lib/pageReadingKey'
 import { RecognitionCancelled } from '../lib/recognitionGate'
 import { inkGeometryEpoch } from '../lib/strokeBounds'
 import { readsAsProse } from '../lib/recognitionModeSelection'
+import { personalWords } from '../lib/spellingSuggest'
 import { formatTranscriptLine } from '../lib/searchInkAnchor'
 import type { Stroke } from '../../../src/types'
 
@@ -91,7 +92,7 @@ export const usePageReading = (enabled: boolean, revision: string, editedRef: Re
           if (ended) return
           if (edited) {
             const before = hostRef.current.transcript()
-            const next = mergeReadLines(before, lines, strokes.map(centreY))
+            const next = mergeReadLines(before, lines, strokes.map(centreY), personalWords())
             if (next && next !== before) hostRef.current.store(next)
           }
           if (prose) return
