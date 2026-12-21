@@ -15,10 +15,13 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const require = createRequire(import.meta.url)
+const fsp = require('node:fs/promises')
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const { createSyncHost, knownSyncPaths } = require('../electron/sync.cjs')
 const convert = require('../electron/fanote-convert.cjs')
-const { createImporter, registerFanoteImportIpc, IMPORT_CHANNELS } = require('../electron/fanote-import.cjs')
+const { createImporter, importCandidateFolders, registerFanoteImportIpc, IMPORT_CHANNELS, scanImportCandidates } = require('../electron/fanote-import.cjs')
+const { createVaultWatcher, isIgnoredImportWatchPath } = require('../electron/vault-watch.cjs')
+const { createImporterFiles } = require('../electron/importer-files.cjs')
 const famd = require('../electron/famd.cjs')
 const store = require('../electron/fanote-store.cjs')
 
@@ -78,7 +81,7 @@ const notes = (root) => walk(root).filter((file) => !file.split('/').some((part)
 const bytesOf = (root) => Object.fromEntries(notes(root).map((file) => [file, sha(fs.readFileSync(path.join(root, file)))]))
 const openArchive = (root, file) => core.openFanote(fs.readFileSync(path.join(root, file)))
 
-const createDevice = (name, { sharedRoots = async () => [], flag = true, vaultSync = true } = {}) => {
+const createDevice = (name, { sharedRoots = async () => [], flag = true, vaultSync = true, onRestoreStart = null, onRestoreEnd = null } = {}) => {
   /** The vault main has open; `openVault` changes it as the app does. */
   let open = null
   const root = path.join(temporary, `vault-${name}`)
@@ -97,6 +100,8 @@ const createDevice = (name, { sharedRoots = async () => [], flag = true, vaultSy
     vaultRoot: async () => open, isCurrentVault: (vault) => vault === open, isEnabled: () => flag, chooseDirectory: async () => null, appVersion: 'test', deviceName: name, settleMs: 0,
     // As in main.cjs: what the sync's own state on disk says, whatever the renderer believes.
     knownSyncPaths: (vault) => knownSyncPaths(userData, vault),
+    onRestoreStart,
+    onRestoreEnd,
   } })
   registerFanoteImportIpc({ handle, host: converter.host })
   const C = convert.CONVERT_CHANNELS
@@ -115,8 +120,9 @@ const createDevice = (name, { sharedRoots = async () => [], flag = true, vaultSy
   const importer = new OldNotesImporter()
   importer.attach(ipc, engine, { sharedRoots, onImported: (result) => notices.push(result), busyAgainMs: 60_000 })
   const controller = new FanoteMigrationController()
-  controller.attach(convertIpc, engine, flag, { sharedRoots, importer, busyWaitMs: 10, recheckMs: 60_000, stragglerDelayMs: 20 })
-  return { name, root, openVault: (vault) => { open = vault }, engine, settings, ipc, importer, controller, notices, runs }
+  const attachOptions = { sharedRoots, importer, busyWaitMs: 10, recheckMs: 60_000, stragglerDelayMs: 20 }
+  controller.attach(convertIpc, engine, flag, attachOptions)
+  return { name, root, openVault: (vault) => { open = vault }, engine, settings, ipc, importer, controller, notices, runs, attachOptions }
 }
 const syncOk = async (device, label) => {
   await device.engine.syncNow('manual')
@@ -615,6 +621,79 @@ await test('a note that stays locked is tried a few times, not for ever; one the
     await pause(110)
     assert.equal(runs, before + 1, 'the first retry comes after the short wait')
     importer.attach(undefined, null)
+  }
+})
+
+await test('one import hint keeps persistent removal rollbacks inside the bounded retry budget', async () => {
+  const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
+  const restorations = createImporterFiles()
+  const markerSignatures = (info) => [`f:${Math.floor(info.mtimeMs)}:${info.size}`, `f:${info.mtime.toISOString()}:${info.size}`]
+  let restoredCount = 0
+  const A = createDevice('bounded-rollback', {
+    onRestoreStart: (root, relative, _destination, source) => {
+      restorations.beginRestoration(root, relative, markerSignatures(fs.lstatSync(source)))
+    },
+    onRestoreEnd: (root, relative, absolute, moved) => {
+      if (!moved) { restorations.finishRestoration(root, relative, false); return }
+      restorations.finishRestoration(root, relative, true, markerSignatures(fs.lstatSync(absolute)))
+      restoredCount += 1
+    },
+  })
+  const originalRename = fsp.rename
+  let watcher = null
+  let hints = 0
+  try {
+    await A.engine.start()
+    await A.controller.start()
+    assert.equal(A.controller.getState().phase, 'finished', A.controller.getState().message)
+    put(A.root, 'Rollback.md', '# Rollback\n')
+    put(A.root, 'Rollback.famd', '---\nfanotes: 1\n---\n# Rollback\n')
+    A.importer.attach(A.ipc, A.engine, { sharedRoots: async () => [], busyAgainMs: 200 })
+    A.attachOptions.stragglerDelayMs = 50
+    watcher = createVaultWatcher({
+      getRoots: () => [A.root],
+      scan: () => scanImportCandidates(A.root),
+      scanFolders: async (folders) => importCandidateFolders(await scanImportCandidates(A.root, null, folders), folders),
+      watch: fs.watch,
+      isIgnoredPath: isIgnoredImportWatchPath,
+      fileChangesOnly: true,
+      ignoreAdded: (relative, signature) => restorations.isRestorationPending(A.root, relative) || restorations.isRestoration(A.root, relative, signature),
+      deferAdded: (relative) => restorations.isRestorationPending(A.root, relative),
+      onChange: (diff) => {
+        if (!diff.added.length) return
+        hints += diff.added.length
+        A.controller.noteApplied({ written: [], importHint: true })
+      },
+      debounceMs: 5,
+      intervalMs: 100,
+      healthyIntervalMs: 100,
+    })
+    await watcher.rescan() // settled baseline: the only initial trigger is the explicit hint below
+    assert.equal(hints, 0)
+
+    // The Markdown original moves aside; the companion's move fails every time. Rollback therefore restores the
+    // Markdown original on every pass. EBUSY is retried by renameWithRetry on Windows and is final elsewhere.
+    fsp.rename = async (from, to) => {
+      if (path.basename(from) === 'Rollback.famd' && String(to).includes(`${path.sep}.leaving${path.sep}`)) {
+        throw Object.assign(new Error('persistent synthetic removal lock'), { code: 'EBUSY' })
+      }
+      return originalRename.call(fsp, from, to)
+    }
+    A.controller.noteApplied({ written: [], importHint: true })
+    const deadline = Date.now() + 45_000
+    while (A.runs.length < 6 && Date.now() < deadline) await pause(25)
+    await pause(500)
+    assert.equal(A.runs.length, 6, `initial pass plus five retries, not a restoration-triggered loop: ${A.runs.length}`)
+    assert.ok(A.runs.every((answer) => answer.left?.some((note) => note.reason === 'locked')), JSON.stringify(A.runs.map((answer) => answer.left)))
+    assert.ok(restoredCount >= A.runs.length, `every pass really rolled back: ${restoredCount} restorations`)
+    assert.equal(hints, 0, 'no importer restoration escaped as a fresh external hint')
+    assert.equal(fs.readFileSync(path.join(A.root, 'Rollback.md'), 'utf8'), '# Rollback\n')
+    assert.equal(fs.readFileSync(path.join(A.root, 'Rollback.famd'), 'utf8'), '---\nfanotes: 1\n---\n# Rollback\n')
+  } finally {
+    fsp.rename = originalRename
+    watcher?.stop()
+    A.importer.attach(undefined, null)
+    A.engine.dispose()
   }
 })
 

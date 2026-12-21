@@ -5,13 +5,21 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { isIgnoredWatchPath, flattenTree, diffSignatures, createVaultWatcher } = require('../electron/vault-watch.cjs')
+const { isIgnoredWatchPath, isIgnoredImportWatchPath, flattenTree, diffSignatures, createVaultWatcher } = require('../electron/vault-watch.cjs')
+const { importCandidateFolders, scanImportCandidates } = require('../electron/fanote-import.cjs')
+const { createImporterFiles } = require('../electron/importer-files.cjs')
 
 // Ignore rules
 for (const ignored of ['.fanotes/state.json', 'Physik/.hidden.md', 'Physik/.note.md.123.abc.tmp', 'a/b.tmp', 'x.md~', 'a/b.sync-conflict-2026.md', 'dl.crdownload', '', null]) {
   assert.equal(isIgnoredWatchPath(ignored), true, String(ignored))
 }
 for (const shown of ['Physik/Optik.md', 'Bilder/foto.png', 'a b/c.famd']) assert.equal(isIgnoredWatchPath(shown), false, shown)
+for (const ignored of ['.fanotes/assets/ink.famd', '.fanotes/pdf-side/.hidden.famd', '.fanotes/pdf-side/A/x.tmp', 'Roman.story/scenes/a.md']) {
+  assert.equal(isIgnoredImportWatchPath(ignored), true, `import watcher ignores ${ignored}`)
+}
+for (const shown of ['Fach/Skript.famd', '.fanotes', '.fanotes/pdf-side', '.fanotes/pdf-side/Fach/Skript.pdf.famd', 'Roman.story']) {
+  assert.equal(isIgnoredImportWatchPath(shown), false, `import watcher sees ${shown}`)
+}
 
 // Diff
 const tree = (files) => files.map(([p, m, s]) => ({ name: p, relativePath: p, kind: 'file', modifiedAt: m, size: s }))
@@ -477,4 +485,137 @@ async function targetedScan() {
   watcher.stop(); failing.stop()
   console.log('targeted vault scan checks passed')
 }
-main().then(targetedScan).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).catch((error) => { console.error(error); process.exit(1) })
+// Physical import candidates: targeted and full scans must expose the same direct children, including hidden side
+// pages and stories, without admitting archives or unrelated internal files.
+async function importCandidateScan() {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-import-candidates-'))
+  const put = (name, content = 'x') => {
+    const target = path.join(dir, ...name.split('/'))
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content)
+    const before = new Date(Date.now() - 3600_000)
+    fs.utimesSync(target, before, before)
+  }
+  try {
+    for (const name of ['Root.md', 'Fach/Skript.fanote', 'Fach/Skript.famd', 'Fach/Sub/Deep.famd', '.fanotes/pdf-side/Fach/Skript.pdf.famd', '.fanotes/assets/Ignored.famd', 'Roman.story/story.json', 'Roman.story/scenes/a1.md', 'Roman.story/snapshots/s1.json', 'image.png']) put(name)
+    const all = (await scanImportCandidates(dir)).map((entry) => entry.relativePath)
+    assert.ok(all.includes('Fach/Skript.famd') && all.includes('.fanotes/pdf-side/Fach/Skript.pdf.famd'))
+    assert.ok(!all.includes('Fach/Skript.fanote') && !all.includes('.fanotes/assets/Ignored.famd') && !all.includes('image.png'))
+    for (const folder of ['', 'Fach', 'Fach/Sub', '.fanotes', '.fanotes/pdf-side', '.fanotes/pdf-side/Fach', 'Roman.story', 'Roman.story/scenes']) {
+      const full = importCandidateFolders(await scanImportCandidates(dir), [folder]).get(folder)
+      const targeted = importCandidateFolders(await scanImportCandidates(dir, null, [folder]), [folder]).get(folder)
+      assert.deepEqual(targeted, full, `targeted/full parity for ${folder || '<root>'}`)
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  console.log('import candidate scan parity checks passed')
+}
+
+// Added-only import hints, periodic fallback without fs.watch, ordinary autosaves and exact rollback suppression.
+async function importArrivalWatcher() {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-import-arrivals-'))
+  const put = (name, content = 'x', backdated = true) => {
+    const target = path.join(dir, ...name.split('/'))
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content)
+    const when = backdated ? new Date(Date.now() - 3600_000) : new Date()
+    fs.utimesSync(target, when, when)
+  }
+  const atomic = (name, content) => {
+    const target = path.join(dir, ...name.split('/'))
+    const temporary = `${target}.tmp`
+    fs.writeFileSync(temporary, content)
+    fs.renameSync(temporary, target)
+  }
+  const waitFor = async (predicate, label) => {
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      if (predicate()) return
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    throw new Error(`timed out: ${label}`)
+  }
+  const restored = createImporterFiles()
+  const events = []
+  const hints = () => events.flatMap((event) => event.added)
+  const watcher = createVaultWatcher({
+    getRoots: () => [dir],
+    scan: () => scanImportCandidates(dir),
+    scanFolders: async (folders) => importCandidateFolders(await scanImportCandidates(dir, null, folders), folders),
+    onChange: (diff) => events.push(diff),
+    fileChangesOnly: true,
+    ignoreAdded: (relative, signature) => restored.isRestorationPending(dir, relative) || restored.isRestoration(dir, relative, signature),
+    deferAdded: (relative) => restored.isRestorationPending(dir, relative),
+    debounceMs: 5,
+    intervalMs: 20,
+    healthyIntervalMs: 20,
+  })
+  try {
+    put('Fach/Existing.famd', 'one')
+    put('Fach/First.famd', 'first')
+    put('Fach/Restore.famd', 'restore')
+    await watcher.rescan() // awaited initial baseline; rescan also arms the periodic fallback
+    assert.equal(watcher.currentIntervalMs(), 20, 'no fs.watch keeps the periodic fallback armed')
+    assert.deepEqual(hints(), [], 'the initial baseline is silent')
+
+    // A normal atomic autosave of an existing companion is a change, never another import hint.
+    atomic('Fach/Existing.famd', 'one, edited')
+    await waitFor(() => events.some((event) => event.changed.includes('Fach/Existing.famd')), 'existing companion change')
+    assert.ok(!hints().includes('Fach/Existing.famd'), 'an existing companion autosave produces no added hint')
+
+    // First creation is one added hint. Later atomic saves of that same file do not create more hints.
+    put('Fach/New.famd', 'new')
+    await waitFor(() => hints().includes('Fach/New.famd'), 'first companion creation')
+    assert.equal(hints().filter((file) => file === 'Fach/New.famd').length, 1)
+    atomic('Fach/New.famd', 'new, then autosaved')
+    await watcher.rescan()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(hints().filter((file) => file === 'Fach/New.famd').length, 1, 'first creation does not start an autosave loop')
+
+    // With no fs.watch at all, the periodic physical rescan still finds a hidden, backdated PDF side page.
+    put('.fanotes/pdf-side/Fach/Skript.pdf.famd', 'side')
+    await waitFor(() => hints().includes('.fanotes/pdf-side/Fach/Skript.pdf.famd'), 'periodic hidden side-page arrival')
+
+    // Simulate removeOriginals() moving a loose original aside and putBack() restoring the identical version.
+    const original = path.join(dir, 'Fach', 'Restore.famd')
+    const aside = path.join(dir, '.fanotes', 'legacy-backup', 'test', 'Restore.famd')
+    const markerSignatures = (info) => [`f:${Math.floor(info.mtimeMs)}:${info.size}`, `f:${info.mtime.toISOString()}:${info.size}`]
+    fs.mkdirSync(path.dirname(aside), { recursive: true })
+    let before = events.length
+    fs.renameSync(original, aside)
+    await waitFor(() => events.slice(before).some((event) => event.removed.includes('Fach/Restore.famd')), 'import removal')
+
+    // Force the worst ordering: the move and a full-tree adopt happen before the marker is confirmed. Neither the
+    // periodic rescan nor adopt may commit the pending file or emit a hint.
+    before = hints().length
+    restored.beginRestoration(dir, 'Fach/Restore.famd', markerSignatures(fs.lstatSync(aside)))
+    fs.renameSync(aside, original)
+    watcher.adopt(await scanImportCandidates(dir))
+    await watcher.rescan()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(hints().length, before, 'a pending restoration does not hint even after move plus adopt')
+    restored.finishRestoration(dir, 'Fach/Restore.famd', true, markerSignatures(fs.lstatSync(original)))
+    await watcher.rescan()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(hints().length, before, 'the confirmed identical restoration is adopted without a hint')
+
+    // If the move fails because an external file appeared, pending defers that file rather than hiding it. Removing
+    // the failed marker makes the next periodic rescan report the different external version.
+    before = events.length
+    fs.renameSync(original, aside)
+    await waitFor(() => events.slice(before).some((event) => event.removed.includes('Fach/Restore.famd')), 'second import removal')
+    restored.beginRestoration(dir, 'Fach/Restore.famd', markerSignatures(fs.lstatSync(aside)))
+    before = hints().length
+    put('Fach/Restore.famd', 'a different external version', false)
+    await watcher.rescan()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(hints().length, before, 'a pending destination is deferred, not prematurely reported')
+    restored.finishRestoration(dir, 'Fach/Restore.famd', false)
+    await waitFor(() => hints().includes('Fach/Restore.famd'), 'external file after a failed restoration')
+    assert.equal(fs.readFileSync(original, 'utf8'), 'a different external version')
+  } finally {
+    watcher.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+  console.log('import arrival watcher checks passed')
+}
+
+main().then(targetedScan).then(importCandidateScan).then(importArrivalWatcher).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).catch((error) => { console.error(error); process.exit(1) })
