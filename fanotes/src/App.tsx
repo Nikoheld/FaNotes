@@ -3303,10 +3303,11 @@ export default function App({ startupBootstrap }: AppProps) {
           ink: historyInk,
         }, famdEncodingForSave(nextContent))
       }
+      const statisticsOnly = Boolean(options?.quiet && options.untyped && !historyInk)
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect ? { expect } : undefined)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined)
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)

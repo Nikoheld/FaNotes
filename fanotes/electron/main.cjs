@@ -1530,7 +1530,7 @@ function queueConfigMutation(operation) {
 async function atomicWrite(targetPath, data, options = {}) {
   // A write into a .fanote working copy runs under the session lock, so a pack never reads half of an edit.
   if (fanoteVaultInstance?.isWorkPath(targetPath)) {
-    return fanoteVaultInstance.guardWrite(targetPath, () => atomicWriteFile(targetPath, data, options)).then((result) => {
+    return fanoteVaultInstance.guardWrite(targetPath, () => atomicWriteFile(targetPath, data, options), { statisticsOnly: options.statisticsOnly === true }).then((result) => {
       noteFanoteWorkWrite(targetPath)
       return result
     })
@@ -3515,7 +3515,7 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
   const { target } = await resolveVaultPath(famdRelativePath, { allowMissing: true, expected: 'file' })
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown)) return
-  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson)
+  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, options.statisticsOnly === true)
   if (options.heldQueueTarget === target) return write()
   return queueFileWrite(target, write)
 }
@@ -3569,7 +3569,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
   })
 }
 
-async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson) {
+async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, statisticsOnly = false) {
   invalidateFamdCompanion(famdRelativePath)
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
   // PDF notes and `.famd` files keep history on the `.famd`. A `.markdown`
@@ -3602,13 +3602,13 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     text = composeFamdCompanion(await readOptionalNoteFile(famdRelativePath), markdown, ink, currentSettings.paperStyle)
   }
   const body = stripFamdPayload(text)
-  await atomicWrite(target, text, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
+  await atomicWrite(target, text, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly })
   if (extension === '.famd') {
     const prose = body.endsWith('\n') ? body : `${body}\n`
     for (const proseRelative of companionPaths(markdownRelativePath)) {
       const proseTarget = (await resolveVaultPath(proseRelative, { allowMissing: true, expected: 'file' })).target
       const proseExists = await fsp.lstat(proseTarget).then((info) => info.isFile() && !info.isSymbolicLink()).catch(() => false)
-      if (proseExists) await atomicWrite(proseTarget, prose, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
+      if (proseExists) await atomicWrite(proseTarget, prose, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly })
     }
   }
 }
@@ -4862,7 +4862,8 @@ function handle(channel, listener) {
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
       if (savesNoteLayer(channel, args)) noteLayerSaved(args[0])
-      else if (channel === IPC.writeFile) lastTextSaveAt = Date.now()
+      // The page statistics of the open note are saved every 90 s without anybody typing.
+      else if (channel === IPC.writeFile && args[2]?.statisticsOnly !== true) lastTextSaveAt = Date.now()
       return result
     } catch (error) {
       writeCapture.settled(write, error ?? new Error('unknown'))
@@ -5828,6 +5829,7 @@ function registerIpcHandlers() {
   handle(IPC.writeFile, (_event, relativePath, content, guard) => {
     // The versions of the text the window's save was made from (fingerprints): the file must hold one of them.
     const expect = expectedVersions(guard)
+    const statisticsOnly = guard?.statisticsOnly === true
     // A Markdown file outside the vault: written in place, never copied into the vault (external-md.cjs).
     const outside = externalMarkdown().lookup(relativePath)
     if (outside) return externalMarkdownWrite(outside, content, {})
@@ -5932,7 +5934,7 @@ function registerIpcHandlers() {
               ? await composeMarkdownOffThread(existingMd, content, guardOf, target)
               : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content)
           }
-          await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(expect && existing ? { unchangedSince: existing } : {}) })
+          await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly, ...(expect && existing ? { unchangedSince: existing } : {}) })
           rememberNoteWrite(normalizedRelativePath)
           // A failed companion write has to fail the save. The markdown is
           // already on disk; the renderer stays dirty and writes it again.
@@ -5941,7 +5943,7 @@ function registerIpcHandlers() {
           // is the new handwriting and has to replace it.
           const incomingInk = incomingPayload(content)?.ink
           const companionInk = incomingInk && typeof incomingInk === 'object' ? incomingInk : undefined
-          await writeFamdCompanion(normalizedRelativePath, content, companionInk, { heldQueueTarget: target })
+          await writeFamdCompanion(normalizedRelativePath, content, companionInk, { heldQueueTarget: target, statisticsOnly })
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const info = await fsp.stat(target)
           return { modifiedAt: info.mtime.toISOString() }

@@ -554,6 +554,48 @@ await test('vault mount: logical paths resolve into the working copy; sync hooks
   mount.stop()
 })
 
+await test('page statistics saved beside a stroke are no edit: the next sync takes the stroke along, not the idle pack 12 s later', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Heft.fanote')
+  await makeArchive(file, { kind: 'famd', entries: { 'note.famd': utf8('{"strokes":0}') } })
+  let clock = 1_000_000
+  const mount = new FanoteVault({ userDataDir: work, appVersion: 'test', deviceName: () => 'Testgerät', now: () => clock, timings: { tickMs: 1_000_000 } })
+  const { target } = await mount.resolve('Heft.famd', async (relativePath) => ({ root: vault, target: path.join(vault, relativePath), relativePath }))
+  const save = (content, options) => mount.guardWrite(target, () => fsp.writeFile(target, content), options)
+  const held = async () => (await readArchive(file)).readText('note.famd')
+  // The pen rests, its save starts the sync 3 s later (inkPace.ts). The app saves the statistics of the open note every
+  // 90 s, whatever the user does: here 2 s after the stroke.
+  await save('{"strokes":1}')
+  clock += 2_000
+  await save('{"strokes":1,"seconds":90}', { statisticsOnly: true })
+  await save('{"strokes":1,"seconds":90,"visits":1}', { statisticsOnly: true })
+  clock += 1_000
+  assert.equal((await mount.packSettled(vault, 2_000, 10_000)).length, 1, 'the stroke goes with this sync')
+  assert.equal(await held(), '{"strokes":1,"seconds":90,"visits":1}')
+  // The other way round, a stroke right after the statistics is an edit and waits for its own pause.
+  clock += 60_000
+  await save('{"strokes":1,"seconds":180}', { statisticsOnly: true })
+  clock += 1_900
+  await save('{"strokes":2,"seconds":180}')
+  clock += 1_000
+  assert.deepEqual(await mount.packSettled(vault, 2_000, 10_000), [], 'not in the middle of writing')
+  clock += 1_000
+  assert.equal((await mount.packSettled(vault, 2_000, 10_000)).length, 1)
+  assert.equal(await held(), '{"strokes":2,"seconds":180}')
+  // On a copy without edits the statistics are the first change, with a time of their own.
+  await save('{"strokes":2,"seconds":270}', { statisticsOnly: true })
+  clock += 1_000
+  assert.deepEqual(await mount.packSettled(vault, 2_000, 10_000), [])
+  mount.stop()
+  // The way from the window to here: only the save nobody typed says so, and it does not count as typing either.
+  const app = await fsp.readFile(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const main = await fsp.readFile(new URL('../electron/main.cjs', import.meta.url), 'utf8')
+  assert.match(app, /const statisticsOnly = Boolean\(options\?\.quiet && options\.untyped && !historyInk\)/u)
+  assert.match(app, /\.\.\.\(statisticsOnly \? \{ statisticsOnly \} : \{\}\)/u)
+  assert.match(main, /channel === IPC\.writeFile && args\[2\]\?\.statisticsOnly !== true\) lastTextSaveAt/u)
+  assert.match(main, /guardWrite\(targetPath, .+, \{ statisticsOnly: options\.statisticsOnly === true \}\)/u)
+})
+
 await test('a pack reads and replaces the archive inside the per-path write queue (no sync write in between)', async () => {
   const { vault, work } = await fresh()
   const file = path.join(vault, 'Queue.fanote')

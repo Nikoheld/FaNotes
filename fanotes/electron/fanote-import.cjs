@@ -1741,6 +1741,8 @@ const createImporter = (config = {}) => {
   /**
    * The first look at every loose file is the scan; a file counts as settled when a look at least `settleMs` earlier saw
    * the same size and modification time. Measured with this process's own clock: a server's clock may be off.
+   * A file so new that it is still too new after that wait (`quietMs`) is not waited for: it stays in this pass, and the
+   * sync, which stands still meanwhile, is not held up for it.
    */
   const secondLook = async (root, scan, sidePages = []) => {
     const before = looks.get(path.resolve(root)) ?? new Map()
@@ -1751,13 +1753,14 @@ const createImporter = (config = {}) => {
       seen.set(relative, last && last.size === info.size && last.mtimeMs === info.mtimeMs ? last : { size: info.size, mtimeMs: info.mtimeMs, at: now })
     }
     looks.set(path.resolve(root), seen)
-    const youngest = Math.max(-Infinity, ...[...seen.values()].map((look) => look.at))
+    const tooNew = new Set([...seen].filter(([, look]) => Math.abs(cfg.now() - look.mtimeMs) + cfg.settleMs < cfg.quietMs).map(([relative]) => relative))
+    const youngest = Math.max(-Infinity, ...[...seen].filter(([relative]) => !tooNew.has(relative)).map(([, look]) => look.at))
     const wait = youngest + cfg.settleMs - performance.now()
     if (wait > 0) await new Promise((resolve) => { setTimeout(resolve, wait) })
     // Read right before the import. A file beside the note that the scan does not list (pdf-side) goes with the note.
     return (relative, info) => {
       const look = seen.get(relative)
-      return !look || (look.size === info.size && look.mtimeMs === info.mtimeMs)
+      return !look || (!tooNew.has(relative) && look.size === info.size && look.mtimeMs === info.mtimeMs)
     }
   }
 

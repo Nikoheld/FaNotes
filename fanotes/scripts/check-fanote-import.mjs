@@ -655,6 +655,25 @@ await test('a file that is still being copied is not touched: growing between tw
   assert.ok(performance.now() - before < 390, 'files it knows already are not waited for again')
 })
 
+await test('a pass that finds only files written just now ends at once: the sync does not stand still for them', async () => {
+  const root = await empty({ 'Neu.md': 'eben\n' })
+  const aged = async (seconds) => { const when = new Date(NOW - seconds * 1000); await fsp.utimes(at(root, 'Neu.md'), when, when) }
+  const started = performance.now()
+  const since = () => performance.now() - started
+  let jump = 0
+  const importer = importerFor({ settleMs: 1200, now: () => NOW + since() + jump, freeBytes: async () => { jump = 60_000; return 1e12 } })
+  await aged(5)
+  let before = since()
+  assert.deepEqual(leftOf(await importer.run(root, { exclude: [] })), { 'Neu.md': 'busy' }, 'also when it is old enough by the time its turn comes: nobody looked twice')
+  assert.ok(since() - before < 1000, `the pass took ${Math.round(since() - before)} ms`)
+  // One that is old enough after the wait is looked at twice, as before.
+  const second = importerFor({ settleMs: 1200, now: () => NOW + since() })
+  await aged(14.5 - since() / 1000)
+  before = since()
+  assert.equal((await second.run(root, { exclude: [] })).imported, 1)
+  assert.ok(since() - before >= 1190, 'the second look comes settleMs after the first')
+})
+
 /** A network share: no hard links, whole-second times, names that ignore case, an exclusive create that is none. */
 const onShare = async (share, body) => {
   const original = { link: fsp.link, open: fsp.open, lstat: fsp.lstat }
