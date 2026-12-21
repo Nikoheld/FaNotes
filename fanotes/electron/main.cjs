@@ -2274,6 +2274,7 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
     Date.now() - validatedVaultAt < VAULT_REVALIDATION_INTERVAL_MS
   ) {
     assertOnboardingComplete(allowOnboarding)
+    await repairInterruptedInserts()
     await pruneHistoryOnce()
     return bootstrapData()
   }
@@ -2292,8 +2293,24 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
     markCurrentVaultValidated()
   }
   assertOnboardingComplete(allowOnboarding)
+  await repairInterruptedInserts()
   await pruneHistoryOnce()
   return bootstrapData()
+}
+
+/** A "note into this note" the app died in (electron/note-insert/pending.cjs). Before anything opens, packs or syncs a note. */
+const pendingInserts = require('./note-insert/pending.cjs').createPendingInserts({
+  directory: () => path.join(app.getPath('userData'), 'pending-note-inserts'),
+  write: (target, bytes) => atomicWrite(target, bytes, { mode: 0o600, keepAttributes: true }),
+  remove: (target) => (fanoteVaultInstance?.isWorkPath(target) ? fanoteVaultInstance.guardRemove(target, () => fsp.rm(target, { force: true })) : fsp.rm(target, { force: true })),
+  forgetPicture: (id, vault, notePath) => mutateWorksheetJournal((entries) => [...entries.filter((entry) => !(entry.vault === vault && entry.id === id)), { vault, id, notePath, at: Date.now() }]),
+  log: (message, error) => console.warn(`FaNotes: ${message}:`, error?.code ?? error?.message ?? error),
+})
+let insertRepair = { generation: -1, done: null }
+function repairInterruptedInserts() {
+  if (!currentVaultPath) return null
+  if (insertRepair.generation !== currentVaultGeneration) insertRepair = { generation: currentVaultGeneration, done: pendingInserts.repair(currentVaultPath) }
+  return insertRepair.done
 }
 
 async function pruneHistoryOnce() {
@@ -2481,6 +2498,7 @@ function rememberFolderLocationMap(vault, map) {
 
 async function assertCurrentVaultRoot() {
   if (!currentVaultPath) await ensureBootstrap()
+  await repairInterruptedInserts()
   // ensureBootstrap() may just have completed the same realpath/lstat/access
   // validation. Reusing that result for this very short lease removes two
   // duplicate NAS round trips while keeping every later operation guarded.
@@ -2854,7 +2872,7 @@ function scheduleFanoteRecovery(root) {
     if (currentVaultPath !== root) return
     // Archives 2026.12.1-beta.5 wrote into the vault folder hidden behind a linked folder go where they belong.
     void fanoteConverter?.repairLinkedLeftovers(root).catch((error) => console.warn('FaNotes: .fanote-Reparatur verknüpfter Ordner fehlgeschlagen:', error?.message ?? error))
-    void fanoteVault().recover(root).then((results) => {
+    void repairInterruptedInserts().then(() => fanoteVault().recover(root)).then((results) => {
       const acted = results.filter((item) => item.action !== 'removed-clean')
       if (acted.length) console.warn('FaNotes: .fanote-Arbeitskopien wiederhergestellt:', JSON.stringify(acted.map((item) => ({ action: item.action, conflict: Boolean(item.conflictPath) }))))
     }).catch((error) => console.warn('FaNotes: .fanote-Arbeitskopien konnten nicht geprüft werden:', error?.message ?? error))
@@ -2868,6 +2886,8 @@ let fanoteSuspendHandlerInstalled = false
 async function packFanoteSessions(reason, budgetMs = 15_000) {
   if (!fanoteVaultInstance) return []
   try {
+    // An insertion between two of its files ends first: an archive never gets half of it.
+    await pendingInserts.idle(Math.min(5000, budgetMs / 2))
     const results = await fanoteVaultInstance.packAll({ budgetMs, reason })
     if (process.env.FANOTES_TEST_DIAG === '1') console.log(`[test-diag] fanote pack ${reason}`, JSON.stringify(results.map((item) => ({ ...item, archivePath: path.basename(item.archivePath) }))))
     const failed = results.filter((item) => item.error || item.skipped)
@@ -3683,7 +3703,8 @@ async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, d
     const nextCompanion = companionNotePath(nextRelativePath, path.extname(oldCompanion).toLocaleLowerCase('en-US'))
     let companion
     try {
-      companion = await resolveVaultPath(oldCompanion, { expected: 'file' })
+      // Only a file on disk: an archive of this name is another note, its handwriting stays in it.
+      companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
     } catch (error) {
       if (error?.code === 'ENOENT') continue
       throw error
@@ -3729,6 +3750,19 @@ async function followImportedNote(root, moves) {
   } catch (error) {
     console.warn('Dokumentfarben konnten nach der Übernahme nicht verschoben werden:', error?.message ?? error)
   }
+}
+
+/**
+ * Whether a loose `X.famd` beside the archive of a text or PDF note is this note's handwriting (the app shows it with
+ * the note until the import puts it into the archive). Not when a loose note of the name is there as well.
+ */
+async function hasLooseCompanion(archived) {
+  if (!archived || !['markdown', 'pdf'].includes(archived.kind)) return false
+  const there = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, () => false)
+  const famd = companionNotePath(archived.logical, '.famd')
+  if (!await there(famd)) return false
+  for (const extension of ['.md', '.markdown', '.pdf']) if (await there(companionNotePath(archived.logical, extension))) return false
+  return true
 }
 
 /** Version history follows a renamed or moved note (and its `.famd`/prose companions) or every note of a folder. */
@@ -3829,7 +3863,8 @@ async function trashNoteCompanions(relativePath) {
   if (!isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
   for (const oldCompanion of companionPaths(relativePath)) {
     try {
-      const companion = await resolveVaultPath(oldCompanion, { expected: 'file' })
+      // Only a file on disk: an archive of this name is another note.
+      const companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
       await shell.trashItem(companion.target)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
@@ -6151,6 +6186,7 @@ function registerIpcHandlers() {
         throw new Error('Der Vault wurde während des Umbenennens verändert.')
       }
       const archived = resolvedEntry.fanote ?? null
+      const looseInk = await hasLooseCompanion(archived)
       // Working copies at or below the entry are packed and closed first: the archive must hold every edit.
       await releaseFanoteSessions(root, target)
 
@@ -6197,7 +6233,7 @@ function registerIpcHandlers() {
         ? fanoteLayout.logicalPathFor(logicalIdentity(root, destination), archived.kind, archived.legacyExtension)
         : logicalIdentity(root, destination)
       if (archived) await relocateHistoryFor(root, logicalIdentity(root, target), logicalIdentity(root, destination), false)
-      if (info.isFile() && !archived) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination), target, destination)
+      if (info.isFile() && (!archived || looseInk)) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination), target, destination)
       if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
       await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
@@ -6325,6 +6361,7 @@ function registerIpcHandlers() {
         throw new Error('Der Vault wurde während des Verschiebens verändert.')
       }
       const archived = resolvedEntry.fanote ?? null
+      const looseInk = await hasLooseCompanion(archived)
       await releaseFanoteSessions(root, target)
 
       const info = await fsp.lstat(target)
@@ -6370,7 +6407,7 @@ function registerIpcHandlers() {
         : logicalIdentity(root, destination)
 
       if (archived) await relocateHistoryFor(root, logicalIdentity(root, target), logicalIdentity(root, destination), false)
-      if (info.isFile() && !archived) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, destDir, target, destination)
+      if (info.isFile() && (!archived || looseInk)) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, destDir, target, destination)
       if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
       await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
@@ -6439,6 +6476,7 @@ function registerIpcHandlers() {
       const trashedRelativePath = archived ? archived.logical : logicalIdentity(root, target)
       const trashedFileRelativePath = logicalIdentity(root, target)
       const trashedInfo = await fsp.lstat(target)
+      const looseInk = await hasLooseCompanion(archived)
       // Keep a private copy for a short undo window (null when too large: no undo is offered).
       // The PDF side pages and the folder/file colours go with the entry, so undo brings them back too.
       const undoItems = []
@@ -6460,9 +6498,9 @@ function registerIpcHandlers() {
       } catch { /* colours are cosmetic */ }
       undoToken = await trashUndo.snapshot(trashUndoDir(), [
         { relativePath: trashedFileRelativePath, absolutePath: target },
-        ...(!archived && trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
+        ...((!archived || looseInk) && trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
           ? (await Promise.all(companionPaths(trashedRelativePath).map(async (rel) => {
-            try { return { relativePath: rel, absolutePath: (await resolveVaultPath(rel, { expected: 'file' })).target } } catch { return null }
+            try { return { relativePath: rel, absolutePath: (await resolveVaultPathPhysical(rel, { expected: 'file' })).target } } catch { return null }
           }))).filter(Boolean)
           : []),
         ...undoItems,
@@ -6475,7 +6513,7 @@ function registerIpcHandlers() {
         if (forgotten !== map) rememberFolderLocationMap(root, forgotten)
       }
       mutationBarrier.invalidateQueuedWrites()
-      if (trashedInfo.isFile() && !archived) await trashNoteCompanions(trashedRelativePath)
+      if (trashedInfo.isFile() && (!archived || looseInk)) await trashNoteCompanions(trashedRelativePath)
       if (!archived) await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory())
       // The history is dropped with the note only when the undo snapshot above holds a copy of it.
       if (undoToken) {
@@ -6525,7 +6563,8 @@ function registerIpcHandlers() {
     const restoredToken = await trashUndo.restore(
       trashUndoDir(),
       token,
-      async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
+      // The trashed files themselves: never into the working copy of an archive that has the name.
+      async (relativePath) => (await resolveVaultPathPhysical(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
       async (meta, restoredPaths) => {
         const root = await assertCurrentVaultRoot()
         // Restored copies carry a new mtime: bring the OCR sidecars' size/mtime in line with them.
@@ -8790,6 +8829,7 @@ function registerIpcHandlers() {
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       isCurrentVault: (root) => root === currentVaultPath,
       onWriting: (root, paths) => importerFiles.add(root, paths),
+      replaceArchive: (root, archive, write) => fanoteSyncHooks().aroundArchiveWrite(root, archive, write),
       onRenamed: (root, moves) => followImportedNote(root, moves),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
@@ -8800,6 +8840,65 @@ function registerIpcHandlers() {
         const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
         return picked.canceled ? null : picked.filePaths[0] || null
       },
+    },
+  })
+  // "Notiz einfügen": another note's content into the open one (electron/note-insert/).
+  require('./note-insert/host.cjs').registerNoteInsertIpc({
+    handle,
+    host: {
+      ready: () => ensureBootstrap(),
+      internalDirectory: INTERNAL_VAULT_DIRECTORY,
+      worksheetFormats: WORKSHEET_FORMATS,
+      pickFile: async () => {
+        // Test harness only, like pickFanoteFiles.
+        const scripted = process.env.FANOTES_TEST_PICK_FILES
+        if (scripted) return scripted.split(path.delimiter)[0] || null
+        const picked = await dialog.showOpenDialog(mainWindow, localizedDialog({
+          title: 'Notiz einfügen',
+          buttonLabel: 'Einfügen',
+          properties: ['openFile'],
+          filters: [{ name: 'FaNotes-Notizen', extensions: ['fanote'] }],
+        }))
+        return picked.canceled ? null : picked.filePaths[0] || null
+      },
+      vaultNoteFor: async (file) => {
+        if (!currentVaultPath || !/\.fanote$/iu.test(file)) return null
+        const identity = await fanoteOpen().relativeInside(currentVaultPath, file) ?? folderLocations.identityPath(currentVaultPath, file, folderLocationMap(currentVaultPath))
+        if (!identity || identity.startsWith('.fanotes/')) return null
+        const summary = await require('./fanote-store.cjs').peekFanote(file)
+        return summary.error || summary.readOnly || summary.kind === 'story' ? null : fanoteLayout.logicalPathFor(identity, summary.kind, summary.legacyExtension)
+      },
+      vaultRoot: () => assertCurrentVaultRoot(),
+      assertNotePath: (value) => {
+        const notePath = normalizeRelativePath(value).split(path.sep).join('/')
+        assertNotePath(notePath)
+        return notePath
+      },
+      queueLogicalFileWrite: (notePath, operation) => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, notePath, operation),
+      readRegularFile: (target, maxBytes = MAX_FAMD_BYTES) => readRegularFileNoFollow(target, maxBytes),
+      snapshotNoteHistory: (notePath, options) => snapshotNoteHistory(notePath, options),
+      pending: pendingInserts,
+      composeMarkdownSave: require('./markdown-save.cjs').composeMarkdownSave,
+      writeNewWorksheet: async ({ document, extension, source, htmlSha256 }) => {
+        const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
+        const file = path.join(worksheetsDirectory, `${document.id}${extension}`)
+        const data = path.join(worksheetsDirectory, `${document.id}.json`)
+        const now = new Date().toISOString()
+        const format = WORKSHEET_FORMATS.get(extension)
+        const checked = validateWorksheetDocument({
+          ...document, schemaVersion: 1, kind: format.kind, mimeType: format.mimeType, htmlSha256, createdAt: now, updatedAt: now,
+          sourceRelativePath: toRelativePosix(root, file), dataRelativePath: toRelativePosix(root, data),
+        }, document.id)
+        await queueFileWrite(file, () => atomicWrite(file, source, { mode: 0o600 }))
+        await queueFileWrite(data, () => atomicWrite(data, `${JSON.stringify(checked, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 }))
+      },
+      journalWorksheet: (op, id, notePath) => mutateWorksheetJournal((entries) => {
+        const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
+        return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest
+      }),
+      atomicWrite, companionNotePath, deleteWorksheetFiles, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
+      queueFileWrite, rememberNoteWrite, resolveVaultPath, stripBom, stripFamdPayload, toLf, validateWorksheetBytes, validateWorksheetDocument,
+      worksheetIdsFromMarkdown, worksheetsDirectoryFor,
     },
   })
   registerFanoteImportIpc({ handle, host: fanoteConverter.host })
