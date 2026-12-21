@@ -1,17 +1,17 @@
 {
  "note": "Regression gate of scripts/eval-ink-recognition.mjs, set at the level of the 2026-12 recognition overhaul (CER/WER in percent, with a small margin for CPU-dependent float differences). Lower them when recognition improves; never raise them to make a change pass. Category not-formula also fails on any `^` in its output.",
- "maxInferencesPerLine": 6.5,
+ "maxInferencesPerLine": 4,
  "categories": {
   "umlaut": {
-   "maxCer": 4.5,
-   "maxWer": 18.3,
+   "maxCer": 3.9,
+   "maxWer": 15,
    "minSearch": 74,
    "minLineCountOk": 8
   },
   "cursive": {
-   "maxCer": 5.7,
-   "maxWer": 26.9,
-   "minSearch": 60,
+   "maxCer": 4.4,
+   "maxWer": 17.5,
+   "minSearch": 74,
    "minLineCountOk": 8
   },
   "print": {
@@ -61,10 +61,10 @@
    "minLineCountOk": 8
   },
   "real": {
-   "maxCer": 19.9,
-   "maxWer": 36.9,
+   "maxCer": 13.5,
+   "maxWer": 20,
    "minSearch": 71,
-   "minLineCountOk": 8
+   "minLineCountOk": 14
   },
   "personal": {
    "maxCer": 11.2,

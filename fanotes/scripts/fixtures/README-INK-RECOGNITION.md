@@ -40,3 +40,31 @@ FANOTES_INK_EVAL_DUMP=/tmp/lines npm run eval:ink-recognition # model line image
 After a change to `crates/fanotes-recog`, rebuild the wasm with `node scripts/build-rust-wasm.mjs
 fanotes-recog-wasm` (rustup toolchain from rust-toolchain.toml, wasm-bindgen-cli at the Cargo.lock
 version) and commit `src/lib/recogWasm/*`.
+
+## Whole pages (`npm run bench:recognition`)
+
+`scripts/bench-recognition.mjs` measures pages the way a notebook looks: several writers, German with umlauts, English, both
+mixed, formulas, crossed-out words, slanted, small and large writing, a heading over small text, two columns, a word list,
+writing beside a drawing, tight lines and traced lines. `scripts/lib/recognition-bench-pages.mjs` composes them from single
+letters of real writers (`recognition-bench-ink.json`, from UJI Pen Characters v2, CC BY 4.0, DOI 10.24432/C5FG8S, built by
+`scripts/build-recognition-bench-ink.mjs`) and from the ScaDS lines above.
+
+- `tune` is for changing the engine. `held` has other writers, other sentences and other traced lines: measure it, never read
+  its errors to choose a rule or a threshold.
+- The report has CER, WER, lines grouped exactly, model runs and model columns per line, time per line, the longest block of
+  the event loop and memory. Runs and columns do not depend on the load of the machine; compare times only between runs taken
+  in turn (`--source <other checkout>/fanotes` measures another build with the same pages).
+- `--check` compares with `recognition-bench-limits.json` (CI). Lower the limits when recognition improves.
+
+`npm run check:ink-line-repair` checks the lines themselves on these pages without the model, in seconds.
+
+## How a line is read
+
+1. `crates/fanotes-recog` groups the strokes into lines; `src/lib/inkLineRepair.ts` then compares each line with the ink beside
+   it: merged lines are split, pieces joined, drawings kept out, crossed-out words not read, columns put in order. No ink is
+   changed; strokes that are not read simply have no text.
+2. The line is drawn once and read once by the model. It is read again, drawn differently, only where the first reading is
+   unsure: `UNSURE_LONG_WORD`, `UNSURE_LINE`, `UNSURE_WORD` and `MAYBE_CAPITAL` in `src/lib/inkRecognition.ts`. Before these
+   limits every line was read about five times, and most of the extra readings never changed the text.
+3. The correction rules in `src/lib/inkWidthChoice.ts` work on that reading. A rule that swaps a letter must leave a word alone
+   that the dictionary already knows.
