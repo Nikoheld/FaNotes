@@ -9,6 +9,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { endWithCheck } from './end-with-check.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const require = createRequire(import.meta.url)
@@ -63,6 +64,7 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     })
+    endWithCheck(app.child)
     app.child.stdout.on('data', (chunk) => { app.output += chunk })
     app.child.stderr.on('data', (chunk) => { app.output += chunk })
     app.browser = null

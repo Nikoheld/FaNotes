@@ -9,6 +9,7 @@ import { createServer as createTlsServer } from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { endWithCheck } from './end-with-check.mjs'
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const electronBinary = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -84,6 +85,7 @@ export const launch = (profile, extraArgs = []) => {
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   })
+  endWithCheck(child)
   let output = ''
   child.stdout.on('data', (chunk) => { output += chunk })
   child.stderr.on('data', (chunk) => { output += chunk })
