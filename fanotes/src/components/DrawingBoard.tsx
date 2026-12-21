@@ -176,7 +176,7 @@ import { polishRecognizedText } from '../lib/recognitionPolish'
 import type { InkInclude, InkRecognitionResult } from '../lib/inkRecognition'
 import { ConversionTokenStrip } from './ConversionTokenStrip'
 import { createRecognitionGate, RecognitionCancelled } from '../lib/recognitionGate'
-import { correctInkToken, inkRecognitionTokens, isInkLabelId, isInkToken } from '../lib/inkTokens'
+import { correctInkToken, inkRecognitionTokens, inkTokensText, isInkLabelId, isInkToken } from '../lib/inkTokens'
 import { placePickedCharacter } from '../lib/pickedCharacter'
 
 /** Recognition test mode: set `localStorage.fanotesInkDebug = '1'` to log per-line diagnostics. */
@@ -11482,7 +11482,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (isInkLabelId(labelId)) {
       // Ink readings learn on insert, from whole corrected lines, not from single glyphs.
       const next = tokens.map((token) => token.id === tokenId ? correctInkToken(token, labelId) ?? token : token)
-      if (place(sentence(tokens), sentence(next))) setTokens(next)
+      if (place(inkTokensText(tokens), inkTokensText(next))) setTokens(next)
       return
     }
     const label = activeResources?.labels.find((entry) => entry.id === labelId) ?? BASE_CATALOG.find((entry) => entry.id === labelId)

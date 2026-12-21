@@ -18,7 +18,7 @@ const knows = (word) => fs.readFileSync(path.join(source, 'src', 'lib', 'inkReco
 const hasMerge = fs.existsSync(path.join(source, 'src', 'lib', 'readingMerge.ts'))
 const hasPicked = fs.existsSync(path.join(source, 'src', 'lib', 'pickedCharacter.ts'))
 const runtime = await startInkRecognition({ source, entry: `export { groupInkLines${['withoutCrossedOut', 'inkLinesToRead'].filter((name) => knows(`export const ${name}`)).map((name) => `, ${name}`).join('')} } from './src/lib/inkRecognition'
-${hasMerge ? "export { mergeReading } from './src/lib/readingMerge'" : ''}${hasPicked ? "\nexport { placePickedCharacter } from './src/lib/pickedCharacter'" : ''}
+${hasMerge ? "export { mergeReading } from './src/lib/readingMerge'" : ''}${hasPicked ? "\nexport { placePickedCharacter } from './src/lib/pickedCharacter'\nexport * from './src/lib/inkTokens'" : ''}
 export { loadRecogWasm } from './src/lib/recogCore'${knows('withoutCrossedOut') ? "\nexport { figureStrokes } from './src/lib/inkLineRepair'" : ''}` })
 await runtime.app.loadRecogWasm()
 
@@ -280,6 +280,11 @@ await check('a picked character changes its own place only', () => {
   assert.equal(pick(read, picked, 'Der grosse Flüss ist lang\nund TIEF!'), 'Der grosse Fluss ist lang\nund TIEF!', 'typed text before and behind stays')
   assert.equal(pick('Der Fluss ist lang', 'Der Fluss ist lanq', 'Den Fluss ist lang'), 'Den Fluss ist lanq', 'an earlier pick stays')
   assert.equal(pick(read, picked, 'Der Strom ist lang\nund tief'), null, 'the same place typed by the user')
+  // The characters of a reading give its text back, with spaces and lines, without the old character recognizer.
+  const characters = (text) => [...text].map((char) => ({ char, confidence: 90, alternatives: char === 'ü' ? [{ char: 'u', confidence: 40 }] : [] }))
+  const tokens = runtime.app.inkRecognitionTokens({ lines: read.split('\n').map((text) => ({ bbox: {}, characters: characters(text) })) })
+  assert.equal(runtime.app.inkTokensText?.(tokens), read)
+  assert.equal(runtime.app.inkTokensText(tokens.map((token) => (token.char === 'ü' ? runtime.app.correctInkToken(token, 'ink:u') : token))), picked)
   assert.equal(pick(read, picked, 'Titel\n\nDer Flüss ist lang\nund tief'), 'Titel\n\nDer Fluss ist lang\nund tief', 'a new line above')
 })
 await check('large writing alone on a page is writing, not a drawing', () => {
