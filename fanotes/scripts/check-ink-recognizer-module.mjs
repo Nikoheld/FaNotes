@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { createNativeOcrHost } from '../electron/native-ocr.cjs'
 
-const PINNED = process.env.INK_MODULE_PINNED ?? 'a47766bc6d285fa80bcc506604d5923a7afa9895a6601f98cd34ed79eef58295'
+const PINNED = process.env.INK_MODULE_PINNED ?? 'a8c4a8e8cdcbfb14f6719161d3d0e8a4e94613bb2020643e3a260a9b11c1b984'
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const ocr = path.join(appRoot, 'public', 'ocr')
 const spell = path.join(appRoot, 'public', 'spell')

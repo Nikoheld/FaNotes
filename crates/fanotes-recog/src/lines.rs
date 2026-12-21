@@ -482,16 +482,27 @@ pub fn group_ink_lines(strokes: &[Vec<(f64, f64)>]) -> Vec<InkLine> {
             split_row(row, unit)
         })
         .collect();
-    lines.sort_by(|a, b| {
-        let a_center = (a.min_y + a.max_y) / 2.0;
-        let b_center = (b.min_y + b.max_y) / 2.0;
-        if (a_center - b_center).abs() < a.body_height.min(b.body_height) * 0.5 {
-            a.min_x.total_cmp(&b.min_x)
-        } else {
-            a_center.total_cmp(&b_center)
-        }
-    });
+    in_rows(&mut lines);
     lines
+}
+
+/// Orders lines top to bottom and the segments of one row left to right. Rows are formed first:
+/// "about the same height" is no order to sort by (a can be level with b and b with c, but not a
+/// with c), and the standard library panics on such a comparison.
+fn in_rows(lines: &mut [InkLine]) {
+    let center = |line: &InkLine| (line.min_y + line.max_y) / 2.0;
+    lines.sort_by(|a, b| center(a).total_cmp(&center(b)));
+    let mut start = 0;
+    for end in 1..=lines.len() {
+        let same_row = end < lines.len() && {
+            let (first, next) = (&lines[start], &lines[end]);
+            center(next) - center(first) < first.body_height.min(next.body_height) * 0.5
+        };
+        if !same_row {
+            lines[start..end].sort_by(|a, b| a.min_x.total_cmp(&b.min_x));
+            start = end;
+        }
+    }
 }
 
 /// Splits one vertical cluster into left-to-right segments wherever a horizontal gap is wider

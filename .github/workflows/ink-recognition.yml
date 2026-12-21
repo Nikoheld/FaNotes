@@ -21,6 +21,12 @@ on:
       - 'fanotes/electron/ink-ocr.cjs'
       - 'fanotes/scripts/eval-ink-recognition.mjs'
       - 'fanotes/scripts/check-ink-recognition.mjs'
+      - 'fanotes/scripts/check-ink-line-repair.mjs'
+      - 'fanotes/scripts/bench-recognition.mjs'
+      - 'fanotes/scripts/lib/ink-recognition-runtime.mjs'
+      - 'fanotes/scripts/lib/recognition-bench-pages.mjs'
+      - 'fanotes/scripts/lib/ink-marks-pages.mjs'
+      - 'fanotes/scripts/fixtures/recognition-bench-*'
       - 'fanotes/scripts/fixtures/ink-*'
       - '.github/workflows/ink-recognition.yml'
   workflow_dispatch:
@@ -48,8 +54,12 @@ jobs:
           cache-dependency-path: fanotes/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run build:spelling
+      - name: Text lines on difficult pages
+        run: npm run check:ink-line-repair
       - name: Recognition quality (CER, WER, search, segmentation)
         run: FANOTES_INK_EVAL_OUT="$RUNNER_TEMP/ink-eval.json" npm run eval:ink-recognition
+      - name: Whole pages, also the ones nothing is tuned on
+        run: npm run bench:recognition -- --check
       - run: node --experimental-strip-types scripts/check-ink-recognition.mjs
       - uses: actions/upload-artifact@v4
         if: always()
