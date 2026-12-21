@@ -285,6 +285,7 @@ import { pdfFormFieldAt, pdfFormStep, type PdfFormHit } from './lib/pdfForm/sess
 import {
   diffNoteTextFields,
   mergeNoteTextFields,
+  noteTextFieldsKnown,
   noteTextFieldsEqual,
   persistableNoteTextFields,
 } from '../electron/noteTextFieldMerge.mjs'
@@ -2004,6 +2005,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const fromRescue = rescue ? parseNoteTextFields(mergeNoteTextFields(rescue.base, rescue.fields, loadedFields)) : null
         const rescuedSomething = fromRescue !== null && !noteTextFieldsEqual(fromRescue, loadedFields)
         if (rescue && !rescuedSomething) clearNoteTextFieldRescue(path)
+        if (rescue && fromRescue) textFieldBasesRef.current.set(path, noteTextFieldsKnown(rescue.base, fromRescue, loadedFields))
         const rescued = rescuedSomething ? fromRescue : loadedFields
         const local = noteTextFieldsRef.current
         if (local.length || rescuedSomething) {
@@ -4725,6 +4727,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (textFieldSavePathRef.current !== path) return
     const live = noteTextFieldsRef.current
     const merged = parseNoteTextFields(mergeNoteTextFields(known, live, stored))
+    textFieldBasesRef.current.set(path, noteTextFieldsKnown(known, merged, stored))
     if (noteTextFieldsEqual(merged, live)) return
     noteTextFieldsRef.current = merged
     setNoteTextFields(merged)

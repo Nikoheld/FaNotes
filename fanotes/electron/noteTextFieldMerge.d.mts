@@ -49,3 +49,4 @@ export function mergeNoteTextFields<T extends MergeableTextField>(
   local: readonly T[],
   remote: readonly T[],
 ): T[]
+export function noteTextFieldsKnown<T extends MergeableTextField>(base: readonly T[] | undefined, merged: readonly T[], remote: readonly T[]): T[]

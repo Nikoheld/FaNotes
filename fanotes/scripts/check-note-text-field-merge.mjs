@@ -66,7 +66,7 @@ ok('both typed in different places: both stay, whichever is newer', () => {
   for (const [local, remote] of [[here, there], [there, here]]) {
     assert.equal(merge.mergeNoteTextFields([long], [local], [remote])[0].text, 'AZeile eins\nZeile zwei REMOTE')
     const [stored] = merge.applyNoteTextFieldOps([remote], [], { upserts: [local], deletes: [], bases: [long] }, 1000).fields
-    assert.deepEqual([stored.text, stored.updatedAt], ['AZeile eins\nZeile zwei REMOTE', 300], 'the main process keeps both too')
+    assert.deepEqual([stored.text, stored.updatedAt], ['AZeile eins\nZeile zwei REMOTE', 301], 'the main process keeps both too, newer than each')
   }
   // The same place: nothing is guessed, the newer edit wins as before. A sync conflict of both texts still makes a copy.
   assert.equal(merge.mergeNoteTextFields([long], [{ ...here, text: 'BZeile eins\nZeile zwei' }], [{ ...there, text: 'CZeile eins\nZeile zwei' }])[0].text, 'CZeile eins\nZeile zwei')
