@@ -747,6 +747,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (open.value?.path != path && editorMenu.value?.startsWith("pdf-") == true) editorMenu.value = null
                 session.replace(note.document)
                 open.value = noteOpened(note)
+                recognition.pageOpened()
                 markdown.value = note.markdown
                 spellingLanguage.value = "unknown"
                 foldedHeadings.value = foldsForSections(note.markdown, note.document)
@@ -858,6 +859,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         dirty = true
         unsaved.value = true
         editRevision += 1
+        recognition.pauseReading()
         if (refreshCanvas) canvasToken.value += 1
         publishBusy()
         saveJob?.cancel()
@@ -6169,6 +6171,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitPath.value = mainNote.path
         refreshSplitBackdrop(mainNote)
         open.value = noteOpened(savedSplit)
+        recognition.pageOpened()
         markdown.value = savedSplit.markdown
         foldedHeadings.value = foldsForSections(savedSplit.markdown, savedSplit.document)
         rememberTab(savedSplit.path)

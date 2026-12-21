@@ -24,16 +24,20 @@ import ch.fasrv.fanotes.recognition.appendMarkdownBlock
 import ch.fasrv.fanotes.recognition.conversionMarkdown
 import ch.fasrv.fanotes.recognition.handwritingStrokes
 import ch.fasrv.fanotes.recognition.inspectMathInputSyntax
+import ch.fasrv.fanotes.recognition.inkReadingKey
+import ch.fasrv.fanotes.recognition.mergeReadLines
 import ch.fasrv.fanotes.recognition.mergeTranscript
+import ch.fasrv.fanotes.recognition.strokeCentre
 import ch.fasrv.fanotes.recognition.recognitionLanguage
 import ch.fasrv.fanotes.recognition.recognitionPreference
 import ch.fasrv.fanotes.recognition.recognitionUi
 import ch.fasrv.fanotes.recognition.solverContinuationText
 import ch.fasrv.fanotes.recognition.solverLayout
 import ch.fasrv.fanotes.recognition.strokePrefixSignature
-import ch.fasrv.fanotes.recognition.strokesRect
 import ch.fasrv.fanotes.recognition.transcriptPlan
+import ch.fasrv.fanotes.recognition.strokesRect
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -41,6 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withContext
 
 /** Settings keys in the desk map; the desktop names are `experimentalHandwritingToText` etc. */
@@ -105,7 +110,6 @@ class RecognitionController(
     private var job: Job? = null
     private var transcriptJob: Job? = null
     private var solutionInkJob: Job? = null
-    private val indexed = HashMap<String, Pair<Int, Long>>()
 
     init {
         scope.launch {
@@ -420,39 +424,83 @@ class RecognitionController(
         checker.value = null
     }
 
-    // ---- Invisible transcript ----
+    // ---- Reading the page for the search ----
+
+    /** The handwriting as it was when the page was opened: only ink the user changed since goes into the note. */
+    private var openedInk: List<InkStroke> = emptyList()
+    /** The ink whose reading already went where it belongs: a save without new ink reads nothing. */
+    private var keptKey: String? = null
+    /** Without the line model: how many strokes of a page were read, and which. */
+    private val indexed = HashMap<String, Pair<Int, Long>>()
+
+    /** A note is on screen: a page this device has no reading of (by this reader) is read while the user looks at it. */
+    fun pageOpened() {
+        openedInk = model.session.document.strokes
+        keptKey = null
+        readForSearch()
+    }
+
+    /** After a save: read the page again once the pen rests. A later save restarts the wait. */
+    fun afterSave() = readForSearch()
+
+    /** The user goes on writing: the lines read so far stay cached in the recognizer, the next save starts again. */
+    fun pauseReading() {
+        transcriptJob?.cancel()
+    }
 
     /**
-     * After a save: read the page again once the pen rests, and store the transcript the search,
-     * the document index and the margin use. A later save restarts the wait.
+     * Reads the page for the search into this device's store ([InkReadingStore]). A note that was only opened is not
+     * touched. After ink changed, the reading also goes into the note's own transcript, which other devices search and
+     * the margin shows: one save per pause, and only when the text says something else than the note.
      */
-    fun afterSave() {
-        if (!enabled || !graph.inkRecognizer.bundled) return
-        if (job?.isActive == true) return
-        val path = model.open.value?.path ?: return
-        val strokes = handwritingStrokes(model.session.document.strokes)
-        if (strokes.isEmpty()) return
-        val known = indexed[path]
-        if (known != null && known.first == strokes.size && known.second == strokePrefixSignature(strokes, strokes.size)) return
+    private fun readForSearch() {
         transcriptJob?.cancel()
+        if (!enabled || !graph.inkRecognizer.bundled || job?.isActive == true) return
+        val path = model.open.value?.path ?: return
+        val opened = openedInk
         transcriptJob = scope.launch {
             delay(TRANSCRIPT_IDLE_MS)
-            val document = model.session.document
-            val current = handwritingStrokes(document.strokes)
-            if (model.open.value?.path != path || current.isEmpty()) return@launch
-            val previous = indexed[path]
-            val prefixChanged = previous != null && (previous.first > current.size || previous.second != strokePrefixSignature(current, previous.first))
-            val plan = transcriptPlan(current.size, previous?.first ?: 0, needsFullRebuild = previous == null || prefixChanged)
-            val entries = runCatching { graph.inkRecognizer.transcribe(page(current.drop(plan.start)), preference, lastMode) }.getOrElse { error ->
-                if (error is kotlinx.coroutines.CancellationException) throw error
+            val strokes = handwritingStrokes(model.session.document.strokes)
+            if (model.open.value?.path != path || strokes.isEmpty()) return@launch
+            val (key, edited) = withContext(Dispatchers.Default) { inkReadingKey(strokes) to (inkReadingKey(handwritingStrokes(opened)) != inkReadingKey(strokes)) }
+            val stored = model.session.document.extras.string("searchTranscript").orEmpty()
+            // Without the line model the glyph recognizer reads the page the old way, only after the user wrote.
+            if (!graph.inkModels.installedWhenChecked()) {
+                if (edited) readNewestPieces(path, strokes, stored)
                 return@launch
             }
-            val after = handwritingStrokes(model.session.document.strokes)
-            if (model.open.value?.path != path || after.size != current.size || strokePrefixSignature(after, after.size) != strokePrefixSignature(current, current.size)) return@launch
-            val merged = mergeTranscript(model.session.document.extras.string("searchTranscript").orEmpty(), entries, plan.replace)
-            indexed[path] = current.size to strokePrefixSignature(current, current.size)
-            if (model.session.setSearchTranscript(merged)) model.noteChanged()
+            if (key == keptKey || (!edited && withContext(Dispatchers.IO) { graph.inkReadings.has(key) })) return@launch
+            val read = reading { graph.inkRecognizer.readPage(page(strokes)) } ?: return@launch
+            if (read.lines.isEmpty()) return@launch
+            withContext(Dispatchers.IO) { graph.inkReadings.save(key, read.transcript()) }
+            graph.docIndex.readAgain(path)
+            keptKey = key
+            if (edited) keepInNote(path, strokes, withContext(Dispatchers.Default) { mergeReadLines(stored, read.lines, strokes.map(::strokeCentre)) })
         }
+    }
+
+    private suspend fun readNewestPieces(path: String, strokes: List<InkStroke>, stored: String) {
+        val previous = indexed[path]
+        val changed = previous != null && (previous.first > strokes.size || previous.second != strokePrefixSignature(strokes, previous.first))
+        val plan = transcriptPlan(strokes.size, previous?.first ?: 0, needsFullRebuild = previous == null || changed)
+        val entries = reading { graph.inkRecognizer.transcribe(page(strokes.drop(plan.start)), preference, lastMode) } ?: return
+        indexed[path] = strokes.size to strokePrefixSignature(strokes, strokes.size)
+        keepInNote(path, strokes, mergeTranscript(stored, entries, plan.replace))
+    }
+
+    /** Null when the recognizer failed: the note keeps what it has. */
+    private suspend fun <T> reading(read: suspend () -> T): T? = try {
+        read()
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun keepInNote(path: String, read: List<InkStroke>, transcript: String) {
+        if (transcript.isBlank() || model.open.value?.path != path || handwritingStrokes(model.session.document.strokes) != read) return
+        transcriptJob = null
+        if (model.session.setSearchTranscript(transcript)) model.noteChanged()
     }
 
     // ---- GlyphenWerk capture ----

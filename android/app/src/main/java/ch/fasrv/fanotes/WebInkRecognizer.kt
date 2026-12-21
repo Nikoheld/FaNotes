@@ -30,6 +30,8 @@ import ch.fasrv.fanotes.recognition.parseCheckResult
 import ch.fasrv.fanotes.recognition.parseConversion
 import ch.fasrv.fanotes.recognition.parseMathReading
 import ch.fasrv.fanotes.recognition.parseSolverResult
+import ch.fasrv.fanotes.recognition.PageReading
+import ch.fasrv.fanotes.recognition.parsePageReading
 import ch.fasrv.fanotes.recognition.parseTranscript
 import ch.fasrv.fanotes.recognition.solvePayload
 import ch.fasrv.fanotes.recognition.verifyPayload
@@ -84,6 +86,9 @@ class WebInkRecognizer(
 
     override suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry> =
         parseTranscript(call("transcribe", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode)), TRANSCRIBE_TIMEOUT_MS))
+
+    override suspend fun readPage(page: RecognitionPage): PageReading =
+        parsePageReading(call("readPage", payload(checked(page)), TRANSCRIBE_TIMEOUT_MS))
 
     override suspend fun readMath(page: RecognitionPage): MathReading =
         parseMathReading(call("readMath", payload(checked(page)), RECOGNIZE_TIMEOUT_MS))

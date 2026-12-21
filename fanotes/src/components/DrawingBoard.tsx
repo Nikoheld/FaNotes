@@ -211,6 +211,8 @@ import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/i
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { inkStampExtent, stampFactorRange } from '../lib/inkStamp'
 import { MarginTranscript } from './MarginTranscript'
+import { canReadPages, usePageReading } from './usePageReading'
+import { inkReadingKey } from '../lib/pageReadingKey'
 import { addPersonalWord } from '../lib/spellingSuggest'
 import { replaceTranscriptWord } from '../lib/marginTranscript'
 import {
@@ -2210,6 +2212,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const transcriptUpdatedAtRef = useRef<string | null>(null)
   const indexedStrokeCountRef = useRef(0)
   const transcriptNeedsFullRebuildRef = useRef(false)
+  /** The user changed ink of this page since it was opened: only then may a reading for the search go into the note. */
+  const inkEditedRef = useRef(false)
+  /** Name of the ink as the file holds it (`inkReadingKey`), taken before the layout moves a point. */
+  const openedInkKeyRef = useRef<Promise<string> | null>(null)
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const queuedSaveCountRef = useRef(0)
   const saveRetryTimerRef = useRef<number | null>(null)
@@ -2333,6 +2339,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   ), [])
   const [revision, setRevision] = useState(0)
   const [transcriptRevision, setTranscriptRevision] = useState(0)
+  const [openedRevision, setOpenedRevision] = useState(0)
   const [isDirty, setIsDirty] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isRecognizing, setIsRecognizing] = useState(false)
@@ -2805,7 +2812,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (options.updateTranscript !== false && !options.appendOnly) transcriptNeedsFullRebuildRef.current = true
     if (options.redrawCommitted !== false) committedCanvasDirtyRef.current = true
     exportCacheRef.current = null
-    if (options.updateTranscript !== false) setTranscriptRevision((current) => current + 1)
+    if (options.updateTranscript !== false) {
+      inkEditedRef.current = true
+      setTranscriptRevision((current) => current + 1)
+    }
     bumpRevision()
   }, [bumpRevision])
 
@@ -4235,6 +4245,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
       indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
+      openedInkKeyRef.current = null
+      setOpenedRevision((current) => current + 1)
       bumpInkRevision({ updateTranscript: false })
       if (edited) setDirty(true)
       updateHistoryState()
@@ -4375,6 +4387,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       transcriptUpdatedAtRef.current = typeof raw.transcriptUpdatedAt === 'string' ? raw.transcriptUpdatedAt : null
       indexedStrokeCountRef.current = handwritingStrokes(strokes).length
       transcriptNeedsFullRebuildRef.current = false
+      inkEditedRef.current = false
+      openedInkKeyRef.current = settings.experimentalHandwritingToText && canReadPages() ? inkReadingKey(strokes) : null
+      setOpenedRevision((current) => current + 1)
       if (raw.detectedRecognitionMode === 'math' || raw.detectedRecognitionMode === 'text') {
         setRecognizedMode(raw.detectedRecognitionMode)
       }
@@ -11428,8 +11443,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inkRecordExists, revision, saveDrawing])
 
+  // Apps without the line model (the web app) still read the newest pieces of the page with the glyph recognizer.
   useEffect(() => {
-    if (transcriptRevision === 0 || !strokesRef.current.length) return
+    if (transcriptRevision === 0 || !strokesRef.current.length || canReadPages()) return
     let cancelled = false
     let ready = false
     let idleId: number | null = null
@@ -11470,6 +11486,38 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.removeEventListener('blur', handleActivity)
     }
   }, [saveDrawing, transcriptRevision, updateHiddenTranscript])
+
+  /** The formulas the glyph recognizer finds on a page that is no prose, a few strokes at a time. */
+  const readFormulas = useCallback(async (strokes: Stroke[], stop: () => boolean) => {
+    const found: Array<{ y: number; text: string }> = []
+    const [loaded, recognitionEngine] = await Promise.all([resourcesRef.current ?? loadRecognitionResources(), loadRecognitionModule()])
+    if (!loaded.model.length) return found
+    for (const chunk of backgroundRecognitionChunks(strokes as InkStroke[], sourceHeightRef.current)) {
+      await waitForBackgroundIdle()
+      if (stop()) return []
+      const read = recognitionEngine.recognizeAutomaticExpression(chunk, loaded.model, loaded.labels, loaded.layoutExamples, recognitionLanguage, 'math')
+      const text = read.mode === 'math' ? read.value.trim() : ''
+      if (text) found.push({ y: chunk.reduce((sum, stroke) => sum + strokeCenterY(stroke), 0) / chunk.length, text })
+    }
+    return found
+  }, [recognitionLanguage])
+
+  usePageReading(settings.experimentalHandwritingToText, `${openedRevision}:${transcriptRevision}`, inkEditedRef, openedInkKeyRef, {
+    language: recognitionLanguage,
+    strokes: () => snapshotStrokes(handwritingStrokes(strokesRef.current)),
+    page: () => ({ width: sourceWidthRef.current, height: sourceHeightRef.current }),
+    busy: () => exportingCanvasRef.current || isRecognizing || activeStrokeRef.current !== null || inkLoadBlocksSave(),
+    formulas: readFormulas,
+    transcript: () => searchTranscriptRef.current,
+    store: (transcript) => {
+      // A live note this device may only read is never written to.
+      if (liveNoteRef.current && !liveNoteRef.current.canWrite) return
+      searchTranscriptRef.current = transcript
+      setMarginTranscript(transcript)
+      transcriptUpdatedAtRef.current = new Date().toISOString()
+      void saveDrawing(false, true)
+    },
+  })
 
   const changeRecognitionMode = useCallback((nextMode: RecognitionPreference) => {
     if (nextMode === mode) return

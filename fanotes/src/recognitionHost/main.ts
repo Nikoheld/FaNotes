@@ -16,6 +16,7 @@
 import type { Stroke } from '../../../src/types'
 import type { AutomaticRecognitionResult, RecognitionToken } from '../../../src/lib/recognition'
 import { assessNeuralTextModeCandidate, hasDecisiveMathLayout, readsAsProse } from '../lib/recognitionModeSelection'
+import { readPageLines } from '../lib/pageReading'
 import { polishRecognizedText } from '../lib/recognitionPolish'
 import { groupMathInkLines } from '../lib/mathInkSelection'
 import type { MathCheckResult } from '../lib/mathChecker'
@@ -334,9 +335,29 @@ const checkSteps = async (page: Page) => {
   return { lines, result: await verifyLines(lines) }
 }
 
+/**
+ * A page for the search (`usePageReading.ts` on the desktop): the whole page read by the line model, one entry per
+ * written line, and on a page that is no prose also the formulas the glyph recognizer finds.
+ */
+const readPage = async (page: Page) => {
+  const reading = await recognizeNeural(page, page.strokes)
+  if (!reading) throw new Error('Das Handschriftmodell ist auf diesem Gerät nicht installiert.')
+  const formulas: Array<{ y: number; text: string; kind: Mode }> = []
+  if (!readsAsProse(reading.text, reading)) {
+    const { loaded, recognition } = await loadAll()
+    for (const chunk of backgroundChunks(page.strokes)) {
+      const read = recognition.recognizeAutomaticExpression(chunk.strokes, loaded.model, loaded.labels, loaded.layoutExamples, page.language, 'math')
+      const text = read.mode === 'math' ? read.value.trim() : ''
+      if (text) formulas.push({ y: chunk.top, text, kind: 'math' })
+    }
+  }
+  return { page: readPageLines(reading), lines: formulas }
+}
+
 const methods: Record<string, (payload: never) => Promise<unknown>> = {
   recognize,
   transcribe,
+  readPage,
   readMath,
   solve,
   checkSteps,

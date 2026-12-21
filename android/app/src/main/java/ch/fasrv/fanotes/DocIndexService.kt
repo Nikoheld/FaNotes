@@ -113,6 +113,28 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
         }
     }
 
+    /** This device has a new reading of the note's handwriting: its entries are made again (also after a crash before that). */
+    fun readAgain(path: String) {
+        scope.launch {
+            val file = load()
+            val gone = entries.values.filter { it.path == path }
+            for (entry in gone) entries.remove(entry.key)?.let { totalChars -= it.text.length }
+            if (gone.isNotEmpty()) append(file, gone.joinToString("\n", postfix = "\n") { docIndexDeleteLine(it.key) })
+            refresh()
+        }
+    }
+
+    /** The handwriting lines of a note file with this device's reading of exactly that ink. */
+    private fun handwritingLines(famdText: String?): String {
+        val payload = famdText?.let { text -> runCatching { parseFamd(text, unpackPoints = false).payload }.getOrNull() }
+        val stored = famdSearchLines(payload)
+        if (famdText == null || payload?.obj("ink") == null || graph.inkReadings.isEmpty) return stored
+        val strokes = runCatching { ch.fasrv.fanotes.famd.readFamdForEdit(famdText.toByteArray(), "", null).document.strokes }.getOrNull() ?: return stored
+        val handwriting = ch.fasrv.fanotes.recognition.handwritingStrokes(strokes)
+        if (handwriting.isEmpty()) return stored
+        return ch.fasrv.fanotes.recognition.searchableTranscript(stored, graph.inkReadings.read(ch.fasrv.fanotes.recognition.inkReadingKey(handwriting)))
+    }
+
     fun search(query: String, cancelled: () -> Boolean = { false }): List<SearchHit> {
         load()
         return searchDocIndex(entries.values, query, cancelled = cancelled)
@@ -201,9 +223,8 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
         val parts = ch.fasrv.fanotes.vault.readFanoteParts(graph.vault, source.path, FAMD_BYTES.toLong()) ?: return listOf(placeholder(source))
         val markdown = parts.markdown?.decodeToString()
         val famdText = parts.famd?.decodeToString() ?: markdown?.takeIf { it.contains("fanotes-famd:") }
-        val payload = famdText?.let { text -> runCatching { parseFamd(text, unpackPoints = false).payload }.getOrNull() }
         val body = markdown?.let { ch.fasrv.fanotes.famd.stripFamdPayload(it) } ?: famdText?.let { ch.fasrv.fanotes.famd.stripFamdPayload(it) }
-        return noteIndexEntries(source, body, famdSearchLines(payload))
+        return noteIndexEntries(source, body, handwritingLines(famdText))
     }
 
     private fun extractNote(source: DocSource): List<DocIndexEntry> {
@@ -213,10 +234,9 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
         val stripped = markdown?.let { ch.fasrv.fanotes.famd.stripFamdPayload(it) }
         var famdText: String? = source.famdPath?.let { path -> vault.readHead(path, FAMD_BYTES)?.takeIf { it.complete }?.bytes?.decodeToString() }
         if (famdText == null && markdown != null && markdown.contains("fanotes-famd:")) famdText = markdown
-        val payload = famdText?.let { text -> runCatching { parseFamd(text, unpackPoints = false).payload }.getOrNull() }
         val body = stripped ?: famdText?.let { ch.fasrv.fanotes.famd.stripFamdPayload(it) }
         val markdownForIndex = if (source.markdownPath != null) stripped else body
-        return noteIndexEntries(source, markdownForIndex, famdSearchLines(payload))
+        return noteIndexEntries(source, markdownForIndex, handwritingLines(famdText))
     }
 
     private fun extractPdf(source: DocSource, size: Long): DocIndexEntry {

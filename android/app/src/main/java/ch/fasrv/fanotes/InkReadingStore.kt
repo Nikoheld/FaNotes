@@ -1,0 +1,61 @@
+package ch.fasrv.fanotes
+
+import java.io.File
+
+/**
+ * Readings of handwritten pages for the search, on this device only (the desktop's `electron/ink-readings.cjs`).
+ *
+ * A file is named by the ink it was read from ([ch.fasrv.fanotes.recognition.inkReadingKey]: reader version and every
+ * point), so it can never answer for ink that changed. It holds transcript lines and nothing about the note. The folder
+ * is a cache in the app's own storage: it may be deleted at any time, is limited in size and is never synced. The
+ * search looks a reading up for a note it lists, so a deleted or hidden note has no hits from here.
+ */
+class InkReadingStore(private val directory: File, private val maxEntries: Int = 4_000, private val maxBytes: Long = 32L * 1024 * 1024) {
+    /** Key to size, oldest first; null until the folder was listed. */
+    private var known: LinkedHashMap<String, Long>? = null
+
+    private fun list(): LinkedHashMap<String, Long> = known ?: LinkedHashMap<String, Long>().also { map ->
+        directory.listFiles().orEmpty().filter { it.isFile && KEY.matches(it.name) }.sortedBy { it.lastModified() }.forEach { map[it.name] = it.length() }
+        known = map
+    }
+
+    val isEmpty: Boolean @Synchronized get() = list().isEmpty()
+
+    @Synchronized
+    fun has(key: String): Boolean = list().containsKey(key)
+
+    @Synchronized
+    fun read(key: String): String? {
+        if (!has(key)) return null
+        return runCatching { File(directory, key).readText() }.getOrElse {
+            list().remove(key)
+            null
+        }
+    }
+
+    /** A full disk loses the reading, nothing else: the page is read again when its note is opened. */
+    @Synchronized
+    fun save(key: String, transcript: String) {
+        require(KEY.matches(key))
+        val map = list()
+        runCatching {
+            directory.mkdirs()
+            val temporary = File(directory, "$key.tmp")
+            temporary.writeText(transcript.take(MAX_CHARS))
+            check(temporary.renameTo(File(directory, key)))
+            map.remove(key)
+            map[key] = File(directory, key).length()
+        }
+        var bytes = map.values.sum()
+        while (map.size > 1 && (map.size > maxEntries || bytes > maxBytes)) {
+            val oldest = map.keys.first()
+            bytes -= map.remove(oldest) ?: 0
+            File(directory, oldest).delete()
+        }
+    }
+
+    private companion object {
+        val KEY = Regex("[0-9a-f]{64}")
+        const val MAX_CHARS = 500_000
+    }
+}
