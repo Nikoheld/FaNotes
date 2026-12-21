@@ -1063,6 +1063,174 @@ await test('M4: one hung pack does not stop the tick from packing the other note
   sessions.stop()
 })
 
+/** Two open notes; the preview of `Langsam` is being rendered until `finish(bytes)`. */
+const slowPreview = async () => {
+  const { vault, work } = await fresh()
+  const slow = path.join(vault, 'Langsam.fanote')
+  const other = path.join(vault, 'Andere.fanote')
+  for (const file of [slow, other]) await makeArchive(file, { entries: { 'note.md': utf8('# A\n') }, preview: { bytes: store.placeholderPreviewPdf(), input: { source: store.PLACEHOLDER_PREVIEW_SOURCE } } })
+  const asked = []
+  let finish = null
+  const sessions = manager(work, {
+    timings: { tickMs: 1_000_000, idleMs: 0, previewIdleMs: 60_000, sessionTickMs: 20_000 },
+    renderPreview: (session) => { asked.push(path.basename(session.archivePath)); return new Promise((resolve) => { finish = resolve }) },
+  })
+  const first = await sessions.open(slow)
+  const second = await sessions.open(other)
+  const edit = async (session, body) => {
+    await fsp.writeFile(sessions.entryPath(session, 'note.md'), body)
+    await sessions.markEdited(session.archivePath)
+    session.lastEditAt = Date.now() - 1_000
+  }
+  first.lastEditAt = Date.now() - 600_000
+  first.lastAccessAt = Date.now() + 1000 // ticked first
+  second.lastEditAt = Date.now() - 1_000
+  return { vault, work, slow, other, sessions, first, second, edit, asked, finish: (bytes) => finish(bytes), finisher: () => finish }
+}
+const RENDERED = utf8('%PDF-1.4\nfertig\n%%EOF\n')
+/** The render begins right after the tick. */
+const asks = async (a, names) => {
+  for (const end = Date.now() + 10_000; a.asked.length < names.length && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 5) })
+  assert.deepEqual(a.asked, names)
+}
+/** A tick that waits for the render would last 20 s here. */
+const quickly = (work, what) => Promise.race([work, new Promise((_resolve, reject) => { setTimeout(() => reject(new Error(`${what} waits for the preview`)), 10_000).unref() })])
+
+await test('a slow preview does not hold up the saving of other notes, nor of its own', async () => {
+  const a = await slowPreview()
+  await a.edit(a.second, '# B\n\nedit\n')
+  await quickly(a.sessions.tick(), 'saving another note')
+  await asks(a, ['Langsam.fanote'])
+  assert.equal(await (await readArchive(a.other)).readText('note.md'), '# B\n\nedit\n')
+  // One at a time: the other note's preview is due as well.
+  a.second.lastEditAt = Date.now() - 600_000
+  await quickly(a.sessions.tick(), 'a tick')
+  assert.deepEqual(a.asked, ['Langsam.fanote'])
+  a.finish(RENDERED)
+  await a.sessions.previewWork
+  const done = await readArchive(a.slow)
+  assert.deepEqual([text(await done.read('preview.pdf')), done.manifest.preview.source], [text(RENDERED), done.manifest.contentHash])
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Langsam.fanote', 'Andere.fanote'])
+  // Edited while its preview is made: the edit is saved at once and the preview of the old text is not used.
+  await a.edit(a.second, '# B\n\nnewer\n')
+  await quickly(a.sessions.tick(), 'saving the note itself')
+  assert.equal(await (await readArchive(a.other)).readText('note.md'), '# B\n\nnewer\n')
+  a.finish(RENDERED)
+  await a.sessions.previewWork
+  const newer = await readArchive(a.other)
+  assert.equal(await newer.readText('note.md'), '# B\n\nnewer\n')
+  assert.notEqual(newer.manifest.preview.source, newer.manifest.contentHash, 'the preview still counts as old')
+  a.sessions.stop()
+})
+
+await test('a note is not closed by a tick while its preview is made; closed by the app, the preview is dropped', async () => {
+  const a = await slowPreview()
+  a.sessions.timings.closeCleanAfterMs = 0
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Langsam.fanote'])
+  await quickly(a.sessions.tick(), 'a tick')
+  assert.equal(a.sessions.get(a.slow), a.first)
+  assert.equal(a.sessions.get(a.other), null)
+  await quickly(a.sessions.close(a.slow), 'closing')
+  const before = sha(await fsp.readFile(a.slow))
+  a.finish(RENDERED)
+  await a.sessions.previewWork
+  assert.equal(sha(await fsp.readFile(a.slow)), before)
+  a.sessions.stop()
+})
+
+/** No preview is being made any more: the next note may have one. */
+const free = async (a, what) => {
+  for (const end = Date.now() + 5_000; a.sessions.previewOf && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 5) })
+  assert.equal(a.sessions.previewOf, null, what)
+}
+
+await test('a preview that never ends blocks no other note, before or after its note is closed', async () => {
+  // Its time is up: the others go on, and what comes later is not used and does not end the preview made by then.
+  const a = await slowPreview()
+  Object.assign(a.sessions.timings, { previewLimitMs: 300, previewRetryMs: 0 })
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Langsam.fanote'])
+  const late = a.finisher()
+  const work = a.sessions.previewWork
+  const before = sha(await fsp.readFile(a.slow))
+  await free(a, 'the time is up')
+  a.sessions.timings.previewLimitMs = 60_000
+  a.second.lastEditAt = Date.now() - 600_000
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Langsam.fanote', 'Andere.fanote'])
+  const next = a.sessions.previewOf
+  assert.equal(next.session, a.second)
+  late(RENDERED)
+  await work
+  assert.equal(sha(await fsp.readFile(a.slow)), before, 'the late preview is dropped')
+  assert.equal(a.sessions.previewOf, next, 'and the next one still has the place')
+  a.finish(RENDERED)
+  await a.sessions.previewWork
+  assert.equal(text(await (await readArchive(a.other)).read('preview.pdf')), text(RENDERED))
+  a.sessions.stop()
+
+  // Closed, or renamed by the app, meanwhile: the place is free at once.
+  for (const leave of ['close', 'forget']) {
+    const b = await slowPreview()
+    await quickly(b.sessions.tick(), 'a tick')
+    await asks(b, ['Langsam.fanote'])
+    await quickly(b.sessions[leave](b.slow), leave)
+    assert.equal(b.sessions.previewOf, null, leave)
+    b.second.lastEditAt = Date.now() - 600_000
+    await quickly(b.sessions.tick(), 'a tick')
+    await asks(b, ['Langsam.fanote', 'Andere.fanote'])
+    b.sessions.stop()
+  }
+})
+
+await test('a preview stuck before its render (a drive that does not answer) blocks no other note and is not started again', async () => {
+  const a = await slowPreview()
+  Object.assign(a.sessions.timings, { previewLimitMs: 300, previewRetryMs: 0, closeCleanAfterMs: 0, sessionTickMs: 200 })
+  const flush = a.sessions.flush.bind(a.sessions)
+  let hung = 0
+  a.sessions.flush = (archivePath, reason) => {
+    if (reason !== 'preview' || archivePath !== a.slow) return flush(archivePath, reason)
+    hung += 1
+    return new Promise(() => {})
+  }
+  a.second.lastEditAt = Date.now() - 600_000
+  a.second.lastAccessAt = Date.now() + 500
+  await quickly(a.sessions.tick(), 'a tick')
+  await free(a, 'the time is up')
+  assert.equal(a.sessions.get(a.slow), a.first)
+  a.first.lastAccessAt = Date.now() - 1_000
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Andere.fanote'])
+  assert.equal(hung, 1, 'not started a second time')
+  assert.equal(a.sessions.get(a.slow), null, 'the tick closes the note again')
+  a.sessions.stop()
+})
+
+await test('quitting does not wait for a preview, saves every edit, and a preview that comes later writes nothing', async () => {
+  const a = await slowPreview()
+  await quickly(a.sessions.tick(), 'a tick')
+  await asks(a, ['Langsam.fanote'])
+  await a.edit(a.first, '# A\n\nlast\n')
+  await a.edit(a.second, '# B\n\nlast\n')
+  const results = await quickly(a.sessions.packAll({ budgetMs: 15_000 }), 'quitting')
+  assert.deepEqual(results.map((item) => [item.error, item.skipped]), [[undefined, undefined], [undefined, undefined]])
+  a.sessions.stop()
+  const hashes = () => Promise.all([a.slow, a.other].map(async (file) => sha(await fsp.readFile(file))))
+  const before = await hashes()
+  a.finish(RENDERED)
+  await a.sessions.previewWork
+  assert.deepEqual(await hashes(), before)
+  assert.equal(await (await readArchive(a.slow)).readText('note.md'), '# A\n\nlast\n')
+  assert.equal(await (await readArchive(a.other)).readText('note.md'), '# B\n\nlast\n')
+  // The next start finds nothing to repair.
+  const next = manager(a.work)
+  await next.recoverAll()
+  assert.deepEqual((await fsp.readdir(a.vault)).sort(), ['Andere.fanote', 'Langsam.fanote'])
+  next.stop()
+})
+
 await test('L1: moving the working copies of a moved vault is crash-safe (a failure at either step loses nothing)', async () => {
   for (const failing of ['record', 'folder']) {
     const { vault, work } = await fresh()
