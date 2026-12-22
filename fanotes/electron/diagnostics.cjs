@@ -481,6 +481,7 @@ const createDiagnosticsService = (options) => {
         visible: options.isVisible,
         ...options.lagClocks,
         onLag: ({ ms, op }) => {
+          options.onFreeze?.(ms, op)
           const data = loadQueue()
           data.lag = mergeLag(data.lag, { maxMs: ms, p95Ms: 0, lengths: { [lagBucket(ms)]: 1 }, ops: { [op]: 1 }, paused: 0 })
           persistLater()
@@ -873,6 +874,8 @@ module.exports = {
   policyFromSettings,
   scrubStack,
   describeMainError,
+  safeErrorMessage,
+  ERROR_CLASSES,
   buildBatch,
   hashText,
   isTestRun,
