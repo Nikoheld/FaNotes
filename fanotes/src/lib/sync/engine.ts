@@ -112,7 +112,7 @@ export type SyncDifference = {
 }
 export type SyncComparison =
   | { ok: false; why: 'signed-out' | 'sync-off' | 'offline' | 'server' | 'stopped' | 'changed'; status?: number }
-  | { ok: true; complete: boolean; during: SyncStatus; cursor: number; newest: number; ownDevice: string; entries: number; deleted: number; tracked: number; same: number; rows: SyncDifference[] }
+  | { ok: true; complete: boolean; during: SyncStatus; cursor: number; newest: number; ownDevice: string; entries: number; deleted: number; tracked: number; same: number; /** Files the sync touched meanwhile: nothing is said about them. */ moved: number; rows: SyncDifference[] }
 
 export type SyncPublicState = {
   status: SyncStatus
@@ -4219,6 +4219,9 @@ export class SyncEngine {
     const { session, state, keys } = this
     if (!session || !state || !keys) return { ok: false, why: 'signed-out' }
     if (!this.vaultSyncOn()) return { ok: false, why: 'sync-off' }
+    // The sync goes on meanwhile. What it settles while the list is on its way is not in the list, and no difference.
+    const revisions = () => new Map(Object.values(state.files).map((base) => [base.id, base.revision]))
+    const [before, cursorBefore] = [revisions(), state.cursor]
     const remote = new Map<string, SyncRemoteEntry>()
     let since = 0
     let complete = false
@@ -4233,7 +4236,7 @@ export class SyncEngine {
     } catch (error) {
       return error instanceof SyncApiError && error.status > 0 ? { ok: false, why: 'server', status: error.status } : { ok: false, why: 'offline' }
     }
-    const rows: SyncDifference[] = []
+    const found: { id: string; row: SyncDifference }[] = []
     let same = 0
     const known = new Set<string>()
     const nameOf = (entry: SyncRemoteEntry) => (entry.meta ? decryptMeta(keys, entry.id, entry.meta).then((meta) => meta.path, () => null) : Promise.resolve(null))
@@ -4243,18 +4246,19 @@ export class SyncEngine {
     for (const [path, base] of Object.entries({ ...state.files })) {
       known.add(base.id)
       const entry = remote.get(base.id)
+      const add = (row: SyncDifference) => { found.push({ id: base.id, row }) }
       const row = { path, here: base.revision, ...(entry ? { there: entry.revision, deviceId: entry.deviceId ?? null } : {}) }
-      if (!entry) { if (complete) rows.push({ ...row, state: 'missing-there' }) } else if (this.isPendingDelete(path)) rows.push({ ...row, state: 'delete-waiting' })
-      else if (entry.revision < base.revision) rows.push({ ...row, state: 'older-there' })
-      else if (entry.deleted) rows.push({ ...row, state: 'deleted-there' })
-      else if (entry.revision > base.revision) rows.push({ ...row, state: 'newer-there' })
+      if (!entry) { if (complete) add({ ...row, state: 'missing-there' }) } else if (this.isPendingDelete(path)) add({ ...row, state: 'delete-waiting' })
+      else if (entry.revision < base.revision) add({ ...row, state: 'older-there' })
+      else if (entry.deleted) add({ ...row, state: 'deleted-there' })
+      else if (entry.revision > base.revision) add({ ...row, state: 'newer-there' })
       else if (!full) same += 1
       else {
         await breathe()
         if (signal?.aborted) return { ok: false, why: 'stopped' }
         const name = await nameOf(entry)
         if (name !== null && name.normalize('NFC') === path.normalize('NFC')) same += 1
-        else rows.push({ ...row, state: name === null ? 'name-unreadable' : 'other-name', ...(name ? { name } : {}) })
+        else add({ ...row, state: name === null ? 'name-unreadable' : 'other-name', ...(name ? { name } : {}) })
       }
     }
     const held = new Map(state.skipped.map((entry) => [entry.id, entry.held === true]))
@@ -4263,11 +4267,15 @@ export class SyncEngine {
       await breathe()
       if (signal?.aborted) return { ok: false, why: 'stopped' }
       const path = await nameOf(entry)
-      rows.push({ path, id: entry.id.slice(0, 12), there: entry.revision, deviceId: entry.deviceId ?? null, bytes: Number(entry.size) || 0, state: path === null ? 'name-unreadable' : !this.acceptsPath(path) ? 'kept-away' : held.get(entry.id) ? 'held' : 'missing-here' })
+      found.push({ id: entry.id, row: { path, id: entry.id.slice(0, 12), there: entry.revision, deviceId: entry.deviceId ?? null, bytes: Number(entry.size) || 0, state: path === null ? 'name-unreadable' : !this.acceptsPath(path) ? 'kept-away' : held.get(entry.id) ? 'held' : 'missing-here' } })
     }
+    const after = revisions()
+    // Also a file that came and went again meanwhile: only the cursor of the sync has seen that one.
+    const touched = (id: string) => before.get(id) !== after.get(id) || (!after.has(id) && !held.has(id) && (remote.get(id)?.revision ?? 0) > cursorBefore && (remote.get(id)?.revision ?? 0) <= state.cursor)
+    const rows = found.flatMap(({ id, row }) => (touched(id) ? [] : [row]))
     // Signed out, or another vault or account meanwhile: this says nothing about the one that is open now.
     if (this.session !== session || this.state !== state) return { ok: false, why: 'changed' }
-    return { ok: true, complete, during: this.snapshot.status, cursor: state.cursor, newest: since, ownDevice: session.deviceId, entries: remote.size, deleted: [...remote.values()].filter((entry) => entry.deleted).length, tracked: known.size, same, rows }
+    return { ok: true, complete, during: this.snapshot.status, cursor: state.cursor, newest: since, ownDevice: session.deviceId, entries: remote.size, deleted: [...remote.values()].filter((entry) => entry.deleted).length, tracked: known.size, same, moved: found.length - rows.length, rows }
   }
 
   /** For the audit access: what the app still holds of a file that is open here, null when nothing. */

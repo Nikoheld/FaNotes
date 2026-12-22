@@ -14,18 +14,21 @@ const path = require('node:path')
 const { AuditError, checkArgs, failure, failureOf } = require('./core.cjs')
 const { LIMITS, VERSION, endpointFile, isNumber, proofOf, random, reader, same, send } = require('./live-wire.cjs')
 const { auditFolder } = require('./pseudonyms.cjs')
-const { putFile } = require('./session.cjs')
+const { putFile, readOurs } = require('./session.cjs')
 
 /** Connections at once, also those that have not proved anything yet. */
 const MOST = 8
 /** What fits into the address of a socket (macOS 104, Linux 108, with its end). */
 const LONGEST_PLACE = 100
 const FOLDER = 'live'
+const TEMPORARY = 'fanotes-audit-'
+const OWN_TEMPORARY = /^fanotes-audit-[A-Za-z0-9]{6}$/u
+const OWN_SOCKET = /^[0-9a-f]{8}$/u
 
 const removeQuietly = (work) => { try { work() } catch { /* not there */ } }
 
 /**
- * `options`: userData(), answer(name, args, { signal, session, more }) -> value, and for tests
+ * `options`: userData(), answer(name, args, { signal, session, more, whenLogged }) -> value, and for tests
  * platform, temporary (the folder for a profile whose path is too long), nameOf (the name of a pipe), limits.
  */
 function createLiveHost(options) {
@@ -40,14 +43,17 @@ function createLiveHost(options) {
       fs.mkdirSync(folder, { mode: 0o700 })
       return folder
     },
-    () => fs.mkdtempSync(path.join(options.temporary ?? (process.env.XDG_RUNTIME_DIR || os.tmpdir()), 'fanotes-audit-')),
+    () => fs.mkdtempSync(path.join(options.temporary ?? (process.env.XDG_RUNTIME_DIR || os.tmpdir()), TEMPORARY)),
   ]
 
   const listen = (server, place) => new Promise((resolve, reject) => {
     const failed = (error) => { clearTimeout(timer); server.removeListener('listening', ready); reject(error) }
-    const ready = () => { clearTimeout(timer); server.removeListener('error', failed); resolve() }
+    const closed = () => failed(new Error('It was closed.'))
+    const ready = () => { clearTimeout(timer); server.removeListener('error', failed); server.removeListener('close', closed); resolve() }
     const timer = setTimeout(() => { server.on('error', () => {}); server.removeListener('error', failed); failed(new Error('It does not begin to listen.')) }, limits.listenMs)
     server.once('error', failed)
+    // Closed before it began to listen: Node says nothing else about it.
+    server.once('close', closed)
     server.once('listening', ready)
     // Never a number or an address: this is a path or the name of a pipe.
     server.listen({ path: place, readableAll: false, writableAll: false })
@@ -79,15 +85,17 @@ function createLiveHost(options) {
       const tool = typeof request.tool === 'string' ? toolOf(request.tool) : null
       let args
       let answer
+      const then = []
       try {
         if (!tool?.live) throw new AuditError('not-found', 'No such tool.')
         args = checkArgs(tool, request.args)
-        answer = { ok: true, value: await options.answer(tool.name, args, { signal: control.signal, session: own.session, more: request.more }) }
+        answer = { ok: true, value: await options.answer(tool.name, args, { signal: control.signal, session: own.session, more: request.more, whenLogged: (work) => then.push(work) }) }
         if (JSON.stringify(answer).length > LIMITS.answerBytes) throw new AuditError('too-large')
       } catch (error) { answer = failureOf(error) }
       if (control.signal.aborted || own !== current || !own.holds()) { socket.destroy(); return }
       if (tool) {
         try { own.log({ session: own.session, tool, args, answer, ms: performance.now() - began, via: request.via === 'mcp' ? 'mcp' : 'cli', client: { name: request.who } }) } catch { answer = failure('no-log') }
+        if (answer.ok) for (const work of then) work()
       }
       // The tool hangs up once it has the answer; who does not take it keeps no place. No `end()` here: on Windows that
       // waits until the other side has read everything, and then neither `destroy()` nor the end of the app gets past it.
@@ -104,12 +112,20 @@ function createLiveHost(options) {
   }
   /** What a crash left: a socket nobody listens to, and the note where it was. */
   const cleanOld = () => {
+    let place = ''
+    try { ({ place } = JSON.parse(readOurs(endpointFile(options.userData())))) } catch { /* nothing left */ }
     clean(null)
     if (windows) return
+    if (typeof place === 'string' && path.isAbsolute(place) && OWN_TEMPORARY.test(path.basename(path.dirname(place))) && OWN_SOCKET.test(path.basename(place))) {
+      removeQuietly(() => {
+        const folder = fs.lstatSync(path.dirname(place))
+        if (folder.isDirectory() && folder.uid === process.getuid() && (folder.mode & 0o077) === 0 && fs.lstatSync(place).isSocket()) { fs.unlinkSync(place); fs.rmdirSync(path.dirname(place)) }
+      })
+    }
     const folder = path.join(auditFolder(options.userData()), FOLDER)
     let names = []
     try { if (fs.lstatSync(folder).isDirectory()) names = fs.readdirSync(folder) } catch { return }
-    for (const name of names) if (/^[0-9a-f]{8}$/u.test(name)) removeQuietly(() => { if (fs.lstatSync(path.join(folder, name)).isSocket()) fs.unlinkSync(path.join(folder, name)) })
+    for (const name of names) if (OWN_SOCKET.test(name)) removeQuietly(() => { if (fs.lstatSync(path.join(folder, name)).isSocket()) fs.unlinkSync(path.join(folder, name)) })
     removeQuietly(() => fs.rmdirSync(folder))
   }
 

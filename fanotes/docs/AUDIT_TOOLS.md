@@ -12,15 +12,15 @@ fanotes-audit <tool> [options] [--json]     fanotes-audit mcp     fanotes-audit 
 
 ## The running app
 
-Without it these five answer `app-not-running`. How they reach it: [AUDIT.md](AUDIT.md#the-connection-to-the-running-app).
+Without it, or when it hangs, these five answer `app-not-running`. How they reach it: [AUDIT.md](AUDIT.md#the-connection-to-the-running-app).
 
 | Tool | |
 |---|---|
 | `live_state` | Windows, processes with memory and load, the open note and what of it is not saved yet, the sync, whether the window answers at all |
 | `log_follow` | New entries of the journal as they come. One call waits up to 20 seconds; on the command line it goes on until it is ended, one entry per line, unless `--wait` is given |
 | `log_level` | `debug`: also every call between window and app, with its time and size, for 1 to 30 minutes. Ends by itself, at the latest with the access |
-| `check_sync` | Compares this device with the server's list, file by file: missing, older, newer, deleted there, held back, name that cannot be read; `full` also compares the names of all files. It has its own way through the list, and the sync state stays as it is, byte for byte (`check-audit-sync.mjs`). At most once a minute; until then the last answer comes again. While a sync runs (`during`) a difference can be one that is just being settled |
-| `performance_trace` | What main process and main window spend their time on, for 5 to 60 seconds: the 25 functions that took most, and the delay of the main loop. No file is written. The whole profile: `--fanotes-profile` (`cpu-profile.cjs`) |
+| `check_sync` | Compares this device with the server's list, file by file: missing, older, newer, deleted there, held back, name that cannot be read; `full` also compares the names of all files. It has its own way through the list, and the sync state stays as it is, byte for byte (`check-audit-sync.mjs`). At most once a minute; until then the last answer comes again. Files the sync touched during the comparison are only counted (`moved`). While a sync runs (`during`) a difference can still be one that is just being settled |
+| `performance_trace` | What main process and main window spend their time on, for 5 to 60 seconds: the 25 functions that took most, and the delay of the main loop. No file is written. A window that does not answer within 3 seconds is left out. The whole profile: `--fanotes-profile` (`cpu-profile.cjs`); that one is the owner's and goes first, the tool answers `busy` or `stopped` then |
 
 ## Before and after, reports, old files
 

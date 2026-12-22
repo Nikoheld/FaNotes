@@ -29,11 +29,13 @@ Most tools read files. Five ask the app that runs (`live_state`, `log_follow`, `
 - **While the access is off** nothing listens, nothing of it is loaded, and no timer runs for it (`live.cjs`).
 - **Where:** a socket in `<profile>/.audit/live/`, a folder only this user can enter (0700; the socket 0600). If that path is too long for a socket or the disk has none, a new folder of that kind in the temporary folder. On Windows a named pipe with a name from 16 random bytes. The place and a random key are in `<profile>/.audit/live.json` (0600), new each time the app begins to listen.
 - **Both sides prove that they know the key** (HMAC-SHA-256 over two random numbers, the place and the side) before anything is asked or answered; the key itself is never sent (`live-wire.cjs`). Who connects without it hears one random number and is cut off, at the latest after three seconds. Who takes the place of the app learns nothing: the tool sends its request only after the proof. At most eight connections at once.
+- **Nothing waits without an end** (`LIMITS` in `live-wire.cjs`): 3 s to begin to listen and for the proof, 90 s for an answer, 10 s to take it. The app never calls `end()` on the connection, the tool hangs up: on Windows `end()` waits until the other side has read everything, and neither `destroy()` nor quitting the app gets past that.
 - **It ends with the access, in the same moment,** also in the middle of a call: the connections are cut first, then the session file is written. Before a call begins and before its answer goes out, the app also looks at the session, its mark and the clock again (`holds` in `access-host.cjs`).
-- **The log:** the app writes the line itself before it answers. If it cannot, there is no answer (`no-log`).
+- **The log:** the app writes the line itself before it answers. If it cannot, there is no answer (`no-log`), and `log_level` changes nothing.
+- **What it cannot keep off:** another program of the same user, or on Windows of any user, can connect again and again without the key. It learns nothing and does not slow the app down noticeably, but for as long as it goes on it can keep the tool out, without a break. The tool then says `app-not-running`, as it does when the app hangs.
 - **After a crash** nobody listens; the next start goes on with the access and listens at a new place with a new key.
 
-None of the five changes a note, a setting or the sync. `log_level` changes one thing for at most 30 minutes, and never beyond the access: the journal also gets a line for every call between window and app.
+None of the five changes a note, a setting or the sync. `log_level` changes one thing for at most 30 minutes, and never beyond the access or the journal being switched off: the journal also gets a line for every call between window and app.
 
 ## When FaNotes is closed
 
@@ -93,7 +95,7 @@ Passwords and keys that FaNotes stores are never given out. What the owner has w
 - No switch on the command line and no link, on any system. There are also no link command lines that lead from Settings into a client: only text to copy.
 - The command that is copied starts `FaNotes.exe` with `ELECTRON_RUN_AS_NODE=1` and the tool inside the app. That is proven from inside an app archive on Linux, not with the installed app on Windows; that has to be tried by hand before a beta.
 - `session.json` has no rights of its own there. It has those of the profile folder, which belongs to the user. The same goes for `live.json` with the key.
-- The pipe has the usual rights of Windows: other users of the computer can list its name, and open it to read. Node offers no way to forbid that, nor to refuse other computers. So the name protects nothing, the proof does: a stranger can read one random number, and can hold up the eight connections for three seconds at a time. A name that somebody took before is not used, the app takes another one.
+- The pipe has the usual rights of Windows: other users of the computer can list its name, and open it to read. Node offers no way to forbid that, nor to refuse other computers. So the name protects nothing, the proof does: a stranger can read one random number, and can hold up the eight connections, three seconds at a time and again and again. A name that somebody took before is not used, the app takes another one.
 - The Windows checks in CI run `live.test.cjs`: the handshake, the taken name, the pipe opened only to read, the end in the middle of a call. Not tried: a second user of the computer, and another computer on the network.
 
 ## AppImage

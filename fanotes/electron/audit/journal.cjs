@@ -594,6 +594,7 @@ function createJournal(options) {
       if (on) figures()
       flushSync()
       on = false
+      detailUntil = 0
       generation += 1
       forget()
       unsaved = true

@@ -106,13 +106,14 @@ function createLiveAnswers(options) {
       const news = await options.journal.news({ after: more?.start === options.journal.start() && Number.isSafeInteger(more.line) && more.line > 0 ? more.line : 0, level, areas, ms: wait * 1000, signal })
       return { on: options.journal.active(), news: news === true }
     },
-    async log_level({ level, minutes }, _signal, session) {
+    async log_level({ level, minutes }, _signal, session, _more, whenLogged) {
       if (!options.journal.active()) throw new AuditError('refused', 'The journal is switched off.', 'Only the owner can switch it on: FaNotes, Settings, Send data, Log on this device.')
       const left = Math.max(0, session.until - now())
       const ms = level === 'debug' ? Math.min(minutes * 60_000, left) : 0
-      options.journal.detail(ms)
-      until = Math.min(now() + ms, session.until)
-      return { level: options.journal.detailed() ? 'debug' : 'info', until: ms ? new Date(until).toISOString() : null }
+      const end = Math.min(now() + ms, session.until)
+      // The only tool that changes something: not before the call is in the access log.
+      whenLogged(() => { until = end; options.journal.detail(ms) })
+      return { level: ms ? 'debug' : 'info', until: ms ? new Date(end).toISOString() : null }
     },
     check_sync: ({ full = false }, signal) => alone('check_sync', async () => {
       if (!compared || now() - compared.at >= COMPARE_AGAIN_MS || now() < compared.at || (full && !compared.full)) {
@@ -131,13 +132,14 @@ function createLiveAnswers(options) {
       const contents = () => { const window = options.window(); return window && !window.isDestroyed() ? window.webContents : null }
       let found
       try { found = await (options.record ?? recordProfile)({ seconds, rendererContents: contents, signal, interval: 1000 }) } catch { throw new AuditError('failed', 'The profile could not be taken.') }
+      if (!found && !signal.aborted) throw new AuditError('busy', 'The owner records a profile of their own.', 'Try again in some minutes.')
       if (!found) throw new AuditError('stopped')
       return { seconds: found.seconds, main: { ...hottest(found.main, options.roots), loopDelayMs: Object.fromEntries(Object.entries(found.loop).map(([name, value]) => [name, Math.round(value * 10) / 10])) }, window: found.renderer ? hottest(found.renderer, options.roots) : null }
     }),
   }
 
   return {
-    answer: (name, args, { signal, session, more }) => answers[name](args, signal, session, more),
+    answer: (name, args, { signal, session, more, whenLogged }) => answers[name](args, signal, session, more, whenLogged),
     /** What the main window sent (main.cjs has checked that it was that one). */
     fromWindow(id, text) {
       const done = pending.get(id)

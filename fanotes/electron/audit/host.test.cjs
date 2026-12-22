@@ -172,6 +172,14 @@ test('a journal that cannot start or a hostile argument never reaches the app', 
   host.processGone('window', null)
 })
 
+test('without a journal, what goes to a tool is cleaned all the same', (context) => {
+  // The journal cannot even be made.
+  const { host } = setup(context, { openAiApiKey: KEY }, { limits: { get days() { throw new Error('broken') } } })
+  assert.equal(host.live.active(), false)
+  const said = JSON.stringify(host.live.clean({ error: `Bearer ${KEY}`, rows: [{ path: `Mathe/${KEY}.md` }] }))
+  assert.ok(said.includes('Mathe/') && !said.includes(KEY.slice(0, 14)), said)
+})
+
 test('every channel in the table exists', () => {
   const main = `${fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8')}${fs.readFileSync(path.join(__dirname, '../sync.cjs'), 'utf8')}`
   assert.deepEqual(Object.keys(EVENTS).filter((name) => !main.includes(`'fanotes:${name}'`)), [])

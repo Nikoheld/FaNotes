@@ -51,12 +51,19 @@ try {
   const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
   const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
   const device = (name, attachments = false) => {
-    const own = { host: createHost(name), requests: [], change: null, answer: null }
+    const own = { host: createHost(name), requests: [], change: null, answer: null, beside: null }
     const send = async (input, init = {}) => {
       const url = new URL(typeof input === 'string' ? input : input.url)
       own.requests.push(`${init.method ?? 'GET'} ${url.pathname.split('/').at(-1)}`)
       if (own.answer) return own.answer()
       const response = await fetch(input, { ...init, headers: { 'Accept-Language': 'de-CH', ...Object.fromEntries(new Headers(init.headers)) } })
+      if (own.beside && url.pathname.endsWith('/changes')) {
+        // The list is as it was when it was asked for, and it arrives after what happens beside it.
+        const [beside, text] = [own.beside, await response.text()]
+        own.beside = null
+        await beside()
+        return new Response(text, { status: response.status, headers: { 'Content-Type': 'application/json' } })
+      }
       if (!own.change || !url.pathname.endsWith('/changes')) return response
       return new Response(JSON.stringify(own.change(await response.json())), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
@@ -147,6 +154,28 @@ try {
   await B.sync()
   assert.deepEqual((await compare({ full: true })).rows.map((row) => row.state), ['kept-away'])
   assert.ok(A.host.files.has('Bio/Zelle.md') && !A.host.files.has('Mathe/Dort weg.md'))
+
+  // A whole sync while the list is on its way: what it settled is no difference, and what differs is still said.
+  B.host.put('Mathe/Bleibt.md', '# Bleibt\n\nVon B.\n')
+  B.host.put('Bio/Neu von B.md', '# Neu\n')
+  B.host.put('Bio/Kurz da.md', '# Kurz da\n')
+  await B.sync()
+  A.host.put('Mathe/Umbenannt.md', '# Umbenannt\n\nVon A.\n')
+  A.host.put('Bio/Neu von A.md', '# Neu von A\n')
+  A.host.drop('Mathe/Neuer dort.md')
+  A.engine.markDeleted('Mathe/Neuer dort.md')
+  A.beside = async () => {
+    await A.sync()
+    A.host.drop('Bio/Kurz da.md')
+    A.engine.markDeleted('Bio/Kurz da.md')
+    await A.sync()
+    B.host.put('Mathe/Wartet.md', '# Wartet\n\nNoch nicht hier.\n')
+    await B.sync()
+  }
+  const beside = await A.engine.compareWithServer()
+  assert.deepEqual([beside.ok, beside.complete, beside.during, beside.rows.map((row) => row.state)], [true, true, 'idle', ['kept-away']], JSON.stringify(beside.rows))
+  assert.equal(beside.moved, 4, 'changed, new, deleted, and one that came and went')
+  assert.deepEqual(states(await compare()), { 'Mathe/Wartet.md': 'newer-there', 'Bio/Bild.png': 'kept-away' })
   A.engine.dispose()
   B.engine.dispose()
   console.log('check-audit-sync: ok')
