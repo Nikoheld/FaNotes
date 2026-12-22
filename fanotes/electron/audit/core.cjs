@@ -12,6 +12,7 @@
 //   - Text that a person wrote stands only under a key `userContent`.
 //   - Everything passes the redactor of redact.cjs, with the secrets of the settings as exact values.
 
+const { createHash } = require('node:crypto')
 const { relative, sep } = require('node:path')
 const { NOTE_ID, TEXT_ID, createPseudonyms, loadKey } = require('./pseudonyms.cjs')
 const { readText, rootOf } = require('./readonly.cjs')
@@ -153,4 +154,7 @@ function envelope({ tool, result, args, names, redactor, now }) {
 
 const createCleaner = (secrets, pseudonyms) => createRedactor({ secrets: () => secrets, pseudonyms })
 
-module.exports = { AuditError, ERRORS, MAX_RESULT_CHARS, NOTE_ID, NOTICE, TEXT_ID, checkArgs, createCleaner, createNames, envelope, failure, failureOf, reasonOf, schemaOf }
+/** The last line of a snapshot: a keyed checksum of everything before it. */
+const sealOf = (text, names) => `${JSON.stringify({ end: names.pseudonyms.text(createHash('sha256').update(text).digest('hex')) })}\n`
+
+module.exports = { AuditError, ERRORS, MAX_RESULT_CHARS, NOTE_ID, NOTICE, TEXT_ID, checkArgs, createCleaner, createNames, envelope, failure, failureOf, reasonOf, schemaOf, sealOf }

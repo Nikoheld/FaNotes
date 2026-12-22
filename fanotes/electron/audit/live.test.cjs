@@ -532,8 +532,8 @@ test('without its mark no access counts, for a connection that is open as well',
   assert.deepEqual([late.lines.length, app.asked.length, app.calls.length], [2, 1, 0])
 })
 
-test('the app is killed in the middle of a call: an error soon, and the next start goes on', { timeout: 30_000 }, async (context) => {
-  const area = space(context)
+/** An app that listens, in a process of its own: `said()` is what it printed, 'asked' when its window was asked. */
+const another = async (context, area) => {
   const program = `
     const { standIn } = require(${JSON.stringify(path.join(__dirname, '../../scripts/lib/audit-live-fixture.cjs'))})
     standIn({ profile: ${JSON.stringify(area.profile)}, vault: ${JSON.stringify(area.vault)} }, { window: () => { console.log('asked'); return undefined } }).then(() => console.log('ready'))
@@ -543,8 +543,14 @@ test('the app is killed in the middle of a call: an error soon, and the next sta
   let said = ''
   child.stdout.on('data', (part) => { said += part })
   await until(() => said.includes('ready'), 'the app listens', 10_000)
+  return { child, said: () => said }
+}
+
+test('the app is killed in the middle of a call: an error soon, and the next start goes on', { timeout: 30_000 }, async (context) => {
+  const area = space(context)
+  const { child, said } = await another(context, area)
   const call = ask(area)
-  await until(() => said.includes('asked'), 'the call runs')
+  await until(() => said().includes('asked'), 'the call runs')
   const from = Date.now()
   child.kill('SIGKILL')
   await assert.rejects(call, { code: 'app-not-running' })
@@ -557,6 +563,20 @@ test('the app is killed in the middle of a call: an error soon, and the next sta
   assert.equal(host.state().on, true)
   await until(() => readEndpoint(area.profile) && placeOf(area).key !== key, 'the app listens again')
   assert.equal((await ask(area)).window.answers, true)
+})
+
+test('killed, and the access is over at the next start: what the connection left goes then', { timeout: 30_000 }, async (context) => {
+  const area = space(context)
+  const { child } = await another(context, area)
+  child.kill('SIGKILL')
+  await until(() => child.signalCode, 'it is gone')
+  const { place } = placeOf(area)
+  assert.ok(WINDOWS || fs.lstatSync(place).isSocket())
+  const { host } = appOf(context, area, { now: () => Date.now() + 9 * 3_600_000 })
+  host.open()
+  assert.equal(host.state().on, false)
+  nothingLeft(area)
+  assert.ok(WINDOWS || !fs.existsSync(place))
 })
 
 test('an app that hangs: the command says so and is gone soon, also when nobody can connect any more', { timeout: 40_000 }, async (context) => {

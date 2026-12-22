@@ -3,7 +3,8 @@
 // Runs one tool after the other on one profile. It lives in the worker of runner.cjs and keeps what it has read, so a
 // second call on a big vault is quick.
 
-const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope } = require('./core.cjs')
+const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope, sealOf } = require('./core.cjs')
+const { rootOf } = require('./readonly.cjs')
 const { version } = require('./own-words.cjs')
 const { secretsOf } = require('./settings-classes.cjs')
 const { toolOf } = require('./tools.cjs')
@@ -44,8 +45,19 @@ function createReader({ userData, now: clock = Date.now }) {
     return vault
   }
 
-  /** `onLogged()`: the app has written this call into the access log. */
-  async function run(name, given, { budgetMs = 25_000, stopped = () => false, via, who, onLogged = () => {} } = {}) {
+  /** What a tool wants to leave for later (kept.cjs), as text: one line per row, everything cleaned once more. The first line says what it is, the last one of a snapshot is its seal (report-tools.cjs). */
+  const fileOf = ({ kind, rows }, names, redactor, wanted) => {
+    const body = rows.map((row) => JSON.stringify(redactor.value(row)))
+    if (wanted) body.push(JSON.stringify({ names: Object.fromEntries(Object.entries(names.listFor(body.join('\n'))).map(([id, value]) => [id, redactor.text(value, 1100)])) }))
+    const text = `${body.join('\n')}\n`
+    return { kind, names: wanted, text: kind === 'snapshot' ? text + sealOf(text, names) : text }
+  }
+
+  /**
+   * `onLogged()`: the app has written this call into the access log. `onFile(file)`: what the tool wants to leave for
+   * later; nothing here writes it.
+   */
+  async function run(name, given, { budgetMs = 25_000, stopped = () => false, via, who, onLogged = () => {}, onFile = () => {} } = {}) {
     const tool = toolOf(name)
     if (!tool) throw new AuditError('not-found', 'No such tool.', 'help lists them')
     const args = checkArgs(tool, given)
@@ -100,7 +112,7 @@ function createReader({ userData, now: clock = Date.now }) {
       return at
     }
     const ctx = {
-      args, names, redactor, now, late, config, journal, starts,
+      args, names, redactor, now, late, config, journal, starts, profile: rootOf(userData),
       /** The same after new lines came. */
       journalAgain: () => { read = null; return journal() },
       appListens: () => readEndpoint(userData) !== null,
@@ -138,7 +150,9 @@ function createReader({ userData, now: clock = Date.now }) {
       },
     }
     const result = await tool.run(ctx)
-    return envelope({ tool: name, result, args, names, redactor, now })
+    const answer = envelope({ tool: name, result, args, names, redactor, now })
+    if (result.file) onFile(fileOf(result.file, names, redactor, args.names === true))
+    return answer
   }
   return { run }
 }
