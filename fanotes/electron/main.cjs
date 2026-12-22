@@ -107,6 +107,8 @@ const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
 const diagnostics = require('./diagnostics.cjs')
 const { createAuditHost, memoryFigures } = require('./audit/host.cjs')
+const { createAccessHost } = require('./audit/access-host.cjs')
+const { createTitles } = require('./audit/titles.cjs')
 const { createAccessibilityGuard, createKeyringGuard } = require('./linux-bus-guard.cjs')
 const shareList = require('./share-list.cjs')
 const { scrubConfigLeftovers } = require('./config-leftovers.cjs')
@@ -394,6 +396,44 @@ const audit = createAuditHost({
   onExit: (quit) => process.once('exit', quit),
   onSwitch: (on) => diagnosticsService()?.watchFreezes(on),
 })
+// The access for an agent (docs/AUDIT.md). Only a yes in this dialog begins it: no page, setting, link, add-on or command.
+const auditAccess = createAccessHost({
+  userData: () => app.getPath('userData'),
+  version: app.getVersion(),
+  launch: { packaged: app.isPackaged, appImage: process.env.APPIMAGE || '', execPath: process.execPath, platform: process.platform },
+  confirm: async ({ minutes, until }) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false
+    const language = currentUiLanguage()
+    const say = (text) => localizeText(text, language)
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: say('Prüfzugriff'),
+      message: say({ 15: 'Prüfzugriff für 15 Minuten einschalten?', 60: 'Prüfzugriff für 1 Stunde einschalten?', 240: 'Prüfzugriff für 4 Stunden einschalten?', 480: 'Prüfzugriff für 8 Stunden einschalten?' }[minutes]),
+      detail: [
+        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text. Passwörter und Schlüssel sieht es nicht, ändern kann es nichts.'),
+        say('Was es liest, kann es an seinen Anbieter senden.'),
+        say('Der Zugriff endet um {time} von selbst, auch wenn FaNotes geschlossen ist.').replace('{time}', clockTime(until, language)),
+      ].join('\n\n'),
+      buttons: [say('Abbrechen'), say('Einschalten')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    })
+    return response === 1
+  },
+  begun: ({ until }) => {
+    if (!Notification.isSupported()) return
+    const language = currentUiLanguage()
+    new Notification({ title: localizeText('Prüfzugriff eingeschaltet', language), body: localizeText('Aktiv bis {time}. Beenden kannst du ihn in jedem Fenster von FaNotes.', language).replace('{time}', clockTime(until, language)), silent: true }).show()
+  },
+  changed: (state) => {
+    auditTitles.refresh()
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.auditAccessChanged, state)
+  },
+  record: (event, details) => audit.access(event, details),
+})
+const clockTime = (time, language) => new Date(time).toLocaleTimeString({ de: 'de-CH', fr: 'fr-CH', it: 'it-CH' }[language] ?? 'en-GB', { hour: '2-digit', minute: '2-digit' })
+const auditTitles = createTitles(() => (auditAccess.state().on ? `${localizeText('Prüfzugriff', currentUiLanguage())} · ` : ''))
 process.on('unhandledRejection', (reason) => {
   console.error('FaNotes: unbehandelte Promise:', reason instanceof Error ? reason.stack ?? reason.message : reason)
   diagnosticsService()?.recordMainException('unhandledRejection', reason)
@@ -497,6 +537,8 @@ const IPC = Object.freeze({
   diagnosticsDeleteRemote: 'fanotes:diagnostics-delete-remote',
   auditRecord: 'fanotes:audit-record',
   auditJournal: 'fanotes:audit-journal',
+  auditAccess: 'fanotes:audit-access',
+  auditAccessChanged: 'fanotes:audit-access-changed',
   handwritingLearning: 'fanotes:handwriting-learning',
   bootstrap: 'fanotes:bootstrap',
   rendererReady: 'fanotes:renderer-ready',
@@ -1528,6 +1570,8 @@ function setCurrentVaultPath(nextVaultPath) {
     validatedVaultAt = 0
     // The sidecars follow the open vault (after the caller finished switching the settings too).
     if (app.isReady()) setImmediate(() => { void applyOsSearch() })
+    // The access for an agent was given for the other vault.
+    setTimeout(() => auditAccess.check(), 1000).unref()
   }
   currentVaultPath = nextVaultPath
   if (nextVaultPath) lastKnownVaultPath = nextVaultPath
@@ -2078,6 +2122,7 @@ function readConfig() {
       )
       diagnosticsService()?.applySettings(currentSettings)
       audit.open()
+      auditAccess.open()
       void sweepTrashUndo()
       void scrubConfigLeftovers({
         directory: app.getPath('userData'),
@@ -2536,6 +2581,7 @@ function rememberFolderLocationMap(vault, map) {
   folderLocations.writeMap(store, vault, map)
   folderLocations.saveStore(app.getPath('userData'), store)
   folderLocationStore = store
+  auditAccess.check()
 }
 
 async function assertCurrentVaultRoot() {
@@ -5577,6 +5623,16 @@ function registerIpcHandlers() {
   })
   ipcMain.on(IPC.auditRecord, (event, payload) => { if (isTrustedIpcSender(event)) audit.fromWindow(payload) })
   handle(IPC.auditJournal, (_event, action) => audit.control(action, (folder) => shell.openPath(folder)))
+  // Any window may look and stop. Only the main one may ask for the access, and what it gets is the question to the owner.
+  handle(IPC.auditAccess, async (event, action, minutes) => {
+    if (action === 'state') return auditAccess.state()
+    if (action === 'stop') return auditAccess.stop()
+    if (action === 'status') return auditAccess.status()
+    if (action !== 'ask') throw new TypeError('Unknown action.')
+    if (!mainWindow || mainWindow.isDestroyed() || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Nicht vertrauenswürdiger IPC-Aufruf wurde blockiert.')
+    try { await auditAccess.begin(minutes) } catch (error) { return { ...auditAccess.status(), failed: true, blocked: typeof error?.code === 'string' && ['in-vault', 'no-vault', 'no-rights'].includes(error.code) ? error.code : null } }
+    return auditAccess.status()
+  })
   handle(IPC.diagnosticsStatus, async () => { await ensureBootstrap(); return diagnosticsService()?.status() ?? null })
   handle(IPC.diagnosticsPreview, async () => { await ensureBootstrap(); return diagnosticsService()?.preview() ?? null })
   handle(IPC.diagnosticsResetId, async () => diagnosticsService()?.resetInstallId() ?? '')
@@ -7367,6 +7423,7 @@ function registerIpcHandlers() {
       },
     })
     subjectBookWindow.setMenuBarVisibility(false)
+    auditTitles.follow(subjectBookWindow, { page: true })
     if (tilingSession) applyTilingPageLayout(subjectBookWindow)
     forwardLockedSheetZoom(subjectBookWindow.webContents)
     subjectBookWindow.webContents.on('will-attach-webview', (event) => event.preventDefault())
@@ -9361,6 +9418,7 @@ async function createWindow() {
       v8CacheOptions: 'bypassHeatCheck',
     },
   })
+  auditTitles.follow(mainWindow, { page: true })
   accessibilityGuard?.afterFirstWindow()
   if (tilingSession) applyTilingPageLayout(mainWindow)
   markStartPhase('window')
@@ -9471,6 +9529,7 @@ async function createWindow() {
     powerMonitor.on('suspend', () => diagnosticsServiceInstance?.suspend())
     powerMonitor.on('resume', () => diagnosticsServiceInstance?.resume())
     for (const event of ['suspend', 'resume']) powerMonitor.on(event, () => audit.power(event))
+    powerMonitor.on('resume', () => auditAccess.check())
   }
   if (!sessionShutdownHandlerInstalled && process.platform === 'linux') {
     sessionShutdownHandlerInstalled = true
@@ -9537,7 +9596,9 @@ function notePopouts() {
     background: () => windowBackgroundForTheme(shellTheme),
     zoomFactor: () => shellState.sanitizeZoomFactor(shellStateCache.uiZoom),
     canPlaceWindows: !(process.platform === 'linux' && app.commandLine.getSwitchValue('ozone-platform') === 'wayland'),
+    setTitle: auditTitles.set,
     prepare: (win) => {
+      auditTitles.follow(win)
       if (tilingSession) applyTilingPageLayout(win)
       forwardLockedSheetZoom(win.webContents)
       win.webContents.on('will-attach-webview', (event) => event.preventDefault())
@@ -10104,6 +10165,7 @@ app.on('before-quit', (event) => {
   appQuitting = true
   try { localPageStatsStore?.flushAllSync() } catch { /* best effort */ }
   try { diagnosticsServiceInstance?.flush() } catch { /* best effort */ }
+  auditAccess.close()
   audit.quit()
   void localMcpHostInstance?.stop()
   stopNativeOcr(new Error('FaNotes wird beendet.'))

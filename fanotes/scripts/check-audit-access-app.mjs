@@ -1,0 +1,176 @@
+// The access for an agent (electron/audit/access-host.cjs) in the real app: nothing but a yes in the dialog begins it, every
+// window shows it while it is on, one click in any of them ends it, and what the tool read stands in Settings.
+// Needs `vite build`, xvfb-run and playwright-core. Synthetic vault and temp profile only.
+//   FANOTES_AUDIT_SHOTS=<dir> saves pictures (light, dark, narrow, English).
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+
+const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
+const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
+  : !xvfb ? 'no xvfb-run'
+    : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
+      : !fs.existsSync(electronBinary) ? 'no electron' : ''
+if (skipReason) { console.log(`audit access app: skipped (${skipReason})`); process.exit(0) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('audit access app: skipped (no playwright-core)'); process.exit(0) }
+const { ok, failed } = createReporter()
+setTimeout(() => { console.error('audit access app: timed out'); process.exit(1) }, 280_000).unref()
+
+const shots = process.env.FANOTES_AUDIT_SHOTS || ''
+if (shots) fs.mkdirSync(shots, { recursive: true })
+// Settings that would switch it on if there were such settings.
+const profile = createProfile('audit-access-', { theme: 'light', auditAccess: true, auditEnabled: true, auditUntil: Date.now() + 3_600_000 })
+fs.writeFileSync(path.join(profile.vault, 'Geheimplan.md'), '# Geheimplan\n\nMein Tagebuch.\n')
+fs.writeFileSync(path.join(profile.vault, 'Zweite.md'), '# Zweite\n\nText.\n')
+const sessionFile = path.join(profile.userData, '.audit', 'session.json')
+const session = () => { try { return JSON.parse(fs.readFileSync(sessionFile, 'utf8')) } catch { return null } }
+const questions = () => { try { return fs.readFileSync(`${profile.dialogs}.messages`, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } }
+/** What the owner says next, whatever was asked before. */
+const answerNext = (response) => profile.answerDialogs({ message: [...questions().map(() => 0), response] })
+let number = 0
+const windows = async () => {
+  const file = `${profile.dialogs}.windows-${number += 1}`
+  fs.appendFileSync(`${profile.dialogs}.commands`, `windows\t${number}\n`)
+  await until(() => fs.existsSync(file) && fs.statSync(file).size > 0, 'the list of windows')
+  return JSON.parse(fs.readFileSync(file, 'utf8')).filter((win) => /index\.html/u.test(win.url))
+}
+const bar = (where) => where.evaluate(() => {
+  const node = document.querySelector('.audit-bar')
+  if (!node) return null
+  const box = node.getBoundingClientRect()
+  const button = node.querySelector('button').getBoundingClientRect()
+  const top = (at) => document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2)
+  return {
+    text: node.innerText, y: box.y, width: box.width, height: box.height, all: window.innerWidth, clickable: node.querySelector('button').contains(top(button)), visible: node.contains(top(box)),
+    app: document.getElementById('root').getBoundingClientRect().y, bottom: document.getElementById('root').getBoundingClientRect().bottom <= window.innerHeight + 0.5,
+  }
+})
+const barGone = (where) => until(async () => await bar(where) === null, 'no bar')
+const wellPlaced = (it) => Boolean(it) && it.y === 0 && it.width === it.all && it.height >= 28 && it.clickable && it.visible && it.app === it.height && it.bottom
+const openCard = async (page) => {
+  await page.locator('button[aria-label="Einstellungen öffnen"], button[aria-label="Open Settings"]').first().click()
+  await page.locator('.settings-nav button', { hasText: /Daten senden|Send data/u }).first().click()
+  const card = page.locator('#settings-audit-access')
+  await card.waitFor({ timeout: 10_000 })
+  await card.scrollIntoViewIfNeeded()
+  return card
+}
+
+let app
+let browser
+let page
+const start = async (args) => {
+  app = launch(profile, args)
+  ;({ browser, page } = await connect(app))
+  await dismissNotices(page)
+}
+const end = async () => { await quit(app, page); await stop(app, browser) }
+const popout = async () => {
+  await openFile(page, 'Geheimplan')
+  await page.locator('.note-tab', { hasText: 'Geheimplan' }).click({ button: 'right' })
+  await page.locator('.tab-context-menu button', { hasText: 'In eigenem Fenster öffnen' }).click()
+  return until(async () => {
+    for (const candidate of browser.contexts().flatMap((context) => context.pages())) if (candidate.url().includes('#note-popout=') && await candidate.evaluate(() => Boolean(document.querySelector('.note-popout'))).catch(() => false)) return candidate
+    return null
+  }, 'the window of the note')
+}
+
+try {
+  await start(['--audit', 'on', '--audit=on', 'fanotes://audit/on'])
+  await sleep(500)
+  ok('off after a start that asks for it in every way', session() === null && await bar(page) === null && questions().length === 0 && (await page.evaluate(() => window.fanotes.audit.access.state())).on === false)
+  const win = await popout()
+
+  answerNext(0)
+  const refused = await page.evaluate(() => window.fanotes.audit.access.ask(60))
+  ok('a page that asks gets the question to the owner, and a no is a no', refused.on === false && questions().length === 1 && session() === null, JSON.stringify(questions()))
+  ok('the question says what the program sees, and for how long', /1 Stunde/u.test(questions()[0]?.message ?? '') && /alle Notizen/u.test(questions()[0]?.detail ?? '') && /\d\d:\d\d/u.test(questions()[0]?.detail ?? ''))
+  answerNext(1)
+  const odd = await page.evaluate(async () => { const out = []; for (const value of [0, 60.5, '60', 10_000, null]) out.push(await window.fanotes.audit.access.ask(value).then((status) => status.on, () => 'refused')); return out })
+  const other = await win.evaluate(() => window.fanotes.audit.access.ask(60).then(() => 'asked', () => 'refused'))
+  ok('no other time, and no other window', odd.every((value) => value === false || value === 'refused') && other === 'refused' && questions().length === 1 && session() === null, JSON.stringify([odd, other]))
+
+  const card = await openCard(page)
+  ok('the card says what it is, and that it is off', /alle Notizen, mit Namen und Text/u.test(await card.innerText()) && /Ausgeschaltet/u.test(await card.innerText()))
+  await card.locator('button', { hasText: 'Einschalten' }).click()
+  await until(async () => await bar(page), 'the bar')
+  const [inMain, inNote] = [await bar(page), await until(() => bar(win), 'the bar of the other window')]
+  ok('the bar is on top in the main window, over the open settings', wellPlaced(inMain) && /Prüfzugriff aktiv bis \d\d:\d\d/u.test(inMain.text), JSON.stringify(inMain))
+  ok('and in the window of a note', wellPlaced(inNote), JSON.stringify(inNote))
+  ok('titles say it', (await windows()).every((item) => item.title.startsWith('Prüfzugriff · ')), (await windows()).map((item) => item.title).join(' | '))
+  const text = await card.innerText()
+  ok('the card says since when and until when', /Eingeschaltet seit \d\d:\d\d, endet um \d\d:\d\d/u.test(text) && session()?.on === true)
+  const [top, close] = await page.evaluate(() => { const close = document.querySelector('.settings-modal button[aria-label*="schließen" i], .settings-modal header button').getBoundingClientRect(); return [document.querySelector('.settings-modal').getBoundingClientRect().y, close.y] })
+  ok('the settings begin below it', top >= inMain.height && close >= inMain.height, `${top} ${close}`)
+
+  // As an agent starts it: the program of the app without its windows.
+  const { tool } = await page.evaluate(() => window.fanotes.audit.access.status())
+  const ask = (...argv) => { const { stdout, stderr } = spawnSync(electronBinary, [tool.entryPath, ...argv], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', XDG_CONFIG_HOME: profile.configHome, HOME: profile.home }, encoding: 'utf8', timeout: 30_000 }); try { return JSON.parse(stdout) } catch { return { ok: false, stdout, stderr } } }
+  const list = ask('vault-list', '--names', '--json')
+  ok('the tool answers', list.ok === true && list.data.notes.length === 2, JSON.stringify(list).slice(0, 200))
+  await page.keyboard.press('Escape')
+  await page.locator('.settings-modal').waitFor({ state: 'detached', timeout: 5000 })
+  ok('the app below it is whole', wellPlaced(await bar(page)) && await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight))
+  await page.evaluate(() => window.fanotes.setFullscreen(true))
+  await sleep(500)
+  ok('also in full screen', wellPlaced(await bar(page)))
+  await page.evaluate(() => window.fanotes.setFullscreen(false))
+  const again = await openCard(page)
+  await again.locator('summary', { hasText: 'Bisherige Zugriffe' }).click()
+  ok('the read is in the list of the card', /vault_list · mit Namen/u.test(await again.innerText()) && !/Geheimplan/u.test(await again.innerText()), (await again.innerText()).slice(-160))
+  const shot = async (where, name) => { if (shots) await where.screenshot({ path: path.join(shots, `${name}.png`) }) }
+  await again.scrollIntoViewIfNeeded()
+  await shot(page, 'access-light')
+  await shot(win, 'access-note-light')
+  await page.setViewportSize({ width: 480, height: 800 })
+  await sleep(400)
+  const narrow = await bar(page)
+  ok('narrow: the bar still has its button', wellPlaced(narrow), JSON.stringify(narrow))
+  await again.locator('.setting-row').first().scrollIntoViewIfNeeded()
+  await shot(page, 'access-narrow')
+
+  await win.locator('.audit-bar button').click()
+  await barGone(win)
+  await barGone(page)
+  ok('one click in any window ends it everywhere', session()?.on === false && session().reason === 'stopped-by-owner' && (await windows()).every((item) => !item.title.includes('Prüfzugriff')))
+  ok('the app has the whole window again', await page.evaluate(() => document.getElementById('root').getBoundingClientRect().y === 0 && document.getElementById('root').getBoundingClientRect().height === window.innerHeight))
+  ok('the tool gets no more answers', ask('vault-list', '--json').error?.code === 'stopped-by-owner')
+
+  // On again; a restart keeps it and shows it, and the tool can end it.
+  answerNext(1)
+  await page.evaluate(() => window.fanotes.audit.access.ask(15))
+  assert.equal(session()?.on, true)
+  await end()
+  if (shots) {
+    const configPath = path.join(profile.userData, 'config.json')
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+    fs.writeFileSync(configPath, JSON.stringify({ ...config, settings: { ...config.settings, theme: 'dark', uiLanguage: 'en' } }))
+  }
+  await start([])
+  const back = await until(() => bar(page), 'the bar after a restart')
+  ok('after a restart it is still on, and shown', wellPlaced(back) && (await windows()).every((item) => /^(?:Prüfzugriff|Audit access) · /u.test(item.title)), JSON.stringify(back))
+  if (shots) {
+    const english = await openCard(page)
+    await sleep(500)
+    ok('English: every word', !/[äöüß]|Zugriff|Programm /u.test(await english.innerText()) && /Audit access on until/u.test(back.text), (await english.innerText()).slice(0, 200))
+    await page.screenshot({ path: path.join(shots, 'access-dark-english.png') })
+    await page.keyboard.press('Escape')
+  }
+  ok('the tool can end it itself', ask('off').on === false)
+  await barGone(page)
+  // A file nobody in the app asked for.
+  fs.writeFileSync(sessionFile, JSON.stringify({ ...session(), on: true, until: Date.now() + 600_000 }), { mode: 0o600 })
+  await until(() => session()?.on === false, 'the planted session ends')
+  ok('a session that appears by itself is ended', session().reason === 'not-from-here' && await bar(page) === null && ask('overview').error?.code === 'audit-off')
+  ok('one question for every time it was switched on', questions().length === 3, questions().length)
+  await end()
+} catch (error) {
+  ok('ran to the end', false, error?.stack ?? error)
+} finally {
+  await stop(app, browser)
+  profile.dispose()
+}
+console.log(failed() ? `audit access app: ${failed()} failed` : 'audit access app ok')
+process.exit(failed() ? 1 : 0)

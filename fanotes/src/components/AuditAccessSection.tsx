@@ -1,0 +1,121 @@
+import { ScanEye } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { getUiLocale, translateUiText, uiFormat } from '../i18n'
+import { clockText } from '../lib/audit/accessBar'
+import type { AuditAccessEntry, AuditAccessStatus } from '../types'
+import { launchOf, Snippet, stdioSnippets } from './McpSettingsSection'
+import './diagnostics.css'
+
+const CHOICES: Record<number, string> = { 15: '15 Minuten', 60: '1 Stunde', 240: '4 Stunden', 480: '8 Stunden' }
+const BLOCKED = {
+  'in-vault': 'Hier nicht möglich: Der Ordner mit den App-Daten liegt in deinem Vault oder in einem verknüpften Ordner.',
+  'no-vault': 'Hier nicht möglich: Es ist kein Vault geöffnet.',
+  'no-rights': 'Hier nicht möglich: Das Laufwerk mit den App-Daten schützt Dateien nicht vor anderen Benutzern.',
+}
+/** Every reason of electron/audit/session.cjs ENDS. */
+const ENDED: Record<string, string> = {
+  'stopped-by-owner': 'Von dir beendet',
+  expired: 'Zeit abgelaufen',
+  updated: 'Beendet durch ein Update',
+  off: 'Vom Programm beendet',
+  'other-vault': 'Beendet, weil ein anderer Vault geöffnet wurde',
+  restarted: 'Beendet durch einen Neustart des Computers',
+  clock: 'Beendet, weil die Uhr verstellt wurde',
+  'in-vault': 'Beendet, weil die App-Daten in einem verknüpften Ordner liegen',
+  'not-from-here': 'Beendet, weil er nicht in FaNotes eingeschaltet wurde',
+  removed: 'Beendet, weil seine Datei fehlte',
+}
+/** These answer with the text of notes. */
+const WITH_TEXT = new Set(['note_content', 'vault_search'])
+
+const sizeText = (bytes: number) => `${Math.max(1, Math.round(bytes / 1024)).toLocaleString(getUiLocale())} KB`
+const whenText = (time: number) => new Date(time).toLocaleString(getUiLocale(), { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
+const describe = (entry: AuditAccessEntry) => {
+  if (entry.k === 'start') return translateUiText('Eingeschaltet')
+  if (entry.k === 'end') return translateUiText(ENDED[entry.reason ?? ''] ?? 'Beendet')
+  const read = !entry.ok ? 'keine Antwort' : WITH_TEXT.has(entry.tool ?? '') ? 'mit Notiztext' : entry.names ? 'mit Namen' : 'ohne Namen'
+  return [entry.tool, translateUiText(read), sizeText(entry.b ?? 0), entry.who].filter(Boolean).join(' · ')
+}
+
+/** Settings card "Prüfzugriff": the only place where the access for an agent can be asked for (docs/AUDIT.md). */
+export function AuditAccessSection() {
+  const access = window.fanotes?.audit?.access
+  const [status, setStatus] = useState<AuditAccessStatus | null>(null)
+  const [minutes, setMinutes] = useState(60)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+
+  const load = useCallback(() => { void access?.status().then(setStatus).catch(() => setStatus(null)) }, [access])
+  useEffect(() => { load(); return access?.onChange(load) }, [access, load])
+  if (!access || !status) return null
+
+  const ask = async () => {
+    setBusy(true)
+    setNotice('')
+    try {
+      const next = await access.ask(minutes)
+      setStatus(next)
+      if (next.failed && !next.blocked) setNotice('Der Prüfzugriff konnte nicht eingeschaltet werden.')
+    } catch {
+      setNotice('Der Prüfzugriff konnte nicht eingeschaltet werden.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const stop = async () => {
+    setNotice('')
+    try { await access.stop() } catch { setNotice('Der Prüfzugriff konnte nicht beendet werden. Versuche es noch einmal.') }
+    load()
+  }
+  const launch = status.tool ? launchOf({ ...status.tool, copied: true }) : null
+  const snippets = launch && status.tool ? stdioSnippets('fanotes-audit', { ...launch, args: [...launch.args, 'mcp'] }, status.tool.platform) : null
+
+  return (
+    <div id="settings-audit-access" className="setting-card diagnostics-card">
+      <div className="setting-card-title"><ScanEye size={16} /><span>Prüfzugriff</span></div>
+      <div className="setting-row">
+        <div className="setting-copy">
+          <span>Ein KI-Programm nachsehen lassen</span>
+          <small>Für die Fehlersuche auf diesem Computer. Das Programm liest das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen, mit Namen und Text. Passwörter und Schlüssel sieht es nicht, ändern kann es nichts. Was es liest, kann es an seinen Anbieter senden.</small>
+          <small data-i18n-ignore role="status">{status.on
+            ? uiFormat('Eingeschaltet seit {p1}, endet um {p2}', 'On since {p1}, ends at {p2}', { p1: clockText(status.from), p2: clockText(status.until) })
+            : translateUiText('Ausgeschaltet')}</small>
+        </div>
+        <div className="setting-control diagnostics-actions">
+          {status.on
+            ? <button type="button" className="secondary-button" onClick={() => void stop()}>Zugriff beenden</button>
+            : (
+              <>
+                <select value={minutes} aria-label="Dauer des Prüfzugriffs" disabled={busy || Boolean(status.blocked)} onChange={(event) => setMinutes(Number(event.target.value))}>
+                  {status.choices.map((choice) => <option key={choice} value={choice}>{CHOICES[choice]}</option>)}
+                </select>
+                <button type="button" className="secondary-button" disabled={busy || Boolean(status.blocked)} onClick={() => void ask()}>Einschalten …</button>
+              </>
+            )}
+        </div>
+      </div>
+      <p className="diagnostics-privacy">Nur du kannst ihn einschalten, hier und mit einer Bestätigung. Solange er an ist, steht das oben in jedem Fenster. Er ersetzt keinen Schutz vor fremden Programmen: Was mit deinem Benutzerkonto läuft, kann deine Dateien auch ohne ihn lesen.</p>
+      {status.blocked && <p className="diagnostics-notice" role="status">{BLOCKED[status.blocked]}</p>}
+      {notice && <p className="diagnostics-notice" role="status">{notice}</p>}
+      <details className="diagnostics-details">
+        <summary>Programm verbinden</summary>
+        {snippets ? (
+          <div>
+            <p>Einmal einrichten genügt. Solange der Prüfzugriff aus ist, bekommt das Programm keine Antworten.</p>
+            <Snippet label="Claude Code" text={snippets.claudeCode} display={snippets.claudeCode} />
+            <Snippet label="Andere Programme (mcpServers-JSON)" text={snippets.stdioJson} display={snippets.stdioJson} />
+          </div>
+        ) : <div><p>Das Prüfwerkzeug konnte nicht bereitgestellt werden. Prüfe, ob auf dem Laufwerk noch Platz ist.</p></div>}
+      </details>
+      <details className="diagnostics-details">
+        <summary>Bisherige Zugriffe</summary>
+        <div>
+          <p>Jeder Zugriff steht hier, 90 Tage lang und nur auf diesem Gerät. Gesuchte Wörter und Antworten werden nicht aufgezeichnet.</p>
+          {status.entries.length
+            ? <ul className="audit-access-log" data-i18n-ignore>{status.entries.map((entry, index) => <li key={`${entry.t}-${index}`}><time dateTime={new Date(entry.t).toISOString()}>{whenText(entry.t)}</time> {describe(entry)}</li>)}</ul>
+            : <p>Noch keine Zugriffe</p>}
+        </div>
+      </details>
+    </div>
+  )
+}
