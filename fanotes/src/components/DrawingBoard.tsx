@@ -64,6 +64,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useToolbarSurface } from '../lib/toolbar/layout'
+import { ConversionAiLine } from './ConversionAiLine'
 import { ConversionLeftOut, type ConversionExtras } from './ConversionLeftOut'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
@@ -1204,6 +1205,8 @@ export type DrawingBoardProps = {
   /** Returns true only when the Markdown was actually inserted into an open note. */
   onInsertMarkdown: (markdown: string) => boolean | Promise<boolean>
   onSettingsChange?: (settings: Partial<AppSettings>) => void
+  /** All settings, for the optional AI reading of a line. Without them it is not offered. */
+  aiSettings?: AppSettings
   onDirtyChange?: (dirty: boolean) => void
   /** Reports finished strokes and erased strokes for the note's quiet statistics. */
   onInkActivity?: (activity: InkActivity) => void
@@ -1826,6 +1829,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onSaveDrawing,
   onInsertMarkdown,
   onSettingsChange,
+  aiSettings,
   onDirtyChange,
   onInkActivity,
   onTrainingChanged,
@@ -2366,6 +2370,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [wholeFormulaResult, setWholeFormulaResult] = useState(false)
   /** The ink reading behind the current conversion: its lines and strokes become training lines on insert. */
   const inkConversionRef = useRef<{ result: InkRecognitionResult; strokes: Stroke[] } | null>(null)
+  /** The reading of which a line was sent to the AI provider: the card then no longer says that everything is local. */
+  const [aiAskedFor, setAiAskedFor] = useState<InkRecognitionResult | null>(null)
   const [conversionOpen, setConversionOpen] = useState(false)
   const [textToHandwritingOpen, setTextToHandwritingOpen] = useState(false)
   const [mathSolverEnabled, setMathSolverEnabled] = useState(false)
@@ -14235,7 +14241,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         <aside className={`lw-conversion-panel ${inline ? 'is-viewport-chrome' : ''}`} aria-label="Handschrift konvertieren">
           <div className="lw-conversion-head">
             <span className="lw-spark"><Sparkles size={17} /></span>
-            <div><strong>Intelligente Konvertierung</strong><small>{recognitionScope === 'selection' ? `${recognitionStrokesRef.current?.length ?? 0} Striche im ausgewählten Bereich` : 'Ganze Seite'} · vollständig lokal</small></div>
+            <div><strong>Intelligente Konvertierung</strong><small>{recognitionScope === 'selection' ? `${recognitionStrokesRef.current?.length ?? 0} Striche im ausgewählten Bereich` : 'Ganze Seite'} {aiAskedFor && aiAskedFor === inkConversionRef.current?.result ? '· eine Zeile mit AI' : '· vollständig lokal'}</small></div>
             <button type="button" className="lw-draw-icon" aria-label="Konvertierung schließen" onClick={() => { closeConversion(); clearRecognitionScope() }}><X size={17} /></button>
           </div>
 
@@ -14280,6 +14286,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 onChange={(event) => setCorrection(event.target.value)}
               />
             </label>
+
+            {!isRecognizing && activeMode === 'text' && aiSettings && inkConversionRef.current && (
+              <ConversionAiLine
+                conversion={inkConversionRef.current}
+                settings={aiSettings}
+                sourceWidth={sourceWidth}
+                sourceHeight={sourceHeight}
+                text={correction}
+                onText={setCorrection}
+                onSettingsChange={(changes) => onSettingsChange?.(changes)}
+                onSent={() => setAiAskedFor(inkConversionRef.current?.result ?? null)}
+              />
+            )}
 
             <div className={`lw-beautiful-preview mode-${activeMode}`}>
               <span className="lw-preview-label">Live-Vorschau</span>
