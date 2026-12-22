@@ -218,7 +218,9 @@ class ShareIdentityTest {
         nothingFrom("S/Plan.fanote")
         convert()
         assertEquals("S/Plan.fanote", record.archive)
-        nothingFrom("S/Plan (2).fanote")
+        // The other file is a note of its own now: the link finds its note again, and the label goes.
+        assertEquals(emptyList<String>(), saved("S/Plan (2).fanote"))
+        settle { !record.notUpdated }
         assertEquals(listOf("S/Plan.md=SHARED"), saved("S/Plan.fanote"))
     }
 
@@ -507,5 +509,84 @@ class ShareIdentityTest {
         draw(2)
         assertEquals(listOf("S/Ink.md=# Ink"), saved("S/Ink.md"))
         assertTrue(!record.inkCut)
+    }
+
+    @Test
+    fun anEarlierConversionOfThePathNeverCountsForALaterFile() {
+        for (second in listOf("SECOND, SHARED", "FIRST NOTE")) {
+            file("S/Plan.fanote").delete()
+            file("S/Plan.md").writeText("FIRST NOTE\n")
+            convert()
+            file("S/Plan.md").writeText("$second\n")
+            shareLive("S/Plan.md")
+            // The later file goes without a conversion of its own; the list still names the earlier one's archive.
+            file("S/Plan.md").delete()
+            nothingFrom("S/Plan.fanote")
+            if (second != "FIRST NOTE") {
+                // From before: the record does not say that the archive was there already.
+                service.shares.value = listOf(record.copy(otherArchive = ""))
+                nothingFrom("S/Plan.fanote")
+            }
+            service.forget(record.id)
+        }
+    }
+
+    /** Stopped just before the removal; the archive is renamed and another note takes its place; then it goes on. */
+    @Test
+    fun aConversionResumedOntoAnotherNoteDoesNotTellTheLink() {
+        file("S/Plan.md").writeText("SHARED\n")
+        shareLive("S/Plan.md")
+        val kill = object : MigrationSyncHooks {
+            override fun legacyRemoved(legacy: String, archive: String) = throw MigrationKilled()
+        }
+        assertTrue(runCatching { migration(kill).run() }.exceptionOrNull() is MigrationKilled)
+        assertTrue(file("S/Plan.fanote").renameTo(file("S/Mein Plan.fanote")))
+        converted("S/Plan.fanote", "PRIVATE NOTE")
+        convert()
+        assertTrue(!file("S/Plan.md").exists())
+        assertEquals("", record.archive)
+        nothingFrom("S/Plan.fanote")
+    }
+
+    /** `[path]` as a file of its own with [text] and, beside it, a stroke at [height] or a text box saying [box]. */
+    private fun marked(path: String, text: String, height: Double? = null, box: String? = null) {
+        graph.newNotesAsArchives = { false }
+        file(path).writeText(text)
+        val opened = graph.store.readNote(path)
+        val strokes = listOfNotNull(height?.let { y -> InkStroke((0 until 20).map { StrokePoint(it / 30.0, y + it / 400.0, it * 8.0, 0.5, 0.0, 0.0, "pen") }, 2.0, true, "#111111") })
+        if (box != null) {
+            opened.payload.put("textFields", ch.fasrv.fanotes.json.parseJson("""[{"id":"box-1","page":1,"x":0.5,"y":0.5,"width":0.3,"fontSize":16,"text":"$box"}]"""))
+        }
+        graph.store.save(opened, opened.document.copy(strokes = strokes), text)
+    }
+
+    @Test
+    fun aMatchingTitleOrTextUnderOtherHandwritingOrBoxesIsNoProof() {
+        val words = "# Plan\nsame words\n"
+        val cases = listOf<Pair<(String) -> Unit, (String) -> Unit>>(
+            { p: String -> marked(p, "# Plan\nmy words\n") } to { p: String -> marked(p, "# Plan\nother words\n") },
+            { p: String -> marked(p, words, height = 0.1) } to { p: String -> marked(p, words, height = 0.6) },
+            { p: String -> marked(p, words, box = "MY BOX") } to { p: String -> marked(p, words, box = "PRIVATE BOX") },
+            { p: String -> marked(p, words) } to { p: String -> marked(p, words, height = 0.6) },
+        )
+        cases.forEachIndexed { at, (shared, other) ->
+            val path = "S$at/Plan.md"
+            file(path)
+            shared(path)
+            shareLive(path)
+            file(path).delete()
+            file("S$at/Plan.famd").delete()
+            // Another note of this title is converted elsewhere and takes the name.
+            file("T$at/Plan.md")
+            other("T$at/Plan.md")
+            convertElsewhere()
+            assertTrue(file("T$at/Plan.fanote").renameTo(file("S$at/Plan.fanote")))
+            alias(path, "S$at/Plan.fanote")
+            nothingFrom("S$at/Plan.fanote")
+            assertEquals("", record.archive)
+            service.forget(record.id)
+        }
+        assertTrue(server.bodies.any { "MY BOX" in it })
+        assertTrue(server.bodies.none { "PRIVATE BOX" in it })
     }
 }

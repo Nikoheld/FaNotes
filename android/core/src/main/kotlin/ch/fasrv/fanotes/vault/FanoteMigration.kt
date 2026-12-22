@@ -426,6 +426,8 @@ class FanoteMigration(
     /** Moves one note through planned -> written -> verified -> removed; each step is safe to repeat. */
     private fun convertItem(migrationId: String, start: MigrationItem, update: (MigrationItem) -> Unit): MigrationItem {
         var item = start
+        // Resumed just before the removal: since then the archive may have been renamed and another one put there.
+        val resumed = start.state == MigrationItemState.VERIFIED
         if (item.state == MigrationItemState.PLANNED) {
             adoptExisting(item)?.let { adopted ->
                 item = adopted
@@ -458,6 +460,7 @@ class FanoteMigration(
             // Re-read the vault once a note with worksheet files is about to lose them: a note converted or edited since
             // the plan may change who still shows a file.
             val readers = if (item.moved.any { it.startsWith(WORKSHEETS_DIR) && io.exists(it) }) legacyWorksheetReaders(worksheetIndex(io)) else null
+            val stillHeld by lazy { !resumed || runCatching { verify(item) }.isSuccess }
             for (file in item.moved) {
                 if (!io.exists(file)) continue
                 if (file.startsWith(WORKSHEETS_DIR) && shownOutside(readers, file, item.legacy.keys)) continue
@@ -469,7 +472,8 @@ class FanoteMigration(
                     // The sync learns first: a removed legacy file is a delete of the conversion, never a file to bring back.
                     hooks.legacyRemoved(file, item.target)
                     io.delete(file)
-                    hooks.legacyGone(file, item.target)
+                    // Whoever follows the file is told of the archive only while it is the one made from it.
+                    if (stillHeld) hooks.legacyGone(file, item.target)
                 }
             }
             item = item.copy(state = MigrationItemState.REMOVED)

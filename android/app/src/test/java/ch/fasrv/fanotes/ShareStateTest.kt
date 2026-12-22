@@ -97,12 +97,12 @@ class ShareStateTest {
         shareLive("S/X.md")
         assertEquals(false, record.notUpdated)
         file("S/X.md").delete()
-        converted("S/X.fanote", "OTHER")
+        converted("S/X.fanote", "MINE")
         assertEquals(emptyList<String>(), saved("S/X.fanote"))
         settle { record.notUpdated }
         // The alias list of the converting device arrives: the next save of the note updates the link again.
         file(FANOTE_ALIASES_PATH).writeText("""{"v":1,"aliases":{"S/X.md":"S/X.fanote"}}""")
-        assertEquals(listOf("S/X.md=OTHER"), saved("S/X.fanote"))
+        assertEquals(listOf("S/X.md=MINE"), saved("S/X.fanote"))
         settle { !record.notUpdated && record.archive == "S/X.fanote" }
     }
 

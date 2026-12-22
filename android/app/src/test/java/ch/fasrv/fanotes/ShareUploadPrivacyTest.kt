@@ -178,7 +178,9 @@ class ShareUploadPrivacyTest {
         shareLive("B/Text.md")
         shareLive("B", folder = true)
         assertEquals(listOf("A/Gleich.md: A/Gleich.md=GLEICH"), uploadsOf { service.noteSaved("A/Gleich.md") })
-        assertTrue(migration().run().finished)
+        // Converted here, as the app does it: the links learn where their notes went.
+        val hooks = service.rememberingConversion(graph.vaultId, graph.vault, object : ch.fasrv.fanotes.vault.MigrationSyncHooks {})
+        assertTrue(FanoteMigration(graph.vault, Files.createTempDirectory("share-work").toFile(), generator, hooks = hooks).run().finished)
         edit("B/Text.fanote", "TEXT, edited")
         assertEquals(
             listOf("B/Text.md: B/Text.md=TEXT, edited", "B: B/Text.md=TEXT, edited").sorted(),
