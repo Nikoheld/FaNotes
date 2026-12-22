@@ -120,6 +120,67 @@ try {
   await page.waitForTimeout(1500)
   assert.equal(await page.evaluate(() => window.__posts()), idle, 'no traffic while idle')
 
+  // ---- typing while the note is being joined (the editor is locked) ----
+  const locked = async () => {
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/scripts/live-collab-harness/index.html?join`, { waitUntil: 'domcontentloaded' })
+    await page.waitForFunction(() => window.__ready === true && document.querySelectorAll('.cm-editor').length === 1, null, { timeout: 30_000 })
+    assert.equal(await page.getAttribute('.cm-content', 'contenteditable'), 'false', 'the editor is locked during the join')
+  }
+  const focused = () => page.evaluate(() => document.activeElement?.className.includes('cm-content') ?? false)
+  const until = (expected, what) => page.waitForFunction((value) => window.__text(0) === value, expected, { timeout: 3000 }).catch(() => undefined)
+    .then(async () => assert.equal(await text(0), expected, what))
+  const LOCAL = 'Titel\n\nErster Absatz.\n'
+
+  // Typed at a click in the middle, corrected, moved and typed at a second place; the join brings other lines.
+  await locked()
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' einz')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('s')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('-')
+  await page.locator('.cm-line').nth(2).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' zwei')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('drei')
+  assert.equal(await text(0), LOCAL, 'nothing goes into the note before the join')
+  await page.evaluate(() => window.__joined('Neu von Ben\nTitel\n\nErster Absatz.\nEnde von Ben\n'))
+  await until('Neu von Ben\nTitel ein-s\n\nErster Absatz. zwei\ndrei\nEnde von Ben\n', 'typed once, each at its place, beside the shared text')
+  assert.ok(await focused(), 'the editor still has the focus')
+  await page.keyboard.type(' vier')
+  await until('Neu von Ben\nTitel ein-s\n\nErster Absatz. zwei\ndrei vier\nEnde von Ben\n', 'typing goes on at the caret without a click')
+  assert.equal(await page.evaluate(() => window.__shared()), await text(0), 'the session has the same text')
+
+  // Clicked, then somewhere else: the text goes in, the focus stays where the person is.
+  await locked()
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('X')
+  await page.locator('#elsewhere').click()
+  await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\n'))
+  await until('TitelX\n\nErster Absatz.\n', 'typed text arrives')
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'elsewhere', 'the focus is not taken back')
+
+  // The join fails: the note is an ordinary one again.
+  await locked()
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('Y')
+  await page.evaluate(() => window.__joinState({ joining: false }))
+  await until('TitelY\n\nErster Absatz.\n', 'typed text stays without a session')
+  await page.keyboard.type('Z')
+  await until('TitelYZ\n\nErster Absatz.\n', 'and typing goes on')
+
+  // Left before the join is done: the app gets the text.
+  await locked()
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('W')
+  await page.evaluate(() => window.__joinState({ shown: false }))
+  await page.waitForFunction(() => window.__appText() === 'TitelW\n\nErster Absatz.\n', null, { timeout: 3000 })
+
   assert.deepEqual(errors, [], 'no page errors')
   console.log('live collaboration editor checks passed')
 } finally {

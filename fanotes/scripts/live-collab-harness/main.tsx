@@ -105,4 +105,34 @@ function App() {
     </div>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+
+// `?join`: one editor that is locked while its note is being joined; the check decides when and with which text the join ends.
+type JoinState = { joining: boolean; note: LiveNote | null; content: string; shown: boolean }
+const LOCAL = 'Titel\n\nErster Absatz.\n'
+function JoinApp() {
+  const [state, setState] = useState<JoinState>({ joining: true, note: null, content: LOCAL, shown: true })
+  w.__joinState = (next: Partial<JoinState>) => setState((current) => ({ ...current, ...next }))
+  w.__appText = () => state.content
+  w.__joined = async (shared: string) => {
+    const keys = await deriveShareKeys(newShareKey())
+    const channel = new LiveChannel({ port: portFor('dev-j', true), keys, channel: CHANNEL, deviceId: 'dev-j', canWrite: true })
+    relay.devices.set('dev-j', channel)
+    const result = await channel.open(shared, false)
+    if (!result.ok) throw new Error(`open failed: ${result.reason}`)
+    const note = new LiveNote({ shareId: 's', rel: 'n.md', canWrite: true, role: 'owner', peer: 'x', username: 'Dora', deviceId: 'dev-j' }, channel)
+    note.openedWith = LOCAL
+    w.__shared = () => note.ytext.toString()
+    setState((current) => ({ ...current, joining: false, note }))
+  }
+  useEffect(() => { w.__ready = true }, [])
+  return (
+    <div className="app-shell theme-light" style={{ padding: 12 }}>
+      <input id="elsewhere" />
+      {state.shown && (
+        <MarkdownEditor content={state.content} onChange={(content) => setState((current) => ({ ...current, content }))} onSave={() => undefined}
+          settings={DEFAULT_SETTINGS} paperMode readOnly={state.joining} joining={state.joining} liveNote={state.note} ariaLabel="Join" />
+      )}
+    </div>
+  )
+}
+createRoot(document.getElementById('root')!).render(location.search === '?join' ? <JoinApp /> : <App />)
