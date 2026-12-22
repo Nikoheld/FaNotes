@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
 import ch.fasrv.fanotes.famd.noteInkId
+import ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown
 import ch.fasrv.fanotes.fanote.ByteArrayFanoteSource
 import ch.fasrv.fanotes.fanote.DIR_ASSETS
 import ch.fasrv.fanotes.fanote.DIR_PICTURES
@@ -58,6 +59,10 @@ data class LegacyFamily(
     val worksheets: List<String> = emptyList(),
     /** `.fanotes/assets/<id>.*` ink records the note's marker points at (copied, they stay in the vault). */
     val assets: List<String> = emptyList(),
+    /** The note names a worksheet that has no file: it was deleted, or the sync brings it later. */
+    val picturesMissing: Boolean = false,
+    /** The same for a file of its ink record. */
+    val inkMissing: Boolean = false,
 ) {
     val folder: String get() = main.substringBeforeLast('/', "")
     val stem: String get() = main.substringAfterLast('/').substringBeforeLast('.')
@@ -123,6 +128,13 @@ fun worksheetIndex(io: VaultIo): Map<String, List<String>> {
     return index
 }
 
+private val WORKSHEET_LIST = Regex(""""worksheets"\s*:\s*\[([^\]]*)]""")
+private val WORKSHEET_LIST_ID = Regex(""""([A-Za-z0-9_-]{1,96})"""")
+
+/** The worksheets a note says it shows, by its markers and the list in its payload, whether there are files or not. */
+private fun namedWorksheets(text: String): List<String> =
+    worksheetIdsFromMarkdown(text) + WORKSHEET_LIST.findAll(text).flatMap { list -> WORKSHEET_LIST_ID.findAll(list.groupValues[1]).map { it.groupValues[1] } }
+
 /** Ids of [index] that occur in [texts] (worksheet markers, payload lists, picture records on PDF notes). */
 fun referencedWorksheets(texts: List<String>, index: Map<String, List<String>>): List<String> {
     if (index.isEmpty()) return emptyList()
@@ -161,6 +173,7 @@ fun legacyFamilyFor(io: VaultIo, main: String, index: Map<String, List<String>> 
     }
     val side = if (kind == FanoteKind.PDF) pdfSidePagesPath(main).takeIf { io.exists(it) } else null
     val texts = listOfNotNull(textOf(io, markdown), textOf(io, famd), textOf(io, side))
+    val assets = referencedInkAssets(io, texts)
     return LegacyFamily(
         kind = kind,
         main = main,
@@ -169,7 +182,9 @@ fun legacyFamilyFor(io: VaultIo, main: String, index: Map<String, List<String>> 
         pdf = pdf,
         sidePages = side,
         worksheets = referencedWorksheets(texts, index),
-        assets = referencedInkAssets(io, texts),
+        assets = assets,
+        picturesMissing = texts.any { text -> namedWorksheets(text).any { it !in index } },
+        inkMissing = assets.size < 2 * texts.mapNotNull { noteInkId(it) }.distinct().size,
     )
 }
 

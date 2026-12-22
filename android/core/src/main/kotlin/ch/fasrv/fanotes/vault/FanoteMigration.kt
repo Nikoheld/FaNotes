@@ -240,13 +240,45 @@ class FanoteMigration(
 
     private fun sha(path: String): String? = io.openInput(path)?.use { streamSha256(it).first }
 
+    /**
+     * The picture folder as it was listed last. It holds the pictures of every note, and a chosen folder (SAF) is slow
+     * to list, so it is listed for the plan and then only for a note that shows pictures or was edited (see [current]).
+     */
+    private var pictures: Map<String, List<String>>? = null
+
+    /** Counts the listings that found a file the one before did not have. */
+    private var picturesArrived = 0
+
+    /** Notes whose texts were read, with the [picturesArrived] of then: while both stay the same there is nothing new in them. */
+    private val readWith = HashMap<String, Int>()
+
+    /** Notes that name a worksheet without a file. */
+    private val withoutPicture = HashSet<String>()
+
+    private fun knownPictures(): Map<String, List<String>> = pictures ?: listPictures()
+
+    private fun listPictures(): Map<String, List<String>> {
+        val before = pictures
+        val now = worksheetIndex(io)
+        if (before != null && now.any { (id, files) -> before[id]?.containsAll(files) != true }) picturesArrived += 1
+        pictures = now
+        return now
+    }
+
+    private fun readFamily(main: String, index: Map<String, List<String>>, famdOwner: Boolean): LegacyFamily {
+        val family = legacyFamilyFor(io, main, index, famdOwner)
+        if (family.inkMissing) readWith.remove(main) else readWith[main] = picturesArrived
+        if (family.picturesMissing) withoutPicture.add(main) else withoutPicture.remove(main)
+        return family
+    }
+
     /** Groups the vault's legacy files into families and picks a free `.fanote` name for each (11.3 step 2). */
     fun plan(): List<MigrationItem> {
         val excluded = excludedRoots().map { it.trim('/') }.filter { it.isNotEmpty() }
         val files = io.walkFiles().map { it.path }.filter(::isMigrationCandidate)
             .filter { path -> excluded.none { root -> path == root || path.startsWith("$root/") } }
         val taken = io.walkFiles().map { it.path.lowercase() }.toHashSet()
-        val index = worksheetIndex(io)
+        val index = listPictures()
         val byStem = LinkedHashMap<String, MutableList<String>>()
         for (file in files.sorted()) byStem.getOrPut(file.substringBeforeLast('.').lowercase()) { ArrayList() }.add(file)
         val items = ArrayList<MigrationItem>()
@@ -273,7 +305,7 @@ class FanoteMigration(
             for (main in (prose + listOfNotNull(pdf)).sortedBy { if (it == famdOwner) 0 else 1 }) mains.add(main to (main == famdOwner))
             if (famdOwner == famd && famd != null) mains.add(famd to true)
             for ((main, ownsFamd) in mains) {
-                val family = legacyFamilyFor(io, main, index, famdOwner = ownsFamd)
+                val family = readFamily(main, index, famdOwner = ownsFamd)
                 if (familyEntryProblem(family) != null) continue
                 val legacy = LinkedHashMap<String, String>()
                 for (file in family.files()) legacy[file] = sha(file) ?: continue
@@ -300,23 +332,34 @@ class FanoteMigration(
         }
     }
 
+    /** What a note showed, for as long as its files keep their size and time: every note with a picture asks for all the others. */
+    private val shownBy = HashMap<String, Pair<List<Any?>, List<String>>>()
+
     /** Notes of the vault that still show a worksheet: worksheet file -> note paths (`"*"` = a note could not be read). */
     private fun legacyWorksheetReaders(index: Map<String, List<String>>): Map<String, Set<String>> {
         val readers = HashMap<String, MutableSet<String>>()
         fun add(file: String, note: String) { readers.getOrPut(file) { HashSet() }.add(note) }
-        for (entry in io.walkFiles()) {
-            val path = entry.path
+        val files = io.walkFiles().associateBy { it.path }
+        for (path in files.keys) {
             if (path.split('/').any { it.startsWith(".") }) continue
             if (path.split('/').dropLast(1).any { it.endsWith(".story", ignoreCase = true) }) continue
             if (extensionOf(path) !in NOTE_EXTENSIONS) continue
+            val stamps = listOf(path, path.substringBeforeLast('.') + FAMD_EXTENSION, pdfSidePagesPath(path)).map { file -> files[file]?.let { it.size to it.mtimeMs } } + picturesArrived
+            val known = shownBy[path]
+            if (known != null && known.first == stamps) {
+                for (file in known.second) add(file, path)
+                continue
+            }
             val family = runCatching { legacyFamilyFor(io, path, index) }.getOrNull()
             val readable = family != null && listOfNotNull(family.markdown, family.famd).all { io.readHead(it, 1)?.bytes != null }
             if (!readable) {
                 // Unreadable counts as showing everything: nothing is removed on a guess.
-                for (files in index.values) for (file in files) add(file, path)
+                for (shown in index.values) for (file in shown) add(file, path)
                 continue
             }
             for (file in family!!.worksheets) add(file, path)
+            // Without a time a file can change unseen.
+            if (stamps.none { it is Pair<*, *> && it.second == 0L }) shownBy[path] = stamps to family.worksheets
         }
         return readers
     }
@@ -383,6 +426,8 @@ class FanoteMigration(
                     skipped.add(index)
                     continue
                 } catch (error: Exception) {
+                    // Saved while it was copied: no fault of the note, it waits like one that is open.
+                    if (runCatching { changedSince(items[index]) }.getOrDefault(false)) { skipped.add(index); continue }
                     item = items[index].copy(state = MigrationItemState.FAILED, error = error.message?.take(300))
                 }
                 items[index] = item
@@ -443,42 +488,73 @@ class FanoteMigration(
         return NOTE_EXTENSIONS.mapTo(HashSet()) { stem + it } + pdfSidePagesPath(item.main) + item.main + item.target + item.legacy.keys
     }
 
-    /** Lets a note wait for a later pass when one of [files] is open or was written moments ago. */
-    private fun waitUnlessSettled(files: Collection<String>) {
-        if (files.any(inUse)) throw NoteInUse()
-        if (quietMs > 0 && files.any { kotlin.math.abs(now() - io.mtime(it)) < quietMs }) throw NoteInUse()
+    /** True while the archive of [item] is not written and its files are no longer the ones it was planned with. */
+    private fun changedSince(item: MigrationItem) = item.state == MigrationItemState.PLANNED && item.legacy.any { (file, hash) -> sha(file) != hash }
+
+    /** Files without a time (some providers do not tell it), as they were when their note was left for the next pass. */
+    private val timeless = HashMap<String, String>()
+
+    /**
+     * Lets a note wait for a later pass when one of [files] (with their hashes) is open or was written moments ago.
+     * Where the vault has no time for a file, the note waits once and goes on when the file is still the same then.
+     */
+    private fun waitUnlessSettled(files: Map<String, String>) {
+        if (files.keys.any(inUse)) throw NoteInUse()
+        if (quietMs <= 0) return
+        var wait = false
+        for ((file, hash) in files) {
+            val time = io.mtime(file)
+            if (if (time <= 0) timeless.put(file, hash) != hash else kotlin.math.abs(now() - time) < quietMs) wait = true
+        }
+        if (wait) throw NoteInUse()
     }
 
     /**
      * The note of [item] as its files are now, not as the plan found them: handwriting, side pages and pictures made
      * since belong to it. The `.famd` stays with the note it was planned with; one that came later gets its owner by
-     * the rule of the plan (also the PDF or text that arrived after its `.famd`). Null when the note is gone.
+     * the rule of the plan (also the PDF or text that arrived after its `.famd`). Null when another note has it.
+     *
+     * The [last] look, before the files go, lists the picture folder again for a note that shows pictures. The texts are
+     * only read again when a file of the note changed or a picture arrived.
      */
-    private fun current(migrationId: String, item: MigrationItem, others: List<MigrationItem>): MigrationItem? {
+    private fun current(migrationId: String, item: MigrationItem, others: List<MigrationItem>, last: Boolean = false): MigrationItem? {
         val stem = item.main.substringBeforeLast('.')
         val famd = "$stem$FAMD_EXTENSION"
         fun present(vararg extensions: String) = extensions.mapNotNull { extension ->
             item.main.takeIf { it.endsWith(extension, true) } ?: (stem + extension).takeIf { io.exists(it) }
         }
+        val hashes = HashMap<String, String?>()
+        fun hash(file: String) = hashes.getOrPut(file) { sha(file) }
+        val listed = last && (item.main in withoutPicture || item.legacy.keys.any { it.startsWith(WORKSHEETS_DIR) })
+        if (listed) listPictures()
+        val side = pdfSidePagesPath(item.main)
+        val unchanged = item.legacy.all { (file, planned) -> hash(file) == planned } &&
+            !(item.main.endsWith(".pdf", true) && side !in item.legacy && io.exists(side))
+        val same = unchanged && readWith[item.main] == picturesArrived
+        val companion = if (item.main == famd) present(".md", ".markdown", ".pdf").isNotEmpty() else famd !in item.legacy && io.exists(famd)
+        if (same && !companion) return item
         /** Still the `.famd` of [it]: a converted note has none in the vault, and one made after its text went may be the PDF's. */
         fun holds(it: MigrationItem): Boolean = when {
             famd !in it.legacy || it.main == famd || it.state == MigrationItemState.REMOVED -> false
             io.exists(it.main) -> true
             it.state == MigrationItemState.PLANNED -> false
-            else -> it.main.endsWith(".pdf", true) || present(".pdf").isEmpty() || sha(famd) == it.legacy[famd] || mirrors(backupPath(migrationId, it.main), famd)
+            else -> it.main.endsWith(".pdf", true) || present(".pdf").isEmpty() || hash(famd) == it.legacy[famd] || mirrors(backupPath(migrationId, it.main), famd)
         }
         val owner = if (!io.exists(famd)) null else {
             (others + item).firstOrNull(::holds)?.main ?: famdOwner(present(".md", ".markdown"), present(".pdf").firstOrNull(), famd)
         }
         val main = if (owner != null && item.main == famd) owner else item.main
         if (main != item.main && others.any { it.main == main }) return null
-        val family = legacyFamilyFor(io, main, worksheetIndex(io), famdOwner = owner == main)
+        if (same && main == item.main && owner != main) return item
+        // What is new in the note can name a picture made since the last listing.
+        val known = listed || unchanged && main == item.main && (owner != main || famd in item.legacy)
+        val family = readFamily(main, if (known) knownPictures() else listPictures(), famdOwner = owner == main)
         familyEntryProblem(family)?.let { throw IllegalStateException(it) }
         val legacy = LinkedHashMap<String, String>()
-        for (file in family.files()) legacy[file] = sha(file) ?: continue
+        for (file in family.files()) legacy[file] = hash(file) ?: continue
         // A worksheet that was kept (shown by several notes) stays kept.
         val keptBefore = item.legacy.keys.filter { it.startsWith(WORKSHEETS_DIR) && it !in item.moved }.toSet()
-        return item.copy(main = main, kind = family.kind.id, legacy = legacy, moved = family.movedFiles().filter { it !in keptBefore })
+        return item.copy(main = main, kind = family.kind.id, legacy = legacy, moved = family.movedFiles().filter { it in legacy && it !in keptBefore })
     }
 
     /**
@@ -487,20 +563,20 @@ class FanoteMigration(
      * be converted without them. Null when the archive holds all there is.
      */
     private fun replan(migrationId: String, item: MigrationItem, others: List<MigrationItem>): MigrationItem? {
-        val now = current(migrationId, item, others) ?: return null
-        val newer = now.legacy.filter { (file, hash) -> item.legacy[file] != hash }.keys
+        val now = current(migrationId, item, others, last = true) ?: return null
+        val newer = now.legacy.filter { (file, hash) -> item.legacy[file] != hash }
         if (newer.isEmpty()) return null
         waitUnlessSettled(newer)
         for (file in item.moved) if (!io.exists(file)) putBack(migrationId, item, file)
-        return current(migrationId, item, others)?.takeIf { io.exists(it.main) }?.copy(state = MigrationItemState.PLANNED)
+        return current(migrationId, item, others)?.takeIf { it.main in it.legacy }?.copy(state = MigrationItemState.PLANNED)
     }
 
-    /** Writes a removed legacy file again: from the backup, else from the archive. */
+    /** Writes a removed legacy file again: from the backup, else from the archive. A file somebody wrote there meanwhile stays. */
     private fun putBack(migrationId: String, item: MigrationItem, file: String) {
         val hash = item.legacy[file] ?: return
         val backup = backupPath(migrationId, file)
         if (io.exists(backup) && sha(backup) == hash) {
-            io.writeVerified(file, { io.openInput(backup)!! }, io.size(backup), hash)
+            if (!io.createVerified(file, { io.openInput(backup)!! }, io.size(backup), hash)) return
         } else {
             val name = familyOfItem(item).entryMap().entries.firstOrNull { it.value == file }?.key ?: return
             val archive = openVaultFanote(io, item.target) ?: return
@@ -510,7 +586,7 @@ class FanoteMigration(
                 val temp = File(workDir, "migration-${java.util.UUID.randomUUID()}.tmp")
                 try {
                     FileOutputStream(temp).use { archive.copyTo(name, it) }
-                    io.writeVerified(file, { FileInputStream(temp) }, temp.length(), hash)
+                    if (!io.createVerified(file, { FileInputStream(temp) }, temp.length(), hash)) return
                 } finally {
                     temp.delete()
                 }
@@ -542,12 +618,11 @@ class FanoteMigration(
         var item = start
         fun step(next: MigrationItem) { item = next; update(next) }
         fun startOver(next: MigrationItem) { step(withFreeTarget(next, others)); save() }
-        if (item.state == MigrationItemState.PLANNED) adoptExisting(item)?.let(::step)
         repeat(MIGRATION_REWRITES) {
             if (item.state == MigrationItemState.PLANNED) {
-                val now = current(migrationId, item, others)?.takeIf { io.exists(it.main) } ?: return null
+                val now = current(migrationId, item, others)?.takeIf { it.main in it.legacy } ?: return null
                 // A note written before was settled when it started over; files put back for it are new on disk.
-                if (now.contentHash == null) waitUnlessSettled(now.legacy.keys)
+                if (now.contentHash == null) waitUnlessSettled(now.legacy)
                 // Saved before the archive is written: after a kill the archive is known by exactly these files.
                 if (now != item) { step(now); save() }
                 val adopted = adoptExisting(item)
@@ -569,15 +644,15 @@ class FanoteMigration(
                 step(item.copy(state = MigrationItemState.VERIFIED))
             }
             replan(migrationId, item, others)?.let { startOver(it); return@repeat }
-            // Re-read the vault once a note with worksheet files is about to lose them: a note converted or edited since
-            // the plan may change who still shows a file.
-            val readers = if (item.moved.any { it.startsWith(WORKSHEETS_DIR) && io.exists(it) }) legacyWorksheetReaders(worksheetIndex(io)) else null
+            // Re-read the notes once a note with worksheet files is about to lose them: a note converted or edited since
+            // the plan may change who still shows a file. The last look has just listed the pictures.
+            val readers = if (item.moved.any { it.startsWith(WORKSHEETS_DIR) && io.exists(it) }) legacyWorksheetReaders(knownPictures()) else null
             var changed = false
             for (file in item.moved) {
-                if (!io.exists(file)) continue
                 if (file.startsWith(WORKSHEETS_DIR) && shownOutside(readers, file, item.legacy.keys)) continue
+                val hash = sha(file) ?: continue
                 // Only a file still holding the converted bytes is removed; a newer edit is converted first.
-                if (sha(file) != item.legacy[file]) {
+                if (hash != item.legacy[file]) {
                     // Made for the PDF of the same name since: that note takes it.
                     if (file.endsWith(FAMD_EXTENSION, true) && !file.startsWith(".fanotes/") && current(migrationId, item, others)?.legacy?.containsKey(file) == false) continue
                     changed = true
