@@ -128,6 +128,8 @@ const peekFanote = async (absolutePath, knownInfo = null) => {
       }
     } catch (error) {
       summary = { error: error?.code || 'unreadable' }
+      // A read the drive refused says nothing about the file: not remembered, the next look asks again.
+      if (/^E[A-Z0-9]+$/u.test(summary.error)) return summary
     }
     if (peekCache.size >= PEEK_CACHE_LIMIT) peekCache.delete(peekCache.keys().next().value)
     peekCache.set(absolutePath, { identity, summary })

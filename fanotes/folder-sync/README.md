@@ -32,6 +32,8 @@ node fanotes-folder-sync.mjs run       # or the example unit fanotes-folder-sync
 Log lines and `status.json` hold counts, sizes and kinds of errors, never names or contents. The names for `status --names`
 are in a file of their own in the private state directory.
 
+For an audit the service also keeps `rounds.jsonl` in the state directory: the time, duration and counts of its rounds, state changes, conversions and error codes, never a name or a path. Quiet rounds are summed up once an hour. At most two files of 256 KB (`rounds.jsonl`, `rounds.old.jsonl`). `site-audit.mjs folder-sync` of the website reads it (`fanotes/docs/AUDIT_SERVER.md`).
+
 ## What it protects against
 
 - **The share is away, empty or another one.** Before every round, and again before anything is written, uploaded or

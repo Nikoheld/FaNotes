@@ -41,9 +41,21 @@ on:
       - 'fanotes/scripts/audit-rules-entry.ts'
       - 'fanotes/scripts/build-audit-rules.mjs'
       - 'fanotes/scripts/lib/audit-fixture.cjs'
+      - 'fanotes/scripts/lib/audit-live-fixture.cjs'
+      - 'fanotes/scripts/check-audit-client.mjs'
+      - 'fanotes/src/lib/audit/**'
+      - 'fanotes/electron/cpu-profile.cjs'
       - 'fanotes/scripts/check-setting-classes.mjs'
       - 'fanotes/scripts/check-share-secret-storage.cjs'
       - 'fanotes-site/backup-service.mjs'
+      # The read-only audit of the server and the folder sync, and what it reads.
+      - 'fanotes-site/site-audit/**'
+      - 'fanotes-site/site-audit.test.mjs'
+      - 'fanotes-site/scripts/site-audit.mjs'
+      - 'fanotes-site/scripts/sync-backup.mjs'
+      - 'fanotes-site/sync-api.mjs'
+      - 'fanotes/folder-sync/**'
+      - 'fanotes/scripts/build-site-audit.mjs'
       - '.github/workflows/data-integrity.yml'
   workflow_dispatch:
 
@@ -98,4 +110,5 @@ jobs:
       - run: npm run check:setting-classes
       # Also in desktop-windows.yml. Links, pipes and the time a file was last read can only be tested here.
       - run: npm run -s check:audit
+      - run: npm run -s check:audit-server
       - run: npm run check:share-secret-storage

@@ -219,7 +219,7 @@ export type NoteSyncKind = 'present' | 'blank' | 'unreadable'
 
 const IDENTITY_STAMP = '1970-01-01T00:00:00.000Z'
 
-const headerLooksStored = (text: string) => text.includes('fanotes-famd:v1') || text.includes('fanotes-famd:v2')
+export const headerLooksStored = (text: string) => text.includes('fanotes-famd:v1') || text.includes('fanotes-famd:v2')
 
 /**
  * True when the ink object, including packed strokes and collapsed sections, holds marks.

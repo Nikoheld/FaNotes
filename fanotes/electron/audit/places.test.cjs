@@ -24,8 +24,8 @@ const everything = async (area) => {
   const reader = createReader({ userData: area.profile })
   const out = {}
   const ask = async (label, tool, args) => { try { out[label] = await reader.run(tool, argsOf(tool, args)) } catch (error) { if (!['not-found', 'failed', 'too-large'].includes(error.code)) throw error; out[label] = { error: error.code, message: error.message } } }
-  for (const { name } of TOOLS) {
-    if (['note_info', 'note_content'].includes(name)) continue
+  for (const { name, live } of TOOLS) {
+    if (live || ['note_info', 'note_content'].includes(name)) continue
     await ask(name, name, name === 'vault_search' ? { query: 'a' } : name === 'audit' ? { depth: 'full', since: '52w' } : toolOf(name).params.since ? { since: '52w' } : {})
   }
   await ask('conversions removed', 'conversions', { state: 'removed' })

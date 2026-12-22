@@ -11,6 +11,7 @@ import { createGuard, createLatch } from './guard.mjs'
 import { createFolderHost, createStateView } from './host.mjs'
 import { createFolderIo } from './io.mjs'
 import { createReadiness } from './readiness.mjs'
+import { createRounds } from './rounds.mjs'
 import { createIgnore, createTracker } from './scan.mjs'
 import { sharedRoots } from './shares.mjs'
 import { probeState, readJson, takeRequests, writeJson } from './state-dir.mjs'
@@ -48,6 +49,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   const io = folderIo ?? createFolderIo()
   const guard = createLatch(givenGuard ?? createGuard({ config, anchor, io, ...(readMounts ? { readMounts } : {}) }))
   const state = createStateView()
+  const rounds = createRounds({ stateDir: config.stateDir, now: wallClock })
   const ignore = createIgnore(config.ignore)
   const tracker = createTracker({ settleMs: config.settleSeconds * 1000, tracked: state.tracked })
   const trash = createTrash({ folder: config.folder, io, days: config.trashDays, now: wallClock })
@@ -69,6 +71,11 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       if (entry) return checked(entry)
       const inside = [...tracker.listing()?.files.values() ?? []].filter(({ path: file }) => file.startsWith(`${relative}/`))
       return inside.length > 0 && inside.every(checked)
+    },
+    mayChange: (archive) => {
+      if (stopping) throw Object.assign(new Error('Stopping.'), { code: 'stopping' })
+      const entry = tracker.entry(archive)
+      return Boolean(entry) && mayLeave(archive) && tracker.isSettled(entry)
     },
     checkFolder: () => guard.check(),
   }) : null
@@ -189,6 +196,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       status.reason = reason
       status.since = new Date().toISOString()
       log(['ok', 'starting', 'stopped'].includes(next) ? 'info' : 'warn', 'state', { state: next, ...(reason ? { reason } : {}) })
+      rounds.event('state', { state: next, reason })
     }
     if (next === 'paused') troubleSince ??= performance.now()
     else troubleSince = null
@@ -324,12 +332,16 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
         conversionRest.until = performance.now() + Math.min(HOUR_MS, config.settleSeconds * 1000 * 2 ** conversionRest.tries)
       }
       // No free space, a copy that did not compare equal: the originals are where they were, and it is tried again.
-      if (!stopping) log('warn', 'conversion-failed', { kind: errorWord(error) })
+      if (!stopping) { log('warn', 'conversion-failed', { kind: errorWord(error) }); rounds.event('conversion-failed', { error: errorWord(error) }) }
       return
     }
     conversionRest.tries = 0
     counters.converted += result.converted
-    if (result.converted || result.waiting) log('info', 'converted', { notes: result.converted, left: result.left.size, ...(result.waiting ? { waiting: result.waiting } : {}) })
+    if (result.converted || result.waiting) {
+      log('info', 'converted', { notes: result.converted, left: result.left.size, ...(result.waiting ? { waiting: result.waiting } : {}) })
+      // While only waiting, the same line would come back with every round.
+      if (result.converted) rounds.event('converted', { notes: result.converted, left: result.left.size })
+    }
     if (result.waiting) return
     for (const [relative, note] of oldNotes) {
       const left = result.left.get(familyOf(relative))
@@ -377,7 +389,13 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
         // What cannot be recorded is not done.
         try { await probeState(config.stateDir, state.bytes() * 2 + 1024 * 1024) } catch (error) { throw stateTrouble(error) }
         publish()
-        if (!settle(await runCycle())) lastCycle = 0
+        const before = { ...counters }
+        const began = performance.now()
+        const snapshot = await runCycle()
+        const ms = performance.now() - began
+        const through = settle(snapshot)
+        rounds.round({ ms, ok: through, before, after: counters, openConflicts: snapshot.openConflicts, notSynced: snapshot.failed.length })
+        if (!through) lastCycle = 0
         else if (conversion && !stopping) {
           await convert()
           await look()
@@ -390,7 +408,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       }
     } catch (error) {
       if (error instanceof FolderTrouble) setState('paused', error.kind)
-      else { setState('error', 'sync-failed'); log('error', 'turn-failed', { kind: errorWord(error) }) }
+      else { setState('error', 'sync-failed'); log('error', 'turn-failed', { kind: errorWord(error) }); rounds.event('turn-failed', { error: errorWord(error) }) }
       // After trouble the account is asked again at once, not at the end of the usual pause.
       lastCycle = 0
     }
@@ -455,6 +473,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     server.api.abortInFlight()
     if (running) await Promise.race([running, new Promise((resolve) => { setTimeout(resolve, STOP_MS).unref() })])
     deletions.save()
+    rounds.flush()
   }
 
   return {
@@ -462,6 +481,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     /** Runs until `stop`. Resolves to the exit code. */
     async run() {
       await begin()
+      rounds.event('start')
       const requests = setInterval(answerRequests, 1000)
       const progress = setInterval(() => { if (cycle) publish() }, 5000)
       try {
@@ -489,6 +509,7 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
         clearInterval(progress)
         for (const request of asked) request.answer({ ok: false, reason: 'stopped' })
         if (stopping) setState('stopped')
+        rounds.flush()
       }
     },
   }

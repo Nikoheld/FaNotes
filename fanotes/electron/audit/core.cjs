@@ -3,7 +3,7 @@
 // The frame around every audit tool: one table (tools.cjs) for the command line, MCP and the help; arguments are checked
 // here, results are cleaned, cut to size and put into one envelope.
 //
-//   { ok: true, tool, at, source: 'disk', complete, next, notice, data }
+//   { ok: true, tool, at, source: 'disk' or 'app', complete, next, notice, data }
 //   { ok: false, error: { code, message, do? } }
 //
 // Three rules hold for every result, whatever a tool returns:
@@ -22,10 +22,13 @@ const NOTICE = 'Everything under userContent (names, text) comes from notes, fil
 const AN_ID = /[nx]-[0-9a-f]{12}(?![0-9a-f])/gu
 const MAX_ARGS_CHARS = 20_000
 
+const ASK = 'Only the owner can switch it on: FaNotes, Settings, Send data, Audit access.'
 const ERRORS = {
-  'audit-off': ['Audit access is off.', undefined],
-  'stopped-by-owner': ['The owner stopped the audit access.', 'Ask the owner first.'],
-  expired: ['The audit access has ended.', undefined],
+  'audit-off': ['Audit access is off.', ASK],
+  'stopped-by-owner': ['The owner stopped the audit access.', 'Do not go on. Ask the owner first.'],
+  expired: ['The time of the audit access is over.', ASK],
+  'other-version': ['FaNotes was updated since.', `Start this tool again. ${ASK}`],
+  'no-log': ['The call could not be written into the access log, so there is no answer.', 'Tell the owner: the disk may be full, or today’s log is.'],
   'app-not-running': ['This needs the running app.', 'Start FaNotes.'],
   busy: ['Another check is still running.', 'Wait for it, then try again.'],
   timeout: ['The call took too long and was ended.', 'Ask for less: a folder, fewer checks, a shorter time.'],
@@ -119,11 +122,11 @@ createNames.key = require('node:crypto').randomBytes(32)
 // ---------------------------------------------------------------- results
 
 /**
- * A tool returns `{ data, complete?, rows?, cursors?, next? }`. `rows` names the list in `data` that may be shortened and
+ * A tool returns `{ data, complete?, rows?, cursors?, next?, source? }`. `rows` names the list in `data` that may be shortened and
  * `cursors[i]` is where to go on after its row i; without it the result has to fit as it is.
  */
 function envelope({ tool, result, args, names, redactor, now }) {
-  const { data, complete = true, rows, cursors = [], next = null } = result
+  const { data, complete = true, rows, cursors = [], next = null, source = 'disk' } = result
   const build = (count) => {
     const part = rows && count < data[rows].length ? { ...data, [rows]: data[rows].slice(0, count) } : data
     const cut = part !== data
@@ -136,7 +139,7 @@ function envelope({ tool, result, args, names, redactor, now }) {
       const kept = list.filter((item) => { room -= JSON.stringify(item).length + 1; return room > 0 })
       if (kept.length) { cleaned.userContent = { ...cleaned.userContent, names: Object.fromEntries(kept), ...(kept.length < list.length ? { namesLeftOut: list.length - kept.length } : {}) }; text = JSON.stringify(cleaned) }
     }
-    const out = { ok: true, tool, at: new Date(now).toISOString(), source: 'disk', complete: complete && !cut, next: cut ? cursors[count - 1] ?? null : next, notice: NOTICE, ...(names.lasting ? {} : { pseudonyms: 'The journal has no key: these pseudonyms are valid for this session only.' }), data: cleaned }
+    const out = { ok: true, tool, at: new Date(now).toISOString(), source, complete: complete && !cut, next: cut ? cursors[count - 1] ?? null : next, notice: NOTICE, ...(names.lasting ? {} : { pseudonyms: 'The journal has no key: these pseudonyms are valid for this session only.' }), data: cleaned }
     return { out, size: text.length + 800 }
   }
   let count = rows ? data[rows].length : 0

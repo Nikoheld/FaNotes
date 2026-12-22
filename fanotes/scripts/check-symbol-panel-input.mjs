@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { boxText, enterBox } from './lib/text-box-keyboard.mjs'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
@@ -124,8 +125,9 @@ try {
   const sheet = await page.locator('.unified-paper').first().boundingBox()
   await page.mouse.click(sheet.x + sheet.width * 0.15, sheet.y + 140)
   const area = page.locator('textarea[data-note-text-field]').first()
-  await area.waitFor()
-  await typeAll(() => area.inputValue(), 'text box', async () => { await area.focus(); await page.keyboard.press('Control+End') })
+  await area.waitFor({ state: 'attached' })
+  const boxId = await area.getAttribute('data-note-text-field')
+  await typeAll(() => boxText(page, boxId), 'text box', async () => { await enterBox(page, boxId); await page.keyboard.press('Control+End') })
   await page.keyboard.press('Escape')
   await sleep(500)
   await until(() => {
@@ -214,8 +216,9 @@ try {
   const pdfPage = await page.locator('[data-pdf-page="1"]').boundingBox()
   await page.mouse.click(pdfPage.x + pdfPage.width * 0.3, pdfPage.y + pdfPage.height * 0.3)
   const pdfArea = page.locator('textarea[data-note-text-field]').first()
-  await pdfArea.waitFor()
-  await typeAll(() => pdfArea.inputValue(), 'PDF text box', async () => { await pdfArea.focus(); await page.keyboard.press('Control+End') })
+  await pdfArea.waitFor({ state: 'attached' })
+  const pdfBoxId = await pdfArea.getAttribute('data-note-text-field')
+  await typeAll(() => boxText(page, pdfBoxId), 'PDF text box', async () => { await enterBox(page, pdfBoxId); await page.keyboard.press('Control+End') })
   ok('PDF text box stays', await page.locator('textarea[data-note-text-field]').count() === 1)
 
   // 9. Writing mode (a story): its own text engine behind a hidden textarea.
