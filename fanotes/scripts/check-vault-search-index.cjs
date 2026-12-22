@@ -27,7 +27,8 @@ write('b/Leer.md', '')
 for (let index = 0; index < 60; index += 1) write(`c/Notiz ${index}.md`, `Notiz ${index} mit Text über Ableitung und Grenzwert ${index % 3 ? 'Beweis' : 'Lösung'}.\n`)
 
 let reads = 0
-const deps = () => ({
+const BOXES = [{ id: 'tf-1', text: 'Hausaufgabe bis Montag' }, { id: 'tf-2', text: '| Größe | Einheit |\n| --- | --- |\n| Beschleunigung | m/s² |' }]
+const deps = (boxesOf = null) => ({
   root,
   persistPath,
   listFiles: async () => {
@@ -50,7 +51,7 @@ const deps = () => ({
     reads += 1
     const content = fs.readFileSync(file.absolutePath, 'utf8')
     const ownerIds = /fanotes-ink:(\w+)/u.exec(content) ? [/fanotes-ink:(\w+)/u.exec(content)[1]] : []
-    return { content, inkTranscript: '', ownerIds }
+    return { content, inkTranscript: '', ownerIds, textFields: file.relativePath === boxesOf ? BOXES : [] }
   },
   listPdfSidecars: async () => ({ get: () => undefined }),
   listDrawings: async () => [],
@@ -91,6 +92,16 @@ const run = async () => {
   assert.ok(firstReads >= 64, 'every note is read once')
   for (const query of queries) await index.search(query)
   assert.equal(index.stats().indexReads, firstReads, 'repeated queries read no file for the index')
+
+  // Text boxes: found like the note's text, the hit names the box and shows its words.
+  const boxed = createVaultSearchIndex({ ...deps('c/Notiz 7.md'), persistPath: null })
+  const [inBox] = await boxed.search('beschleunigung')
+  assert.equal(inBox?.relativePath, 'c/Notiz 7.md', 'a word in a text box is found')
+  assert.equal(inBox.textFieldId, 'tf-2', 'the hit names the box')
+  assert.ok(inBox.excerpt.includes('Beschleunigung') && !inBox.excerpt.startsWith('Dateiname'), inBox.excerpt)
+  const inText = (await boxed.search('ableitung')).find((hit) => hit.relativePath === 'c/Notiz 7.md')
+  assert.equal(inText.textFieldId, undefined, 'a word of the note itself does not lead to a box')
+  boxed.dispose()
 
   // Incremental: change, add, delete.
   write('c/Notiz 1.md', 'Neuer Text mit Quarkspeise.\n', 1_700_000_100)
@@ -149,6 +160,96 @@ const run = async () => {
   const later = createVaultSearchIndex(deps())
   assert.deepEqual(await later.search('quarkspeise'), reference('quarkspeise'))
   assert.equal(later.stats().indexReads, 1)
+
+  // An index from before the text boxes: it answers at once, and its notes are read again in the background, without an edit.
+  const lines = require('node:zlib').gunzipSync(fs.readFileSync(persistPath)).toString('utf8').trim().split('\n')
+  const oldPath = `${persistPath}.old`
+  fs.writeFileSync(oldPath, require('node:zlib').gzipSync(`${[JSON.stringify({ ...JSON.parse(lines[0]), format: 'fanotes-vault-search-index-v1' }), ...lines.slice(1)].join('\n')}\n`))
+  const oldDeps = { ...deps('c/Notiz 7.md'), persistPath: oldPath }
+  const taken = createVaultSearchIndex(oldDeps)
+  assert.ok((await taken.search('ableitung')).length > 0, 'the old index answers the first search')
+  assert.ok(taken.stats().indexReads < 10, `without reading the notes first: ${taken.stats().indexReads}`)
+  for (let tries = 0; tries < 200 && !(await taken.search('beschleunigung')).length; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal((await taken.search('beschleunigung'))[0]?.textFieldId, 'tf-2', 'text in boxes is found although no note was edited')
+  for (let tries = 0; tries < 200 && taken.stats().indexReads < 60; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  await taken.flush()
+  taken.dispose()
+  const again = createVaultSearchIndex(oldDeps)
+  assert.equal((await again.search('beschleunigung')).length, 1)
+  assert.equal(again.stats().indexReads, 0, 'the pass runs once')
+  again.dispose()
+
+  // A note that cannot be read during that pass keeps what the old index had, and the next start tries it again.
+  fs.writeFileSync(oldPath, require('node:zlib').gzipSync(`${[JSON.stringify({ ...JSON.parse(lines[0]), format: 'fanotes-vault-search-index-v1' }), ...lines.slice(1)].join('\n')}\n`))
+  const notes = lines.slice(1).map((line) => JSON.parse(line)).filter((record) => record.kind === 'note').length
+  const shut = createVaultSearchIndex({ ...oldDeps, readNote: async (file) => (file.relativePath === 'c/Notiz 7.md' ? null : oldDeps.readNote(file)) })
+  await shut.whenReady()
+  for (let tries = 0; tries < 400 && shut.stats().indexReads < notes; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.ok((await shut.search('notiz 7')).some((hit) => hit.relativePath === 'c/Notiz 7.md'), 'an unreadable note is still found')
+  await shut.flush()
+  shut.dispose()
+  const retried = createVaultSearchIndex(oldDeps)
+  await retried.whenReady()
+  for (let tries = 0; tries < 200 && !(await retried.search('beschleunigung')).length; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal((await retried.search('beschleunigung')).length, 1, 'read at the next start')
+  assert.equal(retried.stats().indexReads, 1, 'only that one')
+  retried.dispose()
+  // Only its companion cannot be read during that pass (`partial`): the handwriting the old index had stays findable, and the next start reads it.
+  const inkLines = lines.slice(1).map((line) => { const record = JSON.parse(line); return record.relativePath === 'c/Notiz 7.md' ? JSON.stringify({ ...record, own: undefined, text: `${record.text}\nhandschriftwort` }) : line })
+  fs.writeFileSync(oldPath, require('node:zlib').gzipSync(`${[JSON.stringify({ ...JSON.parse(lines[0]), format: 'fanotes-vault-search-index-v1' }), ...inkLines].join('\n')}\n`))
+  const inkRead = async (file) => { const read = await oldDeps.readNote(file); return file.relativePath === 'c/Notiz 7.md' ? { ...read, inkTranscript: 'handschriftwort' } : read }
+  const half = createVaultSearchIndex({ ...oldDeps, readNote: async (file) => (file.relativePath === 'c/Notiz 7.md' ? { ...await inkRead(file), inkTranscript: '', textFields: [], partial: true } : oldDeps.readNote(file)) })
+  await half.whenReady()
+  for (let tries = 0; tries < 400 && half.stats().indexReads < notes; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal((await half.search('handschriftwort')).length, 1, 'handwriting stays findable while its companion cannot be read')
+  await half.flush()
+  half.dispose()
+  const whole = createVaultSearchIndex({ ...oldDeps, readNote: inkRead })
+  await whole.whenReady()
+  for (let tries = 0; tries < 200 && !(await whole.search('beschleunigung')).length; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal((await whole.search('beschleunigung')).length, 1, 'the next start reads the companion')
+  assert.equal((await whole.search('handschriftwort')).length, 1)
+  assert.equal(whole.stats().indexReads, 1, 'and only that note')
+  whole.dispose()
+  fs.rmSync(oldPath, { force: true })
+
+  // The same in an ordinary refresh: a note changed while its companion is busy.
+  let companion = 'free'
+  const busyRead = async (file) => {
+    const read = await deps('c/Notiz 9.md').readNote(file)
+    if (file.relativePath !== 'c/Notiz 9.md') return read
+    if (companion === 'gone') return null
+    return companion === 'busy' ? { ...read, textFields: [], partial: true } : { ...read, inkTranscript: 'handschriftwort' }
+  }
+  const busy = createVaultSearchIndex({ ...deps(), persistPath: null, readNote: busyRead, rereadMs: 300 })
+  assert.equal((await busy.search('handschriftwort')).length, 1)
+  companion = 'busy'
+  write('c/Notiz 9.md', 'Ganz anders, mit Zimtstern.\n', 1_700_000_300)
+  busy.markDirty()
+  for (const word of ['zimtstern', 'handschriftwort', 'beschleunigung']) assert.equal((await busy.search(word)).length, 1, `${word}: the new text and what was known of the companion`)
+  const afterBusy = busy.stats().indexReads
+  busy.markDirty()
+  await busy.search('zimtstern')
+  assert.equal(busy.stats().indexReads, afterBusy, 'not read again at once')
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  busy.markDirty()
+  assert.equal((await busy.search('handschriftwort'))[0]?.matches, 1, 'a second failure adds nothing twice')
+  assert.equal(busy.stats().indexReads, afterBusy + 1, 'read again later, once')
+  companion = 'gone'
+  write('c/Notiz 9.md', 'Zimtstern und Mandel.\n', 1_700_000_400)
+  busy.markDirty()
+  assert.equal((await busy.search('zimtstern')).length, 1, 'a note that is busy itself stays as it was')
+  companion = 'free'
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  busy.markDirty()
+  assert.equal((await busy.search('mandel')).length, 1, 'and is read later without another change')
+  const [found] = await busy.search('beschleunigung')
+  assert.equal(found?.textFieldId, 'tf-2', 'the hit names the box again')
+  busy.dispose()
+  write('c/Notiz 9.md', 'Notiz 9 mit Text über Ableitung und Grenzwert Lösung.\n')
 
   // A newer query with the same key replaces the older one.
   const slow = createVaultSearchIndex(deps())
@@ -241,6 +342,59 @@ const handwritingCheck = async (plain) => {
   fs.utimesSync(path.join(root, 'a/Zeit.md'), time, time)
   old.dispose()
   fs.rmSync(saved, { force: true })
+
+  // Text boxes and handwriting of one note, with an index that knows neither (the released app's).
+  const boxText = [{ id: 'tf-9', text: 'Hausaufgabe Zimtstern' }]
+  let companion = 'free'
+  const bothSaved = path.join(root, '..', `${path.basename(root)}-both.json.gz`)
+  const both = createVaultSearchIndex({
+    ...deps(), persistPath: bothSaved, rereadMs: 200, listReadings: async () => store,
+    readNote: async (file) => {
+      if (file.relativePath !== 'a/Zeit.md') return { ...await plain(file), textFields: [] }
+      if (companion === 'busy') return { ...await plain(file), inkTranscript: '', inkKey: null, readKey: null, ink: null, textFields: [], partial: true }
+      return { ...await plain(file), inkTranscript: store.get('k9') ?? '', inkKey: store.has('k9') ? null : 'k9', readKey: store.has('k9') ? 'k9' : null, ink: { of: 'k9' }, textFields: boxText }
+    },
+  })
+  const found = async (...words) => { for (const word of words) assert.deepEqual((await both.search(word)).map((hit) => hit.relativePath), ['a/Zeit.md'], word) }
+  await found('zimtstern')
+  assert.equal((await both.nextUnread()).inkKey, 'k9', 'a note with a text box: its handwriting is still to be read')
+  store.set('k9', '0.5000\tgelesenk9')
+  await both.readingSaved('k9')
+  await found('zimtstern', 'gelesenk9')
+  assert.equal((await both.search('zimtstern'))[0].textFieldId, 'tf-9')
+  assert.ok((await both.search('gelesenk9'))[0].inkAnchor, 'a hit in the handwriting leads to its line')
+  // The companion is busy: both stay found, and the reading counts as in use, or a full store would drop it.
+  companion = 'busy'
+  const at = fs.statSync(path.join(root, 'a/Zeit.md')).mtimeMs / 1000
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), at + 700, at + 700)
+  both.markDirty()
+  await found('zimtstern', 'gelesenk9')
+  assert.deepEqual([...await both.readKeys()], ['k9'], 'the reading in use')
+  companion = 'free'
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  both.markDirty()
+  await found('zimtstern', 'gelesenk9')
+  assert.equal((await both.search('zimtstern'))[0].textFieldId, 'tf-9')
+  // The reading comes while the companion is busy: the text box is not lost with it.
+  store.delete('k9')
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), at + 800, at + 800)
+  both.markDirty()
+  await found('zimtstern')
+  store.set('k9', '0.5000\tgelesenk9')
+  companion = 'busy'
+  await both.readingSaved('k9')
+  await found('zimtstern')
+  const busyReads = both.stats().indexReads
+  both.markDirty()
+  await found('zimtstern')
+  assert.equal(both.stats().indexReads, busyReads, 'not looked at again and again')
+  companion = 'free'
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  both.markDirty()
+  await found('zimtstern', 'gelesenk9')
+  both.dispose()
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), at, at)
+  fs.rmSync(bothSaved, { force: true })
 }
 
 const memoryCheck = async () => {

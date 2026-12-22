@@ -14,7 +14,7 @@ import { emitStroke, fmt, parseInkColor, rgbOperands, strokeBox, symbolStampLine
 import { canvasGlyphRaster, PdfFontBook, type FontFace, type FontFileLoader, type GlyphRaster } from './pdfFonts'
 import { PageSurface } from './pdfSurface'
 import { svgPathOperators } from './svgPath'
-import { drawnFieldText, layoutMarkdown, SCRIPT_SCALE, type LaidText } from './textLayout'
+import { drawnFieldText, layoutMarkdown, SCRIPT_SCALE, type LaidLine, type LaidShape, type LaidText } from './textLayout'
 import { NOTE_EXPORT_MARGIN_POINTS, NOTE_EXPORT_PAGE_POINTS } from './pagePoints'
 import type { NoteExportOptions } from './types'
 
@@ -163,6 +163,24 @@ const facesFor = (text: string, bold?: boolean): FontFace[] => {
   if (hasBold && hasItalic) faces.push('boldItalic')
   return faces
 }
+
+/** PDF operators of one figure of a text box; `place` turns box units into page points. */
+export const shapeOps = (shape: LaidShape, place: (x: number, y: number) => [number, number], scale: number) => {
+  const path = shape.points.map(([x, y], index) => { const [px, py] = place(x, y); return `${fmt3(px)} ${fmt3(py)} ${index ? 'l' : 'm'}` }).join(' ')
+  return [
+    'q',
+    shape.fill ? `${rgbOperands(shape.fill)} rg` : '',
+    shape.stroke ? `${rgbOperands(shape.stroke)} RG ${fmt3(Math.max(0.3, (shape.width ?? 1) * scale))} w 1 j 1 J` : '',
+    path,
+    shape.closed ? 'h' : '',
+    shape.fill ? (shape.stroke ? 'B' : 'f') : 'S',
+    'Q',
+  ].filter(Boolean).join(' ')
+}
+
+const shapeSpan = (shape: LaidShape): [number, number] => { const ys = shape.points.map(([, y]) => y); return [Math.min(...ys), Math.max(...ys)] }
+/** Taller than its line: the frame of a table row, not a tick box. */
+const isFrame = (shape: LaidShape, line: LaidLine) => shapeSpan(shape)[1] - shapeSpan(shape)[0] > line.height
 
 type PlacedFieldText = {
   field: SheetField
@@ -462,6 +480,10 @@ export const exportInkPdfDetailed = async (
     for (const item of placed) {
       const { field, laid } = item
       let onPage = false
+      const drawShape = (shape: LaidShape) => shapeOps(shape, (x, y) => [margin + (item.contentLeft + x) * scale, paper.height - topPt - (item.contentTop + y - y0) * scale], scale)
+      // The frame of a table row may reach over the end of the page: each page draws its part.
+      const frames = laid.lines.flatMap((line) => (line.shapes ?? []).filter((shape) => isFrame(shape, line) && item.contentTop + shapeSpan(shape)[1] > y0 + 0.5 && item.contentTop + shapeSpan(shape)[0] < y1 - 0.5))
+      if (frames.length) textOps.push(`q 0 ${fmt3(clipBottomPt)} ${fmt3(paper.width)} ${fmt3(sliceHeightPt)} re W n`, ...frames.map(drawShape), 'Q')
       for (const line of laid.lines) {
         const lineTop = item.contentTop + line.top
         // Baseline: the line box's top plus the half-leading and the ascent of the text.
@@ -476,6 +498,7 @@ export const exportInkPdfDetailed = async (
           const barX = margin + (item.contentLeft + field.fontSize * 0.25) * scale
           textOps.push(`q ${rgbOperands([0.62, 0.64, 0.7])} RG 1.2 w ${fmt3(barX)} ${fmt3(paper.height - topPt - (lineTop - y0) * scale)} m ${fmt3(barX)} ${fmt3(paper.height - topPt - (lineTop + line.height - y0) * scale)} l S Q`)
         }
+        for (const shape of line.shapes ?? []) if (!isFrame(shape, line)) textOps.push(drawShape(shape))
         for (const run of line.runs) {
           if (!run.text) continue
           putText(run.text, run.face, run.mono, run.size, item.contentLeft + run.x, baseline, field.color ?? DEFAULT_FIELD_INK, run.width, run)

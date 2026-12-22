@@ -4531,6 +4531,9 @@ function getVaultSearchIndex(root) {
   return vaultSearchIndex
 }
 
+/** The text boxes of a note as search reads them: their Markdown, without the empty ones. */
+const searchableTextFields = (payload) => parseNoteTextFields(payload?.textFields).filter((box) => box.text.trim()).map((box) => ({ id: box.id, text: box.text }))
+
 /** Search text of a note stored in an archive: read from its entries (never the PDF), no working copy needed. */
 async function readSearchableFanote(file) {
   const kind = file.fanote.kind
@@ -4565,7 +4568,7 @@ async function readSearchableFanote(file) {
     const ocrText = await readPdfOcrTranscript(file.relativePath, { size: file.fanote.documentSize, mtimeMs: fanoteStore.stableDocumentMtime(file.fanote.documentSha256) })
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, inkKey, readKey, ownerIds, ink: ownerInk }
+  return { content, inkTranscript, inkKey, readKey, ownerIds, ink: ownerInk, textFields: searchableTextFields(parsedFamd?.payload) }
 }
 
 /** Text, handwriting transcript and drawing ids of one note or PDF note, as vault search reads them. */
@@ -4575,12 +4578,15 @@ async function readSearchableNote(file) {
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
   let content = ''
   let ownerInk = null
+  let textFields = []
+  let partial = false
   if (file.kind !== 'pdf') {
     try {
       const raw = stripBom((await readRegularFileNoFollow(file.absolutePath, noteByteLimit(relativePath))).toString('utf8'))
       const parsed = parseFamd(raw)
       content = toLf(parsed.markdown || stripFamdPayload(raw))
       ownerInk = parsed.payload?.ink ?? null
+      textFields = searchableTextFields(parsed.payload)
     } catch {
       return null
     }
@@ -4590,10 +4596,12 @@ async function readSearchableNote(file) {
       const companion = await readNoteInkFile(relativePath)
       const parsedCompanion = companion ? parseFamd(companion) : null
       if (file.kind === 'pdf' && parsedCompanion?.markdown) content = parsedCompanion.markdown
+      if (parsedCompanion) textFields = searchableTextFields(parsedCompanion.payload)
       const ink = parsedCompanion?.payload?.ink
       if (ink && typeof ink === 'object') ownerInk = ink
     } catch {
-      // Companion search is optional.
+      // Busy or damaged: the text alone is searched, and the index keeps what it knew of the rest.
+      partial = true
     }
   }
   const { transcript: inkTranscript, inkKey, readKey } = await inkSearchText(ownerInk)
@@ -4608,7 +4616,7 @@ async function readSearchableNote(file) {
     const ocrText = await readPdfOcrTranscript(relativePath, file.info)
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, inkKey, readKey, ownerIds, ink: ownerInk }
+  return { content, inkTranscript, inkKey, readKey, ownerIds, ink: ownerInk, textFields, ...(partial ? { partial } : {}) }
 }
 
 async function readPdfOcrTranscript(relativePath, info) {

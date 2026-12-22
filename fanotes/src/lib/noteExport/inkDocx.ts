@@ -5,6 +5,7 @@
  * heading "Textfelder". Minimal OOXML, written with jszip.
  */
 import JSZip from 'jszip'
+import { findTableBlocksInText, type TableModel } from '../markdownTable'
 import { inlineRuns } from './textLayout'
 import { NOTE_EXPORT_MARGIN_POINTS } from './pagePoints'
 import type { NoteExportOptions } from './types'
@@ -64,7 +65,7 @@ const paragraphXml = (line: string) => {
   if (quote) rest = quote[1]
   const bullet = /^\s*[-*+]\s+(?:\[([ xX])\]\s+)?(.*)$/u.exec(rest)
   if (bullet) {
-    prefix = bullet[1] === undefined ? '• ' : bullet[1] === ' ' ? '[ ] ' : '[x] '
+    prefix = bullet[1] === undefined ? '• ' : bullet[1] === ' ' ? '☐ ' : '☑ '
     rest = bullet[2]
   } else {
     const numbered = /^\s*(\d+)[.)]\s+(.*)$/u.exec(rest)
@@ -80,6 +81,35 @@ const paragraphXml = (line: string) => {
     ...runs.map((run) => runXml(run.text, { ...run, italic: run.italic || Boolean(quote), size })),
   ].join('')
   return `<w:p><w:pPr><w:spacing w:before="0" w:after="80"/>${indent}</w:pPr>${body}</w:p>`
+}
+
+/** A table of a text box as a Word table; the paragraph after it keeps two tables apart. */
+const tableXml = (table: TableModel) => {
+  const row = (cells: string[], header: boolean) => `<w:tr>${cells.map((cell, column) => {
+    const align = table.align[column]
+    const jc = align === 'right' || align === 'center' ? `<w:jc w:val="${align}"/>` : ''
+    const parts = cell.trim().split(/\s*<br\s*\/?>\s*/iu)
+    return `<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr>${parts.map((part) => `<w:p><w:pPr><w:spacing w:before="40" w:after="40"/>${jc}</w:pPr>${inlineRuns(part, { bold: header }).map((run) => runXml(run.text, run)).join('')}</w:p>`).join('')}</w:tc>`
+  }).join('')}</w:tr>`
+  const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => `<w:${side} w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/>`).join('')
+  return `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>${borders}</w:tblBorders></w:tblPr><w:tblGrid>${table.header.map(() => '<w:gridCol w:w="1600"/>').join('')}</w:tblGrid>${row(table.header, true)}${table.rows.map((cells) => row(cells, false)).join('')}</w:tbl><w:p/>`
+}
+
+/** The Markdown of one text box as Word paragraphs and tables. */
+const fieldXml = (field: string): string[] => {
+  const text = field.replace(/\r\n?/gu, '\n')
+  const tables = new Map(findTableBlocksInText(text).map((table) => [table.startLine, table]))
+  const out: string[] = []
+  let end = 0
+  for (const [index, line] of text.split('\n').entries()) {
+    if (index + 1 <= end) continue
+    const table = tables.get(index + 1)
+    if (table) {
+      end = table.endLine
+      out.push(tableXml(table.model))
+    } else if (line.trim() !== '') out.push(paragraphXml(line))
+  }
+  return out
 }
 
 const sectionProps = (widthPt: number, heightPt: number, marginPt: number) => (
@@ -112,7 +142,7 @@ export const exportInkDocx = async (
     })
     const texts = page.fields.filter((field) => field.trim())
     if (texts.length) {
-      const body = texts.flatMap((field) => field.replace(/\r\n?/gu, '\n').split('\n').filter((line) => line.trim() !== '')).map(paragraphXml)
+      const body = texts.flatMap(fieldXml)
       sections.push({
         build: (sectPr) => `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>${runXml(DOCX_FIELDS_HEADING, {})}</w:p>${body.join('')}<w:p><w:pPr><w:spacing w:before="0" w:after="0"/>${sectPr}</w:pPr></w:p>`,
         props: sectionProps(page.widthPt, page.heightPt, margin),

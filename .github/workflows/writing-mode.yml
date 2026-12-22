@@ -19,6 +19,7 @@ on:
       - 'fanotes/electron/folder-locations.cjs'
       - 'fanotes/electron/config-recovery.cjs'
       - 'fanotes/scripts/check-account-share.mjs'
+      - 'fanotes/scripts/check-share-vault.mjs'
       - 'fanotes/scripts/check-share-sync-safety.mjs'
       - 'fanotes/scripts/check-username.mjs'
       - 'fanotes/scripts/check-qol-night-sharing.mjs'
@@ -156,11 +157,14 @@ jobs:
       # The headless folder sync: a share that goes away or comes back empty, mass deletes, crashes at every write step.
       - run: node scripts/check-folder-sync.mjs
       - run: node scripts/check-account-share.mjs
+      # A share belongs to its vault: nothing of another vault with the same names reaches the friend, nothing is written there.
+      - run: node scripts/check-share-vault.mjs
       - run: node scripts/check-share-sync-safety.mjs
       - run: node scripts/check-username.mjs
       - run: node scripts/check-qol-night-sharing.mjs
       - run: node scripts/check-live-collab.mjs
       - run: node scripts/check-live-collab-editor.mjs
+      - run: node scripts/check-aside-copies.mjs
       - run: node scripts/check-live-collab-ink.mjs
       - run: node scripts/check-public-share-live.mjs
       - run: node scripts/check-share-files.mjs

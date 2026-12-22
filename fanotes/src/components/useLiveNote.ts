@@ -8,10 +8,16 @@ export type LiveNoteState = {
   note: LiveNote | null
   /** A shared note is being joined: typing waits for the shared text so nothing is overwritten. */
   connecting: boolean
+  /** `connecting`, and this person may write: what is typed now goes into the note after the join. */
+  joining: boolean
+  /** False when this person may only read the shared note (also while it is being joined). */
+  mayWrite: boolean
   status: LiveStatus | 'plain'
   people: readonly LivePerson[]
   /** 'link': an editable link share (text only; handwriting stays on the share's own merge). */
   kind: 'user' | 'link' | null
+  /** The right in a shared note, also while it is not connected and for a PDF note; null for a note that is not shared, or whose right was never known. */
+  canWrite: boolean | null
 }
 
 const NO_PEOPLE: readonly LivePerson[] = []
@@ -132,5 +138,6 @@ export function useLiveNote(path: string | null, onDiverged?: (copyPath: string)
     (listener) => (note ? note.channel.onStatus(listener) : () => undefined),
     () => (note ? note.status : 'plain'),
   )
-  return { note, connecting: Boolean(key) && !settled, status, people, kind: note ? (link ? 'link' : 'user') : null }
+  const connecting = Boolean(key) && !settled
+  return { note, connecting, joining: connecting && Boolean(info?.canWrite), mayWrite: (info?.canWrite ?? true) && (note?.canWrite ?? true), status, people, kind: note ? (link ? 'link' : 'user') : null, canWrite: linkInfo?.canWrite ?? (path ? userShares.canWriteAt(path) : null) }
 }

@@ -34,10 +34,13 @@ const windowInBackground = () => typeof document !== 'undefined' && (document.hi
 
 /** A text note's PDF from its Markdown alone (the same export the dialog uses with default options). */
 export const renderTextNotePreview = async (path: string, text?: string): Promise<Uint8Array | null> => {
-  const markdown = typeof text === 'string' ? text : await window.fanotes.readFile(path)
-  if (INK_OR_PICTURE.test(markdown)) return null
+  const note = typeof text === 'string' ? text : await window.fanotes.readFile(path)
+  if (INK_OR_PICTURE.test(note)) return null
   const { exportTextNote, createVaultImageResolver } = await import('./noteExport')
   const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./noteExport/types')
+  // The note is not laid out here, so its text boxes follow after the text. When they cannot be read, there is no preview rather than one without them.
+  const boxes = (await window.fanotes.readNoteCompanion?.(path))?.textFields ?? []
+  const markdown = boxes.length ? (await import('./noteExport/worksheetExport')).noteWithTextBoxes(note, boxes) : note
   const file = await exportTextNote({
     markdown,
     title: titleOf(path),
