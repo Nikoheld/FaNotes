@@ -36,11 +36,31 @@ class ShareFolderRuleTest {
         assertEquals(ShareFolderStep.SEND, judge(batch, "a.fanote", "b.fanote", "c.fanote").step)
         assertEquals(ShareFolderStep.ASK, judge(batch, "x.fanote", "y.fanote").step)
         created["d.fanote"] = "d"
-        val one = remembered("d.fanote")
+        created["e.fanote"] = "e"
+        val two = remembered("d.fanote", "e.fanote")
         created["u/d.fanote"] = "d"
         created["v/d.fanote"] = "d"
-        assertEquals(ShareFolderStep.SEND, judge(one, "u/d.fanote").step)
-        assertEquals(ShareFolderStep.ASK, judge(one, "u/d.fanote", "v/d.fanote").step)
+        created["u/e.fanote"] = "e"
+        assertEquals(ShareFolderStep.SEND, judge(two, "u/d.fanote", "u/e.fanote").step)
+        assertEquals(ShareFolderStep.ASK, judge(two, "u/d.fanote", "v/d.fanote").step)
+    }
+
+    /** One note with one of the dates, and nothing else of the folder: a date alone does not tell whose it is. */
+    @Test
+    fun aSingleDateAtAnotherPlaceDoesNotTellAFolderOfOneOrTwoNotes() {
+        for (names in listOf(listOf("a"), listOf("a", "b"))) {
+            for (name in names) created["$name.fanote"] = name
+            val known = remembered(*names.map { "$it.fanote" }.toTypedArray())
+            val page = names.map { note("$it.fanote") }
+            created["Privat.fanote"] = "a"
+            val private = note("Privat.fanote", "PRIVATE")
+            assertEquals(ShareFolderStep.ASK, answer(known, page, private).step)
+            assertEquals(ShareFolderStep.ASK, answer(known, page, private, after = 61 * minute).step)
+        }
+        // Beside one that stayed where it was, the other one may have moved.
+        val known = remembered("a.fanote", "b.fanote")
+        created["u/b.fanote"] = "b"
+        assertEquals(ShareFolderStep.SEND, judge(known, "a.fanote", "u/b.fanote").step)
     }
 
     private fun note(path: String, text: String = "Text $path") = ShareNote(path = "Bio/$path", title = path, content = "# $path\n$text")
@@ -67,6 +87,22 @@ class ShareFolderRuleTest {
     }
 
     @Test
+    fun belowHalfARememberedArchiveCountsOnlyAtItsOwnPlace() {
+        val names = listOf("a", "b", "c", "d", "e")
+        for (name in names) created["$name.fanote"] = name
+        val known = remembered(*names.map { "$it.fanote" }.toTypedArray())
+        val page = names.map { note("$it.fanote") }
+        // Another folder, with one private note that happens to carry one of the dates.
+        created["Tagebuch.fanote"] = "a"
+        val private = note("Tagebuch.fanote", "PRIVATE")
+        assertEquals(ShareFolderStep.ASK, answer(known, page, private).step)
+        assertEquals(ShareFolderStep.ASK, answer(known, page, private, after = 61 * minute).step)
+        // The one that stayed where it was goes on, edited or not.
+        val since = answer(known, page, note("a.fanote", "edited")).memory
+        assertEquals(ShareFolderStep.SEND, answer(since, page, note("a.fanote", "edited"), after = minute).step)
+    }
+
+    @Test
     fun belowHalfALooseNoteCountsAsNothingNewOnlyAsThePageShowsIt() {
         val known = remembered("a.md", "b.md")
         val page = listOf(note("a.md"), note("b.md"))
@@ -74,6 +110,16 @@ class ShareFolderRuleTest {
         assertEquals(ShareFolderStep.SEND, answer(since, page, note("a.md"), after = minute).step)
         assertEquals(ShareFolderStep.ASK, answer(since, page, note("a.md", "edited"), after = minute).step)
         assertEquals(ShareFolderStep.ASK, answer(since, null, note("a.md"), after = minute).step)
+    }
+
+    @Test
+    fun theFirstLineSaysWhichNoteItIs() {
+        fun line(content: String) = shareFirstLine(ShareNote(path = "a.md", title = "a", content = content))
+        assertEquals("Tagebuch", line("\n## Tagebuch\nText\n"))
+        assertEquals("Milch holen", line("---\ntags: x\n---\n![Bild](b.png)\n- [ ] **Milch** holen\n"))
+        assertEquals("siehe hier", line("***\n> siehe [hier](https://example.org)"))
+        assertEquals("x".repeat(80) + "…", line("x".repeat(200)))
+        assertEquals(null, line("<!-- fanotes-ink:a -->\n\n---\n"))
     }
 
     @Test
