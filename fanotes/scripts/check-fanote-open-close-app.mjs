@@ -33,11 +33,10 @@ const write = async (title, kind, entries) => {
   return { title, file, versions: [bytes] }
 }
 // None of them has a paper of its own: what a visit adds to a note shows in the first one, not in later ones.
-// The first one is an old note, with handwriting of the old standard and no anchor for it in the text: the first opening
-// brings it up to date once. The second one has handwriting as the app saves it now, on a page larger than
-// the window (a smaller page grows to the window when it is opened, and that is saved).
+// The first one is made by hand, its handwriting has no anchor in the text: the first opening may bring it up to date once.
+// The second one has handwriting as the app saves it, on a page smaller than the window (points are parts of the page).
 const inkNow = {
-  ...ink, schemaVersion: 1, title: 'Handschrift · Aufsatz', sourceWidth: 1600, sourceHeight: 2200, sourceOriginX: 0, sourceOriginY: 0, overlayQuality: 1.75, overlayQualityZoom: 6,
+  strokes: [{ ...ink.strokes[0], points: [{ x: 0.1, y: 0.1, p: 0.5 }, { x: 0.2, y: 0.15, p: 0.5 }] }], schemaVersion: 1, title: 'Handschrift · Aufsatz', sourceWidth: 980, sourceHeight: 700, sourceOriginX: 0, sourceOriginY: 0, overlayQuality: 1.75, overlayQualityZoom: 6,
   createdAt: at, updatedAt: at, searchTranscript: '', transcriptMode: 'text-and-math', recognitionPreference: 'auto', detectedRecognitionMode: 'text', mathSolverEnabled: false, mathSolverHistory: [],
 }
 const essay = '# Aufsatz\n\nText\n\n<!-- fanotes-ink:75289cee-2231-40b9-aa47-57841f94db52 -->\n'
@@ -68,9 +67,9 @@ try {
   }
   for (const { title, versions } of notes) {
     const differences = []
-    const oldNote = title === 'Skizze'
-    for (let round = oldNote ? 2 : 1; round < versions.length; round += 1) differences.push(await archiveDiff(versions[round - 1], versions[round]))
-    ok(`${title}: ${oldNote ? 'visits 2 and 3 leave the archive' : 'all visits, the first one too, leave the archive'} byte-identical`, differences.every((line) => line === ''), differences.filter(Boolean).join(' | '))
+    const handMade = title === 'Skizze'
+    for (let round = handMade ? 2 : 1; round < versions.length; round += 1) differences.push(await archiveDiff(versions[round - 1], versions[round]))
+    ok(`${title}: ${handMade ? 'visits 2 and 3 leave the archive' : 'all visits, the first one too, leave the archive'} byte-identical`, differences.every((line) => line === ''), differences.filter(Boolean).join(' | '))
   }
   const parsed = famd.parseFamd(new TextDecoder().decode(await (await store.readFanoteFile(target)).archive.read('note.famd')))
   const strokes = typeof parsed.payload?.ink === 'string' ? JSON.parse(parsed.payload.ink).strokes : parsed.payload?.ink?.strokes
