@@ -691,6 +691,16 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
   }
 
+  /** With no readable link, the history file still says whose read is stored: only one kept while linked names a school. */
+  const historyNames = async (accountId, school) => {
+    try {
+      const { baseUrl } = await readHistoryFile(accountId)
+      return Boolean(baseUrl) && sameSchool(baseUrl, school)
+    } catch {
+      return false
+    }
+  }
+
   /**
    * Before a link to [school] is saved over [existing]. A first link, or another school than before, starts
    * without the old snapshot and change feed. What the old school changed or deleted is set aside, its hidden
@@ -701,7 +711,8 @@ export const createSchulnetzRuntime = (options = {}) => {
   const settleSchool = async (accountId, existing, school, hides) => {
     const before = existing?.baseUrl || ''
     if (existing && (!before || sameSchool(before, school))) return nameHistorySchool(accountId, school)
-    await forgetOldRead(accountId)
+    // A lost link.json and the same school again: the read stays, so a new grade is still announced.
+    if (existing || !(await historyNames(accountId, school))) await forgetOldRead(accountId)
     if (before) {
       let kept = []
       try { kept = await historyToKeep(accountId, hides, { current: true }) } catch (error) { log('warn', `Notenverlauf nicht beiseitegelegt (${error?.name || 'error'})`) }
@@ -729,6 +740,14 @@ export const createSchulnetzRuntime = (options = {}) => {
   const unreleasedPart = (previous, taken) => {
     const list = Array.isArray(taken) ? cleanUnreleasedList(taken) : unreleasedOf(previous)
     return list ? { unreleasedGrades: list } : {}
+  }
+
+  /** A phone that names its school reads nothing of another one, as it uploads nothing into it. */
+  const refuseOtherSchool = async (accountId, school) => {
+    if (!school) return
+    let linked = ''
+    try { linked = (await readLink(accountId))?.baseUrl || '' } catch { /* a link of unknown shape names no school */ }
+    if (linked && !sameSchool(school, linked)) fail(409, 'Der Schnappschuss gehört zu einer anderen Schule.')
   }
 
   const acceptSnapshot = async (accountId, body, school = '') => {
@@ -1135,6 +1154,10 @@ export const createSchulnetzRuntime = (options = {}) => {
       } else if (targetLink && guestLink) {
         await unionLedger(faAccountId, guestId)
         targetLink.fcmTokens = unionFcmTokens(targetLink, guestLink)
+        // A phone that hides new marks keeps them hidden on the account, unless the account's choice is the newer one.
+        if (hides && (!targetLink.settingsUpdatedAt || String(guestLink.settingsUpdatedAt || '') > targetLink.settingsUpdatedAt)) {
+          targetLink.settings = { ...DEFAULT_SETTINGS, ...(targetLink.settings || {}), guessGrades: true }
+        }
         // The guest's reads stop here: a type they left switched on is this link's to switch off.
         if (plainObject(guestLink.agendaPending) && guestLink.baseUrl === targetLink.baseUrl) targetLink.agendaPending = { ...guestLink.agendaPending, ...(targetLink.agendaPending || {}) }
         await saveLink(faAccountId, targetLink)
@@ -1149,7 +1172,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       }
     })
     await copyCommuteFiles(guestId, faAccountId)
-    await fs.rm(accountDir(guestId), { recursive: true, force: true })
+    // Under the file lock: a browser read of this guest sees the whole folder or none of it.
+    await withFiles(guestId, () => fs.rm(accountDir(guestId), { recursive: true, force: true }))
     const revision = (await readLink(faAccountId))?.revision || 0
     return { adopted: true, revision }
   })
@@ -1169,7 +1193,11 @@ export const createSchulnetzRuntime = (options = {}) => {
     await copyCommuteFiles(faAccountId, guestId)
     if (faLink) await withFiles(guestId, async () => {
       const before = await readLink(guestId)
-      if (!before || !sameSchool(before.baseUrl, faLink.baseUrl)) await forgetOldRead(guestId)
+      if (!before || !sameSchool(before.baseUrl, faLink.baseUrl)) {
+        await forgetOldRead(guestId)
+        // The account may have no ledger to overwrite this one with, and its ids name no school.
+        await fs.rm(revealsPath(guestId), { recursive: true, force: true })
+      }
       await copySchoolFiles(faAccountId, guestId)
       // A guest never holds a kept history: what the account set aside stays with the account.
       try {
@@ -1210,7 +1238,7 @@ export const createSchulnetzRuntime = (options = {}) => {
   const deleteGuestAccount = (accountId) => withAccount(accountId, async () => {
     const guest = await readGuestRecord(accountId)
     if (!guest) fail(404, 'Dieses Kanti+-Konto gibt es nicht.')
-    await fs.rm(accountDir(accountId), { recursive: true, force: true })
+    await withFiles(accountId, () => fs.rm(accountDir(accountId), { recursive: true, force: true }))
     // Browsers that read this identity lose it now, not on their next request.
     if (web?.forgetAccount) await web.forgetAccount(accountId).catch(() => undefined)
     return { deleted: true }
@@ -2658,6 +2686,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         return true
       }
       if (route === '/snapshot' && method === 'GET') {
+        await refuseOtherSchool(accountId, String(request.headers?.[SCHOOL_HEADER] || ''))
         const stored = await readSnapshotFile(accountId)
         // Apps that handle every timetable week say so; older ones get this week only.
         const weeks = String(request.headers?.[TIMETABLE_WEEKS_HEADER] || '') === 'weeks' ? stored : legacySnapshotView(stored, zurichToday(now()))
@@ -2671,6 +2700,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         return true
       }
       if (route === '/changes' && method === 'GET') {
+        await refuseOtherSchool(accountId, String(request.headers?.[SCHOOL_HEADER] || ''))
         const since = Number(url.searchParams.get('since') || 0)
         const device = String(url.searchParams.get('device') || '')
         send(response, 200, await changesSince(accountId, Number.isFinite(since) ? since : 0, device))

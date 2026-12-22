@@ -1,6 +1,7 @@
 // Changed and deleted grades stay in a FaNotes account after its school is disconnected, when the app asks for it.
 // The real sync API and Schulnetz runtime over HTTP; synthetic accounts and grades only.
 import assert from 'node:assert/strict'
+import { AsyncResource } from 'node:async_hooks'
 import { createServer } from 'node:http'
 import fsp from 'node:fs/promises'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -603,7 +604,7 @@ const browserOfHiddenGrade = async () => {
   const session = await browse('GET', '/session')
   csrf = session.body.csrf
   const close = async () => { await new Promise((done) => server.close(done)); await rm(root, { recursive: true, force: true }) }
-  return { browse, app, dir: join(root, 'accounts', created.accountId), accountId: created.accountId, connection: session.body.connections[0].id, close }
+  return { browse, app, runtime, token: created.token, dir: join(root, 'accounts', created.accountId), accountId: created.accountId, connection: session.body.connections[0].id, close }
 }
 
 test('a browser read that overlaps a disconnect never gets a hidden mark', async (t) => {
@@ -626,6 +627,103 @@ test('a browser read that overlaps a disconnect never gets a hidden mark', async
     assert.equal((await running).status, 200)
     assert.equal(seen.includes(5.5), false)
   } finally { await env.close() }
+})
+
+/** A paired browser reads while [remove] takes the guest's folder away, just before the hide setting is read. */
+const readWhileRemoved = async (t, remove) => {
+  const env = await browserOfHiddenGrade()
+  try {
+    const marks = async () => (await env.browse('GET', `/connections/${env.connection}/snapshot`)).body.grades?.map((item) => item.mark) || []
+    assert.deepEqual(await marks(), [null])
+    const read = fsp.readFile
+    let running = null
+    // Its own request, not part of the read it interrupts (which the lock would let straight through).
+    const elsewhere = AsyncResource.bind(() => remove(env))
+    t.mock.method(fsp, 'readFile', async (path, ...rest) => {
+      if (!running && path === join(env.dir, 'link.json')) {
+        running = elsewhere()
+        await Promise.race([running, new Promise((done) => setTimeout(done, 400))])
+      }
+      return read(path, ...rest)
+    })
+    const seen = await marks()
+    assert.ok(running)
+    await running
+    assert.equal(seen.includes(5.5), false)
+  } finally { await env.close() }
+}
+
+test('a browser read that overlaps an adoption of the guest never gets a hidden mark', async (t) => {
+  await readWhileRemoved(t, (env) => env.runtime.adoptGuest(randomBytes(16).toString('hex'), { guestAccountId: env.accountId, guestToken: env.token }))
+})
+
+test('a browser read that overlaps the deletion of the guest never gets a hidden mark', async (t) => {
+  await readWhileRemoved(t, (env) => env.app('DELETE', '/guest'))
+})
+
+test('a phone that hides marks keeps them hidden on the account it signs in to, unless the account chose later', async () => {
+  const later = () => new Promise((done) => setTimeout(done, 5))
+  const hiding = async (who, on) => { await later(); assert.equal((await school(who, 'PUT', '/settings', { guessGrades: on })).status, 200) }
+  const adoptedSetting = async (who, from) => {
+    assert.equal((await school(who, 'POST', '/adopt', { guestAccountId: from.accountId, guestToken: from.token, guessGrades: true })).status, 200)
+    return (await school(who, 'GET', '/status')).body.settings.guessGrades === true
+  }
+  const guestThatHides = async () => { const one = await guest(); await link(one); await hiding(one, true); return one }
+
+  const older = await account()
+  await link(older)
+  await hiding(older, false)
+  assert.equal(await adoptedSetting(older, await guestThatHides()), true)
+
+  const never = await account()
+  await link(never)
+  assert.equal(await adoptedSetting(never, await guestThatHides()), true)
+
+  const newer = await account()
+  await link(newer)
+  const before = await guestThatHides()
+  await hiding(newer, false)
+  assert.equal(await adoptedSetting(newer, before), false)
+})
+
+for (const [name, lose] of [['damaged', (file) => writeFile(file, '{')], ['missing', (file) => rm(file)]]) {
+  test(`a ${name} link.json and the same school again keeps the read, so a new grade is still announced`, async () => {
+    const who = await account()
+    await connected(who)
+    await lose(join(dirOf(who), 'link.json'))
+    await link(who)
+    assert.equal((await filesOf(who)).includes('snapshot.json'), true)
+    await upload(who, [...CHANGED, grade('n', 'Neu', 4.5)])
+    const changes = (await school(who, 'GET', '/changes?since=0')).body.changes
+    assert.equal(changes.some((change) => JSON.stringify(change).includes('Neu')), true)
+    // Another school than the history names: the read goes.
+    await lose(join(dirOf(who), 'link.json'))
+    await link(who, OTHER)
+    assert.equal((await filesOf(who)).includes('snapshot.json'), false)
+  })
+}
+
+test('detaching onto a guest of another school drops its reveals, also when the account has none', async () => {
+  const who = await account()
+  await connected(who)
+  const device = await guest()
+  await connected(device, OTHER)
+  assert.equal((await school(device, 'PUT', '/reveals', { revealed: [PROBE] })).status, 200)
+  assert.equal((await filesOf(who)).includes('reveals.json'), false)
+  assert.equal((await filesOf(device)).includes('reveals.json'), true)
+  assert.equal((await school(who, 'POST', '/detach', { guestAccountId: device.accountId, guestToken: device.token })).status, 200)
+  assert.equal((await filesOf(device)).includes('reveals.json'), false)
+})
+
+test('a read that names another school gets nothing of this one', async () => {
+  const who = await account()
+  await connected(who)
+  const read = async (path, at) => (await fetch(`${env.base}/api/v1/schulnetz${path}`, { headers: { Authorization: `Bearer ${who.token}`, 'X-FaNotes-Account': who.accountId, ...(at ? { 'X-Kanti-School': at } : {}) } })).status
+  for (const path of ['/snapshot', '/changes?since=0']) {
+    assert.equal(await read(path, OTHER), 409, path)
+    assert.equal(await read(path, `${SCHOOL}/`), 200, path)
+    assert.equal(await read(path, ''), 200, path)
+  }
 })
 
 test('linking says that this phone hides marks, from the first moment', async () => {
