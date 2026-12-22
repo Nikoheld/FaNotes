@@ -142,6 +142,15 @@ function writeJournal({ profile }, note = 'Mathe/Analysis.md') {
   })
 }
 
+/** Leaves what a tool wants to keep where the door would put it. Returns its id. */
+async function keep(area, name = 'snapshot_save', args = {}) {
+  const { createReader } = require('../../electron/audit/reader.cjs')
+  const { saveKept } = require('../../electron/audit/kept.cjs')
+  let id = null
+  const answer = await createReader({ userData: area.profile }).run(name, args, { onFile: (file) => { id = saveKept(area.profile, file) } })
+  return { id, answer }
+}
+
 /** One of everything, sound and damaged, with every secret planted. */
 async function buildAll(context) {
   const area = space(context)
@@ -206,7 +215,13 @@ async function buildAll(context) {
     state.files['Gone/Weg.md'] = { id: 'remote-gone01', revision: 2, sha256: sha('g'), size: 3, mtimeMs: 1 }
     state.signedOutFrom = undefined
   })
+  // How it was a moment before: one note more, one less, one other.
+  const early = { gone: put(`Alt/${ORDER}.md`, 'weg\n'), text: fs.readFileSync(path.join(vault, 'Mathe/Befehl.md')) }
+  put('Mathe/Befehl.md', 'vorher\n')
+  await keep(area, 'snapshot_save', { names: true })
+  fs.rmSync(path.dirname(early.gone), { recursive: true })
+  put('Mathe/Befehl.md', early.text)
   return area
 }
 
-module.exports = { DAY, HOSTILE, MIN, ORDER, RUNS, SECRETS, archive, buildAll, core, famdText, fixtures, inkDoc, pdfBytes, sha, space, syncState, utf8, withManifest, writeJournal }
+module.exports = { DAY, HOSTILE, MIN, ORDER, RUNS, SECRETS, archive, buildAll, core, famdText, fixtures, inkDoc, keep, pdfBytes, sha, space, syncState, utf8, withManifest, writeJournal }
