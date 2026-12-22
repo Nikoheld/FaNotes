@@ -509,6 +509,7 @@ export function VaultOverview({
                     return (
                       <button
                         title={actionLabel}
+                        data-path={folder.id}
                         className={`vault-overview__folder-row ${folder.depth ? 'is-nested' : ''}`}
                         key={folder.id}
                         style={style}

@@ -5,10 +5,11 @@
 // What may be seen is a list, not what may not. Settings, sign-in, shares, every dialog, menu or page that is not in it,
 // and whatever comes later, is closed: a picture is refused while it is open, and the list gives only the app's own words.
 import { ownUiTexts } from '../../i18n'
+import { SHARED_INBOX_FOLDER } from '../sync/sharedInbox'
 
 /** From the outside in: in each of these only these parts. */
 const OPEN: readonly (readonly [string, string])[] = [
-  ['body', '#root, #audit-bar-root'],
+  ['body', '#root, #audit-bar-root, .lw-pen-pointer'],
   ['#root', '.app-shell'],
   ['.app-shell', '.ribbon, .app-body, .snow-layer'],
   ['.app-body', '.sidebar, .workspace, .right-inspector'],
@@ -16,10 +17,16 @@ const OPEN: readonly (readonly [string, string])[] = [
   ['.editor-stage', '.editor-stage-main'],
   ['.editor-stage-main', '.editor-split, .editor-placeholder, .vault-overview'],
 ]
+/** Layers above the page that belong to the note, or to the window as it always is: the bar, snow, the zoom of the sheet, the pen. */
+const LAYERS = '#audit-bar-root, .app-shell > .snow-layer, .paper-view-hud, .lw-pen-pointer, .lw-laser-layer'
 const OVERLAYS = 'dialog, [popover], [aria-modal], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"]'
 const FRAMES = 'iframe, frame, webview, object, embed'
-/** Who a note is shared with. */
-const PEOPLE = '.share-presence, .shared-with-me__list'
+/**
+ * Every place outside of a dialog that shows a person: who edits a note (SharePresence.tsx), who is in it (LivePeople.tsx),
+ * where their pen (DrawingBoard.tsx) and their cursor is (y-codemirror.next), and who shares with the owner: the list, and
+ * the folder of a share, which has the name of that person (`chooseLocalRoot` in userShares.ts).
+ */
+const PEOPLE = `.share-presence, .live-avatar, .live-pen, .cm-ySelectionCaret, .shared-with-me__list, [data-path^="${SHARED_INBOX_FOLDER}/"]`
 /** The text of a note: only its length is said, `note_content` gives it. */
 const NOTE_TEXT = '.cm-content, [contenteditable="true"], .markdown-preview, .textLayer'
 
@@ -38,29 +45,50 @@ const ROWS = 5000
 const WORDS = 300
 
 const roleOf = (element: Element) => element.getAttribute('role') ?? (element instanceof HTMLInputElement ? INPUTS[element.type] ?? 'textbox' : ROLES[element.tagName]) ?? null
-const isSeen = (element: Element) => element.checkVisibility({ visibilityProperty: true }) && [...element.getClientRects()].some((box) => box.width > 0 && box.height > 0)
+/** What shows something without words. */
+const DRAWN = `img, svg, canvas, video, input, textarea, select, progress, meter, ${FRAMES}`
+const isVisible = (element: Element): boolean => (element.parentElement && getComputedStyle(element).display === 'contents' ? isVisible(element.parentElement) : element.checkVisibility({ visibilityProperty: true }))
+const isWider = (boxes: DOMRectList, than: number) => [...boxes].some((box) => box.width > than && box.height > than)
+const isSeen = (element: Element) => isWider(element.getClientRects(), 0) && isVisible(element)
+/** Words that stand in the element itself, also when it has no box or no height of its own. */
+const wordsSeen = (element: Element) => [...element.childNodes].some((node) => {
+  if (node.nodeType !== Node.TEXT_NODE || !(node as Text).data.trim()) return false
+  const range = document.createRange()
+  range.selectNode(node)
+  return isWider(range.getClientRects(), 1)
+})
+/**
+ * Whether the element itself can be seen in a picture. Many layers are always there and empty, and a line that only a screen
+ * reader says is one pixel large: neither is a reason to refuse one.
+ */
+const isShown = (element: Element, style: CSSStyleDeclaration) => {
+  if (!isVisible(element)) return false
+  const large = isWider(element.getClientRects(), 1)
+  if (large && (element.shadowRoot || element.matches(DRAWN) || style.backgroundImage !== 'none' || ['::before', '::after'].some((part) => !['none', 'normal', '""'].includes(getComputedStyle(element, part).content)))) return true
+  return (large || style.overflow === 'visible') && wordsSeen(element)
+}
 const ownText = (element: Element) => [...element.childNodes].map((node) => (node.nodeType === Node.TEXT_NODE ? (node as Text).data : ' ')).join('').replace(/\s+/gu, ' ').trim()
 const flag = (element: Element, name: string) => { const value = element.getAttribute(`aria-${name}`); return value === 'true' ? true : value === 'false' ? false : undefined }
 
 /** Why this part is closed although what is around it is open. */
-const whyClosed = (element: Element, position: string): Why | null => {
+const whyClosed = (element: Element, position: string, silent: boolean): Why | null => {
   if (element.matches('input[type="password"]')) return 'secret'
   if (element.matches(FRAMES) || element.shadowRoot) return 'frame'
-  if (element.matches(PEOPLE)) return 'people'
-  if (element.matches(OVERLAYS) || (position === 'fixed' && !element.closest('#audit-bar-root'))) return 'other'
+  if (element.matches(PEOPLE) || (!silent && ownText(element).startsWith(`${SHARED_INBOX_FOLDER}/`))) return 'people'
+  if (element.matches(OVERLAYS) || (position === 'fixed' && !element.closest(LAYERS))) return 'other'
   const around = element.parentElement
   return around && OPEN.some(([outer, parts]) => around.matches(outer) && !element.matches(parts)) ? 'other' : null
 }
 
-/** Goes over everything that is seen. `why`: the first thing that is closed. `row`: called for each part worth a line. */
+/** Goes over everything that is seen. Gives why there is no picture: the first closed thing that shows. `row`: called for each part worth a line. */
 const walk = (row?: (element: Element, depth: number, closed: boolean, noteText: boolean) => boolean): Why | null => {
   let why: Why | null = null
   const visit = (element: Element, depth: number, closed: Why | null, silent: boolean) => {
     const style = getComputedStyle(element)
     if (style.display === 'none') return
-    const own = closed ?? whyClosed(element, style.position)
+    const own = closed ?? whyClosed(element, style.position, silent)
     const seen = isSeen(element)
-    if (own && seen) why ??= own
+    if (own && !why && isShown(element, style)) why = own
     const noteText = element.matches(NOTE_TEXT)
     const said = !silent && seen && row?.(element, depth, own !== null, noteText) === true
     for (const child of element.children) visit(child, said ? depth + 1 : depth, own, silent || noteText || element instanceof SVGElement)
@@ -69,7 +97,11 @@ const walk = (row?: (element: Element, depth: number, closed: boolean, noteText:
   return why
 }
 
-/** The parts of the window. `text`: also words that are not the app's own, but only from what is open. */
+/**
+ * The parts of the window. `text`: also words that are not the app's own, but only from what is open, and only what can be
+ * read there. What stands in an attribute (`title`, `aria-label`, …) is given when it is a text of the app and never else:
+ * the title of the cloud button holds the address of the account.
+ */
 export const describeWindow = async ({ text }: { text: boolean }) => {
   const isOwn = await ownUiTexts()
   const rows: WindowRow[] = []
@@ -90,8 +122,13 @@ export const describeWindow = async ({ text }: { text: boolean }) => {
     if (noteText) { if (!closed) found.characters = element.textContent?.length ?? 0; return true }
     const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
     if (field && element.type === 'password') { found.secret = true; return true }
-    const label = element.getAttribute('aria-label') ?? element.getAttribute('alt') ?? element.getAttribute('placeholder') ?? ''
-    Object.assign(found, say(element, (label || (element instanceof HTMLSelectElement ? element.selectedOptions[0]?.text ?? '' : words) || (role ? element.getAttribute('title') ?? '' : '')).trim(), closed))
+    const labels = ['aria-label', 'alt', 'placeholder', ...(role ? ['title'] : [])].map((name) => element.getAttribute(name)?.trim() ?? '').filter(Boolean)
+    const inIt = element instanceof HTMLSelectElement ? element.selectedOptions[0]?.text.trim() ?? '' : words
+    const own = labels.find((one) => isOwn(element, one)) ?? ''
+    // A title only for what has no words of its own.
+    const said = own && own !== element.getAttribute('title')?.trim() ? own : inIt || own
+    if (said) Object.assign(found, say(element, said, closed))
+    else if (labels.length) found.withheld = true
     if (field && found.role === 'textbox') found.filled = element.value !== ''
     if (element.matches(':disabled') || flag(element, 'disabled')) found.disabled = true
     if (element === document.activeElement) found.focused = true
@@ -134,7 +171,7 @@ export const beforePicture = async (): Promise<{ why: Why | 'hidden' } | { words
   isSame = watch()
   const why = document.hidden ? 'hidden' : walk()
   const painted = !why && await twoFrames()
-  if (painted) return { words: [document.body.innerText, ...[...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')].map((field) => field.value)].join('\n') }
+  if (painted) return { words: [document.body.innerText, ...[...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')].map((field) => field.value || field.placeholder)].join('\n') }
   isSame?.()
   isSame = null
   return { why: why ?? 'hidden' }

@@ -120,7 +120,7 @@ module.exports = ({ NAMES, TEXT, LIMIT, CURSOR, FILTERS, filterOf, rowOf, placeO
     },
   },
   {
-    name: 'window_snapshot', live: true, lane: 'live', changes: true, about: 'The main window as it is now. tree: its parts with place and state, and the words of the app itself. picture: a PNG of it, left as a file in .audit/kept in the profile folder of FaNotes until the access ends; only while nothing but notes is open.',
+    name: 'window_snapshot', live: true, lane: 'live', changes: true, about: 'The main window as it is now. tree: its parts with place and state, and the words of the app itself; with text also names and what is shown of a note outside of its page, of the page only its length. picture: a PNG of it, left as a file in .audit/kept in the profile folder of FaNotes until the access ends; only while nothing but notes is open.',
     params: { mode: { type: 'enum', values: ['tree', 'picture'], default: 'tree', about: 'A list of its parts, or a picture.' }, text: TEXT, limit: LIMIT(300), cursor: CURSOR },
     async run(ctx) {
       const { args } = ctx

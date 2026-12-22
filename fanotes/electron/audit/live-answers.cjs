@@ -11,7 +11,7 @@ const { fileURLToPath } = require('node:url')
 const { AuditError } = require('./core.cjs')
 const { recordProfile } = require('../cpu-profile.cjs')
 const { windowPicture } = require('../window-capture.cjs')
-const { SECRET } = require('./redact.cjs')
+const { hasSecret } = require('./redact.cjs')
 
 const WINDOW_BYTES = 8 * 1024 * 1024
 /** A window that hangs is worth knowing: how it stands is told without it. */
@@ -103,12 +103,6 @@ function createLiveAnswers(options) {
 
   const refused = (why) => new AuditError('refused', NO_PICTURE[why] ?? NO_PICTURE.other, 'mode tree says what is open. Only the owner can close it.')
   const silent = () => new AuditError('timeout', 'The window did not answer.', 'live_state says whether it hangs.')
-  /** Whether the redactor would take something out of it. In pieces that overlap: it cuts what is too long. */
-  const hasSecret = (words) => {
-    const count = (value) => value.split(SECRET).length
-    for (let from = 0; from === 0 || from < words.length; from += 900_000) { const part = words.slice(from, from + 950_000); if (count(clean(part)) > count(part)) return true }
-    return false
-  }
   /**
    * A picture of the main window, only of the page itself: nothing else of the screen can be in it. The window says
    * before it whether it may be, and after it whether anything has changed since; then the picture is thrown away.
@@ -125,7 +119,7 @@ function createLiveAnswers(options) {
       if (signal.aborted) throw new AuditError('stopped')
       if (!after || !image) throw silent()
       if (after.same !== true) continue
-      if (hasSecret(before.words)) throw refused('words')
+      if (hasSecret(clean, before.words)) throw refused('words')
       const made = windowPicture(image)
       if (!made) throw new AuditError('failed', 'The picture could not be taken.')
       return { png: made.png.toString('base64'), width: made.width, height: made.height }

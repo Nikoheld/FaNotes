@@ -154,16 +154,23 @@ test('the pages of a note: only stored ones, only of a note that hides nothing',
   area.put('Alt.fanote', await archive({ text: '# A\n', preview: { source: 'a'.repeat(64) } }))
   area.put('Schlüssel.fanote', await archive({ text: `# A\n\nPasswort: ${SECRETS.boxPassword}\n`, preview: 'current' }))
   area.put('Kasten.fanote', await archive({ text: '# A\n', preview: 'current', ink: { textFields: [{ id: 'b', x: 1, y: 1, width: 9, height: 9, text: `Passwort: ${SECRETS.boxPassword}`, updatedAt: 1 }] } }))
+  const box = { textFields: [{ id: 'b', x: 1, y: 1, width: 9, height: 9, text: `Passwort: ${SECRETS.boxPassword}`, updatedAt: 1 }] }
+  area.put('Seite.fanote', await archive({ kind: 'pdf', preview: 'current', side: box }))
+  // Longer than the redactor looks at in one go.
+  area.put('Lang.fanote', await archive({ text: `# A\n\n${'Wort '.repeat(210_000)}\n\nPasswort: ${SECRETS.boxPassword}\n`, preview: 'current' }))
+  // Handwriting that cannot be read: nobody knows what stands in its boxes.
+  area.put('Unklar.fanote', await archive({ text: '# A\n', preview: 'current', extra: { 'note.famd': `# A\n\n<!-- fanotes-famd:v1 chars=99999 -->\n{"schema":"fanotes-famd-v1","textFields":[{"id":"b","text":"Passwort: ${SECRETS.boxPassword}"` } }))
   area.put('Zu.fanote', await archive({ kind: 'pdf', pdf: Buffer.concat([pdf, utf8('\ntrailer << /Encrypt 5 0 R >>\n')]), preview: 'current' }))
   area.put('Kaputt.fanote', utf8('kein Archiv'))
   area.put('Lose.pdf', pdf)
   const reader = createReader({ userData: area.profile })
   const render = async (note, args = { text: true }) => { let file = null; const { data } = await reader.run('render_note', { note, ...args }, { onFile: (found) => { file = found } }); return { data, file } }
   const { data, file } = await render('Aktuell.fanote')
-  assert.deepEqual([data.pages, data.kind, data.bytes, file.kind, file.names], ['current', 'pdf', file.bytes.length, 'preview', true])
+  assert.deepEqual([data.kind, data.bytes, file.kind, file.names], ['pdf', file.bytes.length, 'preview', true])
   assert.equal(file.bytes.subarray(0, 5).toString(), '%PDF-')
-  assert.equal((await render('Alt.fanote')).data.pages, 'old')
-  const refused = { 'Aktuell.fanote': [{}, 'refused'], 'Mathe/Zwei.fanote': [undefined, 'not-found'], 'Mathe/Eins.md': [undefined, 'not-found'], 'Lose.pdf': [undefined, 'not-found'], 'Schlüssel.fanote': [undefined, 'refused'], 'Kasten.fanote': [undefined, 'refused'], 'Zu.fanote': [undefined, 'refused'], 'Kaputt.fanote': [undefined, 'failed'], 'Nirgends.fanote': [undefined, 'not-found'] }
+  // Drawn before the last change: what was taken out of the note since still stands in them.
+  await assert.rejects(render('Alt.fanote'), (error) => error.code === 'not-found' && /changed after/u.test(error.message) && /opens the note/u.test(error.next))
+  const refused = { 'Aktuell.fanote': [{}, 'refused'], 'Mathe/Zwei.fanote': [undefined, 'not-found'], 'Mathe/Eins.md': [undefined, 'not-found'], 'Lose.pdf': [undefined, 'not-found'], 'Schlüssel.fanote': [undefined, 'refused'], 'Kasten.fanote': [undefined, 'refused'], 'Seite.fanote': [undefined, 'refused'], 'Lang.fanote': [undefined, 'refused'], 'Unklar.fanote': [undefined, 'failed'], 'Zu.fanote': [undefined, 'refused'], 'Kaputt.fanote': [undefined, 'failed'], 'Nirgends.fanote': [undefined, 'not-found'] }
   for (const [note, [args, code]] of Object.entries(refused)) await assert.rejects(render(note, args), { code }, note)
 })
 

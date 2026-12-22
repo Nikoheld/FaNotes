@@ -15,7 +15,7 @@ const { ENTRY } = require('../fanote-layout.cjs')
 const { ID, LIMITS, fileName, keptOf } = require('./kept.cjs')
 const { isOwn, isSeries, version } = require('./own-words.cjs')
 const { isObject, listDir, passing, readText, rootOf, wordOf } = require('./readonly.cjs')
-const { SECRET } = require('./redact.cjs')
+const { hasSecret } = require('./redact.cjs')
 const { describeSettings } = require('./settings-classes.cjs')
 
 const DAY = 86_400_000
@@ -205,7 +205,7 @@ module.exports = ({ NAMES, NOTE, TEXT, recognised, LIMIT, CURSOR, SINCE, count, 
       },
     },
     {
-      name: 'render_note', changes: true, about: 'The pages of a note as the app drew them last, without opening it: its stored preview, a PDF left as a file in .audit/kept in the profile folder of FaNotes until the access ends.',
+      name: 'render_note', changes: true, about: 'The pages of a note as the app drew them, without opening it: its stored preview, a PDF left as a file in .audit/kept in the profile folder of FaNotes until the access ends. Not when the note was changed since they were drawn.',
       params: { note: NOTE(true), text: TEXT },
       async run(ctx) {
         const { args, names, redactor } = ctx
@@ -213,22 +213,24 @@ module.exports = ({ NAMES, NOTE, TEXT, recognised, LIMIT, CURSOR, SINCE, count, 
         const picture = await ctx.picture()
         const note = ctx.noteOf(picture, args.note)
         const { contents } = picture
-        const none = (why) => { throw new AuditError('not-found', why, 'note_content gives the text; window_snapshot shows a note that is open') }
+        const none = (why, hint = 'note_content gives the text; window_snapshot shows a note that is open') => { throw new AuditError('not-found', why, hint) }
         const failed = (error) => { throw error === 'encrypted' ? new AuditError('refused', 'This note is protected by a password.') : new AuditError('failed', `The note cannot be read (${error}).`) }
         if (note.form !== 'archive') none('A note in this format has no stored pages.')
         const head = contents.head(note.file)
         if (head.error) failed(head.error)
         const stored = head.entries[ENTRY.preview]
         if (!stored || head.previewSource === PLACEHOLDER_PREVIEW_SOURCE) none('The app has not drawn the pages of this note yet.')
+        // They can still show what was taken out of the note since.
+        if (head.previewSource !== head.contentHash) none('The note was changed after the app drew its pages.', 'The owner opens the note and lets the app save it: then its pages are drawn anew. note_content gives the text.')
         if (!(stored.size <= LIMITS.fileBytes)) throw new AuditError('too-large')
         // Out of a PDF nothing can be taken: a note with something in it that the other tools hide is not given at all.
-        const { text, boxes, error } = await contents.words(note)
-        if (error) failed(error)
-        for (const part of [text, ...boxes, recognised(picture, note)]) if (redactor.text(part).split(SECRET).length > part.split(SECRET).length) throw new AuditError('refused', 'Something in this note looks like a password, a key or a share link.', 'note_content gives the text without it')
+        const { text, boxes, side = [], unsure, error } = await contents.words(note)
+        if (error || unsure) failed(error ?? 'damaged')
+        for (const part of [text, ...boxes, ...side, recognised(picture, note)]) if (hasSecret(redactor.text, part)) throw new AuditError('refused', 'Something in this note looks like a password, a key or a share link.', 'note_content gives the text without it')
         const found = await contents.preview(note.file, head.kind)
         if (found.error) failed(found.error)
         if (found.bytes.length > LIMITS.fileBytes) throw new AuditError('too-large')
-        return { data: { note: names.path(note.path), kind: 'pdf', bytes: found.bytes.length, pages: head.previewSource === head.contentHash ? 'current' : 'old' }, file: { kind: 'preview', bytes: found.bytes } }
+        return { data: { note: names.path(note.path), kind: 'pdf', bytes: found.bytes.length }, file: { kind: 'preview', bytes: found.bytes } }
       },
     },
   ]

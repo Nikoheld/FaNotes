@@ -19,7 +19,7 @@ const { captureProfile, recordProfile } = require('../cpu-profile.cjs')
 const { createAccessHost } = require('./access-host.cjs')
 const { accessFolder } = require('./access-log.cjs')
 const { failure } = require('./core.cjs')
-const { keptFolder, listKept } = require('./kept.cjs')
+const { keptFolder, listKept, writeKept } = require('./kept.cjs')
 const { runCli } = require('./fanotes-audit.cjs')
 const { createJournal } = require('./journal.cjs')
 const { createLive } = require('./live.cjs')
@@ -710,6 +710,15 @@ test('a picture of the window: only on request, only of what may be seen, only o
   assert.deepEqual(fs.readFileSync(path.join(keptFolder(area.profile), `${data.file}.png`)), PNG)
   // One line for one call: the app has written it.
   assert.deepEqual([app.calls.filter((call) => call.answer.ok).length, lines(area).filter((line) => line.k === 'call' && line.ok).length], [1, 0])
+  // Also when nothing comes of it after the app has answered.
+  const failing = { failed: () => { throw new Error('full') }, 'audit-off': (file) => { closeMark(area.profile); return writeKept(area.profile, file) } }
+  for (const [code, files] of Object.entries(failing)) {
+    before = [{ words: 'Text' }]; after = [{ same: true }]
+    const [byApp, byTool] = [app.calls.length, lines(area).length]
+    const { json } = await cli(area, ['window-snapshot', '--mode=picture', '--text', '--json'], { files })
+    assert.deepEqual([json.error.code, app.calls.length - byApp, lines(area).length - byTool, listKept(area.profile).length], [code, 1, 0, 1], code)
+  }
+  openSession(area.profile, JSON.parse(fs.readFileSync(path.join(auditFolder(area.profile), 'session.json'), 'utf8')))
   // The words of the app; what stands in the note only as a length.
   const tree = (await cli(area, ['window-snapshot', '--json'])).json.data
   assert.deepEqual(tree.parts.map((part) => part.role), ['main', 'button', 'treeitem', 'other', 'note-text', 'textbox', 'other'])
@@ -759,6 +768,35 @@ test('pictures and pages go with the access, however it ends; snapshots and repo
   context.after(() => last.close())
   last.open()
   assert.deepEqual(listKept(third.profile).map((item) => item.kind), ['snapshot'])
+})
+
+test('a picture another program holds open at the end goes a little later, while the app runs', { timeout: 20_000 }, async (context) => {
+  const area = space(context)
+  const { host } = appOf(context, area, { folderMs: 100 })
+  host.open()
+  await host.begin(15)
+  const held = writeKept(area.profile, { kind: 'picture', names: true, bytes: PNG })
+  held.keep()
+  const real = fs.unlinkSync
+  fs.unlinkSync = (file, ...more) => { if (/picture-/u.test(file)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real(file, ...more) }
+  try { host.stop() } finally { fs.unlinkSync = real }
+  assert.deepEqual(listKept(area.profile).map((item) => item.id), [held.id])
+  await until(() => listKept(area.profile).length === 0, 'the picture goes')
+})
+
+test('every file that shows a person is known to the list of what a picture may show', () => {
+  // Someone new here: is it a dialog (closed anyway), or does it belong to PEOPLE in src/lib/audit/windowView.ts?
+  const known = ['App.tsx', 'components/DrawingBoard.tsx', 'components/LivePeople.tsx', 'components/SharePresence.tsx', 'components/ShareWithUserDialog.tsx', 'components/SharedWithMePanel.tsx', 'components/SyncSettingsSection.tsx', 'components/useLiveNote.ts', 'lib/collab/liveAwareness.ts', 'lib/collab/liveEditor.ts', 'lib/collab/liveNotes.ts', 'lib/sync/userShares.ts']
+  const root = path.join(__dirname, '..', '..', 'src')
+  const read = (name) => fs.readFileSync(path.join(root, name), 'utf8')
+  const found = fs.readdirSync(root, { recursive: true }).map((name) => name.replaceAll('\\', '/')).filter((name) => /\.tsx?$/u.test(name) && !/\.test\./u.test(name) && /LivePerson|liveInitials|SharePeople|\.peer\b|\.recipient\.username|yCollab/u.test(read(name)))
+  assert.deepEqual(found.sort(), known.sort())
+  // And the names in it are still the ones of the components.
+  const people = /const PEOPLE = `([^`]+)`/u.exec(read('lib/audit/windowView.ts'))[1]
+  const places = { 'share-presence': 'components/SharePresence.tsx', 'live-avatar': 'components/LivePeople.tsx', 'live-pen': 'components/DrawingBoard.tsx', 'shared-with-me__list': 'components/SharedWithMePanel.tsx', 'cm-ySelectionCaret': '../node_modules/y-codemirror.next/src/y-remote-selections.js' }
+  assert.deepEqual([...people.matchAll(/\.([\w-]+)/gu)].map((match) => match[1]).sort(), Object.keys(places).sort())
+  for (const [name, file] of Object.entries(places)) assert.match(read(file), new RegExp(`['"\`]${name}[ '"\`]`, 'u'), name)
+  for (const file of ['components/FileTree.tsx', 'components/VaultOverview.tsx']) assert.match(read(file), /data-path=\{/u, file)
 })
 
 test('new lines of the journal come soon, each once, and the command ends with the access', { timeout: 30_000 }, async (context) => {

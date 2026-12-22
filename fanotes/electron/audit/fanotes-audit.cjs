@@ -52,9 +52,10 @@ const gated = (access, runner, { watchMs = WATCH_MS, log, via, files }) => async
   const began = performance.now()
   // The one the call began with: another one switched on meanwhile did not allow it.
   const allowed = session
-  const noted = (answer) => {
-    // The app writes its own answers down before it gives them; only when nothing was held back is that the whole story.
-    if (loggedByApp(answer)) return answer
+  /** `told`: what the app or the runner gave, when this says something else about it. */
+  const noted = (answer, told = answer) => {
+    // The app writes its own answers down before it gives them: one call is one line. It can say more than was handed on.
+    if (loggedByApp(told)) return answer
     try { log?.({ session: allowed, tool: toolOf(name), args, answer, ms: performance.now() - began, via, client }); return answer } catch { return failure('no-log') }
   }
   const revoked = new AbortController()
@@ -63,14 +64,14 @@ const gated = (access, runner, { watchMs = WATCH_MS, log, via, files }) => async
     const answer = await runner.call(name, args, { signal: signal ? AbortSignal.any([revoked.signal, signal]) : revoked.signal, via, who: nameOf(client) })
     const after = await no() ?? (session?.id === allowed?.id ? null : 'audit-off')
     const file = after ? undefined : fileOf(answer)
-    if (!file) return noted(after ? failure(after) : answer)
+    if (!file) return noted(after ? failure(after) : answer, answer)
     let left
-    try { left = files(file) } catch (error) { return noted(error?.code === 'too-large' ? failure('too-large') : failure('failed', 'The file could not be written.', 'Tell the owner: the disk may be full.')) }
+    try { left = files(file) } catch (error) { return noted(error?.code === 'too-large' ? failure('too-large') : failure('failed', 'The file could not be written.', 'Tell the owner: the disk may be full.'), answer) }
     // Ended while it was written: whoever ended it cleared the folder, maybe before this file had its name.
     const ended = async () => await no() ?? (session?.id === allowed?.id ? null : 'audit-off')
     const late = await ended()
     const full = { ...answer, data: { file: left.id, ...answer.data } }
-    const said = late ? noted(failure(late)) : loggedByApp(answer) ? full : noted(full)
+    const said = noted(late ? failure(late) : full, answer)
     if (!said.ok) { left.drop(); return said }
     // The line is there already, and it says more than happened: one call is one line.
     try { left.keep() } catch { return failure('failed', 'The file could not be written.') }

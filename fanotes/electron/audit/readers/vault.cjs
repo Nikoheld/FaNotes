@@ -228,7 +228,7 @@ function createContents() {
     const ink = (file) => once('ink', file, () => { try { return inkOf(readText(file.place, MAX_FAMD)) } catch (error) { return failed(error) } })
 
     /**
-     * `{ text, boxes, worksheets, unsure }` of a note, or `{ error }`. `unsure`: handwriting that belongs to it could not be
+     * `{ text, boxes, side, worksheets, unsure }` of a note, or `{ error }`. `side`: the boxes of its side pages. `unsure`: handwriting that belongs to it could not be
      * read. Not kept: a vault's whole text would not fit in memory.
      */
     const words = async (note) => {
@@ -244,7 +244,7 @@ function createContents() {
           const [text, inkText, side] = await entriesOf(note.file, [noteMd, noteFamd, sidePages])
           const own = inkText === null ? null : inkOf(inkText)
           const pages = side === null ? null : inkOf(side)
-          return plain(text ?? own?.body ?? '', { boxes: own?.boxes, worksheets: [...(own?.worksheets ?? []), ...(pages?.worksheets ?? [])], damaged: own?.damaged || pages?.damaged })
+          return { ...plain(text ?? own?.body ?? '', { boxes: own?.boxes, worksheets: [...(own?.worksheets ?? []), ...(pages?.worksheets ?? [])], damaged: own?.damaged || pages?.damaged }), side: pages?.boxes ?? [] }
         }
         const own = note.extension === '.famd' ? ink(note.file) : note.companion ? ink(note.companion) : null
         if (note.extension === '.md' || note.extension === '.markdown') return plain(readText(note.file.place, MAX_NOTE_TEXT), own)

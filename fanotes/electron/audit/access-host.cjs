@@ -80,6 +80,8 @@ function createAccessHost(options) {
     if (closed) return
     if (!watched || idOf(auditFolder(userData())) !== watchedId) watch()
     check()
+    // A program held a picture open when the access ended (Windows), or a tool was killed with one in its hands.
+    if (!current) quiet(() => endKept(userData()))
   }
   const wait = (atLeast = 20) => {
     clearTimeout(timer)

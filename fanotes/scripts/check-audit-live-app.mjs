@@ -107,6 +107,8 @@ try {
   ok('window_snapshot: the parts with the words of the app, of the note only its length', tree.ok && tree.data.width > 300 && tree.data.parts.length > 20 && /Einstellungen/u.test(seen) && tree.data.parts.some((part) => part.role === 'note-text' && part.characters > 5) && !/Geheimplan|Zweite|Tagebuch/u.test(seen), seen.slice(0, 1500))
   const words = JSON.stringify(await say('window-snapshot', '--text', '--limit', '500', '--json'))
   ok('names only on request, the text of the note not even then', /Geheimplan/u.test(words) && /Zweite/u.test(words) && !/Tagebuch/u.test(words), words.slice(0, 600))
+  // A message of the app is a layer too; they go by themselves.
+  await until(async () => await page.locator('.toast').count() === 0, 'no message on the screen', 20_000).catch(() => {})
   ok('a picture only for who asks for text', (await say('window-snapshot', '--mode', 'picture', '--json')).error?.code === 'refused' && pictures().length === 0)
   // How long the main process is held up: one call after the other, each measured in the window.
   await page.evaluate(() => { window.slowest = 0; window.asking = true; void (async () => { while (window.asking) { const from = performance.now(); await window.fanotes.audit.access.state(); window.slowest = Math.max(window.slowest, performance.now() - from) } })() })
@@ -131,25 +133,43 @@ try {
   console.log(`  the main process was held up for ${Math.round(slowest)} ms at most (${picture.data?.width}x${picture.data?.height}, ${Math.round(png.length / 1024)} KB)`)
   if (process.env.FANOTES_AUDIT_SHOTS) fs.writeFileSync(path.join(process.env.FANOTES_AUDIT_SHOTS, 'window-picture.png'), png)
   /** What a picture says while something else is open; the list says no word of it that is not the app's own. */
-  const closedBy = async (name, open, close, secret) => {
+  const closedBy = async (name, why, open, close, secret) => {
     await open()
     await sleep(400)
-    const [asked, listed] = [await say('window-snapshot', '--mode', 'picture', '--text', '--json'), JSON.stringify(await say('window-snapshot', '--text', '--limit', '500', '--json'))]
-    ok(`no picture: ${name}`, asked.error?.code === 'refused' && pictures().length === 1 && !(secret && listed.includes(secret)), JSON.stringify(asked).slice(0, 300))
+    const [asked, list] = await Promise.all([say('window-snapshot', '--mode', 'picture', '--text', '--json'), say('window-snapshot', '--text', '--limit', '500', '--json')])
+    const listed = JSON.stringify(list)
+    ok(`no picture: ${name}`, asked.error?.code === 'refused' && why.test(asked.error.message) && pictures().length === 1 && list.ok && !(secret && listed.includes(secret)), JSON.stringify(asked).slice(0, 300))
     await close()
     await sleep(300)
   }
+  const [OTHER, PEOPLE] = [/Something is open/u, /who a note is shared with/u]
   const escape = () => page.keyboard.press('Escape')
-  await closedBy('the settings', () => page.locator('button[aria-label="Einstellungen öffnen"]').first().click(), escape)
-  await closedBy('a menu', () => page.locator('.sidebar').getByText('Zweite').first().click({ button: 'right' }), escape)
+  await closedBy('the settings', OTHER, () => page.locator('button[aria-label="Einstellungen öffnen"]').first().click(), escape)
+  await closedBy('a menu', OTHER, () => page.locator('.sidebar').getByText('Zweite').first().click({ button: 'right' }), escape)
   const put = (html, into) => page.evaluate(([html, into]) => { const box = document.createElement('div'); box.id = 'probe'; box.innerHTML = html; document.querySelector(into).append(box) }, [html, into])
   const away = () => page.evaluate(() => document.querySelector('#probe')?.remove())
-  for (const [name, html, into] of [
-    ['a password field', '<input type="password" value="Probewort">', '.sidebar'], ['another page in a frame', '<iframe srcdoc="Probewort" width="100" height="60"></iframe>', '.sidebar'], ['who a note is shared with', '<ul class="shared-with-me__list"><li>Probewort</li></ul>', '.sidebar'],
-    ['a dialog nobody knows', '<div role="dialog">Probewort</div>', '.sidebar'], ['a layer nobody knows', '<div style="position:fixed;top:90px;left:90px">Probewort</div>', 'body'], ['a part nobody knows', '<section>Probewort</section>', '.app-body'], ['something that looks like a password', '<p>Passwort: Sommer-2026-Haus</p>', '.sidebar'],
-  ]) await closedBy(name, () => put(html, into), away, name === 'something that looks like a password' ? 'Sommer-2026-Haus' : 'Probewort')
-  await closedBy('a window that changes all the time', () => page.evaluate(() => { let step = 0; window.turning = setInterval(() => { document.querySelector('.app-shell').dataset.probe = String(step += 1) }, 4) }), () => page.evaluate(() => { clearInterval(window.turning); delete document.querySelector('.app-shell').dataset.probe }))
-  ok('and one again when it is gone', (await say('window-snapshot', '--mode', 'picture', '--text', '--json')).ok === true && pictures().length === 2)
+  for (const [name, why, html, into] of [
+    ['a password field', /password field/u, '<input type="password" value="Probewort">', '.sidebar'], ['another page in a frame', /page of its own/u, '<iframe srcdoc="Probewort" width="100" height="60"></iframe>', '.sidebar'], ['who shares with the owner', PEOPLE, '<ul class="shared-with-me__list"><li>Probewort</li></ul>', '.sidebar'],
+    // As SharePresence.tsx, LivePeople.tsx, DrawingBoard.tsx, the cursors of y-codemirror.next and FileTree.tsx draw them.
+    ['who edits a note', PEOPLE, '<div class="share-presence"><button type="button" class="share-presence-button" aria-label="Probewort bearbeitet gerade"><span class="share-avatar-slot"><span class="share-avatar">P</span></span></button></div>', '.tabs-bar'],
+    ['who is in a note', PEOPLE, '<div class="live-people"><span class="live-avatar" title="Probewort ist gerade in dieser Notiz">P</span></div>', '.toolbar-end'],
+    ['the pen of somebody', PEOPLE, '<div class="live-pen-layer" aria-hidden="true"><div class="live-pen" style="left:40%;top:40%"><span>Probewort</span></div></div>', '.editor-split'],
+    ['the cursor of somebody', PEOPLE, '<span class="cm-ySelectionCaret"><div class="cm-ySelectionInfo">Probewort</div></span>', '.editor-split'],
+    ['the folder of a share', PEOPLE, '<button type="button" data-path="Mit mir geteilt/Probewort"><span class="file-tree__name">Probewort</span></button>', '.sidebar'],
+    ['a dialog nobody knows', OTHER, '<div role="dialog">Probewort</div>', '.sidebar'], ['a layer nobody knows', OTHER, '<div style="position:fixed;top:90px;left:90px">Probewort</div>', 'body'], ['a part nobody knows', OTHER, '<section>Probewort</section>', '.app-body'], ['a part without a box', OTHER, '<section style="display:contents">Probewort</section>', '.app-body'], ['something that looks like a password', /looks like a password/u, '<p>Passwort: Sommer-2026-Haus</p>', '.sidebar'],
+  ]) await closedBy(name, why, () => put(html, into), away, name === 'something that looks like a password' ? 'Sommer-2026-Haus' : 'Probewort')
+  await closedBy('a window that changes all the time', /changes all the time/u, () => page.evaluate(() => { let step = 0; window.turning = setInterval(() => { document.querySelector('.app-shell').dataset.probe = String(step += 1) }, 4) }), () => page.evaluate(() => { clearInterval(window.turning); delete document.querySelector('.app-shell').dataset.probe }))
+  // What is always there and empty refuses nothing, and a title is no word that can be read: the one of the cloud button holds an address.
+  const again = async (name) => { const count = pictures().length; const asked = await say('window-snapshot', '--mode', 'picture', '--text', '--json'); ok(name, asked.ok === true && pictures().length === count + 1, JSON.stringify(asked).slice(0, 300)) }
+  await put('<div style="position:fixed;inset:0"></div><div role="dialog"></div><div class="share-presence"><span class="sr-only">Probewort</span></div><button type="button" title="Sync · probe@example.org · Synchron" aria-label="probe@example.org"><svg width="12" height="12"></svg></button><img alt="probe@example.org" width="4" height="4">', '.sidebar')
+  await again('a picture with empty layers, and one again after everything else is gone')
+  const titles = JSON.stringify(await say('window-snapshot', '--text', '--limit', '500', '--json'))
+  ok('no address out of a title or a label', titles.includes('"parts"') && !/probe@example|Probewort/u.test(titles), titles.slice(0, 300))
+  await away()
+  await page.keyboard.press('Control+d')
+  await page.waitForSelector('.editor-toolbar.is-ink')
+  await sleep(1500)
+  await again('and one with the pen')
 
   // One click in the middle of a recording.
   const cut = say('performance-trace', '--seconds', '60', '--json')
