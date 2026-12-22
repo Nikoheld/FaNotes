@@ -281,6 +281,27 @@ try {
   const final = await waitForText(readToo)
   check('after a cancelled run both presses still work', readToo.length > back.length && readToo.includes('WARM') && final === back, JSON.stringify({ readToo, final }))
 
+  // Picking another reading for a character changes that place only.
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const readAgain = await waitForText(final)
+  const pickAt = async (index, before) => {
+    const token = page.locator('.lw-token').filter({ has: page.locator('.lw-token-alternatives') }).nth(index)
+    await token.hover() // the other readings open under the character
+    const other = token.locator('.lw-token-alternatives button:not(.is-active)').first()
+    const char = await other.innerText()
+    await other.click({ timeout: 10_000 })
+    return { char, text: await waitForText(before) }
+  }
+  const differences = (a, b) => { const [x, y] = [[...a], [...b]]; return x.length === y.length ? x.filter((char, at) => char !== y[at]).length : -1 }
+  const one = await pickAt(0, readAgain)
+  check('a picked character keeps the correction and the words read too', differences(readAgain, one.text) === 1 && one.text.includes('WARM'), JSON.stringify({ readAgain, one }))
+  const two = await pickAt(4, one.text)
+  check('a second pick keeps the first', differences(readAgain, two.text) === 2 && differences(one.text, two.text) === 1, JSON.stringify(two))
+  // Both picks were in a crossed-out word: the user corrected it, so it is not taken away again.
+  await note.locator('button').click({ timeout: 5_000 }).catch(() => {})
+  const stays = await page.locator('.lw-draw-notice', { hasText: 'Dein korrigierter Text bleibt, wie er ist' }).first().waitFor({ timeout: 60_000 }).then(() => true, () => false)
+  check('a crossed-out word the user corrected stays, and a notice says so', stays && await panelText() === two.text, JSON.stringify({ stays, now: await panelText() }))
+
   // After inserting, the reading belongs to the note: nothing is left to read too.
   await page.locator('.lw-conversion-panel .lw-primary-action').click()
   for (let tries = 0; tries < 100 && !fs.readFileSync(struckPath, 'utf8').includes('WARM'); tries += 1) await sleep(200)
@@ -302,10 +323,12 @@ try {
   })
   await page.mouse.up()
   const during = await page.evaluate(() => window.__strokeEnd)
+  const notice = await page.locator('.lw-draw-notice', { hasText: 'Die Seite oder der Text hat sich geändert. Konvertiere noch einmal.' }).first().waitFor({ timeout: 60_000 }).then(() => true, () => false)
   await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 60_000 })
   await sleep(1500)
   const left = { during, text: await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? ''), row: await note.count() }
   check('a pen stroke while the words are read too leaves the card empty', left.during && left.text === '' && left.row === 0, JSON.stringify(left))
+  check('and a notice says to convert again', notice)
   for (let tries = 0; tries < 50 && parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length !== JSON.parse(inkBefore).length + 1; tries += 1) await sleep(200)
   check('and the stroke is on the page', parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length === JSON.parse(inkBefore).length + 1)
   }

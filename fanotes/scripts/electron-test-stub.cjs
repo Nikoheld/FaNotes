@@ -6,6 +6,8 @@
 // the main window), `quit` (app.quit, as Ctrl+Q, a menu or a tray does), `session-end` (the event Windows sends at logoff).
 // More commands, with their values after tabs, stand next to `withWords` below.
 // With FANOTES_TEST_UPDATER=<file> an update is always staged, and the install it would start is written to that file.
+// With FANOTES_TEST_HOLD_NEW=<path> the first file that is about to get this name (by a link or a rename) is held:
+// `<name>.held` in the folder of FANOTES_TEST_DIALOGS says so, and it goes on once `<name>.go` is there.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -16,6 +18,23 @@ if (process.env.FANOTES_TEST_EXTERNAL) {
   // Files handed to another program or shown in the file manager: `open <path>` and `show <path>`.
   shell.openPath = async (target) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `open ${target}\n`); return '' }
   shell.showItemInFolder = (target) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `show ${target}\n`) }
+}
+
+if (process.env.FANOTES_TEST_HOLD_NEW) {
+  const held = process.env.FANOTES_TEST_HOLD_NEW
+  const sign = path.join(path.dirname(process.env.FANOTES_TEST_DIALOGS), path.basename(held))
+  let waited = false
+  for (const name of ['link', 'rename']) {
+    const original = fs.promises[name]
+    fs.promises[name] = async (from, target) => {
+      if (!waited && target === held) {
+        waited = true
+        fs.writeFileSync(`${sign}.held`, name)
+        while (!fs.existsSync(`${sign}.go`)) await new Promise((resolve) => { setTimeout(resolve, 50) })
+      }
+      return original(from, target)
+    }
+  }
 }
 
 const answers = () => {
@@ -61,6 +80,20 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     display: () => fs.writeFileSync(`${process.env.FANOTES_TEST_DIALOGS}.display`, JSON.stringify({ DISPLAY: process.env.DISPLAY ?? '', XAUTHORITY: process.env.XAUTHORITY ?? '' })),
     cursor: ([x, y]) => { require('electron').screen.getCursorScreenPoint = () => ({ x: Number(x), y: Number(y) }) },
   }
+  // `ink-reader slow|hang|fail|` makes the handwriting model answer after 2 s, never, with an error, or as usual again.
+  const { ipcMain } = require('electron')
+  const register = ipcMain.handle.bind(ipcMain)
+  let inkReader = ''
+  // Every call and answer is noted in `<FANOTES_TEST_DIALOGS>.ink-reader`.
+  const note = (what) => fs.appendFileSync(`${process.env.FANOTES_TEST_DIALOGS}.ink-reader`, `${Date.now()} ${what}\n`)
+  ipcMain.handle = (channel, listener) => register(channel, channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {
+    note('called')
+    if (inkReader === 'hang') return new Promise(() => {})
+    if (inkReader === 'fail') throw new Error('test: the reader failed')
+    if (inkReader === 'slow') await new Promise((resolve) => { setTimeout(resolve, 2_000) })
+    try { return await listener(...args) } finally { note('answered') }
+  })
+  withWords['ink-reader'] = ([mode]) => { inkReader = mode ?? '' }
   let done = 0
   setInterval(() => {
     let lines = []

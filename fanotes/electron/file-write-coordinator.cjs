@@ -99,10 +99,19 @@ function createFileWriteCoordinator() {
     return logicalFileWriteQueues.run(`${vaultGeneration}\0${vaultPath}\0${relativePath}`, operation)
   }
 
+  /**
+   * `operation` under the keys of all `relativePaths`. Always taken in the same order, whatever order the caller names
+   * them in: two that need the same two notes never wait for each other.
+   */
+  function queueLogicalFileWrites(vaultPath, vaultGeneration, relativePaths, operation) {
+    return [...new Set(relativePaths)].sort()
+      .reduceRight((inner, relativePath) => () => queueLogicalFileWrite(vaultPath, vaultGeneration, relativePath, inner), operation)()
+  }
+
   /** Every write accepted so far that has not finished (for an orderly shutdown or reset). */
   const pendingWrites = () => [...fileWriteQueues.values(), ...logicalFileWriteQueues.pending()]
 
-  return { beginFileMutationBarrier, pendingWrites, queueFileWrite, queueLogicalFileWrite }
+  return { beginFileMutationBarrier, pendingWrites, queueFileWrite, queueLogicalFileWrite, queueLogicalFileWrites }
 }
 
 module.exports = { createFileWriteCoordinator }

@@ -171,6 +171,27 @@ const sweepStaleTemp = async (target, name) => {
   if (info && (!alive || Date.now() - info.mtimeMs > 3_600_000)) await fsp.rm(target, { force: true }).catch(() => {})
 }
 
+/** Every file of the `.story` folder `relative` at `absolute`, in a stable order. */
+const storyFiles = async (absolute, relative) => {
+  const list = []
+  const walk = async (absDir, relDir, prefix) => {
+    let entries
+    try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch { return }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
+      const child = `${relDir}/${entry.name}`
+      if (entry.isDirectory()) await walk(path.join(absDir, entry.name), child, `${prefix}${entry.name}/`)
+      else if (entry.isFile()) {
+        const info = await fsp.lstat(path.join(absDir, entry.name)).catch(() => null)
+        if (info?.isFile()) list.push({ path: child, entry: `${prefix}${entry.name}`, ...statOf(info) })
+      }
+    }
+  }
+  await walk(absolute, relative, '')
+  return list
+}
+
 /**
  * Walks the vault as the tree and sync see it: note files by logical path, story folders with all their files,
  * existing archives. A linked folder is read from its locations (the vault-root folder of that name is hidden and
@@ -183,24 +204,6 @@ const scanVault = async (root, locator = null) => {
   const archives = new Set()
   /** Notes found in two locations of one linked folder: the first location wins, as in the tree. */
   const duplicates = []
-  const collectStory = async (absolute) => {
-    const list = []
-    const walk = async (absDir, relDir, prefix) => {
-      let entries
-      try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch { return }
-      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-      for (const entry of entries) {
-        if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
-        const child = `${relDir}/${entry.name}`
-        if (entry.isDirectory()) await walk(path.join(absDir, entry.name), child, `${prefix}${entry.name}/`)
-        else if (entry.isFile()) {
-          const info = await fsp.lstat(path.join(absDir, entry.name)).catch(() => null)
-          if (info?.isFile()) list.push({ path: child, entry: `${prefix}${entry.name}`, ...statOf(info) })
-        }
-      }
-    }
-    return { walk, list }
-  }
   const walkDir = async (relDir, directories) => {
     if (relDir && loc.offlineUnder(relDir)) return
     const sources = (relDir && loc.exact(relDir)) || directories
@@ -218,9 +221,7 @@ const scanVault = async (root, locator = null) => {
           if (/\.story$/iu.test(entry.name) && entry.name.length > '.story'.length) {
             // The first location that has it, as in the tree.
             if (stories.has(relative) || files.has(relative)) { duplicates.push(relative); continue }
-            const story = await collectStory(absolute)
-            await story.walk(absolute, relative, '')
-            stories.set(relative, story.list)
+            stories.set(relative, await storyFiles(absolute, relative))
           } else {
             if (!subdirs.has(entry.name)) subdirs.set(entry.name, [])
             subdirs.get(entry.name).push(absolute)
@@ -253,6 +254,19 @@ const listDirFiles = async (root, relDir) => {
   return result.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
 
+/** What the apps write in `.fanotes/worksheets/` and `.fanotes/assets/` for one id. */
+const ID_FILES = { worksheets: ['.json', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf', '.html'], assets: ['.json', '.png'] }
+/** The first file of `ids` in one of these folders that is not in `known`. Asked by name: the folder can hold thousands of other notes' files. */
+const newFileOfIds = async (root, folder, ids, known) => {
+  for (const id of ids) {
+    for (const extension of ID_FILES[folder]) {
+      const relative = `${INTERNAL}/${folder}/${id}${extension}`
+      if (!known.has(relative) && await fsp.lstat(abs(root, relative)).then((info) => info.isFile(), () => false)) return relative
+    }
+  }
+  return null
+}
+
 const idOfFile = (name) => name.slice(0, name.includes('.') ? name.indexOf('.') : name.length)
 const indexById = (list) => {
   const map = new Map()
@@ -275,12 +289,43 @@ const splitStem = (relative) => {
 /** Does the companion's prose mirror this markdown note? Decides which of X.md / X.pdf keeps the shared X.famd. */
 const famdMirrorsMarkdown = (famdText, markdownText) => {
   try {
-    const { parseFamd } = require('./famd.cjs')
-    const body = String(parseFamd(famdText).markdown || '').replace(/\r\n/gu, '\n').trim()
+    // Only the text in front counts: handwriting that cannot be read does not take the file from its note.
+    const { stripFamdPayload } = require('./famd.cjs')
+    const body = stripFamdPayload(famdText).replace(/\r\n/gu, '\n').trim()
     return body.length > 0 && body === String(markdownText).replace(/\r\n/gu, '\n').trim()
   } catch {
     return false
   }
+}
+
+/** Whether the handwriting is that of the typed note X.fanote beside it: of this text, or the drawing the note points at (11.6). */
+const ofTextArchive = async (loc, famdPath, famdText) => {
+  const { dir, stem } = splitStem(famdPath)
+  const file = await loc.physical(layout.archivePathForStem(dir, stem))
+  if (!await exists(file) || (await store.peekFanote(file).catch(() => null))?.kind !== 'markdown') return false
+  try {
+    const text = Buffer.from(await (await store.readFanoteFile(file)).archive.read(layout.ENTRY.noteMd)).toString('utf8')
+    if (famdMirrorsMarkdown(famdText, text)) return true
+    const id = require('./famd.cjs').parseFamd(famdText, { unpack: false }).payload?.ink?.id
+    return typeof id === 'string' && layout.inkIdsIn(text).includes(id)
+  } catch { return false }
+}
+
+/**
+ * Which of the loose notes of one name (`mains`: their paths, `.md` first) the `.famd` belongs to: the text it mirrors, else
+ * the PDF, else the first text; -1 without any, or when it is that of the typed note X.fanote. The rule of FANOTE_FORMAT.md 11.3 for the conversion and the importer, and the
+ * same as `famdOwner` on Android.
+ */
+const companionOwnerOf = async (loc, mains, famdPath) => {
+  const isPdf = (main) => /\.pdf$/iu.test(main)
+  if (!mains.length || (mains.length === 1 && !isPdf(mains[0]))) return mains.length - 1
+  const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
+  for (const [index, main] of mains.entries()) {
+    if (!isPdf(main) && famdMirrorsMarkdown(famdText, await fsp.readFile(await loc.physical(main), 'utf8').catch(() => ''))) return index
+  }
+  const pdf = mains.findIndex(isPdf)
+  if (pdf >= 0 && await ofTextArchive(loc, famdPath, famdText)) return -1
+  return Math.max(0, pdf)
 }
 
 const markerIds = (text, payloadWorksheets) => {
@@ -457,18 +502,9 @@ const familiesOf = async (scan, loc) => {
     ]
     const alone = []
     for (const famd of group.famd) {
-      // A companion belongs to a note with exactly its stem: the Markdown it mirrors, else the PDF, else the Markdown.
+      // A companion belongs to a note with exactly its stem.
       const same = mains.filter((item) => item.main.stem === famd.stem && !item.famd)
-      let owner = same.length === 1 ? same[0] : null
-      if (same.length > 1) {
-        const famdText = await fsp.readFile(await loc.physical(famd.path), 'utf8').catch(() => '')
-        for (const item of same) {
-          if (owner || item.kind !== 'markdown') continue
-          const text = await fsp.readFile(await loc.physical(item.main.path), 'utf8').catch(() => '')
-          if (famdMirrorsMarkdown(famdText, text)) owner = item
-        }
-        owner ??= same.find((item) => item.kind === 'pdf') ?? same[0]
-      }
+      const owner = same[await companionOwnerOf(loc, same.map((item) => item.main.path), famd.path)]
       if (owner) owner.famd = famd
       else alone.push({ kind: 'famd', main: famd, famd: null })
     }
@@ -524,14 +560,15 @@ const importDetails = async (directory, physical) => {
 }
 
 /** A whole PDF ends with its end mark. A copy under way has no end yet, or zeros where a copier reserved the space. */
-const pdfProblem = (bytes) => {
-  if (!bytes.length) return 'damaged'
-  const head = bytes.subarray(0, 1024)
+const pdfProblem = (bytes) => pdfProblemOf({ size: bytes.length, head: bytes.subarray(0, 1024), tail: bytes.subarray(-2048) })
+/** The same from the size, the first 1024 and the last 2048 bytes, for a file nobody wants to read whole. */
+const pdfProblemOf = ({ size, head, tail }) => {
+  if (!size) return 'damaged'
   if (!head.includes('%PDF-')) return head.some((value) => value !== 0) ? 'damaged' : 'incomplete'
   // A web-optimised PDF has an end mark near its start as well, but says how long it is.
   const length = head.includes('/Linearized') ? /\/L\s+(\d+)/u.exec(head.toString('latin1')) : null
-  if (length && Number(length[1]) > bytes.length) return 'incomplete'
-  return bytes.subarray(-2048).includes('%%EOF') ? null : 'incomplete'
+  if (length && Number(length[1]) > size) return 'incomplete'
+  return tail.includes('%%EOF') ? null : 'incomplete'
 }
 
 /** The same entry for the sync too: equal bytes, other line endings, or a .famd that differs only in its statistics. */
@@ -1507,6 +1544,8 @@ const createImporter = (config = {}) => {
         let busy = false
         for (const lock of locks) busy = busy || Boolean(await cfg.isBusy(lock))
         if (busy) { leave(family, 'busy'); continue }
+        // Also the handwriting that is not there yet: the first stroke on this note waits then, as for the conversion.
+        if (['markdown', 'pdf'].includes(family.kind) && !family.famd) locks.push(`${family.dir}${family.stem}.famd`)
         const outcome = await cfg.withNoteLock(locks, () => importLocked(ctx, family, note))
         if (outcome.outcome === 'left') leave(family, outcome.reason)
         else {
@@ -1613,6 +1652,7 @@ module.exports = {
   LINK_FALLBACK,
   SHARED_INBOX,
   abs,
+  companionOwnerOf,
   createImporter,
   createLocator,
   errorOf,
@@ -1625,10 +1665,13 @@ module.exports = {
   indexById,
   insideDir,
   listDirFiles,
+  newFileOfIds,
   markerIds,
   moveExclusive,
   newMigrationId,
   normalizePrefixes,
+  pdfProblem,
+  pdfProblemOf,
   pruneEmptyDirs,
   readJson,
   registerFanoteImportIpc,
@@ -1637,6 +1680,8 @@ module.exports = {
   sleepTick,
   splitStem,
   statOf,
+  storyFiles,
+  temporaryBeside,
   underPrefix,
   vaultsInUse,
   worksheetsOfFamd,
