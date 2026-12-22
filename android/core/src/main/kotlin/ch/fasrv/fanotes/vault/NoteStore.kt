@@ -77,6 +77,18 @@ private fun readStoredFamd(bytes: ByteArray, title: String, sha256: String?): Ed
     return parsed
 }
 
+/**
+ * Told around what the user does with a file of its own, so that a folder link can tell the user's edit, move or
+ * deletion from another note taking a note's place (which nothing here announces).
+ */
+interface NoteChanges {
+    /** [write] replaces the files of the note at [path] with the user's new version of it. */
+    fun writing(path: String, write: () -> Unit) = write()
+
+    /** The note or folder at [path] is about to leave: moved into the folder [into], or trashed or deleted (null). */
+    fun leaving(path: String, into: String?) {}
+}
+
 interface VaultIo {
     fun read(path: String): ByteArray?
     fun write(path: String, bytes: ByteArray)
@@ -400,6 +412,8 @@ class NoteStore(
      * A legacy file created while the account uses `.fanote` is a leftover every device converts again.
      */
     private val newArchiveGenerator: () -> ch.fasrv.fanotes.fanote.FanoteGenerator? = { null },
+    /** Told around what this device does with the user's own files (see [NoteChanges]). */
+    private val changes: NoteChanges = object : NoteChanges {},
 ) {
     /** [includeFiles] also lists images, audio and video as [NoteKind.IMAGE], [NoteKind.AUDIO] and [NoteKind.VIDEO]. */
     fun tree(includeFiles: Boolean = false): List<VaultNode> = buildTree("", includeFiles)
@@ -471,6 +485,28 @@ class NoteStore(
         val note = snapshot ?: readNote(normalized, limit, exact = true)
         if (note.inkTooLarge || note.inkPending) throw java.io.IOException("$normalized was not read completely")
         return note
+    }
+
+    /**
+     * [peekExactNote] of an archive for an upload, with what says which note it is: text, identity and proof come from
+     * one open of the file (or from the one working copy of an open note), so that a swap in between cannot mix them.
+     */
+    fun peekSharedArchive(path: String, wantProof: Boolean): SharedArchiveNote {
+        val normalized = normalize(path)
+        if (!io.exists(normalized)) throw java.io.IOException("$normalized is gone")
+        val limit = noteReadLimit()
+        val workspace = fanote
+        val read = (if (workspace == null || workspace.sessionIfOpen(normalized) == null) sharedSnapshot(io, normalized, limit, wantProof) else null)
+            ?: (workspace ?: throw java.io.IOException("$normalized was not read completely")).editing(normalized) { session ->
+                val opened = session.store.readNote(session.mainTreePath, limit, exact = true)
+                SharedArchiveNote(
+                    opened.copy(path = normalized, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN),
+                    session.meta.created.takeIf(String::isNotEmpty),
+                    if (wantProof && !session.readOnly) contentProofOf(session) else null,
+                )
+            }
+        if (read.note.inkTooLarge || read.note.inkPending) throw java.io.IOException("$normalized was not read completely")
+        return read
     }
 
     internal fun readNote(path: String, limit: Long, exact: Boolean): OpenNote {
@@ -661,10 +697,12 @@ class NoteStore(
             runCatching { recordNoteHistoryBytes(io, historyPath, previous ?: ByteArray(0), companion = historyCompanion) }
         }
         // The sidecar first: it holds the ink. The Markdown file then, and the asset (a copy for the desktop) last.
-        io.write(famdPath, famdBytes)
         val famdSha = sha256OrNull(famdBytes)!!
-        written.adoptOrigins(famdSha)
-        if (mdBytes != null) io.write(note.path, mdBytes)
+        changes.writing(note.path) {
+            io.write(famdPath, famdBytes)
+            written.adoptOrigins(famdSha)
+            if (mdBytes != null) io.write(note.path, mdBytes)
+        }
         // The asset only mirrors the sidecar; the desktop reads it only for a sidecar whose page is empty, and an empty
         // page always fits. A missing or failed asset write therefore never fails a save that has already landed.
         if (assetBytes != null) runCatching { io.write(".fanotes/assets/${note.inkId}.json", assetBytes) }
@@ -864,7 +902,7 @@ class NoteStore(
         val bytes = markdownFileText(onDisk, body).encodeToByteArray()
         val previous = onDisk?.decodeToString()
         if (previous != null) runCatching { recordNoteHistory(io, note.path, previous, companion = null) }
-        io.write(note.path, bytes)
+        changes.writing(note.path) { io.write(note.path, bytes) }
         onSaved(note.path)
         return note.copy(
             markdown = markdown,
@@ -1191,6 +1229,7 @@ class NoteStore(
         val folder = isDirectory(path)
         val next = movedVaultPath(path, dest) { io.exists(it) }
         if (next == path) return path
+        changes.leaving(normalize(path), dest)
         if (folder) io.move(path, next) else moveNoteFiles(path, next)
         relocatePdfSide(path, next, folder)
         return next
@@ -1259,6 +1298,7 @@ class NoteStore(
     fun delete(path: String) {
         fanote?.closeUnder(normalize(path))
         val folder = isDirectory(path)
+        changes.leaving(normalize(path), null)
         io.delete(path)
         for (companion in companionFiles(path)) if (io.exists(companion)) io.delete(companion)
         pdfSidePath(path, folder)?.takeIf { io.exists(it) }?.let { io.delete(it) }
@@ -1279,6 +1319,7 @@ class NoteStore(
             throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
         }
         val folder = isDirectory(normalized)
+        changes.leaving(normalized, null)
         io.mkdir(bundle)
         if (folder) {
             val inside = io.walkFiles().map { it.path }.filter { it == normalized || it.startsWith("$normalized/") }

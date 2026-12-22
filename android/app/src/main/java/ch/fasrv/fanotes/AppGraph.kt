@@ -231,7 +231,12 @@ class AppGraph(context: Context) {
         shares.synced()
         if (touchesReminderFiles(written + removed) && reminders.settings.value.enabled) reminders.requestReplan()
     }
-    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator)
+    /** The share links follow what the store does with the user's files (made on first use: the service needs the graph). */
+    private val noteChanges = object : ch.fasrv.fanotes.vault.NoteChanges {
+        override fun writing(path: String, write: () -> Unit) = shares.noteChanges.writing(path, write)
+        override fun leaving(path: String, into: String?) = shares.noteChanges.leaving(path, into)
+    }
+    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, changes = noteChanges)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
     /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
@@ -436,7 +441,7 @@ class AppGraph(context: Context) {
         vaultId = id
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
-        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator)
+        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, changes = noteChanges)
     }
 
     private fun bindSafVault(io: VaultIo, treeUri: String) {

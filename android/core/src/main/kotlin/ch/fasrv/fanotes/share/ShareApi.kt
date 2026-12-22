@@ -406,6 +406,10 @@ data class ShareLinkRecord(
     /** The link shows only a part of the handwriting or of the text boxes. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
+    /** A folder link's notes; a one-note link: the one note found while the server could not be asked. */
+    val holds: List<ShareHeld> = emptyList(),
+    /** [holds] are only what was found: the server's page has not been compared with them yet. */
+    val unproven: Boolean = false,
 )
 
 /** What a link leaves out, as the lines the share screens show (German catalog keys). */
@@ -449,6 +453,11 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             targetUnknown = obj.bool("targetUnknown") == true,
             inkCut = obj.bool("inkCut") == true,
             textCut = obj.bool("textCut") == true,
+            holds = obj.array("holds")?.items.orEmpty().mapNotNull { raw ->
+                val held = raw as? JsonValue.Obj ?: return@mapNotNull null
+                ShareHeld(held.string("mark")?.takeIf(String::isNotEmpty) ?: return@mapNotNull null, held.string("print").orEmpty())
+            },
+            unproven = obj.bool("unproven") == true,
         )
     }.take(200)
 }
@@ -483,6 +492,8 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "targetUnknown" to JsonValue.Bool(it.targetUnknown),
                 "inkCut" to JsonValue.Bool(it.inkCut),
                 "textCut" to JsonValue.Bool(it.textCut),
+                "holds" to JsonValue.Arr(it.holds.map { held -> jsonObject("mark" to jsonString(held.mark), "print" to jsonString(held.print)) as JsonValue }.toMutableList()),
+                "unproven" to JsonValue.Bool(it.unproven),
             ) as JsonValue
         }.toMutableList(),
     ),
@@ -510,19 +521,17 @@ fun forgetArchive(shares: List<ShareLinkRecord>, vault: String, legacy: String):
     else it.copy(archive = "", identity = "", sourceStamp = "")
 }
 
-/** A link made on an archive itself, from before identities: a clock of another device may be this far ahead. */
-private const val SHARE_CLOCK_SKEW_SECONDS = 60L
-
 /**
  * Whether the archive with [found] as its `created`, now at the place the link means, is the note the link was made
  * for. A link that has no identity yet and was made on a file of its own takes it only with [proof]
  * ([ch.fasrv.fanotes.vault.archiveContentProof]) equal to [ShareLinkRecord.source]; without that it is unknown. A link
- * made on an archive itself, from before identities, never takes one that was created after the link.
+ * made on an archive itself, from before identities, has nothing here to go by: only the server's page can say
+ * ([pageShows]), a date or a name cannot.
  */
 fun ShareLinkRecord.isNoteOf(found: String, proof: () -> String?): Boolean = when {
     identity.isNotEmpty() -> found == identity
     !ch.fasrv.fanotes.vault.isFanotePath(rootPath.trim('/')) -> source.isNotEmpty() && proof() == source
-    else -> runCatching { !java.time.Instant.parse(found).isAfter(java.time.Instant.parse(createdAt).plusSeconds(SHARE_CLOCK_SKEW_SECONDS)) }.getOrDefault(false)
+    else -> false
 }
 
 /** Live links whose root is the saved note, or a folder that contains it. */
