@@ -80,3 +80,7 @@ Routen unter `/api/v1/kanti-web` (Same-Origin und CSRF wie die anderen ändernde
 Aufbewahrung: Das Abo (Endpunkt und die beiden Schlüssel des Browsers, Sprache, Verbindungs-IDs) steht in der Browser-Sitzungsdatei (`web/sessions/`), eines pro Sitzung. Es wird gelöscht beim Abschalten, beim Abmelden, wenn die Sitzung abläuft (30 Tage ohne Nutzung, spätestens 90 Tage), wenn die Verbindung entfernt oder die App-Identität gelöscht wird, wenn das Konto gelöscht wird und wenn der Push-Dienst 404 oder 410 meldet. Endpunkte erlaubt: `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.notify.windows.com`, `web.push.apple.com` (https, Standardport). Endpunkt und Schlüssel erscheinen in keinem Log; im Überwachungsprotokoll der Notenzusage steht pro Push nur der HTTP-Status (`web`).
 
 Gesendet wird dort, wo auch die App ihren Sync- und Anmelde-Push bekommt (`publishChanges` und `ping` in `schulnetz-api.mjs`): dieselben, nach den Meldungseinstellungen gefilterten und bei verdeckten Noten geschwärzten Einträge, hohe Dringlichkeit bei Noten und Änderungen von heute bis in sieben Tage, `Topic` je Verbindung. Der stille Pendel-Push für das Widget geht nicht an Browser.
+
+## Install guides
+
+`/download/install-guide` and `/download/windows-guide` serve `guides/`, which are copies of `fanotes/packaging/INSTALL_ARCH.md` and `INSTALL_WINDOWS.md`. After changing a guide there, copy it here (`release-guides.test.mjs` fails otherwise) and install the site. Install `guides/` together with `server.mjs`.

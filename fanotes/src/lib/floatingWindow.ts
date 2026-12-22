@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { windowTop } from './windowTop'
 
 /**
  * Floating windows (the AI result card, the AI action menu): they always open fully inside the visible window, can be
@@ -7,7 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
  */
 
 export type Box = { left: number; top: number; width: number; height: number }
-export type Viewport = { width: number; height: number }
+/** `top`: what is taken at the top (windowTop). */
+export type Viewport = { width: number; height: number; top?: number }
 export type Point = { left: number; top: number }
 
 const MARGIN = 8
@@ -15,12 +17,13 @@ const MARGIN = 8
 /** The position that puts `box` fully inside `viewport` (a box larger than the viewport sticks to the top-left margin). */
 export const clampBox = (box: Box, viewport: Viewport, margin = MARGIN): Point => ({
   left: Math.max(margin, Math.min(viewport.width - box.width - margin, box.left)),
-  top: Math.max(margin, Math.min(viewport.height - box.height - margin, box.top)),
+  top: Math.max(margin + (viewport.top ?? 0), Math.min(viewport.height - box.height - margin, box.top)),
 })
 
 export const currentViewport = (): Viewport => ({
   width: Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth),
   height: Math.min(window.innerHeight, document.documentElement.clientHeight || window.innerHeight),
+  top: windowTop(),
 })
 
 const parsePoint = (raw: string | null): Point | null => {

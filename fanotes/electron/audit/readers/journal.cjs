@@ -14,7 +14,7 @@ const { isObject, listDir, passing, readBytes, readText, rootOf, statOf, version
 /** The journal's own limit is 2 MB per file; packed text grows about sixfold. */
 const FILE_BYTES = 8 * 1024 * 1024
 const MAX_LINES = 400_000
-const LEVELS = ['error', 'warn', 'info']
+const LEVELS = ['error', 'warn', 'info', 'debug']
 const WORD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u
 /** What the journal takes as the name of a detail (DETAIL there). */
 const KEY = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/u

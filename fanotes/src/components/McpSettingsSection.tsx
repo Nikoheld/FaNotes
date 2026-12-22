@@ -1,6 +1,6 @@
 import { Bot, Check, Copy, Eye, EyeOff, KeyRound, RefreshCw, ShieldCheck, TerminalSquare } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
-import type { AppSettings, LocalMcpInfo } from '../types'
+import type { AppSettings, LocalMcpInfo, McpLaunchInfo } from '../types'
 
 type Props = {
   settings: AppSettings
@@ -12,8 +12,8 @@ const REVEAL_MS = 15_000
 type Launch = { command: string; args: string[]; env: Record<string, string> }
 
 /** How a client starts the stdio server for this installation. */
-export const mcpLaunch = (info: LocalMcpInfo): Launch => {
-  const { stdio } = info
+export const mcpLaunch = (info: LocalMcpInfo): Launch => launchOf(info.stdio)
+export const launchOf = (stdio: McpLaunchInfo & { copied?: boolean }): Launch => {
   // AppImage: run the copied entry as plain Node (headless, no display or sandbox flags needed);
   // `--mcp` starts the whole Electron app and is only the fallback when the copy failed.
   if (stdio.appImage && stdio.copied) return { command: stdio.appImage, args: [stdio.entryPath], env: { ELECTRON_RUN_AS_NODE: '1' } }
@@ -28,19 +28,24 @@ const quote = (value: string, platform = '') => {
   return platform === 'win32' ? `"${value}"` : `"${value.replace(/(["\\$`])/gu, '\\$1')}"`
 }
 
-export const mcpSnippets = (info: LocalMcpInfo, token: string) => {
-  const launch = mcpLaunch(info)
+/** What to give a client so that it starts this server. */
+export const stdioSnippets = (name: string, launch: Launch, platform: string) => {
   const envEntry = Object.keys(launch.env).length ? { env: launch.env } : {}
-  const stdioJson = JSON.stringify({ mcpServers: { fanotes: { command: launch.command, args: launch.args, ...envEntry } } }, null, 2)
+  const stdioJson = JSON.stringify({ mcpServers: { [name]: { command: launch.command, args: launch.args, ...envEntry } } }, null, 2)
   const envFlags = Object.entries(launch.env).map(([key, value]) => `-e ${key}=${value}`).join(' ')
   // Options go before the server name (documented order); user scope so it is not tied to one project.
-  const claudeCode = `claude mcp add --scope user${envFlags ? ` ${envFlags}` : ''} fanotes -- ${[launch.command, ...launch.args].map((part) => quote(part, info.stdio.platform)).join(' ')}`
+  const claudeCode = `claude mcp add --scope user${envFlags ? ` ${envFlags}` : ''} ${name} -- ${[launch.command, ...launch.args].map((part) => quote(part, platform)).join(' ')}`
+  return { stdioJson, claudeCode }
+}
+
+export const mcpSnippets = (info: LocalMcpInfo, token: string) => {
+  const { stdioJson, claudeCode } = stdioSnippets('fanotes', mcpLaunch(info), info.stdio.platform)
   const httpJson = JSON.stringify({ mcpServers: { fanotes: { type: 'http', url: info.httpUrl, headers: { Authorization: `Bearer ${token}` } } } }, null, 2)
   const claudeCodeHttp = `claude mcp add --transport http fanotes ${info.httpUrl} --header "Authorization: Bearer ${token}"`
   return { stdioJson, claudeCode, httpJson, claudeCodeHttp }
 }
 
-function Snippet({ label, text, display, getText }: { label: string; text: string; display: string; getText?: () => Promise<string> }) {
+export function Snippet({ label, text, display, getText }: { label: string; text: string; display: string; getText?: () => Promise<string> }) {
   const [copied, setCopied] = useState(false)
   const id = useId()
   return (
