@@ -208,6 +208,8 @@ internal class TrashRestore(
 
         if (item.folder) io.mkdir(root)
         var leftBehind = false
+        // Where each file is to be found now. A storage may move nothing and report no error, so that is looked up at the end.
+        val at = HashMap<String, String>()
         fun parentDirs(path: String) {
             val parent = parentOf(path)
             if (parent.isNotEmpty()) io.mkdir(parent)
@@ -217,14 +219,19 @@ internal class TrashRestore(
             if (!io.exists(target)) {
                 parentDirs(target)
                 io.move(from, target)
+                at[file] = target
                 return
             }
             // Something is there already: the same bytes mean it is restored; anything else stays in the trash.
             val part = files.first { it.file == file }
-            if (matches(target, part) && matches(from, part)) io.delete(from) else leftBehind = true
+            if (matches(target, part) && matches(from, part)) {
+                io.delete(from)
+                at[file] = target
+            } else leftBehind = true
         }
         // Ink assets keep their path, whatever the note is called.
         for (part in files) if (places.getValue(part.file) == null && part.file in source) moveIn(part.file, part.file)
+        for (found in standingOf.values) for ((part, path) in found) at[part.file] = path
         for ((unit, parts) in units) {
             val name = chosen[unit] ?: continue
             // First what an earlier try had put under another name, so the note is never in two places.
@@ -235,6 +242,7 @@ internal class TrashRestore(
                 // Already back among the user's files, so this is a rename. What comes out of the bundle was forgotten when it
                 // was trashed, and is found like any new note.
                 changes.moving(path, target) { io.move(path, target) }
+                at[part.file] = target
             }
             for (part in parts) if (part.file in source) moveIn(part.file, destination(part, root, name))
         }
@@ -247,8 +255,8 @@ internal class TrashRestore(
         }
         // A folder that cannot be read may answer as an empty one, so the files are counted, not the ones left over. An
         // empty folder has none to count.
-        val seen = source.keys + standingOf.values.flatMap { found -> found.keys.map { it.file } } +
-            files.filter { places.getValue(it.file) == null && io.exists(it.file) }.map { it.file }
+        for (part in files) if (places.getValue(part.file) == null) at.putIfAbsent(part.file, part.file)
+        val seen = at.filterValues { io.exists(it) }.keys
         val complete = !proof.files.isNullOrEmpty() && seen.containsAll(proof.files) && files.all { it.file in seen }
         return RestoreOutcome(path, leftBehind, complete)
     }

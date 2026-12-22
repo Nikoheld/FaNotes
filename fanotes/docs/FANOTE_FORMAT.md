@@ -987,7 +987,7 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      PDF's. The conversion, the importer and the tablet have the same rule; the tablet does not look into `X.fanote` yet.
    - `X.famd` with a `pdfFrame` beside a text it does not mirror, and no `X.pdf`: copied before its PDF. The text is converted
      without it. It stays loose and holds up nothing: when the PDF comes, both become one archive, and until then the
-     importer lists it as unclear (11.6). Pictures it shows stay too. The tablet does not have this rule yet.
+     importer lists it as unclear (11.6). Pictures it shows stay too. The tablet has the same rule.
    - An existing `X.fanote`: numbered name.
 
    Each note is recorded in `.fanotes/fanote-aliases.json` (synced, merged per old path):
