@@ -7,6 +7,7 @@ const assert = require('node:assert/strict')
 const { PassThrough } = require('node:stream')
 const { test } = require('node:test')
 const { HOSTILE, ORDER, RUNS, SECRETS, buildAll } = require('../../scripts/lib/audit-fixture.cjs')
+const { LIVE_CASES, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { NOTICE } = require('./core.cjs')
 const { createMcpServer, runCli } = require('./fanotes-audit.cjs')
 const { createReader } = require('./reader.cjs')
@@ -37,6 +38,7 @@ const CASES = {
   updates: [{}, { since: '90d' }],
   settings: [{}, { names: true }],
   environment: [{}, { names: true }],
+  ...LIVE_CASES,
 }
 
 const slices = (secret) => {
@@ -88,6 +90,8 @@ test('no planted secret comes out of any tool, and names and hostile text stand 
   const area = await buildAll(context)
   process.env.FANOTES_PLANTED = SECRETS.environment
   context.after(() => { delete process.env.FANOTES_PLANTED })
+  const app = await standIn(area)
+  context.after(app.close)
   const reader = createReader({ userData: area.profile })
   const run = (name, args) => reader.run(name, args)
   await context.test('called directly', async () => {
@@ -142,6 +146,7 @@ test('asking for a secret does not find it', { timeout: 30_000 }, async (context
 const JOURNAL = ['audit', 'errors', 'log_search', 'note_info', 'performance', 'sync_status', 'timeline']
 test('names come only when the call asks for them, and then as one list', { timeout: 30_000 }, async (context) => {
   const area = await buildAll(context)
+  context.after((await standIn(area)).close)
   const reader = createReader({ userData: area.profile })
   for (const [name, list] of Object.entries(CASES)) for (const args of list) {
     if (args.names === true || ['note_content', 'vault_search'].includes(name)) continue

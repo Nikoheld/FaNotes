@@ -13,6 +13,7 @@ on:
       - 'fanotes/scripts/check-new-folder-visible.mjs'
       - 'fanotes/scripts/check-audit-client.mjs'
       - 'fanotes/scripts/lib/audit-fixture.cjs'
+      - 'fanotes/scripts/lib/audit-live-fixture.cjs'
       - 'fanotes/src/lib/audit/**'
       - 'fanotes/src/lib/treeSync.mjs'
       - 'fanotes/src/App.tsx'
