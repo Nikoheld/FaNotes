@@ -14,7 +14,7 @@ const { SUPPORTED_VERSIONS, rpcError } = require('../local-mcp.cjs')
 const { defaultUserDataDir, runStdio } = require('../local-mcp-transport.cjs')
 const { createAccessLog, nameOf } = require('./access-log.cjs')
 const { NOTICE, failure, reasonOf, schemaOf } = require('./core.cjs')
-const { removeKept, saveKept } = require('./kept.cjs')
+const { writeKept } = require('./kept.cjs')
 const { createPermission, ownVersion } = require('./permission.cjs')
 const { createLanes, fileOf, loggedByApp } = require('./runner.cjs')
 const { endSession, readSession } = require('./session.cjs')
@@ -41,8 +41,8 @@ const INSTRUCTIONS = [
  * out. Taken away, the call ends and what it found is dropped. And no answer without a line in the log: `log` throws when
  * it cannot write one.
  *
- * `files.save(file)` writes the file a tool wants to leave (kept.cjs) and returns its id. Only here: the permission was
- * asked for a moment before, and the file goes again when the call cannot be written down.
+ * `files(file)` writes the file a tool wants to leave (kept.cjs). Only here: the permission was asked for a moment before,
+ * and the file counts only once the call is written down.
  */
 const gated = (access, runner, { watchMs = WATCH_MS, log, via, files }) => async (name, args, signal, client) => {
   let session
@@ -64,11 +64,11 @@ const gated = (access, runner, { watchMs = WATCH_MS, log, via, files }) => async
     const after = await no() ?? (session?.id === allowed?.id ? null : 'audit-off')
     const file = after ? undefined : fileOf(answer)
     if (!file) return noted(after ? failure(after) : answer)
-    let id
-    try { id = files.save(file) } catch (error) { return noted(error?.code === 'too-large' ? failure('too-large') : failure('failed', 'The file could not be written.', 'Tell the owner: the disk may be full.')) }
-    const said = noted({ ...answer, data: { file: id, ...answer.data } })
-    if (!said.ok) files.remove(id)
-    return said
+    let left
+    try { left = files(file) } catch (error) { return noted(error?.code === 'too-large' ? failure('too-large') : failure('failed', 'The file could not be written.', 'Tell the owner: the disk may be full.')) }
+    const said = noted({ ...answer, data: { file: left.id, ...answer.data } })
+    if (!said.ok) { left.drop(); return said }
+    try { left.keep(); return said } catch { return noted(failure('failed', 'The file could not be written.')) }
   } finally { clearInterval(watch) }
 }
 
@@ -203,7 +203,7 @@ const switchOff = (userData) => {
  * Resolves to the exit code: 0 an answer, 1 an error, 2 a wrong command line. `access` and `log` are for tests, and
  * nothing outside this process can set them. `runner`: one to use again, which stays open.
  */
-async function runCli(argv, { userData = defaultUserDataDir(), files = { save: (file) => saveKept(userData, file), remove: (id) => removeKept(userData, id) }, access = createPermission({ userData }), log = createAccessLog({ userData }).call, input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS } = {}) {
+async function runCli(argv, { userData = defaultUserDataDir(), files = (file) => writeKept(userData, file), access = createPermission({ userData }), log = createAccessLog({ userData }).call, input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS } = {}) {
   const [command = 'help', ...rest] = argv
   // Whoever reads may be gone (`fanotes-audit help | head -1`): no reason to fail.
   output.on?.('error', () => {})

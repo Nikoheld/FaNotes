@@ -82,6 +82,44 @@ test('check_import says beforehand what the importer then does, and writes nothi
   assert.deepEqual([after.oldNotes, after.results], [Object.values(said).filter((item) => item.result === 'stays').length, { stays: after.oldNotes }])
 })
 
+test('check_import: whose handwriting is, and whether the note takes it, as the importer decides it', { timeout: 60_000 }, async (context) => {
+  const ink = (id, more) => ({ ink: inkDoc(id), ...more })
+  const pdf = pdfBytes(1)
+  const framed = { pdfFrame: 2 }
+  // The archive `N.fanote`, the text and the payload of `N.famd`, and what is said; `n` more archives afterwards.
+  const cases = {
+    'no handwriting yet': [{ text: '# T\n' }, '', ink('a'), 'joins', 0],
+    'the same handwriting': [{ text: '# T\n', ink: ink('a') }, '', ink('a'), 'already-there', 0],
+    'other handwriting': [{ text: '# T\n', ink: ink('b') }, '', ink('a'), 'kept-beside', 1],
+    'other handwriting, the same text': [{ text: '# T\n', ink: ink('b') }, '# T\n', ink('a'), 'kept-beside', 1],
+    'another text': [{ text: '# T\n' }, '# U\n', ink('a'), 'kept-beside', 1],
+    'beside a text, but on a PDF that is not here': [{ text: '# T\n' }, '', ink('a', framed), 'unclear-whose-ink', 0],
+    'on a PDF, whose archive has none': [{ kind: 'pdf', pdf }, '', ink('a', framed), 'unclear-whose-ink', 0],
+    'on a PDF, whose archive has another': [{ kind: 'pdf', pdf, ink: ink('b', framed) }, '', ink('a', framed), 'imported', 1],
+  }
+  await Promise.all(Object.entries(cases).map(async ([name, [held, text, payload, expected, more]]) => {
+    const area = space(context)
+    area.config({ experimentalFanoteFormat: true })
+    area.put('N.fanote', await archive(held))
+    area.put('N.famd', famdText(text, payload))
+    const { data: { notes: [said] } } = await ask(area, 'check_import')
+    assert.equal(said.reason ?? said.result, expected, name)
+    await importer().run(area.vault, { exclude: [], synced: true })
+    const files = fs.readdirSync(area.vault)
+    assert.deepEqual([files.includes('N.famd'), files.filter((file) => file.endsWith('.fanote')).length], [said.result === 'stays', 1 + more], name)
+  }))
+  // The PDF came first and was imported, and its handwriting later: it goes into that archive.
+  const area = space(context)
+  area.config({ experimentalFanoteFormat: true })
+  area.put('N.pdf', pdf)
+  await importer().run(area.vault, { exclude: [], synced: true })
+  fs.utimesSync(path.join(area.vault, 'N.fanote'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+  area.put('N.famd', famdText('', ink('a', framed)))
+  assert.equal((await ask(area, 'check_import')).data.notes[0].result, 'joins')
+  await importer().run(area.vault, { exclude: [], synced: true })
+  assert.deepEqual(fs.readdirSync(area.vault).filter((file) => !file.startsWith('.')), ['N.fanote'])
+})
+
 test('check_import: one note after the other, and what holds up everything', { timeout: 20_000 }, async (context) => {
   const area = space(context)
   for (const name of ['A', 'B', 'C']) area.put(`${name}.md`, `${name}\n`)

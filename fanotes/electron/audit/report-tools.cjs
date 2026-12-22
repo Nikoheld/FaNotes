@@ -5,9 +5,10 @@
 // when they were asked for.
 //
 // A snapshot is a file on the disk like any other: whoever changed it must not get a word of theirs into an answer. So
-// everything read back is a number, a pseudonym or one of the app's own words, or it is left out.
+// everything read back is a number, a pseudonym or one of the app's own words, or it is left out. And its last line is a keyed
+// checksum of all the others: of one that was cut or changed nothing is said, or a lost line would be a lost note.
 
-const { AuditError, NOTE_ID, NOTICE, TEXT_ID, checkArgs } = require('./core.cjs')
+const { AuditError, NOTE_ID, NOTICE, TEXT_ID, checkArgs, sealOf } = require('./core.cjs')
 const { performanceOf } = require('./figures.cjs')
 const { ENDING, ID, LIMITS, keptOf } = require('./kept.cjs')
 const { isOwn, isSeries, version } = require('./own-words.cjs')
@@ -54,7 +55,7 @@ module.exports = ({ NAMES, LIMIT, CURSOR, SINCE, count, iso, page, isPlain, kind
     const described = config.error ? {} : describeSettings(config.settings, { redactor: ctx.redactor }).settings
     const settings = Object.entries(described).map(([setting, { class: type, set, value }]) => (type === 'plain' && isPlain(value) ? { setting, value: shownOf(value) ?? null } : { setting, set, ...(['plain', 'name'].includes(type) ? { mark: mark(JSON.stringify(config.settings[setting])) } : {}) }))
     const files = [...picture.files.values()]
-    const head = { format: 'fanotes-audit', what: 'snapshot', v: 1, names: ctx.args.names === true, at: ctx.now, app: ctx.starts().at(-1)?.version ?? null, journal: mark('journal'), vault: mark(config.root), files: files.length, bytes: files.reduce((sum, file) => sum + file.size, 0), notSeen: picture.unseen }
+    const head = { format: 'fanotes-audit', what: 'snapshot', v: 1, names: ctx.args.names === true, at: ctx.now, app: ctx.starts().at(-1)?.version ?? null, journal: mark('journal'), vault: mark(config.root), files: files.length, bytes: files.reduce((sum, file) => sum + file.size, 0), notSeen: picture.unseen, ...(config.error || config.damaged ? { noSettings: true } : {}) }
     return { picture, head, notes, settings }
   }
 
@@ -66,13 +67,17 @@ module.exports = ({ NAMES, LIMIT, CURSOR, SINCE, count, iso, page, isPlain, kind
       if (wordOf(error) === 'gone') throw new AuditError('not-found', 'There is no such snapshot (any more).', 'compare without from takes the newest one')
       throw new AuditError('failed', `The snapshot cannot be read (${wordOf(error)}).`)
     }
-    const lines = text.split('\n').filter(Boolean).map((line) => { try { return JSON.parse(line) } catch { return null } })
-    const [head] = lines
-    if (head?.format !== 'fanotes-audit' || head.what !== 'snapshot' || head.v !== 1 || !isNumber(head.at) || !isNumber(head.files) || !isNumber(head.bytes)) throw new AuditError('failed', 'The snapshot is damaged.')
+    const damaged = () => new AuditError('failed', 'The snapshot is damaged.', 'compare with from takes another one; snapshot_save makes a new one')
+    const parsed = (line) => { try { return JSON.parse(line) } catch { return null } }
+    const head = parsed(text.slice(0, text.indexOf('\n')))
+    if (head?.format !== 'fanotes-audit' || head.what !== 'snapshot' || head.v !== 1 || !isNumber(head.at) || !isNumber(head.files) || !isNumber(head.bytes)) throw damaged()
     if (head.journal !== ctx.names.pseudonyms.text('journal')) throw new AuditError('refused', 'The journal was deleted since: the pseudonyms of this snapshot are others.', 'Take a new one: snapshot_save')
+    const sealed = text.lastIndexOf('\n', text.length - 2) + 1
+    if (text.slice(sealed) !== sealOf(text.slice(0, sealed), ctx.names)) throw damaged()
+    const lines = text.split('\n').filter(Boolean).map(parsed)
     const notes = lines.filter((item) => Array.isArray(item) && NOTE_ID.test(item[0]) && isNumber(item[1]) && isNumber(item[2]) && (item[3] === null || TEXT_ID.test(item[3])) && NOTE_KINDS.includes(item[4]) && FORMS.includes(item[5]) && (item[6] === undefined || typeof item[6] === 'string'))
     const settings = lines.filter((item) => isObject(item) && isOwn(item.setting) && isPlain(item.value ?? null) && (item.mark === undefined || TEXT_ID.test(item.mark)))
-    return { head: { ...head, app: version(head.app), notSeen: head.notSeen === true }, notes, settings, behind: lines.findLast((item) => isObject(item?.names))?.names ?? {} }
+    return { head: { ...head, app: version(head.app), notSeen: head.notSeen === true, noSettings: head.noSettings === true }, notes, settings, behind: lines.findLast((item) => isObject(item?.names))?.names ?? {} }
   }
 
   /** What became of every note. `then` and `now`: pseudonym -> row. */
@@ -80,7 +85,8 @@ module.exports = ({ NAMES, LIMIT, CURSOR, SINCE, count, iso, page, isPlain, kind
     const rows = []
     const seen = new Set()
     const say = (change, id, before, after, more = {}) => rows.push({ note: id, change, kind: (after ?? before)[4], ...more, ...(before ? { before: { bytes: before[1], modified: iso(before[2]) } } : {}), ...(after ? { after: { bytes: after[1], modified: iso(after[2]) } } : {}) })
-    const broken = (row) => row[6] !== undefined && !passing(row[6])
+    // Larger than the tools read says nothing about what is in it.
+    const broken = (row) => row[6] !== undefined && row[6] !== 'too-large' && !passing(row[6])
     const gone = []
     for (const [id, before] of then) {
       const after = now.get(id)
@@ -95,16 +101,17 @@ module.exports = ({ NAMES, LIMIT, CURSOR, SINCE, count, iso, page, isPlain, kind
       const to = ctx.names.id(id)
       if (to === id || seen.has(to) || then.has(to) || !now.has(to)) return true
       seen.add(to)
-      say(before[5] !== now.get(to)[5] ? 'converted' : 'moved', to, before, now.get(to), { was: id })
+      const after = now.get(to)
+      say(broken(after) && !broken(before) ? 'damaged' : before[5] !== after[5] ? 'converted' : 'moved', to, before, after, { was: id })
       return false
     })
-    // Else the same content under another name, when there is exactly one of it on both sides.
-    const only = (list) => { const by = new Map(); for (const [id, row] of list) if (row[3]) by.set(`${row[3]}|${row[4]}|${row[5]}`, by.has(`${row[3]}|${row[4]}|${row[5]}`) ? null : [id, row]); return by }
-    const fresh = only([...now].filter(([id]) => !seen.has(id)))
-    const old = only(left)
+    // Else the same content under another name. Of equal notes nobody can say which became which, but none of them is gone
+    // as long as there are as many: one after the other.
+    const contentOf = (row) => `${row[3]}|${row[4]}|${row[5]}`
+    const fresh = new Map()
+    for (const [id, row] of now) if (!seen.has(id) && row[3]) fresh.set(contentOf(row), [...(fresh.get(contentOf(row)) ?? []), [id, row]])
     for (const [id, before] of left) {
-      const content = `${before[3]}|${before[4]}|${before[5]}`
-      const to = before[3] && old.get(content) ? fresh.get(content) : null
+      const to = before[3] ? fresh.get(contentOf(before))?.shift() : null
       if (to) { seen.add(to[0]); say('moved', to[0], before, to[1], { was: id }) } else say(notSeen ? 'not-seen' : 'gone', id, before, null)
     }
     for (const [id, after] of now) if (!seen.has(id)) say('new', id, null, after)
@@ -150,13 +157,22 @@ module.exports = ({ NAMES, LIMIT, CURSOR, SINCE, count, iso, page, isPlain, kind
         const now = args.to === undefined ? await momentOf(ctx) : snapshotOf(ctx, args.to)
         if (then.head.vault !== now.head.vault) throw new AuditError('refused', 'The snapshot is of another vault.')
         if (args.to !== undefined && (await ctx.known())?.scanned.truncated === 'time') throw new AuditError('timeout', 'The list of files is not complete yet.', AGAIN)
+        // The folder a drive is hung into is there without it, and empty.
+        if (then.notes.length && !now.notes.length) throw new AuditError('not-found', `The vault has no notes now, and there were ${then.notes.length}. Its folder is empty, or the drive it is on is not connected.`, 'Ask the owner to look at the folder of the vault. Nothing says that the notes are deleted.')
         const rows = changesOf(ctx, new Map(then.notes.map((row) => [row[0], row])), new Map(now.notes.map((row) => [row[0], row])), now.head.notSeen)
         // Names of notes that are gone, from the file: only the one a pseudonym was made of is believed.
         if (args.names === true) for (const { behind } of [then, now]) for (const row of rows) for (const one of [row.note, row.was]) if (typeof behind?.[one] === 'string' && names.pseudonyms.note(behind[one]) === one) names.old(behind[one])
+        const states = count(rows, (row) => row.change)
+        const blind = then.head.noSettings === true || now.head.noSettings === true
+        const notChecked = [
+          ...(then.head.notSeen || now.head.notSeen ? [{ check: 'vault', why: 'part-not-seen' }] : []), ...(blind ? [{ check: 'settings', why: 'not-readable' }] : []),
+          // An archive says itself what is in it: one that was cut says the same as before. A conversion changes the checksum.
+          ...(states['same-content'] || states.converted || rows.some((row) => row.change === 'moved' && row.before.bytes !== row.after.bytes) ? [{ check: 'content', why: 'only-stated', next: { tool: 'check_integrity' } }] : []),
+        ]
         return page(rows.filter((row) => !['same', 'same-content'].includes(row.change)), args, 'changes', {
-          from: { file: id, ...summaryOf(then) }, to: { ...(args.to ? { file: args.to } : {}), ...summaryOf(now) }, states: count(rows, (row) => row.change),
-          ...(then.head.notSeen || now.head.notSeen ? { notChecked: [{ check: 'vault', why: 'part-not-seen' }] } : {}),
-          settings: settingsBetween(then.settings, now.settings), speed: speedBetween(ctx.journal().figures, then.head.at, now.head.at), snapshots: kept.map((item) => item.id),
+          from: { file: id, ...summaryOf(then) }, to: { ...(args.to ? { file: args.to } : {}), ...summaryOf(now) }, states,
+          ...(notChecked.length ? { notChecked } : {}), ...(states.gone && states.new ? { hint: 'A note that was renamed and then edited is one gone and one new here.' } : {}),
+          settings: blind ? [] : settingsBetween(then.settings, now.settings), speed: speedBetween(ctx.journal().figures, then.head.at, now.head.at), snapshots: kept.map((item) => item.id),
         })
       },
     },

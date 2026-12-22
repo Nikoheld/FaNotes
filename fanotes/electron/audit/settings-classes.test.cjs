@@ -34,7 +34,7 @@ test('what the app encrypts, and what sounds like a secret, is one', () => {
 // does not take even their values (journalValue).
 test('a plain setting is a switch, a number or a fixed word', () => {
   const free = Object.keys(SETTINGS_CLASSES).filter((key) => SETTINGS_CLASSES[key] === 'plain' && SETTINGS_SCHEMA[key].type === 'string')
-  assert.deepEqual(free.sort(), ['aiCliProviders', 'aiProviderOrder', 'channelAutoStableDoneAt', 'editorFont', 'experimentalHandwritingToTextSeenVersion', 'uiFont', 'whatsNewSeenVersion'])
+  assert.deepEqual(free.sort(), ['aiCliProviders', 'aiProviderOrder', 'channelAutoStableDoneAt', 'experimentalHandwritingToTextSeenVersion', 'whatsNewSeenVersion'])
 })
 
 test('the journal takes no value a person could have typed', () => {
@@ -43,7 +43,7 @@ test('the journal takes no value a person could have typed', () => {
     if (SETTINGS_CLASSES[key] !== 'plain') for (const value of [true, 1, '#112233', rule.values?.[0]]) assert.equal(journalValue(key, value), undefined, key)
   }
   assert.equal(journalValue('constructor', true), undefined)
-  assert.equal(SETTINGS_CLASSES.dateFormat, 'name')
+  for (const key of ['dateFormat', 'uiFont', 'editorFont']) assert.equal(SETTINGS_CLASSES[key], 'name', key)
   assert.equal(SETTINGS_CLASSES.profileOwnerId, 'secret')
 })
 

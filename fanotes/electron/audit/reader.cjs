@@ -3,7 +3,7 @@
 // Runs one tool after the other on one profile. It lives in the worker of runner.cjs and keeps what it has read, so a
 // second call on a big vault is quick.
 
-const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope } = require('./core.cjs')
+const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope, sealOf } = require('./core.cjs')
 const { rootOf } = require('./readonly.cjs')
 const { version } = require('./own-words.cjs')
 const { secretsOf } = require('./settings-classes.cjs')
@@ -45,11 +45,12 @@ function createReader({ userData, now: clock = Date.now }) {
     return vault
   }
 
-  /** What a tool wants to leave for later (kept.cjs), as text: one line per row, everything cleaned once more. The first line says what it is. */
+  /** What a tool wants to leave for later (kept.cjs), as text: one line per row, everything cleaned once more. The first line says what it is, the last one of a snapshot is its seal (report-tools.cjs). */
   const fileOf = ({ kind, rows }, names, redactor, wanted) => {
     const body = rows.map((row) => JSON.stringify(redactor.value(row)))
     if (wanted) body.push(JSON.stringify({ names: Object.fromEntries(Object.entries(names.listFor(body.join('\n'))).map(([id, value]) => [id, redactor.text(value, 1100)])) }))
-    return { kind, names: wanted, text: `${body.join('\n')}\n` }
+    const text = `${body.join('\n')}\n`
+    return { kind, names: wanted, text: kind === 'snapshot' ? text + sealOf(text, names) : text }
   }
 
   /**
