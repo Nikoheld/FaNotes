@@ -2145,6 +2145,7 @@
   "Der Upload ging verloren.": "The upload was lost.",
   "Der Upload passt nicht mehr zur Datei.": "The upload no longer matches the file.",
   "Der Upload setzt an der falschen Stelle fort.": "The upload continues at the wrong position.",
+  "Der Vault ist gerade nicht da. Das Laufwerk verbinden und es noch einmal versuchen.": "The vault is not there right now. Connect the drive and try again.",
   "Der Vault ist nicht erreichbar.": "The vault is not accessible.",
   "Der Vault ist noch nicht initialisiert.": "The vault is not yet initialized.",
   "Der Vault konnte nicht aktualisiert werden.": "The vault could not be updated.",

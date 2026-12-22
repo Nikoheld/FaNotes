@@ -154,8 +154,8 @@ const underPrefix = (relative, prefixes) => prefixes.some((prefix) => {
 
 // ── Atomic JSON (journal, aliases) ───────────────────────────────────────────────────────────────────────────────
 
-const writeJsonAtomic = async (target, value) => {
-  await fsp.mkdir(path.dirname(target), { recursive: true })
+const writeJsonAtomic = async (target, value, { makeFolder = true } = {}) => {
+  if (makeFolder) await fsp.mkdir(path.dirname(target), { recursive: true })
   const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
   const handle = await fsp.open(temporary, 'wx', 0o600)
   try {

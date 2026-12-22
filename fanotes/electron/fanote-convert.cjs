@@ -272,7 +272,15 @@ const createConverter = (config = {}) => {
     flush() {
       this.dirty = 0
       const snapshot = JSON.stringify(this.data)
-      this.queue = this.queue.then(() => writeJsonAtomic(abs(this.root, JOURNAL_PATH), JSON.parse(snapshot)))
+      this.queue = this.queue.then(async () => {
+        const file = abs(this.root, JOURNAL_PATH)
+        this.vaultAway = this.neverAnew && !await exists(file)
+        if (this.vaultAway) return
+        await writeJsonAtomic(file, JSON.parse(snapshot), { makeFolder: !this.neverAnew }).catch((error) => {
+          if (!this.neverAnew || error?.code !== 'ENOENT') throw error
+          this.vaultAway = true
+        })
+      })
       return this.queue
     }
 
@@ -1490,11 +1498,22 @@ const createConverter = (config = {}) => {
    */
   const notAnswering = (scan) => [...scan.unreadable].filter(([relative, code]) => !['EACCES', 'EPERM'].includes(code) && !scan.files.has(relative) && !scan.stories.has(relative))
 
+  /**
+   * The vault shows nothing but what an undo itself writes: its share is away, and the archives found are those of linked
+   * folders on other drives. Their side pages would be written on the disk underneath.
+   */
+  const onlyMountPoint = async (root) => {
+    const own = [BACKUP_ROOT, ALIASES_PATH].map((relative) => path.posix.basename(relative))
+    return (await fsp.readdir(root)).every((name) => name === INTERNAL)
+      && (await fsp.readdir(abs(root, INTERNAL)).catch(unlessMissing([]))).every((name) => own.includes(name))
+  }
+
   /** The whole-vault undo's last step: every archive still in the vault goes back (`result` collects the outcome). */
   const revertRemainingArchives = async (root, result, skip) => {
     const { archives } = await scanVault(root, await locatorFor(root))
     const todo = [...archives].filter((relative) => !skip.has(relative)).sort()
     if (todo.length) {
+      if (await onlyMountPoint(root)) throw errorOf('EAGAIN', 'Der Vault ist gerade nicht da. Das Laufwerk verbinden und es noch einmal versuchen.')
       const backupId = newMigrationId()
       await writeBackupInfo(root, backupId, { createdAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, notes: todo.length, kind: 'undo-archives' }).catch(() => {})
       for (const relative of todo) {
@@ -1553,6 +1572,8 @@ const createConverter = (config = {}) => {
       // A backup folder that is not a run (an undo's archives, a leftover folder) is never "restored": an undo of
       // nothing would still let a synced account step back to the old format while every device keeps archives.
       if (migrationId && !journal.data.migrations[migrationId]) throw errorOf('no-run', 'Diese Sicherung gehört zu keiner Umwandlung und kann nicht wiederhergestellt werden.')
+      // It was there a moment ago. Written while the vault is away, the next undo would find it on the disk underneath.
+      journal.neverAnew = true
       await takeBackReturned(root, journal, migrationId)
       const runs = migrationId ? [migrationId] : Object.keys(journal.data.migrations).filter((id) => !journal.data.migrations[id].revertedAt)
       const runSet = new Set(runs)
@@ -1655,6 +1676,10 @@ const createConverter = (config = {}) => {
         }
       }
       await journal.flush()
+      if (journal.vaultAway) {
+        result.failed.push({ path: INTERNAL, error: 'EAGAIN: the vault is not there now' })
+        return result
+      }
       // The whole account (`allArchives`, not one backup): what the journal does not cover goes back too (review 2,
       // H2), since an archive left in a synced vault waits unsynced once the account is back in the old format. A
       // local vault keeps archives it had before (they work there). Archives of this device's runs that could not be

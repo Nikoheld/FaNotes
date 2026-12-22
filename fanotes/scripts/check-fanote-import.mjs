@@ -1793,6 +1793,43 @@ await test('the undo, and the folder of a note is not there: it is reported and 
   }
 })
 
+await test('a linked folder on another drive: that of the folder (import) or of the vault (undo) goes away before any one call and stays away for three tries, and nothing is lost', async () => {
+  for (const what of ['import', 'undo', 'undo of one run']) {
+    const make = async () => {
+      const { root, share, config } = await withLinkedPdf()
+      await write(share, 'A.famd', famdFor('', { ink: ink(8) }), 3)
+      const imported = () => importAll(root, config)
+      const id = what === 'import' ? null : path.basename((await onOwnDrive(share, imported)).backup)
+      const undone = () => convert.createConverter({ now: () => NOW, ...config }).revertVault(root, what === 'undo' ? null : id, { allArchives: what === 'undo' })
+      return { root, share, drive: what === 'import' ? share : root, act: () => onOwnDrive(share, what === 'import' ? imported : undone) }
+    }
+    const found = async ({ root, share }) => {
+      const files = [await contentSnapshot(root), await contentSnapshot(share)]
+      return files.map((each) => Object.entries(each).filter(([file]) => !file.startsWith('.fanotes/legacy-backup') && !/\.(?:json|tmp)$/u.test(file)).sort())
+    }
+    const whole = await make()
+    let calls = 0
+    await withDrive(() => { calls += 1; return null }, whole.act, EVERY_CALL)
+    const expected = await found(whole)
+    assert.deepEqual(expected.map((files) => files.map(([file]) => file)), what === 'import' ? [['B.fanote'], ['A.fanote']] : [[LINKED_SIDE, 'B.md'], ['A.famd', 'A.pdf']])
+    for (const n of callsToFail(calls)) {
+      const vault = await make()
+      let call = 0
+      let away = false
+      const leave = () => { nodeFs.renameSync(vault.drive, `${vault.drive}.weg`); nodeFs.mkdirSync(vault.drive); away = true }
+      await withDrive(() => { if ((call += 1) === n) leave(); return null }, () => vault.act().catch(() => {}), EVERY_CALL)
+      if (away) {
+        for (let again = 0; again < 2; again += 1) await vault.act().catch(() => {})
+        await fsp.rm(vault.drive, { recursive: true })
+        await fsp.rename(`${vault.drive}.weg`, vault.drive)
+      }
+      // What was set aside goes back in one run and is done in the next.
+      for (let again = 0; again < 2; again += 1) await vault.act().catch((error) => { if (what === 'import') throw error })
+      assert.deepEqual(await found(vault), expected, `${what}, away at call ${n} of ${calls}`)
+    }
+  }
+})
+
 await test('what an import removed is named to the sync only while its folder can be seen', async () => {
   const root = await empty({ 'S/X.md': '# X\n', 'Y.md': '# Y\n', 'R.story/story.json': '{}', 'R.story/scenes/a.md': 'a\n' })
   await importAll(root)

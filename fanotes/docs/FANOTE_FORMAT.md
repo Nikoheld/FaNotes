@@ -1055,6 +1055,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      and, after the undo, how many notes were left out for that (`goneFolders`).
      A note in a linked folder can be on another drive than the vault, which gets its side pages and pictures: its
      archive goes only while the vault is the folder it was when the undo began (device and inode, `folderIdOf`).
+     The journal is never written anew while it is missing (the next undo would find that one on the disk under the
+     mount point), and a vault that shows nothing but what an undo writes itself counts as away.
   5. Notes converted back are not converted again by an automatic run (also with `FANOTES_FANOTE_FORMAT=1`), and an
      undo that did not finish stops automatic runs, the importer's too; turning the flag on again or "Erneut prüfen"
      gives that undo up and converts them. Only a note nothing can bring back (an unreachable linked folder, a damaged

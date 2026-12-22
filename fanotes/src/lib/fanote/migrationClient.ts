@@ -94,9 +94,10 @@ export const foldersAwayMessage = (all: string[]) => {
   const folders = [...new Set(all)].filter((folder, _index, each) => !each.some((other) => folder.startsWith(`${other}/`)))
   const [first, second, third] = folders
   if (folders.length === 1) return `Der Ordner „${first}“ ist gerade nicht da. Liegt er auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurde er gelöscht oder umbenannt, es einfach noch einmal versuchen: Seine Notizen werden dann ausgelassen.`
-  const more = folders.length - 3
-  const names = more < 0 ? `„${first}“ und „${second}“` : more === 0 ? `„${first}“, „${second}“ und „${third}“` : `„${first}“, „${second}“, „${third}“ und ${more === 1 ? '1 weiterer' : `${more} weitere`}`
-  return `Die Ordner ${names} sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.`
+  if (folders.length === 2) return `Die Ordner „${first}“ und „${second}“ sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.`
+  if (folders.length === 3) return `Die Ordner „${first}“, „${second}“ und „${third}“ sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.`
+  if (folders.length === 4) return `Die Ordner „${first}“, „${second}“, „${third}“ und 1 weiterer sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.`
+  return `Die Ordner „${first}“, „${second}“, „${third}“ und ${folders.length - 3} weitere sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.`
 }
 
 export class FanoteMigrationController {

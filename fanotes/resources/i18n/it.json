@@ -2145,6 +2145,7 @@
   "Der Upload ging verloren.": "Il caricamento è andato perso.",
   "Der Upload passt nicht mehr zur Datei.": "Il caricamento non corrisponde più al file.",
   "Der Upload setzt an der falschen Stelle fort.": "Il caricamento riprende dalla posizione sbagliata.",
+  "Der Vault ist gerade nicht da. Das Laufwerk verbinden und es noch einmal versuchen.": "Il vault al momento non è disponibile. Collega l’unità e riprova.",
   "Der Vault ist nicht erreichbar.": "Il vault non è raggiungibile.",
   "Der Vault ist noch nicht initialisiert.": "Il vault non è ancora inizializzato.",
   "Der Vault konnte nicht aktualisiert werden.": "Impossibile aggiornare il vault.",
