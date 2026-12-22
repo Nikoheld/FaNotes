@@ -25,13 +25,15 @@ const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
   abs, arrivedFile, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, folderIdOf, giveUpUndo, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
   listDirFiles, markerIds, missingWhat, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
-  sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessMissing, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessMissing, vaultsInUse, waitsForPdf, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
 
 const { core } = store
 const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
 /** In the backup folder of a run: the archives it wrote, one line before and one after each (see `wroteItself`). */
 const WRITTEN_LOG = '.written.jsonl'
+const VAULT_AWAY = 'vault-away'
+const VAULT_AWAY_TEXT = 'Der Vault ist gerade nicht da. Das Laufwerk verbinden und es noch einmal versuchen.'
 /** Archives the beta.5 repair set aside (local, never synced, never restored or deleted automatically). */
 const LEFTOVERS_ROOT = `${INTERNAL}/linked-leftovers`
 const BATCH_SIZE = 50
@@ -48,7 +50,8 @@ const MAIN_ENTRY = { markdown: layout.ENTRY.noteMd, famd: layout.ENTRY.noteFamd,
 /**
  * The families of the vault (11.3 step 2), without hashes or targets yet. `claimed` = legacy paths that already
  * belong to a journal item and are not planned again. `skipped`: notes with a file the drive could not read now. What
- * belongs together is not known then, so all files of that name stay as they are until a later run.
+ * belongs together is not known then, so all files of that name stay as they are until a later run. `loose`: handwriting
+ * that is left to the importer (11.6), which takes it in after the conversion or lists it as unclear.
  */
 const findFamilies = async (root, scan, claimed, loc) => {
   const groups = new Map()
@@ -74,6 +77,7 @@ const findFamilies = async (root, scan, claimed, loc) => {
   }
   const notes = []
   const skipped = []
+  const loose = []
   const sameNames = createSecondListing(scan, loc)
   for (const key of [...groups.keys()].sort()) {
     const g = groups.get(key)
@@ -87,6 +91,10 @@ const findFamilies = async (root, scan, claimed, loc) => {
       const failed = all.find((file) => scan.unreadable.has(file.path))
       if (failed) throw errorOf(scan.unreadable.get(failed.path), `${scan.unreadable.get(failed.path)}: ${failed.path}`)
       if (g.famd) companionOwner = await companionOwnerOf(loc, mains.map((main) => main.file.path), g.famd.path, scan.archives)
+      if (mains[companionOwner]?.kind === 'markdown' && await waitsForPdf(loc, g.famd.path, mains[companionOwner].file.path)) {
+        companionOwner = -1
+        loose.push(g.famd)
+      }
       // Without a PDF or an archive that one listing lacked, the handwriting would be that of the text, or a page of its own.
       if (g.famd && !await sameNames(g.dir, g.stem)) throw errorOf('EAGAIN', `${g.famd.path}: the files beside it changed`)
       if (g.famd && !mains.length && scan.archives.has(beside)) {
@@ -111,11 +119,11 @@ const findFamilies = async (root, scan, claimed, loc) => {
     if (g.famd && mains.length === 0) {
       const joins = MAIN_EXTENSIONS.some(claimedHere)
       // Handwriting of a typed note that is an archive already: the importer puts it in there (11.6), it is no page of its own.
-      if (!joins && summary?.kind === 'markdown') continue
+      if (!joins && summary?.kind === 'markdown') { loose.push(g.famd); continue }
       notes.push({ dir: g.dir, stem: g.stem, kind: 'famd', main: g.famd, famd: null, joins })
     }
   }
-  return { notes, skipped }
+  return { notes, skipped, loose }
 }
 
 /** Builds the journal item of a family: reads and hashes every legacy file once. */
@@ -250,8 +258,15 @@ const createConverter = (config = {}) => {
   /** The file on disk of a logical vault path (`near`: a sibling that decides the location of a new file). */
   const at = async (root, relative, near = null) => (await locatorFor(root)).physical(relative, near)
   const running = vaultsInUse
-  /** Vault -> the folder it was when its undo began. */
-  const undoFolders = new Map()
+  /** Vault -> the folder it was when its run or undo began. */
+  const vaultFolders = new Map()
+  /**
+   * Of a note in a linked folder on another drive: what is there says nothing about the drive of the vault, which has its
+   * side pages and its backup. Throws when that went away since.
+   */
+  const vaultIsThere = async (root, folder) => {
+    if (!insideDir(root, folder) && await folderIdOf(root) !== vaultFolders.get(root)) throw errorOf(VAULT_AWAY, VAULT_AWAY_TEXT)
+  }
   /** Vault paths this converter removed in the current call (legacy files, or archives moved into the backup): the
    * renderer marks them deleted for sync before the next cycle (otherwise sync takes them for vanished). */
   let removedNow = new Set()
@@ -515,8 +530,9 @@ const createConverter = (config = {}) => {
   const prepare = async (root, { stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
     const journal = await loadJournal(root)
     if (explicit && journal && giveUpUndo(journal.data, cfg.now())) await journal.flush()
+    const prefixes = normalizePrefixes(exclude)
+    await finishFailed(root, journal, prefixes)
     if (migrationOpen(journal)) {
-      const prefixes = normalizePrefixes(exclude)
       for (const item of journal.items) {
         if (item.migrationId !== journal.data.id) continue
         // A note under a share created since the plan stays legacy (nothing was written for it yet).
@@ -532,8 +548,11 @@ const createConverter = (config = {}) => {
     const afterFinished = Boolean(journal) && !journal.migration.revertedAt
     const naming = stragglers || afterFinished ? 'konflikt' : 'numbered'
     const migrationId = newMigrationId()
-    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(), { exclude, maxArchiveBytes, explicit })
+    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(journal?.held), { exclude, maxArchiveBytes, explicit })
     if (!items.length) return { journal, resumed: false, skipped, created: false, empty: true }
+    // Only notes of linked folders are left to plan while the vault is away: they would lose their side pages in it.
+    for (const folder of new Set(await Promise.all(items.map(async (item) => path.dirname(await at(root, item.mainPath)))))) await vaultIsThere(root, folder)
+    if (!journal && await onlyMountPoint(root)) throw errorOf(VAULT_AWAY, VAULT_AWAY_TEXT)
     const hardLinks = await hardLinksWork(root)
     await checkSpace(root, items, hardLinks)
     // A note planned again replaces its earlier failed item, which must no longer hold its legacy files.
@@ -659,6 +678,7 @@ const createConverter = (config = {}) => {
   /** Reads every legacy file of the item (from the vault, else from the backup) and checks the journal's hash. */
   const loadBytes = async (root, item, notOurs) => {
     const bytes = new Map()
+    let kept = null
     for (const relative of Object.keys(item.legacy)) {
       let data = null
       if (relative !== notOurs) try { data = await fsp.readFile(await at(root, relative)) } catch (error) { if (error?.code !== 'ENOENT') throw error }
@@ -667,9 +687,13 @@ const createConverter = (config = {}) => {
       } else {
         data = await fsp.readFile(backupPathOf(root, item, relative)).catch(unlessMissing(null))
         if (!data || sha256(data) !== item.legacy[relative]) return { missing: relative }
+        if (relative !== notOurs && !item.keep.includes(relative)) kept ??= relative
       }
       bytes.set(relative, data)
     }
+    // A run takes files away only once the archive is there. Without it, the user deleted this one or its share is away: an
+    // archive made from the backup would be on the disk underneath, and the files on the other drive would go.
+    if (kept && !await exists(await at(root, item.target, item.mainPath))) return { missing: kept }
     return { bytes }
   }
 
@@ -737,11 +761,11 @@ const createConverter = (config = {}) => {
     const claimed = new Set()
     for (const other of journal.items) if (!FINAL_STATES.has(other.state)) for (const relative of Object.keys(other.legacy)) claimed.add(relative)
     const scan = await scanVault(root, loc)
-    const { notes, skipped } = await findFamilies(root, scan, claimed, loc)
+    const { notes, skipped, loose } = await findFamilies(root, scan, claimed, loc)
     const ids = new Set()
     // Notes nobody can read now may show any of them.
     if (skipped.length || scan.unreadable.size) ids.add('*')
-    for (const note of notes) {
+    for (const note of [...notes, ...loose.map((main) => ({ kind: 'famd', main }))]) {
       if (note.kind === 'story') continue
       for (const file of [note.kind === 'pdf' ? null : note.main, note.famd]) {
         if (!file) continue
@@ -792,6 +816,11 @@ const createConverter = (config = {}) => {
     const removable = Object.keys(item.legacy).filter((relative) => relative !== notOurs && !item.keep.includes(relative))
     // 1. bytes of the legacy files (or of the backup for files an interrupted run already removed)
     let bytes = null
+    const besideIt = path.dirname(await at(root, item.mainPath))
+    const folderNow = () => folderIdOf(besideIt)
+    const folder = await folderNow()
+    const present = new Set()
+    for (const relative of removable) if (await exists(await at(root, relative, item.mainPath))) present.add(relative)
     if (item.state === 'planned') {
       if (!item.wroteTarget && await wroteItself(root, item)) item.wroteTarget = true
       const loaded = await loadBytes(root, item, notOurs)
@@ -881,9 +910,12 @@ const createConverter = (config = {}) => {
         if (!got || sha256(got) !== item.legacy[relative]) throw errorOf('verify-failed', `${item.target}: ${entry} differs from the legacy file`)
       }
       item.contentHash = archive.manifest.contentHash
+      item.folder = folder
       item.state = 'verified'
       journal.touch()
     }
+    // A share that went away while the files were removed: none of them is there, and neither is the archive.
+    if (item.folder && item.folder !== folder && !await exists(await at(root, item.target, item.mainPath))) throw errorOf('EAGAIN', `${item.target} is not there now`)
     // 5. remove the legacy files (the backup holds them). Every file is checked before the first one goes: a note
     // edited meanwhile is planned again whole, never left half removed.
     if (await arrivedSince(root, journal, item)) return 'replan'
@@ -892,7 +924,17 @@ const createConverter = (config = {}) => {
     for (const relative of removable) {
       if (referencedElsewhere(journal, item, relative)) continue
       const target = await at(root, relative, item.mainPath)
-      if (!await exists(target)) continue
+      if (!await exists(target)) {
+        // The share of the note went away since: the archive found here is the one written on the disk underneath. Side
+        // pages and pictures can be on the drive of the vault and stay.
+        if (present.has(relative)) await vaultIsThere(root, besideIt)
+        if (present.has(relative) && await folderNow() !== folder) {
+          if (await exists(await at(root, item.target, item.mainPath)) && await exists(backupDirOf(root, backupId))) await moveAside(root, backupId, item.target)
+          item.state = 'planned'
+          throw errorOf('EAGAIN', `${relative} is not there now`)
+        }
+        continue
+      }
       if (await shownByStayingNote(root, journal, relative)) continue
       // The backup must hold these very bytes before the file goes (a backup of other content under the same path
       // makes the file get its own backup name).
@@ -910,11 +952,14 @@ const createConverter = (config = {}) => {
       if (toRemove.length === removable.length) item.state = 'planned'
       throw errorOf('EAGAIN', `${item.target} is not there now`)
     }
+    await vaultIsThere(root, besideIt)
     let keptEdited = false
     for (const relative of toRemove) {
       const file = await at(root, relative, item.mainPath)
       // A save may have landed since the check above: look again right before the file goes, keep it when it changed.
-      if (await hashFileStreaming(file).catch(unlessMissing(null)) !== item.legacy[relative]) { keptEdited = true; continue }
+      const hash = await hashFileStreaming(file).catch(unlessMissing(null))
+      if (hash === null && await folderNow() !== folder) throw errorOf('EAGAIN', `${relative} is not there now`)
+      if (hash !== item.legacy[relative]) { keptEdited = true; continue }
       await fsp.unlink(file)
       removedNow.add(relative)
       if (item.kind === 'story') await removeEmptyDirs(root, relative, item.mainPath)
@@ -924,13 +969,57 @@ const createConverter = (config = {}) => {
     if (keptEdited || (toRemove.length && await arrivedSince(root, journal, item))) return 'replan'
     item.state = 'removed'
     delete item.error
+    delete item.folder
     journal.touch()
     return 'removed'
+  }
+
+  /**
+   * Notes of earlier runs whose archive is verified, but whose old files could not all be deleted (one was locked, or
+   * their share went away): deleted now, before new notes are planned. What cannot be deleted yet stays with its note
+   * (`journal.held`): planned as a note of its own, it would get one more archive in every pass.
+   */
+  const finishFailed = async (root, journal, prefixes) => {
+    if (!journal) return
+    journal.held = new Set()
+    const failed = journal.items.filter((item) => item.state === 'failed' && item.failedAt === 'verified' && !underPrefix(item.mainPath, prefixes)
+      && !(migrationOpen(journal) && item.migrationId === journal.data.id))
+    for (const item of failed) {
+      const left = []
+      const hold = () => { for (const relative of left) journal.held.add(relative) }
+      try {
+        for (const relative of Object.keys(item.legacy)) if (!item.keep.includes(relative) && await exists(await at(root, relative, item.mainPath))) left.push(relative)
+        if ((await locatorFor(root)).offlineUnder(item.mainPath) || await isBusy(item) || !await writableFor(root, item.mainPath)) { hold(); continue }
+        await cfg.withNoteLock(lockPathsOf(item), async () => {
+          const there = await exists(await at(root, item.target, item.mainPath))
+          // Nothing beside it is here: its share is still away (side pages are on the drive of the vault), or the user
+          // deleted the rest.
+          if (!there && left.every((relative) => relative.startsWith(`${INTERNAL}/`))) return hold()
+          if (there) {
+            item.state = 'verified'
+            if (await convertLocked(root, journal, item) === 'removed') return
+          }
+          // Its archive is gone (deleted or renamed), or a file was changed since: what is left is a note of its own now.
+          item.keep.push(...left)
+          item.state = 'removed'
+          delete item.error
+          delete item.folder
+        })
+      } catch (error) {
+        item.state = 'failed'
+        if (error?.code === 'ENOSPC' || error?.code === VAULT_AWAY) throw error
+        hold()
+        cfg.log('fanote conversion: the old files of a note could not be deleted yet', { path: item.mainPath, error: String(error?.message || error) })
+      }
+      journal.touch()
+    }
+    if (failed.length) await journal.flush()
   }
 
   const replanItems = async (root, journal, replans, options = {}) => {
     const kept = new Set()
     for (const item of replans) {
+      await vaultIsThere(root, path.dirname(await at(root, item.mainPath)))
       try {
         await putBackRemoved(root, item)
         // The archive this note wrote holds the old legacy bytes (also in the backup): it goes into the backup, so the
@@ -938,6 +1027,10 @@ const createConverter = (config = {}) => {
         const written = await at(root, item.target, item.mainPath)
         if (item.wroteTarget && await exists(written)) {
           if (await entriesMatch(written, item)) {
+            // Its files are all back, or it is the only one in the vault that has them: the backup could not be reached.
+            for (const relative of Object.keys(item.legacy)) {
+              if (!item.keep.includes(relative) && !await exists(await at(root, relative, item.mainPath))) throw errorOf('EAGAIN', `${relative} is not back`)
+            }
             await moveAside(root, item.migrationId, item.target)
             removedNow.add(item.target)
           } else kept.add(item.mainPath)
@@ -945,6 +1038,7 @@ const createConverter = (config = {}) => {
       } catch (error) {
         // The drive failed at one of its files: this note waits, the others go on.
         if (!isFileError(error)) throw error
+        await vaultIsThere(root, path.dirname(await at(root, item.mainPath)))
         cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error.message || error) })
         await settleFailure(root, item, error)
         journal.touch()
@@ -954,7 +1048,7 @@ const createConverter = (config = {}) => {
       // Its `.famd`, planned as a page of its own by an earlier version, joins it.
       for (const other of journal.items) if (plannedPage(other, item)) other.state = 'superseded'
     }
-    const claimed = new Set()
+    const claimed = new Set(journal.held)
     for (const item of journal.items) if (item.migrationId === journal.data.id && !FINAL_STATES.has(item.state)) for (const relative of Object.keys(item.legacy)) claimed.add(relative)
     const { items: fresh } = await planItems(root, journal, journal.data.id, 'numbered', claimed, options)
     // Notes found during a run (new, edited, or visible since a fix, like linked folders after beta.5) are backed up in
@@ -1044,10 +1138,12 @@ const createConverter = (config = {}) => {
     locators.delete(root)
     stayingWorksheets.delete(root)
     try {
+      vaultFolders.set(root, await folderIdOf(root))
       await repairQuietly(root)
       const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
-      if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [] }
+      if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [...removedNow] }
       const { journal } = prepared
+      journal.neverAnew = true
       const every = Math.max(cfg.journalEvery, Math.ceil(journal.items.length / 250))
       let converted = 0
       /** Of `converted`: legacy files whose archive existed already with the same bytes (only removed, nothing new). */
@@ -1088,6 +1184,8 @@ const createConverter = (config = {}) => {
           } catch (error) {
             cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error?.message || error) })
             if (error?.code === 'ENOSPC') { await journal.flush(); throw error }
+            if (error?.code === VAULT_AWAY) throw error
+            await vaultIsThere(root, path.dirname(await at(root, item.mainPath)))
             outcome = await settleFailure(root, item, error)
             journal.touch()
           }
@@ -1114,10 +1212,12 @@ const createConverter = (config = {}) => {
         await writeBackupInfo(root, journal.data.id, { finishedAt: journal.migration.finishedAt, notes: summarize(journal).total }).catch(() => {})
       }
       await journal.flush()
+      if (journal.vaultAway) throw errorOf(VAULT_AWAY, VAULT_AWAY_TEXT)
       // Only a run that is still open needs it.
       if (journal.migration.finishedAt) await fsp.rm(path.join(backupDirOf(root, journal.data.id), WRITTEN_LOG), { force: true }).catch(() => {})
       return { ...summarize(journal), converted, duplicates, deferred, stopped, empty: false, skipped: [...(prepared.skipped || []), ...skippedNow], removedPaths: [...removedNow] }
     } finally {
+      vaultFolders.delete(root)
       running.delete(root)
     }
   }
@@ -1427,10 +1527,8 @@ const createConverter = (config = {}) => {
   const writePlan = async (root, planned, all, hint, backupOf = () => null) => {
     let whole = true
     const beside = path.dirname(await at(root, hint))
-    // The archive of a linked folder says nothing about the drive of the vault, which gets the side pages.
-    const linked = beside !== root && !beside.startsWith(`${root}${path.sep}`) && planned.some(({ relative }) => relative.startsWith(`${INTERNAL}/`))
-    const vaultIsThere = async () => { if (linked && await folderIdOf(root) !== undoFolders.get(root)) throw errorOf('EAGAIN', `${root} is not there now`) }
-    await vaultIsThere()
+    const inVault = planned.some(({ relative }) => relative.startsWith(`${INTERNAL}/`))
+    if (inVault) await vaultIsThere(root, beside)
     const belowFor = (relative, destination) => (relative.startsWith(`${INTERNAL}/`) ? root : destination.startsWith(`${beside}${path.sep}`) ? beside : null)
     for (const { entry, relative, sharedAsset } of planned) {
       const wanted = sha256(all.get(entry))
@@ -1446,7 +1544,7 @@ const createConverter = (config = {}) => {
     // The archive goes now. A share that was away for some of the files above has only the others. While it is away, its
     // archive is not there either: the files looked at next are those of the vault.
     if (!await exists(await at(root, hint))) throw errorOf('EAGAIN', `${hint} is not there now`)
-    await vaultIsThere()
+    if (inVault) await vaultIsThere(root, beside)
     for (const { entry, relative, sharedAsset } of planned) {
       const info = await statIfThere(await at(root, relative, hint))
       if (!info || (!isShared({ relative, sharedAsset }) && info.size !== all.get(entry).byteLength)) throw errorOf('verify-failed', `${relative} wurde nicht korrekt geschrieben.`)
@@ -1499,8 +1597,8 @@ const createConverter = (config = {}) => {
   const notAnswering = (scan) => [...scan.unreadable].filter(([relative, code]) => !['EACCES', 'EPERM'].includes(code) && !scan.files.has(relative) && !scan.stories.has(relative))
 
   /**
-   * The vault shows nothing but what an undo itself writes: its share is away, and the archives found are those of linked
-   * folders on other drives. Their side pages would be written on the disk underneath.
+   * The vault shows nothing but what a run or an undo itself writes: its share is away, and the notes found are those of
+   * linked folders on other drives. A linked folder is a folder in the vault too, so a vault with only such notes is not empty.
    */
   const onlyMountPoint = async (root) => {
     const own = [BACKUP_ROOT, ALIASES_PATH].map((relative) => path.posix.basename(relative))
@@ -1513,7 +1611,7 @@ const createConverter = (config = {}) => {
     const { archives } = await scanVault(root, await locatorFor(root))
     const todo = [...archives].filter((relative) => !skip.has(relative)).sort()
     if (todo.length) {
-      if (await onlyMountPoint(root)) throw errorOf('EAGAIN', 'Der Vault ist gerade nicht da. Das Laufwerk verbinden und es noch einmal versuchen.')
+      if (await onlyMountPoint(root)) throw errorOf(VAULT_AWAY, VAULT_AWAY_TEXT)
       const backupId = newMigrationId()
       await writeBackupInfo(root, backupId, { createdAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, notes: todo.length, kind: 'undo-archives' }).catch(() => {})
       for (const relative of todo) {
@@ -1559,7 +1657,7 @@ const createConverter = (config = {}) => {
     running.add(root)
     locators.delete(root)
     try {
-      undoFolders.set(root, await folderIdOf(root))
+      vaultFolders.set(root, await folderIdOf(root))
       await repairQuietly(root)
       const journal = await loadJournal(root)
       if (!journal && (migrationId || !allArchives)) throw errorOf('no-journal', 'Es gibt keine Umwandlung, die rückgängig gemacht werden kann.')
@@ -1690,7 +1788,7 @@ const createConverter = (config = {}) => {
       }
       return result
     } finally {
-      undoFolders.delete(root)
+      vaultFolders.delete(root)
       running.delete(root)
     }
   }
