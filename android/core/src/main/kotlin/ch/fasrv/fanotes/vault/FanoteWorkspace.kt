@@ -44,8 +44,10 @@ val UNRENDERED_PREVIEW_SOURCE: String = fanoteContentHash(emptyMap())
 /** Stored data above which a note packs less often (FANOTE_FORMAT.md 7.3). */
 const val LARGE_FANOTE_BYTES = 32L * 1024 * 1024
 
-/** The message for a `.fanote` that a newer FaNotes wrote (minReaderVersion) and that has no preview to show. */
+/** The message when a copy of a damaged note was refused. */
 const val FANOTE_DAMAGED_COPY_MESSAGE = "Diese Notiz ist beschädigt und wurde nicht kopiert."
+
+/** The message for a `.fanote` that a newer FaNotes wrote (minReaderVersion) and that has no preview to show. */
 const val FANOTE_NEEDS_UPDATE_MESSAGE = "Diese Notiz wurde mit einer neueren FaNotes-Version erstellt. Bitte aktualisiere FaNotes, um sie zu öffnen."
 
 /** A save into a working copy that was packed and closed meanwhile: the editor saves again into a fresh one. */
