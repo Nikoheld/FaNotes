@@ -2198,6 +2198,7 @@
   "Der Vault wird durchsucht …": "Recherche dans le coffre …",
   "Der Vault wurde durch einen Link ersetzt.": "Le coffre a été remplacé par un lien.",
   "Der Vault wurde gewechselt. Der Sync-Durchlauf wurde abgebrochen.": "Le coffre a été changé. La synchronisation a été annulée.",
+  "Der Vault wurde gewechselt. Es wurde nichts geändert.": "Le coffre a été changé. Rien n’a été modifié.",
   "Der Vault wurde nicht gewechselt: die letzten Änderungen konnten nicht gespeichert werden.": "Le coffre n’a pas été changé : les dernières modifications n’ont pas pu être enregistrées.",
   "Der Vault wurde nicht gewechselt: die Notiz wird gerade bearbeitet.": "Le coffre n’a pas été changé : la note est en cours de modification.",
   "Der Vault wurde unsicher verändert.": "Le coffre a été modifié de manière non sûre.",

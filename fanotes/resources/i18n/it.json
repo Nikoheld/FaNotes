@@ -2198,6 +2198,7 @@
   "Der Vault wird durchsucht …": "Ricerca nel vault …",
   "Der Vault wurde durch einen Link ersetzt.": "Il vault è stato sostituito da un link.",
   "Der Vault wurde gewechselt. Der Sync-Durchlauf wurde abgebrochen.": "Il vault è stato cambiato. La sincronizzazione è stata interrotta.",
+  "Der Vault wurde gewechselt. Es wurde nichts geändert.": "Il vault è stato cambiato. Non è stato modificato nulla.",
   "Der Vault wurde nicht gewechselt: die letzten Änderungen konnten nicht gespeichert werden.": "Il vault non è stato cambiato: impossibile salvare le ultime modifiche.",
   "Der Vault wurde nicht gewechselt: die Notiz wird gerade bearbeitet.": "Il vault non è stato cambiato: la nota è in fase di modifica.",
   "Der Vault wurde unsicher verändert.": "Il vault è stato modificato in modo non sicuro.",

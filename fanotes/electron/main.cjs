@@ -6605,7 +6605,7 @@ function registerIpcHandlers() {
 
   /** The window changes an entry of the vault it had open (`vaultId`): another one, perhaps a copy with the same names, stays as it is. */
   const assertSameVault = (root, vaultId) => {
-    if (typeof vaultId === 'string' && vaultId && vaultIdOf(root) !== vaultId) throw new Error('Der Tresor wurde gewechselt.')
+    if (typeof vaultId === 'string' && vaultId && vaultIdOf(root) !== vaultId) throw new Error('Der Vault wurde gewechselt. Es wurde nichts geändert.')
   }
 
   handle(IPC.renameEntry, async (_event, relativePath, nextName, vaultId) => {

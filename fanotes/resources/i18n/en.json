@@ -2198,6 +2198,7 @@
   "Der Vault wird durchsucht …": "Searching the vault …",
   "Der Vault wurde durch einen Link ersetzt.": "The Vault has been replaced with a link.",
   "Der Vault wurde gewechselt. Der Sync-Durchlauf wurde abgebrochen.": "The vault was switched. The sync run was cancelled.",
+  "Der Vault wurde gewechselt. Es wurde nichts geändert.": "The vault was switched. Nothing was changed.",
   "Der Vault wurde nicht gewechselt: die letzten Änderungen konnten nicht gespeichert werden.": "The vault was not switched: the latest changes could not be saved.",
   "Der Vault wurde nicht gewechselt: die Notiz wird gerade bearbeitet.": "The vault was not switched: the note is being edited.",
   "Der Vault wurde unsicher verändert.": "The Vault has been unsafely altered.",
