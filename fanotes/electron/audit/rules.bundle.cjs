@@ -36,6 +36,10 @@ module.exports = __toCommonJS(audit_rules_entry_exports);
 
 // src/lib/hyperlinks.ts
 var LINKABLE_FILE = /\.(md|markdown|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu;
+var LINKABLE_FILE_OR_PAGE = /\.(md|markdown|famd|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu;
+var TEXT_OR_PAGE = /\.(md|markdown|famd)$/iu;
+var ANY_NOTE = /\.(md|markdown|famd|pdf)$/iu;
+var NOTE_EXTENSION = /\.(md|markdown|famd|pdf|fanote)$/iu;
 var MAX_HREF = 2048;
 var MAX_PAGE = 1e5;
 var decode = (value) => {
@@ -73,12 +77,21 @@ var pageFromAnchor = (anchor) => {
   const page = match ? Number(match[1]) : 0;
   return page >= 1 && page <= MAX_PAGE ? page : null;
 };
-var linkableFiles = (entries, into = []) => {
+var filesOf = (entries, into = []) => {
   for (const entry of entries) {
-    if (entry.kind === "folder") linkableFiles(entry.children ?? [], into);
-    else if (LINKABLE_FILE.test(entry.relativePath)) into.push(entry.relativePath);
+    if (entry.kind === "folder") filesOf(entry.children ?? [], into);
+    else into.push(entry);
   }
   return into;
+};
+var linkNames = (tree, linkable, namesFile) => {
+  const files = filesOf(tree);
+  const former = files.flatMap((entry) => (entry.formerPaths ?? []).map((name) => ({ name, path: entry.relativePath }))).filter(({ name }) => linkable.test(name));
+  const taken = new Set(namesFile ? former.map(({ name }) => fold(name)) : []);
+  return [
+    ...files.filter((entry) => linkable.test(entry.relativePath) && !(entry.archivePath && taken.has(fold(entry.relativePath)))).map((entry) => ({ name: entry.relativePath, path: entry.relativePath })),
+    ...former
+  ];
 };
 var joinInVault = (base, relative) => {
   const parts = base.split("/").filter(Boolean);
@@ -92,29 +105,38 @@ var joinInVault = (base, relative) => {
   return parts.join("/");
 };
 var resolveNoteLinkPath = (target, anchor, sourcePath, tree) => {
+  const ending = NOTE_EXTENSION.exec(target.trim())?.[1].toLowerCase();
+  const name = ending ? target.trim().slice(0, -ending.length - 1) : "";
+  return findLinkedFile(target, anchor, sourcePath, tree, LINKABLE_FILE) ?? findLinkedFile(target, anchor, sourcePath, tree, LINKABLE_FILE_OR_PAGE) ?? (name && ending !== "pdf" ? findLinkedFile(name, anchor, sourcePath, tree, ending === "fanote" ? ANY_NOTE : TEXT_OR_PAGE) : null);
+};
+var findLinkedFile = (target, anchor, sourcePath, tree, linkable) => {
   const wanted = slashPath(target.trim());
   if (!wanted) return sourcePath || null;
-  const files = linkableFiles(tree);
+  const hasExtension = linkable.test(wanted);
+  const files = linkNames(tree, linkable, hasExtension);
+  const exact = /* @__PURE__ */ new Map();
   const folded = /* @__PURE__ */ new Map();
-  for (const path of files) if (!folded.has(fold(path))) folded.set(fold(path), path);
-  const hasExtension = LINKABLE_FILE.test(wanted);
-  const order = pageFromAnchor(anchor) === null ? [".md", ".markdown", ".pdf"] : [".pdf", ".md", ".markdown"];
-  const names = hasExtension ? [wanted] : [...order.map((extension) => `${wanted}${extension}`), `${wanted}.story`];
+  for (const { name, path } of files) {
+    if (!exact.has(name)) exact.set(name, path);
+    if (!folded.has(fold(name))) folded.set(fold(name), path);
+  }
+  const order = pageFromAnchor(anchor) === null ? [".md", ".markdown", ".famd", ".pdf"] : [".pdf", ".md", ".markdown", ".famd"];
+  const names = hasExtension ? [wanted] : [...order, ".story"].filter((extension) => linkable.test(extension)).map((extension) => `${wanted}${extension}`);
   const parent = sourcePath.split("/").slice(0, -1).join("/");
   const relative = wanted.startsWith(".");
   for (const base of relative ? [parent] : ["", parent]) {
     for (const name of names) {
       const joined = joinInVault(base, name);
       if (joined === null) continue;
-      const found = files.includes(joined) ? joined : folded.get(fold(joined));
+      const found = exact.get(joined) ?? folded.get(fold(joined));
       if (found) return found;
     }
   }
   if (wanted.includes("/")) return null;
   const depth = (path) => path.split("/").length;
   for (const name of names) {
-    const matches = files.filter((path) => fold(path.split("/").pop() ?? "") === fold(name)).sort((left, right) => depth(left) - depth(right) || left.localeCompare(right, "de"));
-    if (matches.length) return matches.find((path) => path.startsWith(`${parent}/`)) ?? matches[0];
+    const matches = files.filter((file) => fold(file.name.split("/").pop() ?? "") === fold(name)).sort((left, right) => depth(left.name) - depth(right.name) || left.name.localeCompare(right.name, "de"));
+    if (matches.length) return (matches.find((file) => file.name.startsWith(`${parent}/`)) ?? matches[0]).path;
   }
   return null;
 };
