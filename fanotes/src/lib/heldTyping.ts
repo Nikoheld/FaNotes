@@ -1,9 +1,10 @@
-import { EditorSelection, Prec, type Extension } from '@codemirror/state'
-import { EditorView, runScopeHandlers } from '@codemirror/view'
+import { standardKeymap } from '@codemirror/commands'
+import { EditorSelection, EditorState, Prec, type Extension } from '@codemirror/state'
+import { EditorView, keymap, runScopeHandlers, type ViewUpdate } from '@codemirror/view'
 
-/** Keys that change the text, and keys that only move the caret (kept once something is waiting, so the order stays). */
+/** Keys that change the text, and keys that only count once something is waiting (the order stays, Tab does not leave the note). */
 const EDIT_KEYS = new Set(['Enter', 'Backspace', 'Delete'])
-const MOVE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'])
+const LATER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab'])
 
 const plainText = (event: KeyboardEvent) => event.key.length === 1 && !event.metaKey
   && (event.getModifierState('AltGraph') || (!event.ctrlKey && !event.altKey))
@@ -27,7 +28,7 @@ export class HeldTyping {
     Prec.highest(EditorView.domEventHandlers({
       keydown: (event, view) => {
         if (!this.holding || event.isComposing) return false
-        if (!plainText(event) && !EDIT_KEYS.has(event.key) && !(this.waiting && MOVE_KEYS.has(event.key))) return false
+        if (!plainText(event) && !EDIT_KEYS.has(event.key) && !(this.waiting && LATER_KEYS.has(event.key) && !(event.key === 'Tab' && (event.ctrlKey || event.altKey || event.metaKey)))) return false
         if (plainText(event)) this.hold(view, event.key)
         else { this.noteCaret(view); this.steps.push({ at: null, event }) }
         event.preventDefault()
@@ -35,22 +36,51 @@ export class HeldTyping {
         event.stopPropagation()
         return true
       },
+      paste: (event, view) => {
+        const text = this.holding ? event.clipboardData?.getData('text/plain') : ''
+        if (!text) return false
+        this.hold(view, text)
+        event.preventDefault()
+        event.stopPropagation()
+        return true
+      },
     })),
     // What the session (or a waiting key typed before) changes moves the places of the keys still waiting.
     EditorView.updateListener.of((update) => {
-      if (!update.docChanged || !this.waiting) return
-      const { startState, state, changes } = update
-      // A place that is the caret goes where the editor put the caret.
-      const moved = (at: EditorSelection | null) => at && (at.eq(startState.selection) ? state.selection : at.map(changes, 1))
-      this.caret = moved(this.caret)
-      for (const step of this.steps) step.at = moved(step.at)
+      if (update.docChanged && this.waiting) this.follow(update)
     }),
   ]
+
+  private follow({ startState, state, changes }: ViewUpdate) {
+    // A place that is the caret goes where the editor put the caret.
+    const moved = (at: EditorSelection) => at.eq(startState.selection) ? state.selection : at.map(changes, 1)
+    const steps: typeof this.steps = []
+    for (let index = 0; index < this.steps.length; index += 1) {
+      const step = this.steps[index]
+      const at = step.at && moved(step.at)
+      if (!step.at || !at || !this.holding || at.ranges.length !== step.at.ranges.length) { steps.push({ ...step, at }); continue }
+      // The join changed the selected text: what was typed over it must not remove what nobody here has seen. It goes behind it.
+      let changed = false
+      const ranges = at.ranges.map((range, part) => {
+        const before = step.at!.ranges[part]
+        if (startState.sliceDoc(before.from, before.to) === state.sliceDoc(range.from, range.to)) return range
+        changed = true
+        return EditorSelection.cursor(range.to)
+      })
+      steps.push({ ...step, at: changed ? EditorSelection.create(ranges, at.mainIndex) : at })
+      const next = this.steps[index + 1]?.event?.key
+      if (changed && (next === 'Backspace' || next === 'Delete')) index += 1
+    }
+    this.steps = steps
+    this.caret = this.caret && moved(this.caret)
+  }
 
   /** Text for the note while it is locked (keys held during a switch from another note too). */
   hold(view: EditorView, text: string) {
     this.noteCaret(view)
-    this.steps.push({ at: null, text })
+    const last = this.steps[this.steps.length - 1]
+    if (last?.text !== undefined) last.text += text
+    else this.steps.push({ at: null, text })
   }
 
   /** A caret that is not where the last waiting key left it is a step of its own. */
@@ -59,6 +89,22 @@ export class HeldTyping {
     if (this.waiting && this.caret?.eq(now)) return
     this.caret = now
     this.steps.push({ at: now })
+  }
+
+  /**
+   * This person may not write the note (any more): what waited, typed into a copy of its text. Neither the editor nor the
+   * session sees it. Null when nothing waited or it changes nothing.
+   */
+  setAside(view: EditorView): string | null {
+    this.holding = false
+    if (!this.waiting) return null
+    this.noteCaret(view)
+    const before = view.state.doc.toString()
+    const copy = new EditorView({ state: EditorState.create({ doc: view.state.doc, selection: view.state.selection, extensions: [EditorState.allowMultipleSelections.of(true), this.extension, keymap.of(standardKeymap)] }) })
+    this.finish(copy)
+    const text = copy.state.doc.toString()
+    copy.destroy()
+    return text === before ? null : text
   }
 
   /** The note can be edited again: types what waited, once. */

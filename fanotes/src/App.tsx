@@ -2713,10 +2713,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const openNoteUntracked = useCallback(async (path: string): Promise<boolean> => {
     if (activePathRef.current && activePathRef.current !== path) {
       // Book the last keystrokes under the note that is leaving before its editor unmounts.
-      editorRef.current?.flushChanges()
+      editorRef.current?.settleHeldTyping()
       // Activating the split note swaps the panes. Its buffer has to land first,
       // or the new main editor opens the copy from before those keystrokes.
-      if (splitPathRef.current === path) splitEditorRef.current?.flushChanges()
+      if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
       if (!await flushDocumentLayers()) return false
     }
     if (isHtmlFilePath(path)) {
@@ -3548,11 +3548,27 @@ export default function App({ startupBootstrap }: AppProps) {
     return window.fanotes.convertFamdNotes()
   }, [])
 
+  /** Copies of typed text that could not go into a shared note, still being written (true: kept). */
+  const asideCopiesRef = useRef(new Set<Promise<boolean>>())
+  const keepTypedAside = useCallback((text: string, path: string) => {
+    const copying: Promise<boolean> = userShares.keepDivergedCopy(path, text).then((copy) => {
+      if (!copy) throw new Error('no copy')
+      toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info')
+      return true
+    }).catch(() => {
+      toast('Deine Änderungen aus der Zeit ohne Verbindung konnten nicht gesichert werden.', 'error')
+      return false
+    }).finally(() => { asideCopiesRef.current.delete(copying) })
+    asideCopiesRef.current.add(copying)
+  }, [toast])
+
   const flushPendingWrites = useCallback(async (options?: { keepHeld?: boolean }): Promise<boolean> => {
-    editorRef.current?.flushChanges()
-    splitEditorRef.current?.flushChanges()
+    editorRef.current?.settleHeldTyping()
+    splitEditorRef.current?.settleHeldTyping()
     saveTimers.current.forEach((timer) => window.clearTimeout(timer))
     saveTimers.current.clear()
+    // What a reader typed while the note was being joined becomes a copy: it is on the disk before anything closes.
+    if ((await Promise.all(asideCopiesRef.current)).includes(false)) return false
     // Paused tabs (their file was deleted or edited outside FaNotes) are not written. Whoever closes the
     // app or the vault gets their unsaved text kept as conflict copies instead, so that neither side is lost.
     if (!options?.keepHeld) {
@@ -3602,8 +3618,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const flushPendingEntry = useCallback(async (entryPath: string): Promise<boolean> => {
     const belongsToEntry = (candidate: string) => candidate === entryPath || candidate.startsWith(`${entryPath}/`)
-    if (activePathRef.current && belongsToEntry(activePathRef.current)) editorRef.current?.flushChanges()
-    if (splitPathRef.current && belongsToEntry(splitPathRef.current)) splitEditorRef.current?.flushChanges()
+    if (activePathRef.current && belongsToEntry(activePathRef.current)) editorRef.current?.settleHeldTyping()
+    if (splitPathRef.current && belongsToEntry(splitPathRef.current)) splitEditorRef.current?.settleHeldTyping()
     ;[...saveTimers.current.entries()].forEach(([path, timer]) => {
       if (!belongsToEntry(path)) return
       window.clearTimeout(timer)
@@ -3688,7 +3704,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!moved) break
       path = `${moved[1].to}${path.slice(moved[0].length)}`
     }
-    if (path !== rawPath && !tabsRef.current.some((tab) => tab.path === path)) return
+    // Nothing to book it under: the tab is closed, or another vault is open and may have a note of the same name.
+    // (tabsRef follows a render later, so a note that was just opened counts too.)
+    if (!tabsRef.current.some((tab) => tab.path === path) && (path !== rawPath || (path !== activePathRef.current && path !== splitPathRef.current))) return
     if ([...mutatingEntryPathsRef.current].some((entry) => path === entry || path.startsWith(`${entry}/`))) return
     const session = pageStatsRef.current.get(path)
     if (session) pageStatsRef.current.set(path, touchPageModified(session, now))
@@ -3750,8 +3768,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // The stay on the page is written with the note even when nothing was typed.
       statsNeedWrite = pageStatsNeedPersist(idle, PAGE_STATS_MIN_DWELL_DELTA_MS)
     }
-    if (activePathRef.current === path) editorRef.current?.flushChanges()
-    if (splitPathRef.current === path) splitEditorRef.current?.flushChanges()
+    if (activePathRef.current === path) editorRef.current?.settleHeldTyping()
+    if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
     if (activePathRef.current === path && !await flushDocumentLayers()) return
     // A paused tab is not written. Its unsaved text is kept as a conflict copy before the tab goes.
     const held = Boolean(tabHoldsRef.current[path])
@@ -3778,6 +3796,11 @@ export default function App({ startupBootstrap }: AppProps) {
       const next = tabsRef.current.find((tab) => tab.path === successor.active)
       if (next) await prepareDocumentOpen(next.path, next.content)
     }
+    // Typed while the tab was being saved: it stays open, like after any newer edit.
+    const savedPending = pendingWrites.current.get(path)
+    if (activePathRef.current === path) editorRef.current?.settleHeldTyping()
+    if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
+    if (!held && pendingWrites.current.get(path) !== savedPending) return
     // A note with a window of its own goes on there: it only leaves the tab bar.
     const goesOn = !held && Boolean(tabsRef.current.find((tab) => tab.path === path)?.popout)
     if (!goesOn) closedTabsRef.current = rememberClosedTab(closedTabsRef.current, path)
@@ -5939,9 +5962,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     const active = activePathRef.current
     const split = splitPathRef.current
-    if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.flushChanges()
+    if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.settleHeldTyping()
     if (active && (active === path || active.startsWith(`${path}/`))) {
-      editorRef.current?.flushChanges()
+      editorRef.current?.settleHeldTyping()
       if (!await flushDocumentLayers()) {
         toast('Umbenennen abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
         return
@@ -6062,9 +6085,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     const active = activePathRef.current
     const split = splitPathRef.current
-    if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.flushChanges()
+    if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.settleHeldTyping()
     if (active && (active === path || active.startsWith(`${path}/`))) {
-      editorRef.current?.flushChanges()
+      editorRef.current?.settleHeldTyping()
       if (!await flushDocumentLayers()) {
         toast('Verschieben abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
         return
@@ -7193,6 +7216,10 @@ export default function App({ startupBootstrap }: AppProps) {
       settingsPersistedRevisionRef.current = selectedSettingsRevision
       settingsRef.current = selectedSettings
       setSettings(selectedSettings)
+      // At once: the editor that goes away with this render must not book anything in the new vault.
+      tabsRef.current = []
+      activePathRef.current = null
+      splitPathRef.current = null
       setTabs([])
       setActivePath(null)
       setSplitPath(null)
@@ -7505,8 +7532,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const guard = (event: BeforeUnloadEvent) => {
       flushPaperViewMemory()
-      editorRef.current?.flushChanges()
-      splitEditorRef.current?.flushChanges()
+      editorRef.current?.settleHeldTyping()
+      splitEditorRef.current?.settleHeldTyping()
       // A text box is unsaved while it waits for its debounce and while a write is still running.
       const boxesUnsaved = rescueBoxes()
       const unsaved = pendingWrites.current.size > 0 || drawingDirtyRef.current || worksheetDirtyIdsRef.current.size > 0 || boxesUnsaved
@@ -10621,7 +10648,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={live.joining && !activeEntryMutating && !activeHeld && !(drawingOpen && focusedPane === 'main')} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={(text, asidePath) => { void userShares.keepDivergedCopy(asidePath, text).then((copy) => { if (copy) toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info') }).catch(() => toast('Deine Änderungen aus der Zeit ohne Verbindung konnten nicht gesichert werden.', 'error')) }} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={noteInsert.historyStep} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={live.joining && !activeEntryMutating && !activeHeld && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={noteInsert.historyStep} />
                     </SafeBoundary>
                   </div>
                   )}

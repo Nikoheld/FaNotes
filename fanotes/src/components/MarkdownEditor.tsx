@@ -239,6 +239,8 @@ export type MarkdownEditorProps = {
   liveNote?: import('../lib/collab/liveNotes').LiveNote | null
   /** The shared note is being joined (it is `readOnly` meanwhile): the editor keeps focus and caret, and what is typed goes in after the join. */
   joining?: boolean
+  /** False when this person may only read the shared note. */
+  mayWrite?: boolean
   /** Text typed while the note was being joined that this person may not add to the shared text: keep it as a copy. */
   onLiveTypedAside?: (text: string, path: string) => void
   /** Vault path of the note: relative image paths resolve against its folder. */
@@ -299,6 +301,8 @@ export type MarkdownEditorHandle = {
   format: (action: MarkdownFormatAction) => boolean
   focus: () => void
   flushChanges: () => void
+  /** For leaving, saving or closing the note: ends the wait of keys typed while it is being joined, then `flushChanges`. */
+  settleHeldTyping: () => void
   revealLine: (line: number) => boolean
   /** `revealLine`, and pans the paper so the line is near the top (a followed heading link). */
   showLine: (line: number) => boolean
@@ -2016,6 +2020,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   foldKey,
   liveNote = null,
   joining = false,
+  mayWrite = true,
   onLiveTypedAside,
   notePath = '',
   onOpenLink,
@@ -2048,6 +2053,25 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const heldTyping = useMemo(() => new HeldTyping(), [])
   // Before the editor mounts: keys held during a note switch arrive with the mount.
   useLayoutEffect(() => { if (joining) heldTyping.holding = true }, [heldTyping, joining])
+  /** Types what waited into the note, or keeps it as a copy when this person may only read it. Also works while the note is locked. */
+  const settleHeldTypingRef = useRef(() => {})
+  settleHeldTypingRef.current = () => {
+    const view = viewRef.current
+    if (!mayWrite) heldTyping.holding = false
+    if (!view || !heldTyping.waiting) return
+    if (!mayWrite) {
+      const aside = heldTyping.setAside(view)
+      if (aside !== null) onLiveTypedAside?.(aside, liveNote?.path ?? notePath)
+      return
+    }
+    // The join goes on: it reads the text late and merges what was typed meanwhile (mergeLateTyping).
+    const locked = view.state.readOnly
+    // Only the lock of the text: the element stays as it is, or the focus would go.
+    if (locked) view.dispatch({ effects: compartments.editable.reconfigure(editableExtension.slice(1)) })
+    heldTyping.finish(view)
+    if (locked) view.dispatch({ effects: compartments.editable.reconfigure(editableExtension) })
+    heldTyping.holding = joining
+  }
   // Not editable, but it can have the focus while the note is being joined. An editable note has the tabindex too: taking it
   // away at the end of the join would drop the focus.
   const editableExtension = [
@@ -2092,6 +2116,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     },
     focus: () => viewRef.current?.focus(),
     flushChanges: () => {
+      const view = viewRef.current
+      if (view) flushTableEdits(view)
+      changeSchedulerRef.current?.flush()
+    },
+    settleHeldTyping: () => {
+      settleHeldTypingRef.current()
       const view = viewRef.current
       if (view) flushTableEdits(view)
       changeSchedulerRef.current?.flush()
@@ -2552,10 +2582,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       persistCaret()
       if (foldTimer !== null) { window.clearTimeout(foldTimer); persistFolds() }
       // Left before the join was done: what waited is an edit of this note like one made without a connection.
-      if (heldTyping.waiting) {
-        view.dispatch({ effects: compartments.editable.reconfigure([]) })
-        heldTyping.finish(view)
-      }
+      settleHeldTypingRef.current()
       changeScheduler.flush()
       changeSchedulerRef.current = null
       viewRef.current = null
@@ -2657,7 +2684,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const boundNoteRef = useRef<typeof liveNote>(null)
   const finishHeldTypingRef = useRef(() => {})
   finishHeldTypingRef.current = () => {
-    if (viewRef.current && !joining && !readOnly && boundNoteRef.current === liveNote) heldTyping.finish(viewRef.current)
+    if (!viewRef.current || joining) return
+    if (!mayWrite) settleHeldTypingRef.current()
+    else if (!readOnly && boundNoteRef.current === liveNote) heldTyping.finish(viewRef.current)
   }
 
   const onLiveTypedAsideRef = useRef(onLiveTypedAside)
@@ -2688,6 +2717,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       view.dispatch({ effects: [compartments.history.reconfigure([]), compartments.live.reconfigure(liveEditorExtension(liveNote))] })
       boundNoteRef.current = liveNote
       finishHeldTypingRef.current()
+    }).catch((error: unknown) => {
+      // The note is an ordinary one then: what waited must not wait for ever.
+      console.warn('[live] could not bind the editor', error)
+      if (cancelled) return
+      boundNoteRef.current = liveNote
+      finishHeldTypingRef.current()
     })
     return () => {
       cancelled = true
@@ -2698,7 +2733,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     }
   }, [compartments, liveNote])
 
-  useEffect(() => { finishHeldTypingRef.current() }, [joining, liveNote, readOnly])
+  useEffect(() => { finishHeldTypingRef.current() }, [joining, liveNote, mayWrite, readOnly])
 
   useEffect(() => {
     if (!autocorrectEnabled) return

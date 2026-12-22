@@ -10,6 +10,8 @@ export type LiveNoteState = {
   connecting: boolean
   /** `connecting`, and this person may write: what is typed now goes into the note after the join. */
   joining: boolean
+  /** False when this person may only read the shared note (also while it is being joined). */
+  mayWrite: boolean
   status: LiveStatus | 'plain'
   people: readonly LivePerson[]
   /** 'link': an editable link share (text only; handwriting stays on the share's own merge). */
@@ -135,5 +137,5 @@ export function useLiveNote(path: string | null, onDiverged?: (copyPath: string)
     () => (note ? note.status : 'plain'),
   )
   const connecting = Boolean(key) && !settled
-  return { note, connecting, joining: connecting && Boolean(info?.canWrite), status, people, kind: note ? (link ? 'link' : 'user') : null }
+  return { note, connecting, joining: connecting && Boolean(info?.canWrite), mayWrite: (info?.canWrite ?? true) && (note?.canWrite ?? true), status, people, kind: note ? (link ? 'link' : 'user') : null }
 }
