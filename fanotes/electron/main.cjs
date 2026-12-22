@@ -4240,6 +4240,7 @@ async function readSearchableNote(file) {
   let inkTranscript = ''
   let ownerInk = null
   let textFields = []
+  let partial = false
   if (file.kind !== 'pdf') {
     try {
       const raw = stripBom((await readRegularFileNoFollow(file.absolutePath, noteByteLimit(relativePath))).toString('utf8'))
@@ -4266,7 +4267,8 @@ async function readSearchableNote(file) {
         inkTranscript = ink.searchTranscript.slice(0, 500_000)
       }
     } catch {
-      // Companion search is optional.
+      // Busy or damaged: the text alone is searched, and the index keeps what it knew of the rest.
+      partial = true
     }
   }
   // Drawings a note embeds, by marker and by its own ink id (the first note that names one owns it).
@@ -4280,7 +4282,7 @@ async function readSearchableNote(file) {
     const ocrText = await readPdfOcrTranscript(relativePath, file.info)
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, ownerIds, textFields }
+  return { content, inkTranscript, ownerIds, textFields, ...(partial ? { partial } : {}) }
 }
 
 async function readPdfOcrTranscript(relativePath, info) {

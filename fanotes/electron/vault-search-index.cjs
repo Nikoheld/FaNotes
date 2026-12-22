@@ -35,12 +35,14 @@
  *   listFiles()            -> [{ relativePath, absolutePath, info: { size, mtimeMs }, kind: 'markdown' | 'pdf' | 'stat-only' }]
  *                             ('stat-only' entries are never indexed; they only feed companion fingerprints)
  *   readNote(file)         -> { content, inkTranscript, ownerIds[], textFields?: [{ id, text }] } | null   (null = unreadable, skipped)
+ *                             `partial: true`: the note's companion could not be read now, so its handwriting and text boxes are missing
  *   listPdfSidecars()      -> Map<relativePath, fingerprint string>            (OCR sidecar state per PDF)
  *   companionPath(rel)     -> relative path of the companion `.famd` or null
  *   isShadowedFamd(rel, has) -> true when a `.famd` is only the companion of another listed note
  *   listDrawings()         -> [{ id, fingerprint }]
  *   readDrawing(id)        -> { title, dataRelativePath, transcript } | null
  *   titleOf(file)          -> display title of a note
+ *   rereadMs               (tests) time after which a note that could not be read completely is tried again
  */
 
 const fs = require('node:fs')
@@ -65,6 +67,8 @@ const READ_CONCURRENCY = 8
 /** Background revalidation when nothing marked the index dirty (a missed watcher event must not live forever). */
 const REVALIDATE_MS = 8000
 const SAVE_DELAY_MS = 4000
+/** A note that could not be read completely is tried again by the first refresh after this time. */
+const REREAD_MS = 60_000
 /** Source texts kept for excerpt building (characters); the shown hits of consecutive keystrokes overlap. */
 const SOURCE_CACHE_CHARS = 3_000_000
 const NO_OWNERS = Object.freeze([])
@@ -151,14 +155,16 @@ const createVaultSearchIndex = (deps) => {
       return cached.value
     }
     let value = null
+    let partial = false
     if (record.kind === 'note') {
       const read = await deps.readNote(record.file)
+      partial = Boolean(read?.partial)
       if (read) value = { content: read.content ?? '', transcript: read.inkTranscript ?? '', boxes: read.textFields ?? [] }
     } else {
       const read = await deps.readDrawing(record.id)
       if (read) value = { transcript: read.transcript ?? '', title: read.title }
     }
-    if (value) rememberSource(record, value)
+    if (value && !partial) rememberSource(record, value)
     return value
   }
 
@@ -171,13 +177,33 @@ const createVaultSearchIndex = (deps) => {
   const noteRecord = (file, fingerprint, read) => {
     const base = { key: `note:${file.relativePath}`, kind: 'note', relativePath: file.relativePath, fingerprint }
     if (!read) return { ...base, skip: true }
-    const text = lower(`${file.relativePath}\n${read.content ?? ''}\n${readableTranscript(read.inkTranscript ?? '')}${(read.textFields ?? []).map((box) => `\n${box.text}`).join('')}`)
+    const own = Buffer.from(lower(`${file.relativePath}\n${read.content ?? ''}\n`), 'utf8')
+    const companion = Buffer.from(lower(`${readableTranscript(read.inkTranscript ?? '')}${(read.textFields ?? []).map((box) => `\n${box.text}`).join('')}`), 'utf8')
     return {
       ...base,
       title: deps.titleOf(file),
       file: { relativePath: file.relativePath, absolutePath: file.absolutePath, kind: file.kind, info: { size: file.info.size, mtimeMs: file.info.mtimeMs } },
       ownerIds: read.ownerIds?.length ? read.ownerIds : NO_OWNERS,
-      buffer: Buffer.from(text, 'utf8'),
+      // `own`: where the text of the note ends and that of its companion begins. (The text of a PDF note is from both.)
+      ...(file.kind === 'pdf' ? {} : { own: own.length }),
+      buffer: Buffer.concat([own, companion]),
+    }
+  }
+
+  /** The record of a changed note. What cannot be read now (a busy file, a busy companion) stays as it was known, and is read again later. */
+  const refreshedRecord = (file, fingerprint, read, known) => {
+    const next = noteRecord(file, fingerprint, read)
+    if (read && !read.partial) return next
+    const retryAt = Date.now() + (deps.rereadMs ?? REREAD_MS)
+    if (!known?.buffer) return read ? { ...next, retryAt } : next
+    if (!read) return { ...known, fingerprint, retryAt }
+    return {
+      ...next,
+      ...(known.old ? { old: true } : {}),
+      ownerIds: [...new Set([...next.ownerIds, ...known.ownerIds])],
+      own: next.buffer.length,
+      buffer: Buffer.concat([next.buffer, known.buffer.subarray(known.own ?? 0)]),
+      retryAt,
     }
   }
 
@@ -222,7 +248,7 @@ const createVaultSearchIndex = (deps) => {
         : `${stat(file)}|${companion ? stat(byPath.get(companion)) : '-'}`
       const key = `note:${file.relativePath}`
       const known = records.get(key)
-      if (known && known.fingerprint === fingerprint) {
+      if (known && known.fingerprint === fingerprint && !(known.retryAt <= Date.now())) {
         next.set(key, known)
         nextOrder.push(known)
         continue
@@ -231,7 +257,7 @@ const createVaultSearchIndex = (deps) => {
       next.set(key, slot)
       nextOrder.push(slot)
       change[known ? 'changed' : 'added'].push(key)
-      jobs.push(async () => { indexReads += 1; Object.assign(slot, noteRecord(file, fingerprint, await deps.readNote(file))) })
+      jobs.push(async () => { indexReads += 1; Object.assign(slot, refreshedRecord(file, fingerprint, await deps.readNote(file), known)) })
     }
     const drawingSlots = []
     for (const entry of drawings) {
@@ -366,11 +392,12 @@ const createVaultSearchIndex = (deps) => {
       let read = null
       try { read = await deps.readNote(record.file) } catch { /* handled below */ }
       indexReads += 1
-      // Not readable now: it keeps what it had, and the next start tries again.
-      if (read) {
+      // Not (completely) readable now: it keeps what it had, and the next start tries again.
+      if (read && !read.partial) {
         const next = noteRecord(record.file, record.fingerprint, read)
         const changed = !next.buffer.equals(record.buffer)
         delete record.old
+        delete record.retryAt
         Object.assign(record, next)
         done += 1
         if (changed) emit({ added: [], changed: [record.key], removed: [] })

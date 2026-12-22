@@ -168,7 +168,60 @@ const run = async () => {
   assert.equal((await retried.search('beschleunigung')).length, 1, 'read at the next start')
   assert.equal(retried.stats().indexReads, 1, 'only that one')
   retried.dispose()
+  // Only its companion cannot be read during that pass (`partial`): the handwriting the old index had stays findable, and the next start reads it.
+  const inkLines = lines.slice(1).map((line) => { const record = JSON.parse(line); return record.relativePath === 'c/Notiz 7.md' ? JSON.stringify({ ...record, own: undefined, text: `${record.text}\nhandschriftwort` }) : line })
+  fs.writeFileSync(oldPath, require('node:zlib').gzipSync(`${[JSON.stringify({ ...JSON.parse(lines[0]), format: 'fanotes-vault-search-index-v1' }), ...inkLines].join('\n')}\n`))
+  const inkRead = async (file) => { const read = await oldDeps.readNote(file); return file.relativePath === 'c/Notiz 7.md' ? { ...read, inkTranscript: 'handschriftwort' } : read }
+  const half = createVaultSearchIndex({ ...oldDeps, readNote: async (file) => (file.relativePath === 'c/Notiz 7.md' ? { ...await inkRead(file), inkTranscript: '', textFields: [], partial: true } : oldDeps.readNote(file)) })
+  await half.whenReady()
+  for (let tries = 0; tries < 400 && half.stats().indexReads < notes; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal((await half.search('handschriftwort')).length, 1, 'handwriting stays findable while its companion cannot be read')
+  await half.flush()
+  half.dispose()
+  const whole = createVaultSearchIndex({ ...oldDeps, readNote: inkRead })
+  await whole.whenReady()
+  for (let tries = 0; tries < 200 && !(await whole.search('beschleunigung')).length; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal((await whole.search('beschleunigung')).length, 1, 'the next start reads the companion')
+  assert.equal((await whole.search('handschriftwort')).length, 1)
+  assert.equal(whole.stats().indexReads, 1, 'and only that note')
+  whole.dispose()
   fs.rmSync(oldPath, { force: true })
+
+  // The same in an ordinary refresh: a note changed while its companion is busy.
+  let companion = 'free'
+  const busyRead = async (file) => {
+    const read = await deps('c/Notiz 9.md').readNote(file)
+    if (file.relativePath !== 'c/Notiz 9.md') return read
+    if (companion === 'gone') return null
+    return companion === 'busy' ? { ...read, textFields: [], partial: true } : { ...read, inkTranscript: 'handschriftwort' }
+  }
+  const busy = createVaultSearchIndex({ ...deps(), persistPath: null, readNote: busyRead, rereadMs: 300 })
+  assert.equal((await busy.search('handschriftwort')).length, 1)
+  companion = 'busy'
+  write('c/Notiz 9.md', 'Ganz anders, mit Zimtstern.\n', 1_700_000_300)
+  busy.markDirty()
+  for (const word of ['zimtstern', 'handschriftwort', 'beschleunigung']) assert.equal((await busy.search(word)).length, 1, `${word}: the new text and what was known of the companion`)
+  const afterBusy = busy.stats().indexReads
+  busy.markDirty()
+  await busy.search('zimtstern')
+  assert.equal(busy.stats().indexReads, afterBusy, 'not read again at once')
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  busy.markDirty()
+  assert.equal((await busy.search('handschriftwort'))[0]?.matches, 1, 'a second failure adds nothing twice')
+  assert.equal(busy.stats().indexReads, afterBusy + 1, 'read again later, once')
+  companion = 'gone'
+  write('c/Notiz 9.md', 'Zimtstern und Mandel.\n', 1_700_000_400)
+  busy.markDirty()
+  assert.equal((await busy.search('zimtstern')).length, 1, 'a note that is busy itself stays as it was')
+  companion = 'free'
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  busy.markDirty()
+  assert.equal((await busy.search('mandel')).length, 1, 'and is read later without another change')
+  const [found] = await busy.search('beschleunigung')
+  assert.equal(found?.textFieldId, 'tf-2', 'the hit names the box again')
+  busy.dispose()
+  write('c/Notiz 9.md', 'Notiz 9 mit Text über Ableitung und Grenzwert Lösung.\n')
 
   // A newer query with the same key replaces the older one.
   const slow = createVaultSearchIndex(deps())
