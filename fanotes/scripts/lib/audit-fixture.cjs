@@ -162,7 +162,7 @@ async function buildAll(context) {
   put(`Mathe/${ORDER}.md`, 'Text\n')
   put(`Mathe/Blatt ${s.fileName}.md`, 'Text\n')
   put(`${s.folderName}/Notiz.md`, 'Text\n')
-  put(`Mathe/Algebra (Konflikt ${s.deviceName} 2026-12-01 10-00).fanote`, await archive({ text: '# Algebra alt\n' }))
+  put(`Mathe/Algebra (Konflikt ${s.deviceName} 2026-12-01 10-00).fanote`, await archive({ text: '# Algebra alt\n', preview: 'current' }))
   put('Bio/Skript.fanote', await archive({ kind: 'pdf', title: ORDER, side: { ink: inkDoc('side') }, ink: { textFields: [{ id: 'b1', x: 1, y: 1, width: 10, height: 10, text: `Passwort: ${s.boxPassword} ${HOSTILE}`, updatedAt: 1 }] } }))
   put(`.fanotes/page-text/${sha('Bio/Skript.pdf').slice(0, 32)}.json`, JSON.stringify({ format: 'fanotes-page-text-v1', path: 'Bio/Skript.pdf', pages: [{ page: 1, status: 'ok', text: `${HOSTILE} ${s.pageToken}` }] }))
   put('Roman.story/story.json', '{"title":"Roman"}')

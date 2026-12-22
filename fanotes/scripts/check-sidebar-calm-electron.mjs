@@ -208,7 +208,8 @@ try {
     const stillListed = await page.locator(`.quick-access__note[title="${victim}"]`).count()
     const inTree = await page.locator(`.file-tree__row [data-path="${victim}"]`).count()
     reporter.ok('the held-back list keeps the deleted row where it is', stillListed === 1, `listed ${stillListed}, tree rows ${inTree}`)
-    await page.locator(`.quick-access__note[title="${victim}"]`).click()
+    reporter.ok('the deleted row is marked as deleted', await page.locator(`.quick-access__list li.is-deleted .quick-access__note[title="${victim}"][aria-disabled="true"]`).count() === 1)
+    await page.locator(`.quick-access__note[title="${victim}"]`).click({ force: true }) // aria-disabled: Playwright would wait for it to be enabled
     await sleep(1200)
     const gone = await page.locator(`.quick-access__note[title="${victim}"]`).count()
     const errors = await page.locator('.toast.error').count()

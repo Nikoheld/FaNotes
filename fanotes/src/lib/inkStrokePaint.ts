@@ -779,7 +779,8 @@ const knockOutCoveredMarker = (
     canvas = element
   }
   if (!canvas) return
-  const punch = canvas.getContext('2d')
+  // Named: which overload TypeScript takes for the two kinds of canvas together depends on the order it reads the files in.
+  const punch = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null
   if (!punch) return
   const image = punch.createImageData(w, h)
   const { mask, width, height, originX, originY } = guard

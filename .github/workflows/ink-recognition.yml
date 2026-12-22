@@ -24,9 +24,13 @@ on:
       - 'fanotes/scripts/check-ink-line-repair.mjs'
       - 'fanotes/scripts/check-handwriting-teach-browser.mjs'
       - 'fanotes/scripts/handwriting-teach-harness/**'
+      - 'fanotes/scripts/check-ink-line-ai.mjs'
+      - 'fanotes/scripts/check-conversion-ai-browser.mjs'
+      - 'fanotes/scripts/conversion-ai-harness/**'
+      - 'fanotes/src/components/ConversionAiLine.tsx'
+      - 'fanotes/src/lib/readingMerge.ts'
       - 'fanotes/src/components/HandwritingTeach.tsx'
       - 'src/components/DrawingCanvas.tsx'
-      - 'fanotes/src/lib/readingMerge.ts'
       - 'fanotes/src/recognitionHost/**'
       - 'fanotes/recognition.html'
       - 'fanotes/scripts/check-tablet-recognition-browser.mjs'
@@ -73,6 +77,8 @@ jobs:
       - name: Whole pages, also the ones nothing is tuned on
         run: npm run bench:recognition -- --check --out "$RUNNER_TEMP/desktop-bench.json"
       - run: node --experimental-strip-types scripts/check-ink-recognition.mjs
+      - name: The answer of the AI for one line is plain text and keeps corrected and taught words
+        run: npm run check:ink-line-ai
       - run: npm install --no-save --no-audit --no-fund playwright-core@1.65.0
       - name: Browser (the runner's Chrome)
         run: |
@@ -83,6 +89,8 @@ jobs:
         run: npm run check:tablet-recognition
       - name: The same pages as the tablet reads them, with the desktop's limits and text
         run: npm run check:tablet-recognition -- --bench --desktop "$RUNNER_TEMP/desktop-bench.json"
+      - name: One line goes to the AI only on a press, as one picture, and comes back as a suggestion
+        run: npm run check:conversion-ai-browser
       - uses: actions/upload-artifact@v4
         if: always()
         with:

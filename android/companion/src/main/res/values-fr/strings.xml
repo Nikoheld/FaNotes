@@ -845,6 +845,7 @@
     <string name="calendar_file_unreadable">Ton fichier de calendrier n\'a pas pu être lu. Il n\'a pas été modifié.</string>
     <string name="collapse">Replier</string>
     <string name="collapsed">Replié</string>
+    <string name="could_not_change_icon">Impossible de changer l\'icône. Réessaie.</string>
     <string name="could_not_create_note">Impossible de créer la note</string>
     <string name="could_not_delete_kanti">Impossible de supprimer les données Kanti+.</string>
     <string name="could_not_disconnect">Impossible de déconnecter l\'école.</string>

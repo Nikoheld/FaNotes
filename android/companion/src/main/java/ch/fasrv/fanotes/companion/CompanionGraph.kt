@@ -1426,7 +1426,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         pushLock.withLock { for (session in sessions().filter { it.connection.provider == SchoolProvider.SCHULNETZ }) session.uploadFcmToken(trimmed) }
     }
 
-    fun iconChoice(): String = prefs.getString("launcher-icon", "standard").orEmpty().ifBlank { "standard" }
+    /** The icon the launcher really shows: a saved choice whose switch never happened is corrected here. */
+    fun iconChoice(): String {
+        val saved = prefs.getString("launcher-icon", "standard").orEmpty().ifBlank { "standard" }
+        return LauncherIcons.shown(context, saved).also { if (it != saved) setIconChoice(it) }
+    }
 
     fun setIconChoice(id: String) {
         prefs.edit().putString("launcher-icon", id).apply()
@@ -2341,7 +2345,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 schulnetzLog.info("refresh skipped reason=start-page-refused lockHeld=true")
                 return null
             }
-            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store, lightLoader = browser::loadLight) }.onFailure { schulnetzLog.error(it) }.getOrNull()
             storeCaptures(bundle)
             notePagesRead(bundle)
             if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)
@@ -2362,7 +2366,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     return null
                 }
                 current = silent
-                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store, lightLoader = browser::loadLight) }.onFailure { schulnetzLog.error(it) }.getOrNull()
                 storeCaptures(bundle)
                 notePagesRead(bundle)
                 if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)

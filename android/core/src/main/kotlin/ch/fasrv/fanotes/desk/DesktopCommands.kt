@@ -123,6 +123,8 @@ fun applyDesktopCommand(before: DeskWork, rawId: String, extras: CommandExtras =
 private fun dispatch(work: DeskWork, id: String, extras: CommandExtras): DeskWork = when (id) {
     "new-note" -> addNote(work, parentOf(work.openPath), "Unbenannte Notiz", "# Unbenannte Notiz\n\n")
     "import-pdf-note" -> importPdf(work, extras)
+    // The dialog lists the notes; the open one is changed only when one is chosen.
+    "insert-note" -> work.copy(overlays = work.overlays + "insert-note", message = null)
     // Stories open in the writing screen (a WebView with the shared editor).
     "new-story" -> work.copy(destination = "writing", message = null)
     "import-story" -> work.copy(destination = "writing", overlays = work.overlays + "import-story", message = null)

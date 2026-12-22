@@ -1,6 +1,6 @@
 # The audit tools
 
-Read-only questions about an installed FaNotes: journal, figures, settings, sync record, conversions, updates and the vault. For finding faults, by a person or an agent. Nearly everything is read from the files, so it works with the app closed and while it runs. Five tools ask the running app.
+Read-only questions about an installed FaNotes: journal, figures, settings, sync record, conversions, updates and the vault. For finding faults, by a person or an agent. Nearly everything is read from the files, so it works with the app closed and while it runs. Six tools ask the running app.
 
 They answer only while the owner has switched the access on: [AUDIT.md](AUDIT.md). Otherwise every tool says `audit-off`; `help` and `status` work without it.
 
@@ -12,7 +12,7 @@ fanotes-audit <tool> [options] [--json]     fanotes-audit mcp     fanotes-audit 
 
 ## The running app
 
-Without it, or when it hangs, these five answer `app-not-running`. How they reach it: [AUDIT.md](AUDIT.md#the-connection-to-the-running-app).
+Without it, or when it hangs, these six answer `app-not-running`. How they reach it: [AUDIT.md](AUDIT.md#the-connection-to-the-running-app).
 
 | Tool | |
 |---|---|
@@ -20,6 +20,7 @@ Without it, or when it hangs, these five answer `app-not-running`. How they reac
 | `log_follow` | New entries of the journal as they come. One call waits up to 20 seconds; on the command line it goes on until it is ended, one entry per line, unless `--wait` is given |
 | `log_level` | `debug`: also every call between window and app, with its time and size, for 1 to 30 minutes. Ends by itself, at the latest with the access |
 | `check_sync` | Compares this device with the server's list, file by file: missing, older, newer, deleted there, held back, name that cannot be read; `full` also compares the names of all files. It has its own way through the list, and the sync state stays as it is, byte for byte (`check-audit-sync.mjs`). At most once a minute; until then the last answer comes again. Files the sync touched during the comparison are no differences: they are counted (`moved`) and the first 50 named (`movedFiles`). One that is there every time never comes to rest. While a sync runs (`during`) a difference can still be one that is just being settled |
+| `window_snapshot` | The main window. `tree`: its parts with role, place, state and the app's own words; with `text` also names and what the window shows of a note outside of its page (outline, text boxes, tags); of the page only its length. `picture`: a PNG as a file, only with `text` and only while nothing but notes is open ([AUDIT.md](AUDIT.md#the-picture-of-the-window)) |
 | `performance_trace` | What main process and main window spend their time on, for 5 to 60 seconds: the 25 functions that took most, and the delay of the main loop. No file is written. A window that does not answer within 3 seconds is left out. The whole profile: `--fanotes-profile` (`cpu-profile.cjs`); that one is the owner's and goes first, the tool answers `busy` or `stopped` then |
 
 ## Before and after, reports, old files
@@ -29,8 +30,9 @@ Without it, or when it hangs, these five answer `app-not-running`. How they reac
 | `snapshot_save` | Keeps how vault and settings are now: one file ([AUDIT.md](AUDIT.md#files-the-tools-leave)). Needs the journal's key, or the pseudonyms would be others next time |
 | `compare` | From a snapshot (`from`, default the newest) to now or to another one (`to`): notes `damaged`, `gone`, `changed`, `converted`, `moved`, `new`; settings; version; speed in the week before each. `moved`: the same content under another name; of equal notes nobody can say which became which, so they are paired one after the other and only the surplus is `gone` or `new`. A note that was renamed and then edited is one `gone` and one `new` (`hint`). A vault without any note is an error, not a list of `gone`: its drive may be missing. `not-seen` instead of `gone` while a part of the vault cannot be seen. The content of an archive is the checksum it states; every byte: `check_integrity` |
 | `report_export` | One file with the answers of 15 tools, one line of JSON each |
+| `render_note` | The pages of a note as the app drew them, a PDF as a file. Only with `text`. Not when the note was changed since (`not-found`: the owner opens it and lets the app save it), and not while something in the note would be blanked elsewhere |
 | `backups` | Histories, old files of conversions and imports, unsaved work, what the sync removed, the undo of deleting: how much, how old, what is missing. `verify` compares every old file with the checksum written down for it. Of histories there are only sizes |
-| `check_import` | What the importer would do with each note in the old format, and why. It does not ask the importer, whose look at the vault already tidies up; `old-files.test.cjs` runs the importer afterwards and compares. `kept-beside`: the importer makes a conflict copy. With names like `Note (2)` or `X.md` beside `X.markdown` the forecast can be wrong. What only the app knows (shares, open notes, the limit of the server) stands under `notChecked` |
+| `check_import` | What the importer would do with each note in the old format, and why. It does not ask the importer, whose look at the vault already tidies up; `old-files.test.cjs` runs the importer afterwards and compares. `kept-beside`: the importer makes a conflict copy. With names like `Note (2)` or `X.md` beside `X.markdown` the forecast can be wrong. `Note.md` beside `note.famd` (another spelling) becomes a note of its own, `note (Handschrift).fanote`, and the forecast does not say so. What only the app knows (shares, open notes, the limit of the server) stands under `notChecked` |
 
 ## Parts (`electron/audit/`)
 
@@ -47,7 +49,7 @@ Without it, or when it hangs, these five answer `app-not-running`. How they reac
 | `access-host.cjs`, `titles.cjs`, `tool-copy.cjs` | The app's side: question, end, titles; the copy for an AppImage |
 | `report-tools.cjs`, `kept.cjs` | Snapshot, comparison, report; the files they leave |
 | `old-files-tools.cjs` | Backups and the forecast of an import |
-| `live-tools.cjs`, `live-client.cjs` | The five tools that ask the running app, and how they ask |
+| `live-tools.cjs`, `live-client.cjs` | The six tools that ask the running app, and how they ask |
 | `live.cjs`, `live-host.cjs`, `live-answers.cjs`, `live-wire.cjs` | The app's side: listens while the access is on, answers; the handshake both sides share |
 | `rules.bundle.cjs` | The app's own rules for links and names. Generated: `node scripts/build-audit-rules.mjs` |
 
