@@ -96,6 +96,9 @@ class DocumentTree(private val source: DocumentSource, private val rootId: Strin
     /** The provider's document id of a file, or null when it is missing. */
     fun documentIdOf(path: String): String? = find(path)?.takeIf { it.file }?.id
 
+    /** The document id of a listed file: the listing's handle, without a path lookup. */
+    fun documentIdOf(entry: VaultEntry): String? = if (entry.directory) null else entry.handle ?: documentIdOf(entry.path)
+
     fun readHead(path: String, maxBytes: Int): VaultHead? {
         val child = find(path)?.takeIf { it.file } ?: return null
         return source.open(child.id)?.use { readHeadFrom(it, maxBytes, child.size) }

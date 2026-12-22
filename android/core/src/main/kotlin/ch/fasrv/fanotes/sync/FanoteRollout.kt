@@ -21,6 +21,19 @@ fun FanoteRolloutStatus?.retrySoon(): Boolean = when (this) {
     else -> false
 }
 
+/** [FanoteRolloutStatus.Stopped.reason] of a conversion that cannot start: the list of old note names cannot be read. */
+const val FANOTE_ALIAS_LIST_UNREADABLE = "aliases-unreadable"
+
+/** What a status line has to say about a conversion that ran: not every ended run converted everything. */
+enum class FanoteRunOutcome { DONE, FAILED_NOTES, UNFINISHED, LIST_UNREADABLE }
+
+fun fanoteRunOutcome(report: MigrationReport): FanoteRunOutcome = when {
+    report.aliasListUnreadable -> FanoteRunOutcome.LIST_UNREADABLE
+    report.failed.isNotEmpty() -> FanoteRunOutcome.FAILED_NOTES
+    !report.finished -> FanoteRunOutcome.UNFINISHED
+    else -> FanoteRunOutcome.DONE
+}
+
 /** What the conversion of this device's vault is doing (shown in the settings). */
 sealed class FanoteRolloutStatus {
     /** The `.fanote` flag of this device is off: nothing is converted. */
@@ -163,6 +176,7 @@ class FanoteRollout(
                 when {
                     lostFlag.get() -> "lease-lost"
                     report.skipped > 0 -> FANOTE_NOTES_OPEN
+                    report.aliasListUnreadable -> FANOTE_ALIAS_LIST_UNREADABLE
                     else -> "unfinished"
                 },
             )

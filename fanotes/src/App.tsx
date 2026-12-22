@@ -1207,7 +1207,7 @@ export default function App({ startupBootstrap }: AppProps) {
       },
     })
     void fanoteMigration.maybeStart()
-  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
+  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultId, bootstrap?.vaultPath, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
   // Whether new notes may be archives follows the account's state (another device converts or converts back): asked
   // again after sync cycles, at most once a minute.
   useEffect(() => { void fanoteMigration.updateNotePolicy() }, [syncState.lastSyncAt])
@@ -2448,8 +2448,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
-      // Old-format files copied into the vault by hand are imported like those a sync brings.
-      fanoteMigration.noteApplied({ written: change.added })
+      // The boolean hint covers physical additions hidden by the UI tree without naming internal paths.
+      // Existing-file changes and ordinary autosaves never set it; a first creation can set it once.
+      fanoteMigration.noteApplied({ written: change.added, importHint: change.importHint })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
       if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
@@ -3334,10 +3335,11 @@ export default function App({ startupBootstrap }: AppProps) {
           ink: historyInk,
         }, famdEncodingForSave(nextContent))
       }
+      const statisticsOnly = Boolean(options?.quiet && options.untyped && !historyInk)
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect ? { expect } : undefined)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined)
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
@@ -3406,7 +3408,8 @@ export default function App({ startupBootstrap }: AppProps) {
           pending: () => pendingWrites.current.get(path),
           held: () => Boolean(tabHoldsRef.current[path]),
           othersPending: () => [...pendingWrites.current.keys()].some((other) => other !== path && !tabHoldsRef.current[other]),
-          save: (latest) => saveContentUntracked(path, latest, { ...options, retry: (options?.retry ?? 0) + 1 }),
+          // With what was typed or merged in meanwhile it is an edit, no longer a save of the statistics.
+          save: (latest) => saveContentUntracked(path, latest, { ...options, untyped: options?.untyped && latest === content, retry: (options?.retry ?? 0) + 1 }),
           setState: setSaveState,
         })
       }

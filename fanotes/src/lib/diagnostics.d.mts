@@ -26,6 +26,7 @@ export const DIAGNOSTICS_MAX_LOGS: number
 export const DIAGNOSTICS_MAX_COUNTERS: number
 export const DIAGNOSTICS_MAX_MESSAGE: number
 export const DIAGNOSTICS_MAX_COMMENT: number
+export const DIAGNOSTICS_MAX_COMMENT_INPUT: number
 export const COUNTER_NAME: RegExp
 export const INSTALL_ID: RegExp
 export function scrubText(input: unknown, context?: DiagnosticsContext, max?: number): string
