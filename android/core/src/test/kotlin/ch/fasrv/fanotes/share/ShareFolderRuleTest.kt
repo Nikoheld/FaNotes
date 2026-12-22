@@ -67,6 +67,22 @@ class ShareFolderRuleTest {
     }
 
     @Test
+    fun belowHalfARememberedArchiveCountsOnlyAtItsOwnPlace() {
+        val names = listOf("a", "b", "c", "d", "e")
+        for (name in names) created["$name.fanote"] = name
+        val known = remembered(*names.map { "$it.fanote" }.toTypedArray())
+        val page = names.map { note("$it.fanote") }
+        // Another folder, with one private note that happens to carry one of the dates.
+        created["Tagebuch.fanote"] = "a"
+        val private = note("Tagebuch.fanote", "PRIVATE")
+        assertEquals(ShareFolderStep.ASK, answer(known, page, private).step)
+        assertEquals(ShareFolderStep.ASK, answer(known, page, private, after = 61 * minute).step)
+        // The one that stayed where it was goes on, edited or not.
+        val since = answer(known, page, note("a.fanote", "edited")).memory
+        assertEquals(ShareFolderStep.SEND, answer(since, page, note("a.fanote", "edited"), after = minute).step)
+    }
+
+    @Test
     fun belowHalfALooseNoteCountsAsNothingNewOnlyAsThePageShowsIt() {
         val known = remembered("a.md", "b.md")
         val page = listOf(note("a.md"), note("b.md"))

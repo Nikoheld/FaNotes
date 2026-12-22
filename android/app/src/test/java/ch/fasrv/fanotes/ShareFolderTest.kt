@@ -235,6 +235,18 @@ class ShareFolderTest {
         settle { record.notUpdated }
     }
 
+    @Test
+    fun onePrivateNoteWithOneOfTheDatesInTheFolderOfFiveNeverGoesOut() {
+        server.pages = true
+        sharedArchives("Eins", "Zwei", "Drei", "Vier", "Fuenf")
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        archive("Bio/Tagebuch.fanote", day(1), "PRIVATE\n")
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        later = 2 * 60 * 60_000
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        settle { record.notUpdated }
+    }
+
     /** The store the app really saves with tells the app's own share service. */
     @Test
     fun theAppsStoreTellsTheAppsShares() {

@@ -29,7 +29,7 @@ enum class ShareFolderStep { SEND, ASK, WAIT }
 /**
  * [memory]: what to remember; after [ShareFolderStep.ASK] only when the page agreed. The rest serves [answered]: [kept] is
  * the memory as it was, with since when notes are missing, and [remembered] the notes (path in the folder) that are a
- * remembered archive whose identity nothing else has.
+ * remembered archive at its remembered place.
  */
 data class ShareFolderVerdict(
     val step: ShareFolderStep,
@@ -118,7 +118,8 @@ fun judgeShareFolder(known: ShareFolderMemory, notes: List<String>, created: (St
     val since = if (known.lostAt > 0 && known.lostLeft <= left && known.lostAt <= now) known.lostAt to known.lostLeft else now to left
     val kept = known.copy(lostAt = since.first, lostLeft = since.second)
     if (if (archives > 0) left * 2 < before else left * 2 <= before) {
-        val remembered = places.values.filterTo(HashSet()) { noteAt(it) in alone }
+        // Only where they were: another folder can hold a note of one of these dates under a name of its own.
+        val remembered = places.filter { (place, path) -> noteAt(path).let { it.isNotEmpty() && "$place.$it" in known.held } }.values.toSet()
         return ShareFolderVerdict(ShareFolderStep.ASK, fresh, kept, remembered)
     }
     if (now - since.first >= SHARE_FOLDER_FORGETS_MS) return ShareFolderVerdict(ShareFolderStep.SEND, fresh)
