@@ -269,6 +269,7 @@
     "eval:ink-recognition": "node scripts/eval-ink-recognition.mjs",
     "bench:recognition": "node scripts/bench-recognition.mjs",
     "check:handwriting-teach-browser": "node scripts/check-handwriting-teach-browser.mjs",
+    "check:tablet-recognition": "node scripts/check-tablet-recognition-browser.mjs",
     "check:ink-line-ai": "node scripts/check-ink-line-ai.mjs",
     "check:conversion-ai-browser": "node scripts/check-conversion-ai-browser.mjs",
     "check:conversion-ai": "node scripts/check-conversion-ai-electron.mjs",
