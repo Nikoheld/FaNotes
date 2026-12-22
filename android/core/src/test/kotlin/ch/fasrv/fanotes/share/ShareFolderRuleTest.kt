@@ -36,11 +36,31 @@ class ShareFolderRuleTest {
         assertEquals(ShareFolderStep.SEND, judge(batch, "a.fanote", "b.fanote", "c.fanote").step)
         assertEquals(ShareFolderStep.ASK, judge(batch, "x.fanote", "y.fanote").step)
         created["d.fanote"] = "d"
-        val one = remembered("d.fanote")
+        created["e.fanote"] = "e"
+        val two = remembered("d.fanote", "e.fanote")
         created["u/d.fanote"] = "d"
         created["v/d.fanote"] = "d"
-        assertEquals(ShareFolderStep.SEND, judge(one, "u/d.fanote").step)
-        assertEquals(ShareFolderStep.ASK, judge(one, "u/d.fanote", "v/d.fanote").step)
+        created["u/e.fanote"] = "e"
+        assertEquals(ShareFolderStep.SEND, judge(two, "u/d.fanote", "u/e.fanote").step)
+        assertEquals(ShareFolderStep.ASK, judge(two, "u/d.fanote", "v/d.fanote").step)
+    }
+
+    /** One note with one of the dates, and nothing else of the folder: a date alone does not tell whose it is. */
+    @Test
+    fun aSingleDateAtAnotherPlaceDoesNotTellAFolderOfOneOrTwoNotes() {
+        for (names in listOf(listOf("a"), listOf("a", "b"))) {
+            for (name in names) created["$name.fanote"] = name
+            val known = remembered(*names.map { "$it.fanote" }.toTypedArray())
+            val page = names.map { note("$it.fanote") }
+            created["Privat.fanote"] = "a"
+            val private = note("Privat.fanote", "PRIVATE")
+            assertEquals(ShareFolderStep.ASK, answer(known, page, private).step)
+            assertEquals(ShareFolderStep.ASK, answer(known, page, private, after = 61 * minute).step)
+        }
+        // Beside one that stayed where it was, the other one may have moved.
+        val known = remembered("a.fanote", "b.fanote")
+        created["u/b.fanote"] = "b"
+        assertEquals(ShareFolderStep.SEND, judge(known, "a.fanote", "u/b.fanote").step)
     }
 
     private fun note(path: String, text: String = "Text $path") = ShareNote(path = "Bio/$path", title = path, content = "# $path\n$text")

@@ -251,6 +251,24 @@ class ShareFolderTest {
         settle { record.notUpdated }
     }
 
+    /** A folder of one or two notes: a single remembered date in another folder of the name is half of it at most. */
+    private fun aPrivateNoteWithTheOnlyDate(vararg names: String) {
+        server.pages = true
+        sharedArchives(*names)
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        archive("Bio/Tagebuch.fanote", day(1), "PRIVATE\n")
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        later = 2 * 60 * 60_000
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        settle { record.notUpdated && record.unrecognised }
+    }
+
+    @Test
+    fun onePrivateNoteWithTheDateOfTheOnlyNoteNeverGoesOut() = aPrivateNoteWithTheOnlyDate("Eins")
+
+    @Test
+    fun onePrivateNoteWithOneOfTheDatesInTheFolderOfTwoNeverGoesOut() = aPrivateNoteWithTheOnlyDate("Eins", "Zwei")
+
     private fun answer(ask: ((ShareResume) -> Unit) -> Unit): ShareResume {
         var result: ShareResume? = null
         ask { result = it }

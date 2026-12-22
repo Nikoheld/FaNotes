@@ -81,7 +81,8 @@ fun shareFolderNotes(entries: List<Pair<String, Boolean>>): List<String> {
  * Whether the folder that holds [notes] is the one [known] remembers. It is while more than half of the remembered
  * notes are there, or half when an archive is among them. An archive counts by its identity ([created]), wherever it
  * is in the folder, unless that is not its alone: converted, copied and unpacked notes can share it, and then it counts
- * at its own place only. A note in the old format has only its place, edits change everything else. When some are missing,
+ * at its own place only, and so does the only one that would be found. A note in the old format has only its place, edits
+ * change everything else. When some are missing,
  * nothing goes out for [SHARE_FOLDER_SETTLES_MS] and they still count for [SHARE_FOLDER_FORGETS_MS]: the memory is not
  * renewed by looking. Nothing remembered: the folder at the path is taken, as a note's own file is.
  */
@@ -111,7 +112,10 @@ fun judgeShareFolder(known: ShareFolderMemory, notes: List<String>, created: (St
     if (missing.isNotEmpty() && (archives + files) * 2 <= before) {
         val once = known.held.map { it.substringAfter('.', "") }.filter { it.isNotEmpty() }.once()
         alone += places.values.map(::noteAt).filter { it.isNotEmpty() }.once().intersect(once)
-        archives += missing.count { it in alone }
+        // A single date at another place, and nothing else of the folder: it can be another note's, so the page has to
+        // decide.
+        val found = missing.count { it in alone }
+        if (archives + files > 0 || found > 1) archives += found
     }
     val left = archives + files
     if (left >= before) return ShareFolderVerdict(ShareFolderStep.SEND, fresh)
