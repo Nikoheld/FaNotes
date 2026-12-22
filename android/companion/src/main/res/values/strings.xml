@@ -843,6 +843,7 @@
     <string name="calendar_file_unreadable">Your calendar file could not be read. It has been kept unchanged.</string>
     <string name="collapse">Collapse</string>
     <string name="collapsed">Collapsed</string>
+    <string name="could_not_change_icon">Could not change the icon. Please try again.</string>
     <string name="could_not_create_note">Could not create note</string>
     <string name="could_not_delete_kanti">Could not delete Kanti+ data.</string>
     <string name="could_not_disconnect">Could not disconnect school.</string>
