@@ -3448,7 +3448,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshOverlays() {
         val note = open.value
         viewModelScope.launch {
-            val links = ch.fasrv.fanotes.desk.parseNoteLinkMarks(note?.payload)
             val overlay = withContext(Dispatchers.IO) {
                 val boxes = mutableListOf<ch.fasrv.fanotes.desk.AnchoredBox>()
                 val marks = mutableListOf<ch.fasrv.fanotes.desk.AnchoredHighlight>()
@@ -3459,9 +3458,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 boxes to marks
             }
-            noteLinks.value = links
-            noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(note?.payload?.array("textFields"))
-            loadStudyAnnotations(note)
+            // The note as it is now: an edit, an undo or a redo may have come while the sheets were read.
+            val latest = if (open.value?.path == note?.path) open.value else note
+            noteLinks.value = ch.fasrv.fanotes.desk.parseNoteLinkMarks(latest?.payload)
+            noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(latest?.payload?.array("textFields"))
+            loadStudyAnnotations(latest)
             worksheetBoxes.value = overlay.first
             worksheetHighlights.value = overlay.second
         }

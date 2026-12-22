@@ -191,7 +191,7 @@ class PendingInsertsTest {
     fun aLostCopyOrAnUnreadableRecordTouchesNothing() {
         val path = "Chemie/Säuren.md"
         val (text) = torn(path)
-        records.listFiles()!!.first { it.name.endsWith(".1") }.writeText("neuer Te")
+        records.listFiles()!!.first { ".1-" in it.name }.writeText("neuer Te")
         assertEquals(Repaired.UNREADABLE, App().pending.repair(DirectoryVault(root.toPath())).values.single())
         assertTrue(text.contentEquals(File(root, path).readBytes()))
         File(records, "kaputt.json").writeText("{")
@@ -316,7 +316,8 @@ class PendingInsertsTest {
                     App().pending.repair(DirectoryVault(root.toPath()))
                     val now = note(path)
                     assertTrue(now == kept || "# Quelle" in now, "after $writes+$more:\n$now")
-                    if ("# Quelle" in now) assertWhole(path) else assertTrue(!now.endsWith(" 0"), now)
+                    // Whole, or no trace of it: never its ink without its text.
+                    if ("# Quelle" in now) assertWhole(path) else assertTrue(now.endsWith("\n0 0"), now)
                 }
             }
         }

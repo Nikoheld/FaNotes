@@ -144,7 +144,9 @@ class NoteInsertTest {
         assertEquals(result.placed, history.redoable(session.undoStamp))
         val (again, second) = withInsertedNoteAgain(text, payload, result.placed)
         assertEquals(result.markdown, again)
-        assertEquals(result.payload.array("textFields")!!.stringify(), second.array("textFields")!!.stringify())
+        // Only the stamp of the inserted box is new: it has to win over the delete the undo recorded.
+        fun unstamped(payload: JsonValue.Obj) = boxes(payload).map { box -> (box.deepCopy() as JsonValue.Obj).also { it.fields.remove("updatedAt") }.stringify() }
+        assertEquals(unstamped(result.payload), unstamped(second))
         assertEquals(result.document.strokes, session.document.strokes)
     }
 
@@ -241,7 +243,7 @@ class NoteInsertTest {
         assertEquals("story", problem { readInsertSource(NoteStore(io), io, "Roman.story", "Alt.md", emptyList()) })
     }
 
-    private val ownObjects = """{"textFields":[${box("feld", 0.4)}],"noteLinks":[{"id":"nl-own","page":1,"x":0.5,"y":0.5,"label":"Q"}],"annotations":[{"id":"an-own","kind":"stamp","page":1,"x":0.6,"y":0.6,"stamp":"event","size":24}]}"""
+    private val ownObjects = """{"textFields":[${box("feld", 0.4)}],"noteLinks":[{"id":"nl-own","sourcePath":"Ziel.md","targetPath":"Q.md","page":1,"x":0.5,"y":0.5,"label":"Q"}],"annotations":[{"id":"an-own","kind":"stamp","page":1,"x":0.6,"y":0.6,"stamp":"event","size":24}]}"""
 
     /** What the app does to the note's objects when the page grows (FaNotesViewModel.pageGrew). */
     private fun grown(payload: JsonValue.Obj, from: Sheet, to: Sheet): JsonValue.Obj {
@@ -298,7 +300,7 @@ class NoteInsertTest {
         fun at(x: Double, y: Double) = (x + to.originX) / to.width to y / to.height
         val moved = parseNoteTextFields(payload.array("textFields")).map { if (it.id == "feld") it.copy(x = at(100.0, 0.0).first, y = 200.0 / (to.width * it.aspect!!)) else it }
         payload.put("textFields", noteTextFieldsJson(moved))
-        payload.put("noteLinks", noteLinksJson(parseNoteLinkMarks(payload) + NoteLinkMark("nl-new", "", "", 1, at(300.0, 400.0).first, at(300.0, 400.0).second, "symbol", "neu")))
+        payload.put("noteLinks", noteLinksJson(parseNoteLinkMarks(payload) + NoteLinkMark("nl-new", "Ziel.md", "Q.md", at(300.0, 400.0).first, at(300.0, 400.0).second)))
         val marks = readStudyAnnotations(payload).map { if (it is StudyStamp) it.copy(x = at(500.0, 600.0).first, y = at(500.0, 600.0).second) else it }
         val before = places(writeStudyAnnotations(payload, marks), to)
         val (_, bare) = withoutInsertedNote(result.markdown, writeStudyAnnotations(payload, marks), placed, to)
@@ -316,9 +318,10 @@ class NoteInsertTest {
         val stored = parseNoteTextFields(bare.array("textFields"))
         val stones = parseNoteTextFieldTombstones(bare.array("textFieldTombstones"))
         assertEquals(result.placed.boxIds, stones.map { it.id }.toSet())
-        // A window that still shows the inserted box saves over the undone note.
-        val merged = noteTextFieldsForSave(stored, inserted, emptyList(), stored, stones, 3_000_000)
-        assertEquals(listOf("feld"), merged.fields.map { it.id })
+        // A window that still shows the inserted box, and never saw it on disk, saves over the undone note.
+        fun window(deleted: List<NoteTextFieldTombstone>) = noteTextFieldsForSave(emptyList(), inserted, emptyList(), stored, deleted, 3_000_000).fields.map { it.id }.toSet()
+        assertEquals(inserted.map { it.id }.toSet(), window(emptyList()), "without the record it would come back")
+        assertEquals(setOf("feld"), window(stones))
         // A redo is newer than that delete.
         val again = withInsertedNoteAgain("Ziel", bare, result.placed, now = 4_000_000).second
         val back = parseNoteTextFields(again.array("textFields")).single { it.id != "feld" }
