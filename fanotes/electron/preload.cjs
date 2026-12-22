@@ -286,6 +286,8 @@ const api = Object.freeze({
       status: () => invoke(CHANNELS.auditAccess, 'status'),
       ask: (minutes) => invoke(CHANNELS.auditAccess, 'ask', minutes),
       stop: () => invoke(CHANNELS.auditAccess, 'stop'),
+      openFiles: () => invoke(CHANNELS.auditAccess, 'open-files'),
+      clearFiles: () => invoke(CHANNELS.auditAccess, 'clear-files'),
       onChange: (callback) => {
         if (typeof callback !== 'function') return () => {}
         const listener = (_event, state) => callback(state)

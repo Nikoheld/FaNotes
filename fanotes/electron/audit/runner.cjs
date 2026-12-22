@@ -20,13 +20,16 @@ if (!isMainThread && workerData?.fanotesAudit === true) {
   parentPort.on('message', async ({ id, name, args, budgetMs, via, who }) => {
     let answer
     let logged = false
-    try { answer = await reader.run(name, args, { budgetMs, via, who, onLogged: () => { logged = true }, stopped: () => Atomics.load(stop, 0) === id }) } catch (error) { answer = failureOf(error) }
-    parentPort.postMessage({ id, answer, logged })
+    let file = null
+    try { answer = await reader.run(name, args, { budgetMs, via, who, onLogged: () => { logged = true }, onFile: (made) => { file = made }, stopped: () => Atomics.load(stop, 0) === id }) } catch (error) { answer = failureOf(error) }
+    parentPort.postMessage({ id, answer, logged, file })
   })
 }
 
 /** Answers of the running app, which has written the call into the access log itself. */
 const byApp = new WeakSet()
+/** What a tool wants to leave for later, by its answer (kept.cjs). */
+const files = new WeakMap()
 
 function createRunner({ userData, budgetMs = 25_000, graceMs = GRACE_MS, stopMs = STOP_MS }) {
   let worker = null
@@ -43,7 +46,7 @@ function createRunner({ userData, budgetMs = 25_000, graceMs = GRACE_MS, stopMs 
     // What a library prints would end up between the answers of MCP.
     own.stdout.resume()
     own.stderr.resume()
-    own.on('message', ({ id, answer, logged }) => { if (worker === own && running?.id === id) { own.unref(); if (logged) byApp.add(answer); end(answer) } })
+    own.on('message', ({ id, answer, logged, file }) => { if (worker === own && running?.id === id) { own.unref(); if (logged) byApp.add(answer); if (file) files.set(answer, file); end(answer) } })
     const lost = (error) => { if (worker !== own) return; worker = null; if (running) end(failure('failed', error?.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'The tool needed too much memory.' : undefined)) }
     own.on('error', lost)
     own.on('exit', () => lost())
@@ -105,4 +108,4 @@ function createLanes({ laneOf, budgets = {}, ...options }) {
   }
 }
 
-module.exports = { createLanes, createRunner, loggedByApp: (answer) => byApp.has(answer) }
+module.exports = { createLanes, createRunner, fileOf: (answer) => files.get(answer), loggedByApp: (answer) => byApp.has(answer) }

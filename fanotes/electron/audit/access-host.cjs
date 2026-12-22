@@ -14,6 +14,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createAccessLog } = require('./access-log.cjs')
+const { clearKept, listKept, tidyKept } = require('./kept.cjs')
 const { createPlaces } = require('./permission.cjs')
 const { auditFolder } = require('./pseudonyms.cjs')
 const { CHOICES, closeMark, createProfileInside, endOf, endSession, isOpen, markFile, newSession, openSession, readSession, sessionFile } = require('./session.cjs')
@@ -245,6 +246,7 @@ function createAccessHost(options) {
       watch()
       check()
       quiet(() => logOf().tidy())
+      quiet(() => tidyKept(userData(), { now: now() }))
       if (current) { connect(); tell() }
     },
     begin,
@@ -282,8 +284,13 @@ function createAccessHost(options) {
         ...state(), choices: [...CHOICES], blocked: why,
         // No command where there is no tool: the portable version, or an AppImage whose tool could not be copied.
         tool: portable || (appImage && !copy) ? null : { packaged, appImage, execPath, platform, entryPath: copy || path.join(__dirname, 'fanotes-audit.cjs') },
-        entries,
+        entries, files: listKept(userData()),
       }
+    },
+    /** What the tools left on this device (kept.cjs): the owner deletes it. Throws when a file is still there. */
+    async clearFiles() {
+      if (!clearKept(userData())) throw new Error('A file could not be deleted.')
+      return this.status()
     },
     /** The app ends. An access that quit() did not end goes on until its time is over: a start that fails can be looked into. */
     close() {

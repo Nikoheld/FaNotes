@@ -2,7 +2,7 @@ import { ScanEye } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { getUiLocale, translateUiText, uiFormat } from '../i18n'
 import { clockText } from '../lib/audit/accessBar'
-import type { AuditAccessEntry, AuditAccessStatus } from '../types'
+import type { AuditAccessEntry, AuditAccessStatus, AuditKeptFile } from '../types'
 import { launchOf, Snippet, stdioSnippets } from './McpSettingsSection'
 import './diagnostics.css'
 
@@ -43,6 +43,7 @@ const describe = (entry: AuditAccessEntry) => {
   const read = !entry.ok ? 'keine Antwort' : WITH_TEXT.has(entry.tool ?? '') ? 'mit Notiztext' : entry.names ? 'mit Namen' : 'ohne Namen'
   return [entry.tool, translateUiText(read), sizeText(entry.b ?? 0), (entry.n ?? 1) > 1 && `${entry.n?.toLocaleString(getUiLocale())}×`, entry.who && uiFormat('nennt sich {p1}', 'calls itself {p1}', { p1: entry.who })].filter(Boolean).join(' · ')
 }
+const describeFile = (file: AuditKeptFile) => [translateUiText(file.kind === 'report' ? 'Bericht' : 'Stand zum Vergleichen'), translateUiText(file.names ? 'mit Namen' : 'ohne Namen'), sizeText(file.bytes)].join(' · ')
 
 /** Settings card "Prüfzugriff": the only place where the access for an agent can be asked for (docs/AUDIT.md). */
 export function AuditAccessSection() {
@@ -74,6 +75,11 @@ export function AuditAccessSection() {
     try { await access.stop() } catch { setNotice('Der Prüfzugriff konnte nicht beendet werden. Versuche es noch einmal.') }
     load()
   }
+  const openFiles = async () => { setNotice(''); try { await access.openFiles() } catch { setNotice('Der Ordner ließ sich nicht öffnen.') } }
+  const clearFiles = async () => {
+    setNotice('')
+    try { setStatus(await access.clearFiles()) } catch { setNotice('Ein Teil der Dateien ließ sich nicht löschen.'); load() }
+  }
   const launch = status.tool ? launchOf({ ...status.tool, copied: true }) : null
   const snippets = launch && status.tool ? stdioSnippets('fanotes-audit', { ...launch, args: [...launch.args, 'mcp'] }, status.tool.platform) : null
 
@@ -83,7 +89,7 @@ export function AuditAccessSection() {
       <div className="setting-row">
         <div className="setting-copy">
           <span>Ein KI-Programm nachsehen lassen</span>
-          <small>Für die Fehlersuche auf diesem Computer. Das Programm liest das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen, mit Namen und Text. Ändern kann es nichts. Was es liest, kann es an seinen Anbieter senden.</small>
+          <small>Für die Fehlersuche auf diesem Computer. Das Programm liest das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen, mit Namen und Text. An Notizen und Einstellungen ändert es nichts. Was es liest, kann es an seinen Anbieter senden.</small>
           <small>Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.</small>
           <small data-i18n-ignore role="status">{status.on
             ? uiFormat('Eingeschaltet seit {p1}. Er endet um {p2}, oder wenn du FaNotes schließt.', 'On since {p1}. It ends at {p2}, or when you close FaNotes.', { p1: clockText(status.from), p2: clockText(status.until) })
@@ -114,6 +120,17 @@ export function AuditAccessSection() {
             <Snippet label="Andere Programme (mcpServers-JSON)" text={snippets.stdioJson} display={snippets.stdioJson} />
           </div>
         ) : <div><p>Das Prüfwerkzeug konnte nicht bereitgestellt werden. Prüfe, ob auf dem Laufwerk noch Platz ist.</p></div>}
+      </details>}
+      {status.files.length > 0 && <details className="diagnostics-details">
+        <summary>Gespeicherte Dateien</summary>
+        <div>
+          <p>Das Programm kann Berichte und den Stand deines Vaults zum Vergleichen speichern, ohne Notiztext und nur auf diesem Gerät. Sie bleiben auch nach dem Zugriff, höchstens 90 Tage und je 10.</p>
+          <ul className="audit-access-log" data-i18n-ignore>{status.files.map((file) => <li key={file.id}><time dateTime={new Date(file.at).toISOString()}>{whenText(file.at)}</time> {describeFile(file)}</li>)}</ul>
+          <div className="diagnostics-actions">
+            <button type="button" className="secondary-button" onClick={() => void openFiles()}>Ordner öffnen</button>
+            <button type="button" className="secondary-button" onClick={() => void clearFiles()}>Löschen</button>
+          </div>
+        </div>
       </details>}
       <details className="diagnostics-details">
         <summary>Bisherige Zugriffe</summary>
