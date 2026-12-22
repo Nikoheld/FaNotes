@@ -1485,9 +1485,24 @@ const createImporter = (config = {}) => {
     if (!ownBackups(root)) for (const directory of [path.dirname(leavingDir(root, id)), abs(root, BACKUP_ROOT)]) await fsp.rmdir(directory).catch(() => {})
   }
 
-  /** Never replaces a file: a name taken meanwhile leaves the version in the backup folder. */
-  const putBack = async (from, to) => {
+  /**
+   * How many parts of a path are folders that are there whatever we do. Those below come and go with their files: the folders
+   * of a story, and of side pages in `.fanotes`.
+   */
+  const lastingParts = (relative) => {
+    const parts = relative.split('/')
+    const story = parts.findIndex((part) => part.toLowerCase().endsWith('.story'))
+    return parts[0] === INTERNAL ? 1 : story >= 0 ? story : parts.length - 1
+  }
+
+  /**
+   * Never replaces a file: a name taken meanwhile leaves the version in the backup folder. So does a folder that is not
+   * there: made anew, it would be on the disk under a share that is away. The next run tries again.
+   */
+  const putBack = async (from, to, relative) => {
     try {
+      const names = to.split(path.sep)
+      if (!await exists(names.slice(0, names.length - (relative.split('/').length - lastingParts(relative))).join(path.sep) || path.sep)) return false
       return await moveExclusive(from, to) === 'moved'
     } catch { return false }
   }
@@ -1530,6 +1545,9 @@ const createImporter = (config = {}) => {
       }
       // Programs without our lock: what came between the last look and the move would stay behind without its note.
       if (await arrived?.()) return 'changed'
+      // The originals are from the vault itself. If the archive was written while a share was away, it is on the disk
+      // underneath and not in the vault.
+      if (item.target && todo.length && !await exists(await ctx.loc.physical(item.target, item.mainPath))) throw errorOf('EAGAIN', `${item.target} is not there now`)
       const gone = []
       // A linked folder on another drive: no rename into the backup folder, so a save in the microseconds between the
       // hash and the unlink goes unseen. The version before it is in the backup.
@@ -1548,7 +1566,7 @@ const createImporter = (config = {}) => {
       return 'removed'
     }
     const putAllBack = async () => {
-      for (const entry of moved.reverse()) if (!await putBack(entry.aside, entry.source)) cfg.log('fanote import: a file could not be put back, this version stays in the backup folder', { path: entry.file.path })
+      for (const entry of moved.reverse()) if (!await putBack(entry.aside, entry.source, entry.file.path)) cfg.log('fanote import: a file could not be put back, this version stays in the backup folder', { path: entry.file.path })
     }
     let outcome
     try { outcome = await setAside() } catch (error) {
@@ -1758,7 +1776,7 @@ const createImporter = (config = {}) => {
         try {
           const sha = await hashFileStreaming(file)
           if (known?.sha === sha && await hashFileStreaming(path.join(backupDir(ctx.root, id), ...known.name.split('/'))).catch(() => null) === sha && !await takenBack(known, relative)) await fsp.unlink(file).catch(() => {}) // still locked: with the next run
-          else if (!ctx.loc.offlineUnder(relative)) await putBack(file, await ctx.loc.physical(relative))
+          else if (!ctx.loc.offlineUnder(relative)) await putBack(file, await ctx.loc.physical(relative), relative)
         } catch (error) { waitWith(ctx, relative, error) } // it stays set aside
       }
     }
@@ -2271,11 +2289,8 @@ const createImporter = (config = {}) => {
     const isGone = async (relative, near) => {
       const file = await loc.physical(relative, near)
       if (await exists(file)) return false
-      const parts = relative.split('/')
-      const story = parts.findIndex((part) => part.toLowerCase().endsWith('.story'))
-      const own = parts[0] === INTERNAL ? 1 : story >= 0 ? story : parts.length - 1
       const names = file.split(path.sep)
-      for (let at = names.length - (parts.length - own); at < names.length; at += 1) {
+      for (let at = names.length - (relative.split('/').length - lastingParts(relative)); at < names.length; at += 1) {
         const folder = names.slice(0, at).join(path.sep) || path.sep
         if (!folders.has(folder)) folders.set(folder, await fsp.readdir(folder).catch(() => null))
         if (!folders.get(folder)) return false

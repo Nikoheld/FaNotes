@@ -894,6 +894,12 @@ const createConverter = (config = {}) => {
       toRemove.push(relative)
     }
     if (renamedBackup) await journal.flush()
+    // The files above are from the vault itself. If the archive was written while a share was away, it is on the disk
+    // underneath: it is written again.
+    if (toRemove.length && !await exists(await at(root, item.target, item.mainPath))) {
+      if (toRemove.length === removable.length) item.state = 'planned'
+      throw errorOf('EAGAIN', `${item.target} is not there now`)
+    }
     let keptEdited = false
     for (const relative of toRemove) {
       const file = await at(root, relative, item.mainPath)
@@ -1423,7 +1429,9 @@ const createConverter = (config = {}) => {
         whole = false
       }
     }
-    // The archive goes now. A share that was away for some of the files above has only the others.
+    // The archive goes now. A share that was away for some of the files above has only the others. While it is away, its
+    // archive is not there either: the files looked at next are those of the vault.
+    if (!await exists(await at(root, hint))) throw errorOf('EAGAIN', `${hint} is not there now`)
     for (const { entry, relative, sharedAsset } of planned) {
       const info = await statIfThere(await at(root, relative, hint))
       if (!info || (!isShared({ relative, sharedAsset }) && info.size !== all.get(entry).byteLength)) throw errorOf('verify-failed', `${relative} wurde nicht korrekt geschrieben.`)
@@ -1582,7 +1590,7 @@ const createConverter = (config = {}) => {
             // or undo the delete. The backup keeps them. A file of that name with other content is another note.
             if (item.state === 'removed' && (missing.length || other)) {
               // Unless the whole vault is away: its folder is empty then.
-              if (!await exists(abs(root, JOURNAL_PATH))) throw errorOf('EAGAIN', `${item.target} cannot be read now`)
+              if (!await exists(abs(root, JOURNAL_PATH)) || await exists(target)) throw errorOf('EAGAIN', `${item.target} cannot be read now`)
               return { gone: true }
             }
             // Never written, or taken back: only what an interrupted removal took is brought back, and what is there counts.

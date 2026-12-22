@@ -1652,6 +1652,24 @@ await test('late handwriting, and every single call fails once: it is never lost
   }
 })
 
+await test('the same for a note that is imported for the first time: its text and its handwriting are in the vault all the time', async () => {
+  const first = await empty({ 'S/N.md': '# N\n', 'S/N.famd': famdFor('# N\n', { ink: ink(7) }) })
+  const whole = await copyOf(first)
+  assert.equal((await importAll(whole)).imported, 1)
+  const expected = await contentSnapshot(whole)
+  const before = await snapshot(first)
+  await everyCall(first, importAll, async (root, _result, label) => {
+    await assertNothingLost(root, before, label)
+    for (let pass = 0; pass < 3; pass += 1) {
+      const { left } = await importAll(root)
+      const names = await has(root, 'S/N.fanote') ? (await archiveOf(root, 'S/N.fanote')).names : []
+      for (const [loose, entry] of [['S/N.md', 'note.md'], ['S/N.famd', 'note.famd']]) assert.ok(await has(root, loose) || names.includes(entry), `${label}, pass ${pass}: ${entry}`)
+      if (!left.length) break
+    }
+    assert.deepEqual(await contentSnapshot(root), expected, label)
+  })
+})
+
 await test('the same for the undo: an edited note is never replaced by its backup, nothing counts as gone, and asked again it is complete', async () => {
   const first = await lateInk(Object.keys(LATE))
   await importAll(first)
