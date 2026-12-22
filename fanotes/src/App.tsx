@@ -2026,10 +2026,10 @@ export default function App({ startupBootstrap }: AppProps) {
         }
         applyPendingTextFieldPlacesRef.current(path)
       }
+      // The file may only have been busy: the boxes are asked for once more soon, then whenever the window gets the focus.
+      if (!fields && !retry && companionUnreadableRef.current.has(path)) retry = window.setTimeout(() => refreshNoteTextFieldsRef.current(), 2000)
       // A failed read (null) says nothing about the stored backups: never treat it as an empty list.
       if (!fields) {
-        // The file may only have been busy: once more soon, then whenever the window gets the focus.
-        if (companionUnreadableRef.current.has(path) && !retry) retry = window.setTimeout(() => refreshNoteTextFieldsRef.current(), 2000)
         noteBackupsReadyPathRef.current = null
         return
       }
