@@ -29,7 +29,10 @@ fs.mkdirSync(path.join(profile.vault, 'Schreiben'))
 // A text box at the top edge of its sheet, with a table: its toolbar has the least room there.
 const { serializeFamd, emptyFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
 const TABLE = '| Name | Wert |\n| --- | --- |\n| Alpha | 1 |\n| Beta | 2 |\n\nText darunter'
-fs.writeFileSync(path.join(profile.vault, 'Kasten.famd'), serializeFamd(`# Kasten\n\n${'Ein Absatz.\n\n'.repeat(60)}`, { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), paperStyle: 'lines', textFields: [{ id: 'tf-oben', page: 1, x: 0.3, y: 0.002, width: 0.4, fontSize: 16, text: TABLE, updatedAt: 1000, aspect: 1.2 }] }))
+const boxNote = (title) => { const text = `# ${title}\n\n${'Ein Absatz.\n\n'.repeat(60)}`; return [text, serializeFamd(text, { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), paperStyle: 'lines', textFields: [{ id: 'tf-oben', page: 1, x: 0.3, y: 0.002, width: 0.4, fontSize: 16, text: TABLE, updatedAt: 1000, aspect: 1.2 }] })] }
+fs.writeFileSync(path.join(profile.vault, 'Kasten.famd'), boxNote('Kasten')[1])
+// The same in a typed note, for its own window: only typed notes and PDFs have one (canPopOut in lib/notePopout.ts), a handwritten one does not.
+for (const [index, ending] of ['.md', '.famd'].entries()) fs.writeFileSync(path.join(profile.vault, `Fenster${ending}`), boxNote('Fenster')[index])
 const sessionFile = path.join(profile.userData, '.audit', 'session.json')
 const session = () => { try { return JSON.parse(fs.readFileSync(sessionFile, 'utf8')) } catch { return null } }
 const questions = () => { try { return fs.readFileSync(`${profile.dialogs}.messages`, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } }
@@ -134,7 +137,7 @@ try {
   const { tool } = await page.evaluate(() => window.fanotes.audit.access.status())
   const ask = (...argv) => { const { stdout, stderr } = spawnSync(electronBinary, [tool.entryPath, ...argv], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', XDG_CONFIG_HOME: profile.configHome, HOME: profile.home }, encoding: 'utf8', timeout: 30_000 }); try { return JSON.parse(stdout) } catch { return { ok: false, stdout, stderr } } }
   const list = ask('vault-list', '--names', '--json')
-  ok('the tool answers', list.ok === true && list.data.notes.length === 3, JSON.stringify(list).slice(0, 200))
+  ok('the tool answers', list.ok === true && list.data.notes.length === 4, JSON.stringify(list).slice(0, 200))
   await page.keyboard.press('Escape')
   await page.locator('.settings-modal').waitFor({ state: 'detached', timeout: 5000 })
   ok('the app below it is whole', wellPlaced(await bar(page)) && await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight))
@@ -199,7 +202,8 @@ try {
     await page.keyboard.press('Escape')
   }
   for (let press = 0; press < 3; press += 1) await page.keyboard.press('Escape')
-  await page.locator('.note-tab', { hasText: 'Kasten' }).click({ button: 'right' })
+  await openFile(page, 'Fenster')
+  await page.locator('.note-tab', { hasText: 'Fenster' }).click({ button: 'right' })
   await page.locator('.tab-context-menu button', { hasText: 'In eigenem Fenster öffnen' }).click()
   const second = await until(async () => { for (const one of browser.contexts().flatMap((context) => context.pages())) if (one !== win && one.url().includes('#note-popout=') && await one.evaluate(() => Boolean(document.querySelector('.note-text-field'))).catch(() => false)) return one; return null }, 'the window of the note with the box')
   await second.locator('.note-text-field td').first().click()
