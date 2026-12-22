@@ -12,10 +12,15 @@ export type Hyperlink =
 
 export type HyperlinkAt = { href: string; from: number; to: number }
 
-type LinkEntry = { relativePath: string; kind: 'file' | 'folder'; children?: LinkEntry[] }
+type LinkEntry = { relativePath: string; kind: 'file' | 'folder'; children?: LinkEntry[]; archivePath?: string; formerPaths?: string[] }
+/** A name a link can mean, and the file it opens. */
+type LinkName = { name: string; path: string }
 
 const LINKABLE_FILE = /\.(md|markdown|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu
-const NOTE_EXTENSION = /\.(md|markdown|famd|pdf)$/iu
+const LINKABLE_FILE_OR_PAGE = /\.(md|markdown|famd|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu
+const TEXT_OR_PAGE = /\.(md|markdown|famd)$/iu
+const ANY_NOTE = /\.(md|markdown|famd|pdf)$/iu
+const NOTE_EXTENSION = /\.(md|markdown|famd|pdf|fanote)$/iu
 const MAX_HREF = 2048
 const MAX_PAGE = 100_000
 
@@ -64,12 +69,27 @@ export const pageFromAnchor = (anchor: string): number | null => {
   return page >= 1 && page <= MAX_PAGE ? page : null
 }
 
-const linkableFiles = (entries: readonly LinkEntry[], into: string[] = []) => {
+const filesOf = (entries: readonly LinkEntry[], into: LinkEntry[] = []) => {
   for (const entry of entries) {
-    if (entry.kind === 'folder') linkableFiles(entry.children ?? [], into)
-    else if (LINKABLE_FILE.test(entry.relativePath)) into.push(entry.relativePath)
+    if (entry.kind === 'folder') filesOf(entry.children ?? [], into)
+    else into.push(entry)
   }
   return into
+}
+
+/**
+ * The names links can mean. A note that got a numbered name in the conversion also has its old one: with an ending the
+ * link means that old file, before a converted note that has the name now; without one it is a title, and the note that
+ * has the title now comes first.
+ */
+const linkNames = (tree: readonly LinkEntry[], linkable: RegExp, namesFile: boolean): LinkName[] => {
+  const files = filesOf(tree)
+  const former = files.flatMap((entry) => (entry.formerPaths ?? []).map((name) => ({ name, path: entry.relativePath }))).filter(({ name }) => linkable.test(name))
+  const taken = new Set(namesFile ? former.map(({ name }) => fold(name)) : [])
+  return [
+    ...files.filter((entry) => linkable.test(entry.relativePath) && !(entry.archivePath && taken.has(fold(entry.relativePath)))).map((entry) => ({ name: entry.relativePath, path: entry.relativePath })),
+    ...former,
+  ]
 }
 
 /** `base/../x` resolved inside the vault; null when it would leave it. */
@@ -90,6 +110,10 @@ const joinInVault = (base: string, relative: string): string | null => {
  * path from the linking note's folder, then (without a folder in the link) the
  * file name anywhere, the linking note's folder first. The extension may be left
  * out; a link with a page then prefers the PDF over a text note of the same name.
+ * Only when that finds nothing, handwriting pages (`.famd`) count too, and then the
+ * name without its note ending: `[[Algebra.fanote]]`, or `.md` for what is a page now. A `.pdf` link never means a text
+ * or a page there, and a link to one of those never a PDF: that would be another note.
+ * So a link that already opened a file never changes its meaning.
  */
 export const resolveNoteLinkPath = (
   target: string,
@@ -97,21 +121,33 @@ export const resolveNoteLinkPath = (
   sourcePath: string,
   tree: readonly LinkEntry[],
 ): string | null => {
+  const ending = NOTE_EXTENSION.exec(target.trim())?.[1].toLowerCase()
+  const name = ending ? target.trim().slice(0, -ending.length - 1) : ''
+  return findLinkedFile(target, anchor, sourcePath, tree, LINKABLE_FILE)
+    ?? findLinkedFile(target, anchor, sourcePath, tree, LINKABLE_FILE_OR_PAGE)
+    ?? (name && ending !== 'pdf' ? findLinkedFile(name, anchor, sourcePath, tree, ending === 'fanote' ? ANY_NOTE : TEXT_OR_PAGE) : null)
+}
+
+const findLinkedFile = (target: string, anchor: string, sourcePath: string, tree: readonly LinkEntry[], linkable: RegExp): string | null => {
   const wanted = slashPath(target.trim())
   if (!wanted) return sourcePath || null
-  const files = linkableFiles(tree)
+  const hasExtension = linkable.test(wanted)
+  const files = linkNames(tree, linkable, hasExtension)
+  const exact = new Map<string, string>()
   const folded = new Map<string, string>()
-  for (const path of files) if (!folded.has(fold(path))) folded.set(fold(path), path)
-  const hasExtension = LINKABLE_FILE.test(wanted)
-  const order = pageFromAnchor(anchor) === null ? ['.md', '.markdown', '.pdf'] : ['.pdf', '.md', '.markdown']
-  const names = hasExtension ? [wanted] : [...order.map((extension) => `${wanted}${extension}`), `${wanted}.story`]
+  for (const { name, path } of files) {
+    if (!exact.has(name)) exact.set(name, path)
+    if (!folded.has(fold(name))) folded.set(fold(name), path)
+  }
+  const order = pageFromAnchor(anchor) === null ? ['.md', '.markdown', '.famd', '.pdf'] : ['.pdf', '.md', '.markdown', '.famd']
+  const names = hasExtension ? [wanted] : [...order, '.story'].filter((extension) => linkable.test(extension)).map((extension) => `${wanted}${extension}`)
   const parent = sourcePath.split('/').slice(0, -1).join('/')
   const relative = wanted.startsWith('.')
   for (const base of relative ? [parent] : ['', parent]) {
     for (const name of names) {
       const joined = joinInVault(base, name)
       if (joined === null) continue
-      const found = files.includes(joined) ? joined : folded.get(fold(joined))
+      const found = exact.get(joined) ?? folded.get(fold(joined))
       if (found) return found
     }
   }
@@ -119,9 +155,9 @@ export const resolveNoteLinkPath = (
   const depth = (path: string) => path.split('/').length
   for (const name of names) {
     const matches = files
-      .filter((path) => fold(path.split('/').pop() ?? '') === fold(name))
-      .sort((left, right) => depth(left) - depth(right) || left.localeCompare(right, 'de'))
-    if (matches.length) return matches.find((path) => path.startsWith(`${parent}/`)) ?? matches[0]
+      .filter((file) => fold(file.name.split('/').pop() ?? '') === fold(name))
+      .sort((left, right) => depth(left.name) - depth(right.name) || left.name.localeCompare(right.name, 'de'))
+    if (matches.length) return (matches.find((file) => file.name.startsWith(`${parent}/`)) ?? matches[0]).path
   }
   return null
 }
@@ -187,7 +223,7 @@ export const bareUrlsIn = (text: string): HyperlinkAt[] => (
 )
 
 // The destination may hold one level of brackets, as many web addresses do.
-const MARKDOWN_LINK = /(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*(<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*(?:\s+(?:[^()\s"']|\([^()\s]*\))+)*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/gu
+export const MARKDOWN_LINK = /(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*(<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*(?:\s+(?:[^()\s"']|\([^()\s]*\))+)*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/gu
 
 /** The link of one source line that covers `offset`, in any of the four notations; null elsewhere and in inline code. */
 export const hyperlinkAt = (line: string, offset: number): HyperlinkAt | null => {

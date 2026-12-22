@@ -3076,6 +3076,9 @@ export const syncRequestId = (request) => {
 
 export const syncFailureCode = (error) => (SAFE_ERROR_CODE.test(error?.code) ? error.code : 'INTERNAL')
 
+/** Why a request was refused, for the log: only these words. */
+const REFUSAL_REASONS = new Set(['quota', 'server-full', 'files', 'guard', 'stale', 'chunk-hash', 'offset', 'incomplete', 'client-header', 'format'])
+
 export const handleSyncRequest = async (request, response, url) => {
   if (url.pathname !== API_PREFIX && !url.pathname.startsWith(`${API_PREFIX}/`)) return false
   const route = url.pathname.slice(API_PREFIX.length).replace(/\/+$/u, '') || '/'
@@ -3112,6 +3115,8 @@ export const handleSyncRequest = async (request, response, url) => {
       if (refused.base !== null) entry.base = refused.base
       if (refused.current !== null) entry.current = refused.current
       if (refused.deleted) entry.deleted = true
+    } else if (status >= 400 && REFUSAL_REASONS.has(request.syncRefusal)) {
+      entry.reason = request.syncRefusal
     }
     const line = JSON.stringify(entry)
     if (entry.level === 'error') console.error(line)
@@ -3243,6 +3248,7 @@ export const handleSyncRequest = async (request, response, url) => {
       return true
     }
     if (error instanceof SyncApiError) {
+      request.syncRefusal = error.extra?.reason
       const extraHeaders = error.status === 429 && error.extra?.retryAfter ? { 'Retry-After': String(error.extra.retryAfter) } : error.status === 426 ? { 'X-FaNotes-Rejected': 'format' } : {}
       sendJson(request, response, error.status, { error: error.publicMessage, ...error.extra }, extraHeaders)
     } else {

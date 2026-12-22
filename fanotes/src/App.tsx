@@ -70,6 +70,7 @@ import {
   ScanLine,
   Search,
   Settings,
+  Shapes,
   ShieldCheck,
   Sparkles,
   Tag,
@@ -102,6 +103,8 @@ import { toolbarProfilesAvailable, useToolbarProfiles } from './lib/toolbar/stor
 import { FormattingToolbar } from './components/FormattingToolbar'
 import { NoteLinkLayer } from './components/NoteLinkLayer'
 import { NoteTextFieldLayer, NoteTextFieldToolbar } from './components/NoteTextFieldLayer'
+import { flushNoteTextFieldEditors, focusedNoteTextFieldEditor } from './lib/noteTextFieldEditors'
+import { pointBesideTextBox, textBoxOfEvent } from './lib/pictureBesideBox'
 import { StudyAnnotationLayer } from './components/StudyAnnotationLayer'
 import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
@@ -193,6 +196,7 @@ import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { runCloseSavers, unsavedStoryFiles } from './lib/closeSavers'
 import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
+import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
 import { UnsavedAtCloseDialog, UnsavedRecoveryDialog } from './components/UnsavedWorkDialogs'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
@@ -283,6 +287,7 @@ import { pdfFormFieldAt, pdfFormStep, type PdfFormHit } from './lib/pdfForm/sess
 import {
   diffNoteTextFields,
   mergeNoteTextFields,
+  noteTextFieldsKnown,
   noteTextFieldsEqual,
   persistableNoteTextFields,
 } from '../electron/noteTextFieldMerge.mjs'
@@ -327,7 +332,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, combineLoadedShares, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -399,6 +404,7 @@ import { readPdfMarks } from './lib/pdfTextMarks'
 import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
+import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
@@ -415,7 +421,7 @@ import { getUiContentLanguage, getUiLanguage, getUiLocale, setUiLanguage, transl
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
 import { isPrimaryModifier } from './lib/shortcutModifiers'
-import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
+import type { AppSettings, BootstrapData, CloseRequest, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
@@ -480,6 +486,7 @@ import { usePdfSidePages } from './components/usePdfSidePages'
 import { useNoteInsert } from './components/useNoteInsert'
 import { briefHintMs, isBriefHint } from './lib/briefHint'
 import { markNoteOpenOrigin } from './lib/sidebarCalm'
+import { windowTop } from './lib/windowTop'
 const HtmlFileView = lazy(() => import('./components/HtmlFileView').then((module) => ({ default: module.HtmlFileView })))
 const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
 const PdfNoteView = lazy(() => loadPdfNoteViewModule().then((module) => ({ default: module.PdfNoteView })))
@@ -695,7 +702,7 @@ function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, c
       onKeyDown={onMenuKeyDown}
       aria-label={`${uiText('Aktionen für', 'Actions for')} ${title}`}
       onPointerDown={(event) => event.stopPropagation()}
-      style={{ left: Math.min(Math.max(8, menu.x), window.innerWidth - 240), top: Math.min(Math.max(8, menu.y), window.innerHeight - 420) }}
+      style={{ left: Math.min(Math.max(8, menu.x), window.innerWidth - 240), top: Math.max(8 + windowTop(), Math.min(menu.y, window.innerHeight - 420)) }}
     >
       <div className="file-tree__menu-head"><span>{isPdfNotePath(menu.path) ? <File size={16} /> : <FileText size={16} />}</span><div><small>Tab</small><strong>{title}</strong></div></div>
       <button type="button" role="menuitem" disabled={inSplit} onClick={run(onOpenInSplit)}><Columns2 aria-hidden="true" size={15} /> Rechts öffnen</button>
@@ -753,12 +760,6 @@ const fileName = (path: string) => path.split('/').pop() ?? path
 const parentPath = (path: string) => path.split('/').slice(0, -1).join('/')
 const NOTE_INK_MARKER = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/u
 const NOTE_WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/gu
-const GLYPHENWERK_VIEW_LABELS: Record<GlyphenWerkView, string> = {
-  capture: 'Training',
-  test: 'Erkennung testen',
-  collection: 'Sammlung',
-  export: 'Exportieren',
-}
 
 const noteInkId = (content: string) => NOTE_INK_MARKER.exec(content)?.[1] ?? null
 
@@ -1107,7 +1108,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [writingPath, setWritingPath] = useState<string | null>(null)
   const writingPathRef = useRef<string | null>(null)
   writingPathRef.current = writingPath
-  const [glyphenWerkView, setGlyphenWerkView] = useState<GlyphenWerkView>('capture')
+  const [glyphenWerkView, setGlyphenWerkView] = useState<GlyphenWerkView>('teach')
   const [glyphenWerkSampleCount, setGlyphenWerkSampleCount] = useState<number | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchHits, setSearchHits] = useState<SearchHit[]>([])
@@ -1206,7 +1207,7 @@ export default function App({ startupBootstrap }: AppProps) {
       },
     })
     void fanoteMigration.maybeStart()
-  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
+  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultId, bootstrap?.vaultPath, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
   // Whether new notes may be archives follows the account's state (another device converts or converts back): asked
   // again after sync cycles, at most once a minute.
   useEffect(() => { void fanoteMigration.updateNotePolicy() }, [syncState.lastSyncAt])
@@ -2003,6 +2004,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const fromRescue = rescue ? parseNoteTextFields(mergeNoteTextFields(rescue.base, rescue.fields, loadedFields)) : null
         const rescuedSomething = fromRescue !== null && !noteTextFieldsEqual(fromRescue, loadedFields)
         if (rescue && !rescuedSomething) clearNoteTextFieldRescue(path)
+        if (rescue && fromRescue) textFieldBasesRef.current.set(path, noteTextFieldsKnown(rescue.base, fromRescue, loadedFields))
         const rescued = rescuedSomething ? fromRescue : loadedFields
         const local = noteTextFieldsRef.current
         if (local.length || rescuedSomething) {
@@ -2418,8 +2420,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
-      // Old-format files copied into the vault by hand are imported like those a sync brings.
-      fanoteMigration.noteApplied({ written: change.added })
+      // The boolean hint covers physical additions hidden by the UI tree without naming internal paths.
+      // Existing-file changes and ordinary autosaves never set it; a first creation can set it once.
+      fanoteMigration.noteApplied({ written: change.added, importHint: change.importHint })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
       if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
@@ -3302,10 +3305,11 @@ export default function App({ startupBootstrap }: AppProps) {
           ink: historyInk,
         }, famdEncodingForSave(nextContent))
       }
+      const statisticsOnly = Boolean(options?.quiet && options.untyped && !historyInk)
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect ? { expect } : undefined)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined)
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
@@ -3328,7 +3332,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
       if (!options?.quiet && !outside) pushEditableShare(path, { content: visibleContent })
-      if (!options?.quiet && !outside) queueLiveShareRefresh({
+      const refreshLinks = () => queueLiveShareRefresh({
         settingsRecent: () => settingsRef.current.shareRecent ?? '',
         loadEntries: () => loadShareEntries(treeRef.current, (notePath) => window.fanotes.readFile(notePath), (notePath) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(notePath).catch(() => null) : Promise.resolve(null)
@@ -3339,6 +3343,11 @@ export default function App({ startupBootstrap }: AppProps) {
         readable: settingsRef.current.readableLineLength,
       }),
       })
+      if (!options?.quiet && !outside) {
+        // Not loaded yet (a locked keyring): this save still reaches its links once the list is there.
+        if (sharesProtectedRef.current && !settingsRef.current.shareRecent) void loadSecureSettings().then(refreshLinks, () => undefined)
+        else refreshLinks()
+      }
       if (savedSession) {
         // Activity during the write builds on the saved session; only the
         // revision that actually reached the disk counts as persisted.
@@ -3369,7 +3378,8 @@ export default function App({ startupBootstrap }: AppProps) {
           pending: () => pendingWrites.current.get(path),
           held: () => Boolean(tabHoldsRef.current[path]),
           othersPending: () => [...pendingWrites.current.keys()].some((other) => other !== path && !tabHoldsRef.current[other]),
-          save: (latest) => saveContentUntracked(path, latest, { ...options, retry: (options?.retry ?? 0) + 1 }),
+          // With what was typed or merged in meanwhile it is an edit, no longer a save of the statistics.
+          save: (latest) => saveContentUntracked(path, latest, { ...options, untyped: options?.untyped && latest === content, retry: (options?.retry ?? 0) + 1 }),
           setState: setSaveState,
         })
       }
@@ -4525,7 +4535,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Wechsle zur Tastatur, um das Datum in den Text zu setzen.', 'info')
       return
     }
-    const editor = commandEditor()
+    const editor = focusedNoteTextFieldEditor() ?? commandEditor()
     const stamp = formatNoteStamp(settingsRef.current.dateFormat || 'YYYY-MM-DD', new Date(), withTime)
     const text = editor?.getText()
     const selection = editor?.getSelection()
@@ -4568,7 +4578,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
       return
     }
-    if (!commandEditor()?.toggleTasks()) toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
+    if (!(focusedNoteTextFieldEditor() ?? commandEditor())?.toggleTasks()) toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
   }, [toast])
 
   /**
@@ -4730,6 +4740,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (textFieldSavePathRef.current !== path) return
     const live = noteTextFieldsRef.current
     const merged = parseNoteTextFields(mergeNoteTextFields(known, live, stored))
+    textFieldBasesRef.current.set(path, noteTextFieldsKnown(known, merged, stored))
     if (noteTextFieldsEqual(merged, live)) return
     noteTextFieldsRef.current = merged
     setNoteTextFields(merged)
@@ -4744,6 +4755,8 @@ export default function App({ startupBootstrap }: AppProps) {
    */
   /** `closing`: the page is going away, so the save must not wait behind a queued re-read. */
   const flushNoteTextFields = useCallback((closing = false): Promise<boolean> => {
+    // The box being edited holds keys the app has not seen yet (its editor reports a moment after typing).
+    flushNoteTextFieldEditors()
     if (textFieldTimerRef.current !== null) {
       window.clearTimeout(textFieldTimerRef.current)
       textFieldTimerRef.current = null
@@ -6362,6 +6375,40 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [stopRemoteSupport, syncPublishedHomework, toast])
   applySettingsRef.current = applySettings
 
+  const loadSecureSettings = useCallback(() => {
+    if (!window.fanotes.loadSecureSettings) return Promise.resolve()
+    secureSettingsLoadRef.current ??= window.fanotes.loadSecureSettings()
+      .then((loaded) => {
+        const shareRecent = combineLoadedShares(loaded.shareRecent ?? '', settingsRef.current.shareRecent)
+        // A list the keyring did not hand out yet is asked for again the next time it is needed.
+        if (sharesProtectedRef.current && !loaded.shareRecent) secureSettingsLoadRef.current = null
+        const secrets = { ...loaded, shareRecent }
+        const next = { ...settingsRef.current, ...secrets }
+        settingsRef.current = next
+        setSettings((current) => ({ ...current, ...secrets }))
+        if (
+          next.experimentalHomeworkApi
+          && homeworkApiSecretReady(next.homeworkApiSecret)
+          && HOMEWORK_CHANNEL_ID_PATTERN.test(next.homeworkApiChannelId)
+        ) {
+          lastHomeworkSecretRef.current = next.homeworkApiSecret
+          void syncPublishedHomework(next)
+        }
+      })
+      .catch((error) => {
+        secureSettingsLoadRef.current = null
+        throw error
+      })
+    return secureSettingsLoadRef.current
+  }, [syncPublishedHomework])
+
+  // The share list (links and owner keys) is stored like the API keys: load it right away when there is one.
+  const sharesProtectedRef = useRef(false)
+  sharesProtectedRef.current = Boolean(bootstrap?.protectedShares)
+  useEffect(() => {
+    if (bootstrap?.protectedShares) void loadSecureSettings().catch(() => undefined)
+  }, [bootstrap?.vaultPath, bootstrap?.protectedShares, loadSecureSettings])
+
   /**
    * The username for an editable share: the account's when signed in, otherwise this device's own name (kept only
    * in the settings). Asks once when there is none; an account without a username claims it on the account.
@@ -6427,6 +6474,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (shareInFlight.current || !requestedPath || !window.fanotes?.getTree || !window.fanotes.readFile) return
     shareInFlight.current = true
     try {
+      // The running links, to show one instead of making a second.
+      await loadSecureSettings().catch(() => undefined)
       let relativePath = requestedPath
       // A Word or PowerPoint file is shared as the PDF note it is converted to (converted now if it never was).
       if (officeKindOfPath(relativePath)) {
@@ -6488,7 +6537,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       shareInFlight.current = false
     }
-  }, [applySettings, flushPendingEntry, refreshTree, startOwnerLiveShare, toast])
+  }, [applySettings, flushPendingEntry, loadSecureSettings, refreshTree, startOwnerLiveShare, toast])
 
   const shareFolders = useCallback(() => {
     const folders = ['']
@@ -6941,29 +6990,6 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [toast])
 
-  const loadSecureSettings = useCallback(() => {
-    if (!window.fanotes.loadSecureSettings) return Promise.resolve()
-    secureSettingsLoadRef.current ??= window.fanotes.loadSecureSettings()
-      .then((secrets) => {
-        const next = { ...settingsRef.current, ...secrets }
-        settingsRef.current = next
-        setSettings((current) => ({ ...current, ...secrets }))
-        if (
-          next.experimentalHomeworkApi
-          && homeworkApiSecretReady(next.homeworkApiSecret)
-          && HOMEWORK_CHANNEL_ID_PATTERN.test(next.homeworkApiChannelId)
-        ) {
-          lastHomeworkSecretRef.current = next.homeworkApiSecret
-          void syncPublishedHomework(next)
-        }
-      })
-      .catch((error) => {
-        secureSettingsLoadRef.current = null
-        throw error
-      })
-    return secureSettingsLoadRef.current
-  }, [syncPublishedHomework])
-
   useEffect(() => {
     if (!bootstrap?.vaultPath) return
     if (settingsRef.current.experimentalHomeworkApi) void loadSecureSettings()
@@ -7374,8 +7400,16 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, tabHoldsRef, unsavedNotes])
 
+  /** A line GlyphenWerk still reads is waited for after saving. The window stays usable meanwhile, so it then saves again. */
+  const flushAndKeepTaughtLine = useCallback(async ({ sessionEnding }: CloseRequest) => {
+    const failure = await flushForClose()
+    // At the end of an OS session the main process takes the window after 3 s.
+    if (failure || !await taughtLineStored(sessionEnding ? 1_500 : 8_000)) return failure
+    return flushForClose()
+  }, [flushForClose])
+
   const closeGuard = useCloseGuard({
-    flush: flushForClose,
+    flush: flushAndKeepTaughtLine,
     snapshot: unsavedNotes,
     inProgressRef: closeInProgressRef,
     afterSaved: async () => {
@@ -7414,6 +7448,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!isWeb) return
     // Keeps a synchronous copy of unsaved boxes; the async save may not outlive the page.
     const rescueBoxes = () => {
+      flushNoteTextFieldEditors()
       const path = textFieldSavePathRef.current
       const unsaved = textFieldDirtyRef.current || textFieldTimerRef.current !== null || textFieldQueueRef.current.writes() > 0
       if (path && unsaved) writeNoteTextFieldRescue(path, noteTextFieldsRef.current, textFieldBasesRef.current.get(path) ?? [])
@@ -8081,7 +8116,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * Where a new picture lands on the sheet: centred on the drop point, or on the middle of what the reader sees.
    * Undefined when no sheet is open or the picture's size cannot be read; it then stays a full-width block.
    */
-  const placeNewSheetImage = useCallback(async (file: Blob, at?: { x: number; y: number }) => {
+  const placeNewSheetImage = useCallback(async (file: Blob, at?: { x: number; y: number }, besideBox?: string) => {
     const paper = unifiedPaperRef.current
     if (!paper) return null
     const natural = await createImageBitmap(file, { imageOrientation: 'from-image' }).then((bitmap) => {
@@ -8105,10 +8140,14 @@ export default function App({ startupBootstrap }: AppProps) {
         if (candidate && candidate.x >= shown.left && candidate.x <= shown.right && candidate.y >= shown.top && candidate.y <= shown.bottom) point = candidate
       }
       const frame = measurePaperFrame(paper)
-      return newPdfImagePlacement(pdfPageRects(paper), shown, natural, frame.zoom, point)
+      const rects = pdfPageRects(paper)
+      if (besideBox) point = pointBesideTextBox(paper, besideBox, (centre) => newPdfImagePlacement(rects, shown, natural, frame.zoom, centre), rects) ?? point
+      return newPdfImagePlacement(rects, shown, natural, frame.zoom, point)
     }
     const frame = measurePaperFrame(paper)
     const layoutPaperPx = frame.unit / Math.max(0.01, frame.zoom)
+    // Pasted while a text box is edited: next to that box.
+    if (besideBox) at = pointBesideTextBox(paper, besideBox, (centre) => placementAround({ x: (centre.x - frame.left) / frame.unit, y: (centre.y - frame.top) / frame.unit }, natural, layoutPaperPx)) ?? at
     if (at) {
       return placementAround({ x: (at.x - frame.left) / frame.unit, y: (at.y - frame.top) / frame.unit }, natural, layoutPaperPx)
     }
@@ -8147,7 +8186,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return { placement: clampSheetPlacement({ width, x: (1 - width) / 2, y: top }), aspect: size.aspect }
   }, [])
 
-  const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }) => {
+  const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }, besideBox?: string) => {
     // A picture is stored in the note format; for a file outside the vault the person decides first.
     if (!await ensureNoteFormatRef.current('picture')) return
     if (!window.fanotes.importWorksheetFromData) {
@@ -8156,7 +8195,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const picture = await preparePicture(file)
     let document = await window.fanotes.importWorksheetFromData(picture)
-    const placed = document.kind === 'image' ? await placeNewSheetImage(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), at) : null
+    const placed = document.kind === 'image' ? await placeNewSheetImage(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), at, besideBox) : null
     if (placed) {
       document = await window.fanotes.saveWorksheet({ ...document, placement: placed.placement, aspect: placed.aspect })
       markFreshSheetImage(document.id)
@@ -8449,29 +8488,17 @@ export default function App({ startupBootstrap }: AppProps) {
 
   // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
   useEffect(() => window.fanotes?.onFanoteArchiveWritten?.((change) => syncEngine.notifyArchivePacked(change.reason)), [])
-  useEffect(() => {
-    if (!window.fanotes?.onFanotePreviewRequest) return undefined
-    let dispose: (() => void) | null = null
-    let cancelled = false
-    void import('./lib/fanotePreview').then(({ installFanotePreviewRenderer }) => {
-      if (cancelled) return
-      dispose = installFanotePreviewRenderer({
-        activePath: () => activePathRef.current ?? null,
-        renderActive: async (notePath) => {
-          const current = readExportNote(notePath)
-          if (!current) return null
-          const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
-          const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
-          const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
-          return new Uint8Array(await file.blob.arrayBuffer())
-        },
-      })
-    })
-    return () => {
-      cancelled = true
-      dispose?.()
-    }
-  }, [buildNoteExportFile, readExportNote])
+  useFanotePreviewRenderer({
+    activePath: () => activePathRef.current ?? null,
+    renderActive: async (notePath) => {
+      const current = readExportNote(notePath)
+      if (!current) return null
+      const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
+      const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
+      const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
+      return new Uint8Array(await file.blob.arrayBuffer())
+    },
+  })
 
   /**
    * Folder context menu: every note below the folder in one ZIP. Text notes are Markdown files (with the pictures they
@@ -8938,7 +8965,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'search', label: 'Im Vault suchen', shortcut: 'Ctrl ⇧ F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
     { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Ctrl D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
     { id: 'note-link', label: 'Verlinkung setzen', detail: 'Irgendwo auf der Seite eine neue Notiz verlinken', group: 'Werkzeuge', keywords: 'verlinkung link notiz pdf symbol text', icon: <Link2 size={15} />, run: startNoteLinkPlacement },
-    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <Type size={15} />, run: startTextFieldPlacement },
+    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt ⇧ T', run: startTextFieldPlacement },
     { id: 'subject-book', label: bookOpen ? 'Buch ausblenden' : 'Buch einblenden', detail: currentBook ? 'PDF-Buch des Fachs neben der Notiz' : 'Zuerst über das Fachmenü ein Buch hinzufügen', group: 'Werkzeuge', keywords: 'buch pdf fach links rechts oben unten auspoppen', icon: <BookOpen size={15} />, run: () => {
       if (!currentBook) {
         const subject = activePath ? parentPath(activePath) : ''
@@ -9597,6 +9624,13 @@ export default function App({ startupBootstrap }: AppProps) {
         insertStamp(false)
         return
       }
+      if (event.altKey && event.shiftKey && !mod && event.code === 'KeyT') {
+        const target = event.target as HTMLElement | null
+        if (target?.closest('input, textarea, select')) return
+        event.preventDefault()
+        startTextFieldPlacement()
+        return
+      }
       if (event.altKey && event.shiftKey && !mod && event.code === 'KeyD') {
         const target = event.target as HTMLElement | null
         if (target?.closest('input, textarea, select')) return
@@ -9647,7 +9681,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -9655,7 +9689,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!file) return
       event.preventDefault()
       event.stopPropagation()
-      void importImageBytes(file, at).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
+      // Read now: the box may be left while the picture is read.
+      const besideBox = at ? undefined : textBoxOfEvent(event)
+      void importImageBytes(file, at, besideBox).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
     }
     // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
     const takePdf = (data: DataTransfer | null, event: Event, at?: { x: number; y: number }) => {
@@ -9885,34 +9921,22 @@ export default function App({ startupBootstrap }: AppProps) {
         <aside aria-label="Seitenleiste" className={`sidebar ${sidebarVisible ? '' : 'is-hidden'} ${glyphenWerkOpen ? 'is-glyphenwerk' : ''}`}>
           {glyphenWerkOpen ? <>
             <div className="sidebar-header glyphenwerk-sidebar-header">
-              <button type="button" className="glyphenwerk-sidebar-brand" onClick={() => openGlyphenWerkView('capture')}>
+              <button type="button" className="glyphenwerk-sidebar-brand" onClick={() => openGlyphenWerkView('teach')}>
                 <span aria-hidden="true">∫</span><div><small>In FaNotes integriert</small><strong>GlyphenWerk</strong></div>
               </button>
               <div className="sidebar-actions"><button className="icon-button sidebar-collapse-button" type="button" title="Seitenleiste einklappen" aria-label="GlyphenWerk-Seitenleiste einklappen" onClick={() => setSidebarVisible(false)}><PanelLeftClose size={16} /></button></div>
             </div>
-            <div className="glyphenwerk-sidebar-intro"><Database size={16} /><span><strong>Sofort bereit</strong><small>Standardmodell nutzen und optional personalisieren</small></span></div>
             <nav className="glyphenwerk-sidebar-nav" aria-label="GlyphenWerk Bereiche">
-              <span>Training &amp; Modell</span>
-              <button type="button" className={glyphenWerkView === 'capture' ? 'active' : ''} aria-current={glyphenWerkView === 'capture' ? 'page' : undefined} onClick={() => openGlyphenWerkView('capture')}><PenLine size={16} /><span><strong>Training</strong><small>Zeichen &amp; Varianten erfassen</small></span></button>
+              <button type="button" className={glyphenWerkView === 'teach' ? 'active' : ''} aria-current={glyphenWerkView === 'teach' ? 'page' : undefined} onClick={() => openGlyphenWerkView('teach')}><PenLine size={16} /><span><strong>Handschrift lehren</strong><small>Zeilen abschreiben</small></span></button>
+              <span>Einzelne Zeichen</span>
+              <button type="button" className={glyphenWerkView === 'capture' ? 'active' : ''} aria-current={glyphenWerkView === 'capture' ? 'page' : undefined} onClick={() => openGlyphenWerkView('capture')}><Shapes size={16} /><span><strong>Training</strong><small>Zeichen &amp; Varianten erfassen</small></span></button>
               <button type="button" className={glyphenWerkView === 'test' ? 'active' : ''} aria-current={glyphenWerkView === 'test' ? 'page' : undefined} onClick={() => openGlyphenWerkView('test')}><ScanLine size={16} /><span><strong>Erkennung testen</strong><small>Text &amp; Mathematik live prüfen</small></span></button>
               <button type="button" className={glyphenWerkView === 'collection' ? 'active' : ''} aria-current={glyphenWerkView === 'collection' ? 'page' : undefined} onClick={() => openGlyphenWerkView('collection')}><LayoutGrid size={16} /><span><strong>Sammlung</strong><small>Trainingsbeispiele verwalten</small></span>{glyphenWerkSampleCount !== null && <em>{glyphenWerkSampleCount}</em>}</button>
               <button type="button" className={glyphenWerkView === 'export' ? 'active' : ''} aria-current={glyphenWerkView === 'export' ? 'page' : undefined} onClick={() => openGlyphenWerkView('export')}><Download size={16} /><span><strong>Exportieren</strong><small>Datensatz als ZIP sichern</small></span></button>
             </nav>
-            <section className="glyphenwerk-sidebar-stats" aria-label="GlyphenWerk Modellstatus">
-              <div><span>Lokales Modell</span><ShieldCheck size={14} /></div>
-              <strong>{glyphenWerkSampleCount ?? '…'}</strong><small>persönliche Beispiele · Standardmodell aktiv</small>
-              <i><span style={{ width: `${Math.min(100, ((glyphenWerkSampleCount ?? 0) / 250) * 100)}%` }} /></i>
-              <p>{glyphenWerkSampleCount === null
-                ? 'Modellstatus wird geladen …'
-                : glyphenWerkSampleCount === 0
-                  ? 'Text & Mathematik funktionieren bereits ohne Training'
-                  : glyphenWerkSampleCount < 250
-                    ? `${250 - glyphenWerkSampleCount} bis zum ersten Personalisierungs-Meilenstein`
-                    : 'Erster Personalisierungs-Meilenstein erreicht'}</p>
-            </section>
             <div className="glyphenwerk-sidebar-spacer" />
             <button type="button" className="glyphenwerk-sidebar-back" onClick={showFiles}><ArrowLeft size={14} /> Zurück zu Fächern &amp; Notizen</button>
-            <div className="sidebar-footer glyphenwerk-sidebar-footer"><span><ShieldCheck size={11} /> Nur lokal gespeichert</span><button type="button" onClick={() => openGlyphenWerkView('test')}><ScanLine size={12} /> Test</button></div>
+            <div className="sidebar-footer glyphenwerk-sidebar-footer"><span><ShieldCheck size={11} /> Nur lokal gespeichert</span></div>
           </> : <>
             <div className="sidebar-header">
               <div className="sidebar-vault" title={bootstrap.vaultPath}>
@@ -10325,7 +10349,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 const closeMenu = () => setEditorMenuOpen(false)
                 const actions: Record<string, ToolbarAction | null> = {
                   linkPlace: { icon: Link2, title: 'Verlinkung setzen', short: 'Verlinkung', hint: 'Einen Bereich mit einer anderen Notiz verbinden', pressed: noteLinkPlacing, disabled: !activeTab, onClick: startNoteLinkPlacement },
-                  textField: { icon: Type, title: 'Textfeld einfügen', short: 'Textfeld', hint: 'Ein Textfeld auf die Seite setzen', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
+                  textField: { icon: TextCursorInput, title: textFieldPlacing ? 'Textfeld einfügen beenden (Esc)' : 'Textfeld einfügen (Alt+Umschalt+T)', aria: 'Textfeld einfügen', short: 'Textfeld', hint: 'Klicken zum Setzen, Ziehen für die Breite', kbd: '⌥⇧T', className: 'tool-text-field', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
                   importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
                   ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
                   fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
@@ -10415,7 +10439,7 @@ export default function App({ startupBootstrap }: AppProps) {
             <Suspense fallback={<div className="editor-module-loading"><LoaderCircle className="spin" size={20} /><span>Ansicht wird geladen …</span></div>}>
               {glyphenWerkOpen ? (
               <SafeBoundary name="GlyphenWerk" fallbackTitle="GlyphenWerk ist abgestürzt">
-                <GlyphenWerkWorkspace appearance={{ theme, reduceMotion: settings.reduceMotion }} activeView={glyphenWerkView} onViewChange={setGlyphenWerkView} onClose={() => setGlyphenWerkOpen(false)} onTrainingChanged={handleGlyphenWerkTrainingChanged} onImportTraining={importTrainingFromSettings} />
+                <GlyphenWerkWorkspace recognitionLanguage={settings.recognitionLanguage} appearance={{ theme, reduceMotion: settings.reduceMotion }} activeView={glyphenWerkView} onViewChange={setGlyphenWerkView} onClose={() => setGlyphenWerkOpen(false)} onTrainingChanged={handleGlyphenWerkTrainingChanged} onImportTraining={importTrainingFromSettings} onLineNotKept={() => toast('Die letzte Zeile wurde nicht gemerkt. Du kannst sie nochmals schreiben.')} />
               </SafeBoundary>
             ) : calendarOpen ? (
               <SafeBoundary name="Kalender" fallbackTitle="Der Kalender ist abgestürzt">
@@ -10640,7 +10664,9 @@ export default function App({ startupBootstrap }: AppProps) {
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
                     noteKey={activeTab.path}
+                    foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)}
                     focusId={textFieldFocusId}
+                    settings={settings}
                     onPlace={placeTextFieldAt}
                     onText={changeTextFieldText}
                     onGeometry={changeTextFieldGeometry}

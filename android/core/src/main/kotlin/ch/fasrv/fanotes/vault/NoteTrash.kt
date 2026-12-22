@@ -58,7 +58,7 @@ fun trashEmptyMessage(count: Int): String = when {
 fun duplicatePreferredStem(fileName: String, copyWord: String = "Kopie"): String {
     val suffix = copyWord.trim().ifBlank { "Kopie" }
     val words = listOf(suffix, "Kopie", "Copy").distinct()
-    var base = fileName.replace(Regex("""\.(md|markdown|famd|pdf)$""", RegexOption.IGNORE_CASE), "").trim()
+    var base = withoutNoteEnding(fileName).trim()
     var changed = true
     while (changed && base.isNotEmpty()) {
         changed = false

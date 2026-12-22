@@ -9,7 +9,7 @@ export type CloseFailure = Omit<UnsavedReport, 'stage' | 'quiet'>
 
 type Options = {
   /** Saves everything this window holds. Resolves to what could not be saved, or null. */
-  flush: () => Promise<CloseFailure | null>
+  flush: (request: CloseRequest) => Promise<CloseFailure | null>
   /** The unsaved text right now, for saves that never come back (a dead network drive). */
   snapshot?: () => CloseFailure
   /** Everything is on disk: the last steps before the window goes. */
@@ -69,7 +69,7 @@ export function useCloseGuard(options: Options): CloseGuard {
     }, request.sessionEnding ? SNAPSHOT_AFTER_SESSION_MS : SNAPSHOT_AFTER_MS) : 0
     let failure: CloseFailure | null
     try {
-      failure = await flush()
+      failure = await flush(request)
     } catch (error) {
       failure = { ...(snapshot?.() ?? { notes: [] }) }
       failure.failed = [...(failure.failed ?? []), { path: failure.activePath ?? '', message: error instanceof Error ? error.message : String(error) }]

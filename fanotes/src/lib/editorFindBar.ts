@@ -289,7 +289,8 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
   const pin = () => {
     pinFrame = 0
     const host = dom.parentElement
-    if (!host) return
+    // In a text box lib/boxTableToolbar.ts places the bar.
+    if (!host || view.dom.closest('.note-text-field-editor')) return
     const area = (scrollHost ??= scrollParent())
     const editor = view.dom.getBoundingClientRect()
     const visibleTop = area ? area.getBoundingClientRect().top : 0

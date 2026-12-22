@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { ClipboardPaste, Copy, FileUp, ImagePlus, Sparkles } from 'lucide-react'
 import { CLOSE_FLOATING_MENUS_EVENT, aiMenuAvailable, openAiMenuAt } from '../lib/aiMenuBridge'
 import { useMenuKeyboard } from '../lib/useMenuKeyboard'
+import { windowTop } from '../lib/windowTop'
 
 type PdfPictureMenuProps = {
   x: number
@@ -47,7 +48,7 @@ export function PdfPictureMenu({ x, y, canCopy, onCopy, onPaste, onPickFile, onI
       onKeyDown={onMenuKeyDown}
       onPointerDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
-      style={{ left: Math.min(Math.max(8, x), window.innerWidth - 276), top: Math.min(Math.max(8, y), window.innerHeight - 230) }}
+      style={{ left: Math.min(Math.max(8, x), window.innerWidth - 276), top: Math.max(8 + windowTop(), Math.min(y, window.innerHeight - 230)) }}
     >
       {canCopy && <button type="button" role="menuitem" onClick={run(onCopy)}><Copy aria-hidden="true" size={15} /> Kopieren</button>}
       {onPaste && <button type="button" role="menuitem" onClick={run(onPaste)}><ClipboardPaste aria-hidden="true" size={15} /> Bild einfügen</button>}

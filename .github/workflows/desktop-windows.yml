@@ -11,6 +11,10 @@ on:
       - 'fanotes/scripts/check-local-mcp.mjs'
       - 'fanotes/scripts/check-vault-watch.cjs'
       - 'fanotes/scripts/check-new-folder-visible.mjs'
+      - 'fanotes/scripts/check-audit-client.mjs'
+      - 'fanotes/scripts/lib/audit-fixture.cjs'
+      - 'fanotes/scripts/lib/audit-live-fixture.cjs'
+      - 'fanotes/src/lib/audit/**'
       - 'fanotes/src/lib/treeSync.mjs'
       - 'fanotes/src/App.tsx'
       - 'fanotes/src/components/FileTree.tsx'
@@ -73,3 +77,5 @@ jobs:
           CHECK_VERBOSE: '1'
       - run: node scripts/check-vault-watch.cjs
       - run: node scripts/check-new-folder-visible.mjs
+      # The journal on this device: files, rights and paths differ here.
+      - run: npm run -s check:audit

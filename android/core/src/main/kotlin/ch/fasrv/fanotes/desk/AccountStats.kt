@@ -41,7 +41,6 @@ private val DEVICE = Regex("^[0-9a-z]{6,40}$")
 private val DAY = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$")
 private val MONTH = Regex("^\\d{4}-\\d{2}$")
 private val STATS_FILE = Regex("^\\.fanotes/stats/([0-9a-z]{6,40})\\.json$")
-private val NOTE_EXTENSION = Regex("\\.(?:md|markdown|famd|pdf|fanote)$", RegexOption.IGNORE_CASE)
 
 fun isAccountStatsDevice(value: String?): Boolean = value != null && DEVICE.matches(value)
 fun accountStatsPath(device: String) = "$ACCOUNT_STATS_DIR/$device.json"
@@ -413,8 +412,8 @@ private fun resolver(moves: List<AccountStatsMove>, exists: ((String) -> Boolean
             current = next
             day = nextDay
         }
-        if (exists != null && !exists(current) && NOTE_EXTENSION.containsMatchIn(current)) {
-            val stem = current.replace(NOTE_EXTENSION, "")
+        if (exists != null && !exists(current) && ch.fasrv.fanotes.vault.noteEndingOf(current).isNotEmpty()) {
+            val stem = ch.fasrv.fanotes.vault.withoutNoteEnding(current)
             for (extension in listOf(".md", ".markdown", ".famd", ".pdf", ".fanote")) if (exists("$stem$extension")) return@resolve "$stem$extension"
         }
         current

@@ -7,7 +7,7 @@
  */
 export type TemplateRule = readonly [german: string, english: string]
 
-type CompiledTemplate = { expression: RegExp, kinds: string[], english: string, prefix: string }
+type CompiledTemplate = { expression: RegExp, kinds: string[], german: string, english: string, prefix: string }
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 const PLACEHOLDER = /\{([pcnv]\d)\}/gu
@@ -30,8 +30,18 @@ export const compileTemplateRules = (rules: ReadonlyArray<TemplateRule>): Compil
   pattern += escapeRegExp(german.slice(cursor))
   // A space in the template also matches a line break (confirm dialogs put the address on its own line).
   pattern = pattern.replace(/ /gu, '\\s+')
-  return { expression: new RegExp(`^${pattern}$`, 'u'), kinds, english, prefix }
+  return { expression: new RegExp(`^${pattern}$`, 'u'), kinds, german, english, prefix }
 })
+
+/** The German template `source` was made from and what stands at its placeholders, or `null`. */
+export const matchTemplate = (compiled: ReadonlyArray<CompiledTemplate>, source: string): { template: string, values: Record<string, string> } | null => {
+  for (const rule of compiled) {
+    if (rule.prefix && !source.startsWith(rule.prefix)) continue
+    const match = rule.expression.exec(source)
+    if (match) return { template: rule.german, values: Object.fromEntries(rule.kinds.map((name, index) => [name, match[index + 1]])) }
+  }
+  return null
+}
 
 /** English text for `source`, or `null` when no rule matches. `translateInner` handles the {cN} placeholders. */
 export const applyTemplateRules = (compiled: ReadonlyArray<CompiledTemplate>, source: string, translateInner: (value: string) => string): string | null => {

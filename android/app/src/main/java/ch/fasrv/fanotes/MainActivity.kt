@@ -3972,7 +3972,7 @@ private fun PageSurface(
                 val clipboard = page.context.getSystemService(ClipboardManager::class.java)
                 clipboard?.setPrimaryClip(ClipData.newPlainText("PDF", copied))
             }
-            page.ink.onOpenLink = { model.openPath(it); model.showDestination("notes") }
+            page.ink.onOpenLink = { model.openPlacedNoteLink(it); model.showDestination("notes") }
             page.ink.onRemoveLink = { model.askRemoveNoteLink(it) }
             page.onRestyleLink = { id, linkStyle -> model.restylePlacedNoteLink(id, linkStyle) }
             page.ink.onToggleSection = { model.toggleInkSection(it) }

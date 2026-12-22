@@ -10,7 +10,7 @@ export const isInkToken = (token: RecognitionToken) => token.id.startsWith('ink-
 /**
  * Character tokens of an ink reading for the conversion panel: each visible character with its
  * confidence and the model's visual alternatives. Spaces become `spaceBefore` and line starts
- * `lineBreakBefore`, so `recognizedSentence` rebuilds the same text.
+ * `lineBreakBefore`, so `inkTokensText` rebuilds the same text.
  */
 export const inkRecognitionTokens = (result: InkRecognitionResult): RecognitionToken[] => {
   const tokens: RecognitionToken[] = []
@@ -51,6 +51,11 @@ export const inkRecognitionTokens = (result: InkRecognitionResult): RecognitionT
   })
   return tokens
 }
+
+/** The text of the tokens, with its spaces and lines. A text conversion never loads the glyph recognizer that could build it too. */
+export const inkTokensText = (tokens: RecognitionToken[]) => tokens
+  .map((token) => (token.lineBreakBefore ? '\n' : token.spaceBefore ? ' ' : '') + token.char)
+  .join('')
 
 /** Replaces the character of one ink token; returns `null` when `labelId` is not an ink label. */
 export const correctInkToken = (token: RecognitionToken, labelId: string): RecognitionToken | null => {

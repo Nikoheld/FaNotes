@@ -241,6 +241,10 @@ void (async () => {
     await cdp.evaluate(`document.querySelector('button[title="Write with the keyboard (Ctrl+D)"]')?.click() || document.querySelector('button[title="Mit der Tastatur schreiben (Strg+D)"]')?.click()`)
 
     await cdp.evaluate(`document.querySelector('button[aria-label="Open GlyphenWerk"]')?.click()`)
+    await waitFor(cdp, `document.querySelector('.hand-teach-prompt')?.textContent.includes('Write this line')`, 'English teaching view')
+    await audit(cdp, 'GlyphenWerk teaching')
+    await capture(cdp, 'glyphenwerk-teach')
+    await cdp.evaluate(`document.querySelectorAll('.glyphenwerk-sidebar-nav button')[1].click()`)
     await waitFor(cdp, `document.querySelector('.glyphenwerk-frame')?.contentDocument?.documentElement?.lang === 'en' && Boolean(document.querySelector('.glyphenwerk-frame')?.contentDocument?.querySelector('.capture-page'))`, 'English GlyphenWerk capture')
     await audit(cdp, 'GlyphenWerk shell')
     await auditGlyphenWerk(cdp, 'GlyphenWerk capture')

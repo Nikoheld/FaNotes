@@ -184,3 +184,27 @@ test('the files of the importer are known to the watcher for a while, in their v
   files.add('/b', ['Z.md'])
   assert.deepEqual(files.among('/b', null), ['Z.md'])
 })
+
+test('a note that got a numbered name in the conversion keeps its old path in the tree', async () => {
+  const { applyFormerPaths, readFormerPaths } = require('./note-aliases.cjs')
+  const store = require('./fanote-store.cjs')
+  const root = scratch()
+  try {
+    const { bytes } = await store.core.writeFanote({ kind: 'markdown', title: 'X', created: '2026-12-03T08:00:00.000Z', modified: '2026-12-03T08:00:00.000Z', generator: store.generatorFor('1'), entries: new Map([['note.md', new TextEncoder().encode('neu')], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+    fs.mkdirSync(path.join(root, '.fanotes'))
+    fs.mkdirSync(path.join(root, 'Mathe'))
+    for (const name of ['Mathe/X.fanote', 'Mathe/X (2).fanote', '.fanotes/geheim.fanote']) fs.writeFileSync(path.join(root, ...name.split('/')), bytes)
+    const listed = async (aliases) => {
+      fs.writeFileSync(path.join(root, '.fanotes', 'fanote-aliases.json'), typeof aliases === 'string' ? aliases : JSON.stringify({ v: 1, aliases }))
+      const [folder] = applyFormerPaths(await reader().readTreeDirectory(root, root), await readFormerPaths(root))
+      return Object.fromEntries(folder.children.map((entry) => [entry.relativePath, entry.formerPaths]))
+    }
+    assert.deepEqual(await listed({ 'Mathe/X.md': 'Mathe/X (2).fanote', 'Weg.md': 'Weg (2).fanote' }), { 'Mathe/X.md': undefined, 'Mathe/X (2).md': ['Mathe/X.md'] })
+    // A crafted or damaged file leads to nothing the tree does not show, and never to a note of another kind.
+    for (const aliases of [{ 'Mathe/X.pdf': 'Mathe/X.fanote', 'A.md': '.fanotes/geheim.fanote', 'B.md': '../X.fanote', 'C.md': 7, 'D.exe': 'Mathe/X.fanote' }, 'kein JSON', '[]', '{"aliases":null}']) {
+      assert.deepEqual(await listed(aliases), { 'Mathe/X.md': undefined, 'Mathe/X (2).md': undefined }, JSON.stringify(aliases))
+    }
+    fs.rmSync(path.join(root, '.fanotes', 'fanote-aliases.json'))
+    assert.equal((await readFormerPaths(root)).size, 0)
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})

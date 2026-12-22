@@ -17,6 +17,8 @@ import { initializeUiLocalization, translateUiText } from './i18n'
 import type { BootstrapData } from './types'
 import { installTouchInput } from './lib/touchInput'
 import { installExitMotion } from './lib/motion'
+import { installAccessBar } from './lib/audit/accessBar'
+import { installAuditClient } from './lib/audit/client'
 
 // Its own chunk: the main window never needs it.
 const NotePopoutWindow = lazy(() => import('./NotePopoutWindow'))
@@ -25,6 +27,7 @@ installTouchInput()
 installExitMotion()
 
 const notePopoutWindow = Boolean(window.fanotes?.notePopout && notePopoutId(window.location.hash))
+installAuditClient({ mainWindow: !notePopoutWindow && !subjectBookPopoutPath(window.location.hash) })
 
 // A subject-book pop-out window renders only the book: the full App there ran a second sync engine and settings
 // and workspace writers next to the main window (QA D-5).
@@ -89,6 +92,7 @@ void desktopBootstrap?.then((data) => {
 }).catch(() => undefined)
 
 void initializeUiLocalization().then(() => {
+  installAccessBar()
   if (window.fanotes) {
     renderApp(desktopBootstrap)
   } else if (import.meta.env.DEV && !new URLSearchParams(location.search).has('web')) {
