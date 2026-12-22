@@ -146,7 +146,7 @@ class Vault {
   }
   source(logical, archive, held) {
     return shareSource.lookUpShareSource({
-      logical, archive, held, root: this.root, vaultId: this.id, openIdentity: (target) => this.mount.openIdentity?.(this.root, target),
+      logical, archive, held, root: this.root, folders: this.folders ?? [], vaultId: this.id, openIdentity: (target) => this.mount.openIdentity?.(this.root, target),
       locate: async (relative, expected) => {
         const info = await fsp.lstat(this.abs(relative))
         if (expected === 'file' ? !info.isFile() : !info.isDirectory()) throw new Error('Falsche Art von Pfad.')
@@ -1895,6 +1895,20 @@ try {
     await settle(moved, [3, 100, 1440])
     ok('one of its notes in another folder of the name: nothing private is sent, also not later', await stands(moved), moved.state())
     Date.now = realNow
+    // Another note with the date of the one that is left: it counts in this vault, also in a folder of it that lies elsewhere, not in another vault.
+    for (const [where, year] of [['another vault', 2017], ['a linked folder', 2018], ['this vault', 2019]]) {
+      const left = await folderOf('archives', ['A', 'B', 'C'], { year })
+      const place = where === 'this vault' ? left.vault : new Vault()
+      if (where === 'a linked folder') left.vault.folders = [place.root]
+      await place.create('Kopie/C.fanote', `${SHARED}Notiz C\n`, new Date(Date.UTC(year, 2, 4, 8)).toISOString())
+      await place.tree('Kopie')
+      for (const name of ['A', 'B']) await left.remove(name)
+      await left.vault.edit('Bio/C.md', `${SHARED}Ribosom\n`)
+      await settle(left)
+      const goes = (await shown(left.id)).includes('Ribosom') && !left.app.record(left.id).paused
+      ok(`2 of 3 archives deleted elsewhere, a copy of the third in ${where}: ${where === 'another vault' ? 'goes on' : 'stands still'}`, where === 'another vault' ? goes : left.app.record(left.id).paused === 'other', left.state())
+      Date.now = realNow
+    }
     // One date says too little: the only note of another folder has the `created` of a remembered one, at another place.
     // Dates of their own: the app must not know another note with them (it would not count then anyway).
     for (const [count, year] of [[1, 2022], [2, 2023], [3, 2024], [5, 2025]]) {

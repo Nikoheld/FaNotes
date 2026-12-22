@@ -96,7 +96,7 @@ const repeated = (values) => {
  * Notes converted, copied or unpacked in one go share their `created`. One that is known to be on another note too says nothing about an
  * archive at another place than it was remembered at, or than this device's conversion put it.
  */
-const lookIntoFolder = async ({ target, logical, known, locate, journal, openIdentity }) => {
+const lookIntoFolder = async ({ target, logical, known, locate, journal, openIdentity, roots }) => {
   const { places, others, all, whole } = await listFolder(target, logical, locate)
   const remembered = new Map(known.map((entry) => entry.split('.')))
   const archives = new Map()
@@ -147,7 +147,7 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       const mine = new Set(remembered.values())
       const createds = new Set([...archives.values()].flatMap(({ created, note }) => (mine.has(note) ? [created] : [])))
       const elsewhere = []
-      for (const { file, created } of store.knownWithCreated(createds, target)) if ((await store.peekFanote(file)).created === created) elsewhere.push(hashText(created))
+      for (const { file, created } of store.knownWithCreated(createds, target, roots)) if ((await store.peekFanote(file)).created === created) elsewhere.push(hashText(created))
       const common = new Set([...repeated([...remembered.values()]), ...repeated(here), ...elsewhere, ...[...madeAt].flatMap(([created, paths]) => (paths.size > 1 ? [hashText(created)] : []))])
       const sure = new Set(here.filter((note) => note && !common.has(note)))
       // This device's own conversions, there and back: the journal says which file became which archive, and where.
@@ -224,6 +224,7 @@ const savingSeenFile = async (root, logical, write) => {
  *                      apart), `readPath` (the path the app reads this note under), `proven` (this device's conversion
  *                      says that a file of the old path became this very archive; an alias never does);
  *   'none'             `reason`: 'missing' or 'unreadable'.
+ * `folders`: folders of this vault that lie elsewhere on the computer (`folderLocations`).
  * `stale`: the archive was just replaced and the app still has the previous note open: a read now would give that one's text.
  * `held`, `kept`, `own`: what is in the folder, and how much of what was (lookIntoFolder).
  * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
@@ -233,7 +234,7 @@ const savingSeenFile = async (root, logical, write) => {
  * archive, a loose file has the share's path beside the remembered archive, or an archive's handwriting would be read for a
  * loose note: a read would mix two notes, or take the wrong one.
  */
-const lookUpShareSource = async ({ logical, archive: remembered, held = '', root, vaultId, locate, openIdentity }) => {
+const lookUpShareSource = async ({ logical, archive: remembered, held = '', root, folders = [], vaultId, locate, openIdentity }) => {
   const answer = (value) => ({ vaultId, ...value })
   const present = async (relativePath) => {
     try {
@@ -300,7 +301,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', root
         const folder = await locate(logical, 'directory').catch(() => null)
         if (folder) {
           const known = held.split(' ').filter(Boolean).slice(0, HELD_NOTES)
-          return answer({ source: 'folder', readPath: logical, ...await lookIntoFolder({ target: folder.target, logical, known, locate, openIdentity, journal: () => readInternal(root, JOURNAL_FILE) }) })
+          return answer({ source: 'folder', readPath: logical, ...await lookIntoFolder({ target: folder.target, logical, known, locate, openIdentity, roots: [root, ...folders], journal: () => readInternal(root, JOURNAL_FILE) }) })
         }
         throw error
       }

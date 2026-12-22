@@ -6136,6 +6136,7 @@ function registerIpcHandlers() {
       logical, archive, held: typeof held === 'string' && held.length <= 4096 ? held : '', root, vaultId: vaultIdOf(root),
       locate: (candidate, expected) => resolveVaultPathPhysical(candidate, { expected }),
       openIdentity: (target) => fanoteVault().openIdentity(root, target),
+      folders: Object.values(folderLocationMap(root)).flat(),
     })
     if (root !== currentVaultPath) throw new Error('Der Tresor wurde gewechselt.')
     return answer

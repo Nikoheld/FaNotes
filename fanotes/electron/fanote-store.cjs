@@ -143,8 +143,8 @@ const peekFanote = async (absolutePath, knownInfo = null) => {
 const forgetPeek = (absolutePath) => { peekCache.delete(absolutePath) }
 
 /** The last summary peeked for a path, even if the file changed or is gone since (for removal events). */
-/** Archives outside `folder` that were last seen with one of these `created` (a Set). They may be gone or changed since. */
-const knownWithCreated = (createds, folder) => [...peekCache].flatMap(([file, { summary }]) => (createds.has(summary?.created) && !file.startsWith(`${folder}${path.sep}`) ? [{ file, created: summary.created }] : []))
+/** Archives below `roots`, but not in `folder`, that were last seen with one of these `created` (a Set). They may be gone or changed since. */
+const knownWithCreated = (createds, folder, roots) => [...peekCache].flatMap(([file, { summary }]) => (createds.has(summary?.created) && !file.startsWith(`${folder}${path.sep}`) && roots.some((root) => file.startsWith(`${root}${path.sep}`)) ? [{ file, created: summary.created }] : []))
 const lastKnownSummary = (absolutePath) => peekCache.get(absolutePath)?.summary ?? null
 
 /** The whole archive, opened and validated by the core. Throws FanoteError (with `.code`) on a damaged file. */
