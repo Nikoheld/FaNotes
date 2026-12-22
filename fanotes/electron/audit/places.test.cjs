@@ -25,12 +25,12 @@ const everything = async (area) => {
   const out = {}
   const ask = async (label, tool, args) => { try { out[label] = await reader.run(tool, argsOf(tool, args)) } catch (error) { if (!['not-found', 'failed', 'too-large', 'refused'].includes(error.code)) throw error; out[label] = { error: error.code, message: error.message } } }
   for (const { name, live } of TOOLS) {
-    if (live || ['note_info', 'note_content'].includes(name)) continue
+    if (live || ['note_info', 'note_content', 'render_note'].includes(name)) continue
     await ask(name, name, name === 'vault_search' ? { query: 'a' } : name === 'audit' ? { depth: 'full', since: '52w' } : toolOf(name).params.since ? { since: '52w' } : {})
   }
   await ask('conversions removed', 'conversions', { state: 'removed' })
   await ask('conversions other', 'conversions', { state: 'other' })
-  for (const note of ['A.md', 'B.fanote', 'D.pdf']) { await ask(`note_info ${note}`, 'note_info', { note }); await ask(`recognised ${note}`, 'note_content', { note, part: 'recognised' }) }
+  for (const note of ['A.md', 'B.fanote', 'D.pdf']) { await ask(`note_info ${note}`, 'note_info', { note }); await ask(`recognised ${note}`, 'note_content', { note, part: 'recognised' }); await ask(`render_note ${note}`, 'render_note', { note, text: true }) }
   return out
 }
 

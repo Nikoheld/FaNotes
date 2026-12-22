@@ -14,7 +14,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { createAccessLog } = require('./access-log.cjs')
-const { clearKept, listKept, tidyKept } = require('./kept.cjs')
+const { clearKept, endKept, listKept, tidyKept } = require('./kept.cjs')
 const { createPlaces } = require('./permission.cjs')
 const { auditFolder } = require('./pseudonyms.cjs')
 const { CHOICES, closeMark, createProfileInside, endOf, endSession, isOpen, markFile, newSession, openSession, readSession, sessionFile } = require('./session.cjs')
@@ -80,6 +80,8 @@ function createAccessHost(options) {
     if (closed) return
     if (!watched || idOf(auditFolder(userData())) !== watchedId) watch()
     check()
+    // A program held a picture open when the access ended (Windows), or a tool was killed with one in its hands.
+    if (!current) quiet(() => endKept(userData()))
   }
   const wait = (atLeast = 20) => {
     clearTimeout(timer)
@@ -98,6 +100,7 @@ function createAccessHost(options) {
     if (current && current.session.id !== session.id) quiet(() => logOf().ended(current.session, 'removed'))
     quiet(() => options.record?.('access-off', { reason }))
     current = null
+    quiet(() => endKept(userData()))
     wait()
     tell()
   }
@@ -125,6 +128,7 @@ function createAccessHost(options) {
         const { session } = current
         disconnect()
         current = null
+        endKept(userData())
         closeMark(userData())
         if (found?.session.id !== session.id) quiet(() => logOf().ended(session, 'removed'))
         quiet(() => options.record?.('access-off', { reason: found?.session.id === session.id ? found.session.reason : 'removed' }))
@@ -247,7 +251,7 @@ function createAccessHost(options) {
       check()
       quiet(() => logOf().tidy())
       quiet(() => tidyKept(userData(), { now: now() }))
-      if (current) { connect(); tell() } else quiet(() => options.live?.tidy?.())
+      if (current) { connect(); tell() } else { quiet(() => endKept(userData())); quiet(() => options.live?.tidy?.()) }
     },
     begin,
     /** One click in any window. */

@@ -65,6 +65,10 @@ async function snapshot(baseDir, items, meta = null) {
 
 const exists = async (target) => { try { await fsp.lstat(target); return true } catch { return false } }
 
+const sameFile = async (first, second) => {
+  try { return (await fsp.readFile(first)).equals(await fsp.readFile(second)) } catch { return false }
+}
+
 /**
  * Copy the snapshot back. `locate(relativePath)` maps a vault path to an absolute destination
  * (and may throw). All or nothing: when any visible entry (the note or its companions) is already
@@ -102,6 +106,8 @@ async function restoreEntries(baseDir, dir, manifest, locate, onRestored) {
     try { destination = await locate(entry.relativePath) } catch (error) { if (entry.internal) continue; throw error }
     if (await exists(destination)) {
       if (entry.internal) continue
+      // A companion the system trash refused is still at its place, byte for byte: there is nothing to put back.
+      if (entry.index > 0 && await sameFile(path.join(dir, 'files', String(entry.index)), destination)) continue
       throw new Error('Der Eintrag existiert bereits oder konnte nicht wiederhergestellt werden.')
     }
     plan.push({ entry, destination })

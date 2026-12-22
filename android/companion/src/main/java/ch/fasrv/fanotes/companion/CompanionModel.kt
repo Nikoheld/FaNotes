@@ -1440,19 +1440,16 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var colors by mutableStateOf<Map<String, String>>(emptyMap())
 
     fun chooseIcon(context: Context, id: String) {
-        val choice = if (id == "schule" || id == "notiz") id else "standard"
+        val choice = LauncherIcons.choiceOf(id)
+        try {
+            LauncherIcons.switchTo(context, choice)
+        } catch (error: RuntimeException) {
+            iconChoice = graph.iconChoice()
+            message = t(R.string.could_not_change_icon)
+            return
+        }
         iconChoice = choice
         graph.setIconChoice(choice)
-        val packageName = context.packageName
-        val manager = context.packageManager
-        listOf("standard" to "LauncherDefault", "schule" to "LauncherSchule", "notiz" to "LauncherNotiz").forEach { (key, alias) ->
-            val enabled = if (choice == key) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            manager.setComponentEnabledSetting(
-                android.content.ComponentName(packageName, "$packageName.$alias"),
-                enabled,
-                android.content.pm.PackageManager.DONT_KILL_APP,
-            )
-        }
     }
 
     fun paintSubject(subject: String, color: String) {

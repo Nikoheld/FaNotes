@@ -1429,7 +1429,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         pushLock.withLock { for (session in sessions().filter { it.connection.provider == SchoolProvider.SCHULNETZ }) session.uploadFcmToken(trimmed) }
     }
 
-    fun iconChoice(): String = prefs.getString("launcher-icon", "standard").orEmpty().ifBlank { "standard" }
+    /** The icon the launcher really shows: a saved choice whose switch never happened is corrected here. */
+    fun iconChoice(): String {
+        val saved = prefs.getString("launcher-icon", "standard").orEmpty().ifBlank { "standard" }
+        return LauncherIcons.shown(context, saved).also { if (it != saved) setIconChoice(it) }
+    }
 
     fun setIconChoice(id: String) {
         prefs.edit().putString("launcher-icon", id).apply()

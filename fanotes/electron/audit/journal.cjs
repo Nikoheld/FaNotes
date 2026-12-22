@@ -21,6 +21,7 @@ const { promisify } = require('node:util')
 const { safeErrorMessage } = require('../diagnostics.cjs')
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('../fs-retry.cjs')
 const { createMetrics } = require('./metrics.cjs')
+const { forgetPast, longPast } = require('./past.cjs')
 const { auditFolder, createPseudonyms, loadKey, removeKey } = require('./pseudonyms.cjs')
 const { createRedactor } = require('./redact.cjs')
 
@@ -545,21 +546,25 @@ function createJournal(options) {
     const age = (day) => (day > tomorrow ? '' : day)
     const journals = files.flatMap((item) => { const match = JOURNAL_FILE.exec(item.name); return match && item.path !== file?.path ? [{ ...item, day: age(match[1]), number: Number(match[2]) }] : [] })
       .sort((left, right) => (left.day === right.day ? left.number - right.number : left.day < right.day ? -1 : 1))
-    const oldest = dayOf(now() - limits.days * DAY_MS)
+    const date = new Date(now())
+    const months = files.flatMap((item) => { const match = METRICS_FILE.exec(item.name); return match && match[1] !== month ? [{ ...item, month: age(match[1]) }] : [] }).sort((left, right) => (left.month < right.month ? -1 : 1))
+    // Packed or not, it is the same file.
+    const idOf = ({ name }) => name.replace(/\.gz$/u, '')
+    const past = longPast(folder, [
+      ...journals.filter((item) => item.day).map((item) => { const [year, number, day] = item.day.split('-').map(Number); return { id: idOf(item), over: date - new Date(year, number - 1, day + 1 + limits.days) } }),
+      ...months.filter((item) => item.month).map((item) => { const [year, number] = item.month.split('-').map(Number); return { id: idOf(item), over: date - new Date(year, number - 1 + limits.metricsMonths, 1) } }),
+    ], now())
     let total = journals.reduce((sum, item) => sum + item.size, limits.fileBytes)
     for (const item of journals) {
       if (gone()) return
-      if (total <= limits.totalBytes && !(item.day && item.day < oldest)) continue
+      if (total <= limits.totalBytes && !past.has(idOf(item))) continue
       await fsp.unlink(item.path).catch(() => {})
       total -= item.size
     }
-    const date = new Date(now())
-    const oldestMonth = dayOf(new Date(date.getFullYear(), date.getMonth() - limits.metricsMonths, 1)).slice(0, 7)
-    const months = files.flatMap((item) => { const match = METRICS_FILE.exec(item.name); return match && match[1] !== month ? [{ ...item, month: age(match[1]) }] : [] }).sort((left, right) => (left.month < right.month ? -1 : 1))
     let figuresTotal = months.reduce((sum, item) => sum + item.size, 0)
     for (const item of months) {
       if (gone()) return
-      if (figuresTotal <= limits.metricsBytes && !(item.month && item.month <= oldestMonth)) continue
+      if (figuresTotal <= limits.metricsBytes && !past.has(idOf(item))) continue
       await fsp.unlink(item.path).catch(() => {})
       figuresTotal -= item.size
     }
@@ -636,6 +641,7 @@ function createJournal(options) {
     // With `names` set, the key is already a new one.
     if (!names) keyless = removeKey(options.userData())
     if (!keyless) left.push(null)
+    if (!forgetPast(folder)) left.push(null)
     if (!left.length) await fsp.rmdir(folder).catch(() => {})
     record('info', 'audit', 'journal-cleared', { d: { complete: !left.length } })
     return !left.length
