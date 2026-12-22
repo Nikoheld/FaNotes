@@ -994,6 +994,18 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
 
 export const serializeShareDirectory = (directory: ShareDirectory) => JSON.stringify(directory)
 
+/**
+ * The stored list as the desktop just handed it out (it is kept like the API keys and loaded after the start), with
+ * what this window already holds on top: a share published before the load answered stays.
+ */
+export const combineLoadedShares = (loaded: string, local: string) => {
+  if (!local || local === loaded) return loaded
+  if (!loaded) return local
+  const mine = parseShareDirectory(local).shares
+  const known = new Set(mine.map((share) => share.id))
+  return serializeShareDirectory({ shares: [...mine, ...parseShareDirectory(loaded).shares.filter((share) => !known.has(share.id))] })
+}
+
 const SHARE_LIST_CAP = 30
 
 /**
