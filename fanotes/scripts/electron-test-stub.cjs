@@ -90,6 +90,8 @@ if (process.env.FANOTES_TEST_DIALOGS) {
   const commands = {
     close: () => mainWindow()?.close(),
     quit: () => app.quit(),
+    // The user comes back to the window (from a file manager): what a `focus` of the real window does in the main process.
+    focus: () => mainWindow()?.emit('focus'),
     'session-end': () => { mainWindow()?.emit('query-session-end', { preventDefault() {} }); mainWindow()?.emit('session-end', {}) },
   }
   // `windows <n>` writes what every window is (place, title, on top) to `<FANOTES_TEST_DIALOGS>.windows-<n>`, `bounds <title>

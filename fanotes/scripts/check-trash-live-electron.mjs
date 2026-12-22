@@ -4,7 +4,7 @@
 //   - the trash refuses (file locked, no trash on that drive): the row stays, the file stays, the note still opens;
 //   - the trash reports an error although the file is gone: the row leaves, the tab closes, the undo is offered;
 //   - a listed note whose file is gone (a stale first paint): opening it removes the row with a short notice;
-//   - the same on a linked folder whose drive is not there: the row is NOT removed (unreachable is not missing);
+//   - the same on a linked folder whose drive is not there: the note does NOT count as missing (unreachable is not missing);
 //   - a linked folder that is there: trash and undo work, only the one entry goes;
 //   - names with umlauts (NFC and NFD) and names that differ only in case: only the trashed one leaves.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE). FANOTES_SKIP_BROWSER=1 skips.

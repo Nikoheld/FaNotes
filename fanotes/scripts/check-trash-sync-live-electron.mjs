@@ -117,6 +117,8 @@ const trashOne = async (page, name) => {
   await page.locator('[role=menuitem], .context-menu button', { hasText: 'In Papierkorb' }).first().click()
   await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
 }
+// The user comes back to the window: the main process rescans (scripts/electron-test-stub.cjs).
+const focusWindow = (profile) => fs.appendFileSync(`${profile.dialogs}.commands`, 'focus\n')
 const rounds = async (a, b, n = 2) => { for (let i = 0; i < n; i += 1) { await syncNow(a); await sleep(2000); await syncNow(b); await sleep(2000) } }
 
 try {
@@ -190,7 +192,8 @@ try {
   ok('B: folder, the row is gone at once', await goneOn(b.page, 'Kiste', 3000))
   await fromB()
   ok('A: both notes left the sidebar, no restart', await goneOn(a.page, 'Menue') && await goneOn(a.page, 'Taste'), (await a.page.locator('.file-tree__row').allInnerTexts()).join(' | '))
-  ok('A: the folder left the sidebar, no restart', await goneOn(a.page, 'Kiste') && (await rowCount(a.page, 'Inhalt')) === 0, `${(await a.page.locator('.file-tree__row').allInnerTexts()).join(' | ')} || ${names(path.join(profileA.vault, 'Kiste')).join(',')}`)
+  ok('A: the note inside the trashed folder left the sidebar, no restart', await goneOn(a.page, 'Inhalt') && !has(path.join(profileA.vault, 'Kiste'), 'Inhalt'))
+  console.log(`NOTE A still lists the emptied folder: ${(await rowCount(a.page, 'Kiste')) === 1} (sync carries files, not folders)`)
   await shot(a.page, '31-other-device-after')
   ok('neither device has them back', !has(profileA.vault, 'Menue') && !has(profileB.vault, 'Menue') && !has(profileA.vault, 'Taste') && !has(profileB.vault, 'Taste'))
 
@@ -198,7 +201,8 @@ try {
   const trashedOnB = path.join(profileB.home, '.local', 'share', 'Trash', 'files')
   const archive = names(trashedOnB).find((name) => name.startsWith('Menue.'))
   if (archive) fs.renameSync(path.join(trashedOnB, archive), path.join(profileB.vault, archive))
-  await b.page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await sleep(500)
+  focusWindow(profileB)
   ok('B: the restored note is listed again without a restart', Boolean(archive) && await yes(until(async () => (await rowCount(b.page, 'Menue')) === 1, 'back on B', 20_000)), String(archive))
   await fromB()
   ok('A: the restored note is listed again without a restart', await yes(until(async () => (await rowCount(a.page, 'Menue')) === 1, 'back on A', 20_000)), (await a.page.locator('.file-tree__row').allInnerTexts()).join(' | '))
@@ -218,8 +222,8 @@ try {
   await rounds(a.page, b.page)
   ok('the drive is back: the note is on the drive', has(external, 'Fern'), names(external).join(','))
   ok('B: the note is still there after the drive came back', has(path.join(profileB.vault, 'Extern'), 'Fern'))
-  await a.page.evaluate(() => window.dispatchEvent(new Event('focus')))
-  ok('A: the note is in the sidebar again', await yes(until(async () => (await rowCount(a.page, 'Fern')) > 0, 'Fern row', 20_000)), (await a.page.locator('.file-tree__row').allInnerTexts()).join(' | '))
+  focusWindow(profileA)
+  ok('A: the note is in the sidebar again once the window is focused', await yes(until(async () => (await rowCount(a.page, 'Fern')) > 0, 'Fern row', 20_000)), (await a.page.locator('.file-tree__row').allInnerTexts()).join(' | '))
 
   step('drive away, mount point stays behind empty')
   fs.writeFileSync(rule, JSON.stringify({ mode: 'placeholder', match: 'Fern', from: external, to: away }))
