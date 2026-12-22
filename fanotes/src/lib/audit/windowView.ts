@@ -165,20 +165,18 @@ const twoFrames = () => new Promise<boolean>((resolve) => {
 
 /** The side of one field of the mark: also at half the size its middle is one colour. */
 const FIELD = 8
-/** `[red, green, blue]`, new for every picture. */
-type Colour = readonly number[]
 let mark: HTMLElement | null = null
 /**
- * On a slow page the last picture can still show what was closed long ago. So a row of small fields in colours the main
+ * On a slow page the last picture can still show what was closed long ago. So a row of small fields in greys the main
  * process has just made up is drawn with what was looked at: a picture that shows them shows nothing older. It stands at
  * the edge of the access bar, which is above everything and goes with the access, and moves nothing. Gives the middle of
  * each field as a part of the width and the height, or null without the bar.
  */
-const drawMark = (colours: readonly Colour[]) => {
+const drawMark = (greys: readonly number[]) => {
   const bar = document.getElementById('audit-bar-root')
   if (!bar) return null
   const { top, height } = bar.getBoundingClientRect()
-  const [first, ...others] = colours.map((colour) => `rgb(${colour.map(Number).join(' ')})`)
+  const [first, ...others] = greys.map((grey) => `rgb(${Number(grey)} ${Number(grey)} ${Number(grey)})`)
   mark = document.createElement('div')
   mark.setAttribute('aria-hidden', 'true')
   Object.assign(mark.style, {
@@ -187,28 +185,29 @@ const drawMark = (colours: readonly Colour[]) => {
   })
   bar.append(mark)
   const box = mark.getBoundingClientRect()
-  return colours.map((_colour, index) => [(box.x + (index + 0.5) * FIELD) / innerWidth, (box.y + FIELD / 2) / innerHeight])
+  return greys.map((_grey, index) => [(box.x + (index + 0.5) * FIELD) / innerWidth, (box.y + FIELD / 2) / innerHeight])
 }
 const endPicture = () => {
-  const same = isSame?.() === true
-  isSame = null
-  // Also what has grown by a style alone.
-  const why = same && walk()
-  mark?.remove()
-  mark = null
-  return same && !why
+  try {
+    // The second look: also what has grown by a style alone.
+    return isSame?.() === true && !walk()
+  } finally {
+    isSame = null
+    mark?.remove()
+    mark = null
+  }
 }
 
 /**
  * Before a picture: `{ why }` when there may be none, or `{ words, at }`: all that can be read in the window, for the main
  * process to look for secrets in, and where the mark is. From here on every change counts, until `afterPicture`.
  */
-export const beforePicture = async (colours: readonly Colour[]): Promise<{ why: Why | 'hidden' | 'drawing' } | { words: string; at: number[][] }> => {
+export const beforePicture = async (greys: readonly number[]): Promise<{ why: Why | 'hidden' | 'drawing' } | { words: string; at: number[][] }> => {
   endPicture()
   const why = document.hidden ? 'hidden' : walk()
   if (why) return { why }
   // All in one go: nothing can happen between the look, the mark and the watch.
-  const at = drawMark(colours)
+  const at = drawMark(greys)
   if (!at) return { why: 'drawing' }
   isSame = watch()
   const own = isSame
