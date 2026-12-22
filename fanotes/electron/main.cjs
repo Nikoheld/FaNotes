@@ -430,7 +430,7 @@ const auditAccess = createAccessHost({
       title: say('Prüfzugriff'),
       message: say({ 15: 'Prüfzugriff für 15 Minuten einschalten?', 60: 'Prüfzugriff für 1 Stunde einschalten?', 240: 'Prüfzugriff für 4 Stunden einschalten?', 480: 'Prüfzugriff für 8 Stunden einschalten?' }[minutes]),
       detail: [
-        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text. An Notizen und Einstellungen ändert es nichts.'),
+        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text, und das Fenster von FaNotes ansehen. An Notizen und Einstellungen ändert es nichts.'),
         say('Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.'),
         say('Was es liest, kann es an seinen Anbieter senden.'),
         say('Er endet um {time}, oder wenn du FaNotes schließt.').replace('{time}', clockTime(until, language)),

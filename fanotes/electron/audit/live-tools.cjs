@@ -17,6 +17,14 @@ const WHY = ['signed-out', 'sync-off', 'offline', 'server', 'stopped', 'changed'
 /** What the comparison with the server says about a file, the worst first. */
 const STATES = ['missing-there', 'older-there', 'name-unreadable', 'other-name', 'missing-here', 'deleted-there', 'newer-there', 'held', 'delete-waiting', 'kept-away']
 
+/** Roles of the parts of a window, as ARIA names them. */
+const ROLES = [
+  'alert', 'alertdialog', 'application', 'article', 'banner', 'button', 'canvas', 'cell', 'checkbox', 'columnheader', 'combobox', 'complementary', 'contentinfo', 'dialog', 'document', 'form', 'frame', 'grid', 'gridcell', 'group', 'heading', 'img', 'link', 'list', 'listbox',
+  'listitem', 'log', 'main', 'menu', 'menubar', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'navigation', 'note', 'note-text', 'option', 'presentation', 'progressbar', 'radio', 'radiogroup', 'region', 'row', 'search', 'separator', 'slider', 'spinbutton', 'status', 'switch',
+  'tab', 'table', 'tablist', 'tabpanel', 'text', 'textbox', 'toolbar', 'tooltip', 'tree', 'treeitem', 'video',
+]
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
 const word = (list, value) => (list.includes(value) ? value : 'other')
 const number = (value) => (Number.isFinite(value) ? value : null)
 const list = (value) => (Array.isArray(value) ? value : [])
@@ -25,7 +33,7 @@ const text = (value) => (typeof value === 'string' && value ? value : null)
 const plain = (value, names) => Object.fromEntries(names.flatMap((name) => (typeof value?.[name] === 'boolean' || Number.isFinite(value?.[name]) ? [[name, value[name]]] : [])))
 
 /** `shared`: the options, filters and rows of tools.cjs. */
-module.exports = ({ NAMES, LIMIT, CURSOR, FILTERS, filterOf, rowOf, placeOf, page }) => [
+module.exports = ({ NAMES, TEXT, LIMIT, CURSOR, FILTERS, filterOf, rowOf, placeOf, page }) => [
   {
     name: 'live_state', live: true, lane: 'live', about: 'How the running app stands right now: windows, processes, the open note, the sync and what it waits for, and whether the window answers. With names also what the sync says about its errors.', params: { names: NAMES },
     async run(ctx) {
@@ -109,6 +117,26 @@ module.exports = ({ NAMES, LIMIT, CURSOR, FILTERS, filterOf, rowOf, placeOf, pag
         ...plain(said, ['entries', 'deleted', 'tracked', 'same', 'moved', 'cursor', 'newest']), ...(said.moved > 0 ? { movedFiles: list(said.movedPaths).filter(text).slice(0, 50).map((path) => ctx.names.path(path)) } : {}), states, ...(said.left > 0 ? { leftOut: said.left } : {}),
       })
       return { ...answer, source: 'app', complete: said.complete === true && !said.left && answer.next === null }
+    },
+  },
+  {
+    name: 'window_snapshot', live: true, lane: 'live', about: 'The main window as it is now. tree: its parts with place and state, and the words of the app itself. picture: a PNG of it, left as a file in .audit/kept in the profile folder of FaNotes until the access ends; only while nothing but notes is open.',
+    params: { mode: { type: 'enum', values: ['tree', 'picture'], default: 'tree', about: 'A list of its parts, or a picture.' }, text: TEXT, limit: LIMIT(300), cursor: CURSOR },
+    async run(ctx) {
+      const { args } = ctx
+      if (args.mode === 'picture') {
+        if (!args.text) throw new AuditError('refused', 'A picture shows names and the text of notes.', 'Ask for it with text.')
+        const said = await ctx.live()
+        const bytes = Buffer.from(text(said.png) ?? '', 'base64')
+        if (!bytes.subarray(0, PNG.length).equals(PNG)) throw new AuditError('failed', 'The picture could not be taken.')
+        return { source: 'app', data: { kind: 'png', bytes: bytes.length, ...plain(said, ['width', 'height']) }, file: { kind: 'picture', bytes } }
+      }
+      const said = await ctx.live()
+      const parts = list(said.rows).map((row) => ({
+        role: word(ROLES, row?.role), box: list(row?.box).slice(0, 4).map(number), ...plain(row, ['depth', 'withheld', 'characters', 'secret', 'filled', 'disabled', 'checked', 'expanded', 'selected', 'pressed', 'focused']), ...(text(row?.words) ? { userContent: { text: row.words } } : {}),
+      }))
+      const answer = page(parts, args, 'parts', { ...plain(said, ['width', 'height']), ...(said.left > 0 ? { leftOut: said.left } : {}) })
+      return { ...answer, source: 'app', complete: !said.left && answer.next === null }
     },
   },
   {

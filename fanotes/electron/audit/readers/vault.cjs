@@ -192,6 +192,17 @@ function createContents() {
     return names.map((name) => { const bytes = entries.get(name); return bytes ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8') : null })
   }
 
+  /** The stored preview of an archive. A PDF that is protected by a password, itself or its original, is not given: `{ error: 'encrypted' }`. */
+  const preview = async (file, kind) => {
+    try {
+      const wanted = [layout.ENTRY.preview, ...(kind === 'pdf' ? [layout.ENTRY.documentPdf] : [])]
+      const { entries } = await store.readFanoteEntries(file.place.abs, wanted, { open: () => openHandle(file.place) })
+      const [bytes, original] = wanted.map((name) => (entries.get(name) ? Buffer.from(entries.get(name)) : null))
+      if (!bytes?.subarray(0, 1024).includes('%PDF-')) return { error: 'damaged' }
+      return bytes.includes('/Encrypt') || original?.includes('/Encrypt') ? { error: 'encrypted' } : { bytes }
+    } catch (error) { return failed(error) }
+  }
+
   /** What the text of `.famd` says about whose it is. */
   const inkOf = (text) => {
     let payload = null
@@ -257,7 +268,7 @@ function createContents() {
 
     /** `{ hash }` of a loose file's bytes, or `{ error }`. */
     const hashOf = (file) => once('hash', file, () => { try { return { hash: sha256(readBytes(file.place, 256 * MB).bytes) } } catch (error) { return failed(error) } })
-    return { entriesOf, facts, hashOf, head, ink, words }
+    return { entriesOf, facts, hashOf, head, ink, preview, words }
   }
   return { during }
 }

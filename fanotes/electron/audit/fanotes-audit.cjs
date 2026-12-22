@@ -14,7 +14,7 @@ const { SUPPORTED_VERSIONS, rpcError } = require('../local-mcp.cjs')
 const { defaultUserDataDir, runStdio } = require('../local-mcp-transport.cjs')
 const { createAccessLog, nameOf } = require('./access-log.cjs')
 const { NOTICE, failure, reasonOf, schemaOf } = require('./core.cjs')
-const { removeKept, saveKept } = require('./kept.cjs')
+const { endKept, removeKept, saveKept } = require('./kept.cjs')
 const { createPermission, ownVersion } = require('./permission.cjs')
 const { createLanes, fileOf, loggedByApp } = require('./runner.cjs')
 const { endSession, readSession } = require('./session.cjs')
@@ -66,7 +66,9 @@ const gated = (access, runner, { watchMs = WATCH_MS, log, via, files }) => async
     if (!file) return noted(after ? failure(after) : answer)
     let id
     try { id = files.save(file) } catch (error) { return noted(error?.code === 'too-large' ? failure('too-large') : failure('failed', 'The file could not be written.', 'Tell the owner: the disk may be full.')) }
-    const said = noted({ ...answer, data: { file: id, ...answer.data } })
+    // Ended while it was written: whoever ended it may have cleared the folder before this file was there.
+    const late = await no() ?? (session?.id === allowed?.id ? null : 'audit-off')
+    const said = noted(late ? failure(late) : { ...answer, data: { file: id, ...answer.data } })
     if (!said.ok) files.remove(id)
     return said
   } finally { clearInterval(watch) }
@@ -197,6 +199,7 @@ const switchOff = (userData) => {
   if (!found?.session.on) return
   endSession(userData, found.session, 'off', Date.now())
   try { createAccessLog({ userData }).ended(found.session, 'off') } catch { /* the access is off all the same */ }
+  endKept(userData)
 }
 
 /**

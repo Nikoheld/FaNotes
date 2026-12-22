@@ -28,7 +28,7 @@ const two = (value) => String(value).padStart(2, '0')
 const dayOf = (time) => { const date = new Date(time); return `${String(date.getFullYear()).padStart(4, '0')}-${two(date.getMonth() + 1)}-${two(date.getDate())}` }
 
 const MOST_NAME = 40
-/** These answer with the text of notes. */
+/** These answer with the text of notes, others when they are asked for it (`text`). */
 const WITH_TEXT = new Set(['note_content', 'vault_search'])
 /** The latest time a date can hold. */
 const LAST_TIME = 8.64e15
@@ -64,7 +64,7 @@ const cleanOf = (line) => {
   if (item.k === 'end') return { ...entry, reason: typeof item.reason === 'string' ? item.reason.slice(0, 40) : '' }
   const who = nameOf({ name: item.who })
   return {
-    ...entry, tool: typeof item.tool === 'string' && /^[a-z_]{1,40}$/u.test(item.tool) ? item.tool : '?', ok: item.ok === true, names: item.names === true,
+    ...entry, tool: typeof item.tool === 'string' && /^[a-z_]{1,40}$/u.test(item.tool) ? item.tool : '?', ok: item.ok === true, names: item.names === true, text: WITH_TEXT.has(item.tool) || item.o?.text === true,
     b: Number.isSafeInteger(item.b) && item.b > 0 ? item.b : 0, n: 1, ...(who ? { who } : {}),
   }
 }
@@ -81,13 +81,13 @@ function summaryOf(entries, newest) {
   let buckets = new Map()
   for (const entry of entries) {
     if (entry.k !== 'call') { rows.push(entry); buckets = new Map(); continue }
-    const isText = entry.ok && WITH_TEXT.has(entry.tool)
-    const key = JSON.stringify([entry.s, entry.tool, entry.ok, entry.names, entry.who])
+    const isText = entry.ok && entry.text
+    const key = JSON.stringify([entry.s, entry.tool, entry.ok, entry.names, entry.text, entry.who])
     const last = rows.at(-1)
     if (last?.key === key) { add(last, entry); continue }
     if (rows.length < newest) { rows.push({ ...entry, key }); continue }
     // Without the name: a program can call itself something else at every call.
-    const bucket = isText ? JSON.stringify([entry.s, entry.tool, entry.names]) : 'more'
+    const bucket = isText ? JSON.stringify([entry.s, entry.tool, entry.names, entry.text]) : 'more'
     if (buckets.has(bucket)) { add(buckets.get(bucket), entry); continue }
     const row = isText ? { ...entry, key } : { t: entry.t, s: entry.s, k: 'more', b: entry.b, n: 1 }
     buckets.set(bucket, row)

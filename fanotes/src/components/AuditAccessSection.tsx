@@ -31,8 +31,6 @@ const ENDED: Record<string, string> = {
   'not-from-here': 'Beendet, weil er nicht in FaNotes eingeschaltet wurde',
   removed: 'Beendet, weil seine Datei fehlte',
 }
-/** These answer with the text of notes (access-log.cjs WITH_TEXT). */
-const WITH_TEXT = new Set(['note_content', 'vault_search'])
 
 const sizeText = (bytes: number) => `${Math.max(1, Math.round(bytes / 1024)).toLocaleString(getUiLocale())} KB`
 const whenText = (time: number) => new Date(time).toLocaleString(getUiLocale(), { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -40,10 +38,11 @@ const describe = (entry: AuditAccessEntry) => {
   if (entry.k === 'start') return translateUiText('Eingeschaltet')
   if (entry.k === 'end') return translateUiText(ENDED[entry.reason ?? ''] ?? 'Beendet')
   if (entry.k === 'more') return uiFormat('{p1} weitere Zugriffe ohne Notiztext', '{p1} more accesses without note text', { p1: (entry.n ?? 1).toLocaleString(getUiLocale()) })
-  const read = !entry.ok ? 'keine Antwort' : WITH_TEXT.has(entry.tool ?? '') ? 'mit Notiztext' : entry.names ? 'mit Namen' : 'ohne Namen'
+  const read = !entry.ok ? 'keine Antwort' : entry.text ? 'mit Notiztext' : entry.names ? 'mit Namen' : 'ohne Namen'
   return [entry.tool, translateUiText(read), sizeText(entry.b ?? 0), (entry.n ?? 1) > 1 && `${entry.n?.toLocaleString(getUiLocale())}×`, entry.who && uiFormat('nennt sich {p1}', 'calls itself {p1}', { p1: entry.who })].filter(Boolean).join(' · ')
 }
-const describeFile = (file: AuditKeptFile) => [translateUiText(file.kind === 'report' ? 'Bericht' : 'Stand zum Vergleichen'), translateUiText(file.names ? 'mit Namen' : 'ohne Namen'), sizeText(file.bytes)].join(' · ')
+const FILE: Record<AuditKeptFile['kind'], string> = { snapshot: 'Stand zum Vergleichen', report: 'Bericht', picture: 'Bild des Fensters', preview: 'Seiten einer Notiz' }
+const describeFile = (file: AuditKeptFile) => [translateUiText(FILE[file.kind]), translateUiText(['picture', 'preview'].includes(file.kind) ? 'mit Notiztext' : file.names ? 'mit Namen' : 'ohne Namen'), sizeText(file.bytes)].join(' · ')
 
 /** Settings card "Prüfzugriff": the only place where the access for an agent can be asked for (docs/AUDIT.md). */
 export function AuditAccessSection() {
@@ -89,7 +88,7 @@ export function AuditAccessSection() {
       <div className="setting-row">
         <div className="setting-copy">
           <span>Ein KI-Programm nachsehen lassen</span>
-          <small>Für die Fehlersuche auf diesem Computer. Das Programm liest das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen, mit Namen und Text. An Notizen und Einstellungen ändert es nichts. Was es liest, kann es an seinen Anbieter senden.</small>
+          <small>Für die Fehlersuche auf diesem Computer. Das Programm liest das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen, mit Namen und Text, und kann das Fenster von FaNotes ansehen. An Notizen und Einstellungen ändert es nichts. Was es liest, kann es an seinen Anbieter senden.</small>
           <small>Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.</small>
           <small data-i18n-ignore role="status">{status.on
             ? uiFormat('Eingeschaltet seit {p1}. Er endet um {p2}, oder wenn du FaNotes schließt.', 'On since {p1}. It ends at {p2}, or when you close FaNotes.', { p1: clockText(status.from), p2: clockText(status.until) })
@@ -124,7 +123,7 @@ export function AuditAccessSection() {
       {status.files.length > 0 && <details className="diagnostics-details">
         <summary>Gespeicherte Dateien</summary>
         <div>
-          <p>Das Programm kann Berichte und den Stand deines Vaults zum Vergleichen speichern, ohne Notiztext und nur auf diesem Gerät. Sie bleiben auch nach dem Zugriff, höchstens 90 Tage und je 10.</p>
+          <p>Das Programm kann Berichte und den Stand deines Vaults zum Vergleichen speichern, ohne Notiztext und nur auf diesem Gerät. Sie bleiben auch nach dem Zugriff, höchstens 90 Tage und je 10. Bilder des Fensters und Seiten von Notizen werden gelöscht, wenn der Zugriff endet.</p>
           <ul className="audit-access-log" data-i18n-ignore>{status.files.map((file) => <li key={file.id}><time dateTime={new Date(file.at).toISOString()}>{whenText(file.at)}</time> {describeFile(file)}</li>)}</ul>
           <div className="diagnostics-actions">
             <button type="button" className="secondary-button" onClick={() => void openFiles()}>Ordner öffnen</button>

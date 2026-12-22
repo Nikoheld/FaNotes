@@ -52,4 +52,18 @@ function encodeWindowCapture(image) {
   return `data:image/jpeg;base64,${jpeg.toString('base64')}`
 }
 
-module.exports = { MAX_CAPTURE_BYTES, MAX_CAPTURE_EDGE, encodeWindowCapture }
+/** A picture for the audit access (audit/live-answers.cjs): lossless, small enough to hand over. Null when there is none. */
+const PICTURE_BYTES = 4 * 1024 * 1024
+const PICTURE_EDGE = 1600
+function windowPicture(image) {
+  const { width, height } = image.getSize()
+  if (!width || !height) return null
+  for (let scale = Math.min(1, PICTURE_EDGE / Math.max(width, height)), turn = 0; turn < 4; scale *= 0.7, turn += 1) {
+    const smaller = scale < 1 ? resizeImage(image, width * scale, height * scale) : image
+    const png = smaller.toPNG()
+    if (png.length && png.length <= PICTURE_BYTES) return { png, ...smaller.getSize() }
+  }
+  return null
+}
+
+module.exports = { MAX_CAPTURE_BYTES, MAX_CAPTURE_EDGE, PICTURE_BYTES, encodeWindowCapture, windowPicture }

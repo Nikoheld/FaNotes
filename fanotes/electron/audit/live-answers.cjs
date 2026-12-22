@@ -10,6 +10,8 @@ const path = require('node:path')
 const { fileURLToPath } = require('node:url')
 const { AuditError } = require('./core.cjs')
 const { recordProfile } = require('../cpu-profile.cjs')
+const { windowPicture } = require('../window-capture.cjs')
+const { SECRET } = require('./redact.cjs')
 
 const WINDOW_BYTES = 8 * 1024 * 1024
 /** A window that hangs is worth knowing: how it stands is told without it. */
@@ -18,6 +20,16 @@ const COMPARE_MS = 80_000
 /** The server is asked for its list at most this often; until then the last answer is given again. */
 const COMPARE_AGAIN_MS = 60_000
 const HOTTEST = 25
+const LOOK_MS = 5000
+/** A window that changes all the time gets no picture. */
+const TURNS = 4
+/** Why there is no picture now. */
+const NO_PICTURE = {
+  other: 'Something is open that a picture does not show: settings, a dialog, a menu, or a page that is not a note.',
+  frame: 'A part of the window shows a page of its own, and nobody can look into it before the picture.',
+  secret: 'A password field is open.', people: 'The window shows who a note is shared with.', words: 'Something in the window looks like a password, a key or a share link.',
+  hidden: 'The window is hidden, minimized or covered.', changed: 'The window changes all the time.',
+}
 
 /** The functions that took the most time by themselves. A file of the app is said by its name, anything else not at all. */
 function hottest(profile, roots) {
@@ -89,6 +101,38 @@ function createLiveAnswers(options) {
     try { options.ask(window.webContents, { id, what, wish }) } catch { done(null) }
   })
 
+  const refused = (why) => new AuditError('refused', NO_PICTURE[why] ?? NO_PICTURE.other, 'mode tree says what is open. Only the owner can close it.')
+  const silent = () => new AuditError('timeout', 'The window did not answer.', 'live_state says whether it hangs.')
+  /** Whether the redactor would take something out of it. In pieces that overlap: it cuts what is too long. */
+  const hasSecret = (words) => {
+    const count = (value) => value.split(SECRET).length
+    for (let from = 0; from === 0 || from < words.length; from += 900_000) { const part = words.slice(from, from + 950_000); if (count(clean(part)) > count(part)) return true }
+    return false
+  }
+  /**
+   * A picture of the main window, only of the page itself: nothing else of the screen can be in it. The window says
+   * before it whether it may be, and after it whether anything has changed since; then the picture is thrown away.
+   */
+  const pictureOf = async (signal) => {
+    for (let turn = 0; turn < TURNS; turn += 1) {
+      const before = await askWindow('before-picture', {}, LOOK_MS, signal)
+      if (!before) throw signal.aborted ? new AuditError('stopped') : silent()
+      if (typeof before.words !== 'string') throw refused(before.why)
+      let limit
+      const image = await Promise.race([options.window().webContents.capturePage(), new Promise((resolve) => { limit = setTimeout(resolve, LOOK_MS, null) })]).catch(() => null)
+      clearTimeout(limit)
+      const after = await askWindow('after-picture', {}, LOOK_MS, signal)
+      if (signal.aborted) throw new AuditError('stopped')
+      if (!after || !image) throw silent()
+      if (after.same !== true) continue
+      if (hasSecret(before.words)) throw refused('words')
+      const made = windowPicture(image)
+      if (!made) throw new AuditError('failed', 'The picture could not be taken.')
+      return { png: made.png.toString('base64'), width: made.width, height: made.height }
+    }
+    throw refused('changed')
+  }
+
   const answers = {
     async live_state(_args, signal) {
       const open = options.openNote() || null
@@ -127,6 +171,16 @@ function createLiveAnswers(options) {
       const { rows = [], ...rest } = compared.found
       // Row by row: the redactor stops in a value that is too large.
       return { ...clean(rest), comparedAt: new Date(compared.at).toISOString(), full: compared.full, rows: rows.map(clean) }
+    }),
+    window_snapshot: ({ mode, text = false }, signal) => alone('window_snapshot', async () => {
+      if (mode === 'picture') {
+        if (!text) throw new AuditError('refused')
+        return pictureOf(signal)
+      }
+      const found = await askWindow('window', { text }, LOOK_MS, signal)
+      if (!found) throw signal.aborted ? new AuditError('stopped') : silent()
+      const { rows = [], ...rest } = found
+      return { ...clean(rest), rows: rows.map(clean) }
     }),
     performance_trace: ({ seconds }, signal) => alone('performance_trace', async () => {
       const contents = () => { const window = options.window(); return window && !window.isDestroyed() ? window.webContents : null }
