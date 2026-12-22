@@ -337,6 +337,7 @@ import { applyShareSources, assignShareVault, chooseShareSource, combineLoadedSh
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { startShareLooks } from './lib/sync/shareLooks'
+import { filesInFolder } from './lib/sync/shareSource'
 import { applyShareMoves, forgetShareMoves, queueShareMove, unqueueShareMove } from './lib/sync/shareMoves'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
@@ -5933,11 +5934,12 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
     const syncPath = syncPathOfEntry(treeRef.current, path)
+    const inside = filesInFolder(treeRef.current, path)
     const shareVaultId = await vaultIdForShares()
     const nextPath = await window.fanotes.renameEntry(path, nextName)
     if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
     if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-    if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, shareVaultId)
+    if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, shareVaultId, inside)
     if (session !== vaultSessionGenerationRef.current) return
     await followRenamedPath(path, nextPath)
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
@@ -6057,11 +6059,12 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     try {
       const syncPath = syncPathOfEntry(treeRef.current, path)
+      const inside = filesInFolder(treeRef.current, path)
       const shareVaultId = await vaultIdForShares()
       const nextPath = await window.fanotes.moveEntry(path, destFolder)
       if (nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, shareVaultId)
+      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, shareVaultId, inside)
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
       remapNotePaperPaths(path, nextPath)
@@ -6199,6 +6202,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const shareVaultId = await vaultIdForShares()
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
       const syncPath = syncPathOfEntry(treeRef.current, path)
+      const inside = filesInFolder(treeRef.current, path)
       try {
         undoToken = await window.fanotes.trashEntry(path)
       } catch (error) {
@@ -6206,7 +6210,7 @@ export default function App({ startupBootstrap }: AppProps) {
         throw error
       }
       syncEngine.markDeleted(syncPath)
-      const shareSources = dropShareSources(path, syncPath, shareVaultId)
+      const shareSources = dropShareSources(path, syncPath, shareVaultId, inside)
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
       vaultStructureRevisionRef.current += 1
@@ -6402,21 +6406,21 @@ export default function App({ startupBootstrap }: AppProps) {
   noteShareSourcesRef.current = (changes) => changeShares((directory) => applyShareSources(directory, changes))
   /** The open vault for the share list; undefined where notes are not looked up (the web app) or it is not known. */
   const vaultIdForShares = useCallback(async () => (window.fanotes.shareSource ? currentShareVaultId().then((id) => id ?? undefined, () => undefined) : undefined), [])
-  /** A note or folder was renamed or moved in the app (`file`: the entry on disk before that). */
-  const followSharesToPath = useCallback((from: string, file: string, to: string, vaultId: string | undefined) => {
+  /** A note or folder was renamed or moved in the app (`file`: the entry on disk before that, `inside`: the files in the folder). */
+  const followSharesToPath = useCallback((from: string, file: string, to: string, vaultId: string | undefined, inside: readonly string[]) => {
     void publicShareLive.renamed(from, to, file)
-    userShares.loseSources({ path: from, file })
+    userShares.loseSources({ path: from, file, to, inside })
     if (!vaultId) return
     if (sharesProtectedRef.current) queueShareMove(parseShareDirectory(settingsRef.current.shareRecent), { path: from, file, to, vaultId })
-    changeShares((directory) => moveShareSources(directory, { from, file, to, vaultId }))
+    changeShares((directory) => moveShareSources(directory, { from, file, to, vaultId, inside }))
   }, [changeShares])
   /** It went to the trash. */
-  const dropShareSources = useCallback((path: string, file: string, vaultId: string | undefined): LostShareSources => {
-    const people = userShares.loseSources({ path, file })
+  const dropShareSources = useCallback((path: string, file: string, vaultId: string | undefined, inside: readonly string[]): LostShareSources => {
+    const people = userShares.loseSources({ path, file, inside })
     if (!vaultId) return { links: [], people }
     const waiting = sharesProtectedRef.current ? queueShareMove(parseShareDirectory(settingsRef.current.shareRecent), { path, file, vaultId }) : undefined
     let links: string[] = []
-    changeShares((directory) => { const lost = loseShareSources(directory, { path, file, vaultId }); links = lost.ids; return lost.directory })
+    changeShares((directory) => { const lost = loseShareSources(directory, { path, file, vaultId, inside }); links = lost.ids; return lost.directory })
     return { links, people, waiting }
   }, [changeShares])
   const returnShareSources = useCallback((lost: LostShareSources) => {

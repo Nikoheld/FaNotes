@@ -889,8 +889,12 @@ export type ShareSourceAnswer = {
   source: 'file' | 'folder' | 'archive' | 'none'
   /** The conversions of earlier files of this path, as a short code; absent when there were none. */
   past?: string
-  /** Device and file number of a folder. */
-  folder?: string
+  /** The `past` values ('' for none) this very file was seen with. */
+  pasts?: string[]
+  /** What a folder holds, to be remembered; absent when not all of it could be looked at. */
+  held?: string
+  /** How many of the remembered notes of a folder are still in it: by their identity, or by their place alone. */
+  kept?: { archives: number; files: number }
   /** The app still has another note open for this archive, which was just replaced. */
   stale?: boolean
   reason?: 'missing' | 'unreadable'
@@ -931,7 +935,7 @@ export type FaNotesApi = {
   getTree: (options?: { fromWatcher?: boolean; shown?: boolean }) => Promise<VaultEntry[]>
   readFile: (relativePath: string) => Promise<string>
   /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
-  shareSource?: (relativePath: string, archivePath?: string) => Promise<ShareSourceAnswer>
+  shareSource?: (relativePath: string, archivePath?: string, held?: string) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
   loadSpellingResources: () => Promise<SpellingResources>

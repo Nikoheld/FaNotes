@@ -279,6 +279,9 @@ async function atomicWriteBytes(target, bytes, mtimeMs, base = null, beforeRenam
   }
 }
 
+/** The id a vault has in the sync state, the share list and the live bindings. */
+const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
+
 /**
  * @param {object} deps
  * @param {() => Promise<string>} deps.vaultRoot  resolves the active vault root
@@ -309,8 +312,6 @@ async function atomicWriteBytes(target, bytes, mtimeMs, base = null, beforeRenam
  * @param {(relativePath: string) => Promise<void>} [deps.holdWrite]
  *   app checks only: awaited in the write queue before the compare-and-swap, so a check can type at that very moment
  */
-/** The id a vault has in the sync state, the share list and the live bindings. */
-const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
 
 /**
  * The vault paths this device's sync state knows (tracked files and pending deletes), or null when this vault never

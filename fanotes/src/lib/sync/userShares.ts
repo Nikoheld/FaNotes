@@ -21,7 +21,7 @@ import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { replacedByArchive } from './archivePaths'
 import { hasOwnText, notePrint } from './share'
-import { chosenShareSource, isSourceAt, lookAtShareSource, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
 import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
@@ -724,6 +724,9 @@ export class UserShareManager {
     return this.persisted?.shares[entry.view.id]?.source ?? this.picked.get(entry.view.id) ?? (archive ? { archive } : undefined)
   }
 
+  /** Shares that look again in a minute. */
+  private readonly waiting = new Set<string>()
+
   /**
    * Whether an owner's share may send now: 'send', 'pull' (nothing is sent, what the friend wrote still arrives) or 'stop'
    * (another note may have its name: nothing goes either way). Received shares live in a folder the app chose.
@@ -734,6 +737,15 @@ export class UserShareManager {
     const verdict = await lookAtShareSource({ path: sourcePath, known: this.sourceOf(entry), vaultId: this.vaultId, rawArchive: true })
     if (!verdict || this.opened.get(id)?.title !== entry.title) return 'stop'
     const local = this.localFor(id)
+    if (verdict.go === 'wait') {
+      // Notes of the folder just went away: neither these deletions nor what comes in their place go out yet.
+      local.source = verdict.source
+      if (!this.waiting.has(id)) {
+        this.waiting.add(id)
+        window.setTimeout(() => { this.waiting.delete(id); void this.syncShare(id) }, 60_000)
+      }
+      return 'stop'
+    }
     // Nobody joins its live session while the server is asked.
     if (verdict.go === 'ask' && !this.standing.has(id)) { this.standing.set(id, 'unchecked'); this.closeLive(id) }
     const proven = verdict.go === 'send' ? { ok: true as const }
@@ -835,10 +847,12 @@ export class UserShareManager {
 
   /**
    * A note or folder was moved, renamed or deleted in the app (`file`: the entry on disk): a new one at its path must not follow
-   * its shares. An archive is recognised by itself. Returns the shares, for `foundSources` (undo).
+   * its shares. An archive is recognised by itself. Returns the shares, for `foundSources` (undo). A shared folder it lies in
+   * takes the change along (`to`, `inside`: see movedInFolder).
    */
-  loseSources(change: { path: string; file: string }): string[] {
+  loseSources(change: { path: string; file: string; to?: string; inside?: readonly string[] }): string[] {
     const ids: string[] = []
+    const changed = this.followInFolders(change)
     for (const entry of this.opened.values()) {
       const source = this.sourceOf(entry)
       if (entry.view.role !== 'owner' || !entry.view.sourcePath || source?.archive || source?.gone || !isSourceAt(entry.view.sourcePath, source, change.path, change.file)) continue
@@ -846,8 +860,22 @@ export class UserShareManager {
       this.closeLive(entry.view.id)
       ids.push(entry.view.id)
     }
-    if (ids.length) void this.save()
+    if (ids.length || changed) void this.save()
     return ids
+  }
+
+  /** The memory of every own shared folder the change lies in. */
+  private followInFolders(change: { path: string; file: string; to?: string; inside?: readonly string[] }) {
+    let changed = false
+    for (const entry of this.opened.values()) {
+      if (entry.view.role !== 'owner' || !entry.view.sourcePath) continue
+      const source = this.sourceOf(entry)
+      const followed = movedInFolder(entry.view.sourcePath, source, { ...change, from: change.path })
+      if (followed === source) continue
+      this.localFor(entry.view.id).source = followed
+      changed = true
+    }
+    return changed
   }
 
   foundSources(ids: readonly string[]) {
@@ -947,6 +975,8 @@ export class UserShareManager {
           if (current) {
             await host.remove(path)
             removed.push(path)
+            // The friend deleted it: the folder is still the shared one, however little is left.
+            this.followInFolders({ path, file: path })
           }
           delete local.files[remote.id]
         }

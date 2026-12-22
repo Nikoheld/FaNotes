@@ -326,7 +326,11 @@ await test('old files an earlier run could not delete go only once the entry is 
       return original(file)
     }, () => convertAll(root, {}, { stragglers: true }))
     assert.ok(!exists(root, 'X.md') && !exists(root, 'X.famd'), later)
-    if (later === 'edited') assert.notEqual(aliasesOf(root)['X.md'], 'X.fanote', 'the archive has the text before the edit')
+    if (later === 'edited') {
+      assert.notEqual(aliasesOf(root)['X.md'], 'X.fanote', 'the archive has the text before the edit')
+      const items = JSON.parse(fs.readFileSync(journalFile, 'utf8')).items.filter((item) => item.target === 'X.fanote')
+      assert.deepEqual(items.map((item) => item.alias), [false], 'finishFailed gave the name up itself')
+    }
     else {
       assert.equal(seen, 'X.fanote', `${later}: before the delete`)
       assert.deepEqual(aliasesOf(root), { 'X.md': 'X.fanote', 'Y.md': 'Y.fanote' })

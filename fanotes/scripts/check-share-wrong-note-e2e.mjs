@@ -194,6 +194,30 @@ try {
   ok('a duplicated folder: every note in it has an identity of its own', names.length >= 4 && new Set([...copies, ...originals]).size === new Set(originals).size + names.length, `${originals.join()} | ${copies.join()}`)
   const text = async (directory) => Buffer.from(await (await readFanoteFile(path.join(profile.vault, directory, 'Vektorplan.fanote'))).archive.read('note.md')).toString()
   ok('a duplicated folder: the notes are the same', await text('Mathe') === await text(copied))
+
+  // A shared folder: converted by the app, edited, then emptied and filled with other notes as the sync does it.
+  const bio = (name) => path.join(profile.vault, 'Bio', name)
+  fs.mkdirSync(bio(''))
+  for (const name of ['Zelle', 'Kern', 'Membran']) fs.writeFileSync(bio(`${name}.md`), `# ${name}\n\nNotiz ${name}\n`)
+  await row('Bio', 'folder').waitFor({ state: 'visible', timeout: 30_000 })
+  await row('Bio', 'folder').click({ button: 'right' })
+  await page.locator('.file-tree__disclosure', { hasText: 'Teilen' }).first().click()
+  await page.locator('.file-tree__share-choice', { hasText: /^\s*Live/u }).first().click()
+  const folder = async () => (await settings()).find((item) => item.rootPath === 'Bio')
+  await until(async () => Boolean(await folder()), 'the live link of the folder', 30_000)
+  const onPage = async () => (stored((await folder()).id)?.notes ?? []).map((note) => note.content).join('\n')
+  for (let count = 0; count < 3; count += 1) { await page.keyboard.press('Escape'); await sleep(150) }
+  await until(() => ['Zelle', 'Kern', 'Membran'].every((name) => fs.existsSync(bio(`${name}.fanote`)) && !fs.existsSync(bio(`${name}.md`))), 'the folder is converted', 90_000)
+  await typeElsewhere(' sieben')
+  await until(async () => /^\w{12}\.\w{12}( \w{12}\.\w{12}){2}$/u.test((await folder()).source?.held ?? ''), 'the folder is remembered', 20_000).catch(() => undefined)
+  ok('a shared folder that was converted goes on and remembers its three archives', /^\w{12}\.\w{12}( \w{12}\.\w{12}){2}$/u.test((await folder()).source?.held ?? '') && !(await folder()).paused, JSON.stringify(await folder()))
+  for (const name of ['Zelle', 'Kern']) fs.rmSync(bio(`${name}.fanote`))
+  await sleep(1_500)
+  fs.rmSync(bio('Membran.fanote'))
+  fs.writeFileSync(bio('Tagebuch.md'), '# Tagebuch\n\nGEHEIM drei\n')
+  await typeElsewhere(' acht')
+  await until(async () => (await folder()).paused === 'other', 'the folder stands still', 90_000).catch(() => undefined)
+  ok('other notes in the place of the shared folder: nothing is sent, the share says so', (await folder()).paused === 'other' && !(await onPage()).includes('GEHEIM') && (await onPage()).includes('Notiz Kern'), `${(await folder()).paused} ${await onPage()}`)
   await quit(app, page)
   app = null
 } catch (error) {

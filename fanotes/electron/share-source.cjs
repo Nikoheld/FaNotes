@@ -11,6 +11,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const layout = require('./fanote-layout.cjs')
 const store = require('./fanote-store.cjs')
+const { hashText } = require('./diagnostics.cjs')
 
 const ALIASES_FILE = 'fanote-aliases.json'
 const JOURNAL_FILE = 'fanote-migration.json'
@@ -36,10 +37,131 @@ const readInternal = async (root, name) => {
   }
 }
 
+// ── What is in a shared folder ───────────────────────────────────────────────────────────────────────────────────────
+// A share remembers which notes were in its folder, because a path is not a folder: the sync empties and refills the same one, and
+// the file system gives its number to the next. One entry per note, `<place>` for a loose file and `<place>.<note>` for an archive:
+// short hashes of the path in the folder and of `created`, which stays for life. No names. At most HELD_NOTES of them, always those
+// with the smallest place, so a folder of thousands costs no more than a small one, and more than half of them is more than half
+// of the folder.
+const HELD_NOTES = 64
+const NOTE_FILE = /\.(?:fanote|md|markdown|pdf|famd)$/iu
+/** With the same hash the window takes the app's own renames and deletions along (`movedInFolder` in shareSource.ts). */
+const placeOf = (relative) => hashText(relative.normalize('NFC'))
+
+/** The notes below a folder: place -> path in it. `whole`: every folder in it could be listed. */
+const listFolder = async (target, logical, locate) => {
+  const places = new Map()
+  let whole = true
+  const walk = async (directory, prefix) => {
+    const entries = (await fsp.readdir(directory, { withFileTypes: true })).filter((entry) => !entry.name.startsWith('.'))
+    const names = new Set(entries.map((entry) => entry.name.toLowerCase()))
+    for (const entry of entries) {
+      const relative = `${prefix}${entry.name}`
+      if (entry.isDirectory() && !/\.story$/iu.test(entry.name)) {
+        // Asked by its vault path: it can be linked to another place.
+        try { await walk((await locate(`${logical}/${relative}`, 'directory')).target, `${relative}/`) } catch { whole = false }
+      } else if (entry.isDirectory() || (entry.isFile() && NOTE_FILE.test(entry.name))) {
+        // Handwriting beside its note is no note of its own.
+        const stem = /^(.*)\.famd$/iu.exec(entry.name)?.[1].toLowerCase()
+        if (stem === undefined || !['.fanote', '.md', '.markdown', '.pdf'].some((extension) => names.has(`${stem}${extension}`))) places.set(placeOf(relative), relative)
+      }
+    }
+  }
+  await walk(target, '')
+  return { places, whole }
+}
+
+/**
+ * `held`: what the folder holds now, to be remembered (absent when not all of it could be looked at). `kept`: how many of the
+ * remembered `known` are still there: `archives` by their identity, wherever they are in the folder, or converted (back) by this
+ * device, `files` by their place alone. The rest is searched for only when that is too little.
+ */
+const lookIntoFolder = async ({ target, logical, known, locate, journal }) => {
+  const { places, whole } = await listFolder(target, logical, locate)
+  let complete = whole
+  const identities = new Map()
+  const identityAt = async (relative) => {
+    if (!identities.has(relative)) {
+      const summary = await locate(`${logical}/${relative}`, 'file').then((found) => store.peekFanote(found.target)).catch((error) => ({ error: error?.code ?? 'unreadable' }))
+      if (summary.error) complete = false
+      identities.set(relative, summary.created ? hashText(summary.created) : '')
+    }
+    return identities.get(relative)
+  }
+  const chosen = [...places.keys()].sort().slice(0, HELD_NOTES)
+  const held = []
+  for (const place of chosen) {
+    const relative = places.get(place)
+    const note = layout.isFanotePath(relative) ? await identityAt(relative) : ''
+    held.push(note ? `${place}.${note}` : place)
+  }
+  const kept = { archives: 0, files: 0 }
+  if (known.length) {
+    let missing = []
+    for (const entry of known) {
+      const [place, note] = entry.split('.')
+      const relative = places.get(place)
+      if (!note && relative !== undefined) kept.files += 1
+      else if (note && relative !== undefined && layout.isFanotePath(relative) && await identityAt(relative) === note) kept.archives += 1
+      else missing.push([place, note])
+    }
+    const few = () => (kept.archives + kept.files) * 2 <= known.length
+    if (missing.length && few()) {
+      const archives = [...places.values()].filter((relative) => layout.isFanotePath(relative))
+      for (let index = 0; index < archives.length; index += 16) await Promise.all(archives.slice(index, index + 16).map(identityAt))
+      const present = new Set(identities.values())
+      // This device's own conversions, there and back: the journal says which file became which archive.
+      const items = (await journal())?.items
+      const became = new Map()
+      const back = new Map()
+      for (const item of Array.isArray(items) ? items : []) {
+        if (typeof item?.mainPath !== 'string' || !item.mainPath.startsWith(`${logical}/`) || !item.created || item.companion) continue
+        const place = placeOf(item.mainPath.slice(logical.length + 1))
+        if (item.state === 'removed') became.set(place, hashText(item.created))
+        else if (item.state === 'reverted' && places.has(place)) back.set(hashText(item.created), true)
+      }
+      missing = missing.filter(([place, note]) => !(note ? present.has(note) || back.has(note) : present.has(became.get(place) ?? '-')))
+      kept.archives = known.length - kept.files - missing.length
+    }
+  }
+  return { ...(complete ? { held: held.join(' ') } : {}), kept }
+}
+
+// ── A loose file while the list of old names changes ─────────────────────────────────────────────────────────────────
+// `past` says that a file of this name became an archive somewhere, so the file here may be a new note. It is not when it was here
+// before the list said so: this process remembers the file it saw, through the app's own saves.
+const seenFiles = new Map()
+const SEEN_FILES = 500
+const fileMark = async (target) => {
+  const { dev, ino, birthtimeNs, mtimeNs, size } = await fsp.lstat(target, { bigint: true })
+  return ino && birthtimeNs ? `${dev}:${ino}:${birthtimeNs}` : `${dev}:${ino}:${size}:${mtimeNs}`
+}
+/** The `past` values this very file was seen with. */
+const seenWith = async (root, logical, target, past) => {
+  const key = `${root}\n${logical}`
+  const mark = await fileMark(target)
+  const seen = seenFiles.get(key)
+  const pasts = seen?.mark === mark ? [...new Set([...seen.pasts, past])].slice(-8) : [past]
+  seenFiles.delete(key)
+  seenFiles.set(key, { target, mark, pasts })
+  if (seenFiles.size > SEEN_FILES) seenFiles.delete(seenFiles.keys().next().value)
+  return pasts
+}
+/** The app saves the note at `logical` with `write`, which may replace the file: it stays the one that was seen. */
+const savingSeenFile = async (root, logical, write) => {
+  const key = `${root}\n${logical}`
+  const seen = seenFiles.get(key)
+  const same = seen && await fileMark(seen.target).catch(() => null) === seen.mark
+  const result = await write()
+  if (same && seenFiles.get(key) === seen) await fileMark(seen.target).then((mark) => { seen.mark = mark }, () => undefined)
+  return result
+}
+
 /**
  * `locate(relativePath, 'file' | 'directory')` finds a vault path on disk (`{ target }`) and throws ENOENT when it is not
  * there. `archive`: the archive the share remembers; then only that one is looked at. `openIdentity(target)`: `created` of the note
- * the app has open for that archive (FanoteVault.openIdentity), as it reads the note from there.
+ * the app has open for that archive (FanoteVault.openIdentity), as it reads the note from there. `held`: what the share remembers
+ * of its folder.
  *
  * Returns `{ vaultId, source, ... }`:
  *   'file' | 'folder'  exactly this path;
@@ -49,14 +171,15 @@ const readInternal = async (root, name) => {
  *                      says that a file of the old path became this very archive; an alias never does);
  *   'none'             `reason`: 'missing' or 'unreadable'.
  * `stale`: the archive was just replaced and the app still has the previous note open: a read now would give that one's text.
- * `folder`: device and file number of the folder: another folder of the name has another one.
+ * `held`, `kept`: what is in the folder, and how much of what was (lookIntoFolder).
  * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
- * there now, unlike one that never was converted, need not be the one it was yesterday.
+ * there now, unlike one that never was converted, need not be the one it was yesterday. `pasts`: the values of `past` ('' for none)
+ * this very file was seen with.
  * `rival`: the `created` of another archive that goes by this very name. `hidden`: loose files of the same name lie over the
  * archive, a loose file has the share's path beside the remembered archive, or an archive's handwriting would be read for a
  * loose note: a read would mix two notes, or take the wrong one.
  */
-const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, locate, openIdentity }) => {
+const lookUpShareSource = async ({ logical, archive: remembered, held = '', root, vaultId, locate, openIdentity }) => {
   const answer = (value) => ({ vaultId, ...value })
   const present = async (relativePath) => {
     try {
@@ -115,24 +238,24 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     const candidate = layout.archiveCandidates(logical)[0]
     const fitting = candidate ? await openArchive(candidate.archive) : null
     const sameKind = Boolean(fitting && !fitting.unreadable && layout.candidateMatches(candidate, fitting.kind, fitting.legacyExtension))
-    let exact = true
+    let exact = null
     try {
-      await locate(logical, 'file')
+      exact = await locate(logical, 'file')
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         const folder = await locate(logical, 'directory').catch(() => null)
         if (folder) {
-          const { dev, ino } = await fsp.stat(folder.target, { bigint: true })
-          return answer({ source: 'folder', readPath: logical, ...(ino ? { folder: `${dev}:${ino}` } : {}) })
+          const known = held.split(' ').filter(Boolean).slice(0, HELD_NOTES)
+          return answer({ source: 'folder', readPath: logical, ...await lookIntoFolder({ target: folder.target, logical, known, locate, journal: () => readInternal(root, JOURNAL_FILE) }) })
         }
         throw error
       }
-      exact = false
     }
     if (exact) {
       const foreignInk = fitting && !fitting.unreadable && !sameKind && fitting.kind !== 'story'
         && !/\.famd$/iu.test(logical) && !await present(`${candidate.archive.slice(0, -layout.FANOTE_EXTENSION.length)}.famd`)
-      return answer({ source: 'file', readPath: logical, ...await pastOf(), ...(sameKind ? { rival: fitting.created } : {}), ...(foreignInk ? { hidden: true } : {}) })
+      const past = await pastOf()
+      return answer({ source: 'file', readPath: logical, ...past, pasts: await seenWith(root, logical, exact.target, past.past ?? ''), ...(sameKind ? { rival: fitting.created } : {}), ...(foreignInk ? { hidden: true } : {}) })
     }
     if (!candidate) return answer({ source: 'none', reason: 'missing' })
     const matching = (found) => Boolean(found && !found.unreadable && layout.candidateMatches(candidate, found.kind, found.legacyExtension))
@@ -169,4 +292,4 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
   }
 }
 
-module.exports = { lookUpShareSource }
+module.exports = { HELD_NOTES, lookUpShareSource, placeOf, savingSeenFile }

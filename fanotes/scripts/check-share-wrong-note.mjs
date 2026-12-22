@@ -133,11 +133,14 @@ class Vault {
   }
   /** The user types into the note the tree shows at `logical`; an archive note is packed afterwards. */
   async edit(logical, text) {
-    await fsp.writeFile(await this.locate(logical), text)
+    const target = await this.locate(logical)
+    // The app replaces the file (main.cjs writeFile).
+    const write = async () => { await fsp.writeFile(`${target}.tmp`, text); await fsp.rename(`${target}.tmp`, target) }
+    await (shareSource?.savingSeenFile ? shareSource.savingSeenFile(this.root, logical, write) : write())
   }
-  source(logical, archive) {
+  source(logical, archive, held) {
     return shareSource.lookUpShareSource({
-      logical, archive, root: this.root, vaultId: this.id, openIdentity: (target) => this.mount.openIdentity?.(this.root, target),
+      logical, archive, held, root: this.root, vaultId: this.id, openIdentity: (target) => this.mount.openIdentity?.(this.root, target),
       locate: async (relative, expected) => {
         const info = await fsp.lstat(this.abs(relative))
         if (expected === 'file' ? !info.isFile() : !info.isDirectory()) throw new Error('Falsche Art von Pfad.')
@@ -164,7 +167,7 @@ globalThis.window = Object.assign(Object.create(null), {
     readDrawing: async () => { throw new Error('Die gespeicherte Zeichnung wurde nicht gefunden.') },
     saveDrawing: async () => { throw new Error('not here') },
     writeNoteTextFields: async () => { throw new Error('not here') },
-    ...(shareSource ? { shareSource: async (relative, archive) => current.source(relative, archive) } : {}),
+    ...(shareSource ? { shareSource: async (relative, archive, held) => current.source(relative, archive, held) } : {}),
   },
 })
 
@@ -187,6 +190,7 @@ const origin = `http://127.0.0.1:${site.address().port}`
 process.env.FANOTES_PUBLIC_ORIGIN = origin
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const share = await vite.ssrLoadModule('/src/lib/sync/share.ts')
+const gate = existsSync(path.join(appRoot, 'src', 'lib', 'sync', 'shareSource.ts')) ? await vite.ssrLoadModule('/src/lib/sync/shareSource.ts') : null
 const storage = new Map()
 globalThis.localStorage ??= { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => { storage.set(key, String(value)) }, removeItem: (key) => { storage.delete(key) } }
 const moves = existsSync(path.join(appRoot, 'src', 'lib', 'sync', 'shareMoves.ts')) ? await vite.ssrLoadModule('/src/lib/sync/shareMoves.ts') : null
@@ -269,8 +273,9 @@ class App {
     const tree = await window.fanotes.getTree()
     const file = archiveOf(tree, from) ?? from
     const target = archiveOf(tree, from) ? `${to.replace(/\.[^.]+$/u, '')}.fanote` : to
+    const inside = gate?.filesInFolder?.(tree, from)
     await fsp.rename(current.abs(file), current.abs(target))
-    if (share.moveShareSources) this.shareRecent = share.serializeShareDirectory(share.moveShareSources(share.parseShareDirectory(this.shareRecent), { from, file, to, vaultId: current.id }))
+    if (share.moveShareSources) this.shareRecent = share.serializeShareDirectory(share.moveShareSources(share.parseShareDirectory(this.shareRecent), { from, file, to, vaultId: current.id, inside }))
   }
   /** "Löschen" inside the app; returns Undo. */
   async trash(target) {
@@ -278,7 +283,7 @@ class App {
     const file = archiveOf(tree, target) ?? target
     const away = path.join(scratch, `trash-${Math.random().toString(36).slice(2)}`)
     await fsp.rename(current.abs(file), away)
-    const lost = share.loseShareSources?.(share.parseShareDirectory(this.shareRecent), { path: target, file, vaultId: current.id })
+    const lost = share.loseShareSources?.(share.parseShareDirectory(this.shareRecent), { path: target, file, vaultId: current.id, inside: gate?.filesInFolder?.(tree, target) })
     if (lost) this.shareRecent = share.serializeShareDirectory(lost.directory)
     return async () => {
       await fsp.rename(away, current.abs(file))
@@ -1447,36 +1452,296 @@ try {
     ok('and goes out when it changed', (await shown(id)).includes('weniger') && !app.record(id).paused, app.record(id).paused)
   })
 
+  /** Time passes (the clock of the window). */
+  const { now: realNow } = Date
+  const later = (minutes) => { const shift = Date.now() - realNow() + minutes * 60_000; Date.now = () => realNow() + shift }
+  const offline = async (work) => {
+    const { exchange } = port
+    port.exchange = async () => { throw new TypeError('fetch failed') }
+    try { return await work() } finally { port.exchange = exchange }
+  }
+  /** A shared folder of notes: `kind` 'archives' or 'files'. */
+  const folderOf = async (kind, names, { text = (name) => `${SHARED}Notiz ${name}\n`, folder = 'Bio' } = {}) => {
+    const vault = new Vault()
+    const app = new App(vault)
+    const file = (name) => `${folder}/${name}.${kind === 'archives' ? 'fanote' : 'md'}`
+    let day = 1
+    const add = (name, content = text(name)) => { day += 1; return kind === 'archives' ? vault.create(file(name), content, new Date(Date.UTC(2026, 2, day, 8)).toISOString()) : vault.put(file(name), content) }
+    for (const name of names) await add(name)
+    const id = await app.shareLive(folder)
+    await app.look()
+    const goesOn = async (word) => {
+      const entries = (await window.fanotes.getTree()).find((entry) => entry.relativePath === folder)?.children ?? []
+      const note = entries.find((entry) => entry.kind === 'file')?.relativePath
+      if (vault.root && note) await vault.edit(note, `${SHARED}${word}\n`)
+      await app.catchUp()
+      await app.save()
+      return (await shown(id)).includes(word) && !app.record(id).paused
+    }
+    const state = () => JSON.stringify([app.record(id).paused, app.record(id).source]).slice(0, 200)
+    return { vault, app, id, file, add, goesOn, state, remove: (name) => fsp.rm(vault.abs(file(name))) }
+  }
+
   await scene('replaced folder', async () => {
-    for (const archives of [false, true]) {
-      const kind = archives ? 'archives' : 'files'
+    for (const kind of ['archives', 'files']) {
+      // Deleted and made again outside the app: ext4 gives the same number to the next folder.
+      const again = await folderOf(kind, ['X', 'Y'])
+      const number = (await fsp.stat(again.vault.abs('Bio'), { bigint: true })).ino
+      for (let turn = 0; turn < 5; turn += 1) {
+        await fsp.rm(again.vault.abs('Bio'), { recursive: true })
+        await fsp.mkdir(again.vault.abs('Bio'))
+        if ((await fsp.stat(again.vault.abs('Bio'), { bigint: true })).ino === number) break
+      }
+      await again.add('Tagebuch', SECRET)
+      await again.app.save()
+      await again.app.catchUp()
+      ok(`folder of ${kind} deleted and made again: nothing of it is sent, the share says so`, isSafe(await shown(again.id)) && again.app.record(again.id).paused === 'other', again.state())
+
+      // Renamed on the tablet, a new one made there: the sync empties and refills the same folder, one note after the other.
+      for (const between of ['nothing', 'a look', 'a save']) {
+        const sync = await folderOf(kind, ['X', 'Y', 'Z', 'Titel'])
+        const step = async () => { if (between === 'a look') await sync.app.catchUp(); if (between === 'a save') await sync.app.save() }
+        await sync.remove('X'); await step()
+        await sync.remove('Y'); await step()
+        // Now notes of both are in it.
+        await sync.add('Tagebuch', SECRET); await step()
+        await sync.remove('Z'); await sync.remove('Titel'); await sync.add('Titel', '# Titel\n'); await step()
+        await sync.app.save()
+        later(3)
+        await sync.app.catchUp()
+        await sync.app.save()
+        later(100)
+        await sync.app.catchUp()
+        await sync.app.save()
+        ok(`folder of ${kind} refilled by the sync, ${between} between the steps: nothing private is sent`, isSafe(await shown(sync.id)) && sync.app.record(sync.id).paused === 'other', sync.state())
+      }
+
+      // The same notes on a drive that was connected again, from a backup or after a restart: whatever was edited meanwhile.
+      const back = await folderOf(kind, ['X', 'Y', 'Titel'], { text: (name) => (name === 'Titel' ? '# Titel\n' : `${SHARED}Notiz ${name}\n`) })
+      await fsp.rename(back.vault.abs('Bio'), back.vault.abs('Bio alt'))
+      await back.app.look()
+      ok(`folder of ${kind} away: the share says so`, back.app.record(back.id).paused === 'missing', back.state())
+      await fsp.cp(back.vault.abs('Bio alt'), back.vault.abs('Bio'), { recursive: true, preserveTimestamps: true })
+      ok(`folder of ${kind} back: goes on`, await back.goesOn('Ribosom'), back.state())
+      // Another folder of that name.
+      await fsp.rename(back.vault.abs('Bio'), back.vault.abs('Bio 2'))
+      await back.add('Tagebuch', SECRET)
+      await back.add('Titel', '# Titel\n')
+      await back.app.save()
+      await back.app.catchUp()
+      ok(`another folder of ${kind} with that name, one note of it has an everyday name: nothing is sent, the share says so`, isSafe(await shown(back.id)) && back.app.record(back.id).paused === 'other', back.state())
+      await fsp.rename(back.vault.abs('Bio'), back.vault.abs('Bio 3'))
+      await fsp.rename(back.vault.abs('Bio 2'), back.vault.abs('Bio'))
+      ok(`the shared folder of ${kind} is back: goes on by itself`, await back.goesOn('Lysosom'), back.state())
+    }
+    // Every name is the same, but they are other notes.
+    const names = await folderOf('archives', ['X', 'Y'])
+    await names.remove('X'); await names.remove('Y')
+    await names.add('X', SECRET); await names.add('Y', SECRET)
+    await names.app.save()
+    ok('another folder with archives of the same names: nothing is sent', isSafe(await shown(names.id)) && names.app.record(names.id).paused === 'other', names.state())
+    Date.now = realNow
+  })
+
+  await scene('shared folder goes on', async () => {
+    for (const kind of ['archives', 'files']) {
+      for (const [count, edits] of [[1, 1], [5, 3], [5, 5]]) {
+        // Edited on another device or while the app was closed.
+        const names = Array.from({ length: count }, (_, index) => `N${index}`)
+        const test = await folderOf(kind, names)
+        for (const name of names.slice(0, edits)) await (kind === 'archives' ? test.vault.create(test.file(name), `${SHARED}neu ${name}\n`, new Date(Date.UTC(2026, 2, 2 + names.indexOf(name), 8)).toISOString()) : test.vault.put(test.file(name), `${SHARED}neu ${name}\n`))
+        await test.app.catchUp()
+        await test.app.save()
+        ok(`folder of ${count} ${kind}, ${edits} edited elsewhere: goes on`, (await shown(test.id)).includes('neu N0') && !test.app.record(test.id).paused, test.state())
+      }
+      const titles = await folderOf(kind, ['A', 'B'], { text: (name) => `# ${name}\n` })
+      ok(`folder of ${kind} with titles only: goes on`, await titles.goesOn('Ribosom'), titles.state())
+
+      // Emptied and filled again with the same notes while the app looks (a slow drive).
+      const slow = await folderOf(kind, ['X', 'Y'])
+      await fsp.rename(slow.vault.abs('Bio'), slow.vault.abs('.weg'))
+      await fsp.mkdir(slow.vault.abs('Bio'))
+      await slow.app.look()
+      await slow.app.save()
+      for (const name of ['X', 'Y']) { await fsp.rename(slow.vault.abs(`.weg/${path.basename(slow.file(name))}`), slow.vault.abs(slow.file(name))); await slow.app.look() }
+      later(2)
+      ok(`folder of ${kind} emptied and filled again on a slow drive: goes on`, await slow.goesOn('Ribosom') && (await page(slow.id)).length === 2, slow.state())
+
+      // Notes come and go.
+      const one = await folderOf(kind, ['X', 'Y', 'Z'])
+      await one.add('Neu', `${SHARED}neue Notiz\n`)
+      await one.app.save()
+      ok(`folder of ${kind}, a note was added: it is sent`, (await shown(one.id)).includes('neue Notiz'), one.state())
+      await one.app.trash('Bio/X.md')
+      await one.app.save()
+      await one.app.trash('Bio/Y.md')
+      await one.app.trash('Bio/Z.md')
+      await one.app.save()
+      ok(`folder of ${kind}, all but one deleted in the app: goes on at once`, (await page(one.id)).length === 1 && !one.app.record(one.id).paused, one.state())
+      await one.app.rename('Bio/Neu.md', 'Bio/Umbenannt.md')
+      await one.app.save()
+      ok(`folder of ${kind}, its only note renamed in the app: goes on at once`, (await page(one.id))[0]?.path === 'Bio/Umbenannt.md' && !one.app.record(one.id).paused, one.state())
+      await one.app.rename('Bio', 'Bio neu')
+      await one.app.save()
+      ok(`folder of ${kind} renamed in the app: goes on`, !one.app.record(one.id).paused && one.app.record(one.id).rootPath === 'Bio neu' && Boolean(one.app.record(one.id).source.held), one.state())
+
+      // Deleted on another device: one of three, for archives one of two.
+      const less = await folderOf(kind, kind === 'archives' ? ['X', 'Y'] : ['X', 'Y', 'Z'])
+      await less.remove('X')
+      await less.vault.edit('Bio/Y.md', `${SHARED}Ribosom\n`)
+      await less.app.save()
+      const early = await shown(less.id)
+      ok(`folder of ${kind}, a note deleted elsewhere a moment ago: waits`, !early.includes('Ribosom') && less.app.record(less.id).unsent && !less.app.record(less.id).paused, less.state())
+      later(1)
+      await less.app.catchUp()
+      ok(`folder of ${kind}, a note deleted elsewhere: goes on after a minute, without another save`, (await shown(less.id)).includes('Ribosom') && (await page(less.id)).length === (kind === 'archives' ? 1 : 2) && !less.app.record(less.id).unsent, less.state())
+      later(70)
+      await less.app.look()
+      ok(`folder of ${kind}, later the deleted note is forgotten`, less.app.record(less.id).source.held.split(' ').length === (kind === 'archives' ? 1 : 2) && !less.app.record(less.id).source.lost, less.state())
+
+      // A folder in the shared one is moved within it.
+      const deep = await folderOf(kind, ['Zelle/A', 'Zelle/B', 'Zelle/C'])
+      await deep.app.rename('Bio/Zelle', 'Bio/Zellen')
+      await deep.app.save()
+      ok(`folder of ${kind}, a folder in it renamed in the app: goes on at once`, (await page(deep.id)).every((note) => note.path.startsWith('Bio/Zellen/')) && !deep.app.record(deep.id).paused, deep.state())
+      await deep.app.trash('Bio/Zellen')
+      await deep.app.save()
+      ok(`folder of ${kind}, a folder in it deleted in the app: not taken for another one`, deep.app.record(deep.id).source.held === '' && !deep.app.record(deep.id).paused, deep.state())
+
+      const empty = await folderOf(kind, ['X'])
+      await empty.app.trash('Bio/X.md')
+      await empty.app.look()
+      await empty.add('Neu', `${SHARED}neue Notiz\n`)
+      await empty.app.save()
+      ok(`folder of ${kind} that was empty: its first note is sent`, (await shown(empty.id)).includes('neue Notiz') && !empty.app.record(empty.id).paused, empty.state())
+      Date.now = realNow
+    }
+
+    // An ordinary conversion, also of notes that were edited since the last upload; and back.
+    const converted = await folderOf('files', ['A', 'B', 'C'])
+    for (const name of ['A', 'B', 'C']) await converted.vault.put(converted.file(name), `${SHARED}vorher ${name}\n`)
+    await converted.vault.convert()
+    await converted.app.save()
+    ok('folder converted here: goes on', (await shown(converted.id)).includes('vorher B') && !converted.app.record(converted.id).paused && /\./u.test(converted.app.record(converted.id).source.held), converted.state())
+    await convert.createConverter({ appVersion: 'test', deviceName: 'Test', now: () => T0 + 2 * 86_400_000 }).revertVault(converted.vault.root)
+    ok('and converted back: goes on', (await converted.vault.names('Bio')).join() === 'A.md,B.md,C.md' && await converted.goesOn('Ribosom'), `${await converted.vault.names('Bio')} ${converted.state()}`)
+    // On the tablet: no journal here. The page knows the notes.
+    const tablet = await folderOf('files', ['A', 'B', 'C'])
+    for (const name of ['A', 'B', 'C']) { await tablet.remove(name); await tablet.vault.create(`Bio/${name}.fanote`, `${SHARED}Notiz ${name}\n`, `2026-03-0${'ABC'.indexOf(name) + 1}T09:00:00.000Z`) }
+    await offline(() => tablet.app.look())
+    ok('folder converted on the tablet, offline: could not be checked yet', tablet.app.record(tablet.id).paused === 'unchecked', tablet.state())
+    ok('folder converted on the tablet: goes on', await (async () => { await tablet.app.catchUp(); return tablet.goesOn('Ribosom') })(), tablet.state())
+
+    // Links of earlier versions remember nothing; those of a development build remember a number.
+    for (const source of [undefined, { file: true, folder: '64513:123' }]) {
+      const old = await folderOf('files', ['X'])
+      const directory = JSON.parse(old.app.shareRecent)
+      for (const item of directory.shares) { delete item.source; if (source) item.source = source }
+      old.app.shareRecent = JSON.stringify(directory)
+      await old.vault.put(old.file('X'), `${SHARED}neu\n`)
+      await old.app.save()
+      ok(`folder link that remembers ${source ? 'a number' : 'nothing'}: goes on and learns its notes`, (await shown(old.id)).includes('neu') && Boolean(old.app.record(old.id).source.held) && !old.app.record(old.id).source.folder, old.state())
+    }
+  })
+
+  await scene('big folder', async () => {
+    const vault = new Vault()
+    const app = new App(vault)
+    for (let index = 0; index < 2_000; index += 50) await Promise.all(Array.from({ length: 50 }, (_, offset) => vault.create(`Bio/${(index + offset) % 7}/Eine Notiz mit einem Namen ${index + offset}.fanote`, `${SHARED}${index + offset}\n`, new Date(Date.UTC(2020, 0, 1, 0, 0, index + offset)).toISOString())))
+    const source = await gate.chosenShareSource('Bio')
+    const { held } = source.source
+    ok('2,000 notes: what the share stores stays small', held.length < 2_000 && held.split(' ').length === 64, held.length)
+    ok('2,000 notes: no name in it', !/Notiz|Bio/u.test(held))
+    const timed = async (work) => { const times = []; for (let turn = 0; turn < 7; turn += 1) { const start = performance.now(); await work(); times.push(performance.now() - start) } return times.sort((a, b) => a - b)[3] }
+    const loose = new Vault()
+    for (let index = 0; index < 2_000; index += 50) await Promise.all(Array.from({ length: 50 }, (_, offset) => loose.put(`Bio/${(index + offset) % 7}/Notiz ${index + offset}.md`, SHARED)))
+    current = loose
+    const looseSource = (await gate.chosenShareSource('Bio')).source
+    const looseLook = await timed(() => gate.lookAtShareSource({ path: 'Bio', known: looseSource, vaultId: loose.id }))
+    current = vault
+    const look = await timed(() => gate.lookAtShareSource({ path: 'Bio', known: source.source, vaultId: vault.id }))
+    const list = await timed(async () => { for (let index = 0; index < 7; index += 1) await fsp.readdir(vault.abs(`Bio/${index}`), { withFileTypes: true }) })
+    // The slowest look: none of the notes is where it was, so all are looked at.
+    await fsp.rename(vault.abs('Bio/0'), vault.abs('Bio/sieben'))
+    const moved = await gate.lookAtShareSource({ path: 'Bio', known: source.source, vaultId: vault.id })
+    for (let index = 1; index < 7; index += 1) await fsp.rename(vault.abs(`Bio/${index}`), vault.abs(`Bio/neu ${index}`))
+    const start = performance.now()
+    await gate.lookAtShareSource({ path: 'Bio', known: source.source, vaultId: vault.id })
+    const first = performance.now() - start
+    const search = await timed(() => gate.lookAtShareSource({ path: 'Bio', known: source.source, vaultId: vault.id }))
+    const found = await gate.lookAtShareSource({ path: 'Bio', known: source.source, vaultId: vault.id })
+    ok('2,000 notes: a folder in it renamed elsewhere, all folders renamed elsewhere: still the shared one', moved.go !== 'ask' && found.go === 'send', `${moved.go} ${found.go}`)
+    console.log(`info - 2,000 notes: ${held.length} characters stored; a look ${look.toFixed(1)} ms (listing alone ${list.toFixed(1)} ms), of loose files ${looseLook.toFixed(1)} ms; a look that has to search all: first ${first.toFixed(1)} ms, then ${search.toFixed(1)} ms`)
+    ok('2,000 notes: a look is quick', look < 250 && search < 2_500, `${look} ${search}`)
+  })
+
+  await scene('list of old names arrives', async () => {
+    // From the tablet, while the note is being edited here. Its archive comes later, or never.
+    const arrive = async (vault) => { await fsp.mkdir(vault.abs('.fanotes'), { recursive: true }); await fsp.writeFile(vault.abs('.fanotes/fanote-aliases.json'), JSON.stringify({ v: 1, aliases: { 'S/X.md': 'S/X.fanote' } })) }
+    for (const when of ['before the edit', 'after the edit', 'while offline', 'while offline, two looks']) {
       const vault = new Vault()
       const app = new App(vault)
-      const add = (name, text, created) => (archives ? vault.create(`Bio/${name}.fanote`, text, created) : vault.put(`Bio/${name}.md`, text))
-      await add('X', SHARED, NATIVE)
-      await add('Y', `${SHARED}Golgi\n`, '2026-03-03T08:00:00.000Z')
-      await add('Titel', '# Titel\n', '2026-03-04T08:00:00.000Z')
-      const id = await app.shareLive('Bio')
+      await vault.put('S/X.md', SHARED)
+      const id = await app.shareLive('S/X.md')
       await app.look()
-      // A network drive that was connected again, a backup: the same notes in a folder with another number.
-      await fsp.rename(vault.abs('Bio'), vault.abs('Bio alt'))
-      await fsp.cp(vault.abs('Bio alt'), vault.abs('Bio'), { recursive: true, preserveTimestamps: true })
-      const { exchange } = port
-      port.exchange = async () => { throw new TypeError('fetch failed') }
-      try { await app.look() } finally { port.exchange = exchange }
-      ok(`folder of ${kind} from a backup, offline: could not be checked yet`, app.record(id).paused === 'unchecked', app.record(id).paused)
+      if (when === 'before the edit') await arrive(vault)
+      if (when.startsWith('while offline')) await offline(async () => { await vault.edit('S/X.md', `${SHARED}Entwurf\n`); await app.save(); await arrive(vault); if (when.endsWith('looks')) { await app.look(); await app.look() } })
+      await vault.edit('S/X.md', `${SHARED}Ribosom\n`)
+      if (when === 'after the edit') await arrive(vault)
       await app.catchUp()
-      await vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
       await app.save()
-      ok(`folder of ${kind} from a backup: goes on`, (await shown(id)).includes('Ribosom') && !app.record(id).paused, app.record(id).paused)
-      // Another folder of that name, put there outside the app.
-      await fsp.rename(vault.abs('Bio'), vault.abs('Bio 2'))
-      await add('Tagebuch', SECRET, '2026-04-01T08:00:00.000Z')
-      await add('Titel', '# Titel\n', '2026-04-02T08:00:00.000Z')
+      ok(`old names arrive ${when}: the link goes on`, (await shown(id)).includes('Ribosom') && !app.record(id).paused, JSON.stringify([app.record(id).paused, app.record(id).source]))
+      // The archive with the name is still no proof, and neither is a new note in the place of the file.
+      await fsp.rm(vault.abs('S/X.md'))
+      await vault.put('S/neu.md', SECRET)
+      await fsp.writeFile(vault.abs('.fanotes/fanote-aliases.json'), JSON.stringify({ v: 1, aliases: { 'S/X.md': 'S/Y.fanote' } }))
+      await fsp.rename(vault.abs('S/neu.md'), vault.abs('S/X.md'))
       await app.save()
-      await app.catchUp()
-      ok(`another folder of ${kind} with that name: nothing of it is sent, the share says so`, isSafe(await shown(id)) && app.record(id).paused === 'other', `${app.record(id).paused} ${await shown(id)}`)
+      ok(`old names arrive ${when}: a new file with the old name is not sent`, isSafe(await shown(id)) && app.record(id).paused === 'other', app.record(id).paused)
     }
+  })
+
+  await scene('odd answers', async () => {
+    const odd = {
+      'a single 404': async () => ({ status: 404, body: '{"error":"x"}' }),
+      'a single 410': async () => ({ status: 410, body: '{}' }),
+      'a page without notes': async (request, exchange) => { const answer = await exchange(request); return { status: 200, body: JSON.stringify({ ...JSON.parse(answer.body), notes: [] }) } },
+      'the page of another share': async (request, exchange) => { const answer = await exchange(request); const body = JSON.parse(answer.body); return { status: 200, body: JSON.stringify({ ...body, id: 'f'.repeat(32), notes: body.notes.map((note) => ({ ...note, content: 'fremd\n' })) }) } },
+    }
+    for (const [name, answer] of Object.entries(odd)) {
+      const vault = new Vault()
+      const app = new App(vault)
+      await vault.put('S/X.md', SHARED)
+      const id = await app.shareLive('S/X.md')
+      app.forget(id)
+      await vault.convert()
+      const { exchange } = port
+      port.exchange = async (request) => (request.method === 'GET' ? answer(request, exchange) : exchange(request))
+      try { await app.look() } finally { port.exchange = exchange }
+      ok(`${name}: could not be checked yet`, app.record(id).paused === 'unchecked' && Boolean(app.record(id).source?.maybe), JSON.stringify(app.record(id).source))
+      await vault.edit('S/X.md', `${SHARED}Ribosom\n`)
+      later(120)
+      await app.catchUp()
+      await app.save()
+      Date.now = realNow
+      ok(`${name}: goes on with the next real answer`, (await shown(id)).includes('Ribosom') && !app.record(id).paused, app.record(id).paused)
+    }
+    // Really ended on the server.
+    const vault = new Vault()
+    const app = new App(vault)
+    await vault.put('S/X.md', SHARED)
+    const id = await app.shareLive('S/X.md')
+    const { ownerKey } = app.record(id)
+    app.forget(id)
+    await vault.convert()
+    await port.exchange(share.buildShareRevoke(id, origin, ownerKey))
+    let puts = 0
+    const { exchange } = port
+    port.exchange = async (request) => { if (request.method === 'PUT') puts += 1; return exchange(request) }
+    for (const minutes of [1, 5, 15, 60]) { await app.catchUp(); later(minutes) }
+    port.exchange = exchange
+    Date.now = realNow
+    ok('a share that ended on the server: nothing is sent, and it does not wait for an answer for ever', puts === 0 && app.record(id).paused === 'other' && !(await page(id).catch(() => [])).length, `${puts} ${app.record(id).paused}`)
   })
 
   await scene('waiting renames', async () => {
@@ -1767,6 +2032,49 @@ try {
     await sync(id)
     ok('person, another folder of that name: nothing of it is sent, nothing is deleted', isSafe(await got(id)) && (await got(id)).includes('Ribosom'), await got(id))
     ok('person, another folder of that name: the share says so', problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
+    end()
+  })
+
+  await scene('person, folder goes on', async () => {
+    const { anna, ben, sync, give, got, problem, end } = await pair()
+    const names = ['A', 'B', 'C', 'D']
+    for (const name of names) await anna.vault.put(`Bio/${name}.md`, `${SHARED}Notiz ${name}\n`)
+    const id = await give('Bio')
+    await fsp.rm(anna.vault.abs('Bio/A.md'))
+    await anna.vault.put('Bio/B.md', `${SHARED}Ribosom\n`, 4)
+    await sync(id)
+    ok('person, folder, a note deleted on another device a moment ago: waits', !(await got(id)).includes('Ribosom') && (await got(id)).includes('Notiz A') && !problem(id), problem(id))
+    later(2)
+    await sync(id)
+    ok('person, folder, a note deleted on another device: goes on', (await got(id)).includes('Ribosom') && !(await got(id)).includes('Notiz A') && !problem(id), problem(id))
+    // The friend may edit: most of the notes are deleted there, and the app here does the same.
+    const root = ben.shares.getState().shares.find((item) => item.id === id).localRoot
+    const change = async (work) => { current = ben.vault; await work(); await ben.shares.syncShare(id); current = anna.vault; await sync(id) }
+    await change(() => Promise.all(['B', 'C'].map((name) => fsp.rm(ben.vault.abs(`${root}/${name}.md`)))))
+    await anna.vault.put('Bio/D.md', `${SHARED}Lysosom\n`, 3)
+    await sync(id)
+    ok('person, folder, the friend deleted most notes: goes on at once', (await anna.vault.names('Bio')).join() === 'D.md' && (await got(id)).includes('Lysosom') && !problem(id), `${await anna.vault.names('Bio')} ${problem(id)}`)
+    await change(() => fsp.rename(ben.vault.abs(`${root}/D.md`), ben.vault.abs(`${root}/E.md`)))
+    await anna.vault.put('Bio/E.md', `${SHARED}Vakuole\n`, 2)
+    await sync(id)
+    ok('person, folder, the friend renamed the only note: goes on', (await anna.vault.names('Bio')).join() === 'E.md' && (await got(id)).includes('Vakuole') && !problem(id), `${await anna.vault.names('Bio')} ${problem(id)}`)
+    Date.now = realNow
+    end()
+  })
+
+  await scene('person, folder refilled by the sync', async () => {
+    const { anna, sync, give, got, problem, end } = await pair()
+    for (const name of ['A', 'B', 'C']) await anna.vault.put(`Bio/${name}.md`, `${SHARED}Notiz ${name}\n`)
+    const id = await give('Bio')
+    await fsp.rm(anna.vault.abs('Bio/A.md'))
+    await sync(id)
+    await anna.vault.put('Bio/Tagebuch.md', SECRET, 3)
+    await sync(id)
+    await fsp.rm(anna.vault.abs('Bio/B.md'))
+    await fsp.rm(anna.vault.abs('Bio/C.md'))
+    for (const minutes of [0, 3, 100]) { later(minutes); await sync(id) }
+    ok('person, folder refilled by the sync: nothing private is sent, nothing is deleted, the share says so', isSafe(await got(id)) && (await got(id)).includes('Notiz A') && problem(id).startsWith('Wird nicht aktualisiert'), `${problem(id)} ${await got(id)}`)
+    Date.now = realNow
     end()
   })
 

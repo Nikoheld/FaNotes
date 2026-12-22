@@ -545,7 +545,7 @@ export class PublicShareLive {
     })
     if (!this.bindings.includes(binding)) return null
     if (!outcome.ok) {
-      if ('source' in outcome) await this.pause(binding, outcome.why, outcome.source)
+      if ('source' in outcome && outcome.why !== 'wait') await this.pause(binding, outcome.why, outcome.source)
       return null
     }
     if (outcome.readPath !== binding.vaultPath && this.bindingFor(outcome.readPath)) return null

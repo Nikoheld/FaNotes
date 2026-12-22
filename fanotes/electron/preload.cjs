@@ -274,7 +274,7 @@ const api = Object.freeze({
   getFastTree: () => invoke(CHANNELS.getFastTree),
   getTree: (options) => invoke(CHANNELS.getTree, options?.fromWatcher === true ? { fromWatcher: true } : options?.shown === true ? { shown: true } : undefined),
   readFile: (relativePath) => invoke(CHANNELS.readFile, relativePath),
-  shareSource: (relativePath, archivePath) => invoke(CHANNELS.shareSource, relativePath, archivePath),
+  shareSource: (relativePath, archivePath, held) => invoke(CHANNELS.shareSource, relativePath, archivePath, held),
   writeFile: (relativePath, content, guard) => (guard ? invoke(CHANNELS.writeFile, relativePath, content, guard) : invoke(CHANNELS.writeFile, relativePath, content)),
   handwritingLearning: (op, value) => invoke(CHANNELS.handwritingLearning, op, value),
   readRecognitionModel: () => invoke(CHANNELS.readRecognitionModel),

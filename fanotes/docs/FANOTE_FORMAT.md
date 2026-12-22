@@ -213,12 +213,25 @@ read its contents through the format core.
     notes). Much alike is no proof: two notes from one form are. A title, an empty form or nothing at all is in many notes and
     proves nothing. An archive that another device converted and edited before this one looked is not proven either: the link
     stands still and says so.
-  - No answer from the server is not "another note": the share says that it could not be checked yet and remembers the archive it
+  - The list of old names can arrive from another device while the shared file still lies here and is being edited. The file that this
+    app saw before the list named it is still the shared one (`pasts`), through the app's own saves. One that came later has to prove itself.
+  - No answer from the server is not "another note". Neither is a page without notes or of another share, nor a single 404 or 410: only the
+    third in a row, or a page that says so, means that the link has ended. Without an answer the share says that it could not be checked yet and remembers the archive it
     found, its `created` and a fingerprint of the content at that moment (`source.maybe`). When the server answers, its page is
     compared with that fingerprint, so an edit made meanwhile does no harm. The candidate alone never proves anything.
-  - A shared folder is known by its device and file number (`source.folder`). Another number is asked about, not refused: a network
-    drive or a restored backup gives the same folder a new one. A single loose file that something outside the app replaced under the
-    same name is still sent.
+  - A shared folder is known by the notes in it, because its path stays when the sync empties and refills it and the file system gives its
+    number to the next folder. `source.held` has one entry per note: 12 digits of a hash of its path in the folder, for an archive also of its
+    `created`; no names, and at most 64 entries (those with the smallest hash, 1.7 KB), however big the folder is.
+    - It goes on while more than half of them are there, or half when an archive is among them. An archive counts by its `created`, wherever it
+      is in the folder; a loose file only by its path, so edits on any device do no harm. This device's own conversions, renames,
+      moves and deletions, and those of a friend who may edit, are taken along at once.
+    - When notes are missing, nothing is sent for 50 seconds (`lost`): the sync may just be emptying the folder. For an hour the missing ones
+      still count, so that nothing takes the folder over step by step. Otherwise the memory is renewed with every look.
+    - Too few are there: what the server has decides, more than half of its notes must be there unchanged.
+    - Nothing is remembered (a share made by an older version, or a folder that was empty): the folder at the path is sent, as a loose
+      file is, and remembered from then on. Asking would stop every old folder link with one edited note, and the version before sent it anyway.
+  - A single loose file that something outside the app replaced under the same name is still sent, and so is a folder of loose files whose
+    names are mostly the same as those of the shared one.
   - A link that stands still looks again by itself: at once when a note changes or the connection is back, else after 1, 5, 15 and
     then every 60 minutes (`shareLooks.ts`). A page that was read once is not read again for an hour. The notice goes when the note is
     certain and whole again, and what was written meanwhile goes out, as does an edit whose upload found no connection (`unsent`).

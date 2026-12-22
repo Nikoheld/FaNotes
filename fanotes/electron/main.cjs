@@ -77,7 +77,7 @@ const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
 const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
-const { lookUpShareSource } = require('./share-source.cjs')
+const { lookUpShareSource, savingSeenFile } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
 const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
@@ -5946,13 +5946,13 @@ function registerIpcHandlers() {
 
   // An upload that happens by itself asks first which file stands for a shared path (share-source.cjs): facts only, the
   // window decides (shareSource.ts). The answer names the vault it is about.
-  handle(IPC.shareSource, async (_event, relativePath, archivePath) => {
+  handle(IPC.shareSource, async (_event, relativePath, archivePath, held) => {
     await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
     const logical = normalizeRelativePath(relativePath).split(path.sep).join('/')
     const archive = typeof archivePath === 'string' && archivePath ? normalizeRelativePath(archivePath).split(path.sep).join('/') : ''
     const answer = await lookUpShareSource({
-      logical, archive, root, vaultId: vaultIdOf(root),
+      logical, archive, held: typeof held === 'string' && held.length <= 4096 ? held : '', root, vaultId: vaultIdOf(root),
       locate: (candidate, expected) => resolveVaultPathPhysical(candidate, { expected }),
       openIdentity: (target) => fanoteVault().openIdentity(root, target),
     })
@@ -6020,7 +6020,7 @@ function registerIpcHandlers() {
         }
         assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
 
-        return queueFileWrite(target, async () => {
+        return queueFileWrite(target, () => savingSeenFile(requestedVaultPath, normalizedRelativePath, async () => {
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const parent = path.dirname(target)
           const realParent = await fsp.realpath(parent)
@@ -6115,7 +6115,7 @@ function registerIpcHandlers() {
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const info = await fsp.stat(target)
           return { modifiedAt: info.mtime.toISOString() }
-        })
+        }))
       },
     )
   })
