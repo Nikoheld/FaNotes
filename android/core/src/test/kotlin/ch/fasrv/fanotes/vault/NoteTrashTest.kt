@@ -159,9 +159,6 @@ class NoteTrashTest {
         assertEquals(setOf("Math"), nextExpandedFolders(emptySet(), listOf("Math")))
         assertEquals("Lecture 2.md", restoredVaultPath("Lecture.md", folder = false) { it == "Lecture.md" })
         assertEquals("Math/Algebra.md", restoredVaultPath("Math/Algebra.md", folder = false) { false })
-        assertEquals(".fanotes/assets/ink.json", remapRestoredFile("Math/Algebra.md", "Math/Algebra 2.md", ".fanotes/assets/ink.json"))
-        assertEquals("Math/Algebra 2.famd", remapRestoredFile("Math/Algebra.md", "Math/Algebra 2.md", "Math/Algebra.famd"))
-        assertEquals("2026.10 2/Aufgabe.md", remapRestoredFile("2026.10", "2026.10 2", "2026.10/Aufgabe.md"))
         assertEquals("2026.10 2", restoredVaultPath("2026.10", folder = true) { it == "2026.10" })
         assertEquals("2026-10-16 16:19", noteDateStamp(LocalDate.parse("2026-10-16"), LocalTime.of(16, 19), "YYYY-MM-DD"))
         assertEquals("16.10.2026 16:19", noteDateStamp(LocalDate.parse("2026-10-16"), LocalTime.of(16, 19), "DD.MM.YYYY"))
@@ -421,10 +418,11 @@ class NoteTrashTest {
         // Something else wrote a side page of the same name meanwhile.
         directory.mkdir(".fanotes/pdf-side/Math")
         directory.write(side, "OTHER".encodeToByteArray())
-        store.restoreTrash("side-1")
+        val restored = store.restoreTrash("side-1")
         assertEquals("OTHER", directory.read(side)!!.decodeToString(), "what is there is not overwritten")
-        assertEquals(listOf("side-1"), store.listTrash().map { it.id }, "the page that could not be restored stays in the trash")
-        assertEquals("OLD-MARKS", directory.read(".fanotes/trash/side-1/$side")!!.decodeToString())
+        assertEquals("Math/Doc 2.pdf", restored, "the whole note takes a free name")
+        assertEquals("OLD-MARKS", directory.read(".fanotes/pdf-side/$restored.famd")!!.decodeToString())
+        assertTrue(store.listTrash().isEmpty())
     }
 
     private fun vault(name: String): Pair<DirectoryVault, NoteStore> {

@@ -367,7 +367,7 @@ fun defaultNoteReadLimit(): Long {
     return noteReadLimitFor(runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory()))
 }
 
-private const val PDF_SIDE_ROOT = ".fanotes/pdf-side"
+internal const val PDF_SIDE_ROOT = ".fanotes/pdf-side"
 
 const val NOT_A_PDF_MESSAGE = "Die Datei ist kein gültiges PDF."
 
@@ -1241,7 +1241,7 @@ class NoteStore(
         val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
         io.mkdir(bundle)
         try {
-            writeTrashMeta(io, item)
+            writeTrashMeta(io, item, trashProof(normalized, folder))
         } catch (failure: Throwable) {
             runCatching { io.delete(bundle) }
             throw failure
@@ -1276,60 +1276,41 @@ class NoteStore(
         }
     }
 
+    @Synchronized
     fun listTrash(): List<TrashItem> = listTrashItems(io)
 
-    /** Puts the entry back. A taken name becomes `Name 2`. Returns the restored path. */
-    fun restoreTrash(id: String): String {
-        val items = readTrashItems(io)
-        val item = items.find { it.id == id } ?: throw IllegalArgumentException("Der Eintrag ist nicht mehr im Papierkorb.")
-        val bundle = trashBundle(id)
-        val files = io.walkFiles().map { it.path }.filter { it.startsWith("$bundle/") }.map { it.removePrefix("$bundle/") }.filter { it != TRASH_META }.sorted()
-        // An interrupted restore goes on where it was going: a new name would split the note (its text under one name, its
-        // handwriting under another, both pointing at one ink asset). The target is written before the first move.
-        val resume = readTrashRestoreTarget(io, id)
-        val ownLeft = if (item.folder) emptyList() else companionsLeftBehind(item.path, bundle)
-        val restored = resume ?: restoredVaultPath(item.path, item.folder) { it !in ownLeft && io.exists(it) }
-        if (resume == null) writeTrashMeta(io, item, restored)
-        var leftBehind = false
-        if (files.isEmpty()) {
-            if (!item.folder && resume == null) throw IllegalArgumentException("Der Papierkorb-Eintrag ist leer.")
-            if (item.folder) io.mkdir(restored)
-        } else {
-            for (file in files) {
-                val side = file.startsWith("$PDF_SIDE_ROOT/")
-                // The side pages restore beside the restored name (`Name 2` when the name was taken).
-                val dest = if (side) "$PDF_SIDE_ROOT/" + remapRestoredFile(item.path, restored, file.removePrefix("$PDF_SIDE_ROOT/")) else remapRestoredFile(item.path, restored, file)
-                val source = "$bundle/$file"
-                if (io.exists(dest)) {
-                    // Something is there already: the same bytes mean it is restored; anything else stays in the trash, never deleted.
-                    val same = runCatching { io.read(source)?.contentEquals(io.read(dest)) == true }.getOrDefault(false)
-                    if (same) io.delete(source) else leftBehind = true
-                    continue
-                }
-                val parent = dest.substringBeforeLast('/', "")
-                if (parent.isNotEmpty()) io.mkdir(parent)
-                io.move(source, dest)
-            }
+    /** Read before anything moves: a restore proves by it which files a killed trash left behind are the entry's own. */
+    private fun trashProof(path: String, folder: Boolean): TrashProof {
+        val ink = if (folder) emptyList() else noteFiles(path)
+            .filter { extensionOf(it) in setOf(".md", ".markdown", FAMD_EXTENSION) }
+            .mapNotNull { file -> io.read(file)?.decodeToString()?.let(::noteInkId) }
+        // Side pages carry no ink id, so their bytes are what proves them.
+        val side = pdfSidePath(path, folder)?.takeIf { io.exists(it) }
+        val sides = when {
+            side == null -> emptyList()
+            folder -> io.walkFiles().map { it.path }.filter { it.startsWith("$side/") }
+            else -> listOf(side)
         }
-        if (leftBehind) {
-            // The rest keeps its place in the trash (listed again); a later restore picks a name of its own.
-            writeTrashMeta(io, item, null)
-            addToTrashIndex(io, item)
-            return restored
-        }
-        if (io.exists(bundle)) io.delete(bundle)
-        writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
-        return restored
+        return TrashProof(ink.toSet(), sides.mapNotNull { file -> io.openInput(file)?.use { file to streamSha256(it).first } }.toMap())
     }
 
     /**
-     * The other files of a note that a killed trash never moved: still at their place and carrying the ink id of the
-     * trashed file. They do not take the old name away, so the note comes back beside its own handwriting.
+     * Puts the entry back under its old name, or the whole note under `Name 2` when something else took it
+     * ([TrashRestore]). Returns the restored path.
      */
-    private fun companionsLeftBehind(path: String, bundle: String): List<String> {
-        fun inkIdOf(file: String) = runCatching { io.read(file)?.decodeToString()?.let(::noteInkId) }.getOrNull()
-        val id = inkIdOf("$bundle/$path") ?: return emptyList()
-        return companionFiles(path).filter { !io.exists("$bundle/$it") && inkIdOf(it) == id }
+    @Synchronized
+    fun restoreTrash(id: String): String {
+        val item = readTrashItems(io).find { it.id == id } ?: throw IllegalArgumentException("Der Eintrag ist nicht mehr im Papierkorb.")
+        val outcome = TrashRestore(io, item, readTrashProof(io, id)).run()
+        if (outcome.leftBehind) {
+            // The rest keeps its place in the trash and stays listed.
+            addToTrashIndex(io, item)
+            return outcome.path
+        }
+        val bundle = trashBundle(id)
+        if (io.exists(bundle)) io.delete(bundle)
+        writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
+        return outcome.path
     }
 
     fun purgeTrash(id: String) {
