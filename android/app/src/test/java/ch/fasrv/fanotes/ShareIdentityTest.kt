@@ -40,9 +40,17 @@ class ShareIdentityTest {
         val uploads: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
         @Volatile var down = false
         val bodies: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
+        private val pages = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+        private fun page(url: String): ShareHttpResponse =
+            if (down) ShareHttpResponse(503, "") else pages[url]?.let { ShareHttpResponse(200, it) } ?: ShareHttpResponse(404, "")
+
         override fun exchange(request: ShareHttpRequest): ShareHttpResponse {
+            // As the server does: a link's page is what was last sent to it.
+            if (request.method == "GET") return page(request.url)
             if (request.method != "PUT") return ShareHttpResponse(200, "{}")
             if (down) return ShareHttpResponse(503, "")
+            pages[request.url] = request.body
             bodies += request.body
             val notes = JSONObject(request.body).getJSONArray("notes")
             uploads += (0 until notes.length()).joinToString("; ") { at ->

@@ -2019,6 +2019,7 @@
   "Der Name dieses Geräts wird vorgeschlagen. Ist er vergeben, wähle einen anderen. Danach gehört der Name zum Konto und kann nicht geändert werden.": "Le nom de cet appareil est proposé. S’il est déjà pris, choisis-en un autre. Ensuite, le nom appartient au compte et ne peut plus être modifié.",
   "Der Name fehlt.": "Le nom manque.",
   "Der Name gehört ab jetzt zu deinem Konto, ist auf allen deinen Geräten gleich und kann nicht geändert werden. 3 bis 32 Zeichen: Buchstaben, Ziffern, Punkt, Unterstrich und Bindestrich.": "Dès maintenant, le nom appartient à ton compte, est le même sur tous tes appareils et ne peut plus être modifié. 3 à 32 caractères : lettres, chiffres, point, tiret bas et trait d’union.",
+  "Der Name ist unter Windows nicht erlaubt; die Datei bleibt auf den anderen Geräten und wird hier nicht synchronisiert.": "Windows n’autorise pas ce nom ; le fichier reste sur les autres appareils et n’est pas synchronisé ici.",
   "Der Name oder Pfad ist zu lang.": "Le nom ou le chemin est trop long.",
   "Der Name wurde nicht gespeichert.": "Le nom n’a pas été enregistré.",
   "Der native OCR-Auftrag ist zu groß.": "La tâche OCR native est trop volumineuse.",
