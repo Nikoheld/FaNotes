@@ -50,6 +50,8 @@ check-ink-erase-persist.mjs
 check-ink-history-persist.mjs
 check-ink-erase-all-save.mjs
 check-ink-beta8-fixes.mjs
+check-note-text-details.mjs
+check-note-text-field-convergence.mjs
 check-pdf-rotate-turn.mjs
 check-ink-undo-cap.mjs
 check-ink-board-math.mjs
@@ -59,6 +61,7 @@ check-merge-golden.mjs
 check-pdf-adopt-hold.mjs
 check-pdf-rotate-turn.mjs
 check-personalized-recognition-core.mjs
+check-picture-beside-box.mjs
 check-picked-character.mjs
 check-qol-ink.mjs
 check-ink-history-remap.mjs

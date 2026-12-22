@@ -40,6 +40,27 @@ try {
   assert.equal((api.match(/entriesBelowFolder\(assets\.entries\(\), path, next\)/gu) ?? []).length, 2, 'rename and move carry assets')
   assert.equal((api.match(/writeMany\(\['folders', 'files', 'assets'\]/gu) ?? []).length, 2, 'both folder branches write the assets store')
 
+  // The text of a PDF note is saved with its page statistics only (also when nobody typed, as the page is hidden): what
+  // else the note holds must stay. Before, that save dropped every text box, link and annotation.
+  const famd = await server.ssrLoadModule('/src/lib/famd.ts')
+  const { famdWithText } = await server.ssrLoadModule('/src/lib/webNoteRecord.ts')
+  const box = { id: 'tf-1', page: 1, x: 0.1, y: 0.1, width: 0.3, fontSize: 16, text: 'im Feld', updatedAt: 5 }
+  const strokes = { version: 1, strokes: [{ points: [{ x: 0, y: 0 }, { x: 0.1, y: 0.1 }] }] }
+  const stored = famd.serializeFamd('Text', { ...famd.emptyFamdPayload('2026-01-01T00:00:00.000Z'), textFields: [box], textFieldTombstones: [{ id: 'tf-0', deletedAt: 3 }], pdfFrame: 2, ink: strokes }, 'v1')
+  const stats = { ...famd.readPageStatsFromNote(stored), modifiedAt: '2026-02-02T00:00:00.000Z' }
+  const ticked = famd.parseFamd(famdWithText(stored, famd.writePageStatsIntoNote('Text', stats), '2026-03-03T00:00:00.000Z'))
+  assert.equal(ticked.payload.textFields[0].text, 'im Feld', 'a statistics save keeps the boxes')
+  assert.equal(ticked.payload.textFieldTombstones.length, 1)
+  assert.equal(ticked.payload.pdfFrame, 2)
+  assert.ok(famd.inkHasMarks(ticked.payload.ink), 'and the ink')
+  assert.equal(ticked.payload.updatedAt, '2026-01-01T00:00:00.000Z', 'statistics alone do not make the note newer')
+  const typed = famd.parseFamd(famdWithText(stored, 'Neuer Text', '2026-03-03T00:00:00.000Z'))
+  assert.equal(typed.markdown.trim(), 'Neuer Text')
+  assert.equal(typed.payload.textFields.length, 1)
+  assert.equal(typed.payload.updatedAt, '2026-03-03T00:00:00.000Z')
+  assert.equal(famd.parseFamd(famdWithText('', famd.writePageStatsIntoNote('Neu', stats))).markdown.trim(), 'Neu', 'a note without a record yet')
+  assert.throws(() => famdWithText('Text\n\n<!-- fanotes-famd:v1 chars=9 -->\n{"defekt"', 'Neu'), /nicht überschrieben/u, 'a record that cannot be read is not replaced')
+
   // Website viewer.
   const story = await server.ssrLoadModule('/src/siteViewer/story.ts')
   const sorted = ['a0l', 'a0', 'a0V'].map((key) => ({ key })).sort(story.compareParagraphs).map((p) => p.key)

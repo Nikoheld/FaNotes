@@ -57,7 +57,7 @@ export const PEN_ACTIONS: readonly PenActionDef[] = [
   { id: 'tool.compass', label: 'Zirkel', group: 'tools', icon: 'Compass', keywords: 'kreis bogen compass', board: true },
   { id: 'tool.fill', label: 'Füllen', group: 'tools', icon: 'PaintBucket', keywords: 'eimer fill farbe fläche', board: true },
   { id: 'tool.midpoint', label: 'Mittelpunkt', group: 'tools', icon: 'Diameter', keywords: 'mitte midpoint', board: true },
-  { id: 'tool.textField', label: 'Textfeld einfügen', group: 'tools', icon: 'Type', keywords: 'text feld tastatur' },
+  { id: 'tool.textField', label: 'Textfeld einfügen', group: 'tools', icon: 'TextCursorInput', keywords: 'text feld tastatur' },
   { id: 'tool.laser', label: 'Laserpointer', group: 'tools', icon: 'Crosshair', keywords: 'zeigen präsentation', board: true },
   { id: 'tool.figures', label: 'Figurenbibliothek', group: 'tools', icon: 'Shapes', keywords: 'formen figuren', board: true },
   { id: 'tool.graph', label: 'Funktionsgraph einfügen', group: 'tools', icon: 'ChartSpline', keywords: 'graph funktion plot', board: true },

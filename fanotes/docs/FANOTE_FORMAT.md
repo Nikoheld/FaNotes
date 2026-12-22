@@ -918,6 +918,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      is converted already does not count, except the typed note `X.fanote` when the `.famd` repeats its text or holds the
      drawing it points at: then it is that note's loose handwriting (11.6), not the
      PDF's. The conversion, the importer and the tablet have the same rule; the tablet does not look into `X.fanote` yet.
+   - `X.famd` with a `pdfFrame` beside a text it does not mirror, and no `X.pdf`: copied before its PDF. The text is converted
+     without it. It stays loose and holds up nothing: when the PDF comes, both become one archive, and until then the
+     importer lists it as unclear (11.6). Pictures it shows stay too. The tablet does not have this rule yet.
    - An existing `X.fanote`: numbered name.
 
    Each rename is recorded in `.fanotes/fanote-aliases.json` (synced): `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`.
@@ -947,6 +950,14 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    - A note that fails is tried again in the same run, at most 3 times in all; then it stays legacy (its archive,
      a duplicate of the files that stay, goes into the backup) until the user presses "Erneut prüfen". Later
      automatic runs do not plan it again, so no run, backup folder or Konflikt archive is added per start.
+   - **Two drives.** The note is in a linked folder on a share, its side pages are in the vault, or the other way round. A file
+     that was there when the note began and is not now, in a folder that is another one by now (`folderIdOf`), is on a share
+     that went away: the archive found there is on the disk underneath and goes into the backup, and nothing is removed. No
+     archive is made from the backup when the files are gone and no archive is there. When the vault itself went away, the run
+     ends (`vault-away`), and its journal is not written anew. An archive goes into the backup only once all files of
+     its note are back in the vault.
+   - **Old files that cannot be deleted** (locked, or their share went away) after the archive was verified stay with their
+     note. Every later run tries to delete them again first; they never get an archive of their own while they are unchanged.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.
