@@ -536,10 +536,19 @@ class ShareIdentityTest {
     fun aConversionResumedOntoAnotherNoteDoesNotTellTheLink() {
         file("S/Plan.md").writeText("SHARED\n")
         shareLive("S/Plan.md")
-        val kill = object : MigrationSyncHooks {
-            override fun legacyRemoved(legacy: String, archive: String) = throw MigrationKilled()
+        // The list of old names cannot be written (a full storage): the note stays verified, the file stays.
+        val base = graph.vault
+        val full = object : ch.fasrv.fanotes.vault.VaultIo by base {
+            override fun write(path: String, bytes: ByteArray) {
+                if (path == FANOTE_ALIASES_PATH) throw java.io.IOException("full")
+                base.write(path, bytes)
+            }
         }
-        assertTrue(runCatching { migration(kill).run() }.exceptionOrNull() is MigrationKilled)
+        val stopped = FanoteMigration(
+            full, Files.createTempDirectory("identity-work").toFile(), generator,
+            hooks = service.rememberingConversion(graph.vaultId, graph.vault, object : MigrationSyncHooks {}),
+        ).run()
+        assertTrue(!stopped.finished && file("S/Plan.md").exists())
         assertTrue(file("S/Plan.fanote").renameTo(file("S/Mein Plan.fanote")))
         converted("S/Plan.fanote", "PRIVATE NOTE")
         convert()
