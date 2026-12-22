@@ -27,10 +27,16 @@ const two = (value) => String(value).padStart(2, '0')
 /** The day on the owner's clock. */
 const dayOf = (time) => { const date = new Date(time); return `${String(date.getFullYear()).padStart(4, '0')}-${two(date.getMonth() + 1)}-${two(date.getDate())}` }
 
+const MOST_NAME = 40
+/** These answer with the text of notes. */
+const WITH_TEXT = new Set(['note_content', 'vault_search'])
+/** The latest time a date can hold. */
+const LAST_TIME = 8.64e15
+
 /** The name a program gives itself: letters, digits and a little more, so that it cannot pretend to be anything else. */
 const nameOf = (client) => {
-  const word = (value) => (typeof value === 'string' ? value.normalize('NFKC').replace(/[^\p{L}\p{N} ._/()-]/gu, '').trim().slice(0, 40) : '')
-  return [word(client?.name), word(client?.version)].filter(Boolean).join(' ')
+  const word = (value) => (typeof value === 'string' ? value.normalize('NFKC').replace(/[^\p{L}\p{N} ._/()-]/gu, '').trim() : '')
+  return [word(client?.name), word(client?.version)].filter(Boolean).join(' ').slice(0, MOST_NAME).trim()
 }
 /** Options as they were, except words that somebody typed: those are only `…`. */
 const optionsOf = (tool, args) => {
@@ -48,6 +54,46 @@ const optionsOf = (tool, args) => {
   return out
 }
 
+/** One line of a file as Settings may use it; null when it is none. Whatever stands in the file, only these kinds of values come out. */
+const cleanOf = (line) => {
+  let item
+  try { item = JSON.parse(line) } catch { return null }
+  if (!Number.isSafeInteger(item?.t) || item.t <= 0 || item.t > LAST_TIME || !KINDS.has(item.k)) return null
+  const entry = { t: item.t, s: typeof item.s === 'string' ? item.s.slice(0, 16) : '', k: item.k }
+  if (item.k === 'start') return entry
+  if (item.k === 'end') return { ...entry, reason: typeof item.reason === 'string' ? item.reason.slice(0, 40) : '' }
+  const who = nameOf({ name: item.who })
+  return {
+    ...entry, tool: typeof item.tool === 'string' && /^[a-z_]{1,40}$/u.test(item.tool) ? item.tool : '?', ok: item.ok === true, names: item.names === true,
+    b: Number.isSafeInteger(item.b) && item.b > 0 ? item.b : 0, n: 1, ...(who ? { who } : {}),
+  }
+}
+
+/**
+ * The lines for Settings, the newest first. Equal calls that follow each other are one line with their number `n`. After
+ * `newest` lines the rest is put together within each access: the reads of note text by tool, everything else as one
+ * line `k: 'more'`. No start, no end and no read of note text is ever left out.
+ */
+function summaryOf(entries, newest) {
+  const rows = []
+  const add = (row, entry) => { row.n += 1; row.b += entry.b }
+  let buckets = new Map()
+  for (const entry of entries) {
+    if (entry.k !== 'call') { rows.push(entry); buckets = new Map(); continue }
+    const isText = entry.ok && WITH_TEXT.has(entry.tool)
+    const key = JSON.stringify([entry.s, entry.tool, entry.ok, entry.names, entry.who])
+    const last = rows.at(-1)
+    if (last?.key === key) { add(last, entry); continue }
+    if (rows.length < newest) { rows.push({ ...entry, key }); continue }
+    const bucket = isText ? key : 'more'
+    if (buckets.has(bucket)) { add(buckets.get(bucket), entry); continue }
+    const row = isText ? { ...entry, key } : { t: entry.t, s: entry.s, k: 'more', b: entry.b, n: 1 }
+    buckets.set(bucket, row)
+    rows.push(row)
+  }
+  return rows.map(({ key: _key, ...row }) => row)
+}
+
 function createAccessLog({ userData, now = Date.now, limits = LIMITS }) {
   const folder = accessFolder(userData)
   const days = () => { try { return fs.readdirSync(folder).filter((name) => DAY_FILE.test(name)).sort() } catch { return [] } }
@@ -55,7 +101,8 @@ function createAccessLog({ userData, now = Date.now, limits = LIMITS }) {
   /** On the disk when it returns; throws when it is not. */
   function write(entry) {
     const at = now()
-    const line = `${JSON.stringify({ t: at, ...entry })}\n`
+    // On a line of its own: a full disk or a crash may have cut the one before.
+    const line = `\n${JSON.stringify({ t: at, ...entry })}\n`
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
     if (fs.lstatSync(folder).isSymbolicLink()) throw new Error('The folder of the access log is a link.')
     const { O_APPEND, O_CREAT, O_WRONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants
@@ -84,25 +131,26 @@ function createAccessLog({ userData, now = Date.now, limits = LIMITS }) {
     }
   }
 
-  /** The newest lines first, for Settings. */
-  function recent(count = 100) {
-    const found = []
+  /** For Settings: what is in the log, without holding up the app. */
+  async function shown(newest = 60) {
+    const entries = []
+    const oldest = now() - limits.days * 86_400_000
     for (const name of days().reverse()) {
-      let lines = []
-      try { lines = fs.readFileSync(path.join(folder, name), 'utf8').split('\n') } catch { continue }
-      for (const line of lines.reverse()) {
-        if (!line) continue
-        let item
-        try { item = JSON.parse(line) } catch { continue }
-        if (Number.isSafeInteger(item?.t) && KINDS.has(item.k)) found.push(item)
-        if (found.length >= count) return found
+      let text = ''
+      try { text = await fs.promises.readFile(path.join(folder, name), 'utf8') } catch { continue }
+      const lines = text.split('\n')
+      for (let index = lines.length - 1, count = 1; index >= 0; index -= 1) {
+        const entry = lines[index] ? cleanOf(lines[index]) : null
+        if (!entry) continue
+        if (entry.t >= oldest) entries.push(entry)
+        if ((count += 1) % 2000 === 0) await new Promise((done) => setImmediate(done))
       }
     }
-    return found
+    return summaryOf(entries, newest)
   }
 
   return {
-    write, tidy, recent,
+    write, tidy, shown,
     started: (session) => write({ s: session.id, k: 'start', until: session.until }),
     ended: (session, reason) => write({ s: session.id, k: 'end', reason }),
     call: ({ session, tool, args, answer, ms, via, client }) => {
@@ -115,4 +163,4 @@ function createAccessLog({ userData, now = Date.now, limits = LIMITS }) {
   }
 }
 
-module.exports = { LIMITS, accessFolder, createAccessLog, nameOf, optionsOf }
+module.exports = { LIMITS, WITH_TEXT, accessFolder, createAccessLog, nameOf, optionsOf, summaryOf }

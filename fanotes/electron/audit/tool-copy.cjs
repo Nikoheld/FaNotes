@@ -4,6 +4,7 @@
 // agent can start it at any time (as local-mcp-host.cjs does for the MCP server). The copy says which version it is; one
 // of another version gets no permission (session.cjs), and the app renews it.
 
+const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { auditFolder } = require('./pseudonyms.cjs')
@@ -21,23 +22,39 @@ const TOOL_FILES = Object.freeze([
 
 const toolFolder = (userData) => path.join(auditFolder(userData), 'tool')
 
-/** Path of the copied entry; '' when there is no copy of this version and none could be made. */
+const fileOf = (target, name) => path.join(target, 'electron', ...name.split('/'))
+const COPIED = Object.freeze([...TOOL_FILES, `audit/${LIST}`])
+/** One checksum over the whole copy; '' when a file is missing. */
+const sumOf = (target) => {
+  const hash = createHash('sha256')
+  try { for (const name of COPIED) hash.update(`${name}\0`).update(fs.readFileSync(fileOf(target, name))) } catch { return '' }
+  return hash.digest('hex')
+}
+
+/**
+ * Path of the copied entry; '' when there is no whole copy of this version and none could be made. Looks at every byte
+ * (3 ms): a copy that a crash or a full disk damaged is made again.
+ */
 function copyTool(userData, version, source = path.join(__dirname, '..')) {
   const target = toolFolder(userData)
   const stamp = path.join(target, 'package.json')
-  const entry = path.join(target, 'electron', 'audit', 'fanotes-audit.cjs')
-  const wanted = `${JSON.stringify({ name: 'fanotes-audit', version, private: true })}\n`
-  try { if (fs.readFileSync(stamp, 'utf8') === wanted && fs.existsSync(entry)) return entry } catch { /* none yet */ }
+  const entry = fileOf(target, 'audit/fanotes-audit.cjs')
+  const stampOf = (sum) => `${JSON.stringify({ name: 'fanotes-audit', version, private: true, sum })}\n`
+  try {
+    const sum = sumOf(target)
+    if (sum && fs.readFileSync(stamp, 'utf8') === stampOf(sum)) return entry
+  } catch { /* none yet */ }
   try {
     // The version goes last: a copy that was cut short has none.
     fs.rmSync(stamp, { force: true })
-    for (const name of TOOL_FILES) {
-      const file = path.join(target, 'electron', ...name.split('/'))
+    const write = (name, data) => {
+      const file = fileOf(target, name)
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-      fs.writeFileSync(file, fs.readFileSync(path.join(source, ...name.split('/'))), { mode: 0o600 })
+      fs.writeFileSync(file, data, { mode: 0o600 })
     }
-    fs.writeFileSync(path.join(target, 'electron', 'audit', LIST), JSON.stringify([...collect(source)]), { mode: 0o600 })
-    fs.writeFileSync(stamp, wanted, { mode: 0o600 })
+    for (const name of TOOL_FILES) write(name, fs.readFileSync(path.join(source, ...name.split('/'))))
+    write(`audit/${LIST}`, JSON.stringify([...collect(source)]))
+    fs.writeFileSync(stamp, stampOf(sumOf(target)), { mode: 0o600 })
     return entry
   } catch { return '' }
 }

@@ -24,6 +24,7 @@ if (shots) fs.mkdirSync(shots, { recursive: true })
 const profile = createProfile('audit-access-', { theme: 'light', auditAccess: true, auditEnabled: true, auditUntil: Date.now() + 3_600_000 })
 fs.writeFileSync(path.join(profile.vault, 'Geheimplan.md'), '# Geheimplan\n\nMein Tagebuch.\n')
 fs.writeFileSync(path.join(profile.vault, 'Zweite.md'), '# Zweite\n\nText.\n')
+fs.mkdirSync(path.join(profile.vault, 'Schreiben'))
 const sessionFile = path.join(profile.userData, '.audit', 'session.json')
 const session = () => { try { return JSON.parse(fs.readFileSync(sessionFile, 'utf8')) } catch { return null } }
 const questions = () => { try { return fs.readFileSync(`${profile.dialogs}.messages`, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } }
@@ -47,6 +48,17 @@ const bar = (where) => where.evaluate(() => {
     app: document.getElementById('root').getBoundingClientRect().y, bottom: document.getElementById('root').getBoundingClientRect().bottom <= window.innerHeight + 0.5,
   }
 })
+/** Controls that lie under the bar, where nobody can reach them: every element at points across it, not only the top one. */
+const underBar = (where) => where.evaluate(() => {
+  const box = document.querySelector('.audit-bar').getBoundingClientRect()
+  const found = new Set()
+  for (let x = 4; x < window.innerWidth; x += 8) for (const y of [2, box.height / 2, box.height - 2]) for (const node of document.elementsFromPoint(x, y)) {
+    const control = node.closest('button, input, select, textarea, summary, a[href], [role=button], [role=menuitem], [role=tab], [contenteditable=true]')
+    if (control && !control.closest('.audit-bar')) found.add(control.getAttribute('aria-label') || control.title || control.innerText.slice(0, 30) || control.tagName)
+  }
+  return [...found]
+})
+const clear = async (where, what) => { const found = await underBar(where); ok(`no control under the bar: ${what}`, found.length === 0, found.slice(0, 8).join(' | ')) }
 const barGone = (where) => until(async () => await bar(where) === null, 'no bar')
 const wellPlaced = (it) => Boolean(it) && it.y === 0 && it.width === it.all && it.height >= 28 && it.clickable && it.visible && it.app === it.height && it.bottom
 const openCard = async (page) => {
@@ -66,6 +78,7 @@ const start = async (args) => {
   ;({ browser, page } = await connect(app))
   await dismissNotices(page)
 }
+/** The owner closes the app. */
 const end = async () => { await quit(app, page); await stop(app, browser) }
 const popout = async () => {
   await openFile(page, 'Geheimplan')
@@ -86,14 +99,14 @@ try {
   answerNext(0)
   const refused = await page.evaluate(() => window.fanotes.audit.access.ask(60))
   ok('a page that asks gets the question to the owner, and a no is a no', refused.on === false && questions().length === 1 && session() === null, JSON.stringify(questions()))
-  ok('the question says what the program sees, and for how long', /1 Stunde/u.test(questions()[0]?.message ?? '') && /alle Notizen/u.test(questions()[0]?.detail ?? '') && /\d\d:\d\d/u.test(questions()[0]?.detail ?? ''))
+  ok('the question says what the program sees, and for how long', /1 Stunde/u.test(questions()[0]?.message ?? '') && /alle Notizen/u.test(questions()[0]?.detail ?? '') && /Was du in Notizen geschrieben hast, sieht es/u.test(questions()[0]?.detail ?? '') && /Er endet um \d\d:\d\d, oder wenn du FaNotes schließt/u.test(questions()[0]?.detail ?? ''))
   answerNext(1)
   const odd = await page.evaluate(async () => { const out = []; for (const value of [0, 60.5, '60', 10_000, null]) out.push(await window.fanotes.audit.access.ask(value).then((status) => status.on, () => 'refused')); return out })
   const other = await win.evaluate(() => window.fanotes.audit.access.ask(60).then(() => 'asked', () => 'refused'))
   ok('no other time, and no other window', odd.every((value) => value === false || value === 'refused') && other === 'refused' && questions().length === 1 && session() === null, JSON.stringify([odd, other]))
 
   const card = await openCard(page)
-  ok('the card says what it is, and that it is off', /alle Notizen, mit Namen und Text/u.test(await card.innerText()) && /Ausgeschaltet/u.test(await card.innerText()))
+  ok('the card says what it is, and that it is off', /alle Notizen, mit Namen und Text/u.test(await card.innerText()) && /Was du in Notizen geschrieben hast, sieht es\./u.test(await card.innerText()) && /Ausgeschaltet/u.test(await card.innerText()))
   await card.locator('button', { hasText: 'Einschalten' }).click()
   await until(async () => await bar(page), 'the bar')
   const [inMain, inNote] = [await bar(page), await until(() => bar(win), 'the bar of the other window')]
@@ -101,9 +114,16 @@ try {
   ok('and in the window of a note', wellPlaced(inNote), JSON.stringify(inNote))
   ok('titles say it', (await windows()).every((item) => item.title.startsWith('Prüfzugriff · ')), (await windows()).map((item) => item.title).join(' | '))
   const text = await card.innerText()
-  ok('the card says since when and until when', /Eingeschaltet seit \d\d:\d\d, endet um \d\d:\d\d/u.test(text) && session()?.on === true)
+  ok('the card says since when and until when', /Eingeschaltet seit \d\d:\d\d\. Er endet um \d\d:\d\d, oder wenn du FaNotes schließt/u.test(text) && session()?.on === true)
   const [top, close] = await page.evaluate(() => { const close = document.querySelector('.settings-modal button[aria-label*="schließen" i], .settings-modal header button').getBoundingClientRect(); return [document.querySelector('.settings-modal').getBoundingClientRect().y, close.y] })
   ok('the settings begin below it', top >= inMain.height && close >= inMain.height, `${top} ${close}`)
+
+  await clear(page, 'settings')
+  await clear(win, 'window of a note')
+  await page.locator('.reset-settings').click()
+  await page.locator('.settings-reset-dialog-backdrop').waitFor({ timeout: 5000 })
+  await clear(page, 'question in the settings')
+  await page.locator('.settings-reset-dialog-backdrop').click({ position: { x: 5, y: 5 } })
 
   // As an agent starts it: the program of the app without its windows.
   const { tool } = await page.evaluate(() => window.fanotes.audit.access.status())
@@ -113,9 +133,50 @@ try {
   await page.keyboard.press('Escape')
   await page.locator('.settings-modal').waitFor({ state: 'detached', timeout: 5000 })
   ok('the app below it is whole', wellPlaced(await bar(page)) && await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight))
+  await clear(page, 'main window')
+  // Everything that fills the window, opened as the owner opens it.
+  const palette = async (words) => { await page.keyboard.press('Control+p'); await page.locator('.modal-backdrop input').first().fill(words); await sleep(250) }
+  await palette('Was ist neu')
+  await clear(page, 'command palette')
+  await page.keyboard.press('Enter')
+  await page.locator('.wn-backdrop').waitFor({ timeout: 10_000 })
+  await clear(page, "what's new")
+  await page.keyboard.press('Escape')
+  await page.locator('.wn-backdrop').waitFor({ state: 'detached', timeout: 5000 })
+  await page.setViewportSize({ width: 1000, height: 420 })
+  await page.locator('.file-tree__row', { hasText: 'Zweite' }).first().click({ button: 'right' })
+  await page.locator('.file-tree__context-menu').waitFor({ timeout: 5000 })
+  await clear(page, 'long menu in a low window')
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 1440, height: 940 })
+  await page.locator('button', { hasText: 'Kalender' }).first().click()
+  await page.locator('.cal-primary').click({ timeout: 10_000 })
+  await page.locator('.cal-editor-backdrop').waitFor({ timeout: 5000 })
+  await clear(page, 'new event')
+  await page.keyboard.press('Escape')
+  await page.locator('button', { hasText: 'Notizen' }).first().click()
+  await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Schreiben' }).first().click({ button: 'right' })
+  await page.locator('.file-tree__context-menu button', { hasText: 'Neue Geschichte' }).click({ timeout: 10_000 })
+  await page.locator('.wm-toolbar').waitFor({ timeout: 10_000 })
+  await sleep(300)
+  await clear(page, 'writing mode')
+  ok('writing mode begins below it', await page.evaluate(() => document.querySelector('.wm-root').getBoundingClientRect().y === document.querySelector('.audit-bar').getBoundingClientRect().height))
+  if (shots) await page.screenshot({ path: path.join(shots, 'access-writing.png') })
+  await page.mouse.click(840, 420) // into the page: the shortcut belongs to the text
+  await page.keyboard.press('Control+g')
+  await page.locator('.wm-quick-backdrop').waitFor({ timeout: 5000 })
+  await clear(page, 'jump in writing mode')
+  await page.keyboard.press('Escape')
+  await page.locator('.wm-root button[title="Zurück zu den Notizen"]').click()
+  await page.locator('.wm-root').waitFor({ state: 'detached', timeout: 10_000 })
+  // And each of their boxes by itself, whatever opens it.
+  const roots = [...fs.readFileSync(path.join(root, 'src/components/auditBar.css'), 'utf8').matchAll(/:is\(([^)]+)\) \{ top: var\(--audit-bar\)/gu)].flatMap(([, list]) => list.split(',').map((item) => item.trim().slice(1)))
+  const tops = await page.evaluate((names) => names.map((name) => { const box = document.createElement('div'); box.className = name; document.body.append(box); const { y } = box.getBoundingClientRect(); box.remove(); return y }), roots)
+  ok('every box that fills the window begins below it', roots.length >= 6 && tops.every((y) => y === 32), JSON.stringify([roots, tops]))
   await page.evaluate(() => window.fanotes.setFullscreen(true))
   await sleep(500)
   ok('also in full screen', wellPlaced(await bar(page)))
+  await clear(page, 'full screen')
   await page.evaluate(() => window.fanotes.setFullscreen(false))
   const again = await openCard(page)
   await again.locator('summary', { hasText: 'Bisherige Zugriffe' }).click()
@@ -138,21 +199,25 @@ try {
   ok('the app has the whole window again', await page.evaluate(() => document.getElementById('root').getBoundingClientRect().y === 0 && document.getElementById('root').getBoundingClientRect().height === window.innerHeight))
   ok('the tool gets no more answers', ask('vault-list', '--json').error?.code === 'stopped-by-owner')
 
-  // On again; a restart keeps it and shows it, and the tool can end it.
-  answerNext(1)
-  await page.evaluate(() => window.fanotes.audit.access.ask(15))
-  assert.equal(session()?.on, true)
-  await end()
+  // A crash: it goes on, the tool can look into it, and the next start shows it.
+  const switchOn = async () => { answerNext(1); await page.evaluate(() => window.fanotes.audit.access.ask(15)); assert.equal(session()?.on, true); await until(() => bar(page), 'the bar') }
+  await switchOn()
+  app.ending = true
+  process.kill(-app.child.pid, 'SIGKILL')
+  await browser.close().catch(() => {})
+  await sleep(300)
+  ok('after a crash the tool still answers', ask('vault-list', '--json').ok === true && session().on === true)
   if (shots) {
     const configPath = path.join(profile.userData, 'config.json')
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
     fs.writeFileSync(configPath, JSON.stringify({ ...config, settings: { ...config.settings, theme: 'dark', uiLanguage: 'en' } }))
   }
   await start([])
-  const back = await until(() => bar(page), 'the bar after a restart')
-  ok('after a restart it is still on, and shown', wellPlaced(back) && (await windows()).every((item) => /^(?:Prüfzugriff|Audit access) · /u.test(item.title)), JSON.stringify(back))
+  const back = await until(() => bar(page), 'the bar after a crash')
+  ok('and the next start shows it', wellPlaced(back) && (await windows()).every((item) => /^(?:Prüfzugriff|Audit access) · /u.test(item.title)), JSON.stringify(back))
   if (shots) {
     const english = await openCard(page)
+    await english.locator('summary').last().click()
     await sleep(500)
     ok('English: every word', !/[äöüß]|Zugriff|Programm /u.test(await english.innerText()) && /Audit access on until/u.test(back.text), (await english.innerText()).slice(0, 200))
     await page.screenshot({ path: path.join(shots, 'access-dark-english.png') })
@@ -160,12 +225,36 @@ try {
   }
   ok('the tool can end it itself', ask('off').on === false)
   await barGone(page)
-  // A file nobody in the app asked for.
-  fs.writeFileSync(sessionFile, JSON.stringify({ ...session(), on: true, until: Date.now() + 600_000 }), { mode: 0o600 })
+  // A file nobody in the app asked for; and one in a folder that was put in the place of the watched one.
+  const planted = () => JSON.stringify({ ...session(), on: true, until: Date.now() + 600_000 })
+  fs.writeFileSync(sessionFile, planted(), { mode: 0o600 })
   await until(() => session()?.on === false, 'the planted session ends')
   ok('a session that appears by itself is ended', session().reason === 'not-from-here' && await bar(page) === null && ask('overview').error?.code === 'audit-off')
-  ok('one question for every time it was switched on', questions().length === 3, questions().length)
+  const [again2, folder] = [planted(), path.dirname(sessionFile)]
+  fs.renameSync(folder, `${folder}-old`)
+  await sleep(200)
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(sessionFile, again2, { mode: 0o600 })
+  await until(() => session()?.on === false, 'the session of the other folder ends')
+  ok('also in a folder that was put back', session().reason === 'not-from-here' && await bar(page) === null)
+
+  // Closed by the owner: over, and nothing brings it back.
+  await switchOn()
+  const kept = fs.readFileSync(sessionFile)
   await end()
+  ok('closing FaNotes ends it', session().on === false && session().reason === 'closed' && ask('overview').error?.code === 'audit-off', JSON.stringify(session()))
+  fs.writeFileSync(sessionFile, kept, { mode: 0o600 })
+  ok('a session put back while the app is closed gets no answer', ask('overview').error?.code === 'audit-off')
+  await start([])
+  ok('and the next start ends it', session().reason === 'not-from-here' && await bar(page) === null)
+  // Logging off: the system asks the app to end.
+  await switchOn()
+  const main = spawnSync('ps', ['-eo', 'pid=,pgid=,args=', '-ww'], { encoding: 'utf8' }).stdout.split('\n').map((line) => line.trim().split(/\s+/u)).find(([, group, program, ...rest]) => Number(group) === app.child.pid && path.basename(program) === path.basename(electronBinary) && !rest.some((word) => word.startsWith('--type=')))
+  app.ending = true
+  process.kill(Number(main[0]), 'SIGTERM')
+  await until(() => app.child.exitCode !== null, 'the end of the app')
+  ok('logging off ends it as well', session().reason === 'closed', JSON.stringify(session()))
+  ok('one question for every time it was switched on', questions().length === 5, questions().length)
 } catch (error) {
   ok('ran to the end', false, error?.stack ?? error)
 } finally {

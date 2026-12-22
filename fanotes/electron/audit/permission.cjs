@@ -4,7 +4,7 @@
 // a stop in the app holds for a tool that has been running for an hour.
 
 const path = require('node:path')
-const { endOf, profileInside, readSession } = require('./session.cjs')
+const { endOf, isOpen, profileInside, readSession } = require('./session.cjs')
 const { isObject, readJson, rootOf, statOf } = require('./readonly.cjs')
 
 /** The code for the agent (core.cjs ERRORS); every other end is simply "off". */
@@ -50,6 +50,8 @@ function createPermission({ userData, version = ownVersion(), now = Date.now }) 
     if (!found) return { code: 'audit-off' }
     const { session } = found
     if (!session.on) return { code: CODES[session.reason] ?? 'audit-off' }
+    // Put there without the app, or put back after its end.
+    if (!isOpen(userData, found.raw)) return { code: 'audit-off' }
     const places = placesOf()
     if (!places) return { code: 'audit-off' }
     // Looked up again only when something changed: the vault may be on a slow network.

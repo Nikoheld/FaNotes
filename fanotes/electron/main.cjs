@@ -401,7 +401,7 @@ const audit = createAuditHost({
 const auditAccess = createAccessHost({
   userData: () => app.getPath('userData'),
   version: app.getVersion(),
-  launch: { packaged: app.isPackaged, appImage: process.env.APPIMAGE || '', execPath: process.execPath, platform: process.platform },
+  launch: { packaged: app.isPackaged, appImage: process.env.APPIMAGE || '', portable: process.platform === 'win32' && Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR), execPath: process.execPath, platform: process.platform },
   confirm: async ({ minutes, until }) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false
     const language = currentUiLanguage()
@@ -411,9 +411,10 @@ const auditAccess = createAccessHost({
       title: say('Prüfzugriff'),
       message: say({ 15: 'Prüfzugriff für 15 Minuten einschalten?', 60: 'Prüfzugriff für 1 Stunde einschalten?', 240: 'Prüfzugriff für 4 Stunden einschalten?', 480: 'Prüfzugriff für 8 Stunden einschalten?' }[minutes]),
       detail: [
-        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text. Passwörter und Schlüssel sieht es nicht, ändern kann es nichts.'),
+        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text. Ändern kann es nichts.'),
+        say('Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.'),
         say('Was es liest, kann es an seinen Anbieter senden.'),
-        say('Der Zugriff endet um {time} von selbst, auch wenn FaNotes geschlossen ist.').replace('{time}', clockTime(until, language)),
+        say('Er endet um {time}, oder wenn du FaNotes schließt.').replace('{time}', clockTime(until, language)),
       ].join('\n\n'),
       buttons: [say('Abbrechen'), say('Einschalten')],
       defaultId: 0,
@@ -1128,6 +1129,8 @@ let closeDialogOpen = false
 let closeDialogRestart = false
 /** The OS session ends (logoff, shutdown, SIGTERM): no dialog, no waiting. */
 let sessionEnding = false
+/** The app ends because the owner wants it to, not because its start failed: then an access for an agent ends with it. */
+let closedByOwner = false
 /** The user quit the app (not only closed the window): it ends once the window is gone, whatever else is open. */
 let quitRequested = false
 /** Unsaved text the window handed over before it was asked or while its saves were still running (see unsavedReport). */
@@ -5282,6 +5285,8 @@ function closeMainWindowNow({ kept }) {
 function endSession() {
   if (sessionEnding) return
   sessionEnding = true
+  closedByOwner = true
+  auditAccess.quit()
   quitRequested = true
   // Whatever hangs below (a dead network drive, a helper process): the app is gone before the OS loses patience.
   setTimeout(() => app.exit(0), SESSION_END_EXIT_MS)
@@ -5646,7 +5651,7 @@ function registerIpcHandlers() {
     if (action === 'status') return auditAccess.status()
     if (action !== 'ask') throw new TypeError('Unknown action.')
     if (!mainWindow || mainWindow.isDestroyed() || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Nicht vertrauenswürdiger IPC-Aufruf wurde blockiert.')
-    try { await auditAccess.begin(minutes) } catch (error) { return { ...auditAccess.status(), failed: true, blocked: typeof error?.code === 'string' && ['in-vault', 'no-vault', 'no-rights'].includes(error.code) ? error.code : null } }
+    try { await auditAccess.begin(minutes) } catch (error) { return { ...await auditAccess.status(), failed: typeof error?.code === 'string' && /^[a-z-]{1,20}$/u.test(error.code) ? error.code : 'error' } }
     return auditAccess.status()
   })
   handle(IPC.diagnosticsStatus, async () => { await ensureBootstrap(); return diagnosticsService()?.status() ?? null })
@@ -8830,6 +8835,7 @@ function registerIpcHandlers() {
       setTimeout(() => {
         allowWindowClose = true
         invalidateCloseWarningState()
+        auditAccess.quit()
         app.relaunch()
         app.exit(0)
       }, 100)
@@ -9576,6 +9582,8 @@ async function createWindow() {
     })
   }
   mainWindow.on('closed', () => {
+    // From here on no window shows the access for an agent (macOS keeps the app without one).
+    if (allowWindowClose) { closedByOwner = true; auditAccess.quit() }
     invalidateCloseWarningState()
     closeSubjectBookPopoutWindow({ saved: true })
     notePopoutsInstance?.closeAll()
@@ -10194,6 +10202,7 @@ app.on('before-quit', (event) => {
   appQuitting = true
   try { localPageStatsStore?.flushAllSync() } catch { /* best effort */ }
   try { diagnosticsServiceInstance?.flush() } catch { /* best effort */ }
+  if (closedByOwner) auditAccess.quit()
   auditAccess.close()
   audit.quit()
   void localMcpHostInstance?.stop()

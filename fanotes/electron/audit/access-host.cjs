@@ -4,27 +4,30 @@
 // end it. The permission itself is a file (session.cjs); the tools never talk to the app.
 //
 // Two rules hold the switch in the owner's hand. The only call that begins an access asks first, in a dialog that no page
-// can answer. And while the app runs, an access it did not begin itself is ended as soon as its file appears. One that is
-// already there when the app starts looks the same as one of before the restart: it is shown like any other.
+// can answer. And an access it did not begin itself is ended: while the app runs as soon as its file appears, at a start
+// when the mark of the app is missing (session.cjs). There is none after FaNotes was closed: that ends the access.
 //
-// Nothing runs while the access is off, except that the system reports changes in the folder .audit.
+// While the access is off, the system reports changes in the folder .audit, and once a minute the app looks whether that
+// is still the same folder: one that was put back from a backup is not reported everywhere.
 
 const fs = require('node:fs')
 const path = require('node:path')
 const { createAccessLog } = require('./access-log.cjs')
 const { createPlaces } = require('./permission.cjs')
 const { auditFolder } = require('./pseudonyms.cjs')
-const { CHOICES, endOf, endSession, newSession, profileInside, readSession, sessionFile, writeSession } = require('./session.cjs')
+const { CHOICES, closeMark, createProfileInside, endOf, endSession, isOpen, newSession, openSession, readSession, sessionFile } = require('./session.cjs')
 const { copyTool } = require('./tool-copy.cjs')
 
 const SETTLE_MS = 60
 /** Without reports of the system, the file is looked at this often while the access is on. */
 const LOOK_MS = 5000
+/** And this often whether the folder is still the one that is watched, or whether it can be watched again. */
+const FOLDER_MS = 60_000
 
 /**
- * `options`: userData(), version, launch ({ packaged, appImage, execPath, platform }), confirm({ minutes, until }) -> true
+ * `options`: userData(), version, launch ({ packaged, appImage, portable, execPath, platform }), confirm({ minutes, until }) -> true
  * for yes, begun({ until }) for the notice, changed(state) for windows and titles, record(event, details) for the journal,
- * now().
+ * now(). For tests: watch (fs.watch), folderMs, resolve (the real path of a folder).
  */
 function createAccessHost(options) {
   const now = options.now ?? Date.now
@@ -33,6 +36,9 @@ function createAccessHost(options) {
   let asking = false
   let watcher = null
   let watched = false
+  /** Which folder is watched: '' for none. */
+  let watchedId = ''
+  let opened = false
   let timer = null
   let soon = null
   let closed = false
@@ -41,17 +47,25 @@ function createAccessHost(options) {
   const userData = () => options.userData()
   const placesOf = () => (places ??= createPlaces(userData()))()
   const logOf = () => (log ??= createAccessLog({ userData: userData(), now }))
+  const profileInside = createProfileInside(options.resolve ? { resolve: options.resolve } : {})
   const quiet = (work) => { try { return work() } catch { return undefined } }
 
   const state = () => (current ? { on: true, from: current.session.from, until: current.session.until } : { on: false })
   const tell = () => { quiet(() => options.changed?.(state())) }
 
+  const folderMs = options.folderMs ?? FOLDER_MS
+  const idOf = (folder) => { try { const info = fs.lstatSync(folder, { bigint: true }); return `${info.dev}|${info.ino}` } catch { return '' } }
+  const look = () => {
+    if (closed) return
+    if (!watched || idOf(auditFolder(userData())) !== watchedId) watch()
+    check()
+  }
   const wait = (atLeast = 250) => {
     clearTimeout(timer)
     timer = null
-    if (!current || closed) return
-    const left = current.session.until - now()
-    timer = setTimeout(check, Math.max(atLeast, watched ? left : Math.min(left, LOOK_MS)))
+    if (closed || !opened) return
+    const left = current ? Math.max(atLeast, current.session.until - now()) : Infinity
+    timer = setTimeout(look, Math.min(left, current && !watched ? Math.min(LOOK_MS, folderMs) : folderMs))
     timer.unref?.()
   }
 
@@ -87,6 +101,7 @@ function createAccessHost(options) {
         // A tool ended it and wrote that down (`off`), or the file is gone.
         const { session } = current
         current = null
+        closeMark(userData())
         if (found?.session.id !== session.id) quiet(() => logOf().ended(session, 'removed'))
         quiet(() => options.record?.('access-off', { reason: found?.session.id === session.id ? found.session.reason : 'removed' }))
         tell()
@@ -101,50 +116,68 @@ function createAccessHost(options) {
     watched = false
     quiet(() => {
       const folder = auditFolder(userData())
-      fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
+      // Only this folder: the profile itself may be on its way back from a backup.
+      if (!idOf(folder)) fs.mkdirSync(folder, { mode: 0o700 })
+      const id = idOf(folder)
       const name = path.basename(sessionFile(userData()))
-      watcher = fs.watch(folder, { persistent: false }, (_event, changed) => {
-        if (closed || (changed && String(changed) !== name)) return
+      const mine = (options.watch ?? fs.watch)(folder, { persistent: false }, (_event, changed) => {
+        // Its own name: the folder was moved or deleted, and what stands there now is another one.
+        if (closed || (changed && ![name, path.basename(folder)].includes(String(changed)))) return
         clearTimeout(soon)
-        soon = setTimeout(check, SETTLE_MS)
+        soon = setTimeout(look, SETTLE_MS)
         soon.unref?.()
       })
+      watcher = mine
       watched = true
-      watcher.on('error', () => { watched = false; quiet(() => watcher?.close()); watcher = null; wait() })
+      watchedId = id
+      mine.on('error', () => { quiet(() => mine.close()); if (watcher === mine) { watched = false; watcher = null; wait() } })
     })
   }
 
-  /** Why the access cannot be switched on here; null when it can. */
-  const blocked = () => {
+  /** Why the access cannot be switched on here; null when it can. Never waits long for a drive that is gone. */
+  const blocked = async () => {
+    // Its tool is unpacked anew at every start and gone when the app is closed: no program could be set up with it.
+    if (options.launch?.portable) return 'portable'
     const place = quiet(placesOf)
     if (!place) return 'no-vault'
-    return profileInside(userData(), [place.vaultPath, ...place.folders]) ? 'in-vault' : null
+    if (await profileInside(userData(), [place.vaultPath, ...place.folders])) return 'in-vault'
+    // An access that nobody would see begin or change.
+    if (!watched && opened && !closed) { watch(); wait() }
+    return watched ? null : 'no-watch'
   }
+  const refuse = (code) => { throw Object.assign(new Error('The access is not possible here.'), { code }) }
 
   /** Asks the owner, then begins. Resolves to whether it is on now. */
   const begin = async (minutes) => {
     if (!CHOICES.includes(minutes)) throw new TypeError('Unknown time.')
     if (closed || current || asking) return Boolean(current)
-    const why = blocked()
-    if (why) throw Object.assign(new Error('The access is not possible here.'), { code: why })
     asking = true
     try {
-      if (await options.confirm({ minutes, until: now() + minutes * 60_000 }) !== true || closed) return false
-      const place = placesOf()
-      if (!place) throw new Error('The vault is not known.')
-      const session = newSession({ now: now(), minutes, version: options.version, vaultPath: place.vaultPath })
+      const why = await blocked()
+      if (why) refuse(why)
+      const vaultPath = placesOf()?.vaultPath
+      // What the owner reads is what holds, however long the question stays open.
+      const until = now() + minutes * 60_000
+      if (await options.confirm({ minutes, until }) !== true || closed) return false
+      const still = await blocked()
+      if (still) refuse(still)
+      // The yes was for the vault that was open then.
+      if (!vaultPath || quiet(placesOf)?.vaultPath !== vaultPath) refuse('vault-changed')
+      if (closed) return false
+      const from = now()
+      if (from >= until) refuse('too-late')
+      const session = newSession({ now: from, until, version: options.version, vaultPath })
       if (options.launch?.appImage) copyTool(userData(), options.version)
-      if (!watched) watch()
       logOf().tidy()
       // Without a log there is no access.
       logOf().started(session)
       let raw
-      try { raw = writeSession(userData(), session) } catch (error) { quiet(() => logOf().ended(session, 'removed')); throw error }
+      try { raw = openSession(userData(), session) } catch (error) { quiet(() => logOf().ended(session, 'removed')); throw error }
       // Read back by the rules of the tools: a disk without rights for files does not pass them.
-      if (readSession(userData())?.raw !== raw) {
-        quiet(() => fs.unlinkSync(sessionFile(userData())))
+      if (readSession(userData())?.raw !== raw || !isOpen(userData(), raw)) {
+        quiet(() => endSession(userData(), session, 'removed', now()))
         quiet(() => logOf().ended(session, 'removed'))
-        throw Object.assign(new Error('The access is not possible on this disk.'), { code: 'no-rights' })
+        refuse('no-rights')
       }
       current = { raw, session }
       wait()
@@ -158,10 +191,14 @@ function createAccessHost(options) {
   return {
     /** The profile folder is final and config.json is read. */
     open() {
+      opened = true
       const found = quiet(() => readSession(userData()))
-      if (found?.session.on) current = found
+      // Only what the app began and did not end: after a crash, a kill or a start that failed.
+      if (found?.session.on && quiet(() => isOpen(userData(), found.raw))) current = found
+      else quiet(() => closeMark(userData()))
       watch()
       check()
+      quiet(() => logOf().tidy())
       if (current) tell()
     },
     begin,
@@ -171,24 +208,37 @@ function createAccessHost(options) {
       if (session?.on) end(session, 'stopped-by-owner')
       return state()
     },
+    /**
+     * The owner closes FaNotes, logs off or shuts down: the access ends with it. Not after a crash or a start that failed;
+     * and not in a second start of the app, which only wakes the first one and never opened this.
+     */
+    quit() {
+      if (!opened || closed) return
+      const session = current?.session ?? quiet(() => readSession(userData()))?.session
+      if (session?.on) quiet(() => end(session, 'closed'))
+      quiet(() => closeMark(userData()))
+    },
     /** After another vault, a linked folder or a sleep of the computer. */
-    check() {
-      if (current && quiet(blocked) === 'in-vault') { quiet(() => end(current.session, 'in-vault')); return }
-      check()
+    async check() {
+      look()
+      if (!current) return
+      const place = quiet(placesOf)
+      if (place && await profileInside(userData(), [place.vaultPath, ...place.folders]) && current) quiet(() => end(current.session, 'in-vault'))
     },
     state,
     /** What Settings show. */
-    status() {
-      const { packaged = false, appImage = '', execPath = '', platform = process.platform } = options.launch ?? {}
+    async status() {
+      const { packaged = false, appImage = '', execPath = '', portable = false, platform = process.platform } = options.launch ?? {}
+      const [why, entries] = await Promise.all([blocked().catch(() => null), logOf().shown()])
       const copy = appImage ? copyTool(userData(), options.version) : ''
       return {
-        ...state(), choices: [...CHOICES], blocked: quiet(blocked) ?? null,
-        // No command for an AppImage whose tool could not be copied: there is none.
-        tool: appImage && !copy ? null : { packaged, appImage, execPath, platform, entryPath: copy || path.join(__dirname, 'fanotes-audit.cjs') },
-        entries: logOf().recent(60),
+        ...state(), choices: [...CHOICES], blocked: why,
+        // No command where there is no tool: the portable version, or an AppImage whose tool could not be copied.
+        tool: portable || (appImage && !copy) ? null : { packaged, appImage, execPath, platform, entryPath: copy || path.join(__dirname, 'fanotes-audit.cjs') },
+        entries,
       }
     },
-    /** The app ends. The access goes on until its time is over: a start can be looked into as well. */
+    /** The app ends. An access that quit() did not end goes on until its time is over: a start that fails can be looked into. */
     close() {
       closed = true
       clearTimeout(timer)

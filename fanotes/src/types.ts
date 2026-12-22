@@ -888,10 +888,10 @@ export type AuditJournalStatus = { on: boolean; bytes: number; files: number; si
 
 /** Whether an agent may look (electron/audit/session.cjs), in ms since 1970. */
 export type AuditAccessState = { on: false } | { on: true; from: number; until: number }
-/** One line of electron/audit/access-log.cjs. */
-export type AuditAccessEntry = { t: number; s: string; k: 'start' | 'end' | 'call'; until?: number; reason?: string; tool?: string; names?: boolean; ok?: boolean; code?: string; b?: number; ms?: number; via?: string; who?: string }
-/** `blocked`: why it cannot be switched on here. `tool`: how an agent starts it, null when that is not possible. */
-export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked: 'in-vault' | 'no-vault' | 'no-rights' | null; failed?: true; tool: McpLaunchInfo | null; entries: AuditAccessEntry[] }
+/** One line of the list (electron/audit/access-log.cjs): `n` equal calls together, `more`: older ones without note text. */
+export type AuditAccessEntry = { t: number; s: string; k: 'start' | 'end' | 'call' | 'more'; reason?: string; tool?: string; names?: boolean; ok?: boolean; b?: number; n?: number; who?: string }
+/** `blocked`: why it cannot be switched on here. `failed`: why it was not switched on just now. `tool`: how an agent starts it, null when that is not possible. */
+export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked: 'in-vault' | 'no-vault' | 'no-watch' | 'portable' | null; failed?: string; tool: McpLaunchInfo | null; entries: AuditAccessEntry[] }
 /** How a program starts one of the tools of the app over stdin and stdout. */
 export type McpLaunchInfo = { packaged: boolean; appImage: string; execPath: string; entryPath: string; platform: string }
 

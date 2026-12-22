@@ -5,17 +5,18 @@
 
 const assert = require('node:assert/strict')
 const { spawn, spawnSync } = require('node:child_process')
+const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { PassThrough } = require('node:stream')
 const test = require('node:test')
 const { createAccessHost } = require('./access-host.cjs')
-const { LIMITS, accessFolder, createAccessLog, nameOf } = require('./access-log.cjs')
+const { LIMITS, WITH_TEXT, accessFolder, createAccessLog, nameOf, summaryOf } = require('./access-log.cjs')
 const { ERRORS, failure } = require('./core.cjs')
 const { runCli } = require('./fanotes-audit.cjs')
 const { createPermission, ownVersion } = require('./permission.cjs')
-const { CHOICES, ENDS, LONGEST_MS, endOf, newSession, profileInside, readSession, sessionFile, writeSession } = require('./session.cjs')
+const { CHOICES, ENDS, LONGEST_MS, createProfileInside, endOf, isOpen, markFile, newSession, openSession, profileInside, readSession, sessionFile, writeSession } = require('./session.cjs')
 const { TOOL_FILES, copyTool, toolFolder } = require('./tool-copy.cjs')
 const { TOOLS } = require('./tools.cjs')
 
@@ -48,7 +49,13 @@ const appOf = (context, area, more = {}) => {
   context.after(() => host.close())
   return { host, seen }
 }
-const lines = (area) => createAccessLog({ userData: area.profile }).recent(1000).reverse()
+/** Every line of the log as it stands in the files, the oldest first. */
+const lines = (area) => {
+  const folder = accessFolder(area.profile)
+  let days = []
+  try { days = fs.readdirSync(folder).filter((name) => name.endsWith('.jsonl')).sort() } catch { return [] }
+  return days.flatMap((name) => fs.readFileSync(path.join(folder, name), 'utf8').split('\n')).flatMap((line) => { try { return line ? [JSON.parse(line)] : [] } catch { return [] } })
+}
 const cli = async (area, argv, more = {}) => {
   const output = new PassThrough()
   const parts = []
@@ -59,11 +66,14 @@ const cli = async (area, argv, more = {}) => {
   try { json = JSON.parse(text) } catch { /* to read */ }
   return { exit, text, json }
 }
-const plant = (area, change = {}, mode = 0o600) => {
+/** A session that did not come from the app. `mark`: with the mark of the app, as in a copy made while it was on. */
+const plant = (area, change = {}, mode = 0o600, mark = true) => {
   const session = { ...newSession({ now: Date.now(), minutes: 60, version: ownVersion(), vaultPath: area.vault }), ...change }
   fs.mkdirSync(path.dirname(sessionFile(area.profile)), { recursive: true, mode: 0o700 })
   fs.writeFileSync(sessionFile(area.profile), JSON.stringify(session))
   fs.chmodSync(sessionFile(area.profile), mode)
+  if (mark) fs.writeFileSync(markFile(area.profile), createHash('sha256').update(JSON.stringify(session)).digest('hex'), { mode: 0o600 })
+  else fs.rmSync(markFile(area.profile), { force: true })
   return session
 }
 
@@ -79,7 +89,8 @@ test('off by default; the owner says yes; one stop ends it', { timeout: 20_000 }
 
   assert.equal(await host.begin(60), true)
   assert.equal(seen.asked.length, 1)
-  assert.equal(host.state().until - host.state().from, HOUR)
+  assert.equal(host.state().until, seen.asked[0].until, 'the end time the owner has read')
+  assert.ok(HOUR - (host.state().until - host.state().from) < 2000)
   assert.deepEqual([seen.begun, seen.states.length, seen.states[0].on, seen.journal[0]], [1, 1, true, ['access-on', { minutes: 60 }]])
   const answer = await cli(area, ['vault-overview', '--json'])
   assert.deepEqual([answer.exit, answer.json.data.notes], [0, 1])
@@ -114,8 +125,10 @@ test('without a yes there is nothing: no, a closed dialog, an error, another tim
   // Two clicks at once: one question.
   let say
   const slow = appOf(context, area, { confirm: () => new Promise((done) => { say = done }) })
+  slow.host.open()
   const first = slow.host.begin(15)
   assert.equal(await slow.host.begin(15), false)
+  await until(() => say, 'the question')
   say(true)
   assert.equal(await first, true)
   slow.host.stop()
@@ -169,18 +182,48 @@ test('while the app runs, an access it did not begin is ended at once', { timeou
   assert.equal(lines(area).at(-1).reason, 'removed')
 })
 
-test('it survives a restart of the app and is shown again; what is over is not', { timeout: 20_000 }, async (context) => {
+test('closing FaNotes ends it; after a crash it goes on and is shown again', { timeout: 20_000 }, async (context) => {
   const area = setup(context)
   const first = appOf(context, area)
   first.host.open()
   await first.host.begin(60)
   const state = first.host.state()
+  const kept = fs.readFileSync(sessionFile(area.profile))
+  // A crash: nothing is written, and the tool still answers.
   first.host.close()
-  assert.equal((await cli(area, ['overview'])).exit, 0, 'with the app closed')
+  assert.equal((await cli(area, ['overview'])).exit, 0, 'after a crash')
   const second = appOf(context, area)
   second.host.open()
   assert.deepEqual([second.host.state(), second.seen.states.at(-1)], [state, state])
+  // A second start only wakes the first one: it never opened this and must not end it.
+  const waking = appOf(context, area)
+  waking.host.quit()
+  waking.host.close()
+  assert.equal((await cli(area, ['overview'])).exit, 0, 'a second start')
+  // The owner closes the app.
+  second.host.quit()
   second.host.close()
+  assert.deepEqual([readSession(area.profile).session.reason, lines(area).at(-1).reason, fs.existsSync(markFile(area.profile))], ['closed', 'closed', false])
+  assert.equal((await cli(area, ['overview'])).json.error.code, 'audit-off')
+  // Put back while the app is closed: no answer, and the next start ends it and says so.
+  fs.writeFileSync(sessionFile(area.profile), kept, { mode: 0o600 })
+  assert.equal((await cli(area, ['overview'])).json.error.code, 'audit-off')
+  const third = appOf(context, area)
+  third.host.open()
+  assert.deepEqual([third.host.state(), readSession(area.profile).session.reason], [{ on: false }, 'not-from-here'])
+  assert.deepEqual((await third.host.status()).entries.map((entry) => entry.reason).slice(0, 2), ['not-from-here', 'closed'])
+  third.host.quit()
+  third.host.close()
+  // An unclear mark is none.
+  for (const mark of ['', 'x', 'true', '{}', '0'.repeat(64)]) {
+    plant(area)
+    fs.writeFileSync(markFile(area.profile), mark)
+    assert.equal((await createPermission({ userData: area.profile })()).ok, undefined, mark)
+    const later = appOf(context, area)
+    later.host.open()
+    assert.deepEqual([later.host.state().on, readSession(area.profile).session.reason], [false, 'not-from-here'], mark)
+    later.host.close()
+  }
   for (const [change, reason] of [[{ now: () => Date.now() + 61 * 60_000 }, 'expired'], [{ version: '2099.1.0' }, 'updated']]) {
     plant(area)
     const later = appOf(context, area, change)
@@ -189,6 +232,119 @@ test('it survives a restart of the app and is shown again; what is over is not',
     later.host.close()
   }
   assert.equal((await cli(area, ['overview'])).json.error.code, 'other-version')
+  // However it ended, its mark is gone.
+  const last = appOf(context, area)
+  last.host.open()
+  await last.host.begin(15)
+  assert.equal(isOpen(area.profile, readSession(area.profile).raw), true)
+  fs.unlinkSync(sessionFile(area.profile))
+  await until(() => !last.host.state().on, 'its file is gone')
+  assert.equal(fs.existsSync(markFile(area.profile)), false)
+  await last.host.begin(15)
+  await cli(area, ['off'])
+  assert.equal(fs.existsSync(markFile(area.profile)), false)
+})
+
+test('a folder .audit that is moved, deleted or put back brings no access that nobody sees', { timeout: 30_000 }, async (context) => {
+  const area = setup(context)
+  const folder = path.dirname(sessionFile(area.profile))
+  const { host } = appOf(context, area, { folderMs: 200 })
+  host.open()
+  await host.begin(60)
+  // A backup of a profile whose access is on: with its mark.
+  const backup = path.join(area.base, 'backup')
+  fs.cpSync(area.profile, backup, { recursive: true, preserveTimestamps: true })
+  fs.chmodSync(path.join(backup, '.audit'), 0o700)
+  host.stop()
+  const ended = async (what) => {
+    await until(() => readSession(area.profile)?.session.on === false, what)
+    assert.deepEqual([readSession(area.profile).session.reason, host.state().on, fs.existsSync(markFile(area.profile))], ['not-from-here', false, false], what)
+    assert.equal((await cli(area, ['overview'])).json.error.code, 'audit-off')
+  }
+  const back = () => { fs.cpSync(path.join(backup, '.audit'), folder, { recursive: true }); fs.chmodSync(folder, 0o700) }
+  fs.renameSync(folder, `${folder}-old`)
+  await sleep(100)
+  back()
+  await ended('the folder was moved')
+  fs.rmSync(folder, { recursive: true, maxRetries: 5 })
+  await sleep(100)
+  back()
+  await ended('the folder was deleted')
+  // The whole profile: the system reports nothing about .audit then.
+  if (!WINDOWS) {
+    fs.renameSync(area.profile, `${area.profile}-old`)
+    await sleep(500)
+    assert.equal(fs.existsSync(area.profile), false, 'nothing is put where the backup has to go')
+    fs.renameSync(backup, area.profile)
+    await ended('the profile was replaced')
+  }
+  // And it can be switched on again, and is noticed again.
+  assert.equal(await host.begin(15), true)
+  fs.unlinkSync(sessionFile(area.profile))
+  await until(() => !host.state().on, 'the new folder is watched')
+})
+
+test('a folder that cannot be watched: no access begins, one that is on stays shown, and it is tried again', { timeout: 20_000 }, async (context) => {
+  const area = setup(context)
+  let works = false
+  const watch = (...args) => { if (!works) throw Object.assign(new Error('no more watchers'), { code: 'ENOSPC' }); return fs.watch(...args) }
+  const { host, seen } = appOf(context, area, { watch, folderMs: 100 })
+  host.open()
+  assert.equal((await host.status()).blocked, 'no-watch')
+  await assert.rejects(host.begin(15), { code: 'no-watch' })
+  assert.deepEqual([seen.asked.length, readSession(area.profile)], [0, null])
+  plant(area)
+  await until(() => readSession(area.profile).session.on === false, 'also found without reports')
+  works = true
+  await sleep(300)
+  assert.equal((await host.status()).blocked, null)
+  assert.equal(await host.begin(15), true)
+})
+
+test('the yes is for what the question said: this vault, until this time', { timeout: 20_000 }, async (context) => {
+  const area = setup(context)
+  const other = path.join(area.base, 'Andere')
+  fs.mkdirSync(other)
+  let change = () => {}
+  let shift = 0
+  const { host, seen } = appOf(context, area, { now: () => Date.now() + shift, confirm: async (question) => { seen.asked.push(question); change(); return true } })
+  host.open()
+  change = () => area.config({ version: 3, vaultPath: other, settings: {} })
+  await assert.rejects(host.begin(15), { code: 'vault-changed' })
+  change = () => area.config({ version: 3, vaultPath: area.vault, settings: {} })
+  await assert.rejects(host.begin(15), { code: 'vault-changed' })
+  change = () => fs.writeFileSync(path.join(area.profile, 'folder-locations.json'), JSON.stringify({ version: 1, vaults: { [area.vault]: { Alles: [area.base] } } }))
+  await assert.rejects(host.begin(15), { code: 'in-vault' })
+  fs.unlinkSync(path.join(area.profile, 'folder-locations.json'))
+  change = () => { shift = 16 * 60_000 }
+  await assert.rejects(host.begin(15), { code: 'too-late' })
+  assert.deepEqual([readSession(area.profile), fs.existsSync(markFile(area.profile)), lines(area).length], [null, false, 0])
+  shift = 0
+  change = () => { shift = 5 * 60_000 }
+  assert.equal(await host.begin(15), true)
+  assert.equal(host.state().until, seen.asked.at(-1).until)
+  shift = 0
+})
+
+test('a network drive that is gone holds nothing up', { timeout: 20_000 }, async (context) => {
+  const area = setup(context)
+  let asked = 0
+  const resolve = (folder) => (folder === area.profile ? fs.promises.realpath(folder) : new Promise(() => { asked += 1 }))
+  const { host } = appOf(context, area, { resolve })
+  host.open()
+  for (let round = 0; round < 3; round += 1) {
+    const from = Date.now()
+    assert.equal((await host.status()).blocked, null)
+    assert.ok(Date.now() - from < 3000)
+  }
+  assert.equal(asked, 1, 'a folder that hangs is not asked again')
+  const inside = createProfileInside({ resolve, waitMs: 50 })
+  assert.equal(await inside(area.profile, ['/netz/a', '/netz/b', '/netz/c', '/netz/d', area.base]), true)
+  assert.equal(asked, 3, 'and only two at a time')
+  if (!WINDOWS) {
+    fs.symlinkSync(area.base, path.join(area.base, 'way'))
+    assert.equal(await createProfileInside()(area.profile, [path.join(area.base, 'way')]), true)
+  }
 })
 
 test('it ends by itself: in the app by a timer, in the tools by the clock', { timeout: 20_000 }, async (context) => {
@@ -280,7 +436,7 @@ test('a profile inside a vault or a linked folder: neither the app nor a synced 
   const inside = setup(context, { inside: true })
   const { host, seen } = appOf(context, inside)
   host.open()
-  assert.equal(host.status().blocked, 'in-vault')
+  assert.equal((await host.status()).blocked, 'in-vault')
   await assert.rejects(host.begin(15), { code: 'in-vault' })
   assert.equal(seen.asked.length, 0)
   host.close()
@@ -294,8 +450,8 @@ test('a profile inside a vault or a linked folder: neither the app nor a synced 
   assert.equal((await cli(area, ['overview'])).exit, 0)
   fs.writeFileSync(path.join(area.profile, 'folder-locations.json'), JSON.stringify({ version: 1, vaults: { [area.vault]: { Alles: [area.base] } } }))
   assert.equal((await cli(area, ['overview'])).json.error.code, 'audit-off')
-  app.host.check()
-  assert.deepEqual([app.host.state().on, app.host.status().blocked], [false, 'in-vault'])
+  await app.host.check()
+  assert.deepEqual([app.host.state().on, (await app.host.status()).blocked], [false, 'in-vault'])
   if (!WINDOWS) {
     // Seen through a link, too.
     fs.symlinkSync(area.base, path.join(area.base, 'way'))
@@ -305,7 +461,8 @@ test('a profile inside a vault or a linked folder: neither the app nor a synced 
   // No settings, no vault: nothing to look at.
   fs.unlinkSync(path.join(area.profile, 'config.json'))
   const bare = appOf(context, area)
-  assert.equal(bare.host.status().blocked, 'no-vault')
+  bare.host.open()
+  assert.equal((await bare.host.status()).blocked, 'no-vault')
   await assert.rejects(bare.host.begin(15), { code: 'no-vault' })
 })
 
@@ -418,7 +575,7 @@ test('the copy of the tool for an AppImage has all it needs and answers the same
   const { host } = appOf(context, area, { launch: { appImage: '/x/FaNotes.AppImage', platform: 'linux' } })
   host.open()
   await host.begin(15)
-  assert.equal(host.status().tool.entryPath, entry)
+  assert.equal((await host.status()).tool.entryPath, entry)
   const run = (file, argv) => new Promise((done) => {
     const child = spawn(process.execPath, ['-e', `require(${JSON.stringify(file)}).runCli(${JSON.stringify(argv)}, { userData: ${JSON.stringify(area.profile)} }).then((code) => { process.exitCode = code })`], { stdio: ['ignore', 'pipe', 'pipe'] })
     let [text, errors] = ['', '']
@@ -434,12 +591,94 @@ test('the copy of the tool for an AppImage has all it needs and answers the same
   }
   // One that is there already is left alone; one of another version gets no answer and is replaced.
   const at = fs.statSync(entry).mtimeMs
+  const [whole, list] = [fs.readFileSync(entry), path.join(path.dirname(entry), 'own-words.json')]
   assert.equal(copyTool(area.profile, ownVersion()), entry)
   assert.equal(fs.statSync(entry).mtimeMs, at)
+  // Damaged by a crash or a full disk: as long as before but empty, cut, or not there.
+  for (const damage of [() => fs.writeFileSync(entry, Buffer.alloc(whole.length)), () => fs.truncateSync(entry, 100), () => fs.unlinkSync(entry), () => fs.writeFileSync(list, '[]')]) {
+    damage()
+    assert.equal(copyTool(area.profile, ownVersion()), entry)
+    assert.deepEqual(fs.readFileSync(entry), whole)
+    assert.ok(fs.statSync(list).size > 1000)
+  }
   fs.writeFileSync(path.join(toolFolder(area.profile), 'package.json'), '{"version":"0.0.1"}')
   assert.equal((await run(entry, ['overview'])).answer.error.code, 'other-version')
   copyTool(area.profile, ownVersion())
   assert.equal((await run(entry, ['overview', '--json'])).code, 0)
+})
+
+test('the portable version offers no command and no access', async (context) => {
+  const area = setup(context)
+  const { host, seen } = appOf(context, area, { launch: { packaged: true, portable: true, execPath: 'C:\\Temp\\x\\FaNotes.exe', platform: 'win32' } })
+  host.open()
+  const status = await host.status()
+  assert.deepEqual([status.blocked, status.tool], ['portable', null])
+  await assert.rejects(host.begin(15), { code: 'portable' })
+  assert.equal(seen.asked.length, 0)
+})
+
+test('the list in Settings: nothing that matters drops out, and no line can break it', async (context) => {
+  const area = setup(context)
+  const now = Date.now()
+  const log = createAccessLog({ userData: area.profile })
+  log.started({ id: 'aaaaaaaaaaaaaaaa', until: now })
+  const [name] = fs.readdirSync(accessFolder(area.profile))
+  const file = path.join(accessFolder(area.profile), name)
+  const call = (tool, more = {}) => ({ t: now, s: 'aaaaaaaaaaaaaaaa', k: 'call', tool, o: {}, names: false, ok: true, b: 100, ms: 1, via: 'mcp', ...more })
+  const add = (...items) => fs.appendFileSync(file, items.map((item) => `${typeof item === 'string' ? item : JSON.stringify(item)}\n`).join(''))
+  // Half a line of a full disk takes no other with it.
+  add(call('note_content'))
+  fs.appendFileSync(file, '{"t":17979')
+  log.write({ s: 'aaaaaaaaaaaaaaaa', k: 'call', tool: 'sync_status', ok: true, b: 5 })
+  assert.deepEqual((await log.shown()).map((entry) => entry.tool ?? entry.k), ['sync_status', 'note_content', 'start'])
+  // Dates and values that no program writes: skipped, or only the kinds of values the card knows.
+  add(call('overview', { t: 9e15 }), call('overview', { t: -1 }), call('overview', { t: 1.5 }), call('overview', { t: 'x' }), call('overview', { t: now - 91 * 86_400_000 }), 'null', '[]', '{"k":"call"}', call({ a: 1 }, { b: 'x', who: { name: 1 }, ok: 'ja' }), { t: now, k: 'end', reason: { a: 1 } })
+  const odd = await log.shown()
+  assert.deepEqual(odd.slice(0, 2), [{ t: now, s: '', k: 'end', reason: '' }, { t: now, s: 'aaaaaaaaaaaaaaaa', k: 'call', tool: '?', ok: false, names: false, b: 0, n: 1 }])
+  assert.equal(odd.length, 5)
+  for (const entry of odd) new Date(entry.t).toISOString()
+  // 65 equal calls are one line; hundreds of others leave starts, ends and every read of note text in the list.
+  add(...Array.from({ length: 65 }, () => call('overview')))
+  assert.deepEqual((await log.shown()).slice(0, 1).map((entry) => [entry.tool, entry.n, entry.b]), [['overview', 65, 6500]])
+  add(...Array.from({ length: 300 }, (_, index) => call(index % 2 ? 'overview' : 'sync_status')))
+  const list = await log.shown()
+  assert.ok(list.length < 70, String(list.length))
+  const count = (test) => list.filter(test).reduce((sum, entry) => sum + entry.n, 0)
+  assert.equal(count((entry) => entry.k === 'call' || entry.k === 'more'), 300 + 65 + 3, 'every call is counted')
+  assert.deepEqual([list.at(-1).k, count((entry) => entry.tool === 'note_content'), list.filter((entry) => entry.k === 'end').length], ['start', 1, 1])
+  // Reads of text between others, over several accesses.
+  const many = summaryOf(Array.from({ length: 4000 }, (_, index) => (index % 1000 === 999 ? { t: 1, s: 'a', k: 'start' } : { t: 1, s: 'a', k: 'call', tool: index % 3 ? 'overview' : 'vault_search', ok: true, names: false, b: 1, n: 1 })), 60)
+  assert.ok(many.length < 80, String(many.length))
+  assert.equal(many.filter((entry) => entry.tool === 'vault_search').reduce((sum, entry) => sum + entry.n, 0), Array.from({ length: 4000 }, (_, index) => index).filter((index) => index % 3 === 0 && index % 1000 !== 999).length)
+  assert.equal(many.filter((entry) => entry.k === 'start').length, 4)
+  // Which tools answer with text: the log and the card have to agree with each other and with the table of tools.
+  const source = fs.readFileSync(path.join(__dirname, '../../src/components/AuditAccessSection.tsx'), 'utf8')
+  assert.deepEqual([...WITH_TEXT].sort(), /WITH_TEXT = new Set\(\[([^\]]+)\]/u.exec(source)[1].match(/[a-z_]+/gu).sort())
+  for (const tool of WITH_TEXT) assert.ok(TOOLS.some((item) => item.name === tool), tool)
+  assert.ok(nameOf({ name: 'x'.repeat(39), version: '1.2.3' }).length <= 40)
+})
+
+test('whatever fills the window begins below the bar', () => {
+  const src = path.join(__dirname, '../../src')
+  const css = fs.readFileSync(path.join(src, 'components/auditBar.css'), 'utf8')
+  // These may lie under it: nothing in them can be clicked.
+  const allowed = new Set(['.snow-layer', '.lw-laser-layer', '.insert-note-sheet', '.lw-pen-pointer', '.lw-selection-bar-anchor', '.audit-bar'])
+  const found = []
+  for (const name of fs.readdirSync(src, { recursive: true }).map(String)) {
+    if (!/\.(?:css|tsx|ts)$/u.test(name) || /siteViewer|\.test\./u.test(name)) continue
+    const text = fs.readFileSync(path.join(src, name), 'utf8')
+    for (const { index } of text.matchAll(/position:\s*fixed/gu)) {
+      const open = text.lastIndexOf('{', index)
+      const body = text.slice(open + 1, text.indexOf('}', index))
+      if (body.length > 2000 || !/(?:^|[;\s])(?:inset:\s*0(?![.\d])|top:\s*0(?![.\d]))/u.test(body)) continue
+      const from = Math.max(...['{', '}', ';', '*/', '`'].map((mark) => { const at = text.lastIndexOf(mark, open - 1); return at < 0 ? 0 : at + mark.length }))
+      found.push(...text.slice(from, open).split(',').map((part) => part.trim()))
+    }
+  }
+  assert.ok(found.includes('.wm-root') && found.includes('.modal-backdrop') && found.includes('.lw-laser-layer'), found.join(' '))
+  const moved = /:is\(([^)]+)\) \{ top: var\(--audit-bar\)/u.exec(css)[1].split(',').map((part) => part.trim())
+  assert.deepEqual(found.filter((selector) => !selector.startsWith('.app-shell') && !allowed.has(selector) && !moved.includes(selector)), [], 'add it to auditBar.css')
+  assert.deepEqual(moved.filter((selector) => !found.includes(selector)), [], 'no longer in the app')
 })
 
 test('what the owner reads about it: every reason has its words, and errors say what to do', () => {
@@ -482,7 +721,8 @@ test('one place in the app begins it, and only behind the dialog', () => {
   const using = (pattern) => files.filter((name) => pattern.test(read(name))).map((name) => name.split(path.sep).join('/')).sort()
   assert.deepEqual(using(/\bauditAccess\.begin\(/u), ['main.cjs'])
   assert.equal(read('main.cjs').match(/auditAccess\.begin\(/gu).length, 1)
-  assert.deepEqual(using(/\b(?:newSession|writeSession)\(/u), ['audit/access-host.cjs', 'audit/session.cjs'])
+  assert.deepEqual(using(/\b(?:newSession|openSession)\(/u), ['audit/access-host.cjs', 'audit/session.cjs'])
+  assert.deepEqual(using(/\bwriteSession\(/u), ['audit/session.cjs'])
   // No switch of the command line, no link and no setting has to do with it.
   assert.equal(/['"`]--audit/u.test(read('main.cjs')), false)
   assert.equal(/audit/iu.test(read('settings-sanitize.cjs')), false)

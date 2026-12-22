@@ -12,8 +12,17 @@
 .audit-bar button:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 @media (pointer: coarse) { .has-audit-bar { --audit-bar: 44px; } .audit-bar button { height: 36px; padding: 0 16px; } }
 
-/* What fills the window by itself begins below the bar. */
-.has-audit-bar :is(.modal-backdrop, .cal-editor-backdrop, .settings-reset-dialog-backdrop, .wn-backdrop) { top: var(--audit-bar); }
+/* What fills the window by itself begins below the bar. access.test.cjs finds every such rule of the app and asks for it here. */
+.has-audit-bar :is(.modal-backdrop, .cal-editor-backdrop, .settings-reset-dialog-backdrop, .wn-backdrop, .wm-root, .wm-quick-backdrop) { top: var(--audit-bar); }
+/* What is as high as the window is as high as what is left of it. */
 .has-audit-bar :is(.settings-modal, .lm-studio-panel) { max-height: calc(100dvh - var(--audit-bar)); }
+.has-audit-bar :is(.confirm-dialog, .worksheet-import-dialog) { max-height: calc(100dvh - 48px - var(--audit-bar)); }
+.has-audit-bar .dialog-frame { max-height: min(calc(100dvh - 48px - var(--audit-bar)), 760px); }
+.has-audit-bar .dialog-frame--xl { height: min(820px, calc(100dvh - 48px - var(--audit-bar))); max-height: none; }
+.has-audit-bar .tth-dialog { max-height: min(780px, calc(100dvh - 48px - var(--audit-bar))); }
+.has-audit-bar .wn-card { max-height: calc(100dvh - 32px - var(--audit-bar)); }
 .has-audit-bar .subject-book-popout-root { min-height: 0; }
+/* Panels and menus with a fixed place at the top move down with the app. */
 .has-audit-bar :is(.study-panel, .study-compare) { top: calc(96px + var(--audit-bar)); max-height: calc(100vh - 130px - var(--audit-bar)); }
+.has-audit-bar :is(.office-notice, .lw-layers-panel, .lw-figure-library.is-viewport-chrome, .lw-drafting-panel.is-viewport-chrome, .lw-conversion-panel.is-viewport-chrome, .lw-draw-notice.is-viewport-chrome, .lw-art-studio.is-viewport-chrome, .lw-drawing-board.is-inline :is(.lw-conversion-panel, .lw-draw-notice, .lw-art-studio)) { translate: 0 var(--audit-bar); }
+.has-audit-bar .editor-toolbar.is-vertical :is(.paper-picker__menu, .note-tags-popover, .editor-more-menu, .note-backup-menu) { margin-top: calc(8px + var(--audit-bar)); max-height: calc(100dvh - 16px - var(--audit-bar)); }
