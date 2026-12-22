@@ -9862,15 +9862,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, format === 'pdf'), [exportStrokes, paperStyle, runOpenSheet, settings.paperSquareMm, settings.smoothing, title])
 
   const exportPdfNoteMarks = useCallback(() => runOpenSheet<PdfNoteMarksSnapshot>(title, async ({ paper, cssWidth, cssHeight }) => {
-    const { captureTextFields, capturePdfPageBoxes } = await import('../lib/noteExport/sheetCapture')
-    const fields = captureTextFields(paper, textFieldsRef.current)
+    const { captureTextFields, capturePdfPageBoxes, withFieldPictures } = await import('../lib/noteExport/sheetCapture')
+    const fields = await withFieldPictures(paper, captureTextFields(paper, textFieldsRef.current))
     return {
       paperWidth: cssWidth,
       paperHeight: cssHeight,
       strokes: exportStrokes(),
       smoothing: settings.smoothing,
       pages: capturePdfPageBoxes(paper),
-      fields: fields.map((field) => ({ id: field.id, page: field.page, side: field.side, left: field.left, top: field.top, width: field.width, fontSize: field.fontSize, color: field.color, bold: field.bold, text: field.text, ...(field.form ? { form: field.form } : {}) })),
+      fields: fields.map((field) => ({ id: field.id, page: field.page, side: field.side, left: field.left, top: field.top, width: field.width, fontSize: field.fontSize, color: field.color, bold: field.bold, text: field.text, ...(field.pictures ? { pictures: field.pictures } : {}), ...(field.form ? { form: field.form } : {}) })),
     }
   }), [exportStrokes, runOpenSheet, settings.smoothing, title])
 

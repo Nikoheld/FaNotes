@@ -11,13 +11,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
+import { boxWithKeyboard, openBoxText } from './lib/text-box-keyboard.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
+  // Worktrees share node_modules/.vite; a server of another one can make this page fail to load. FANOTES_VITE_CACHE=<dir> gives a private cache.
+  ...(process.env.FANOTES_VITE_CACHE ? { cacheDir: process.env.FANOTES_VITE_CACHE } : {}),
   root,
   appType: 'spa',
   logLevel: 'error',
-  server: { host: '127.0.0.1', port: 0, fs: { strict: false } },
+  server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 0), fs: { strict: false } },
 })
 await server.listen()
 
@@ -69,8 +72,9 @@ assert.doesNotMatch(html, /<input/u, 'task boxes are toggle buttons, not disable
 const legacy = render('Zeile eins\nZeile zwei\n    eingerückt\n<b>nicht fett</b> & 3 < 4')
 assert.match(legacy, /Zeile eins<br\/>\s*Zeile zwei<br\/>/u, 'a single line break stays a line break')
 assert.doesNotMatch(legacy, /<pre/u, 'indentation never makes a code block')
-assert.doesNotMatch(legacy, /<b>/u, 'raw HTML is never interpreted')
-assert.match(legacy, /&lt;b&gt;nicht fett&lt;\/b&gt; &amp; 3 &lt; 4/u, 'raw HTML stays visible as text')
+// A box shows the inline HTML tags a note shows (<b> <i> <u> <mark> <sub> <sup> <s>) as styled text; any other tag stays visible text.
+assert.match(legacy, /<(strong|b)>nicht fett<\/(strong|b)> &amp; 3 &lt; 4/u, 'a <b> tag is bold, like in a note')
+assert.doesNotMatch(render('<script>x</script> <div>y</div>'), /<script|<div/u, 'other raw HTML is never interpreted')
 const unsafe = render('[x](javascript:alert(1)) ![bild](https://example.org/a.png)')
 assert.doesNotMatch(unsafe, /javascript:/u)
 assert.doesNotMatch(unsafe, /<img/u, 'text boxes never load images')
@@ -158,10 +162,11 @@ const state = () => page.evaluate(() => {
   const view = box?.querySelector('.note-text-field-render')
   return {
     value: area?.value,
-    focused: document.activeElement === area,
+    focused: Boolean(document.activeElement?.closest('.note-text-field-editor')) || document.activeElement === area,
     selected: box?.classList.contains('is-selected') ?? false,
     rendered: box?.classList.contains('is-rendered') ?? false,
-    areaVisible: area ? getComputedStyle(area).opacity !== '0' : false,
+    // What edits the box: the note editor (the textarea only mirrors its text then).
+    areaVisible: Boolean(box?.querySelector('.note-text-field-editor .cm-content')?.getClientRects().length),
     viewVisible: view ? getComputedStyle(view).display !== 'none' : false,
     h1: view?.querySelector('h1')?.textContent ?? null,
     strong: view?.querySelector('strong')?.textContent ?? null,
@@ -175,7 +180,8 @@ const state = () => page.evaluate(() => {
 })
 
 try {
-  await page.goto(base, { waitUntil: 'domcontentloaded' })
+  // A development server with an empty cache bundles the dependencies first: more than 30 s on a busy computer.
+  await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 120_000 })
   const startupSelector = '.first-run-continue, .pdf-import-button'
   await page.waitForSelector(startupSelector, { timeout: 45_000 }).catch(async () => {
     await page.reload({ waitUntil: 'domcontentloaded' })
@@ -190,6 +196,8 @@ try {
   await chooser.setFiles(pdfPath)
   await page.waitForSelector('[data-pdf-page="1"]', { timeout: 40_000 })
   await settle(2500)
+  // A box opened before the editor has loaded is edited in a plain field; on a busy computer the development server is that slow.
+  await page.evaluate(async () => { await (await import('/src/lib/noteTextFieldEditors.ts')).loadNoteTextFieldEditor() })
 
   await page.locator(TOOL).click()
   await page.waitForSelector('[data-pdf-page="1"]', { timeout: 20_000 })
@@ -205,7 +213,7 @@ try {
   await settle()
   let now = await state()
   assert.equal(now.value, source, 'the box keeps the raw Markdown')
-  assert.equal(now.selected && now.areaVisible && !now.viewVisible, true, 'editing shows the Markdown source')
+  assert.equal(now.selected && now.areaVisible && !now.viewVisible, true, 'editing shows the note editor, not the rendering')
   await shot('text-md-editing.png')
 
   await page.keyboard.press('Escape')
@@ -231,8 +239,36 @@ try {
   assert.equal(now.selected, false, 'a tick does not start an edit')
 
   // the export clone carries the rendering even while the box is being edited
+  /** Where the words stand in the box, in px from its corner. */
+  const places = (within) => page.evaluate(([within, words]) => {
+    const root = document.querySelector(within)
+    const corner = root.closest('.note-text-field').getBoundingClientRect()
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    const found = {}
+    while (walker.nextNode()) {
+      const word = words.find((item) => walker.currentNode.data.includes(item))
+      if (!word || word in found) continue
+      const range = document.createRange()
+      const at = walker.currentNode.data.indexOf(word)
+      range.setStart(walker.currentNode, at)
+      range.setEnd(walker.currentNode, at + word.length)
+      const rect = range.getBoundingClientRect()
+      found[word] = { x: rect.x - corner.x, y: rect.y - corner.y }
+    }
+    return found
+  }, [within, ['Titel', 'fett', 'Punkt', 'Aufgabe', 'eins', 'zwei']])
+  const atRest = await places('.note-text-field-render')
   await page.locator('.note-text-field-render h1').click()
   await settle()
+  // The caret's own line shows its Markdown signs, as in a note; the others stand exactly where they stood.
+  await page.keyboard.press('Control+End')
+  await settle()
+  const whileOpen = await places('.note-text-field-editor .cm-content')
+  for (const [word, place] of Object.entries(atRest)) {
+    assert.ok(whileOpen[word], `"${word}" is shown while editing`)
+    assert.ok(Math.abs(whileOpen[word].x - place.x) <= 3 && Math.abs(whileOpen[word].y - place.y) <= 3, `"${word}" does not move when the box opens: ${JSON.stringify(place)} -> ${JSON.stringify(whileOpen[word])}`)
+  }
+  assert.equal(Object.keys(atRest).length, 6, JSON.stringify(atRest))
   now = await state()
   assert.equal(now.selected && now.focused && now.areaVisible, true, 'a click on the text opens the editor')
   const exported = await page.evaluate(async () => {
@@ -241,7 +277,7 @@ try {
     const view = clone.querySelector('.note-text-field-render')
     return {
       raw: clone.textContent.includes('# Titel'),
-      textarea: clone.querySelector('textarea, [data-note-text-field]') !== null,
+      textarea: clone.querySelector('textarea, [data-note-text-field], .cm-editor') !== null,
       view: view?.style.display ?? null,
       h1: clone.querySelector('h1')?.textContent ?? null,
       strong: clone.querySelector('strong')?.style.fontWeight ?? null,
@@ -252,7 +288,7 @@ try {
   assert.equal(exported.raw, false, 'the export never shows the raw Markdown')
   assert.equal(exported.view, 'block')
   assert.equal(exported.h1, 'Titel')
-  assert.equal(exported.strong, '700')
+  assert.equal(exported.strong, '750', 'bold has the weight of bold in a note')
   assert.equal(exported.bullet, 'disc')
   assert.equal(exported.task, 'none')
 
@@ -268,7 +304,9 @@ try {
     '',
     'Schluss',
   ].join('\n')
-  await page.locator('textarea[data-note-text-field]').fill(clickable)
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText(clickable)
+  assert.equal(await openBoxText(page), clickable, 'the whole text was replaced')
   await page.keyboard.press('Escape')
   await settle()
   /** Viewport point in front of `needle[at]` in the rendered box. */
@@ -290,15 +328,12 @@ try {
     assert.ok(point, 'the clicked text is shown')
     await page.mouse.click(point.x, point.y)
     await settle()
-    const result = await page.evaluate(() => {
-      const area = document.querySelector('textarea[data-note-text-field]')
-      return { focused: document.activeElement === area, start: area.selectionStart, end: area.selectionEnd }
-    })
-    assert.equal(result.focused, true, 'the click opens the editor')
-    assert.equal(result.start, result.end, 'a plain caret, nothing selected')
+    const result = await boxWithKeyboard(page)
+    assert.equal(result?.where, 'editor', 'the click opens the editor')
+    assert.equal(result.from, result.to, 'a plain caret, nothing selected')
     await page.keyboard.press('Escape')
     await settle()
-    return result.start
+    return result.from
   }
   const checkClicks = async (label) => {
     for (const [needle, at, before] of [
@@ -323,11 +358,18 @@ try {
   assert.equal(await clickCaret({ x: formula.x + formula.width - 2, y: formula.y + formula.height / 2 }), clickable.indexOf('2$') + 2, 'right half of a formula')
   // zoomed sheet
   const widthBefore = box.width
-  await page.mouse.move(box.x + 20, box.y + 20)
+  // The middle of the box: its top may have scrolled under the toolbar, and the wheel zooms only over the sheet.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.keyboard.down('Control')
   await page.mouse.wheel(0, -240)
   await page.keyboard.up('Control')
-  await settle(1500)
+  // The sheet has grown and stays at one width; on a busy computer that takes longer than any fixed pause.
+  await page.waitForFunction((before) => {
+    const width = document.querySelector('.note-text-field-render').getBoundingClientRect().width
+    const last = window.__zoomWidth
+    if (last?.width !== width) { window.__zoomWidth = { width, since: performance.now() }; return false }
+    return width > before * 1.05 && performance.now() - last.since > 800
+  }, widthBefore, { timeout: 20_000, polling: 100 }).catch(() => undefined)
   const zoomed = await page.locator('.note-text-field-render').boundingBox()
   assert.ok(zoomed.width > widthBefore * 1.05, `the sheet zoomed in (${widthBefore} -> ${zoomed.width})`)
   await page.locator('.note-text-field-render').scrollIntoViewIfNeeded()

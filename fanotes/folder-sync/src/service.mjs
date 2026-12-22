@@ -70,6 +70,11 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       const inside = [...tracker.listing()?.files.values() ?? []].filter(({ path: file }) => file.startsWith(`${relative}/`))
       return inside.length > 0 && inside.every(checked)
     },
+    mayChange: (archive) => {
+      if (stopping) throw Object.assign(new Error('Stopping.'), { code: 'stopping' })
+      const entry = tracker.entry(archive)
+      return Boolean(entry) && mayLeave(archive) && tracker.isSettled(entry)
+    },
     checkFolder: () => guard.check(),
   }) : null
   const deletions = createDeletions({

@@ -23,6 +23,7 @@ import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
+import { boxText, boxWithKeyboard } from './lib/text-box-keyboard.mjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -199,13 +200,13 @@ try {
   // Type into the box in "Eins", then fold "Eins" straight away (the click on the arrow ends the typing) and unfold.
   const typedText = `${TEXTS['tf-a']} – noch getippt äöü`
   const areaOf = (id) => page.locator(`textarea[data-note-text-field="${id}"]`)
-  const areaValue = (id) => page.evaluate((id) => document.querySelector(`textarea[data-note-text-field="${id}"]`)?.value ?? null, id)
+  const areaValue = (id) => boxText(page, id)
   // A click on the shown text of the box starts editing it, as for a user.
   const shown = page.locator('.note-text-field', { has: areaOf('tf-a') }).locator('.note-text-field-render')
   await shown.scrollIntoViewIfNeeded()
   await shown.click()
   await sleep(400)
-  check('the click opens the box for typing', await page.evaluate(() => document.activeElement?.matches?.('textarea[data-note-text-field="tf-a"]') ?? false))
+  check('the click opens the box for typing', (await boxWithKeyboard(page))?.id === 'tf-a')
   await page.keyboard.press('Control+End')
   await page.keyboard.type(' – noch getippt äöü', { delay: 25 })
   check('the keys land in the box', await areaValue('tf-a') === typedText, JSON.stringify(await areaValue('tf-a')))
