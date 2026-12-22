@@ -20,6 +20,7 @@ import ch.fasrv.fanotes.share.answered
 import ch.fasrv.fanotes.share.converted
 import ch.fasrv.fanotes.share.follow
 import ch.fasrv.fanotes.share.judgeShareFolder
+import ch.fasrv.fanotes.share.shareFirstLine
 import ch.fasrv.fanotes.share.shareFolderNotes
 import ch.fasrv.fanotes.share.ShareHttpRequest
 import ch.fasrv.fanotes.share.ShareHttpResponse
@@ -157,8 +158,11 @@ internal data class ShareContent(
     val refused: Boolean? = null,
 )
 
-/** What would go out after a yes to a link that stands still: [notes] notes at [path] (one for a note's own link). */
-data class ShareOffer(val id: String, val path: String, val folder: Boolean, val notes: Int, internal val seen: List<String>)
+/**
+ * What would go out after a yes to a link that stands still: for a note's own link the file at [path], which need not be
+ * the one the link was made on, and its [firstLine] (null: no typed text); for a folder the [notes] notes below [path].
+ */
+data class ShareOffer(val id: String, val path: String, val folder: Boolean, val notes: Int, internal val seen: List<String>, val firstLine: String? = null)
 
 /** What [ShareService.offer] and [ShareService.resume] found or did. The words are the screen's. */
 sealed interface ShareResume {
@@ -529,9 +533,12 @@ class ShareService(
             val content = contentOf(open, share.rootPath, isFolder)
             if (content.notes.isEmpty()) return ShareResume.NotThere
             shareProblem(content.notes)?.let { return ShareResume.Failed(it) }
-            // Which notes these are; what is written in them may change while the owner reads the question.
-            val seen = listOf(content.file, content.identity, content.source) + content.folder?.held.orEmpty() + content.notes.map { it.path }
-            then(share, content, ShareOffer(id, share.rootPath, isFolder, content.notes.size, seen))
+            val path = if (isFolder) share.rootPath else content.file
+            val line = if (isFolder) null else shareFirstLine(content.notes.single())
+            // What the question shows and which files these are: a yes counts for exactly that. A file of its own is
+            // known by its bytes, so its note may not even have been edited meanwhile.
+            val seen = listOf(path, line.orEmpty(), content.identity, content.source) + content.folder?.held.orEmpty() + content.notes.map { it.path }
+            then(share, content, ShareOffer(id, path, isFolder, content.notes.size, seen, line))
         } catch (error: ShareException) {
             if (error.status == 410) changeShares { markShareStopped(it, id) }
             ShareResume.Failed(error.message)

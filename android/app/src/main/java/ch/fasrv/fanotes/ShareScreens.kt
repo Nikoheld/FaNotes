@@ -39,12 +39,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.share.ShareLinkRecord
+import ch.fasrv.fanotes.desk.chromeFormat
 import ch.fasrv.fanotes.share.SHARE_CHANGED_THERE
+import ch.fasrv.fanotes.share.SHARE_FIRST_LINE
+import ch.fasrv.fanotes.share.SHARE_NO_TYPED_TEXT
 import ch.fasrv.fanotes.share.SHARE_NOTHING_THERE
 import ch.fasrv.fanotes.share.SHARE_QUESTION
 import ch.fasrv.fanotes.share.SHARE_RESUME
 import ch.fasrv.fanotes.share.SHARE_STANDS_STILL
 import ch.fasrv.fanotes.share.SHARE_THERE_NOW
+import ch.fasrv.fanotes.share.SHARE_THERE_NOW_MANY
+import ch.fasrv.fanotes.share.SHARE_THERE_NOW_ONE
 import ch.fasrv.fanotes.share.SHARE_YES
 import ch.fasrv.fanotes.share.ShareMode
 import ch.fasrv.fanotes.share.normalizeUsername
@@ -170,14 +175,20 @@ fun ShareSettingsCard(model: FaNotesViewModel, modifier: Modifier = Modifier) {
 @Composable
 private fun ShareQuestion(ask: ShareResume.Ask, onDismiss: () -> Unit, onYes: () -> Unit) {
     val offer = ask.offer
-    val count = if (offer.folder) " (${offer.notes} ${ui(if (offer.notes == 1) "Notiz" else "Notizen")})" else ""
+    val there = when {
+        !offer.folder -> SHARE_THERE_NOW
+        offer.notes == 1 -> SHARE_THERE_NOW_ONE
+        else -> SHARE_THERE_NOW_MANY
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(ui(SHARE_RESUME)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (ask.changed) Text(ui(SHARE_CHANGED_THERE))
-                Text("${ui(SHARE_THERE_NOW)}: ${offer.path}$count")
+                Text(chromeFormat(there, offer.path, offer.notes.toString()) { ui(it) })
+                // The path is usually the one the link always had: the note's own words tell which note this is.
+                if (!offer.folder) Text(offer.firstLine?.let { line -> chromeFormat(SHARE_FIRST_LINE, line) { ui(it) } } ?: ui(SHARE_NO_TYPED_TEXT))
                 Text(ui(SHARE_QUESTION))
             }
         },

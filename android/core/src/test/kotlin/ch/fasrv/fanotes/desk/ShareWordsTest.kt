@@ -14,8 +14,10 @@ class ShareWordsTest {
             ch.fasrv.fanotes.share.SHARE_FOLDER_INK_CUT, ch.fasrv.fanotes.share.SHARE_FOLDER_TEXT_CUT,
             ch.fasrv.fanotes.vault.FANOTE_DAMAGED_COPY_MESSAGE,
             ch.fasrv.fanotes.share.SHARE_RESUME, ch.fasrv.fanotes.share.SHARE_STANDS_STILL, ch.fasrv.fanotes.share.SHARE_THERE_NOW,
+            ch.fasrv.fanotes.share.SHARE_THERE_NOW_ONE, ch.fasrv.fanotes.share.SHARE_THERE_NOW_MANY,
+            ch.fasrv.fanotes.share.SHARE_FIRST_LINE, ch.fasrv.fanotes.share.SHARE_NO_TYPED_TEXT,
             ch.fasrv.fanotes.share.SHARE_QUESTION, ch.fasrv.fanotes.share.SHARE_YES, ch.fasrv.fanotes.share.SHARE_NOTHING_THERE,
-            ch.fasrv.fanotes.share.SHARE_CHANGED_THERE, "Abbrechen", "Notizen", "Die Freigabe ist fehlgeschlagen.",
+            ch.fasrv.fanotes.share.SHARE_CHANGED_THERE, "Abbrechen", "Die Freigabe ist fehlgeschlagen.",
             "Noch nicht alle Notizen verwenden das neue Format. Die Umwandlung wird später fortgesetzt.",
             "Die Umwandlung kann nicht beginnen: Die Liste der alten Notiznamen (.fanotes/fanote-aliases.json) lässt sich nicht lesen. Die Notizen bleiben im alten Format.",
         )

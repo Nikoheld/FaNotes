@@ -93,6 +93,16 @@ class ShareFolderRuleTest {
     }
 
     @Test
+    fun theFirstLineSaysWhichNoteItIs() {
+        fun line(content: String) = shareFirstLine(ShareNote(path = "a.md", title = "a", content = content))
+        assertEquals("Tagebuch", line("\n## Tagebuch\nText\n"))
+        assertEquals("Milch holen", line("---\ntags: x\n---\n![Bild](b.png)\n- [ ] **Milch** holen\n"))
+        assertEquals("siehe hier", line("***\n> siehe [hier](https://example.org)"))
+        assertEquals("x".repeat(80) + "…", line("x".repeat(200)))
+        assertEquals(null, line("<!-- fanotes-ink:a -->\n\n---\n"))
+    }
+
+    @Test
     fun halfIsEnoughOnlyWithAnArchiveAmongThem() {
         assertEquals(ShareFolderStep.ASK, judge(remembered("a.md", "b.md"), "a.md", "x.md").step)
         created["a.fanote"] = "a"

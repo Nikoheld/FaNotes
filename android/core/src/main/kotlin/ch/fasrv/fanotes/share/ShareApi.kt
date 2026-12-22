@@ -320,10 +320,33 @@ fun shareNoteJson(note: ShareNote): JsonValue.Obj {
     return obj
 }
 
+private const val FIRST_LINE_CHARS = 80
+private val MARKDOWN_IMAGE = Regex("!\\[[^\\]]*]\\([^)]*\\)")
+private val MARKDOWN_LINK = Regex("\\[([^\\]]*)]\\([^)]*\\)")
+private val LINE_MARKS = Regex("^\\s*(#{1,6}\\s+|>\\s*|[-*+]\\s+(\\[[ xX]]\\s+)?)|\\*\\*|`")
+
+/**
+ * The first line of [note] that says something, without its Markdown marks, else of its text boxes: what tells an owner
+ * which note this is, where its path does not. Null: it has no typed text.
+ */
+fun shareFirstLine(note: ShareNote): String? {
+    val lines = note.content.replace(HTML_COMMENT, "").lines()
+    // Front matter says nothing to a reader.
+    val end = if (lines.firstOrNull()?.trim() == "---") lines.drop(1).indexOfFirst { it.trim() == "---" } else -1
+    val line = (lines.drop(if (end < 0) 0 else end + 2).asSequence() + note.textFields.asSequence().flatMap { it.text.lineSequence() })
+        .map { it.replace(MARKDOWN_IMAGE, "").replace(MARKDOWN_LINK, "$1").replace(LINE_MARKS, "").trim() }
+        .firstOrNull { text -> text.any(Char::isLetterOrDigit) } ?: return null
+    return if (line.length <= FIRST_LINE_CHARS) line else line.take(FIRST_LINE_CHARS).trimEnd(Char::isHighSurrogate).trimEnd() + "…"
+}
+
 /** The desktop's words for a link that stands still until its owner says what it shall show (ShareSettingsPage.tsx). */
 const val SHARE_RESUME = "Wieder aktualisieren"
 const val SHARE_STANDS_STILL = "Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt."
-const val SHARE_THERE_NOW = "Dort liegt jetzt"
+const val SHARE_THERE_NOW = "Dort liegt jetzt: {1}"
+const val SHARE_THERE_NOW_ONE = "Dort liegt jetzt: {1} (1 Notiz)"
+const val SHARE_THERE_NOW_MANY = "Dort liegt jetzt: {1} ({2} Notizen)"
+const val SHARE_FIRST_LINE = "Erste Zeile: „{1}“"
+const val SHARE_NO_TYPED_TEXT = "Diese Notiz hat keinen getippten Text."
 const val SHARE_QUESTION = "Soll der Link ab jetzt das zeigen? Wer ihn hat, kann es dann lesen."
 const val SHARE_YES = "Ja, zeigen"
 const val SHARE_NOTHING_THERE = "Dort liegt gerade nichts, was sich teilen lässt."
