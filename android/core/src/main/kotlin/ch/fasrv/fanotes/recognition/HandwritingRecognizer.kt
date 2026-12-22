@@ -34,5 +34,9 @@ class EngineHandwritingRecognizer(
 ) : HandwritingRecognizer {
     override val available = true
     override suspend fun recognize(strokes: List<InkStroke>): String =
-        engine.recognize(RecognitionPage(strokes, width, height, language, engine.neuralInstalled), RecognitionPreference.TEXT, "text").value
+        // Plain text cannot say what was left out, so nothing is.
+        engine.recognize(
+            RecognitionPage(strokes, width, height, language, engine.neuralInstalled), RecognitionPreference.TEXT, "text",
+            ConversionInclude.EVERYTHING,
+        ).value
 }
