@@ -51,10 +51,12 @@ const until = async (what, seconds) => {
   return false
 }
 const words = (page) => [...new Set(page.truth.match(/\p{L}{4,}/gu))]
-const found = async (page) => {
+/** `busy`: a key press before every search, so the reader does not start meanwhile on a slow machine. */
+const found = async (page, busy = false) => {
   const counts = []
   for (const [index, sheet] of german.entries()) {
     let hits = 0
+    if (busy) await page.keyboard.press('Shift')
     for (const word of words(sheet)) if ((await page.evaluate((text) => window.fanotes.search(text), word)).some((hit) => hit.relativePath === notes[index])) hits += 1
     counts.push(hits)
   }
@@ -74,7 +76,7 @@ const start = async () => {
 try {
   const before = vaultFiles()
   await start()
-  check('at first the handwriting is not found', (await found(page)).every((hits) => hits === 0))
+  check('at first the handwriting is not found', (await found(page, true)).every((hits) => hits === 0))
   check('a first page is read while nothing happens', await until(() => readingFiles().length > 0, 120))
 
   // Input every half second: at most the page that was just ending comes in.

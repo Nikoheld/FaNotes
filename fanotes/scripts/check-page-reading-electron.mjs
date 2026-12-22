@@ -71,6 +71,10 @@ try {
     await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 120_000 })
     await sleep(1500)
   }
+  const takePen = async () => {
+    if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) await page.keyboard.press('Control+d')
+    await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+  }
   const found = async (name, list) => {
     const hits = []
     for (const word of list) if ((await search(word)).some((hit) => hit.relativePath === `${name}.famd`)) hits.push(word)
@@ -95,8 +99,9 @@ try {
   await sleep(1_000)
   const after = stateOf('Lesen')
   // Page statistics are written into every note that is looked at, read or not.
-  const kept = ({ bytes }) => { const { markdown, payload } = parseFamd(bytes); return JSON.stringify({ markdown, ...payload, pageStats: null }) }
-  check('the note keeps its ink, its text and its transcript', kept(after) === kept(before))
+  const parts = ({ bytes }) => { const { markdown, payload } = parseFamd(bytes); return { markdown, ...payload, ...payload.ink, ink: null, pageStats: null } }
+  const changed = Object.keys(parts(after)).filter((key) => JSON.stringify(parts(after)[key]) !== JSON.stringify(parts(before)[key]))
+  check('the note keeps its ink, its text and its transcript', !changed.length, changed.join(', '))
   await until(() => readingFiles().length >= 3, 90)
   const times = () => JSON.stringify(readingFiles().map((name) => [name, fs.statSync(path.join(readings, name)).mtimeMs]))
   const readTimes = times()
@@ -106,8 +111,7 @@ try {
 
   // ── 2. Written ──
   await openNote('Schreiben')
-  if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) await page.keyboard.press('Control+d')
-  await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+  await takePen()
   const stroke = async (dy) => {
     const box = await page.locator('.unified-paper canvas.lw-tablet-canvas-live').first().boundingBox()
     const x = Math.max(420, box.x + 120)
@@ -134,13 +138,11 @@ try {
 
   // The user corrects a word in the margin and writes on.
   const from = inNote()[0]
-  await page.evaluate(() => { window.__f = []; for (const t of ['focusin', 'focusout', 'pointerdown', 'click']) document.addEventListener(t, (e) => window.__f.push([t, Math.round(performance.now()), e.target.tagName, String(e.target.className).slice(0, 40), document.hasFocus()]), true) })
+  const drawn = inkOf('Schreiben').strokes.length
   await page.locator('.lw-margin-transcript button', { hasText: from }).first().click()
-  await sleep(1500)
-  console.log('DEBUG', from, JSON.stringify(await page.evaluate(() => [window.__f, document.querySelector('.lw-margin-transcript')?.outerHTML.slice(0, 900)])))
-  await page.screenshot({ path: '/srv/agents/fanotes/.site-redesign-tools/tmp/r18-ink-scratch/margin.png' })
   await page.locator('.lw-margin-transcript input').first().fill('Zebrafink')
   await page.keyboard.press('Enter')
+  check('a press on a word in the margin draws nothing', await until(() => inkOf('Schreiben').searchTranscript.includes('Zebrafink'), 20) && inkOf('Schreiben').strokes.length === drawn, `${drawn} then ${inkOf('Schreiben').strokes.length} strokes`)
   await stroke(40)
   check('the correction is saved', await until(() => inkOf('Schreiben').searchTranscript.includes('Zebrafink') && inkOf('Schreiben').strokes.length === count + 2, 20))
   const files = readingFiles().length
@@ -156,6 +158,7 @@ try {
 
   // A page of formulas the user writes on.
   await openNote('Gleichung')
+  await takePen()
   const steps = inkOf('Gleichung').strokes.length
   await stroke(80)
   check('a stroke on the page of formulas is saved', await until(() => inkOf('Gleichung').strokes.length === steps + 1, 20))

@@ -219,6 +219,9 @@ export const drawingChromeFromHit = (hit: EventTarget | null): Element | null =>
   if (modal) return hit.closest(DRAWING_CHROME_SELECTOR) ?? modal
   const sectionControl = hit.closest('.lw-ink-section-control')
   if (sectionControl) return sectionControl
+  // Also on the sheet: a press on a margin word opens it instead of drawing a dot.
+  const margin = hit.closest('.lw-margin-transcript')
+  if (margin) return margin
   if (hit.closest(DRAWING_INK_SURFACE_SELECTOR)) return null
   return hit.closest(DRAWING_CHROME_SELECTOR)
 }

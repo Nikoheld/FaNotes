@@ -14469,6 +14469,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             setMarginTranscript(searchTranscriptRef.current)
             addPersonalWord(to)
             setDirty(true)
+            bumpRevision() // the autosave runs per revision: without it the word waited for the next stroke
           }}
         />
       )}
