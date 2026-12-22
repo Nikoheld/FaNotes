@@ -179,7 +179,11 @@ try {
   fs.renameSync(profile.vault, vaultAway)
   fs.mkdirSync(profile.vault)
   ok('entryMissing: an empty mount point at the vault path is NOT missing', (await missing('Fest.md')) === false)
-  fs.rmdirSync(profile.vault)
+  // Written into, and past the routine revalidation of the vault (every 5 s): still not the folder that was opened.
+  fs.writeFileSync(path.join(profile.vault, 'Erste Notiz.md'), 'nur im leeren Einhängepunkt\n')
+  await sleep(6000)
+  ok('entryMissing: ...also not after it was written into and the vault was checked again', (await missing('Fest.md')) === false)
+  fs.rmSync(profile.vault, { recursive: true, force: true })
   fs.renameSync(vaultAway, profile.vault)
   ok('entryMissing: with the real vault back a removed note is missing again', (await missing('Geist.md')) === true)
   await shot(page, '11-drive-away')
@@ -194,6 +198,8 @@ try {
   browser = b
   await limited(dismissNotices(page), 15_000, 'dismissNotices')
   await sleep(1500)
+  // Past the routine revalidation, with the app's first note in the folder by now.
+  await sleep(6000)
   ok('entryMissing: nothing is missing in a vault that was empty when opened', (await missing('Top.md')) === false, fs.readdirSync(bare.vault).join(','))
   fs.mkdirSync(path.join(bare.vault, '.fanotes'), { recursive: true })
   ok('entryMissing: ...nor after the app or another program wrote there', (await missing('Top.md')) === false)

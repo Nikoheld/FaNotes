@@ -1033,6 +1033,7 @@ let validatedVaultGeneration = -1
 let validatedVaultAt = 0
 // Device and inode of the vault root, read when the vault was opened: a mount point that is empty because its drive went away has another one.
 let vaultRootIdentity = null
+let vaultRootRecording = Promise.resolve()
 // Device and inode of every linked folder place, taken from a listing that showed something there (entryCertainlyMissing).
 const linkedPlaceIdentities = new Map()
 let welcomeNoteUpgradeGeneration = -1
@@ -1494,7 +1495,10 @@ async function migrateLegacyUserData() {
   await atomicWrite(migrationCompletePath, `${new Date().toISOString()}\n`, { encoding: 'utf8', mode: 0o600 })
 }
 
-function setCurrentVaultPath(nextVaultPath) {
+function setCurrentVaultPath(nextVaultPath, { reopened = false } = {}) {
+  // The routine revalidation calls this with the same path every few seconds: what was recorded when the vault was
+  // opened stays. Read again then, it would be whatever is at the path by now, an empty mount point included.
+  const opening = reopened || currentVaultPath !== nextVaultPath
   if (currentVaultPath !== nextVaultPath) {
     // The old vault's open .fanote notes are packed; the new vault's leftover working copies are recovered.
     if (currentVaultPath && fanoteVaultInstance) {
@@ -1505,16 +1509,17 @@ function setCurrentVaultPath(nextVaultPath) {
     currentVaultGeneration += 1
     validatedVaultGeneration = -1
     validatedVaultAt = 0
-    vaultRootIdentity = null
     // The sidecars follow the open vault (after the caller finished switching the settings too).
     if (app.isReady()) setImmediate(() => { void applyOsSearch() })
   }
   currentVaultPath = nextVaultPath
-  linkedPlaceIdentities.clear()
-  // Every opening of a vault (also the same path again) records its identity anew, and only from a folder that holds
-  // something: an empty mount point at start records nothing, so nothing is ever called "certainly missing" there.
-  vaultRootIdentity = null
-  if (nextVaultPath) void recordVaultRootIdentity()
+  // A vault the user opens (also the same folder again) is recorded anew, and only from a folder that holds something:
+  // an empty mount point records nothing, so nothing is ever called "certainly missing" there.
+  if (opening) {
+    vaultRootIdentity = null
+    linkedPlaceIdentities.clear()
+    vaultRootRecording = nextVaultPath ? recordVaultRootIdentity() : Promise.resolve()
+  }
   if (nextVaultPath) lastKnownVaultPath = nextVaultPath
   if (['linux', 'win32'].includes(process.platform)) {
     const timer = setTimeout(() => { void assertCurrentVaultRoot().then(root => require('./handwriting-learning.cjs').request(root, app.getPath('userData'), 'scan')).catch(() => {}) }, 12000)
@@ -5773,7 +5778,7 @@ function registerIpcHandlers() {
           onboardingCompleted: !onboardingRequired,
         })
         configPointsToCandidate = true
-        setCurrentVaultPath(validatedVaultPath)
+        setCurrentVaultPath(validatedVaultPath, { reopened: true })
         markCurrentVaultValidated()
         currentSettings = candidateSettings
         currentOnboardingRequired = onboardingRequired
@@ -5821,6 +5826,8 @@ function registerIpcHandlers() {
     const { vaultPath } = await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
     if (vaultPath !== root) throw new Error('Der Vault wurde während des Ladens verändert.')
+    // The root was read for its identity before the window hears what is in it (it writes a first note into an empty one).
+    await vaultRootRecording
     // Only the refresh that answers a watcher event may reuse its walk (once, and only while fresh).
     // `fresh`: the window found a listed file missing; no earlier walk may answer this one.
     const fresh = options?.fresh === true
