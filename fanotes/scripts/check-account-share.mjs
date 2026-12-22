@@ -117,7 +117,7 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
 }
 
 // The scenes of a slow join run in a process each (`--scene D`): their gates and slow requests must not reach another scene.
-const JOIN_SCENES = ['A', 'C', 'D', 'E', 'after', 'after-delete', 'after-late', 'ink', 'leave', 'slow', 'together', 'wait']
+const JOIN_SCENES = ['A', 'C', 'D', 'E', 'after', 'after-delete', 'after-late', 'after-old', 'ink', 'leave', 'slow', 'together', 'wait']
 const scene = process.argv.includes('--scene') ? process.argv[process.argv.indexOf('--scene') + 1] : null
 const runScene = (name) => new Promise((resolve) => {
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--scene', name], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -131,6 +131,7 @@ const runScene = (name) => new Promise((resolve) => {
  * A: the room request is slow. C: he saved while Anna was offline. D: the live fetch is slow. E: as D, and Anna saves meanwhile.
  * leave: he leaves the session while his last save and Anna's newer file are still on their way.
  * after, after-delete, after-late: Anna left and changes her file outside the session while he goes on in it, or he after her.
+ * after-old: she has his line in the session, leaves, and then her file is written from the text before it.
  * wait: his last file stays away from what Anna's file has, so the sync waits: it must not ask the server again and again.
  * ink: his ink file. slow: he does nothing. together: he is in the session too.
  */
@@ -207,16 +208,21 @@ const joinScene = async (name, anna, ben) => {
       const real = anna.shares.api[method].bind(anna.shares.api)
       anna.shares.api[method] = async (...args) => { await gate; requests += 1; return real(...args) }
     }
-    await annaNote.close()
+    const old = name === 'after-old'
+    if (!old) await annaNote.close()
     const revision = () => Object.values(ben.shares.persisted.shares[id].files)[0].revision
     const before = revision()
     // Every letter of the one text is in the other, in that order: that does not make them the same edit.
-    const benAdds = late ? '\nno' : '\nBen schreibt noch einen langen Satz zu Ende.'
+    const benAdds = late ? '\nno' : old ? '\nTee um acht' : '\nBen schreibt noch einen langen Satz zu Ende.'
     benNote.ytext.insert(benNote.ytext.length, benAdds)
     await until(() => revision() > before, 'Ben\'s file is on the server')
+    if (old) {
+      await until(() => anna.host.text(apath).includes(benAdds), 'Anna has his line')
+      await annaNote.close()
+    }
     // Nobody is left in the session who would bring his text back.
     if (late) { await benNote.close(); await sleep(500) }
-    const annaText = { after: `${text}\nno`, 'after-delete': 'ens Anna', 'after-late': `${text}\nnicht so`, wait: `${text}\nanders` }[name]
+    const annaText = { after: `${text}\nno`, 'after-delete': 'ens Anna', 'after-late': `${text}\nnicht so`, wait: `${text}\nanders`, 'after-old': `${text}\nTheo kommt spaeter und um Mitternacht machen acht Leute Schluss` }[name]
     anna.host.put(apath, annaText)
     anna.engine.notifyLocalChange()
     go()

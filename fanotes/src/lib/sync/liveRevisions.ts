@@ -156,13 +156,13 @@ export class LiveRevisions {
 
   /**
    * After the session: a revision of the note's text that this device did not see during it, against the file here.
-   * 'here': it is a state this session had here, and the file holds all of it. 'there': the file is what the session ended with
-   * here, and the revision holds all of that. null: neither is certain. A file that was changed since is never 'there'.
+   * Only a file that is exactly what the session ended with here says anything; one that was changed since may be built on an
+   * older text. 'here': the revision is an earlier state of the session. 'there': it holds all of the file. null: not certain.
    */
   compare(live: string | undefined, text: string, fileText: string): 'here' | 'there' | null {
     if (!this.left?.online || live !== this.room) return null
     const [file, other] = [plain(fileText), plain(text)]
-    if (this.states.has(other) && (this.isLast(file) || holdsAll(file, other))) return 'here'
+    if (this.states.has(other) && this.isLast(file)) return 'here'
     return this.isLast(file) && holdsAll(other, file) ? 'there' : null
   }
 
