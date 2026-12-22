@@ -564,9 +564,11 @@ class NoteStore(
         payloadPatch: ((JsonValue.Obj) -> Unit)? = null,
     ): OpenNote {
         val inserts = pendingInserts
-        val expected = inserts?.expected(note.path) ?: return saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, null)
+        val expected = inserts?.expected(note.path) ?: return saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, before = null)
         return try {
-            saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch) { root, files -> inserts.saving(note.path, root, files) }
+            // A try that failed between its files (a full disk) has changed them itself: that is no edit from elsewhere.
+            val own = { file: String, sha: String? -> inserts.wrote(note.path, file, sha) }
+            saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, own) { root, files -> inserts.saving(note.path, root, files) }
                 .also { inserts.settled(note.path, expected) }
         } catch (changed: NoteChangedOnDiskException) {
             // The insertion is in the conflict copy, with its pictures.
@@ -584,9 +586,10 @@ class NoteStore(
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
         guardDisk: Boolean,
         payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        own: (String, String?) -> Boolean = { _, _ -> false },
         before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
-        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, before)
+        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, own, before)
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
         if (note.inkPending && !io.exists(famdPath)) throw IllegalStateException(INK_PENDING_MESSAGE)
@@ -617,11 +620,13 @@ class NoteStore(
             // Boxes written unchanged keep their stored JSON (desktop side-page boxes stay byte for byte).
             ch.fasrv.fanotes.desk.keepStoredTextFieldItems(payload, note.payload.array("textFields"))
         }
-        var mergeBase = textFieldBase
+        // The sidecar of an own failed try holds this device's boxes already: nothing there to merge in.
+        var mergeBase = textFieldBase.takeUnless { own(famdPath, famdOnDiskSha) }
         val stamp = note.diskStamp
         if (guardDisk && stamp != null) {
-            val famdChanged = famdOnDiskSha != stamp.famd
-            val mdChanged = markdownNote && sha256OrNull(mdOnDisk) != stamp.markdown
+            val famdChanged = famdOnDiskSha != stamp.famd && !own(famdPath, famdOnDiskSha)
+            val mdSha = sha256OrNull(mdOnDisk)
+            val mdChanged = markdownNote && mdSha != stamp.markdown && !own(note.path, mdSha)
             if (mdChanged || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
                 throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ink, now))
             }
@@ -700,6 +705,7 @@ class NoteStore(
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
         guardDisk: Boolean,
         payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        own: (String, String?) -> Boolean,
         before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
         val workspace = workspaceFor()
@@ -708,7 +714,7 @@ class NoteStore(
             if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
             val inner = note.copy(path = session.mainTreePath)
             val saved = try {
-                session.store.saveFiles(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } })
+                session.store.saveFiles(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, own, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } })
             } catch (changed: NoteChangedOnDiskException) {
                 throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
             }

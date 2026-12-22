@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.vault
 
+import kotlin.test.assertFailsWith
 import ch.fasrv.fanotes.desk.InsertNote
 import ch.fasrv.fanotes.desk.InsertedNote
 import ch.fasrv.fanotes.desk.insertNote
@@ -253,5 +254,125 @@ class PendingInsertsTest {
         assertTrue(pending.expected("Alt.md") != null)
         pending.settled("Alt.md", pending.expected("Alt.md"))
         assertTrue(pending.expected("Alt.md") == null)
+    }
+
+    /** A disk that takes [left] more files and then none, for the note and the journal alike. */
+    private class Disk(var left: Int = Int.MAX_VALUE)
+    private class Filling(private val inner: VaultIo, private val disk: Disk) : VaultIo by inner {
+        override fun write(path: String, bytes: ByteArray) {
+            if (disk.left-- <= 0) throw java.io.IOException("No space left on device")
+            inner.write(path, bytes)
+        }
+    }
+
+    /** The insertion's save on a disk that is full after [writes] files; [then] gets the app and the way to try again. */
+    private fun fullAfter(path: String, writes: Int, then: (Disk, NoteStore, PendingInserts, () -> Unit) -> Unit): Boolean {
+        base.deleteRecursively()
+        setUp(path)
+        val disk = Disk()
+        val vault = Filling(DirectoryVault(root.toPath()), disk)
+        val pending = PendingInserts(records.also { it.mkdirs() }, Filling(DirectoryVault(records.toPath()), disk))
+        val workspace = FanoteWorkspace(vault, work, FanoteWorkspaceOptions(FanoteTestVault.generator, deviceName = { "Tablet" }, writable = { true }))
+        val io = FanoteOverlayIo(vault) { workspace }
+        val store = NoteStore(io, deviceName = { "Tablet" }, fanote = workspace, pendingInserts = pending)
+        val open = store.readNote(path)
+        lateinit var result: InsertedNote
+        readInsertSource(store, io, "Bio/Zelle.md", path, emptyList()).use { source ->
+            result = insertNote(InsertNote(open.markdown, open.document, open.payload, emptyList()), source.note, { text -> text.split('\n').size * 27.5 })
+            source.writeFiles(io, result.worksheets) { pending.expect(path, it) }
+        }
+        pending.expect(path)
+        val save = { store.save(open.copy(payload = result.payload), result.document, result.markdown, guardDisk = true); Unit }
+        disk.left = writes
+        val failed = runCatching(save).isFailure
+        if (failed) then(disk, store, pending, save)
+        return failed
+    }
+
+    private fun assertWhole(path: String) {
+        val now = note(path)
+        assertTrue("# Quelle" in now && "# Ziel" in now || "# Quelle" in now && path.startsWith("Chemie"), now)
+        assertEquals(1, File(root, path).parentFile!!.list()!!.count { it.startsWith(File(path).nameWithoutExtension) && it.endsWith(if (isFanotePath(path)) ".fanote" else ".md") }, "no conflict copy")
+    }
+
+    private fun aFullDisk(path: String) {
+        var failures = 0
+        for (writes in 0..40) {
+            // Room again, and the autosave tries once more.
+            val failed = fullAfter(path, writes) { disk, _, _, save ->
+                disk.left = Int.MAX_VALUE
+                save()
+                assertWhole(path)
+                assertTrue(records.list()!!.isEmpty())
+            }
+            if (!failed) break
+            failures += 1
+            // Room for only a little at a time: tries that fail again, then the app is killed.
+            for (more in 0..6) fullAfter(path, writes) { disk, _, _, save ->
+                disk.left = more
+                if (runCatching(save).isFailure) {
+                    disk.left = Int.MAX_VALUE
+                    val kept = note(path)
+                    App().pending.repair(DirectoryVault(root.toPath()))
+                    val now = note(path)
+                    assertTrue(now == kept || "# Quelle" in now, "after $writes+$more:\n$now")
+                    if ("# Quelle" in now) assertWhole(path) else assertTrue(!now.endsWith(" 0"), now)
+                }
+            }
+        }
+        assertTrue(failures > 0)
+    }
+
+    @Test fun aSaveOnAFullDiskIsFinishedByTheNextTryInTheVault() = aFullDisk("Chemie/Säuren.md")
+    @Test fun aSaveOnAFullDiskIsFinishedByTheNextTryInAnArchive() = aFullDisk("Ziel.fanote")
+
+    @Test
+    fun afterAFailedTryAnEditFromElsewhereStillBecomesAConflictCopy() {
+        val path = "Chemie/Säuren.md"
+        var writes = 0
+        // The first number of files at which the ink is written and the text is not.
+        var torn = false
+        while (!torn && writes < 20) {
+            fullAfter(path, writes++) { disk, _, _, save ->
+                if ("neuer" !in File(root, path).readText() && "# Quelle" in File(root, "Chemie/Säuren.famd").takeIf { it.exists() }?.readText().orEmpty() && "# Quelle" !in File(root, path).readText()) {
+                    torn = true
+                    disk.left = Int.MAX_VALUE
+                    File(root, path).writeText("von einem anderen Gerät")
+                    assertFailsWith<NoteChangedOnDiskException> { save() }
+                    assertEquals("von einem anderen Gerät", File(root, path).readText())
+                }
+            }
+        }
+        assertTrue(torn)
+    }
+
+    @Test
+    fun aPictureThatAnotherNoteShowsIsNeverDeleted() {
+        setUp("Alt.md")
+        val linked = ".fanotes/assets/inserted/${ch.fasrv.fanotes.sync.sha256Hex(byteArrayOf(1, 2, 3))}.png"
+        val cut = ".fanotes/assets/inserted/${"b".repeat(64)}.png"
+        val named = ".fanotes/worksheets/0f9a1c2e-named.png"
+        val archived = ".fanotes/worksheets/0f9a1c2e-archived.png"
+        val unused = ".fanotes/worksheets/0f9a1c2e-unused.png"
+        val app = App()
+        app.pending.expect("Alt.md", listOf(linked, cut, named, archived, unused))
+        for (path in listOf(linked, cut, named, archived, unused)) File(root, path).apply { parentFile.mkdirs() }.writeBytes(byteArrayOf(1, 2, 3))
+        // Meanwhile: a note from a sync shows the linked picture, a conflict copy and an archive name sheets.
+        File(root, "Vom Desktop.md").writeText("![x](/$linked)\n")
+        File(root, "Alt (Konflikt).md").writeText("<!-- fanotes-worksheet:0f9a1c2e-named -->\n")
+        File(root, "Kopie.fanote").writeBytes(newMarkdownFanote("Kopie", "<!-- fanotes-worksheet:0f9a1c2e-archived -->\n".toByteArray(), FanoteTestVault.generator, "2026-12-01T10:00:00.000Z"))
+        App().pending.repair(DirectoryVault(root.toPath()))
+        assertTrue(File(root, linked).exists() && File(root, named).exists() && File(root, archived).exists())
+        assertFalse(File(root, cut).exists(), "half a picture nobody can use")
+        assertFalse(File(root, unused).exists())
+        // A note that cannot be read may show any of them.
+        App().pending.expect("Alt.md", listOf(unused))
+        File(root, unused).writeBytes(byteArrayOf(1))
+        File(root, "Kaputt.fanote").writeBytes(byteArrayOf(1))
+        App().pending.repair(DirectoryVault(root.toPath()))
+        assertTrue(File(root, unused).exists())
+        // Taking back an insertion that did not happen leaves a shared picture too.
+        deleteInserted(DirectoryVault(root.toPath()), listOf(linked))
+        assertTrue(File(root, linked).exists())
     }
 }

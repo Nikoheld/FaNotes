@@ -5,6 +5,7 @@ import ch.fasrv.fanotes.desk.InsertedNote
 import ch.fasrv.fanotes.desk.NoteInsertHistory
 import ch.fasrv.fanotes.desk.NoteInsertProblem
 import ch.fasrv.fanotes.desk.insertNote
+import ch.fasrv.fanotes.desk.sheetOf
 import ch.fasrv.fanotes.desk.withInsertedNoteAgain
 import ch.fasrv.fanotes.desk.withoutInsertedNote
 import ch.fasrv.fanotes.ink.sectionsOf
@@ -162,15 +163,15 @@ class NoteInsertFlow(private val host: NoteInsertHost) {
      * The note's text and payload without the insertion the ink step [stamp] made, null when that step is none. Throws
      * [NoteInsertProblem] when the inserted part was edited since: then nothing may be undone.
      */
-    fun beforeUndo(stamp: Long, text: String, payload: JsonValue.Obj): Pair<String, JsonValue.Obj>? =
-        history.undoable(stamp)?.let { withoutInsertedNote(text, payload, it) }
+    fun beforeUndo(stamp: Long, text: String, payload: JsonValue.Obj, current: ch.fasrv.fanotes.ink.InkDocument): Pair<String, JsonValue.Obj>? =
+        history.undoable(stamp)?.let { withoutInsertedNote(text, payload, it, sheetOf(current)) }
 
-    /** The same for a redo, asked after the ink step [stamp] came back. */
-    fun afterRedo(stamp: Long, text: String, payload: JsonValue.Obj): Pair<String, JsonValue.Obj>? =
+    /** The same for a redo, asked after the ink step [stamp] came back and turned the page [current] into [target]. */
+    fun afterRedo(stamp: Long, text: String, payload: JsonValue.Obj, current: ch.fasrv.fanotes.ink.InkDocument, target: ch.fasrv.fanotes.ink.InkDocument): Pair<String, JsonValue.Obj>? =
         history.redoable(stamp)?.let { placed ->
             val boxes = placed.boxes.joinToString("\n") { (it as? JsonValue.Obj)?.string("text").orEmpty() }
             if (!insertedPicturesThere(host.graph.vault, placed.inserted + "\n" + boxes)) throw NoteInsertProblem("step-gone")
-            withInsertedNoteAgain(text, payload, placed)
+            withInsertedNoteAgain(text, payload, placed, sheetOf(current), sheetOf(target))
         }
 }
 

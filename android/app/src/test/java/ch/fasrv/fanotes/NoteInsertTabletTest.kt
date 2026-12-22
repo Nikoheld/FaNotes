@@ -304,4 +304,88 @@ class NoteInsertTabletTest {
         picked(model, "gut") { bytes.inputStream() }
         assertTrue("# Reich" in model.markdown.value)
     }
+
+    private val ownMarks = ""","noteLinks":[{"id":"nl-own","sourcePath":"Ziel.md","targetPath":"Quelle.md","page":1,"x":0.5,"y":0.5,"style":"symbol","label":"Quelle"}],"annotations":[{"id":"an-own","kind":"stamp","page":1,"x":0.6,"y":0.6,"stamp":"event","size":24}]"""
+
+    private fun marked(): FaNotesViewModel {
+        note("Ziel", "# Ziel\n\nEigenes\n\n<!-- fanotes-ink:ziel-ink -->\n", 0.5, "Eigenes Feld")
+        note("Quelle", "# Quelle\n\nText\n\n<!-- fanotes-ink:quelle-ink -->\n", 0.1, "Fremdes Feld")
+        put("Ziel.famd", file("Ziel.famd").readText().let { text ->
+            val json = text.substringAfter(" -->\n").dropLast(1) + ownMarks + "}"
+            text.substringBefore("<!-- fanotes-famd") + "<!-- fanotes-famd:v1 chars=${json.length} -->\n$json"
+        })
+        val model = opened("Ziel.md")
+        settle("marks") { model.studyAnnotations.value.size == 1 && model.noteLinks.value.size == 1 }
+        return model
+    }
+
+    /** One pen stroke as the page hands it over, growing the sheet where the pen reaches its edge. */
+    private fun draw(model: FaNotesViewModel, x: Double, y: Double) {
+        val session = model.session
+        session.beginStroke()
+        for (i in 0..2) {
+            val before = session.document
+            session.addSample(ch.fasrv.fanotes.ink.StrokePoint(x + i * 0.002, y, i * 9.0 + 1, 0.5, 0.0, 0.0, "pen"))
+            val after = session.document
+            if (after.sourceWidth != before.sourceWidth || after.sourceHeight != before.sourceHeight || after.originX != before.originX || after.originY != before.originY) {
+                model.pageGrew(before.sourceWidth, before.sourceHeight, after.sourceWidth, after.sourceHeight, after.originX - before.originX, after.originY - before.originY)
+            }
+        }
+        session.endStroke(ch.fasrv.fanotes.ink.StrokeStyle(color = "#c62f4a"), "2026-12-22T00:00:00.000Z")
+        model.inkEdited()
+    }
+
+    /** The note's own objects as numbers of the payload and of the model. */
+    private fun own(model: FaNotesViewModel): List<Any?> {
+        val box = model.noteTextFields.value.single { it.id == "feld" }
+        val link = ch.fasrv.fanotes.desk.parseNoteLinkMarks(model.open.value!!.payload).single { it.id == "nl-own" }
+        val stamp = model.studyAnnotations.value.filterIsInstance<ch.fasrv.fanotes.study.StudyStamp>().single { it.id == "an-own" }
+        return listOf(box.x, box.y, box.width, link.x, link.y, stamp.x, stamp.y)
+    }
+
+    private fun undoOnAGrownPage(x: Double, y: Double) {
+        val model = marked()
+        val start = own(model)
+        insert(model, "Quelle.md")
+        val inserted = model.session.document
+        draw(model, x, y)
+        val grown = model.session.document
+        assertTrue("the page grew", grown.sourceWidth > inserted.sourceWidth || grown.sourceHeight > inserted.sourceHeight)
+        model.undo()
+        model.undo()
+        assertEquals(model.message.value, start, own(model))
+        settle("undo saved") { !model.unsaved.value }
+        val stored = graph.store.readNote("Ziel.md")
+        assertEquals(0.5 to 0.5, ch.fasrv.fanotes.desk.parseNoteLinkMarks(stored.payload).single().let { it.x to it.y })
+        model.redo()
+        assertEquals(grown.sourceWidth to grown.sourceHeight, model.session.document.let { it.sourceWidth to it.sourceHeight })
+        model.undo()
+        assertEquals(start, own(model))
+    }
+
+    @Test fun anUndoAfterThePageGrewAtTheBottom() = undoOnAGrownPage(0.5, 0.97)
+    @Test fun anUndoAfterThePageGrewToTheRight() = undoOnAGrownPage(0.97, 0.5)
+    @Test fun anUndoAfterThePageGrewToTheLeft() = undoOnAGrownPage(0.02, 0.5)
+
+    @Test
+    fun theStudyUndoNeverTakesPartOfAnInsertionBack() {
+        val model = marked()
+        val before = model.studyAnnotations.value
+        model.commitStudy(before, before + ch.fasrv.fanotes.study.StudyStamp("an-new", 1, 0.2, 0.2, "event"))
+        settle("saved") { !model.unsaved.value }
+        insert(model, "Quelle.md")
+        for (step in listOf("inserted", "undone", "redone")) {
+            if (step == "undone") model.undo()
+            if (step == "redone") model.redo()
+            val now = model.studyAnnotations.value
+            model.undoStudy()
+            model.redoStudy()
+            assertEquals(step, now, model.studyAnnotations.value)
+        }
+        // Steps made on the new sheet work as ever.
+        val joined = model.studyAnnotations.value
+        model.commitStudy(joined, joined + ch.fasrv.fanotes.study.StudyStamp("an-later", 1, 0.3, 0.3, "event"))
+        model.undoStudy()
+        assertEquals(joined, model.studyAnnotations.value)
+    }
 }

@@ -1,5 +1,12 @@
 package ch.fasrv.fanotes.desk
 
+import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.fanote.FanoteWriteInput
+import ch.fasrv.fanotes.study.writeStudyAnnotations
+import ch.fasrv.fanotes.study.studyAfterSheetGrow
+import ch.fasrv.fanotes.study.readStudyAnnotations
+import ch.fasrv.fanotes.study.StudyStamp
+import ch.fasrv.fanotes.ink.keepMarkOnPage
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkSection
 import ch.fasrv.fanotes.ink.InkSession
@@ -232,5 +239,116 @@ class NoteInsertTest {
         assertEquals("pdf", problem { readInsertSource(NoteStore(io), io, "Skript.pdf", "Alt.md", emptyList()) })
         assertEquals("source-gone", problem { readInsertSource(NoteStore(io), io, "Weg.md", "Alt.md", emptyList()) })
         assertEquals("story", problem { readInsertSource(NoteStore(io), io, "Roman.story", "Alt.md", emptyList()) })
+    }
+
+    private val ownObjects = """{"textFields":[${box("feld", 0.4)}],"noteLinks":[{"id":"nl-own","page":1,"x":0.5,"y":0.5,"label":"Q"}],"annotations":[{"id":"an-own","kind":"stamp","page":1,"x":0.6,"y":0.6,"stamp":"event","size":24}]}"""
+
+    /** What the app does to the note's objects when the page grows (FaNotesViewModel.pageGrew). */
+    private fun grown(payload: JsonValue.Obj, from: Sheet, to: Sheet): JsonValue.Obj {
+        val padX = to.originX - from.originX
+        val next = payload.deepCopy() as JsonValue.Obj
+        fun x(v: Double) = keepMarkOnPage(v, from.width, to.width, padX)
+        fun y(v: Double) = keepMarkOnPage(v, from.height, to.height, 0.0)
+        next.put("noteLinks", noteLinksJson(parseNoteLinkMarks(next).map { it.copy(x = x(it.x), y = y(it.y)) }))
+        next.put("textFields", noteTextFieldsJson(noteTextFieldsAfterOriginGrow(parseNoteTextFields(next.array("textFields")), from.width, from.height, to.width, to.height, padX, 0.0)))
+        return writeStudyAnnotations(next, studyAfterSheetGrow(readStudyAnnotations(next), from.width, from.height, to.width, to.height, padX, 0.0))
+    }
+
+    /** Every object by id, in page px from the text origin. */
+    private fun places(payload: JsonValue.Obj, sheet: Sheet): Map<String, String> {
+        fun px(x: Double, y: Double) = "%.0f,%.0f".format(x * sheet.width - sheet.originX, y - sheet.originY)
+        return parseNoteTextFields(payload.array("textFields")).associate { it.id to px(it.x, noteTextFieldTopPx(it, sheet.width, sheet.height)) + " w%.0f".format(it.width * sheet.width) } +
+            parseNoteLinkMarks(payload).associate { it.id to px(it.x, it.y * sheet.height) } +
+            readStudyAnnotations(payload).filterIsInstance<StudyStamp>().associate { it.id to px(it.x, it.y * sheet.height) }
+    }
+
+    private fun raw(payload: JsonValue.Obj) = listOf("textFields", "noteLinks").map { key ->
+        items(payload, key).map { box -> listOf("id", "x", "y", "width").map { box.double(it) ?: box.string(it) } }
+    } + readStudyAnnotations(payload)
+
+    private fun items(payload: JsonValue.Obj, key: String) = payload.array(key)?.items.orEmpty().map { it as JsonValue.Obj }
+
+    @Test
+    fun anUndoOnAGrownPagePutsTheNotesOwnObjectsBackExactly() {
+        val target = note("Ziel", payload = ownObjects)
+        val result = insertNote(target, note("Quelle", payload = """{"textFields":[${box("a", 0.2)}]}"""), ::height)
+        val placed = result.placed
+        val on = placed.to
+        for ((name, to) in listOf("bottom" to on.copy(height = on.height + 455), "right" to on.copy(width = on.width + 396), "left" to on.copy(width = on.width + 108, originX = on.originX + 108))) {
+            // With pictures or PDF pages behind the ink the app leaves the numbers as they are when the page grows.
+            for ((kind, payload) in listOf("moved along" to grown(result.payload, on, to), "left as written" to result.payload)) {
+                val (_, bare) = withoutInsertedNote(result.markdown, payload, placed, to)
+                assertEquals(raw(target.payload), raw(bare), "$name, $kind")
+                // The ink's redo brings the grown page back.
+                val (text, again) = withInsertedNoteAgain("Ziel", bare, placed, placed.from, to)
+                assertEquals(places(grown(result.payload, on, to), to), places(again, to), "$name, $kind: redo")
+                assertEquals(raw(target.payload), raw(withoutInsertedNote(text, again, placed, to).second), "$name, $kind: undo again")
+            }
+        }
+    }
+
+    @Test
+    fun whatWasMovedOrAddedSinceKeepsItsPlaceThroughAnUndo() {
+        val target = note("Ziel", payload = ownObjects)
+        val result = insertNote(target, note("Quelle", payload = """{"textFields":[${box("a", 0.2)}]}"""), ::height)
+        val placed = result.placed
+        val to = placed.to.copy(width = placed.to.width + 108, height = placed.to.height + 455, originX = placed.to.originX + 108)
+        val payload = grown(result.payload, placed.to, to)
+        // The own box and stamp moved, a link put down: all still within the sheet of before.
+        fun at(x: Double, y: Double) = (x + to.originX) / to.width to y / to.height
+        val moved = parseNoteTextFields(payload.array("textFields")).map { if (it.id == "feld") it.copy(x = at(100.0, 0.0).first, y = 200.0 / (to.width * it.aspect!!)) else it }
+        payload.put("textFields", noteTextFieldsJson(moved))
+        payload.put("noteLinks", noteLinksJson(parseNoteLinkMarks(payload) + NoteLinkMark("nl-new", "", "", 1, at(300.0, 400.0).first, at(300.0, 400.0).second, "symbol", "neu")))
+        val marks = readStudyAnnotations(payload).map { if (it is StudyStamp) it.copy(x = at(500.0, 600.0).first, y = at(500.0, 600.0).second) else it }
+        val before = places(writeStudyAnnotations(payload, marks), to)
+        val (_, bare) = withoutInsertedNote(result.markdown, writeStudyAnnotations(payload, marks), placed, to)
+        val after = places(bare, placed.from)
+        assertEquals(setOf("feld", "nl-own", "nl-new", "an-own"), after.keys)
+        for (id in listOf("nl-new", "an-own", "nl-own")) assertEquals(before[id], after[id], id)
+        assertEquals(before["feld"]!!.substringBefore(' '), after["feld"]!!.substringBefore(' '))
+    }
+
+    @Test
+    fun anUndoneBoxIsNotBroughtBackByAnotherWindowOrDevice() {
+        val result = insertNote(note("Ziel", payload = ownObjects), note("Quelle", payload = """{"textFields":[${box("a", 0.2)}]}"""), ::height, now = 1_000_000)
+        val inserted = parseNoteTextFields(result.payload.array("textFields"))
+        val (_, bare) = withoutInsertedNote(result.markdown, result.payload, result.placed, now = 2_000_000)
+        val stored = parseNoteTextFields(bare.array("textFields"))
+        val stones = parseNoteTextFieldTombstones(bare.array("textFieldTombstones"))
+        assertEquals(result.placed.boxIds, stones.map { it.id }.toSet())
+        // A window that still shows the inserted box saves over the undone note.
+        val merged = noteTextFieldsForSave(stored, inserted, emptyList(), stored, stones, 3_000_000)
+        assertEquals(listOf("feld"), merged.fields.map { it.id })
+        // A redo is newer than that delete.
+        val again = withInsertedNoteAgain("Ziel", bare, result.placed, now = 4_000_000).second
+        val back = parseNoteTextFields(again.array("textFields")).single { it.id != "feld" }
+        assertTrue(back.updatedAt!! > stones.single().deletedAt)
+        assertEquals(emptyList(), parseNoteTextFieldTombstones(again.array("textFieldTombstones")))
+    }
+
+    @Test
+    fun anArchiveThatUnpacksToTooMuchIsRefusedAndLeavesNothing() {
+        fun scratch() = java.io.File(System.getProperty("java.io.tmpdir")).list().orEmpty().filter { it.startsWith("fanote-insert") }.toSet()
+        val before = scratch()
+        fun refused(bytes: ByteArray) = problem { readInsertArchive(bytes, null, "T.md", emptyList()).close() }
+        val generator = FanoteTestVault.generator
+        val big = newMarkdownFanote("Q", ByteArray(17 * 1024 * 1024) { 'a'.code.toByte() }, generator, now)
+        assertTrue(big.size < 100_000)
+        assertEquals("source-too-big", refused(big))
+        // Many entries, each small enough, together too much.
+        val part = ByteArray(15 * 1024 * 1024)
+        val many = writeFanote(FanoteWriteInput(kind = "markdown", title = "Q", created = now, modified = now, generator = generator,
+            entries = linkedMapOf("note.md" to "Q".toByteArray()) + (1..9).associate { "files/$it.bin" to part })).bytes
+        assertEquals("source-too-big", refused(many))
+        // A header that says less than is inside: the reader stops at what it says.
+        val honest = newMarkdownFanote("Q", ByteArray(2 * 1024 * 1024) { 'a'.code.toByte() }, generator, now)
+        val lying = honest.copyOf()
+        val size = 2 * 1024 * 1024
+        val declared = byteArrayOf(0, 0, (size shr 16).toByte(), 0)
+        var found = 0
+        for (i in 0..lying.size - 4) if (declared.indices.all { lying[i + it] == declared[it] }) { lying[i + 2] = 0; lying[i + 1] = 16; found++ }
+        assertTrue(found > 0)
+        assertEquals("damaged", refused(lying))
+        assertEquals(before, scratch())
     }
 }

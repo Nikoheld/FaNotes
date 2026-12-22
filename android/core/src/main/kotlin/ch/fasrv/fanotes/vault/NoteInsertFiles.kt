@@ -6,6 +6,7 @@ import ch.fasrv.fanotes.desk.NewWorksheet
 import ch.fasrv.fanotes.desk.NoteInsertProblem
 import ch.fasrv.fanotes.desk.resolveWikiTarget
 import ch.fasrv.fanotes.desk.retargetNoteLinks
+import ch.fasrv.fanotes.famd.MAX_SYNC_DOCUMENT_BYTES
 import ch.fasrv.fanotes.famd.companionPath
 import ch.fasrv.fanotes.famd.safeWorksheetSource
 import ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown
@@ -14,6 +15,8 @@ import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
 import ch.fasrv.fanotes.fanote.FanoteErrorCode
 import ch.fasrv.fanotes.fanote.FanoteException
 import ch.fasrv.fanotes.fanote.FanoteKind
+import ch.fasrv.fanotes.fanote.FanoteLimits
+import ch.fasrv.fanotes.fanote.ZipLimits
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.deepCopy
@@ -31,6 +34,10 @@ import java.net.URLEncoder
 
 /** Largest note the tablet puts into another one. */
 const val INSERT_MAX_SOURCE_BYTES = 64L * 1024 * 1024
+/** What a `.fanote` to insert may unpack to: each of its texts (held and laid out in memory), and all entries together. */
+const val INSERT_MAX_TEXT_BYTES = MAX_SYNC_DOCUMENT_BYTES.toLong()
+const val INSERT_MAX_UNPACKED_BYTES = 2 * INSERT_MAX_SOURCE_BYTES
+private val TEXT_ENTRY = Regex("""\.(md|famd|json)$""")
 private val PICTURES = setOf("png", "jpg", "jpeg", "webp", "gif")
 
 /**
@@ -86,9 +93,16 @@ private val LINKED_PICTURE = Regex("""\.fanotes/assets/inserted/[0-9a-f]{64}\.[a
 fun insertRoom(io: VaultIo, path: String): Long =
     if (isFanotePath(path)) ch.fasrv.fanotes.sync.syncMaxFileBytes - maxOf(0L, io.size(path)) else Long.MAX_VALUE
 
+/** Takes back what [InsertSource.writeFiles] stored, but never a whole linked picture: it is shared by its content. */
 fun deleteInserted(io: VaultIo, paths: List<String>) {
-    for (path in paths) runCatching { if (io.exists(path)) io.delete(path) }
+    for (path in paths) runCatching { if (io.exists(path) && !(isLinkedPicture(path) && wholeLinkedPicture(io, path))) io.delete(path) }
 }
+
+internal fun isLinkedPicture(path: String) = LINKED_PICTURE.matches(path)
+
+/** The file holds what its name says (one cut off while it was written does not, and nobody can use it). */
+internal fun wholeLinkedPicture(io: VaultIo, path: String): Boolean =
+    io.read(path)?.let(::sha256Hex) == path.substringAfterLast('/').substringBefore('.')
 
 /** Reads the vault note at [path] for an insertion into [targetPath]. [vaultPaths] lists the vault's files (for links). */
 fun readInsertSource(store: NoteStore, io: VaultIo, path: String, targetPath: String, vaultPaths: List<String>): InsertSource {
@@ -116,7 +130,13 @@ fun readInsertArchive(bytes: ByteArray, sourcePath: String?, targetPath: String,
     val scratch = java.nio.file.Files.createTempDirectory("fanote-insert")
     try {
         val archive = try {
-            openFanote(bytes).also { if (!it.readOnly) it.verifyAll() }
+            // The reader counts what it unpacks and stops at the size an entry declares: these limits on the declared
+            // sizes therefore bound what is really unpacked, and they refuse before anything is.
+            val limits = FanoteLimits(ZipLimits(maxEntryBytes = INSERT_MAX_SOURCE_BYTES, maxTotalBytes = INSERT_MAX_UNPACKED_BYTES))
+            openFanote(bytes, limits).also { opened ->
+                if (opened.names.any { TEXT_ENTRY.containsMatchIn(it) && opened.sizeOf(it) > INSERT_MAX_TEXT_BYTES }) throw NoteInsertProblem("source-too-big")
+                if (!opened.readOnly) opened.verifyAll()
+            }
         } catch (error: FanoteException) {
             throw NoteInsertProblem(
                 when (error.code) {

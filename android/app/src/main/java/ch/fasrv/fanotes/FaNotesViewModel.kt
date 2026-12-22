@@ -2963,7 +2963,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val stamp = session.undoStamp
-        val bare = try { noteInsert.beforeUndo(stamp, markdown.value, open.value?.payload ?: return) } catch (problem: ch.fasrv.fanotes.desk.NoteInsertProblem) {
+        val bare = try { noteInsert.beforeUndo(stamp, markdown.value, open.value?.payload ?: return, session.document) } catch (problem: ch.fasrv.fanotes.desk.NoteInsertProblem) {
             message.value = problem.message
             return
         }
@@ -2991,8 +2991,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             marks.redo(readPdfMarks(markdown.value))?.let { updateMarkdown(writePdfMarks(markdown.value, it)) }
             return
         }
+        val beforeRedo = session.document
         if (session.redo()) {
-            val joined = try { noteInsert.afterRedo(session.undoStamp, markdown.value, open.value?.payload ?: return) } catch (problem: ch.fasrv.fanotes.desk.NoteInsertProblem) {
+            val joined = try { noteInsert.afterRedo(session.undoStamp, markdown.value, open.value?.payload ?: return, beforeRedo, session.document) } catch (problem: ch.fasrv.fanotes.desk.NoteInsertProblem) {
                 session.undo()
                 message.value = problem.message
                 return
@@ -3056,6 +3057,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         // In this turn, not with the overlays read below: an edit of a box right now must already know the new ones.
         noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(payload.array("textFields"))
         noteLinks.value = ch.fasrv.fanotes.desk.parseNoteLinkMarks(payload)
+        // The study marks too. Their undo steps hold lists of the other sheet: one would take the inserted marks out, or
+        // shift the note's own.
+        studyAnnotations.value = ch.fasrv.fanotes.study.readStudyAnnotations(payload)
+        studyHistory.value = ch.fasrv.fanotes.study.AnnotationHistory()
         rememberTags(note.path, text)
         refreshOverlays()
         noteChanged()

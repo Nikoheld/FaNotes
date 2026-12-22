@@ -13,6 +13,7 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.deepCopy
 import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
+import ch.fasrv.fanotes.study.SPoint
 import ch.fasrv.fanotes.study.StudyAnnotation
 import ch.fasrv.fanotes.study.StudyCallout
 import ch.fasrv.fanotes.study.StudyImage
@@ -26,6 +27,7 @@ import ch.fasrv.fanotes.study.readStudyAnnotations
 import ch.fasrv.fanotes.study.studyAfterSheetGrow
 import ch.fasrv.fanotes.study.writeStudyAnnotations
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -127,15 +129,21 @@ class PlacedNote(
     val boxes: List<JsonValue>,
     val links: List<JsonValue>,
     val annotations: List<StudyAnnotation>,
-    /** Sheet before and after, and the paper put in at its left. */
+    /** Sheet before and after; its origin says how much paper was put in at the left. */
     val from: Sheet,
     val to: Sheet,
-    val padX: Double,
+    /** The note's own boxes, links and study marks as they stood before: an undo puts them back exactly. */
+    val ownBoxes: List<JsonValue.Obj>,
+    val ownLinks: List<JsonValue.Obj>,
+    val ownAnnotations: List<StudyAnnotation>,
     /** Top edge of the inserted part, for scrolling there. */
     val top: Double,
 )
 
-data class Sheet(val width: Double, val height: Double)
+/** A sheet's size and where its text origin lies on it, all in page px. */
+data class Sheet(val width: Double, val height: Double, val originX: Double = 0.0, val originY: Double = 0.0)
+
+fun sheetOf(document: InkDocument) = Sheet(document.sourceWidth, document.sourceHeight, document.originX, document.originY)
 
 // ---- text ----------------------------------------------------------------------------------------------------------
 
@@ -382,9 +390,9 @@ fun insertNote(target: InsertNote, source: InsertNote, textHeight: (String) -> D
         padY = max(0.0, ownBottom + INSERT_GAP - (sourceSpan?.first ?: 0.0))
     }
 
-    val from = Sheet(target.document.sourceWidth, target.document.sourceHeight)
+    val from = sheetOf(target.document)
     val sourceSheet = Sheet(source.document.sourceWidth, source.document.sourceHeight)
-    val to = Sheet(
+    var to = Sheet(
         max(from.width + padTarget, sourceSheet.width + padSource),
         max(from.height, (sourceSpan?.let { it.second + padY + INSERT_TEXT_SLACK } ?: 0.0)).let { if (it == from.height) it else ceil(it) },
     )
@@ -398,6 +406,7 @@ fun insertNote(target: InsertNote, source: InsertNote, textHeight: (String) -> D
     val own = growInkPage(target.document, to.width, to.height, padTarget, 0.0)
     val added = growInkPage(source.document, to.width, to.height, padSource, padY)
     val document = joinInk(own, added, layers, ids)
+    to = to.copy(originX = own.originX, originY = own.originY)
 
     fun retargeted(value: String) = WORKSHEET_MARKER.replace(value) { match -> worksheetIds[match.groupValues[1]]?.let { "<!-- fanotes-worksheet:$it -->" } ?: match.value }
     val inText = worksheetIds(text).toSet()
@@ -440,7 +449,9 @@ fun insertNote(target: InsertNote, source: InsertNote, textHeight: (String) -> D
         annotations = annotations,
         from = from,
         to = to,
-        padX = padTarget,
+        ownBoxes = items(target.payload, "textFields").map { it.deepCopy() as JsonValue.Obj },
+        ownLinks = items(target.payload, "noteLinks").map { it.deepCopy() as JsonValue.Obj },
+        ownAnnotations = ownAnnotations,
         top = if (text.isNotEmpty()) sourceTextTop + padY else (sourceSpan?.first ?: 0.0) + padY,
     )
     val worksheets = sheets.map { sheet ->
@@ -455,7 +466,7 @@ fun insertNote(target: InsertNote, source: InsertNote, textHeight: (String) -> D
         }
         NewWorksheet(id, sheet.id, record)
     }
-    return InsertedNote(placed.textAfter, document, withPlaced(target.payload, placed), worksheets, placed)
+    return InsertedNote(placed.textAfter, document, withPlaced(target.payload, placed, from, to), worksheets, placed)
 }
 
 private fun checkCounts(target: InsertNote, source: InsertNote, own: List<StudyAnnotation>, added: List<StudyAnnotation>, boxes: Int) {
@@ -505,16 +516,111 @@ private fun put(payload: JsonValue.Obj, key: String, values: List<JsonValue>) {
     if (values.isEmpty()) payload.fields.remove(key) else payload.put(key, JsonValue.Arr(values.toMutableList()))
 }
 
-/** [payload] of the note before the insertion, on the grown sheet and with the added boxes, links and marks. */
-private fun withPlaced(payload: JsonValue.Obj, placed: PlacedNote): JsonValue.Obj {
+/** A stored box or link that stays where it is on the paper while its sheet changes from [from] to [to]. */
+private fun carried(item: JsonValue.Obj, from: Sheet, to: Sheet) = moved(item, from, to, to.originX - from.originX, to.originY - from.originY)
+
+/** A study mark that stays where it is on the paper; unlike a grow, the change may also take paper away. */
+private fun carried(mark: StudyAnnotation, from: Sheet, to: Sheet): StudyAnnotation {
+    fun x(value: Double) = ((value * from.width + to.originX - from.originX) / to.width).coerceIn(0.0, 1.0)
+    fun y(value: Double) = ((value * from.height + to.originY - from.originY) / to.height).coerceIn(0.0, 1.0)
+    return when (mark) {
+        is StudyCallout -> mark.copy(ax = x(mark.ax), ay = y(mark.ay), lx = x(mark.lx), ly = y(mark.ly))
+        is StudyStamp -> mark.copy(x = x(mark.x), y = y(mark.y))
+        is StudyLegend -> mark.copy(x = x(mark.x), y = y(mark.y))
+        is StudyImage -> mark.copy(x = x(mark.x), y = y(mark.y), w = (mark.w * from.width / to.width).coerceIn(0.05, 1.0))
+        is StudyStroke -> mark.copy(pts = mark.pts.map { SPoint(x(it.x), y(it.y)) })
+        is StudyMeasure -> mark.copy(pts = mark.pts.map { SPoint(x(it.x), y(it.y)) })
+        is StudyTerms -> mark
+    }
+}
+
+private fun pointsOf(mark: StudyAnnotation): List<SPoint> = when (mark) {
+    is StudyCallout -> listOf(SPoint(mark.ax, mark.ay), SPoint(mark.lx, mark.ly))
+    is StudyStamp -> listOf(SPoint(mark.x, mark.y))
+    is StudyLegend -> listOf(SPoint(mark.x, mark.y))
+    is StudyImage -> listOf(SPoint(mark.x, mark.y), SPoint(mark.x + mark.w, mark.y))
+    is StudyStroke -> mark.pts
+    is StudyMeasure -> mark.pts
+    is StudyTerms -> emptyList()
+}
+
+/** [mark] with what it says and looks like now, at the place [original] has. */
+private fun placedAs(mark: StudyAnnotation, original: StudyAnnotation): StudyAnnotation = when {
+    mark is StudyCallout && original is StudyCallout -> mark.copy(ax = original.ax, ay = original.ay, lx = original.lx, ly = original.ly)
+    mark is StudyStamp && original is StudyStamp -> mark.copy(x = original.x, y = original.y)
+    mark is StudyLegend && original is StudyLegend -> mark.copy(x = original.x, y = original.y)
+    mark is StudyImage && original is StudyImage -> mark.copy(x = original.x, y = original.y, w = original.w)
+    mark is StudyStroke && original is StudyStroke -> mark.copy(pts = original.pts)
+    mark is StudyMeasure && original is StudyMeasure -> mark.copy(pts = original.pts)
+    else -> mark
+}
+
+/** Half a page px: the same place, whatever the rounding of the fractions did. */
+private const val SAME_PLACE = 0.5
+
+/** Each point's place from the text origin, in page px. */
+private fun paperPx(points: List<SPoint>, sheet: Sheet) = points.map { it.x * sheet.width - sheet.originX to it.y * sheet.height - sheet.originY }
+
+private fun samePlaces(a: List<Pair<Double, Double>>, b: List<Pair<Double, Double>>) =
+    a.size == b.size && a.indices.all { abs(a[it].first - b[it].first) <= SAME_PLACE && abs(a[it].second - b[it].second) <= SAME_PLACE }
+
+private fun paperPx(item: JsonValue.Obj, sheet: Sheet) = listOf(
+    (item.double("x") ?: 0.0) * sheet.width - sheet.originX to topOf(item, sheet) - sheet.originY,
+    (item.double("width") ?: 0.0) * sheet.width to 0.0,
+)
+
+private fun offSheet(x: Double, y: Double, sheet: Sheet) = x < -SAME_PLACE || x > sheet.width + SAME_PLACE || y > sheet.height + SAME_PLACE
+
+/**
+ * A box or link of the note that stays, back on the sheet of before. One that was not moved since the insertion gets
+ * exactly its old numbers; one that was moved or added since keeps its place on the paper.
+ */
+private fun home(item: JsonValue.Obj, original: JsonValue.Obj?, placed: PlacedNote, current: Sheet): JsonValue.Obj {
+    if (original != null) {
+        val written = carried(original, placed.from, placed.to)
+        // As the insertion wrote it (the sheet grew without moving it), or on the same paper px (it grew and moved it).
+        val unmoved = listOf("x", "y", "width").all { item.double(it) == written.double(it) } || samePlaces(paperPx(item, current), paperPx(original, placed.from))
+        if (unmoved) {
+            val next = item.deepCopy() as JsonValue.Obj
+            for (key in listOf("x", "y", "width", "aspect")) original.fields[key]?.let { next.put(key, it) } ?: next.fields.remove(key)
+            return next
+        }
+    }
+    val x = (item.double("x") ?: 0.0) * current.width - current.originX + placed.from.originX
+    // Put down since on the room the insertion made: the old sheet has no place for it.
+    if (offSheet(x, topOf(item, current) - current.originY + placed.from.originY, placed.from)) throw NoteInsertProblem("undo-changed")
+    return carried(item, current, placed.from)
+}
+
+private fun home(mark: StudyAnnotation, original: StudyAnnotation?, placed: PlacedNote, current: Sheet): StudyAnnotation {
+    if (original != null) {
+        val unmoved = pointsOf(mark) == pointsOf(carried(original, placed.from, placed.to)) || samePlaces(paperPx(pointsOf(mark), current), paperPx(pointsOf(original), placed.from))
+        if (unmoved) return placedAs(mark, original)
+    }
+    val anchors = if (mark is StudyImage) pointsOf(mark).take(1) else pointsOf(mark)
+    if (paperPx(anchors, current).any { offSheet(it.first + placed.from.originX, it.second + placed.from.originY, placed.from) }) throw NoteInsertProblem("undo-changed")
+    return carried(mark, current, placed.from)
+}
+
+/**
+ * [payload] with the note's own boxes, links and marks carried from the sheet [current] to [target], and the inserted
+ * ones added from the sheet they were planned on.
+ */
+private fun withPlaced(payload: JsonValue.Obj, placed: PlacedNote, current: Sheet, target: Sheet, again: Long? = null): JsonValue.Obj {
     val next = payload.deepCopy() as JsonValue.Obj
-    put(next, "textFields", items(next, "textFields").map { moved(it, placed.from, placed.to, placed.padX, 0.0) } + placed.boxes.map { it.deepCopy() })
-    put(next, "noteLinks", items(next, "noteLinks").map { moved(it, placed.from, placed.to, placed.padX, 0.0) } + placed.links.map { it.deepCopy() })
+    val boxes = placed.boxes.filterIsInstance<JsonValue.Obj>().map { box ->
+        carried(box, placed.to, target).also { added ->
+            // A redo is newer than the delete its undo recorded, here and on every other device.
+            again?.let { added.put("updatedAt", jsonNumber(it.toDouble())) }
+        }
+    }
+    put(next, "textFields", items(next, "textFields").map { carried(it, current, target) } + boxes)
+    put(next, "noteLinks", items(next, "noteLinks").map { carried(it, current, target) } + placed.links.filterIsInstance<JsonValue.Obj>().map { carried(it, placed.to, target) })
     if (placed.boxIds.isNotEmpty()) next.array("textFieldTombstones")?.items?.let { stones -> put(next, "textFieldTombstones", stones.filter { (it as? JsonValue.Obj)?.string("id") !in placed.boxIds }) }
-    val own = studyAfterSheetGrow(readStudyAnnotations(next), placed.from.width, placed.from.height, placed.to.width, placed.to.height, placed.padX, 0.0)
+    val own = readStudyAnnotations(next).map { carried(it, current, target) }
     if (own.isEmpty() && placed.annotations.isEmpty() && placed.termsAdded.isEmpty()) return next
     val terms = own.filterIsInstance<StudyTerms>().flatMap { it.list } + placed.termsAdded
-    val all = own.filter { it !is StudyTerms } + placed.annotations + if (terms.isEmpty()) emptyList() else listOf(StudyTerms(terms.distinct()))
+    val all = own.filter { it !is StudyTerms } + placed.annotations.map { carried(it, placed.to, target) } + if (terms.isEmpty()) emptyList() else listOf(StudyTerms(terms.distinct()))
     return writeStudyAnnotations(next, all)
 }
 
@@ -550,32 +656,44 @@ private fun placedTextEdited(payload: JsonValue.Obj, placed: PlacedNote): Boolea
         readStudyAnnotations(payload).any { it is StudyCallout && it.id in callouts && callouts[it.id].plain() != it.text.plain() }
 }
 
-/** Text and payload of the note after the insertion is undone (the ink goes back with its own undo step). */
-fun withoutInsertedNote(text: String, payload: JsonValue.Obj, placed: PlacedNote): Pair<String, JsonValue.Obj> {
+/**
+ * Text and payload of the note after the insertion is undone (the ink goes back with its own undo step). [current] is
+ * the sheet the note's objects are on now: it may have grown since the insertion.
+ */
+fun withoutInsertedNote(text: String, payload: JsonValue.Obj, placed: PlacedNote, current: Sheet = placed.to, now: Long = System.currentTimeMillis()): Pair<String, JsonValue.Obj> {
     if (placedTextEdited(payload, placed)) throw NoteInsertProblem("undo-changed")
     val markdown = textWithout(text, placed)
     val next = payload.deepCopy() as JsonValue.Obj
-    fun back(key: String, added: Set<String>) = items(next, key).filter { it.string("id") !in added }.map { item ->
-        // Put down since on the room the insertion made: the old sheet has no place for it.
-        if (topOf(item, placed.to) > placed.from.height || (item.double("x") ?: 0.0) * placed.to.width < placed.padX - 0.5) throw NoteInsertProblem("undo-changed")
-        moved(item, placed.to, placed.from, -placed.padX, 0.0)
+    val gone = items(next, "textFields").filter { it.string("id") in placed.boxIds }
+    fun back(key: String, added: Set<String>, own: List<JsonValue.Obj>) {
+        val originals = own.associateBy { it.string("id") }
+        put(next, key, items(next, key).filter { it.string("id") !in added }.map { home(it, originals[it.string("id")], placed, current) })
     }
-    put(next, "textFields", back("textFields", placed.boxIds))
-    put(next, "noteLinks", back("noteLinks", placed.linkIds))
+    back("textFields", placed.boxIds, placed.ownBoxes)
+    back("noteLinks", placed.linkIds, placed.ownLinks)
+    if (gone.isNotEmpty()) {
+        // As on the desktop: a window or device that still has a removed box does not bring it back.
+        val removed = gone.map { NoteTextFieldTombstone(it.string("id").orEmpty(), max(now, (it.double("updatedAt") ?: 0.0).toLong() + 1)) }
+        val stones = removed + parseNoteTextFieldTombstones(next.array("textFieldTombstones")).filter { stone -> removed.none { it.id == stone.id } }
+        next.put("textFieldTombstones", noteTextFieldTombstonesJson(stones.take(NOTE_TEXT_FIELD_TOMBSTONE_LIMIT)))
+    }
     val annotations = readStudyAnnotations(next)
     if (annotations.isEmpty()) return markdown to next
+    val originals = placed.ownAnnotations.filter { it !is StudyTerms }.associateBy { it.id }
     val kept = annotations.filter { it.id !in placed.annotationIds }.mapNotNull { item ->
-        if (item !is StudyTerms) item else item.list.filter { it !in placed.termsAdded }.let { if (it.isEmpty()) null else StudyTerms(it) }
+        if (item !is StudyTerms) home(item, originals[item.id], placed, current)
+        else item.list.filter { it !in placed.termsAdded }.let { if (it.isEmpty()) null else StudyTerms(it) }
     }
-    val marks = kept.filter { it !is StudyTerms }
-    if (marks.any { mark -> annotationYs(mark).any { it * placed.to.height > placed.from.height } } || (marks.isNotEmpty() && placed.padX > 0.0)) throw NoteInsertProblem("undo-changed")
-    return markdown to writeStudyAnnotations(next, studyAfterSheetGrow(kept, placed.to.width, placed.to.height, placed.from.width, placed.from.height, 0.0, 0.0))
+    return markdown to writeStudyAnnotations(next, kept)
 }
 
-/** Text and payload after a redo; refused when the note's text is no longer the one the part was planned below. */
-fun withInsertedNoteAgain(text: String, payload: JsonValue.Obj, placed: PlacedNote): Pair<String, JsonValue.Obj> {
+/**
+ * Text and payload after a redo; refused when the note's text is no longer the one the part was planned below. The
+ * note's objects are on the sheet [current]; the ink's redo brought back the sheet [target].
+ */
+fun withInsertedNoteAgain(text: String, payload: JsonValue.Obj, placed: PlacedNote, current: Sheet = placed.from, target: Sheet = placed.to, now: Long = System.currentTimeMillis()): Pair<String, JsonValue.Obj> {
     if (text.trimEnd() != placed.textBefore.trimEnd()) throw NoteInsertProblem("redo-changed")
-    return placed.textAfter to withPlaced(payload, placed)
+    return placed.textAfter to withPlaced(payload, placed, current, target, now)
 }
 
 /** The insertions of the open note, each tied to its ink undo step (like [SectionTextBoxHistory]). One per loaded note. */
