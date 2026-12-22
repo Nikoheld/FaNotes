@@ -25,6 +25,8 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.schulnetz.*
 import java.io.File
 import okhttp3.Interceptor
@@ -91,6 +93,31 @@ class GradeHistoryKeptClientTest {
         assertEquals(listOf("GET /grade-history", "DELETE /grade-history"), seen)
     }
 
+    @Test fun linkingSaysThatThisPhoneHidesAndAnUploadSaysWhichSchool() {
+        val bodies = mutableListOf<String>()
+        val schools = mutableListOf<String?>()
+        val fake = Interceptor { chain ->
+            val request = chain.request()
+            bodies += okio.Buffer().also { request.body?.writeTo(it) }.readUtf8()
+            schools += request.header("X-Kanti-School")
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("x").body("{}".toResponseBody("application/json".toMediaType())).build()
+        }
+        val client = SchulnetzClient(OkHttpClient.Builder().addInterceptor(fake).build()).apply { onMainThread = { false } }
+        val school = "https://www.schulnetz-ag.ch/aksa"
+        client.linkWeb(account, school, "d", "ua", mapOf("h" to "v"), "K", hideGrades = true)
+        client.link(account, school, "d", SchulnetzTokens("a", "r", 600, null), "K", hideGrades = true)
+        client.linkDevice(account, school, "d", "K", hideGrades = true)
+        client.adopt(account, "g", "t", hideGrades = true)
+        assertTrue(bodies.all { parseJson(it) is JsonValue.Obj && it.contains("\"guessGrades\":true") })
+        bodies.clear()
+        client.linkWeb(account, school, "d", "ua", mapOf("h" to "v"), "K", hideGrades = false)
+        client.adopt(account, "g", "t", hideGrades = false)
+        assertTrue(bodies.none { it.contains("guessGrades") })
+        schools.clear()
+        client.uploadSnapshot(account, SchulnetzSnapshot(), school)
+        assertEquals(listOf<String?>(school), schools)
+    }
+
     @Test fun anOlderServerHasNoneToShow() {
         assertEquals(emptyList<GradeTrack>(), client(404, """{"error":"x"}""").keptGrades(account))
     }
@@ -111,6 +138,10 @@ class GradeHistoryKeptShotTest {
     @Before fun language() {
         AppLanguage.install(app)
         AppLanguage.choose("de")
+        // Disconnecting re-plans background delivery (WorkManager), as on a phone.
+        if (!androidx.work.WorkManager.isInitialized()) {
+            androidx.work.WorkManager.initialize(app, androidx.work.Configuration.Builder().setExecutor(java.util.concurrent.Executors.newSingleThreadExecutor()).build())
+        }
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
@@ -180,18 +211,24 @@ class GradeHistoryKeptShotTest {
     private fun unlinks() = synchronized(requests) { requests.filter { it.startsWith("DELETE /link") } }
     private fun prefs() = app.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
 
+    private val bodies = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val uploadSchools = java.util.Collections.synchronizedList(mutableListOf<String?>())
+
     /** A current server that records every request; [mode] is how the account's school is linked there. */
-    private fun server(mode: String = "web"): SchulnetzClient {
+    private fun server(mode: String = "web", upload: Int = 200): SchulnetzClient {
         val fake = Interceptor { chain ->
             val url = chain.request().url
             val path = url.encodedPath.substringAfterLast("/schulnetz")
             requests += chain.request().method + " " + path + url.encodedQuery?.let { "?$it" }.orEmpty()
+            if (chain.request().method == "PUT") bodies[path] = okio.Buffer().also { chain.request().body?.writeTo(it) }.readUtf8()
+            if (path == "/snapshot" && chain.request().method == "PUT") uploadSchools += chain.request().header("X-Kanti-School")
             val body = when (path) {
                 "/status" -> """{"linked":true,"keepsGradeHistory":true,"mode":"$mode"}"""
                 "/web-sessions" -> """{"sessions":[]}"""
                 else -> "{}"
             }
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("x")
+            val code = if (path == "/snapshot" && chain.request().method == "PUT") upload else 200
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("x")
                 .body(body.toResponseBody("application/json".toMediaType())).build()
         }
         return SchulnetzClient(OkHttpClient.Builder().addInterceptor(fake).build()).apply { onMainThread = { false } }
@@ -268,11 +305,11 @@ class GradeHistoryKeptShotTest {
     }
 
     /** A TAM connection in the account's slot, shared with a browser. */
-    private fun tamShare(mode: String): Pair<CompanionModel, String> {
+    private fun tamShare(mode: String, upload: Int = 200): Pair<CompanionModel, String> {
         val (planned, connection) = ConnectionRegistry().add(SchoolProvider.TAM, "", "https://intranet.tam.ch/bmz", "c".repeat(24), "2026-11-01T08:00:00Z")
         prefs().edit().putString("school-connections", planned.listed(connection).toJson())
             .putBoolean("tam-device-linked", true).commit()
-        val model = model(client = server(mode))
+        val model = model(client = server(mode, upload))
         model.graph.accountAuthOverride = account
         return model to connection.id
     }
@@ -288,6 +325,50 @@ class GradeHistoryKeptShotTest {
         val (model, id) = tamShare("web")
         kotlinx.coroutines.runBlocking { model.graph.revokeWebBrowser(id, "browser-1") }
         assertEquals(emptyList<String>(), unlinks())
+    }
+
+    @Test fun removingATamConnectionNeverEndsASchulnetzLink() {
+        val (model, id) = tamShare("web")
+        kotlinx.coroutines.runBlocking { model.graph.removeConnection(id, UnlinkHistory.EARLIER) }
+        assertEquals(emptyList<String>(), unlinks())
+    }
+
+    @Test fun removingASharedTamConnectionEndsTheShare() {
+        val (model, id) = tamShare("device")
+        kotlinx.coroutines.runBlocking { model.graph.removeConnection(id, UnlinkHistory.EARLIER) }
+        assertEquals(listOf("DELETE /link?history=earlier"), unlinks())
+    }
+
+    @Test fun everyDisconnectLeavesTheAlertSettingsToBeSentAgain() {
+        val model = model()
+        prefs().edit().remove("notify-settings-pending").commit()
+        model.graph.disconnectSchool()
+        assertTrue(prefs().getBoolean("notify-settings-pending", false))
+    }
+
+    @Test fun sharingSaysThatThisPhoneHidesAndWhichSchoolWasRead() {
+        val (model, _) = tamShare("device")
+        model.graph.setNotifySettings(model.graph.notifySettings().copy(guessGrades = true))
+        model.graph.current().snapshot.value = SchulnetzSnapshot(fetchedAt = "2026-11-01T08:00:00Z")
+        kotlinx.coroutines.runBlocking { model.graph.current().joinWebPairing("ABCDEFGH", true) }
+        assertTrue(bodies.getValue("/link").contains("\"guessGrades\":true"))
+        assertEquals(listOf<String?>(model.graph.baseUrl()), uploadSchools)
+    }
+
+    @Test fun aPhoneOnAnotherSchoolThanTheAccountNeitherUploadsNorInsists() {
+        val (model, _) = tamShare("device")
+        val session = model.graph.current()
+        val read = SchulnetzSnapshot(fetchedAt = "2026-11-01T08:00:00Z")
+        assertFalse(session.uploadShared(account, read, SchulnetzLinkState(linked = true, baseUrl = "https://www.schulnetz-ag.ch/aksb")))
+        assertEquals(emptyList<String?>(), uploadSchools)
+        assertTrue(session.uploadShared(account, read, SchulnetzLinkState(linked = true, baseUrl = model.graph.baseUrl().uppercase().replace("HTTPS", "https") + "/")))
+        assertEquals(1, uploadSchools.size)
+    }
+
+    @Test fun aRefusedUploadOfAnotherSchoolCountsTheSame() {
+        val (model, _) = tamShare("device", upload = 409)
+        val remote = SchulnetzLinkState(linked = true, baseUrl = model.graph.baseUrl())
+        assertFalse(model.graph.current().uploadShared(account, SchulnetzSnapshot(fetchedAt = "2026-11-01T08:00:00Z"), remote))
     }
 
     @Test fun aTamDisconnectAddsNoHistoryAndKeepsWhatIsThere() {

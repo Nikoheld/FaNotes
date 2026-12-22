@@ -55,6 +55,7 @@ import ch.fasrv.fanotes.schulnetz.WebPairInfo
 import ch.fasrv.fanotes.schulnetz.WebPairOffer
 import ch.fasrv.fanotes.schulnetz.mergeReveals
 import ch.fasrv.fanotes.schulnetz.gradeTargetId
+import ch.fasrv.fanotes.schulnetz.sameSchool
 import ch.fasrv.fanotes.schulnetz.settingsSyncAction
 import ch.fasrv.fanotes.schulnetz.connectionRouteKey
 import ch.fasrv.fanotes.schulnetz.defaultConnectionLabel
@@ -1793,6 +1794,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
         /** Disconnects this connection on the server, telling it first what this phone hides and has revealed. */
         internal fun unlinkOnServer(auth: SchoolAuth, history: UnlinkHistory) {
+            // A TAM connection only ever ends its own share: another device may have linked a Schulnetz school to the account since.
+            if (connection.provider == SchoolProvider.TAM && !serverHasShare(auth)) return
             val hides = notifySettings().guessGrades
             if (!auth.guest && hides && history == UnlinkHistory.KEEP) {
                 val revealed = prefs.getStringSet(REVEALED_PENDING_PREF, emptySet()).orEmpty().toSet()
@@ -1893,7 +1896,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 }
                 SettingsSync.NONE -> Unit
             }
-            if (notifySettings().guessGrades) syncReveals(auth)
+            // Revealed ids name no school: they are only exchanged with a server linked to this phone's.
+            if (notifySettings().guessGrades && !onOtherSchool(remote)) syncReveals(auth)
         }
 
         /** Hidden grades: what the browser revealed is revealed here, what this phone hides the server learns. */
@@ -1945,9 +1949,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (connection.provider == SchoolProvider.TAM && prefs.getBoolean(TAM_DEVICE_LINK_PREF, false)) {
                 val left = runCatching { client.webSessions(auth) }.getOrNull()
                 if (left != null && left.isEmpty()) {
-                    // Only ever a device link: another device may have connected a Schulnetz school to the account since.
-                    val remote = runCatching { client.status(auth) }.onFailure { schulnetzLog.error(it) }.getOrNull()
-                    if (remote != null && remote.linked && remote.mode == "device") endTamShare(auth)
+                    if (serverHasShare(auth)) endTamShare(auth)
                 }
             }
         }
@@ -1959,13 +1961,35 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         internal suspend fun joinWebPairing(code: String, finish: Boolean) = withContext(Dispatchers.IO) {
             val auth = schoolAuth()
             if (connection.provider == SchoolProvider.TAM) {
-                client.linkDevice(auth, baseUrl(), deviceId(), connection.label)
+                client.linkDevice(auth, baseUrl(), deviceId(), connection.label, notifySettings().guessGrades)
                 prefs.edit().putBoolean(TAM_DEVICE_LINK_PREF, true).putLong(TAM_DEVICE_LINK_AT_PREF, System.currentTimeMillis()).commit()
                 pushNotifySettings(auth, notifySettings())
                 val current = snapshot.value
-                if (current.fetchedAt.isNotBlank() && !current.isDemo()) runCatching { client.uploadSnapshot(auth, current) }.onFailure { schulnetzLog.error(it) }
+                if (current.fetchedAt.isNotBlank() && !current.isDemo()) uploadShared(auth, current, SchulnetzLinkState(linked = true, baseUrl = baseUrl()))
             }
             client.webPair(auth, code, connection.id, connection.label, connection.provider, finish, unrevealedGradeIds())
+        }
+
+        /** True when the server's link is a device link, the kind a TAM share has. */
+        private fun serverHasShare(auth: SchoolAuth): Boolean =
+            runCatching { client.status(auth) }.onFailure { schulnetzLog.error(it) }.getOrNull()?.let { it.linked && it.mode == "device" } == true
+
+        /** The account's school on the server is not this phone's: another phone switched it. */
+        private fun onOtherSchool(remote: SchulnetzLinkState): Boolean = remote.reachable && remote.linked && !sameSchool(remote.baseUrl, baseUrl())
+
+        /**
+         * Uploads a read of this phone's school. False when the account is linked to another one: the phone then neither
+         * writes into it nor switches it back (no relink, no sign-in prompt).
+         */
+        internal fun uploadShared(auth: SchoolAuth, read: SchulnetzSnapshot, remote: SchulnetzLinkState): Boolean {
+            var other = onOtherSchool(remote)
+            if (!other) {
+                runCatching { client.uploadSnapshot(auth, read, baseUrl()) }.onFailure {
+                    if ((it as? SchulnetzHttpException)?.status == 409) other = true else schulnetzLog.error(it)
+                }
+            }
+            if (other) schulnetzLog.info("snapshot upload skipped reason=other-school")
+            return !other
         }
 
         /**
@@ -1974,7 +1998,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
          */
         private fun endTamShare(auth: SchoolAuth): Boolean =
             runCatching { client.unlink(auth, UnlinkHistory.EARLIER) }.onFailure { schulnetzLog.error(it) }.onSuccess {
-                prefs.edit().remove(TAM_DEVICE_LINK_PREF).remove(TAM_DEVICE_LINK_AT_PREF).apply()
+                prefs.edit().remove(TAM_DEVICE_LINK_PREF).remove(TAM_DEVICE_LINK_AT_PREF).putBoolean(SETTINGS_DIRTY_PREF, true).apply()
             }.isSuccess
 
         /**
@@ -1988,7 +2012,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (!remote.reachable) return
             if (!remote.linked || remote.mode != "device") {
                 // The server no longer keeps this connection for a browser.
-                prefs.edit().remove(TAM_DEVICE_LINK_PREF).remove(TAM_DEVICE_LINK_AT_PREF).apply()
+                prefs.edit().remove(TAM_DEVICE_LINK_PREF).remove(TAM_DEVICE_LINK_AT_PREF).putBoolean(SETTINGS_DIRTY_PREF, true).apply()
                 return
             }
             val linkedAt = prefs.getLong(TAM_DEVICE_LINK_AT_PREF, 0L)
@@ -1996,7 +2020,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 if (endTamShare(auth)) schulnetzLog.info("tam share ended reason=no-browser")
                 return
             }
-            runCatching { client.uploadSnapshot(auth, snapshot.value) }.onFailure { schulnetzLog.error(it) }
+            uploadShared(auth, snapshot.value, remote)
             syncShared(auth, remote)
         }
 
@@ -2077,7 +2101,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 }
             }
             if (statusOk) {
-                prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, remote.linked && remote.needsReauth).putString(SERVER_LAST_ERROR_PREF, remote.lastError)
+                prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, remote.linked && remote.needsReauth && !onOtherSchool(remote)).putString(SERVER_LAST_ERROR_PREF, remote.lastError)
                     .putBoolean(KEEPS_HISTORY_PREF, remote.keepsGradeHistory).apply()
             }
             link.value = remote.copy(needsReauth = false)
@@ -2089,12 +2113,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 if (scraped != null) {
                     link.value = link.value.copy(needsReauth = false, lastError = "")
                     publishSnapshot(previous, scraped, notifySettings())
-                    runCatching { client.uploadSnapshot(session, scraped) }
-                        .onFailure { schulnetzLog.error(it) }
+                    val shared = uploadShared(session, scraped, remote)
                     // The phone reads fine: a server that lost its own sign-in gets the phone's cookies,
                     // and so does every server after the phone signed in again by itself.
                     val serverSignedOut = remote.linked && remote.needsReauth
-                    if (serverRelinkDue(ownReadOk = true, freshSignIn = freshSignIn, serverNeedsReauth = serverSignedOut, lastRelinkAt = prefs.getLong(RELINK_AT, 0L), now = System.currentTimeMillis())) {
+                    if (shared && serverRelinkDue(ownReadOk = true, freshSignIn = freshSignIn, serverNeedsReauth = serverSignedOut, lastRelinkAt = prefs.getLong(RELINK_AT, 0L), now = System.currentTimeMillis())) {
                         relinkServer(session, if (freshSignIn) "silent-sign-in" else "server-signed-out")
                     }
                 } else if (remote.linked && !link.value.needsReauth) {
@@ -2645,9 +2668,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
          * does, so the server's own grade checks run again. Our server only; nothing is sent to Schulnetz.
          */
         private fun relinkServer(auth: SchoolAuth, reason: String) {
-            if (connection.provider != SchoolProvider.SCHULNETZ || !hasMicrosoftCookies(slot)) return
+            // Never by itself away from a school another phone linked: the two would switch it back and forth.
+            if (connection.provider != SchoolProvider.SCHULNETZ || !hasMicrosoftCookies(slot) || onOtherSchool(link.value)) return
             prefs.edit().putLong(RELINK_AT, System.currentTimeMillis()).apply()
-            runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+") }
+            runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+", notifySettings().guessGrades) }
                 .onSuccess { linked ->
                     link.value = linked.copy(needsReauth = false)
                     prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, false).apply()
@@ -2705,7 +2729,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                                 val auth = if (connection.provider == SchoolProvider.SCHULNETZ) runCatching { schoolAuth() }.getOrNull() else null
                                 if (auth != null) {
                                     prefs.edit().putLong(RELINK_AT, System.currentTimeMillis()).apply()
-                                    runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+") }
+                                    runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+", notifySettings().guessGrades) }
                                         .onSuccess {
                                             link.value = it
                                             prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, it.linked && it.needsReauth).apply()
@@ -3357,7 +3381,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (readGuestFile() == null) return
             guestLock.withLock {
                 val guest = readGuestFile() ?: return@withLock
-                runCatching { withContext(Dispatchers.IO) { client.adopt(SchoolAuth(session.accountId, session.token, false), guest.accountId, guest.token) } }
+                runCatching { withContext(Dispatchers.IO) { client.adopt(SchoolAuth(session.accountId, session.token, false), guest.accountId, guest.token, notifySettings().guessGrades) } }
                     .onSuccess { revision ->
                         deleteGuestFile()
                         rememberRevision(revision)
@@ -3439,7 +3463,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
         fun disconnectSchool() {
             if (tamPasswordSaved()) forgetTamPassword("disconnect")
-            prefs.edit().putBoolean("school-disconnected", true).remove("web-session").remove("push-topic").remove("push-server").remove("school-linked").remove(AGENDA_PENDING_PREF).apply()
+            // The server drops the alert settings with the link: they are sent again with the next one.
+            prefs.edit().putBoolean(SETTINGS_DIRTY_PREF, true).putBoolean("school-disconnected", true).remove("web-session").remove("push-topic").remove("push-server").remove("school-linked").remove(AGENDA_PENDING_PREF).apply()
             signedOut = true
             clearLocalLink()
             CompanionAlerts.retireLegacyPush(context)

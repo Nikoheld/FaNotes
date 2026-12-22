@@ -325,28 +325,32 @@ class SchulnetzClient(
         )
     }
 
-    fun linkWeb(session: SchoolAuth, baseUrl: String, deviceId: String, userAgent: String, ssoCookies: Map<String, String>, displayName: String): SchulnetzLinkState {
+    fun linkWeb(session: SchoolAuth, baseUrl: String, deviceId: String, userAgent: String, ssoCookies: Map<String, String>, displayName: String, hideGrades: Boolean): SchulnetzLinkState {
         val cookies = ssoCookies.entries.joinToString(",") { (host, value) -> "${escapeJson(host)}:${escapeJson(value)}" }
         val payload = buildString {
             append("{\"mode\":\"web\",\"baseUrl\":").append(escapeJson(baseUrl))
             append(",\"deviceId\":").append(escapeJson(deviceId))
             append(",\"userAgent\":").append(escapeJson(userAgent))
             append(",\"displayName\":").append(escapeJson(displayName))
-            append(",\"ssoCookies\":{").append(cookies).append("}}")
+            append(",\"ssoCookies\":{").append(cookies).append('}')
+            // This phone hides new marks: the server hides them from the first moment of the link.
+            if (hideGrades) append(",\"guessGrades\":true")
+            append('}')
         }
         val (code, body) = fanotes("PUT", "/link", session, payload)
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return parseStatus(body)
     }
 
-    fun uploadSnapshot(session: SchoolAuth, snapshot: SchulnetzSnapshot) {
+    /** [school]: the address the read came from. The server refuses it (409) when the account is linked to another. */
+    fun uploadSnapshot(session: SchoolAuth, snapshot: SchulnetzSnapshot, school: String) {
         // The grade history stays on the phone; the server keeps its own.
         val json = snapshot.toNormalizedJson(withHistory = false)
         // A semester of lessons is several hundred KB of JSON, too big for a plain upload; gzip keeps
         // it small. A server without gzip support answers 400/413/415, then the plain body is sent.
-        var (code, body) = fanotes("PUT", "/snapshot", session, json, gzip = true)
+        var (code, body) = fanotes("PUT", "/snapshot", session, json, gzip = true, school = school)
         if (code == 400 || code == 413 || code == 415) {
-            val plain = fanotes("PUT", "/snapshot", session, json)
+            val plain = fanotes("PUT", "/snapshot", session, json, school = school)
             code = plain.first
             body = plain.second
         }
@@ -1154,7 +1158,7 @@ class SchulnetzClient(
         else -> snapshot
     }
 
-    fun link(session: SchoolAuth, baseUrl: String, deviceId: String, tokens: SchulnetzTokens, displayName: String): SchulnetzLinkState {
+    fun link(session: SchoolAuth, baseUrl: String, deviceId: String, tokens: SchulnetzTokens, displayName: String, hideGrades: Boolean): SchulnetzLinkState {
         val payload = buildString {
             append("{\"baseUrl\":").append(escapeJson(baseUrl))
             append(",\"deviceId\":").append(escapeJson(deviceId))
@@ -1162,6 +1166,7 @@ class SchulnetzClient(
             append(",\"accessToken\":").append(escapeJson(tokens.accessToken))
             append(",\"expiresIn\":").append(tokens.expiresInSeconds ?: 600)
             append(",\"displayName\":").append(escapeJson(displayName))
+            if (hideGrades) append(",\"guessGrades\":true")
             append('}')
         }
         val (code, body) = fanotes("PUT", "/link", session, payload)
@@ -1265,8 +1270,8 @@ class SchulnetzClient(
         ch.fasrv.fanotes.commute.parseTripDetail(commuteGet(session, ch.fasrv.fanotes.commute.tripDetailPath(routeId, tripId, plannedDeparture, back)))
 
     /** Links a connection the phone reads itself (TAM): no school secret, the server never polls it. */
-    fun linkDevice(session: SchoolAuth, baseUrl: String, deviceId: String, displayName: String): SchulnetzLinkState {
-        val (code, body) = fanotes("PUT", "/link", session, deviceLinkBody(baseUrl, deviceId, displayName))
+    fun linkDevice(session: SchoolAuth, baseUrl: String, deviceId: String, displayName: String, hideGrades: Boolean): SchulnetzLinkState {
+        val (code, body) = fanotes("PUT", "/link", session, deviceLinkBody(baseUrl, deviceId, displayName, hideGrades))
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return parseStatus(body)
     }
@@ -1447,8 +1452,9 @@ class SchulnetzClient(
         return SchoolAuth(accountId, token, guest = true)
     }
 
-    fun adopt(session: SchoolAuth, guestId: String, guestToken: String): Long {
-        val (code, body) = fanotes("POST", "/adopt", session, "{\"guestAccountId\":${escapeJson(guestId)},\"guestToken\":${escapeJson(guestToken)}}")
+    fun adopt(session: SchoolAuth, guestId: String, guestToken: String, hideGrades: Boolean): Long {
+        val hide = if (hideGrades) ",\"guessGrades\":true" else ""
+        val (code, body) = fanotes("POST", "/adopt", session, "{\"guestAccountId\":${escapeJson(guestId)},\"guestToken\":${escapeJson(guestToken)}$hide}")
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return (parseJson(body) as? JsonValue.Obj)?.double("revision")?.toLong() ?: 0L
     }
@@ -1492,7 +1498,7 @@ class SchulnetzClient(
         return tokens
     }
 
-    private fun fanotes(method: String, path: String, session: SchoolAuth, json: String?, client: OkHttpClient = http, gzip: Boolean = false): Pair<Int, String> =
+    private fun fanotes(method: String, path: String, session: SchoolAuth, json: String?, client: OkHttpClient = http, gzip: Boolean = false, school: String = ""): Pair<Int, String> =
         call(
             method,
             "$SYNC_ORIGIN$SCHULNETZ_API_PATH$path",
@@ -1508,7 +1514,8 @@ class SchulnetzClient(
                 "X-Kanti-Absences" to ch.fasrv.fanotes.schulnetz.ABSENCE_PARSER_VERSION.toString(),
                 // This app shows the grade version history; older apps never see it.
                 "X-Kanti-Grades" to "history",
-            ),
+            // A header holds visible ASCII only; an address with anything else is left out.
+            ) + if (school.isNotEmpty() && school.all { it in '!'..'~' }) mapOf("X-Kanti-School" to school) else emptyMap(),
             json,
             client,
             gzip,
