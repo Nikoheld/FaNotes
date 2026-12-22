@@ -202,7 +202,7 @@ globalThis.localStorage ??= { getItem: (key) => storage.get(key) ?? null, setIte
 const moves = existsSync(path.join(appRoot, 'src', 'lib', 'sync', 'shareMoves.ts')) ? await vite.ssrLoadModule('/src/lib/sync/shareMoves.ts') : null
 const { PublicShareLive } = await vite.ssrLoadModule('/src/lib/collab/publicShareLive.ts')
 const { readSharedNotePage } = await vite.ssrLoadModule('/src/lib/collab/sharedNotePage.ts')
-const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
+const { SyncApi, SyncApiError } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { UserShareManager } = await vite.ssrLoadModule('/src/lib/sync/userShares.ts')
 const plainFetch = globalThis.fetch
@@ -3070,6 +3070,105 @@ try {
         await sync(id)
         ok('person, started offline, a loose note deleted and undone: the share goes on', (await got(id)).includes('Ribosom') && !problem(id), problem(id))
       } else ok(`person, started offline, a loose note ${way} and a new one of its name: nothing of it is sent, the share says so`, isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
+      end()
+    }
+  })
+
+  await scene('person, live session', async () => {
+    const [OWN, OTHER] = ['2026-03-01T08:00:00.000Z', '2026-05-01T08:00:00.000Z']
+    const seen = (note) => note?.ytext.toString() ?? ''
+    const benPath = (ben, id) => `${ben.shares.getState().shares.find((item) => item.id === id).localRoot}/X.md`
+    const look = async (ben, id) => { const { note } = await ben.shares.openLive(benPath(ben, id), () => SHARED); await sleep(300); const text = seen(note); await note?.close(); return text }
+
+    { // Replaced while the server is asked for the room: the editor has the other note by then.
+      const { anna, ben, give, end } = await pair()
+      await anna.vault.create('Bio/X.fanote', SHARED, OWN)
+      const id = await give('Bio/X.md', 'Bio/X.fanote')
+      let text = SHARED
+      const { api } = anna.shares
+      const liveRoom = api.liveRoom.bind(api)
+      api.liveRoom = async (...args) => { const answer = await liveRoom(...args); if (text === SHARED) { text = SECRET; await fsp.rm(anna.vault.abs('Bio/X.fanote')); await anna.vault.create('Bio/X.fanote', SECRET, OTHER) } return answer }
+      const joined = await anna.shares.openLive('Bio/X.md', () => text)
+      ok('person, replaced while it is being joined: no session, nothing of it is in the room', !joined.note && isSafe(await look(ben, id)), joined.reason)
+      await joined.note?.close()
+      end()
+    }
+
+    { // The new note of that name is shared with somebody else: the first friend's room is not that note's.
+      const { anna, ben, give, end } = await pair()
+      const carol = await person(`carol${people}`)
+      await anna.vault.create('Bio/X.fanote', SHARED, OWN)
+      const id = await give('Bio/X.md', 'Bio/X.fanote')
+      await fsp.rm(anna.vault.abs('Bio/X.fanote'))
+      await anna.vault.create('Bio/X.fanote', SECRET, OTHER)
+      anna.tree = await anna.vault.tree()
+      const second = await anna.shares.share({ path: 'Bio/X.md', kind: 'note', username: `carol${people}`, permission: 'edit', archivePath: 'Bio/X.fanote' })
+      await until(() => carol.shares.getState().pending.some((item) => item.id === second))
+      await carol.shares.respond(second, true)
+      await until(() => anna.shares.getState().shares.find((item) => item.id === second)?.status === 'accepted')
+      // Before the first share was looked at again.
+      const views = [...anna.shares.opened.values()]
+      anna.shares.standing.clear()
+      for (const { view } of views) view.problem = null
+      anna.shares.opened = new Map([...anna.shares.opened].sort(([key]) => (key === second ? -1 : 1)))
+      const joined = await anna.shares.openLive('Bio/X.md', () => SECRET)
+      await sleep(300)
+      ok('person, the new note of that name is shared with somebody else: its session opens', seen(joined.note) === SECRET, joined.reason)
+      ok('person, and the first friend does not get into its room', isSafe(await look(ben, id)))
+      await joined.note?.close()
+      carol.shares.dispose()
+      end()
+    }
+
+    { // An upload the server refused is written again as the session's: not when the note was replaced meanwhile.
+      const { anna, ben, sync, give, got, problem, end } = await pair()
+      await anna.vault.create('Bio/X.fanote', SHARED, OWN)
+      const id = await give('Bio/X.md', 'Bio/X.fanote')
+      anna.tree = await anna.vault.tree()
+      const { note } = await anna.shares.openLive('Bio/X.md', () => SHARED)
+      ok('person, live: Anna is in the session', Boolean(note))
+      const { api } = anna.shares
+      const [upload, changes] = [api.shareUpload.bind(api), api.shareChanges.bind(api)]
+      let refused = 0
+      let sent = 0
+      api.shareUpload = async (...args) => { if (!refused) { refused += 1; throw new SyncApiError(409, 'stale') } sent += 1; return upload(...args) }
+      api.shareChanges = async (session, share, since) => {
+        const answer = await changes(session, share, since)
+        if (refused === 1 && since === 0) { refused += 1; await fsp.rm(anna.vault.abs('Bio/X.fanote')); await anna.vault.create('Bio/X.fanote', SECRET, OTHER) }
+        return answer
+      }
+      const revisions = [...anna.shares.liveRevisions.values()][0]
+      revisions.covers = () => true
+      await anna.vault.create('Bio/X.fanote', `${SHARED}Ribosom\n`, OWN)
+      await sync(id)
+      await sync(id)
+      ok('person, live, replaced while an upload is written again: nothing is uploaded, the session is closed, the share says so', refused === 2 && sent === 0 && note.closed && isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), `${refused} ${sent} ${note.closed} ${problem(id)}`)
+      // What waits for the end of a session, and its timer.
+      anna.shares.waitingFiles.set(id, new Set(['Bio/X.fanote']))
+      let passes = 0
+      const { runShare } = anna.shares
+      anna.shares.runShare = async function (...args) { await runShare.apply(this, args); passes += 1 }
+      anna.shares.syncShareIn(id, 30)
+      ok('person, live, a share that stands still: its timer runs', await until(() => passes > 0))
+      ok('person, live, a share that stands still: its timer and waiting files send nothing', sent === 0 && isSafe(await got(id)) && !anna.shares.liveInfoFor('Bio/X.md') && !(await anna.shares.openLive('Bio/X.md', () => SECRET)).note && isSafe(await look(ben, id)), sent)
+      end()
+    }
+
+    { // Notes of the folder just went away: nobody joins until it is settled.
+      const { anna, sync, give, end } = await pair()
+      for (const [index, name] of ['A', 'B', 'X'].entries()) await anna.vault.create(`Bio/${name}.fanote`, SHARED, `2026-03-0${index + 1}T08:00:00.000Z`)
+      const id = await give('Bio')
+      for (const name of ['A', 'B']) await fsp.rm(anna.vault.abs(`Bio/${name}.fanote`))
+      await sync(id)
+      const waits = await anna.shares.openLive('Bio/X.md', () => SHARED)
+      ok('person, a folder that waits: no session yet, it is tried again', !waits.note && waits.reason === 'offline', waits.reason)
+      await waits.note?.close()
+      later(2)
+      await sync(id)
+      const joined = await anna.shares.openLive('Bio/X.md', () => SHARED)
+      ok('person, a folder that waited: the session opens', Boolean(joined.note), joined.reason)
+      await joined.note?.close()
+      Date.now = realNow
       end()
     }
   })

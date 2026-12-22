@@ -134,6 +134,8 @@ export class LiveChannel {
   private catchingUp: Promise<boolean> | null = null
   private lastFullFetch = 0
   private hadCache = false
+  /** The text of the state this device had cached: where it left the note the last time. */
+  cachedText: string | null = null
   private opened = false
   private closed = false
 
@@ -145,6 +147,10 @@ export class LiveChannel {
   get canWrite() { return this.options.canWrite }
   /** Local edits the server has not acknowledged yet (waiting, in flight, or held while offline). */
   get hasUnsent() { return this.outbox !== null || this.sending || this.sendScheduled }
+
+  get isClosed() { return this.closed }
+  /** Local edits the server has not acknowledged, without a send that is only scheduled and has nothing to send. */
+  get hasWaiting() { return this.outbox !== null || this.inFlight !== null }
 
   onStatus(listener: (status: LiveStatus) => void) {
     this.statusListeners.add(listener)
@@ -208,6 +214,7 @@ export class LiveChannel {
       baseState = cached.state
       baseVector = Y.encodeStateVector(this.doc)
       baseDocText = this.text.toString()
+      this.cachedText = baseDocText
       if (cached.pending) this.outbox = cached.pending
     }
 
