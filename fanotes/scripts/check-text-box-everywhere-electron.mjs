@@ -26,8 +26,8 @@ const app = await startTextBoxApp({
         box('unten', 0.55, 1.9, 0.4, 'Das **Zauberwort** heisst Drehimpuls.'),
       ],
     },
-    // For a search hit whose note does not open at first.
-    Sprung: { body: `# Sprung\n\n${long}\n`, boxes: [box('sprung', 0.55, 2.4, 0.4, 'Weit unten steht Sprungziel.')] },
+    // For a search hit whose note does not open at first. The app opens a long note at its end, so a box at the top shows a jump.
+    Sprung: { body: `# Sprung\n\n${long}\n`, boxes: [box('sprung', 0.55, 0.1, 0.4, 'Ganz oben steht Sprungziel.')] },
     // No line of text at all: only boxes, one of them with a picture of the vault.
     Kasten: { body: '', boxes: [box('nur', 0.1, 0.2, 0.5, 'Nur im Kasten\n\n![Punkt](punkt.png)'), box('tief', 0.1, 1.2, 0.5, 'Weit unten')] },
   },
@@ -128,9 +128,13 @@ try {
     await page.keyboard.press('Escape')
     await page.locator('.file-tree__entry-button[data-path="Sprung.famd"]').first().click()
     await page.locator('[data-note-text-field="tf-sprung"]').first().waitFor({ state: 'attached', timeout: 30_000 })
-    await sleep(2500)
-    const top = await page.locator('.unified-note-view .cm-scroller').first().evaluate((node) => node.scrollTop)
-    check('opened from the list later, it starts at its beginning', top < 5, `scrolled to ${top}`)
+    let jumped = false
+    for (let tries = 0; tries < 30 && !jumped; tries += 1) {
+      jumped = await page.locator('.note-text-field:has([data-note-text-field="tf-sprung"])').first().evaluate((node) => { const place = node.getBoundingClientRect(); return place.top < innerHeight && place.bottom > 80 && getComputedStyle(node).opacity !== '0' })
+      await sleep(100)
+    }
+    await shot('hit-not-opened.png')
+    check('opened from the list later, it does not jump to the box', !jumped)
   })
 
   const pdfText = async (file) => {
@@ -251,8 +255,9 @@ try {
     // A box made while the stored ones are unknown: once the file can be read, both are there, on screen and on disk.
     const locked = path.join(folder, 'Gesperrt.famd')
     await page.keyboard.press('Alt+Shift+T')
-    const paper = await page.locator('.note-text-layer').first().boundingBox()
-    await page.mouse.click(paper.x + paper.width * 0.3, Math.max(paper.y, 100) + 420)
+    await page.locator('.note-text-layer.is-placing').first().waitFor({ timeout: 10_000 })
+    const paper = await page.locator('.unified-paper').first().boundingBox()
+    await page.mouse.click(paper.x + paper.width * 0.5, Math.min(paper.y + paper.height * 0.8, 780))
     await page.locator('.note-text-field .cm-content').first().waitFor({ timeout: 10_000 })
     await page.keyboard.type('Neuer Kasten')
     await page.keyboard.press('Escape')
