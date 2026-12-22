@@ -151,7 +151,6 @@ const decodeText = (bytes: Uint8Array) => new TextDecoder('utf-8', { ignoreBOM: 
 const LIVE_READ_MS = 3_000
 /** How long the last saves of a session that ended are still told apart from others. */
 const LIVE_LEFT_MS = 60_000
-const LIVE_LEFT_RETRY_MS = 1_000
 
 /** What the editor needs to know to join a shared note live. */
 export type LiveNoteInfo = { shareId: string; rel: string; canWrite: boolean; role: 'owner' | 'recipient'; peer: string; username: string; deviceId: string }
@@ -208,6 +207,10 @@ export class UserShareManager {
   private readonly liveChannels = new Map<string, Set<LiveChannel>>()
   /** Notes being edited live, keyed by share id and vault path. Their files are not pulled over or conflict-copied. */
   private readonly livePaths = new Map<string, number>()
+  /** Passes of a share that wait for something (a last save, a writer who may join), by share id. */
+  private readonly shareTimers = new Map<string, { at: number; timer: number }>()
+  /** Files the last pull left for later because a session just ended: not uploaded either, by share id. */
+  private readonly waitingFiles = new Map<string, Set<string>>()
   /** What the file sync knows about a live note's files, by the same key. Kept a moment after the session for its last saves. */
   private readonly liveRevisions = new Map<string, LiveRevisions>()
   /**
@@ -354,6 +357,9 @@ export class UserShareManager {
     this.abort?.abort()
     this.abort = null
     for (const timer of [this.reconnectTimer, this.safetyTimer, this.localTimer]) if (timer !== null) window.clearTimeout(timer)
+    for (const { timer } of this.shareTimers.values()) window.clearTimeout(timer)
+    this.shareTimers.clear()
+    this.waitingFiles.clear()
     this.reconnectTimer = null
     this.safetyTimer = null
     this.localTimer = null
@@ -754,6 +760,15 @@ export class UserShareManager {
     }
   }
 
+  /** Looks at a share again after `ms`. One timer per share, the earliest one asked for: a pass that waits never adds a second. */
+  private syncShareIn(id: string, ms: number) {
+    const at = Date.now() + ms
+    const pending = this.shareTimers.get(id)
+    if (pending && pending.at <= at) return
+    if (pending) window.clearTimeout(pending.timer)
+    this.shareTimers.set(id, { at, timer: window.setTimeout(() => { this.shareTimers.delete(id); void this.syncShare(id) }, ms) })
+  }
+
   private patchView(id: string, patch: Partial<UserShareView>) {
     const entry = this.opened.get(id)
     if (!entry) return
@@ -780,7 +795,12 @@ export class UserShareManager {
     const takenBy = (path: string) => byFold.get(foldName(path)) ?? []
     let deferred = false
     /** A session that just ended: looked at again soon. */
-    let waits = false
+    let waits = 0
+    this.waitingFiles.delete(entry.view.id)
+    const wait = (path: string, left: LiveRevisions) => {
+      waits = Math.max(waits, left.settlesIn)
+      this.waitingFiles.set(entry.view.id, (this.waitingFiles.get(entry.view.id) ?? new Set()).add(path))
+    }
     const pending = [
       ...page.entries,
       ...heldAgain.map(([id, held]) => ({ id, revision: held.revision, deleted: false, retry: held.rel })),
@@ -873,7 +893,7 @@ export class UserShareManager {
         const left = this.canPush(entry) ? this.liveRevisions.get(`${entry.view.id}\n${path}`) : undefined
         const settling = left?.settling === true
         // The session ended a moment ago: its last text may still have to be packed into the archive here.
-        if (settling && /\.fanote$/iu.test(path) && !await (this.hooks.prepareFiles?.([path]) ?? Promise.resolve()).then(() => true, () => false)) { waits = true; continue }
+        if (left && settling && /\.fanote$/iu.test(path) && !await (this.hooks.prepareFiles?.([path]) ?? Promise.resolve()).then(() => true, () => false)) { wait(path, left); continue }
         const currentHash = await this.hashOf(path)
         if (currentHash === meta.sha256) {
           local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: existing.size, mtimeMs: existing.mtimeMs }
@@ -894,7 +914,7 @@ export class UserShareManager {
           }
           // The last save of the session here, or the next one of somebody who is still in it, decides. If neither comes in time
           // the file is handled like any other below: with a copy.
-          if (settling && meta.live === left.room && (own ? !newer : text !== null && !left.isLast(text))) { waits = true; continue }
+          if (settling && meta.live === left.room && (own ? !newer : text !== null && !left.isLast(text))) { wait(path, left); continue }
         }
         // `newer`: others went on in the session after it ended here, and their text holds all of this one.
         if (!newer && (!base || currentHash !== base.sha256)) {
@@ -925,7 +945,8 @@ export class UserShareManager {
       delete local.copies?.[remote.id]
       delete local.kept?.[remote.id]
     }
-    if (waits) { deferred = true; window.setTimeout(() => { void this.syncShare(entry.view.id) }, LIVE_LEFT_RETRY_MS) }
+    // A save, here or by the others, starts a sync by itself: only the end of the wait needs a timer.
+    if (this.waitingFiles.has(entry.view.id)) { deferred = true; this.syncShareIn(entry.view.id, waits + 20) }
     if (!deferred) local.cursor = Math.max(local.cursor, page.rev)
     this.showHeld(entry.view.id, Object.keys(local.held ?? {}).length)
   }
@@ -973,7 +994,7 @@ export class UserShareManager {
       const live = this.liveRevisions.get(`${entry.view.id}\n${path}`)
       const confirm = live?.mustConfirm(fileId) === true
       if (base && base.size === file.size && base.mtimeMs === file.mtimeMs && !confirm) continue
-      if (this.hooks.isPathBusy?.(path) || this.joiningPaths.has(`${entry.view.id}\n${path}`)) continue
+      if (this.hooks.isPathBusy?.(path) || this.waitingFiles.get(entry.view.id)?.has(path) || this.joiningPaths.has(`${entry.view.id}\n${path}`)) continue
       const bytes = await host.read(path)
       const sha = await sha256Hex(bytes)
       // A copy this device wrote for a file whose name was taken under another spelling is not its own file until somebody
@@ -1065,7 +1086,7 @@ export class UserShareManager {
     if (!isText && !copy) return
     const wait = stop ? 0 : live.waitFor(remote.id, remote.revision)
     if (wait > 0) {
-      window.setTimeout(() => { if (!live.note.closed) void this.syncShare(entry.view.id) }, wait + 20)
+      this.syncShareIn(entry.view.id, wait + 20)
       return
     }
     const download = await this.api.shareDownload(session, entry.view.id, remote.id)

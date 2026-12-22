@@ -117,7 +117,7 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
 }
 
 // The scenes of a slow join run in a process each (`--scene D`): their gates and slow requests must not reach another scene.
-const JOIN_SCENES = ['A', 'C', 'D', 'E', 'ink', 'leave', 'slow', 'together']
+const JOIN_SCENES = ['A', 'C', 'D', 'E', 'after', 'after-delete', 'after-late', 'ink', 'leave', 'slow', 'together', 'wait']
 const scene = process.argv.includes('--scene') ? process.argv[process.argv.indexOf('--scene') + 1] : null
 const runScene = (name) => new Promise((resolve) => {
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--scene', name], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -130,6 +130,8 @@ const runScene = (name) => new Promise((resolve) => {
  * Anna opens a note she had live before; nobody is in the session. Ben's changed file reaches the server without a session.
  * A: the room request is slow. C: he saved while Anna was offline. D: the live fetch is slow. E: as D, and Anna saves meanwhile.
  * leave: he leaves the session while his last save and Anna's newer file are still on their way.
+ * after, after-delete, after-late: Anna left and changes her file outside the session while he goes on in it, or he after her.
+ * wait: his last file stays away from what Anna's file has, so the sync waits: it must not ask the server again and again.
  * ink: his ink file. slow: he does nothing. together: he is in the session too.
  */
 const joinScene = async (name, anna, ben) => {
@@ -187,6 +189,48 @@ const joinScene = async (name, anna, ben) => {
     assert.ok(!anna.host.text(apath).includes('\n'), `no line twice: ${anna.host.text(apath)}`)
     assert.equal(anna.host.text(apath).length, 'eins Anna schreibt hier einen Satz. Ben schreibt weiter an derselben Zeile. Ende'.length + 48)
     assert.deepEqual(copies(), [])
+    return
+  }
+  if (name.startsWith('after') || name === 'wait') {
+    const annaNote = edit(anna, apath, (await open(anna, apath)).note)
+    const benNote = edit(ben, bpath, (await open(ben, bpath)).note)
+    const late = name === 'after-late'
+    annaNote.ytext.insert(4, late ? ' und noch ein langer Satz' : ' Anna')
+    const text = late ? 'eins und noch ein langer Satz' : 'eins Anna'
+    await until(() => ben.host.text(bpath) === text && anna.host.text(apath) === text, 'the first save')
+    await sleep(1_500)
+    // Anna's file sync hangs while she leaves, so both changes meet in one pull.
+    let go = () => undefined
+    const gate = new Promise((resolve) => { go = resolve })
+    let requests = 0
+    for (const method of ['shareChanges', 'shareUpload', 'shareDownload']) {
+      const real = anna.shares.api[method].bind(anna.shares.api)
+      anna.shares.api[method] = async (...args) => { await gate; requests += 1; return real(...args) }
+    }
+    await annaNote.close()
+    const revision = () => Object.values(ben.shares.persisted.shares[id].files)[0].revision
+    const before = revision()
+    // Every letter of the one text is in the other, in that order: that does not make them the same edit.
+    const benAdds = late ? '\nno' : '\nBen schreibt noch einen langen Satz zu Ende.'
+    benNote.ytext.insert(benNote.ytext.length, benAdds)
+    await until(() => revision() > before, 'Ben\'s file is on the server')
+    // Nobody is left in the session who would bring his text back.
+    if (late) { await benNote.close(); await sleep(500) }
+    const annaText = { after: `${text}\nno`, 'after-delete': 'ens Anna', 'after-late': `${text}\nnicht so`, wait: `${text}\nanders` }[name]
+    anna.host.put(apath, annaText)
+    anna.engine.notifyLocalChange()
+    go()
+    const all = () => [...anna.host.files.keys()].map((path) => anna.host.text(path))
+    await sleep(8_000)
+    assert.ok(requests <= 12, `${requests} requests while the sync waits`)
+    await until(() => all().some((content) => content.split('\n').includes(benAdds.slice(1))) && all().includes(annaText), 'both texts are on Anna\'s side', 12_000)
+      .catch((error) => { throw new Error(`${error.message}: ${JSON.stringify(all())}`) })
+    await sleep(1_500)
+    assert.ok(all().includes(annaText) && all().some((content) => content.split('\n').includes(benAdds.slice(1))), JSON.stringify(all()))
+    assert.ok([...ben.host.files.keys()].some((path) => ben.host.text(path).split('\n').includes(benAdds.slice(1))), 'and his on his own')
+    assert.ok(requests <= 25, `${requests} requests in all`)
+    console.log(`${requests} requests, copies ${copies().length}`)
+    await benNote.close()
     return
   }
   if (name === 'leave') {
