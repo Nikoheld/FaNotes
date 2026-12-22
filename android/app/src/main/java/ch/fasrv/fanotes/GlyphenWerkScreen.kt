@@ -64,7 +64,8 @@ import ch.fasrv.fanotes.recognition.nextGlyphToCapture
 import ch.fasrv.fanotes.recognition.recognitionUi
 
 /**
- * GlyphenWerk on the tablet: write labelled characters with the pen. Each saved sample joins the
+ * GlyphenWerk on the tablet: teach the recognition a written line ([HandwritingTeachView]), or write labelled characters with
+ * the pen. Each saved sample joins the
  * same glyph library as a desktop GlyphenWerk import, so text to handwriting and handwritten
  * solver results use it at once. A pen in use locks out finger and palm input on the pad.
  */
@@ -74,6 +75,7 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
     BackHandler(onBack = onDismiss)
     val samples by model.glyphSamples.collectAsStateWithLifecycle()
     val style by model.style.collectAsStateWithLifecycle()
+    var lines by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(true) }
     var categoryIndex by remember { mutableIntStateOf(0) }
     val category = GLYPH_CATEGORIES[categoryIndex]
     var chosen by remember(categoryIndex) { mutableStateOf<GlyphLabel?>(null) }
@@ -132,7 +134,7 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
                                 .border(1.dp, ink.copy(alpha = 0.2f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(16).dp))
                                 .background(LocalStatusInk.current.panelStrong)
                                 .onSizeChanged { pad = it }
-                                .pointerInteropFilter { event -> handlePad(event, penSeen, { penSeen = true }, live, { tick += 1 }) { finished -> strokes.add(finished); error = null } },
+                                .pointerInteropFilter { event -> handlePad(event, penSeen, { penSeen = true }, live, { tick += 1 }) { finished -> strokes.add(finished.map { it.copy(t = it.t - finished.first().t) }); error = null } },
                         ) {
                             Canvas(Modifier.fillMaxSize()) {
                                 @Suppress("UNUSED_EXPRESSION") tick
@@ -215,9 +217,12 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
                 Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("GlyphenWerk", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Segmented(listOf(true to "Zeile", false to "Einzelne Zeichen"), lines) { lines = it }
                         TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text(recognitionUi("Schliessen")) }
                     }
-                    if (wide) {
+                    if (lines) {
+                        HandwritingTeachView(model.recognition)
+                    } else if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) { padView() }
                             Box(Modifier.widthIn(max = 420.dp).weight(1f)) { libraryView() }
@@ -234,9 +239,9 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
 
 /**
  * Pen and finger input on the pad. After the first pen sample, fingers and palms are ignored
- * (the same pen-first rule as the page). Historical samples keep fast strokes smooth.
+ * (the same pen-first rule as the page). Historical samples keep fast strokes smooth. Times are the event's own.
  */
-private fun handlePad(
+internal fun handlePad(
     event: MotionEvent,
     penSeen: Boolean,
     markPen: () -> Unit,
@@ -271,8 +276,7 @@ private fun handlePad(
         MotionEvent.ACTION_UP -> {
             if (live.isEmpty()) return true
             live += point(event.x, event.y, event.eventTime, event.pressure, event.getAxisValue(MotionEvent.AXIS_TILT), event.orientation)
-            val start = live.first().t
-            finish(live.map { it.copy(t = it.t - start) })
+            finish(live.toList())
             live.clear()
         }
         MotionEvent.ACTION_CANCEL -> live.clear()

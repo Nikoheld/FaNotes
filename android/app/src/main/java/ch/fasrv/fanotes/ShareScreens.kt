@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +39,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.share.ShareLinkRecord
+import ch.fasrv.fanotes.desk.chromeFormat
+import ch.fasrv.fanotes.share.SHARE_CHANGED_THERE
+import ch.fasrv.fanotes.share.SHARE_FIRST_LINE
+import ch.fasrv.fanotes.share.SHARE_NO_TYPED_TEXT
+import ch.fasrv.fanotes.share.SHARE_NOTHING_THERE
+import ch.fasrv.fanotes.share.SHARE_QUESTION
+import ch.fasrv.fanotes.share.SHARE_RESUME
+import ch.fasrv.fanotes.share.SHARE_STANDS_STILL
+import ch.fasrv.fanotes.share.SHARE_THERE_NOW
+import ch.fasrv.fanotes.share.SHARE_THERE_NOW_MANY
+import ch.fasrv.fanotes.share.SHARE_THERE_NOW_ONE
+import ch.fasrv.fanotes.share.SHARE_YES
 import ch.fasrv.fanotes.share.ShareMode
 import ch.fasrv.fanotes.share.normalizeUsername
 import ch.fasrv.fanotes.share.shareCutMessages
@@ -122,6 +135,24 @@ fun ShareSettingsCard(model: FaNotesViewModel, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     LaunchedEffect(Unit) { service.checkLinks() }
+    var question by remember { mutableStateOf<ShareResume.Ask?>(null) }
+    var looking by remember { mutableStateOf(false) }
+    fun answered(result: ShareResume) {
+        looking = false
+        question = result as? ShareResume.Ask
+        when (result) {
+            ShareResume.NotThere -> model.message.value = SHARE_NOTHING_THERE
+            is ShareResume.Failed -> model.message.value = result.message ?: "Die Freigabe ist fehlgeschlagen."
+            else -> {}
+        }
+    }
+    question?.let { ask ->
+        ShareQuestion(ask, onDismiss = { question = null }, onYes = {
+            question = null
+            looking = true
+            service.resume(ask.offer, ::answered)
+        })
+    }
     SettingCard("Freigaben & Links", Icons.Filled.Share, modifier) {
         if (shares.isEmpty()) {
             SettingRow("Noch keine Links", "Öffne eine Notiz und wähle „Mehr“ → „Link teilen“.", divider = false) {}
@@ -130,15 +161,49 @@ fun ShareSettingsCard(model: FaNotesViewModel, modifier: Modifier = Modifier) {
             ShareRow(share, divider = index != shares.lastIndex, onCopy = {
                 clipboard.setText(AnnotatedString(share.link))
                 model.message.value = "Link kopiert."
-            }, onSend = { shareChooser(context, share.link) }, onStop = { service.stop(share.id) { model.message.value = it } }, onForget = { service.forget(share.id) })
+            }, onSend = { shareChooser(context, share.link) }, onStop = { service.stop(share.id) { model.message.value = it } }, onForget = { service.forget(share.id) }, onResume = {
+                if (!looking) {
+                    looking = true
+                    service.offer(share.id, ::answered)
+                }
+            })
         }
     }
 }
 
+/** What lies at the path of a link that stands still, and whether it shall show that from now on. */
 @Composable
-private fun ShareRow(share: ShareLinkRecord, divider: Boolean, onCopy: () -> Unit, onSend: () -> Unit, onStop: () -> Unit, onForget: () -> Unit) {
+private fun ShareQuestion(ask: ShareResume.Ask, onDismiss: () -> Unit, onYes: () -> Unit) {
+    val offer = ask.offer
+    val there = when {
+        !offer.folder -> SHARE_THERE_NOW
+        offer.notes == 1 -> SHARE_THERE_NOW_ONE
+        else -> SHARE_THERE_NOW_MANY
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(ui(SHARE_RESUME)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (ask.changed) Text(ui(SHARE_CHANGED_THERE))
+                Text(chromeFormat(there, offer.path, offer.notes.toString()) { ui(it) })
+                // The path is usually the one the link always had: the note's own words tell which note this is.
+                if (!offer.folder) Text(offer.firstLine?.let { line -> chromeFormat(SHARE_FIRST_LINE, line) { ui(it) } } ?: ui(SHARE_NO_TYPED_TEXT))
+                Text(ui(SHARE_QUESTION))
+            }
+        },
+        confirmButton = { TextButton(onClick = onYes, modifier = Modifier.heightIn(min = Target)) { Text(ui(SHARE_YES)) } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = Target)) { Text(ui("Abbrechen")) } },
+    )
+}
+
+@Composable
+private fun ShareRow(share: ShareLinkRecord, divider: Boolean, onCopy: () -> Unit, onSend: () -> Unit, onStop: () -> Unit, onForget: () -> Unit, onResume: () -> Unit) {
+    // Only the owner can say whether what is at the path now is what they shared.
+    val asks = !share.stopped && share.mode == ShareMode.LIVE && share.unrecognised
     val kind = when {
         share.stopped -> "beendet"
+        asks -> "live"
         share.mode == ShareMode.LIVE && share.notUpdated -> "live, wird nicht aktualisiert"
         share.mode == ShareMode.LIVE -> "live"
         else -> "Kopie"
@@ -146,7 +211,8 @@ private fun ShareRow(share: ShareLinkRecord, divider: Boolean, onCopy: () -> Uni
     // Each word on its own: the catalog knows the words, not the line with the date in it.
     val line = "${ui(if (share.kind == "folder") "Ordner" else "Notiz")} · ${ui(kind)} · ${share.createdAt.take(10)}"
     val cut = if (share.stopped) emptyList() else shareCutMessages(share).map { ui(it) }
-    SettingRow(share.title.ifBlank { share.rootPath }, (listOf(line) + cut).joinToString("\n"), divider = divider) {
+    val why = if (asks) listOf(ui(SHARE_STANDS_STILL)) else emptyList()
+    SettingRow(share.title.ifBlank { share.rootPath }, (listOf(line) + cut + why).joinToString("\n"), divider = divider && !asks) {
         Row {
             if (!share.stopped) {
                 TextButton(onClick = onCopy, modifier = Modifier.heightIn(min = Target)) { Text(ui("Kopieren")) }
@@ -156,6 +222,13 @@ private fun ShareRow(share: ShareLinkRecord, divider: Boolean, onCopy: () -> Uni
                 TextButton(onClick = onForget, modifier = Modifier.heightIn(min = Target)) { Text(ui("Entfernen")) }
             }
         }
+    }
+    // Under the line that says why, not as a fourth button in the row.
+    if (asks) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = ch.fasrv.fanotes.desk.SETTING_ROW_PAD_X_DP.dp), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onResume, modifier = Modifier.heightIn(min = Target)) { Text(ui(SHARE_RESUME)) }
+        }
+        if (divider) HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA))
     }
 }
 
