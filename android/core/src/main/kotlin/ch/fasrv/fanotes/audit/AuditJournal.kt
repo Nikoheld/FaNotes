@@ -204,7 +204,8 @@ class AuditJournal(
             }
             if (events.isEmpty()) return
             try {
-                append(events.mapNotNull { event -> try { lineOf(event) } catch (_: Exception) { null } }.joinToString("") { "$it\n" }.toByteArray())
+                // Whatever one event does to the rules, an Error too, the others are written.
+                append(events.mapNotNull { event -> try { lineOf(event) } catch (_: Throwable) { null } }.joinToString("") { "$it\n" }.toByteArray())
                 failure = null
                 failures = 0
                 retryAt = Long.MIN_VALUE

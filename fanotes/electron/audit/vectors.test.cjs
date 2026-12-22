@@ -28,18 +28,20 @@ const SECRET_LINES = [
   ...PLANTED.flatMap((secret) => [secret, `Fehler (${secret})`, `{"x":"${secret}"}`, `a\n${secret}\nb`, `url?x=${secret}&y=1`, `„${secret}“`, `'${secret}'`]),
   'Authorization: Bearer abc.DEF-123_xyz', 'authorization=Basic dXNlcjpwYXNzd29ydA==', 'Cookie: sid=9f8e7d6c5b; other=1', 'Set-Cookie: fanotes_session=Q1w2E3r4T5; Path=/',
   '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\nhkiG9w0BAQ\n-----END PRIVATE KEY-----', '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk', String.raw`"pem":"-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIIr\n-----END EC PRIVATE KEY-----"`,
+  'Schlüssel: Abcd-1234'.normalize('NFD'), 'WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234'.normalize('NFD'), 'Müller sagt: Passwort = Grün-2026'.normalize('NFD'),
   'http://anna:Sommer2026@192.168.1.4:4096/v1', 'https://fanotes.example/share/0123456789abcdef0123456789abcdef#k=Zz9Yy8Xx7Ww6', 'https://fanotes.example/api/v1/share/0123456789abcdef0123456789abcdef/files/1', 'fanotes://share/0123456789abcdef0123456789abcdef',
   'https://x.example/cb?code=4/0AX4XfWh&state=1', 'https://x.example/v1?api_key=abcd1234', 'password: hunter2', 'PASSWORT: hunter2', 'Passwort ist hunter2!', '{"apiKey":"abcd-1234"}', String.raw`{\"password\":\"hunter2x\"}`, 'ownerKey=0a1b2c3d4e5f60718293a4b5c6d7e8f9',
   'OPENAI_API_KEY=plainlooking1', 'the key abcDEF123456ghiJKL789 was refused', 'Wiederherstellungscode: ABCD-EFGH-1234', 'WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234', 'Schlüssel abcDEF123456ghiJKL789',
 ]
 const PLAIN_LINES = [
-  'Der Schlüssel zum Erfolg ist Übung.', 'Das Passwort fehlt.', 'token: missing', 'Aufgabe 3: f(x) = 2x + 1', 'Mathe/Analysis.fanote, 48213 Bytes, 2026-12-21', 'https://de.wikipedia.org/wiki/Schl%C3%BCssel', 'key: value', 'maxTokens 4096',
+  'Der Schlüssel zum Erfolg ist Übung.', 'Zürich/Übung.fanote ist da'.normalize('NFD'), 'Das Passwort fehlt.', 'token: missing', 'Aufgabe 3: f(x) = 2x + 1', 'Mathe/Analysis.fanote, 48213 Bytes, 2026-12-21', 'https://de.wikipedia.org/wiki/Schl%C3%BCssel', 'key: value', 'maxTokens 4096',
   '3f2a91c07be4d5e6', 'Zeile 1\nZeile 2\tTab', 'Zeile\r\nzwei', 'a\u202eb\u200bc\u0007', `Text${String.fromCodePoint(0xe0041, 0xe0042)}`, `Stift ${String.fromCodePoint(0x1f58a)} und \ud800 allein`, `${PLANTED[1].slice(0, 9)}\u200b${PLANTED[1].slice(9)}`, 'pass\u00adword: hunter2', '',
 ]
 const NAME_LINES = [
   '„Geheimplan“ wurde nicht hochgeladen: „Zürich Ferien“ fehlt', 'Konflikt bei „Der "Geheimplan" von Lena“', '„Der “Geheimplan” von Lena“ fehlt', '„Der “Geheimplan“ von Lena“ fehlt', '„Der "Geheimplan" von Lena“ und „Ämter“ fehlen',
   "ENOENT: no such file or directory, open '/home/lena/Zürich Ferien/Geheimplan.md'", "can't open 'Lena's Geheimplan.md'", 'Unexpected token \'G\', "Geheimplan "... is not valid JSON', 'Datei Zürich Ferien/Geheimplan.fanote fehlt', 'Datei Lena Geheimplan.md fehlt',
   'C:\\Users\\Lena\\Geheimplan.md gesperrt', '\\\\nas\\Lena\\Geheimplan', '~/Geheimplan/Lena', 'Vault /home/lena/Meine Notizen/Geheimplan nicht erreichbar', 'Freigabe „Geheimplan',
+  'anna.müller@geheimplan.example schreibt'.normalize('NFD'), '„Lena Ämter“ fehlt in Zürich/Ämter.md'.normalize('NFD'),
   'lena@geheimplan.example schreibt an http://geheimplan.local/Lena?x=Ämter von 192.168.1.17:8080 und [fe80::1]:80', '«Geheimplan» und ‚Lena‘ und `Ämter`', 'Geheimplan/Lena/Ämter', '“Conflict” in “Mathe/Analysis.md”', 'lena@ämter.example', '2001:db8:0:1:2:3:4:5 nicht erreichbar',
   '„Mathe/Analysis.md“ fehlt', 'sync.done', 'Geheimplan.md', 'HTTP 503 nach 3 Versuchen', '3/4 fertig, 12 km/h, n/a', 'Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“.', 'x'.repeat(50).concat(' ').repeat(20),
 ]
@@ -50,7 +52,7 @@ const VALUES = [
   { apiKey: 'plain', nested: [{ password: 'hunter2', list: { refreshToken: ['aaaa', { inner: 'bbbb' }] } }], maxTokens: 4096, hasPassword: true, secret: '', note: `mit ${PLANTED[3]}`, [PLANTED[6]]: 1, cookie: { deep: { deeper: ['cccc', 1, true, null] } }, k: 'x', kind: 'Text\u202e' },
   [[[[[[[[[[[[[['zu tief']]]]]]]]]]]]]], 'token: abcd1234', 3.5, null,
 ]
-const KEYS = ['apiKey', 'API_KEY', 'x-api-key', 'ownerKey', 'passwords', 'k', 'clientSecret', 'accessToken', 'Passwort', 'vaultKey', 'key', 'keyboard', 'monkey', 'path', 'title', 'author', 'ok', 'kind', 'passed']
+const KEYS = ['Schlüssel'.normalize('NFD'), 'apiKey', 'API_KEY', 'x-api-key', 'ownerKey', 'passwords', 'k', 'clientSecret', 'accessToken', 'Passwort', 'vaultKey', 'key', 'keyboard', 'monkey', 'path', 'title', 'author', 'ok', 'kind', 'passed']
 const PATHS = ['Mathe/Analysis.fanote', '/Mathe/Analysis.fanote', './Mathe\\Analysis.fanote', 'Zu\u0308rich.md', 'Zürich.md', '', '.hidden/x.md']
 const EVENTS = [
   { level: 'info', area: 'app', event: 'start', d: { version: '2026.12.2', platform: 'android', first: true } },

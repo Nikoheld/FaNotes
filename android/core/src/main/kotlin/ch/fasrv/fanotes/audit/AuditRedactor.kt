@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.audit
 
-import ch.fasrv.fanotes.desk.describeError
+import ch.fasrv.fanotes.desk.appFrames
+import ch.fasrv.fanotes.desk.classAndCode
 import ch.fasrv.fanotes.desk.hashText
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.escapeJson
@@ -37,6 +38,9 @@ class AuditRedactor(private val pseudonyms: () -> AuditPseudonyms? = { null }, p
     /** Content that goes out: without secrets, with hidden characters made visible. */
     fun text(input: String?, max: Int = MAX_TEXT): String {
         var out = guarded { clean(input.orEmpty()) }
+        // Letters in two parts (NFD, as macOS writes them) hide a word from the rules. The text itself stays as it is written.
+        val whole = guarded { nfc(out) }
+        if (whole != out) guarded { clean(whole) }.let { if (it != whole) out = it }
         // Hidden characters could split a secret in two, so it is looked for with and without them.
         val bare = withoutHidden(out) { "" }
         if (bare != out) {
@@ -59,7 +63,7 @@ class AuditRedactor(private val pseudonyms: () -> AuditPseudonyms? = { null }, p
      * program (use a pseudonym for the name, or [error] for what was thrown).
      */
     fun log(input: String?, max: Int = 300): String = guarded {
-        var out = text(input, 4000)
+        var out = nfc(text(input, 4000))
         if (PLAIN_WORD.matches(out) && !NOTE_FILE.containsMatchIn(out)) return@guarded out.take(max)
         out = EMAIL.replace(ADDRESS.replace(out, "[address]"), "[email]")
         out = out.split('\n').joinToString("\n") { line -> unquote(line) { inner -> if (inner == SECRET) SECRET else if (PLACEHOLDER.matches(inner)) "„$inner“" else nameOf(inner).ifEmpty { "…" } } }
@@ -71,17 +75,17 @@ class AuditRedactor(private val pseudonyms: () -> AuditPseudonyms? = { null }, p
     }
 
     /**
-     * An error for the journal: class, code, the places in the app's own files and a hash that groups equal ones. Never the
-     * message, and the hash is not made of it either: it can hold a name.
+     * An error for the journal: class, code, the places in the app's own files and a hash that groups equal ones. The message
+     * is not even looked at: it can hold a name, and it can be as long as a note.
      */
     fun error(error: Throwable): JsonValue.Obj {
-        val described = describeError(error)
-        val at = described.frames.map { "${it.file.removePrefix(OWN_CODE)}:${it.line}" }
+        val (type, code) = classAndCode(error)
+        val at = appFrames(error).map { "${it.file.removePrefix(OWN_CODE)}:${it.line}" }
         return jsonObject(
-            "type" to jsonString(described.errorClass),
-            "code" to jsonString(described.code),
+            "type" to jsonString(type),
+            "code" to jsonString(code),
             "at" to if (at.isEmpty()) null else jsonArray(*at.map(::jsonString).toTypedArray()),
-            "hash" to jsonString(hashText("${described.errorClass}|${described.code}|${at.joinToString("|")}")),
+            "hash" to jsonString(hashText("$type|$code|${at.joinToString("|")}")),
         )
     }
 
@@ -129,7 +133,9 @@ class AuditRedactor(private val pseudonyms: () -> AuditPseudonyms? = { null }, p
         val PLAIN_WORD = Regex("[A-Za-z0-9][A-Za-z0-9._:+-]{0,39}")
 
         /** A property name whose string value is never shown. Numbers and booleans under it are (`maxTokens`, `hasPassword`). */
-        fun isSecretKey(name: String): Boolean = SECRET_KEY_LOOSE.containsMatchIn(name) || SECRET_KEY.containsMatchIn(name) || SECRET_KEY.containsMatchIn(name.lowercase(Locale.ROOT))
+        fun isSecretKey(name: String): Boolean = nfc(name).let { key -> SECRET_KEY_LOOSE.containsMatchIn(key) || SECRET_KEY.containsMatchIn(key) || SECRET_KEY.containsMatchIn(key.lowercase(Locale.ROOT)) }
+
+        private fun nfc(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFC)
 
         /** An engine that gives up on a hostile text (its stack, its limits) gives nothing instead. */
         private inline fun guarded(run: () -> String): String = try { run() } catch (_: StackOverflowError) { SECRET } catch (_: RuntimeException) { SECRET }

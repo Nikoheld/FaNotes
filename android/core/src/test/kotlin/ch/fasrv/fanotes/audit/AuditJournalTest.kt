@@ -219,6 +219,32 @@ class AuditJournalTest {
         }
     }
 
+    @Test fun aLongMessageOfAnErrorIsNotEvenRead() {
+        val journal = journal()
+        val hostile = object : RuntimeException() { override val message: String get() = error("read") }
+        journal.record(ERROR, "app", "crash", error = hostile)
+        // Letter by letter with dots took the rules 20 seconds.
+        journal.record(ERROR, "app", "crash", error = IllegalStateException("a.".repeat(200_000)))
+        val from = System.nanoTime()
+        journal.flush()
+        assertTrue(System.nanoTime() - from < 5_000_000_000)
+        assertEquals(listOf("app.crash", "app.crash"), lines().map { it.word() })
+    }
+
+    @Test fun anErrorInOneEventCostsNoOther() {
+        var broken = true
+        val journal = journal { if (broken) throw LinkageError("synthetic") else emptyList() }
+        journal.record(INFO, "app", "start", details = mapOf("count" to 1))
+        journal.record(INFO, "app", "ended", details = mapOf("word" to "crash"))
+        journal.record(INFO, "window", "shown")
+        journal.flush()
+        assertEquals(listOf("app.start", "window.shown"), lines().map { it.word() })
+        broken = false
+        journal.record(INFO, "app", "ended", details = mapOf("word" to "crash"))
+        journal.flush()
+        assertEquals("app.ended", lines().last().word())
+    }
+
     @Test fun aBundleHoldsTheLinesAndPartsWithoutSecretsOrNames() {
         val secret = "sk-" + "proj-Ab3De6Gh9Jk2Mn5Pq8"
         val journal = journal()

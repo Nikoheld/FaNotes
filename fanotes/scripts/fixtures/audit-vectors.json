@@ -554,6 +554,24 @@
   },
   {
    "in": [
+    "Schlüssel: Abcd-1234"
+   ],
+   "out": "Schlüssel: [secret]"
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": "WIEDERHERSTELLUNGSSCHLÜSSEL: [secret]"
+  },
+  {
+   "in": [
+    "Müller sagt: Passwort = Grün-2026"
+   ],
+   "out": "Müller sagt: Passwort = [secret]"
+  },
+  {
+   "in": [
     "http://anna:Sommer2026@192.168.1.4:4096/v1"
    ],
    "out": "http://[secret]@192.168.1.4:4096/v1"
@@ -659,6 +677,12 @@
     "Der Schlüssel zum Erfolg ist Übung."
    ],
    "out": "Der Schlüssel zum Erfolg ist Übung."
+  },
+  {
+   "in": [
+    "Zürich/Übung.fanote ist da"
+   ],
+   "out": "Zürich/Übung.fanote ist da"
   },
   {
    "in": [
@@ -846,6 +870,18 @@
     "Freigabe „Geheimplan"
    ],
    "out": "Freigabe „Geheimplan"
+  },
+  {
+   "in": [
+    "anna.müller@geheimplan.example schreibt"
+   ],
+   "out": "anna.müller@geheimplan.example schreibt"
+  },
+  {
+   "in": [
+    "„Lena Ämter“ fehlt in Zürich/Ämter.md"
+   ],
+   "out": "„Lena Ämter“ fehlt in Zürich/Ämter.md"
   },
   {
    "in": [
@@ -1471,6 +1507,24 @@
   },
   {
    "in": [
+    "Schlüssel: Abcd-1234"
+   ],
+   "out": "Schlüssel: [secret]"
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": "WIEDERHERSTELLUNGSSCHLÜSSEL: [secret]"
+  },
+  {
+   "in": [
+    "Müller sagt: Passwort = Grün-2026"
+   ],
+   "out": "Müller sagt: Passwort = [secret]"
+  },
+  {
+   "in": [
     "http://anna:Sommer2026@192.168.1.4:4096/v1"
    ],
    "out": "[address]"
@@ -1576,6 +1630,12 @@
     "Der Schlüssel zum Erfolg ist Übung."
    ],
    "out": "Der Schlüssel zum Erfolg ist Übung."
+  },
+  {
+   "in": [
+    "Zürich/Übung.fanote ist da"
+   ],
+   "out": "n-ff84f6c90804 ist da"
   },
   {
    "in": [
@@ -1766,6 +1826,18 @@
   },
   {
    "in": [
+    "anna.müller@geheimplan.example schreibt"
+   ],
+   "out": "[email] schreibt"
+  },
+  {
+   "in": [
+    "„Lena Ämter“ fehlt in Zürich/Ämter.md"
+   ],
+   "out": "n-4f87ce575e7f"
+  },
+  {
+   "in": [
     "lena@geheimplan.example schreibt an http://geheimplan.local/Lena?x=Ämter von 192.168.1.17:8080 und [fe80::1]:80"
    ],
    "out": "[email] schreibt an [address] von [ip] und [ip]"
@@ -1933,6 +2005,18 @@
     "Freigabe „Geheimplan"
    ],
    "out": "Freigabe …"
+  },
+  {
+   "in": [
+    "anna.müller@geheimplan.example schreibt"
+   ],
+   "out": "[email] schreibt"
+  },
+  {
+   "in": [
+    "„Lena Ämter“ fehlt in Zürich/Ämter.md"
+   ],
+   "out": "…"
   },
   {
    "in": [
@@ -3116,6 +3200,24 @@
   },
   {
    "in": [
+    "Schlüssel: Abcd-1234"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Müller sagt: Passwort = Grün-2026"
+   ],
+   "out": true
+  },
+  {
+   "in": [
     "http://anna:Sommer2026@192.168.1.4:4096/v1"
    ],
    "out": true
@@ -3224,6 +3326,12 @@
   },
   {
    "in": [
+    "Zürich/Übung.fanote ist da"
+   ],
+   "out": false
+  },
+  {
+   "in": [
     "Das Passwort fehlt."
    ],
    "out": false
@@ -3321,6 +3429,12 @@
   }
  ],
  "secretKey": [
+  {
+   "in": [
+    "Schlüssel"
+   ],
+   "out": true
+  },
   {
    "in": [
     "apiKey"
