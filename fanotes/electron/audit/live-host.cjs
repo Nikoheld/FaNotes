@@ -185,7 +185,8 @@ function createLiveHost(options) {
     return false
   }
 
-  return { open, close, listening: () => Boolean(current?.server?.listening) }
+  /** `tidy`: takes away what a crash left, when the access did not go on after it. */
+  return { open, close, tidy: () => { if (!current) cleanOld() }, listening: () => Boolean(current?.server?.listening) }
 }
 
 module.exports = { MOST, createLiveHost }

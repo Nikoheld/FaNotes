@@ -28,6 +28,20 @@ const readAliases = (vault) => {
   return { entries, unsafe: all.length - entries.length }
 }
 
+/** The notes an import wrote down: the last line of each counts, unless a later one takes it back. */
+const logged = (text) => {
+  const items = new Map()
+  for (const line of text.split('\n')) {
+    let item = null
+    try { item = JSON.parse(line) } catch { continue }
+    if (item?.cancelled) items.delete(item.cancelled)
+    else if (isObject(item) && inVault(item.mainPath)) items.set(item.mainPath, item)
+  }
+  return [...items.values()]
+}
+/** Checksum the note's own file had. */
+const hashOf = (item) => (isObject(item.legacy) && /^[0-9a-f]{64}$/u.test(item.legacy[item.mainPath]) ? item.legacy[item.mainPath] : null)
+
 function readConversions(vault, late = () => false) {
   const root = rootOf(vault)
   const { value, missing, error } = readJson(root.at(JOURNAL_PATH), 64 * MB)
@@ -39,7 +53,7 @@ function readConversions(vault, late = () => false) {
   const items = (usable ? value.items : []).filter((item) => isObject(item) && inVault(item.mainPath) && (item.target === null || item.target === undefined || inVault(item.target))).map((item) => ({
     run: RUN.test(item.migrationId) ? item.migrationId : null, kind: ['markdown', 'famd', 'pdf', 'story'].includes(item.kind) ? item.kind : 'other', from: item.mainPath, to: item.target ?? null, desired: inVault(item.desired) ? item.desired : null, byImport: item.naming === 'import',
     state: STATES.includes(item.state) ? item.state : 'other', open: OPEN.has(item.state), attempts: Number.isFinite(item.attempts) ? item.attempts : 0, error: typeof item.error === 'string' ? item.error : null, undoneAs: inVault(item.revertedAs?.mainPath) ? item.revertedAs.mainPath : null,
-    companion: Boolean(item.companion), files: isObject(item.legacy) ? Object.keys(item.legacy).filter(inVault) : [],
+    sha256: hashOf(item), companion: Boolean(item.companion), files: isObject(item.legacy) ? Object.keys(item.legacy).filter(inVault) : [],
   }))
   const folders = listDir(root.at(BACKUP_ROOT)).filter((item) => item.isDirectory())
   const backups = folders.filter((item) => RUN.test(item.name)).map((item) => {
@@ -50,11 +64,7 @@ function readConversions(vault, late = () => false) {
     let unread = null
     // A conversion has none.
     try { text = readText(folder.at('.import-log.jsonl'), 64 * MB) } catch (problem) { if (wordOf(problem) !== 'gone') unread = wordOf(problem) }
-    for (const line of text.split('\n')) {
-      let entry = null
-      try { entry = JSON.parse(line) } catch { continue }
-      if (inVault(entry?.mainPath) && inVault(entry.target)) imported.push({ from: entry.mainPath, to: entry.target, conflict: Boolean(entry.conflict), adopted: Boolean(entry.adopted), companion: Boolean(entry.companion), cancelled: Boolean(entry.cancelled) })
-    }
+    for (const entry of logged(text)) if (inVault(entry.target)) imported.push({ from: entry.mainPath, to: entry.target, sha256: hashOf(entry), conflict: Boolean(entry.conflict), adopted: Boolean(entry.adopted), companion: Boolean(entry.companion) })
     const inner = (name) => sizeOf(folder.at(name), late).files
     const touched = (name) => statOf(name ? folder.at(name) : folder)?.mtimeMs
     return {
@@ -68,4 +78,45 @@ function readConversions(vault, late = () => false) {
   return { found: !missing, touchedAt: written ?? null, error: error ?? (missing || usable ? null : 'damaged'), damagedCopies: aside, runs, items, backups, otherBackups: folders.length - backups.length, linkedInside: linked, linkedLeftovers: listDir(root.at('.fanotes/linked-leftovers')).filter((item) => item.isDirectory()).length, aliases: readAliases(vault) }
 }
 
-module.exports = { inVault, readAliases, readConversions }
+/**
+ * Every old file a conversion or an import put aside, with the checksum it wrote down: `{ run, note, file, at, sha256 }`,
+ * `at` below the vault. As fanote-convert.cjs `backupPathOf` and fanote-import.cjs `backUp` name them. Only runs whose
+ * folder is there: the user can delete one. Pictures a run left where they were (`keep`) are in none.
+ */
+function readRecorded(vault, backups) {
+  const root = rootOf(vault)
+  const found = new Map()
+  const add = (run, item) => {
+    if (!isObject(item?.legacy) || !inVault(item.mainPath)) return
+    const inner = typeof item.backupSub === 'string' && /^[a-z0-9-]{1,64}$/u.test(item.backupSub) ? `${item.backupSub}/` : ''
+    for (const [file, sha256] of Object.entries(item.legacy)) {
+      const name = isObject(item.backupNames) && typeof item.backupNames[file] === 'string' ? item.backupNames[file] : file
+      if (!inVault(file) || !inVault(name) || !/^[0-9a-f]{64}$/u.test(sha256) || (Array.isArray(item.keep) && item.keep.includes(file))) continue
+      const at = `${BACKUP_ROOT}/${run}/${inner}${name}`
+      found.set(at, { run, note: item.mainPath, file, at, sha256 })
+    }
+  }
+  const { value } = readJson(root.at(JOURNAL_PATH), 64 * MB)
+  const runs = new Map(backups.map((run) => [run.run, run]))
+  for (const item of Array.isArray(value?.items) ? value.items : []) if (isObject(item) && item.state === 'removed' && item.naming !== 'import' && runs.has(item.migrationId)) add(item.migrationId, item)
+  for (const { run, kind } of backups) {
+    if (kind !== 'import') continue
+    let text = ''
+    try { text = readText(root.at(`${BACKUP_ROOT}/${run}/.import-log.jsonl`), 64 * MB) } catch { continue }
+    for (const item of logged(text)) add(run, item)
+  }
+  return [...found.values()].sort((left, right) => (left.at < right.at ? -1 : 1))
+}
+
+/** What the user converted back: path of the note -> the checksums its files had. The importer leaves such a note alone. */
+function readReverted(vault) {
+  const { value } = readJson(rootOf(vault).at(JOURNAL_PATH), 64 * MB)
+  const out = new Map()
+  for (const item of Array.isArray(value?.items) ? value.items : []) {
+    if (item?.state !== 'reverted') continue
+    for (const note of [item, item.revertedAs]) if (inVault(note?.mainPath) && isObject(note.legacy)) out.set(note.mainPath, [...(out.get(note.mainPath) ?? []), note.legacy])
+  }
+  return out
+}
+
+module.exports = { inVault, readAliases, readConversions, readRecorded, readReverted }
