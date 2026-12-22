@@ -1680,5 +1680,30 @@ if (large) {
   })
 }
 
+await check('the round log for an audit holds counts and fixed words, never a name', async () => {
+  const account = await makeAccount()
+  const nas = await folderOf(account)
+  nas.write('Geheimfach/Zeugnis Muster.md', '# vertraulich\n')
+  await nas.turns(4)
+  nas.unplug()
+  await nas.turns(2)
+  nas.plug()
+  await nas.turns(3)
+  nas.current.stop && await nas.current.stop()
+  const file = path.join(nas.config.stateDir, 'rounds.jsonl')
+  const text = fs.readFileSync(file, 'utf8')
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  assert.ok(!/Geheimfach|Zeugnis|Muster|vertraulich/u.test(text))
+  const lines = text.trim().split('\n').map((line) => JSON.parse(line))
+  assert.ok(lines.some((line) => line.k === 'round' && line.uploads >= 1 && line.ok === true), text)
+  assert.ok(lines.some((line) => line.k === 'state' && line.state === 'paused'), text)
+  // And the audit command of the server reads it.
+  const audit = await import('../../fanotes-site/scripts/site-audit.mjs')
+  const answer = await audit.callTool(audit.createContext({ options: { root: nas.root, stateDir: nas.config.stateDir }, env: {} }), 'folder_sync', {})
+  assert.equal(answer.ok, true, JSON.stringify(answer))
+  assert.ok(answer.data.totals.uploads >= 1 && answer.data.status.syncedFiles >= 1, JSON.stringify(answer.data))
+  assert.ok(!/Geheimfach|Zeugnis|Muster/u.test(JSON.stringify(answer)))
+})
+
 console.log(`folder sync${unprotected ? ` WITHOUT ${unprotected}` : ''}: ${results.passed} passed, ${results.failed.length} failed (${Math.round((Date.now() - started) / 1000)} s)`)
 process.exit(results.failed.length ? 1 : 0)
