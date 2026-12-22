@@ -501,6 +501,7 @@ button:disabled {
 }
 
 .drawing-canvas {
+  color: #142b2a;
   position: absolute;
   z-index: 3;
   inset: 0;
@@ -2775,8 +2776,7 @@ html[data-fanotes-theme] {
   background: var(--cream);
 }
 
-html[data-fanotes-theme="light"],
-html[data-fanotes-theme="sepia"] { color-scheme: light; }
+html[data-fanotes-theme][data-fanotes-scheme="light"] { color-scheme: light; }
 
 html[data-fanotes-theme] body {
   color: var(--ink);
@@ -2912,6 +2912,104 @@ html[data-fanotes-theme] .app-shell.is-fanotes-embedded .recognized-expression {
 
 html[data-fanotes-theme] .app-shell.is-fanotes-embedded .math-formula { color: #18202b; }
 html[data-fanotes-theme] .app-shell.is-fanotes-embedded .recognized-expression.empty { color: #727987; box-shadow: none; }
+
+/* Dark themes (the host says which ones are dark, see glyphenwerk:appearance). The rules above were written for light
+   surfaces, so every remaining fixed colour is set here; light themes never match. :where() keeps all of these at one
+   specificity: the order in this block decides, states come after their base. */
+html[data-fanotes-scheme="dark"] #root :where(
+  .capture-footer, .test-toolbar, .recognition-output, .stat-card, .adaptive-model-card, .export-hero, .modal
+) { border-color: var(--fanotes-border); background: var(--fanotes-panel); }
+
+/* The writing surface looks like the one of the teaching screen; only what is shown changes, never a saved sample. */
+html[data-fanotes-scheme="dark"] #root :where(.canvas-stage, .recognized-expression, .sample-image-wrap, .recent-sample) {
+  border-color: var(--fanotes-border-strong);
+  background: var(--fanotes-panel);
+}
+html[data-fanotes-scheme="dark"] #root .drawing-canvas { color: var(--fanotes-text); }
+html[data-fanotes-scheme="dark"] #root .canvas-paper-pattern { background-image: radial-gradient(var(--fanotes-border-strong) .8px, transparent .8px); }
+html[data-fanotes-scheme="dark"] #root .sample-image-wrap::after { background-image: none; }
+html[data-fanotes-scheme="dark"] #root .canvas-corner { border-color: var(--fanotes-border-strong); }
+/* Saved samples are dark ink on white: shown as light ink on the surface behind them. */
+html[data-fanotes-scheme="dark"] #root :where(.sample-image-wrap, .recent-sample, .token-row) img { filter: grayscale(1) invert(1); mix-blend-mode: screen; }
+
+/* Tiles, chips, tabs and fields */
+html[data-fanotes-scheme="dark"] #root :where(
+  .symbol-button, .category-tabs button, .search-field, .picker-summary > div,
+  .selected-label-lockup code, .selected-glyph, .step-number, .add-label-button, .canvas-placeholder > span, kbd,
+  .secondary-button, .privacy-pill, .balanced-note, .model-metrics > div, .model-learning-flow span, .adaptive-model-title > em,
+  .adaptive-model-title > span, .token-review-heading > span, .token-empty > span, .token-row, .token-choice select,
+  .collection-toolbar select, .form-field input, .package-list > div, .file-icon, .stat-icon, .card-title-row > div > svg,
+  .export-hero-icon, .modal-icon, .modal-close, .toast, .empty-symbol, .sample-char, .balance-char, .balance-warning,
+  .formula-notice, .privacy-card, .test-limit-note, .layout-reset-button, .recognition-formats > div, .recognition-formats button,
+  .sample-image-wrap button, .sample-image-wrap > span, .recent-sample span
+) { border-color: var(--fanotes-border); background: var(--fanotes-panel-strong); }
+html[data-fanotes-scheme="dark"] #root :where(.mode-switch, .recognition-mode-switch) { border-color: var(--fanotes-border); background: var(--fanotes-panel); }
+html[data-fanotes-scheme="dark"] #root .export-hero::after { border-color: var(--fanotes-border); box-shadow: 0 0 0 35px color-mix(in srgb, var(--fanotes-text) 3%, transparent); }
+html[data-fanotes-scheme="dark"] #root :where(.token-row img) { border-color: transparent; background: transparent; }
+html[data-fanotes-scheme="dark"] #root .modal-backdrop { background: rgba(0, 0, 0, .55); }
+html[data-fanotes-scheme="dark"] #root .search-field input { background: transparent; }
+html[data-fanotes-scheme="dark"] #root .recent-empty { background: transparent; }
+
+/* Text: names and values, then secondary text, then signs and links in the accent colour */
+html[data-fanotes-scheme="dark"] #root :where(
+  .symbol-button, .search-field input, .form-field input, .token-choice select, .collection-toolbar select, .picker-heading h2,
+  .card-title-row h2, .section-heading-row h2, .picker-summary strong, .picker-empty strong, .canvas-placeholder strong,
+  .token-empty strong, .model-metrics strong, .adaptive-model-title h3, .stat-card strong, .sample-meta strong, .sample-char,
+  .balance-char, .balance-list strong, .empty-state h2, .export-hero h2, .export-facts strong, .package-list strong,
+  .formula-notice strong, .privacy-card strong, .test-limit-note strong, .setting-row strong, .modal h2, .toast,
+  .recognized-expression, .math-formula, .selected-glyph, .secondary-button, kbd, .recent-sample span
+) { color: var(--fanotes-text); }
+html[data-fanotes-scheme="dark"] #root :where(
+  .category-tabs button, .mode-switch button, .recognition-mode-switch button, .selected-label-lockup small, .selected-label-lockup code,
+  .tool-label, .pressure-button, .keyboard-hint, .picker-heading small, .card-title-row small, .search-field, .search-field button,
+  .symbol-button em, .picker-empty, .picker-empty > span, .picker-summary span, .balanced-note,
+  .section-heading-row span, .canvas-placeholder, .canvas-placeholder small, .recent-empty, .live-indicator, .recognition-formats span,
+  .token-index, .confidence-line em, .letter-span-meta, .token-empty, .model-metrics span, .model-learning-flow span,
+  .adaptive-model-card > p, .test-limit-note, .layout-reset-button, .stat-card span:last-child, .result-count, .sample-meta code,
+  .sample-card footer, .sample-image-wrap > span, .loading-state, .empty-state, .empty-state p, .export-hero p, .export-facts span,
+  .package-list p, .package-list em, .formula-notice, .formula-notice p, .privacy-card, .privacy-card p, .form-field > span,
+  .form-field > span em, .setting-row > span, .setting-row small, .balance-empty, .balance-warning, .modal > p, .modal-close,
+  .recognized-expression.empty
+) { color: var(--fanotes-text-muted); }
+html[data-fanotes-scheme="dark"] #root :where(
+  .step-number, .add-label-button, .canvas-placeholder > span, .privacy-pill svg, .picker-empty button, .link-button,
+  .token-review-heading > span, .token-empty > span, .token-empty button, .adaptive-model-title > span, .adaptive-model-title > em,
+  .adaptive-model-card > p svg, .test-header-icon, .recognition-spark, .recognition-formats button, .stat-icon, .stat-icon span, .file-icon,
+  .card-title-row > div > svg, .package-list > div > svg, .export-hero-icon, .ready-badge, .modal-icon, .empty-symbol,
+  .token-row.learned .confidence-line em
+) { color: var(--fanotes-accent-readable); }
+html[data-fanotes-scheme="dark"] #root .search-field input::placeholder { color: var(--fanotes-text-muted); }
+html[data-fanotes-scheme="dark"] #root .privacy-pill { color: var(--fanotes-text-soft); }
+html[data-fanotes-scheme="dark"] #root :where(.danger-link, .sample-image-wrap button) { color: var(--fanotes-danger); }
+
+/* Lines, bars and switches */
+html[data-fanotes-scheme="dark"] #root :where(.capture-card-header, .test-workspace-header, .canvas-toolbar, .setting-row, .sample-card footer, .adaptive-model-card > p, .token-row, .recognition-loader) { border-color: var(--fanotes-border); }
+html[data-fanotes-scheme="dark"] #root :where(.brush-button i) { background: var(--fanotes-text-soft); }
+html[data-fanotes-scheme="dark"] #root :where(.pressure-button span, .confidence-line > span, .balance-track, .export-progress, .model-learning-flow i) { background: var(--fanotes-border-strong); }
+html[data-fanotes-scheme="dark"] #root :where(.pressure-button span)::after { background: var(--fanotes-text); }
+html[data-fanotes-scheme="dark"] #root :where(.pressure-button.active span, .balance-track i, .export-progress span) { background: var(--fanotes-accent); }
+html[data-fanotes-scheme="dark"] #root :where(.pressure-button.active span)::after { background: var(--fanotes-on-accent); }
+html[data-fanotes-scheme="dark"] #root :where(.recognition-loader) { border-top-color: var(--fanotes-accent-readable); }
+html[data-fanotes-scheme="dark"] #root :where(.symbol-grid, .token-list, .math-formula) { scrollbar-color: var(--fanotes-border-strong) transparent; }
+
+/* States */
+html[data-fanotes-scheme="dark"] #root :where(
+  .symbol-button:hover, .icon-button:hover:not(:disabled), .text-tool:hover:not(:disabled), .brush-button:hover, .pressure-button:hover,
+  .secondary-button:hover:not(:disabled), .add-label-button:hover, .layout-reset-button:hover, .danger-link:hover, .modal-close:hover,
+  .brush-button.active, .mode-switch button.active, .recognition-mode-switch button.active
+) { border-color: var(--fanotes-border-strong); color: var(--fanotes-text); background: var(--fanotes-panel-hover); }
+html[data-fanotes-scheme="dark"] #root :where(.danger-link:hover) { color: var(--fanotes-danger); }
+html[data-fanotes-scheme="dark"] #root :where(.symbol-button.active, .category-tabs button.active) { border-color: var(--fanotes-accent); color: var(--fanotes-on-accent); background: var(--fanotes-accent); }
+html[data-fanotes-scheme="dark"] #root :where(.symbol-button.active em) { color: inherit; }
+html[data-fanotes-scheme="dark"] #root :where(.primary-button:hover:not(:disabled)) { background: color-mix(in srgb, var(--fanotes-accent) 86%, var(--fanotes-text)); }
+html[data-fanotes-scheme="dark"] #root :where(.search-field:focus-within, .form-field input:focus, .token-choice select:focus) { border-color: var(--fanotes-accent-readable); }
+html[data-fanotes-scheme="dark"] #root :where(.token-row.learned) { border-color: color-mix(in srgb, var(--fanotes-success) 45%, var(--fanotes-border)); }
+html[data-fanotes-scheme="dark"] #root :where(.token-row.is-undecidable) { border-color: color-mix(in srgb, var(--fanotes-warning) 55%, var(--fanotes-border)); }
+html[data-fanotes-scheme="dark"] #root :where(.letter-span em) { color: var(--fanotes-success); }
+html[data-fanotes-scheme="dark"] #root :where(.letter-span.is-undecidable em) { color: var(--fanotes-warning); }
+html[data-fanotes-scheme="dark"] #root :where(.toast > span) { color: var(--fanotes-on-accent); background: var(--fanotes-accent); }
+html[data-fanotes-scheme="dark"] #root :where(.toast.error) { border-color: var(--fanotes-danger); }
+html[data-fanotes-scheme="dark"] #root :where(.toast.error > span) { color: var(--fanotes-bg); background: var(--fanotes-danger); }
 
 html[data-fanotes-reduce-motion="true"] *,
 html[data-fanotes-reduce-motion="true"] *::before,
