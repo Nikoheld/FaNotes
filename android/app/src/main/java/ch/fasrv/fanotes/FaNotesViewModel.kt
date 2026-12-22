@@ -3459,7 +3459,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 boxes to marks
             }
             // The note as it is now: an edit, an undo or a redo may have come while the sheets were read.
-            val latest = if (open.value?.path == note?.path) open.value else note
+            // Another note is on the screen by now: its boxes and marks must not be replaced by these.
+            if (open.value?.path != note?.path) return@launch
+            val latest = open.value
             noteLinks.value = ch.fasrv.fanotes.desk.parseNoteLinkMarks(latest?.payload)
             noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(latest?.payload?.array("textFields"))
             loadStudyAnnotations(latest)

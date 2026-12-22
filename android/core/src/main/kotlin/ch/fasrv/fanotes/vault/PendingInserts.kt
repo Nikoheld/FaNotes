@@ -166,7 +166,7 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
         if (record.string("torn") == null && deciding.none { it.done && !it.was }) {
             // A note that is not here any more was renamed, and the pictures may be shown under its new name.
             if (!(vault.exists(note) || vault.exists(ch.fasrv.fanotes.famd.companionPath(note, ".famd"))) || kept(note)) return Repaired.BEFORE
-            deleteUnused(vault, record.array("pictures")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value })
+            deleteUnused(vault, note, record.array("pictures")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value })
             return Repaired.BEFORE
         }
         val missing = files.filter { !it.done && it.was }.map { it to io.read(it.copy) }
@@ -178,18 +178,29 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
     /**
      * Of the pictures an insertion stored, those that certainly nobody shows. A sheet picture has a name of its own, so
      * only a note that names it can use it (a conflict copy does). Linked pictures are named by their content and
-     * shared: a whole one stays, another note here or on another device may show it. Whatever cannot be read may name a
-     * picture: then every one stays.
+     * shared: a whole one stays, another note here or on another device may show it.
+     *
+     * Nothing of [note] was written, so only what was saved from the app's memory can name a sheet picture: a conflict
+     * copy, which lies beside the note. That one folder is listed, not the whole vault (this runs before the note list
+     * is shown). Whatever cannot be read may name a picture: then every one stays.
      */
-    private fun deleteUnused(vault: VaultIo, pictures: List<String>) {
+    private fun deleteUnused(vault: VaultIo, note: String, pictures: List<String>) {
         val (linked, sheets) = pictures.filter(vault::exists).partition(::isLinkedPicture)
         for (path in linked) if (!wholeLinkedPicture(vault, path)) vault.delete(path)
         if (sheets.isEmpty()) return
         val byId = sheets.groupBy { it.substringAfterLast('/').substringBefore('.') }
         val unused = byId.keys.toHashSet()
         try {
-            for (file in vault.walkFiles()) {
+            val stem = note.substringAfterLast('/').substringBeforeLast('.')
+            val beside = vault.list(note.substringBeforeLast('/', "")).filter { !it.directory }
+                .map { it to it.path.substringAfterLast('/').substringBeforeLast('.') }
+            // The note is here (checked before): a listing without it is not to be trusted.
+            if (beside.none { (_, base) -> base == stem }) return
+            for ((file, base) in beside) {
                 if (unused.isEmpty()) return
+                // `<name> (Konflikt <device> <time>)`, a long name shortened (conflictCopyPath).
+                val cut = base.indexOf(" (Konflikt")
+                if (base != stem && !(cut > 0 && stem.startsWith(base.substring(0, cut)))) continue
                 val name = file.path.lowercase()
                 val texts = if (isFanotePath(name)) {
                     (openVaultFanote(vault, file.path) ?: return).use { archive ->

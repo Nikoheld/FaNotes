@@ -84,6 +84,7 @@ fun noteInsertMessage(code: String): String = when (code) {
     "step-gone" -> "Dieses Einfügen lässt sich nicht mehr zurücknehmen."
     "pdf" -> "PDF-Notizen lassen sich auf dem Tablet nicht einfügen. Das geht in FaNotes auf dem Computer."
     "into-pdf" -> "In eine PDF-Notiz lässt sich nur in FaNotes auf dem Computer eine Notiz einfügen."
+    "pictures-wide" -> "Mit frei platzierten Bildern geht das auf dem Tablet nur, wenn das Blatt nicht breiter als normal ist. Füge die Notiz in FaNotes auf dem Computer ein."
     "blocks" -> "Unter dem Text dieser Notiz stehen PDF- oder OneNote-Seiten. Hier lässt sich nur auf dem Computer eine Notiz einfügen."
     else -> "Die Notiz konnte nicht eingefügt werden. Es wurde nichts verändert."
 }
@@ -398,6 +399,9 @@ fun insertNote(target: InsertNote, source: InsertNote, textHeight: (String) -> D
     )
     if (to.height > max(WRITE_CAP_HEIGHT, from.height)) throw NoteInsertProblem("sheet-too-long")
     if (to.width > max(WRITE_CAP_WIDTH, from.width)) throw NoteInsertProblem("sheet-too-wide")
+    // The desktop measures a placed picture's place in pages of 900 px, this app in widths of the sheet: the same only
+    // while the sheet is that wide. On a wider one the pictures would move against the ink.
+    if (to.width > PAGE_START_WIDTH && (target.worksheets + sheets).any { !it.flow }) throw NoteInsertProblem("pictures-wide")
 
     val worksheetIds = sheets.associate { it.id to UUID.randomUUID().toString() }
     val boxIds = sourceBoxes.associate { it.string("id").orEmpty() to freshId("tf-") }
@@ -569,7 +573,7 @@ private fun paperPx(item: JsonValue.Obj, sheet: Sheet) = listOf(
     (item.double("width") ?: 0.0) * sheet.width to 0.0,
 )
 
-private fun offSheet(x: Double, y: Double, sheet: Sheet) = x < -SAME_PLACE || x > sheet.width + SAME_PLACE || y > sheet.height + SAME_PLACE
+private fun offSheet(x: Double, y: Double, sheet: Sheet) = x < -SAME_PLACE || y < -SAME_PLACE || x > sheet.width + SAME_PLACE || y > sheet.height + SAME_PLACE
 
 /**
  * A box or link of the note that stays, back on the sheet of before. One that was not moved since the insertion gets

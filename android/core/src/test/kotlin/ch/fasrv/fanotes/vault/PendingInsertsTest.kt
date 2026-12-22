@@ -361,7 +361,7 @@ class PendingInsertsTest {
         // Meanwhile: a note from a sync shows the linked picture, a conflict copy and an archive name sheets.
         File(root, "Vom Desktop.md").writeText("![x](/$linked)\n")
         File(root, "Alt (Konflikt).md").writeText("<!-- fanotes-worksheet:0f9a1c2e-named -->\n")
-        File(root, "Kopie.fanote").writeBytes(newMarkdownFanote("Kopie", "<!-- fanotes-worksheet:0f9a1c2e-archived -->\n".toByteArray(), FanoteTestVault.generator, "2026-12-01T10:00:00.000Z"))
+        File(root, "Alt (Konflikt Desktop 2026-12-01 10-00).fanote").writeBytes(newMarkdownFanote("Alt", "<!-- fanotes-worksheet:0f9a1c2e-archived -->\n".toByteArray(), FanoteTestVault.generator, "2026-12-01T10:00:00.000Z"))
         App().pending.repair(DirectoryVault(root.toPath()))
         assertTrue(File(root, linked).exists() && File(root, named).exists() && File(root, archived).exists())
         assertFalse(File(root, cut).exists(), "half a picture nobody can use")
@@ -369,11 +369,35 @@ class PendingInsertsTest {
         // A note that cannot be read may show any of them.
         App().pending.expect("Alt.md", listOf(unused))
         File(root, unused).writeBytes(byteArrayOf(1))
-        File(root, "Kaputt.fanote").writeBytes(byteArrayOf(1))
+        File(root, "Alt (Konflikt Desktop 2026-12-01 10-01).fanote").writeBytes(byteArrayOf(1))
         App().pending.repair(DirectoryVault(root.toPath()))
         assertTrue(File(root, unused).exists())
         // Taking back an insertion that did not happen leaves a shared picture too.
         deleteInserted(DirectoryVault(root.toPath()), listOf(linked))
         assertTrue(File(root, linked).exists())
+    }
+
+    @Test
+    fun theSearchForAUserOfThePicturesStaysInTheNotesFolder() {
+        setUp("Alt.md")
+        File(root, "Fach").mkdirs()
+        repeat(20) { File(root, "Fach/N$it.md").writeText("Text\n") }
+        val long = "Ein sehr langer Name ".repeat(12).trim()
+        File(root, "Fach/$long.md").writeText("Text\n")
+        val named = ".fanotes/worksheets/0f9a1c2e-named.png"
+        val unused = ".fanotes/worksheets/0f9a1c2e-unused.png"
+        App().pending.expect("Fach/$long.md", listOf(named, unused))
+        for (path in listOf(named, unused)) File(root, path).apply { parentFile.mkdirs() }.writeBytes(byteArrayOf(1))
+        val copy = ch.fasrv.fanotes.sync.conflictCopyPath("Fach/$long.md", "Tablet", java.time.Instant.parse("2026-12-01T10:00:00Z"))
+        File(root, copy).writeText("<!-- fanotes-worksheet:0f9a1c2e-named -->\n")
+        val read = ArrayList<String>()
+        val inner = DirectoryVault(root.toPath())
+        App().pending.repair(object : VaultIo by inner {
+            override fun read(path: String): ByteArray? { read += path; return inner.read(path) }
+            override fun walkFiles(): List<VaultEntry> = error("the whole vault is not walked")
+        })
+        assertTrue(File(root, named).exists())
+        assertFalse(File(root, unused).exists())
+        assertTrue(read.none { it.startsWith("Fach/N") }, read.toString())
     }
 }

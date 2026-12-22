@@ -185,6 +185,31 @@ class NoteInsertTest {
         assertEquals("sheet-too-long", problem { insertNote(note("A", page(stroke(50_800.0, 50_900.0), height = 50_900.0)), note("B", page(stroke(900.0, 1273.0))), ::height) })
     }
 
+    @Test
+    fun whatStandsAboveTheOldTopKeepsTheUndoBack() {
+        val result = insertNote(note("Ziel\n"), note("Quelle"), ::height)
+        // The sheet grew at the top since, and a mark was put on the new strip: the old sheet has no place for it.
+        val current = result.placed.to.let { it.copy(height = it.height + 100, originY = it.originY + 100) }
+        val stamped = writeStudyAnnotations(result.payload, listOf(StudyStamp("top", 1, 0.5, 20 / current.height, "event")))
+        assertEquals("undo-changed", problem { withoutInsertedNote(result.markdown, stamped, result.placed, current) })
+        val boxed = (result.payload.deepCopy() as JsonValue.Obj).also { it.put("textFields", ch.fasrv.fanotes.json.parseJson("""[{"id":"top","page":1,"x":0.2,"y":0.01,"width":0.3,"fontSize":16,"text":"Oben"}]""")) }
+        assertEquals("undo-changed", problem { withoutInsertedNote(result.markdown, boxed, result.placed, current) })
+    }
+
+    @Test
+    fun placedPicturesKeepTheirPlaceOnlyOnASheetOfNormalWidth() {
+        val wide = page(stroke(100.0, 1273.0, width = 1224.0)).copy(sourceWidth = 1224.0)
+        val left = page(stroke(100.0, 1273.0, width = 1008.0)).copy(sourceWidth = 1008.0, originX = 108.0)
+        val pictured = note("Bild\n<!-- fanotes-worksheet:p -->", sheets = listOf(picture("p", 0.2)))
+        for (sheet in listOf(wide, left)) {
+            assertEquals("pictures-wide", problem { insertNote(pictured, note("B", sheet), ::height) })
+            assertEquals("pictures-wide", problem { insertNote(note("A", sheet), pictured, ::height) })
+            // Without placed pictures the sheet may be as wide as it likes.
+            insertNote(note("A"), note("B", sheet), ::height)
+        }
+        insertNote(pictured, note("B"), ::height)
+    }
+
     // ---- files ------------------------------------------------------------------------------------------------------
 
     private fun files(root: Path) = FanoteTestVault.snapshot(root).mapValues { it.value.toList() }

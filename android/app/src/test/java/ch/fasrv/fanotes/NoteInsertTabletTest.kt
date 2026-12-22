@@ -371,6 +371,36 @@ class NoteInsertTabletTest {
     @Test fun anUndoAfterThePageGrewToTheRight() = undoOnAGrownPage(0.97, 0.5)
     @Test fun anUndoAfterThePageGrewToTheLeft() = undoOnAGrownPage(0.02, 0.5)
 
+    private class Gate(val inner: ch.fasrv.fanotes.vault.VaultIo) : ch.fasrv.fanotes.vault.VaultIo by inner {
+        @Volatile var hold: java.util.concurrent.CountDownLatch? = null
+        @Volatile var waiting = false
+        override fun read(path: String): ByteArray? {
+            val gate = hold
+            if (gate != null && path.endsWith("eigen-1.json")) { waiting = true; gate.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+            return inner.read(path)
+        }
+    }
+
+    @Test
+    fun sheetsReadLateForTheNoteLeftBehindDoNotWriteItsBoxesOverTheOpenOne() {
+        note("Ziel", "# Ziel\n\n<!-- fanotes-worksheet:eigen-1 -->\n<!-- fanotes-ink:ziel-ink -->\n", 0.5, "Feld der ersten")
+        note("Andere", "# Andere\n\n<!-- fanotes-ink:andere-ink -->\n", 0.3, "Feld der anderen")
+        put(".fanotes/worksheets/eigen-1.json", """{"schemaVersion":1,"id":"eigen-1","kind":"image","sourceRelativePath":".fanotes/worksheets/eigen-1.png"}""")
+        val gate = Gate(ch.fasrv.fanotes.vault.DirectoryVault(graph.defaultRoot.toPath()))
+        graph.useSaf(gate, "content://test/tree/late-sheets")
+        val model = opened("Ziel.md")
+        val latch = java.util.concurrent.CountDownLatch(1)
+        gate.hold = latch
+        model.refreshOverlays()
+        settle("reading") { gate.waiting }
+        model.openPath("Andere.md")
+        settle("other note") { model.open.value?.path == "Andere.md" && model.noteTextFields.value.map { it.text } == listOf("Feld der anderen") }
+        gate.hold = null
+        latch.countDown()
+        repeat(40) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        assertEquals(listOf("Feld der anderen"), model.noteTextFields.value.map { it.text })
+    }
+
     @Test
     fun theStudyUndoNeverTakesPartOfAnInsertionBack() {
         val model = marked()
