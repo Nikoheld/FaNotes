@@ -5,6 +5,7 @@
 // such a note take its handwriting along; its `.famd` alone never stands for the note. Handwriting that is not certainly the
 // note's is neither shown nor written with it.
 // Electron under Xvfb, temp profile, synthetic vault. Needs `npx vite build` first. FANOTES_SHOTS=<folder> keeps pictures.
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -244,7 +245,7 @@ fs.writeFileSync(inVault('Kurs/Blatt.fanote'), (await store.core.writeFanote({
   entries: new Map([['document.pdf', makePdf()], ['note.famd', Buffer.from(companion('', [stroke('a', 0.2)], EARLY))], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
 })).bytes)
 fs.writeFileSync(inVault('Kurs/Blatt.md'), '# Blatt\n\nText\n')
-for (const name of ['Gelesen', 'Danach', 'Nebenher']) { fs.writeFileSync(inVault(`Kurs/${name}.md`), `# ${name}\n\nText ${name}\n`); age(inVault(`Kurs/${name}.md`)) }
+for (const name of ['Gelesen', 'Danach']) { fs.writeFileSync(inVault(`Kurs/${name}.md`), `# ${name}\n\nText ${name}\n`); age(inVault(`Kurs/${name}.md`)) }
 const fourth = session(waiting)
 try {
   await fourth.start()
@@ -270,12 +271,6 @@ try {
   await call('renameEntry', 'Kurs/Blatt.md', 'Text zum Blatt')
   await call('trashEntry', 'Kurs/Text zum Blatt.md')
   ok('rename and delete of a text of the same name leave it there', await inkOf('Kurs/Blatt.pdf') === 1 && !fs.existsSync(inVault('Kurs/Text zum Blatt.famd')), fs.readdirSync(inVault('Kurs')).join())
-  // A save of the statistics that carries text after all (it was refused once, and took in what was typed since) is an
-  // edit: the importer leaves the note alone for as long as after any other.
-  await call('writeFile', 'Kurs/Nebenher.md', '# Nebenher\n\nText Nebenher, und getippt\n', { statisticsOnly: true })
-  await sleep(3_000)
-  const pass = await fourth.page.evaluate(() => window.fanotes.fanoteImport.run({ exclude: [] }))
-  ok('text saved along with the statistics counts as typed', pass.left?.some((entry) => entry.path === 'Kurs/Nebenher.md' && entry.reason === 'busy') && fs.existsSync(inVault('Kurs/Nebenher.md')), JSON.stringify(pass))
   await fourth.quit()
 } catch (error) { await stopped('loose', fourth, error) } finally { await fourth.stop(); waiting.dispose() }
 
@@ -340,6 +335,14 @@ try {
   await call('renameEntry', 'Kurs/Allein.md', 'Umbenannt')
   await call('trashEntry', 'Kurs/Umbenannt.md')
   ok('unclear: rename and delete of the note leave it where it is', untouched() === '' && !fs.existsSync(unsureFile('Kurs/Umbenannt.famd')), fs.readdirSync(unsureFile('Kurs')).join())
+  // A save of the statistics that carries text after all (it was refused once, and took in what was typed since) is an
+  // edit: the importer leaves the note alone for as long as after any other.
+  place('Kurs/Nebenher.md', '# Nebenher\n\nText Nebenher\n')
+  await call('writeFile', 'Kurs/Nebenher.md', '# Nebenher\n\nText Nebenher, und getippt\n', { statisticsOnly: true })
+  await sleep(3_000)
+  let answer = null
+  const pass = await until(async () => { answer = await fifth.page.evaluate((options) => window.fanotes.fanoteImport.run(options), { vault: crypto.createHash('sha256').update(fs.realpathSync(unsure.vault)).digest('hex').slice(0, 32), exclude: [] }); return answer.left ? answer : null }, 'an import run', 8_000, 300).catch(() => answer)
+  ok('text saved along with the statistics counts as typed', pass.left?.some((entry) => entry.path === 'Kurs/Nebenher.md' && entry.reason === 'busy') && fs.existsSync(unsureFile('Kurs/Nebenher.md')), JSON.stringify(pass))
   await fifth.quit()
 } catch (error) { await stopped('unclear', fifth, error) } finally { await fifth.stop(); unsure.dispose() }
 
