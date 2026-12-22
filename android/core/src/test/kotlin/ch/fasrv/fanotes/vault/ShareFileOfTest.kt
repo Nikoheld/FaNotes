@@ -2,13 +2,17 @@ package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.share.ShareLinkRecord
 import ch.fasrv.fanotes.share.ShareMode
+import ch.fasrv.fanotes.share.forgetArchive
+import ch.fasrv.fanotes.share.isNoteOf
 import ch.fasrv.fanotes.share.parseShareDirectory
 import ch.fasrv.fanotes.share.rememberConverted
 import ch.fasrv.fanotes.share.serializeShareDirectory
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** The lookup of an upload ([shareFileOf]) never guesses; the lookup of a tapped link ([noteFileOf]) may. */
 class ShareFileOfTest {
@@ -34,7 +38,28 @@ class ShareFileOfTest {
         assertNull(shareFileOf(io, "X.md", otherArchive = "X.fanote"), "the archive another note of that name went to")
         assertNull(shareFileOf(io, "X.pdf"), "a text is no PDF")
         io.write("X.md", "mine".toByteArray())
-        assertEquals("X.md", shareFileOf(io, "X.md", remembered = "X.fanote"), "the exact file wins")
+        assertEquals("X.md", shareFileOf(io, "X.md"), "the exact file wins")
+        assertNull(shareFileOf(io, "X.md", remembered = "X.fanote"), "the file and the archive the link follows: which is meant is unknown")
+        io.delete("X.fanote")
+        assertNull(shareFileOf(io, "X.md", remembered = "X (2).fanote"), "a new file under the old name is not the note the link followed")
+    }
+
+    @Test
+    fun aLinkKnowsItsNoteByWhenItsArchiveWasCreated() {
+        val io = vault("X.fanote" to "mine", "damaged.txt" to "x")
+        assertEquals("2026-12-01T08:00:00.000Z", archiveIdentity(io, "X.fanote"))
+        assertNull(archiveIdentity(io, "damaged.txt"))
+        assertNull(archiveIdentity(io, "Fehlt.fanote"))
+        val link = ShareLinkRecord("id", "l", "T", "X.fanote", ShareMode.LIVE, "note", "2026-12-05T10:00:00.000Z")
+        assertTrue(link.copy(identity = "a").isNoteOf("a"))
+        assertFalse(link.copy(identity = "a").isNoteOf("b"))
+        // From before identities: a link on the archive itself takes only a note that was there when it was made.
+        assertTrue(link.isNoteOf("2026-12-01T08:00:00.000Z"))
+        assertTrue(link.isNoteOf("2026-12-05T10:00:30.000Z"), "a clock a little ahead")
+        assertFalse(link.isNoteOf("2026-12-05T10:02:00.000Z"))
+        assertFalse(link.isNoteOf("not a time"))
+        // A link of the old file found its archive through the conversion's own list: it adopts that one.
+        assertTrue(link.copy(rootPath = "X.md").isNoteOf("2026-12-09T10:00:00.000Z"))
     }
 
     @Test
@@ -58,6 +83,10 @@ class ShareFileOfTest {
         assertEquals(listOf("S/X (2).fanote", "", "", ""), converted.map { it.archive })
         // The first conversion of the file stays: a later note of that name is another one.
         assertEquals("S/X (2).fanote", rememberConverted(converted, "", "S/X.md", "S/X (3).fanote").first().archive)
+        val known = rememberConverted(listOf(loaded), "", "S/X.md", "S/X.fanote", "2026-12-01T08:00:00.000Z")
+        assertEquals("2026-12-01T08:00:00.000Z", parseShareDirectory(serializeShareDirectory(known)).single().identity)
+        assertEquals("" to "", forgetArchive(known, "", "S/X.md").single().let { it.archive to it.identity }, "taken back: the file is the note again")
+        assertEquals("S/X.fanote", forgetArchive(known, "other", "S/X.md").single().archive)
         val full = ShareLinkRecord("abcdef0012345678abcdef0012345678", "l", "T", "S/X.md", ShareMode.LIVE, "note", "", archive = "S/A.fanote", otherArchive = "S/B.fanote", vault = "v1", notUpdated = true)
         val back = parseShareDirectory(serializeShareDirectory(listOf(full))).single()
         assertEquals(Triple("S/A.fanote", "S/B.fanote", true), Triple(back.archive, back.otherArchive, back.notUpdated))

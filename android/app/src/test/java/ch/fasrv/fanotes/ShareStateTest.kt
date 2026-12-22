@@ -82,7 +82,7 @@ class ShareStateTest {
         file("S/X.md").writeText("MINE\n")
         converted("S/X.fanote", "OTHER")
         shareLive("S/X.md")
-        convert(service.rememberingConversion(graph.vaultId, object : MigrationSyncHooks {}))
+        convert(service.rememberingConversion(graph.vaultId, graph.vault, object : MigrationSyncHooks {}))
         assertEquals("S/X (2).fanote", record.archive)
         // A sync conflict or another device's write loses the alias.
         file(FANOTE_ALIASES_PATH).delete()
@@ -158,7 +158,7 @@ class ShareStateTest {
         file(FANOTE_ALIASES_PATH).writeText("""{"v":1,"aliases":{"S/X.md":"S/X.fanote"}}""")
         file("S/X.md").writeText("SECOND\n")
         shareLive("S/X.md")
-        convert(service.rememberingConversion(graph.vaultId, object : MigrationSyncHooks {}))
+        convert(service.rememberingConversion(graph.vaultId, graph.vault, object : MigrationSyncHooks {}))
         assertEquals(emptyList<String>(), saved("S/X.fanote"))
         assertEquals(listOf("S/X.md=SECOND"), saved("S/X (2).fanote"))
     }

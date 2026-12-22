@@ -192,7 +192,7 @@ fun copyFanotePdf(io: VaultIo, path: String, out: java.io.OutputStream): Boolean
  * the PDF) are parsed in a scratch folder that is gone afterwards. For search indexes and previews that read many
  * notes; an editor opens the note through [NoteStore.readNote]. Null when the archive cannot be read.
  */
-fun readFanoteNoteSnapshot(io: VaultIo, path: String, maxEntryBytes: Long = 8L * 1024 * 1024): OpenNote? {
+fun readFanoteNoteSnapshot(io: VaultIo, path: String, maxEntryBytes: Long = 8L * 1024 * 1024, exact: Boolean = false): OpenNote? {
     val parts = readFanoteParts(io, path, maxEntryBytes) ?: return null
     val kind = parts.kind?.takeIf { it.editable } ?: return null
     val scratch = java.nio.file.Files.createTempDirectory("fanote-peek")
@@ -202,7 +202,9 @@ fun readFanoteNoteSnapshot(io: VaultIo, path: String, maxEntryBytes: Long = 8L *
         parts.famd?.let { java.nio.file.Files.write(scratch.resolve("n.famd"), it) }
         if (kind == FanoteKind.PDF) java.nio.file.Files.write(scratch.resolve("n.pdf"), ByteArray(0))
         if (!java.nio.file.Files.exists(scratch.resolve(main))) return null
-        val note = NoteStore(DirectoryVault(scratch)).readNote(main)
+        // [exact]: null as well when the handwriting the text names is not in it (see [NoteStore.peekExactNote]).
+        val scratchStore = NoteStore(DirectoryVault(scratch))
+        val note = scratchStore.readNote(main, scratchStore.readLimit(), exact)
         // An entry past the limit was left out: the note shows as too large, never as one without handwriting.
         return note.copy(path = path, title = titleOf(path), inkTooLarge = note.inkTooLarge || !parts.complete)
     } catch (error: Exception) {

@@ -458,20 +458,22 @@ class NoteStore(
 
     /**
      * [peekNote] for an upload: the file [path] itself and no other ([readNote] follows a file that is gone to an
-     * archive), and only with what it holds. Throws when it is gone or cannot be read: an upload never sends an empty
-     * text in place of one it did not get.
+     * archive), and only with all it holds. Throws when it is gone, cannot be read or was not read completely (text cut
+     * at the read limit, handwriting too large, not here yet or damaged): an upload never sends less than the note.
      */
     fun peekExactNote(path: String): OpenNote {
         val normalized = normalize(path)
         if (!io.exists(normalized)) throw java.io.IOException("$normalized is gone")
         val limit = noteReadLimit()
-        if (isFanotePath(normalized) && (fanote == null || fanote.sessionIfOpen(normalized) == null)) {
-            readFanoteNoteSnapshot(io, normalized, limit)?.let { return it }
-        }
-        return readNote(normalized, limit, exact = true)
+        val snapshot = if (isFanotePath(normalized) && (fanote == null || fanote.sessionIfOpen(normalized) == null)) {
+            readFanoteNoteSnapshot(io, normalized, limit, exact = true)
+        } else null
+        val note = snapshot ?: readNote(normalized, limit, exact = true)
+        if (note.inkTooLarge || note.inkPending) throw java.io.IOException("$normalized was not read completely")
+        return note
     }
 
-    private fun readNote(path: String, limit: Long, exact: Boolean): OpenNote {
+    internal fun readNote(path: String, limit: Long, exact: Boolean): OpenNote {
         val normalized = normalize(path)
         if (isFanotePath(normalized)) return readFanoteNote(normalized, limit, exact)
         // A path from before the conversion (a link, a reminder, a tab kept open) opens its archive, so an edit never
@@ -548,6 +550,10 @@ class NoteStore(
         val payload = if (tooLarge) emptyFamdPayload(isoNow()) else stored?.payload ?: emptyFamdPayload(isoNow())
         val document = if (tooLarge || stored == null) newInkDocument(title, "dots", isoNow()) else stored.document
         val inkId = noteInkId(markdown) ?: UUID.randomUUID().toString()
+        // The text names handwriting, and what lies beside it holds none: damaged, or not here yet.
+        if (exact && !tooLarge && extension != ".pdf" && stored == null && noteInkId(markdown) != null) {
+            throw java.io.IOException("The handwriting of $normalized could not be read")
+        }
         // A marker is only written together with its sidecar, so a marker without one means it has not arrived.
         val inkPending = !tooLarge && extension != ".pdf" && extension != FAMD_EXTENSION && !famdFound && embedded == null && noteInkId(markdown) != null
         val markdownNote = extension != ".pdf" && extension != FAMD_EXTENSION
@@ -680,7 +686,9 @@ class NoteStore(
      */
     private fun readFanoteNote(path: String, limit: Long, exact: Boolean): OpenNote {
         if (fanote == null) {
-            return readFanoteNoteSnapshot(io, path, limit) ?: throw IllegalStateException("Notizen im neuen Format (.fanote) können hier nicht geöffnet werden.")
+            readFanoteNoteSnapshot(io, path, limit, exact)?.let { return it }
+            if (exact) throw java.io.IOException("$path was not read completely")
+            throw IllegalStateException("Notizen im neuen Format (.fanote) können hier nicht geöffnet werden.")
         }
         return workspaceFor().editing(path) { session ->
             val opened = session.store.readNote(session.mainTreePath, limit, exact)
@@ -994,7 +1002,7 @@ class NoteStore(
     /** Imports a PDF into a folder, numbering the stem the way the desktop book import does. */
     /**
      * A `.fanote` opened from another app. It is checked first (it opens, every entry passes its CRC). With [asArchive]
-     * (the `.fanote` flag is on) it is stored as it is; otherwise it becomes the legacy family of section 3, so this
+     * (the `.fanote` flag is on) it is stored as a note of its own ([writeAsNewNote]); otherwise it becomes the legacy family of section 3, so this
      * vault keeps one format. Returns the note's path.
      */
     fun importFanote(directory: String, fileName: String, bytes: ByteArray, asArchive: Boolean): String {
@@ -1008,7 +1016,7 @@ class NoteStore(
             // A note of a newer format stays an archive: this app shows it read-only and never rewrites it.
             val stem = nextFreeLeaf(folder, preferred, ch.fasrv.fanotes.fanote.FANOTE_EXTENSION)
             val path = if (folder.isEmpty()) "$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}" else "$folder/$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}"
-            io.write(path, bytes)
+            if (!writeNewCopy(archive, path, isoNow())) io.write(path, bytes)
             return path
         }
         val kind = ch.fasrv.fanotes.fanote.FanoteKind.of(archive.manifest.kind) ?: throw IllegalArgumentException("Dieser Eintrag ist keine Notiz.")
@@ -1335,7 +1343,7 @@ class NoteStore(
     /** A new note with its own ink id and its own worksheet files. */
     fun duplicateNote(path: String, now: String = isoNow()): String {
         val normalized = normalize(path)
-        if (isFanotePath(normalized)) return duplicateFanote(normalized)
+        if (isFanotePath(normalized)) return duplicateFanote(normalized, now)
         if (!io.exists(normalized) && !io.exists(companionPath(normalized, FAMD_EXTENSION))) {
             throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
         }
@@ -1419,18 +1427,37 @@ class NoteStore(
         return found.toList()
     }
 
-    /** A `.fanote` is one file: its working copy is packed first, then the archive is copied under a free name. */
-    private fun duplicateFanote(path: String): String {
+    /**
+     * A `.fanote` is one file: its working copy is packed first, then the archive is written under a free name as a
+     * note of its own ([writeAsNewNote]). One this version cannot rewrite (a newer format, damaged) is copied as it is.
+     */
+    private fun duplicateFanote(path: String, now: String): String {
         fanote?.let { workspace -> if (workspace.writable) workspace.pack(path) }
         val size = io.size(path)
         if (size < 0) throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
         val parent = path.substringBeforeLast('/', "")
         val stem = duplicateLeaf(parent, titleOf(path), ch.fasrv.fanotes.fanote.FANOTE_EXTENSION)
         val target = if (parent.isEmpty()) "$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}" else "$parent/$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}"
-        val sha = io.openInput(path)?.use { streamSha256(it).first } ?: throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
-        io.writeVerified(target, { io.openInput(path) ?: throw java.io.IOException("$path is gone") }, size, sha)
+        if (openVaultFanote(io, path)?.use { writeNewCopy(it, target, now) } != true) {
+            val sha = io.openInput(path)?.use { streamSha256(it).first } ?: throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
+            io.writeVerified(target, { io.openInput(path) ?: throw java.io.IOException("$path is gone") }, size, sha)
+        }
         onSaved(target)
         return target
+    }
+
+    /** [source] written to [target] through a temporary file as a note of its own; false when it cannot be rewritten. */
+    private fun writeNewCopy(source: ch.fasrv.fanotes.fanote.FanoteArchive, target: String, now: String): Boolean {
+        val temp = java.io.File.createTempFile("fanote-copy", ".tmp")
+        try {
+            val written = runCatching { temp.outputStream().buffered().use { writeAsNewNote(source, now, it) } }.getOrNull() ?: return false
+            if (runCatching { verifyArchiveFile(temp, written.contentHash) }.isFailure) return false
+            val sha = temp.inputStream().use { streamSha256(it).first }
+            io.writeVerified(target, { temp.inputStream() }, temp.length(), sha)
+            return true
+        } finally {
+            temp.delete()
+        }
     }
 
     private fun withFreshInkId(markdown: String, id: String): String {

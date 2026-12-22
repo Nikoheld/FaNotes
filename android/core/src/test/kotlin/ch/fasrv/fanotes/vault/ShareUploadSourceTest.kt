@@ -108,18 +108,81 @@ class ShareUploadSourceTest {
         assertEquals(mapOf("S/Plan.md" to "S/Plan (2).fanote"), resumeWithoutAliases())
     }
 
+    private fun files(io: VaultIo) = io.walkFiles().map { it.path }.sorted()
+
     @Test
-    fun anAliasListThatCannotBeReadIsNotWrittenOver() {
-        val root = vault()
-        val inner = DirectoryVault(root)
+    fun anAliasListThatCannotBeReadEndsTheRunBeforeAnythingIsWritten() {
+        val inner = DirectoryVault(vault())
         inner.write(FANOTE_ALIASES_PATH, """{"v":1,"aliases":{"Alt.md":"Alt (2).fanote"}}""".toByteArray())
-        val offline = object : VaultIo by inner {
-            override fun read(path: String) = if (path == FANOTE_ALIASES_PATH) null else inner.read(path)
+        val before = files(inner)
+        for (offline in listOf(
+            object : VaultIo by inner { override fun read(path: String) = if (path == FANOTE_ALIASES_PATH) null else inner.read(path) },
+            object : VaultIo by inner { override fun read(path: String) = if (path == FANOTE_ALIASES_PATH) throw java.io.IOException("offline") else inner.read(path) },
+        )) {
+            val report = migration(offline).run()
+            assertTrue(!report.finished && report.converted == 0 && report.failed.isEmpty(), report.toString())
+            assertEquals(before, files(inner), "no archive, no journal")
         }
-        val report = migration(offline).run()
-        assertEquals(2, report.failed.size, report.failed.toString())
-        assertTrue(inner.exists("S/Plan.md") && inner.exists("S/Text.md"), "without an alias the old file stays")
-        assertEquals(mapOf("Alt.md" to "Alt (2).fanote"), noteAliases(inner))
+        // Readable again: each note gets one archive, not a second one beside a left-over of the failed run.
+        assertTrue(migration(inner).run().finished)
+        assertEquals(listOf("S/Plan (2).fanote", "S/Plan.fanote", "S/Text.fanote"), files(inner).filter { isFanotePath(it) && !it.startsWith(".") })
+        assertEquals(moved + ("Alt.md" to "Alt (2).fanote"), noteAliases(inner))
+    }
+
+    @Test
+    fun anAliasListThatFailsInTheMiddleStopsTheRunAndTheNextOneGoesOn() {
+        for (failFrom in listOf(1, 2)) {
+            val inner = DirectoryVault(vault())
+            var writes = 0
+            val failing = object : VaultIo by inner {
+                override fun write(path: String, bytes: ByteArray) {
+                    if (path == FANOTE_ALIASES_PATH && ++writes >= failFrom) throw java.io.IOException("full")
+                    inner.write(path, bytes)
+                }
+            }
+            val report = migration(failing).run()
+            assertTrue(!report.finished && report.failed.isEmpty(), report.toString())
+            assertTrue(inner.exists("S/Text.md"), "without an alias the old file stays")
+            assertTrue(migration(inner).run().finished)
+            assertEquals(listOf("S/Plan (2).fanote", "S/Plan.fanote", "S/Text.fanote"), files(inner).filter { isFanotePath(it) && !it.startsWith(".") })
+            assertEquals(moved, noteAliases(inner))
+        }
+    }
+
+    @Test
+    fun aDamagedAliasListIsKeptBesideTheNewOne() {
+        val io = DirectoryVault(vault())
+        val damaged = """{"v":1,"aliases":{"Alt.md":"Alt (2).fanote",""".toByteArray()
+        io.write(FANOTE_ALIASES_PATH, damaged)
+        assertTrue(migration(io).run().finished)
+        assertEquals(moved, noteAliases(io))
+        assertTrue(io.read(FANOTE_ALIASES_UNREADABLE_PATH)!!.contentEquals(damaged))
+        // A second damaged list does not replace the first one's text.
+        val again = "[1".toByteArray()
+        io.write(FANOTE_ALIASES_PATH, again)
+        io.write("S/Neu.md", "neu\n".toByteArray())
+        assertTrue(migration(io).run().finished)
+        assertTrue(io.read(FANOTE_ALIASES_UNREADABLE_PATH)!!.contentEquals(damaged))
+        val kept = io.list(".fanotes").map { it.path }.filter { it.startsWith(".fanotes/fanote-aliases.unreadable-") }
+        assertTrue(kept.size == 1 && io.read(kept.single())!!.contentEquals(again), kept.toString())
+    }
+
+    /** The record of a link learns the archive only when the old file is really gone. */
+    @Test
+    fun aFileThatStaysIsNeverAnnouncedAsGone() {
+        val io = DirectoryVault(vault())
+        val gone = ArrayList<String>()
+        val hooks = object : MigrationSyncHooks {
+            override fun legacyRemoved(legacy: String, archive: String) {
+                if (legacy == "S/Plan.md") throw MigrationKilled()
+            }
+            override fun legacyGone(legacy: String, archive: String) {
+                assertTrue(!io.exists(legacy))
+                gone += legacy
+            }
+        }
+        assertFailsWith<MigrationKilled> { migration(io, hooks).run() }
+        assertEquals(emptyList<String>(), gone.filter { it == "S/Plan.md" })
     }
 
     /** One write of the list per converted note, before its file goes: measured for a vault of 400 notes. */

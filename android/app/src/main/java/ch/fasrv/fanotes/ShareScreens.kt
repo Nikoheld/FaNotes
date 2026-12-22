@@ -141,7 +141,9 @@ private fun ShareRow(share: ShareLinkRecord, divider: Boolean, onCopy: () -> Uni
         share.mode == ShareMode.LIVE -> "live"
         else -> "Kopie"
     }
-    SettingRow(share.title.ifBlank { share.rootPath }, "${if (share.kind == "folder") "Ordner" else "Notiz"} · $kind · ${share.createdAt.take(10)}", divider = divider) {
+    // Each word on its own: the catalog knows the words, not the line with the date in it.
+    val line = "${ui(if (share.kind == "folder") "Ordner" else "Notiz")} · ${ui(kind)} · ${share.createdAt.take(10)}"
+    SettingRow(share.title.ifBlank { share.rootPath }, line, divider = divider) {
         Row {
             if (!share.stopped) {
                 TextButton(onClick = onCopy, modifier = Modifier.heightIn(min = Target)) { Text(ui("Kopieren")) }

@@ -389,7 +389,7 @@ class AppGraph(context: Context) {
                         lease = lease,
                         // The sync learns every file the conversion removes or writes back (FANOTE-REVIEW-1 blocker 1).
                         // This device's live links learn it too, before the old file goes.
-                        hooks = shares.rememberingConversion(boundVaultId, ch.fasrv.fanotes.sync.syncHooksFor(engine)),
+                        hooks = shares.rememberingConversion(boundVaultId, io, ch.fasrv.fanotes.sync.syncHooksFor(engine)),
                         inUse = { path -> path in openNotes || path in busy },
                         busyWaitMs = fanoteBusyWaitMs,
                     )
