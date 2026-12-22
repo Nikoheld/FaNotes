@@ -33,6 +33,7 @@ try {
   assert.equal(update.transcriptAfterConversion('0.10000\tMaus\n0.2000\talt', 'Neu', 'page'), '0.10000\tMaus\nNeu', 'a page conversion keeps the corrected line')
   const wholeReading = { text: 'Milch kaufen\nHoile steht dort', whole: true }
   assert.equal(update.transcriptAfterConversion('0.1000\tMilch kaufen\n0.2000\tHoile steht dort', 'Haus steht dort', 'page', wholeReading), 'Haus steht dort\nMilch kaufen', 'a line taken out of the text stays findable, a corrected one is replaced')
+  assert.equal(update.transcriptAfterConversion('0.1000\tHoile', 'Haus', 'page', { text: 'Hoile', whole: true }), 'Haus', 'a corrected word does not stay beside its correction')
   assert.equal(update.transcriptAfterConversion('0.1000\tMilch\n0.2000\tKritzel Baum', 'Milch', 'page', { text: 'Milch', whole: false }), '0.2000\tKritzel Baum\nMilch', 'a stored line that the conversion left out stays')
   assert.equal(update.transcriptAfterConversion('0.1000\tMilch\nNeu', 'Neu', 'selection'), '0.1000\tMilch\nNeu', 'the same selection twice adds one line')
 
@@ -57,11 +58,23 @@ try {
   for (let index = 0; index < 3; index += 1) await readings.save(String(index).repeat(64), 'x'.repeat(10))
   assert.deepEqual([(await readings.stats()).entries, fs.readdirSync(directory).length], [3, 3], 'limited in size')
   assert.equal((await readings.read(strokes)).text, null, 'the oldest reading went first')
+  assert.equal(await readings.full(), true, 'a full store takes no page nobody opened')
   fs.rmSync(directory, { recursive: true })
   assert.equal((await readings.read(strokes)).text, null)
   const again = store.createInkReadings({ directory })
   await again.save(cases.key.expected, '0.2500\tHallo')
   assert.equal((await store.createInkReadings({ directory }).read(strokes)).text, '0.2500\tHallo', 'works again after the folder was deleted')
+  assert.equal(await again.full(), false)
+  await again.save(cases.key.expected, '')
+  assert.deepEqual([(await again.read(strokes)).missing, await again.has(cases.key.expected)], [null, true], 'a page without text counts as read')
+  assert.equal(store.searchableTranscript('0.1000\tNotiz', ''), '0.1000\tNotiz', 'and hides nothing the note says')
+  // The ink the background reader gets names the same key, so its reading is found for the note.
+  const packed = store.packInk({ strokes: [...strokes, { purpose: 'art', points: [{ x: 0, y: 0 }] }], sourceWidth: 800 })
+  assert.deepEqual([packed.width, packed.height, packed.counts.length], [800, 1273, strokes.length])
+  let at = 0
+  const unpacked = Array.from(packed.counts, (count) => ({ points: Array.from({ length: count }, () => ({ x: packed.grid[at++] / 65535, y: packed.grid[at++] / 65535 })) }))
+  assert.equal(await inkReadingKey(unpacked, 1), cases.key.expected)
+  assert.equal(store.packInk({ strokes: [] }), null)
   // A failing formula model (an optional download) must not bring a closed card back. Not reachable with test data only.
   const board = fs.readFileSync(path.join(here, '..', 'src', 'components', 'DrawingBoard.tsx'), 'utf8')
   assert.match(board, /Optional formula model failed[^\n]*\n\s*\}\n\s*if \(runId !== recognitionRunRef\.current\) return\n/u)

@@ -337,13 +337,13 @@ const checkSteps = async (page: Page) => {
 
 /**
  * A page for the search (`usePageReading.ts` on the desktop): the whole page read by the line model, one entry per
- * written line, and on a page that is no prose also the formulas the glyph recognizer finds.
+ * written line, and on a page that is no prose (with `formulas`) also the formulas the glyph recognizer finds.
  */
-const readPage = async (page: Page) => {
+const readPage = async (page: Page & { formulas?: string }) => {
   const reading = await recognizeNeural(page, page.strokes)
   if (!reading) throw new Error('Das Handschriftmodell ist auf diesem Gerät nicht installiert.')
   const formulas: Array<{ y: number; text: string; kind: Mode }> = []
-  if (!readsAsProse(reading.text, reading)) {
+  if (page.formulas && !readsAsProse(reading.text, reading)) {
     const { loaded, recognition } = await loadAll()
     for (const chunk of backgroundChunks(page.strokes)) {
       const read = recognition.recognizeAutomaticExpression(chunk.strokes, loaded.model, loaded.labels, loaded.layoutExamples, page.language, 'math')
@@ -351,7 +351,8 @@ const readPage = async (page: Page) => {
       if (text) formulas.push({ y: chunk.top, text, kind: 'math' })
     }
   }
-  return { page: readPageLines(reading), lines: formulas }
+  const { inkReadsWhole } = await ink()
+  return { page: readPageLines(reading), lines: formulas, whole: inkReadsWhole(page.strokes) }
 }
 
 const methods: Record<string, (payload: never) => Promise<unknown>> = {

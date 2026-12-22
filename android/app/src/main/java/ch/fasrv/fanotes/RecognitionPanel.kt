@@ -314,7 +314,7 @@ internal fun RecognitionSettingsCard(model: FaNotesViewModel, settings: Map<Stri
     SettingCard("Handschrifterkennung", Icons.Filled.AutoAwesome, modifier) {
         SettingRow(
             "Handschrift zu Text",
-            t("Schaltet Konvertieren, Bereichserkennung, den unsichtbaren Suchindex sowie Mathe-Löser und Mathe-Korrigierer ein. Die Erkennung bleibt lokal auf diesem Gerät."),
+            t("Schaltet Konvertieren, Bereichserkennung sowie Mathe-Löser und Mathe-Korrigierer ein. Die Erkennung bleibt lokal auf diesem Gerät."),
         ) {
             Switch(checked = enabled, onCheckedChange = { model.updateDesk(SETTING_HANDWRITING_TO_TEXT, if (it) "on" else "off") })
         }
@@ -329,7 +329,7 @@ internal fun RecognitionSettingsCard(model: FaNotesViewModel, settings: Map<Stri
         val total = remember(model) { controller.modelBytes }
         SettingRow(
             "Stifterkennung (Zeilenmodell)",
-            t("Dasselbe Deutsch-Englisch-Zeilenmodell wie in der Desktop-App, mit Sprachmodellen (${megabytes(total)}). Es wird nur nach deiner Bestätigung geladen und läuft lokal; keine Handschrift verlässt das Gerät. Ohne Modell liest GlyphenWerk Zeichen einzeln."),
+            t("Dasselbe Deutsch-Englisch-Zeilenmodell wie in der Desktop-App, mit Sprachmodellen (${megabytes(total)}). Es wird im WLAN von selbst geladen, sobald es Handschrift für die Suche gibt, und läuft lokal; keine Handschrift verlässt das Gerät. Nach „Entfernen“ lädt es nur noch von Hand. Ohne Modell liest GlyphenWerk Zeichen einzeln."),
         ) {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 when (val current = state) {
@@ -352,10 +352,10 @@ internal fun RecognitionSettingsCard(model: FaNotesViewModel, settings: Map<Stri
             }
         }
         SettingRow(
-            "Unsichtbarer Suchindex",
-            t("Nur aktiv, wenn „Handschrift zu Text“ eingeschaltet ist. Die Seite bleibt Handschrift; die Vault-Suche nutzt dann im Hintergrund eine lokale Transkription."),
+            "Handschrift in der Suche",
+            t("Die Suche findet handgeschriebene Wörter in allen Notizen. FaNotes liest sie im Hintergrund auf diesem Gerät, während du nichts tust; die Notizen ändern sich dabei nicht."),
         ) {
-            Text(t(if (enabled) "Lokal aktiv" else "Experimentell aus"), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+            Text(t(if (state is InkModelState.Installed) "Automatisch aktiv" else "Wartet auf das Modell"), fontSize = 12.sp, color = LocalStatusInk.current.muted)
         }
         SettingRow("GlyphenWerk", t("Eigene Zeichen mit dem Stift schreiben. Sie fliessen in Text zu Handschrift und in handschriftliche Mathe-Lösungen ein."), divider = false) {
             TextButton(onClick = { model.performDesktopCommand("glyphenwerk") }) { Text(t("Öffnen")) }

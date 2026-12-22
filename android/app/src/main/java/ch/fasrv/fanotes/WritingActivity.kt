@@ -29,7 +29,7 @@ import java.util.Locale
  * and web app, loaded from the APK's assets into a WebView. Story files are
  * read and written through [StoryBridge] with the desktop's path rules.
  */
-class WritingActivity : ComponentActivity() {
+class WritingActivity : WatchedActivity() {
     private lateinit var web: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     /** The import dialog's file input (DOCX, Markdown, text). */

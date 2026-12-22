@@ -126,7 +126,7 @@ const createInkReadings = ({ directory, maxEntries = MAX_ENTRIES, maxBytes = MAX
     return { missing, text: null }
   }
   const save = async (key, text) => {
-    if (typeof key !== 'string' || !KEY.test(key) || typeof text !== 'string') throw new Error('Ungültige Lesung.')
+    if (typeof key !== 'string' || !KEY.test(key) || typeof text !== 'string') throw new Error('Invalid reading.')
     await list()
     const value = text.slice(0, MAX_READING_CHARS)
     await fsp.mkdir(directory, { recursive: true, mode: 0o700 })

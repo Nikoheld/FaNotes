@@ -51,6 +51,21 @@ fun mergeTranscript(existing: String, latest: List<TranscriptEntry>, replace: Bo
 }
 
 /**
+ * The transcript after the text of a conversion went into the note (`transcriptAfterConversion` in `transcriptUpdate.ts`).
+ * [pageReading]: what the conversion read, when it read the whole page as text; the new lines replace the old ones then,
+ * and lines the user took out of the text stay findable, since their ink is still on the page. Otherwise lines are only added.
+ */
+fun transcriptAfterConversion(existing: String, converted: List<TranscriptEntry>, pageReading: String?): String {
+    if (pageReading == null) return mergeTranscript(existing, converted, replace = false)
+    fun words(text: String) = Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase(Locale.GERMAN)).map { it.value }.toList()
+    val known = converted.flatMap { words(it.text) }.toHashSet()
+    val y = converted.firstOrNull()?.y ?: 0.0
+    val read = pageReading.split('\n').filter { it.isNotBlank() }
+    val takenOut = if (read.size == converted.size) emptyList() else read.filter { line -> words(line).let { own -> own.count { it !in known } * 2 > own.size } }
+    return mergeTranscript(existing, converted + takenOut.map { TranscriptEntry(y, it.trim(), "text") }, replace = true)
+}
+
+/**
  * Cheap identity of the first [count] handwriting strokes. When it changes (erase, undo, move,
  * recolour), the next pass rebuilds the transcript instead of appending.
  */

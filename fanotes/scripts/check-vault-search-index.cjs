@@ -134,6 +134,8 @@ const run = async () => {
   assert.equal(read.stats().indexReads - before, 1, 'and not again')
   read.dispose()
 
+  await handwritingCheck(plain)
+
   // Saved index: restored without reading any file.
   await index.flush()
   assert.ok(fs.existsSync(persistPath), 'index saved')
@@ -170,6 +172,68 @@ const run = async () => {
 }
 
 // Memory: the index keeps the folded text once (a UTF-8 buffer), nothing else per note that grows with its size.
+/** The background reader's questions: every unread page once, none twice, also after a restart and with an older index. */
+const handwritingCheck = async (plain) => {
+  const saved = path.join(root, '..', `${path.basename(root)}-ink.json.gz`)
+  const inkOf = { 'a/Zeit.md': 'k1', 'b/Lang.md': 'k2', 'c/Notiz 5.md': 'k2', 'c/Notiz 6.md': 'k3' }
+  const store = new Map()
+  const open = () => createVaultSearchIndex({
+    ...deps(),
+    persistPath: saved,
+    listReadings: async () => store,
+    readNote: async (file) => {
+      const key = inkOf[file.relativePath]
+      return { ...await plain(file), ...(key ? { inkTranscript: store.get(key) ?? '', inkKey: store.has(key) ? null : key, ink: { of: key } } : {}) }
+    },
+  })
+  const all = async (index, skip) => {
+    const keys = []
+    for (;;) {
+      const next = await index.nextUnread(skip)
+      if (!next) return keys
+      if (next.more) continue
+      assert.equal((await next.read()).ink.of, next.inkKey)
+      keys.push(next.inkKey)
+      store.set(next.inkKey, `0.5000\tgelesen${next.inkKey}`)
+      await index.readingSaved(next.inkKey)
+    }
+  }
+  const index = open()
+  assert.deepEqual(await index.search('gelesenk'), [])
+  store.set('k3', '0.5000\tgelesenk3')
+  const events = []
+  index.subscribe((change) => events.push(...change.changed))
+  assert.deepEqual(await all(index), ['k1', 'k2'], 'every page once; one that has a reading already is not read')
+  assert.deepEqual((await index.search('gelesenk2')).map((hit) => hit.relativePath).sort(), ['b/Lang.md', 'c/Notiz 5.md'], 'two notes with the same ink share the reading')
+  assert.equal((await index.search('gelesenk3')).length, 1)
+  assert.deepEqual(events.sort(), ['note:a/Zeit.md', 'note:b/Lang.md', 'note:c/Notiz 5.md', 'note:c/Notiz 6.md'])
+  await index.flush()
+  index.dispose()
+  const restarted = open()
+  assert.deepEqual(await all(restarted), [], 'nothing is read again after a restart')
+  assert.equal(restarted.stats().indexReads, 0)
+  assert.equal((await restarted.search('gelesenk1')).length, 1)
+  restarted.dispose()
+
+  // The index of an app from before the readings: it answers at once, then its notes are looked at in small steps.
+  const zlib = require('node:zlib')
+  const [head, ...records] = zlib.gunzipSync(fs.readFileSync(saved)).toString('utf8').trim().split('\n').map((line) => JSON.parse(line))
+  delete head.reader
+  for (const record of records) { delete record.inkKey; record.text = record.text.replace(/gelesenk\d/gu, '') }
+  fs.writeFileSync(saved, zlib.gzipSync([head, ...records].map((value) => JSON.stringify(value)).join('\n')))
+  store.clear()
+  const old = open()
+  assert.equal((await old.search('quarkspeise')).length > 0, true)
+  assert.equal(old.stats().indexReads, 0, 'the older index answers without reading files')
+  assert.deepEqual(await old.nextUnread(() => true, 3), { more: true }, 'a few notes per question')
+  assert.deepEqual(await all(old, (key) => key === 'k2'), ['k1', 'k3'], 'ink that could not be read is passed over')
+  const looked = old.stats().indexReads
+  assert.deepEqual(await all(old), ['k2'])
+  assert.ok(old.stats().indexReads - looked <= 2, 'the others are not looked at again')
+  old.dispose()
+  fs.rmSync(saved, { force: true })
+}
+
 const memoryCheck = async () => {
   require('node:v8').setFlagsFromString('--expose-gc')
   const gc = require('node:vm').runInNewContext('gc')

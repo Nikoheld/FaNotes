@@ -87,8 +87,8 @@ class WebInkRecognizer(
     override suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry> =
         parseTranscript(call("transcribe", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode)), TRANSCRIBE_TIMEOUT_MS))
 
-    override suspend fun readPage(page: RecognitionPage): PageReading =
-        parsePageReading(call("readPage", payload(checked(page)), TRANSCRIBE_TIMEOUT_MS))
+    override suspend fun readPage(page: RecognitionPage, formulas: Boolean): PageReading =
+        parsePageReading(call("readPage", payload(checked(page), if (formulas) mapOf("formulas" to "on") else emptyMap()), TRANSCRIBE_TIMEOUT_MS))
 
     override suspend fun readMath(page: RecognitionPage): MathReading =
         parseMathReading(call("readMath", payload(checked(page)), RECOGNIZE_TIMEOUT_MS))

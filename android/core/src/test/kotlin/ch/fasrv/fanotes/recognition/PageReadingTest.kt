@@ -59,4 +59,24 @@ class PageReadingTest {
         assertEquals(key.string("expected"), inkReadingKey(strokes, 1))
         assertNotEquals(key.string("expected"), inkReadingKey(strokes, 2))
     }
+
+    @Test
+    fun aConversionNeverDropsStoredLinesOfInkThatIsStillThere() {
+        fun lines(vararg text: String) = text.map { TranscriptEntry(0.1, it, "text") }
+        val stored = "0.1000\tMilch kaufen\n0.2000\tHoile steht dort"
+        val page = "Milch kaufen\nHoile steht dort"
+        // The user took the first line out and corrected the second.
+        assertEquals("0.1000\tHaus steht dort\n0.1000\tMilch kaufen", transcriptAfterConversion(stored, lines("Haus steht dort"), page))
+        assertEquals("0.1000\tHaus", transcriptAfterConversion("0.1000\tHoile", lines("Haus"), "Hoile"))
+        // A selection or a formula: nothing goes.
+        assertEquals("$stored\n0.1000\tNeu", transcriptAfterConversion(stored, lines("Neu"), null))
+    }
+
+    @Test
+    fun aPartialReadingSaysSo() {
+        fun page(json: String) = parsePageReading(ch.fasrv.fanotes.json.parseJson(json))
+        assertEquals(true, page("""{"page":[{"y":0.2,"half":0.01,"text":"Hallo"}],"lines":[]}""").whole)
+        assertEquals(false, page("""{"page":[],"lines":[],"whole":false}""").whole)
+        assertEquals("", page("""{"page":[],"lines":[]}""").transcript())
+    }
 }

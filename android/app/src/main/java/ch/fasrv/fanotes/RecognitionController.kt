@@ -35,6 +35,7 @@ import ch.fasrv.fanotes.recognition.solverContinuationText
 import ch.fasrv.fanotes.recognition.solverLayout
 import ch.fasrv.fanotes.recognition.strokePrefixSignature
 import ch.fasrv.fanotes.recognition.strokesRect
+import ch.fasrv.fanotes.recognition.transcriptAfterConversion
 import ch.fasrv.fanotes.recognition.transcriptPlan
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -230,10 +231,11 @@ class RecognitionController(
         }
         model.updateMarkdown(appendMarkdownBlock(model.markdown.value, block), typed = false)
         val y = current.rect?.y ?: 0.0
-        val transcript = mergeTranscript(
+        val transcript = transcriptAfterConversion(
             model.session.document.extras.string("searchTranscript").orEmpty(),
             current.value.trim().trim('$').split('\n').filter { it.isNotBlank() }.map { TranscriptEntry(y, it, current.mode) },
-            replace = current.scope == "page",
+            // A formula says nothing about the other words of the page.
+            pageReading = current.result?.value?.takeIf { current.scope == "page" && current.mode == "text" && current.result.mode == "text" && it.isNotBlank() },
         )
         model.session.setSearchTranscript(transcript)
         if (removeInk && current.strokes.isNotEmpty()) {
@@ -447,33 +449,36 @@ class RecognitionController(
     }
 
     /**
-     * Reads the page for the search into this device's store ([InkReadingStore]). A note that was only opened is not
-     * touched. After ink changed, the reading also goes into the note's own transcript, which other devices search and
-     * the margin shows: one save per pause, and only when the text says something else than the note.
+     * Reads the page for the search into this device's store ([InkReadingStore]) while the user rests. A note that was only
+     * opened is not touched. After ink changed, and with "Handwriting to text" on, the reading also goes into the note's own
+     * transcript, which other devices search and the margin shows: one save per pause, and only when the text says
+     * something else than the note.
      */
     private fun readForSearch() {
         transcriptJob?.cancel()
-        if (!enabled || !graph.inkRecognizer.bundled || job?.isActive == true) return
+        if (!graph.inkRecognizer.bundled || job?.isActive == true) return
         val path = model.open.value?.path ?: return
         val opened = openedInk
         transcriptJob = scope.launch {
-            delay(TRANSCRIPT_IDLE_MS)
+            graph.quiet.rest(TRANSCRIPT_IDLE_MS)
             val strokes = handwritingStrokes(model.session.document.strokes)
             if (model.open.value?.path != path || strokes.isEmpty()) return@launch
             val (key, edited) = withContext(Dispatchers.Default) { inkReadingKey(strokes) to (inkReadingKey(handwritingStrokes(opened)) != inkReadingKey(strokes)) }
             val stored = model.session.document.extras.string("searchTranscript").orEmpty()
+            val forNote = enabled && edited
             // Without the line model the glyph recognizer reads the page the old way, only after the user wrote.
             if (!graph.inkModels.installedWhenChecked()) {
-                if (edited) readNewestPieces(path, strokes, stored)
+                if (forNote) readNewestPieces(path, strokes, stored)
                 return@launch
             }
             if (key == keptKey || (!edited && withContext(Dispatchers.IO) { graph.inkReadings.has(key) })) return@launch
-            val read = reading { graph.inkRecognizer.readPage(page(strokes)) } ?: return@launch
-            if (read.lines.isEmpty()) return@launch
+            val read = reading { graph.quiet.whileQuiet(TRANSCRIPT_IDLE_MS) { graph.inkRecognizer.readPage(page(strokes), formulas = enabled) } } ?: return@launch
             withContext(Dispatchers.IO) { graph.inkReadings.save(key, read.transcript()) }
             graph.docIndex.readAgain(path)
             keptKey = key
-            if (edited) keepInNote(path, strokes, withContext(Dispatchers.Default) { mergeReadLines(stored, read.lines, strokes.map(::strokeCentre)) })
+            // Nothing read, or not the whole page: the note keeps the text it has.
+            if (!forNote || read.lines.isEmpty() || !read.whole) return@launch
+            keepInNote(path, strokes, withContext(Dispatchers.Default) { mergeReadLines(stored, read.lines, strokes.map(::strokeCentre)) })
         }
     }
 

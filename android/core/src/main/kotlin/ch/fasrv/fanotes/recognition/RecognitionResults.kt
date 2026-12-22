@@ -129,8 +129,8 @@ fun parseTranscript(value: JsonValue): List<TranscriptEntry> =
         if (text.isEmpty()) null else TranscriptEntry(y.coerceIn(0.0, 1.0), text, if (line.string("kind") == "math") "math" else "text")
     }
 
-/** A page read for the search: its written lines and, when it is no prose, the formulas on it. */
-data class PageReading(val lines: List<ReadLine>, val formulas: List<TranscriptEntry>) {
+/** A page read for the search: its written lines and, when it is no prose, the formulas on it. [whole] is false over the reader's limit. */
+data class PageReading(val lines: List<ReadLine>, val formulas: List<TranscriptEntry>, val whole: Boolean = true) {
     /** What the device's store keeps. */
     fun transcript(): String =
         (lines.map { it.y to it.text } + formulas.map { it.y to it.text }).joinToString("\n") { (y, text) -> ch.fasrv.fanotes.desk.formatTranscriptLine(y, text) }
@@ -144,6 +144,7 @@ fun parsePageReading(value: JsonValue): PageReading = PageReading(
         if (text.isEmpty()) null else ReadLine(y.coerceIn(0.0, 1.0), line.double("half")?.takeIf { it.isFinite() } ?: 0.0, text)
     },
     parseTranscript(value),
+    value.obj().bool("whole") != false,
 )
 
 fun parseMathReading(value: JsonValue): MathReading {
@@ -234,8 +235,8 @@ interface InkRecognitionEngine {
     val neuralInstalled: Boolean
     suspend fun recognize(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): ConversionResult
     suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry>
-    /** Needs the line model. */
-    suspend fun readPage(page: RecognitionPage): PageReading
+    /** Needs the line model. [formulas]: on a page that is no prose the glyph recognizer reads formulas too. */
+    suspend fun readPage(page: RecognitionPage, formulas: Boolean): PageReading
     suspend fun readMath(page: RecognitionPage): MathReading
     suspend fun solve(input: String, action: String, variable: String?): MathSolverResult
     suspend fun checkSteps(page: RecognitionPage): MathCheckOutcome

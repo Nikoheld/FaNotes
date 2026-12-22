@@ -166,9 +166,12 @@ export const transcriptAfterConversion = (previous: string, converted: string, s
   const stored = previous.split('\n')
   if (scope === 'selection') return (stored.includes(converted) ? [previous] : [previous, converted]).filter(Boolean).join('\n')
   const all = `${reading?.text ?? ''} ${converted}`
+  const written = (text = '') => text.split('\n').map((line) => line.trim()).filter(Boolean)
+  const read = written(reading?.text)
   return [
     ...stored.filter((line) => isCorrectedLine(line) || (reading?.whole === false && linesMissingIn([line], all).length > 0)),
     converted,
-    ...linesMissingIn(reading?.text.split('\n').map((line) => line.trim()) ?? [], converted),
+    // As many lines as before: words were corrected, no line was taken out.
+    ...(read.length === written(converted).length ? [] : linesMissingIn(read, converted)),
   ].filter(Boolean).join('\n')
 }

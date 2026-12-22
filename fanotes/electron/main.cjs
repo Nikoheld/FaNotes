@@ -4164,6 +4164,7 @@ async function ensurePdfOcrDirectory(root) {
 const vaultSearchModule = lazyModule(() => require('./vault-search-index.cjs'))
 const inkReadingsModule = lazyModule(() => require('./ink-readings.cjs'))
 let inkReadingStore = null
+let backgroundInkReader = null
 /** This device's readings of handwritten pages for the search (see ink-readings.cjs): in the app's data folder, never in the vault. */
 const inkReadings = () => {
   inkReadingStore ??= inkReadingsModule.createInkReadings({ directory: path.join(app.getPath('userData'), 'ink-readings') })
@@ -7003,6 +7004,9 @@ function registerIpcHandlers() {
   handle(IPC.nextUnreadInk, async (event, failed) => {
     await ensureBootstrap()
     if (otherWindowInUse(event.sender)) return { wait: 5_000 }
+    // One window reads for all, or two would read the same page.
+    if (backgroundInkReader && backgroundInkReader !== event.sender && !backgroundInkReader.isDestroyed()) return { wait: 60_000 }
+    backgroundInkReader = event.sender
     if (await inkReadings().full()) return null
     const skip = new Set(Array.isArray(failed) ? failed : [])
     const index = getVaultSearchIndex(await assertCurrentVaultRoot())

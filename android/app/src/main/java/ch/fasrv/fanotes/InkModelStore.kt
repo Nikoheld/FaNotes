@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes
 
 import android.content.Context
+import android.net.ConnectivityManager
 import ch.fasrv.fanotes.net.httpsOnly
 import ch.fasrv.fanotes.recognition.INK_MODEL_BASE_URL
 import ch.fasrv.fanotes.recognition.InkModelFile
@@ -19,12 +20,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The desktop ink recognizer's files in app storage (`files/recognition/fanotes-ink/`), downloaded
- * on demand from the repository commit the APK pins ([INK_MODEL_BASE_URL]) and accepted only when
+ * on demand (or by itself when the search needs it, [awaitForSearch]) from the repository commit the APK pins ([INK_MODEL_BASE_URL]) and accepted only when
  * every file matches the size and SHA-256 of the manifest shipped in the APK. Nothing about the
  * writer's ink is sent anywhere; the download is the only network use of recognition.
  */
@@ -32,6 +35,9 @@ class InkModelStore(context: Context, private val scope: CoroutineScope) {
     private val appContext = context.applicationContext
     val directory: File = File(appContext.filesDir, "recognition/fanotes-ink")
     private val marker = File(directory, "verified.txt")
+    /** The user removed the model or stopped its download: from then on only they start it. */
+    private val byHand = File(appContext.filesDir, "recognition/ink-model-by-hand")
+    private var triedForSearch = false
     val manifestText: String by lazy {
         appContext.assets.open("recognition/fanotes-ink-manifest.json").use { it.readBytes().decodeToString() }
     }
@@ -78,7 +84,32 @@ class InkModelStore(context: Context, private val scope: CoroutineScope) {
     private fun installedQuickly(): Boolean =
         marker.isFile && marker.readText() == markerText() && manifest.files.all { inkModelFileValid(directory, it, checkDigest = false) }
 
+    /**
+     * Returns once the model is here. Handwriting waits to be read for the search: the model comes by itself then, on a
+     * network that costs nothing, once per start of the app, and never after the user removed it.
+     */
+    suspend fun awaitForSearch(unmetered: () -> Boolean = ::onUnmeteredNetwork) {
+        firstCheck.await()
+        while (!installed) {
+            if (!triedForSearch && !byHand.exists() && unmetered()) {
+                triedForSearch = true
+                fetchAll()
+            }
+            withTimeoutOrNull(NETWORK_LOOK_MS) { state.first { it is InkModelState.Installed } }
+        }
+    }
+
+    private fun onUnmeteredNetwork(): Boolean = runCatching {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java)
+        manager.activeNetwork != null && !manager.isActiveNetworkMetered
+    }.getOrDefault(false)
+
     fun download() {
+        byHand.delete()
+        fetchAll()
+    }
+
+    private fun fetchAll() {
         if (job?.isActive == true) return
         job = scope.launch(Dispatchers.IO) {
             try {
@@ -111,12 +142,18 @@ class InkModelStore(context: Context, private val scope: CoroutineScope) {
     }
 
     fun cancel() {
+        onlyByHand()
         job?.cancel()
+    }
+
+    private fun onlyByHand() {
+        runCatching { byHand.parentFile?.mkdirs(); byHand.createNewFile() }
     }
 
     suspend fun remove(onRemoved: () -> Unit = {}) {
         job?.cancel()
         withContext(Dispatchers.IO) {
+            onlyByHand()
             directory.deleteRecursively()
         }
         _state.value = InkModelState.Missing
@@ -167,5 +204,9 @@ class InkModelStore(context: Context, private val scope: CoroutineScope) {
         val target = File(directory, entry.file)
         target.delete()
         if (!part.renameTo(target)) throw IOException("Das Handschriftmodell konnte nicht gespeichert werden.")
+    }
+
+    private companion object {
+        const val NETWORK_LOOK_MS = 60_000L
     }
 }

@@ -639,6 +639,7 @@
     "check:transcript-update": "node scripts/check-transcript-update.mjs",
     "check:page-reading": "node scripts/check-page-reading.mjs",
     "check:page-reading-electron": "node scripts/check-page-reading-electron.mjs",
+    "check:search-handwriting-electron": "node scripts/check-search-handwriting-electron.mjs",
     "check:search-excerpt": "node scripts/check-search-excerpt.mjs",
     "check:search-perf": "node scripts/check-search-perf.mjs",
     "check:vault-search-index": "node scripts/check-vault-search-index.cjs",

@@ -6,11 +6,11 @@ import java.io.File
  * Readings of handwritten pages for the search, on this device only (the desktop's `electron/ink-readings.cjs`).
  *
  * A file is named by the ink it was read from ([ch.fasrv.fanotes.recognition.inkReadingKey]: reader version and every
- * point), so it can never answer for ink that changed. It holds transcript lines and nothing about the note. The folder
+ * point), so it can never answer for ink that changed. It holds transcript lines and nothing about the note; an empty one says that the reader found no text. The folder
  * is a cache in the app's own storage: it may be deleted at any time, is limited in size and is never synced. The
  * search looks a reading up for a note it lists, so a deleted or hidden note has no hits from here.
  */
-class InkReadingStore(private val directory: File, private val maxEntries: Int = 4_000, private val maxBytes: Long = 32L * 1024 * 1024) {
+class InkReadingStore(private val directory: File, private val maxEntries: Int = 20_000, private val maxBytes: Long = 64L * 1024 * 1024) {
     /** Key to size, oldest first; null until the folder was listed. */
     private var known: LinkedHashMap<String, Long>? = null
 
@@ -20,6 +20,9 @@ class InkReadingStore(private val directory: File, private val maxEntries: Int =
     }
 
     val isEmpty: Boolean @Synchronized get() = list().isEmpty()
+
+    /** Little room left: pages nobody opened are not read any more, they would only push each other out. */
+    val full: Boolean @Synchronized get() = list().let { it.size >= maxEntries * 0.95 || it.values.sum() >= maxBytes * 0.95 }
 
     @Synchronized
     fun has(key: String): Boolean = list().containsKey(key)
@@ -33,7 +36,7 @@ class InkReadingStore(private val directory: File, private val maxEntries: Int =
         }
     }
 
-    /** A full disk loses the reading, nothing else: the page is read again when its note is opened. */
+    /** A full disk loses the reading, nothing else: the page is read again later. */
     @Synchronized
     fun save(key: String, transcript: String) {
         require(KEY.matches(key))
