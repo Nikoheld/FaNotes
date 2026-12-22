@@ -22,7 +22,8 @@ if (process.env.FANOTES_TEST_EXTERNAL) {
 
 // With FANOTES_TEST_TRASH=<file> the system trash can be made to fail: the file holds { "mode": "reject" | "half", "match": "<part of
 // the path>" }. `reject` refuses and leaves the file (locked file, no trash on that drive); `vanish` renames `from` to `to` and refuses; `half` really moves the file and
-// then reports an error anyway.
+// then reports an error anyway. `slow` refuses after four seconds; `blink` takes the file away for 150 ms (another program replacing
+// it) and refuses.
 if (process.env.FANOTES_TEST_TRASH) {
   const realTrash = shell.trashItem.bind(shell)
   shell.trashItem = async (target) => {
@@ -35,6 +36,8 @@ if (process.env.FANOTES_TEST_TRASH) {
       // `placeholder`: the same, but the mount point stays behind as an empty folder.
       if (rule.mode === 'placeholder') { fs.renameSync(rule.from, rule.to); fs.mkdirSync(rule.from) }
       // `kill-after`: the file goes to the trash and the process dies right after it (between the moves of two files).
+      if (rule.mode === 'slow') await new Promise((resolve) => { setTimeout(resolve, 4000) })
+      if (rule.mode === 'blink') { fs.renameSync(target, `${target}.swap`); setTimeout(() => fs.renameSync(`${target}.swap`, target), 150) }
       if (rule.mode === 'kill-after') { await realTrash(target); process.kill(process.pid, 'SIGKILL') }
       throw new Error(`Test: the trash refused ${path.basename(String(target))}`)
     }

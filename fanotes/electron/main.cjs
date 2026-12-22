@@ -83,6 +83,7 @@ const { isTransientConfigReadError, preserveUnreadableConfig } = require('./conf
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
+const { createMountMemory, folderIdentity, sameFolder, showsEntries } = require('./entry-presence.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
@@ -1058,8 +1059,11 @@ let validatedVaultAt = 0
 // Device and inode of the vault root, read when the vault was opened: a mount point that is empty because its drive went away has another one.
 let vaultRootIdentity = null
 let vaultRootRecording = Promise.resolve()
-// Device and inode of every linked folder place, taken from a listing that showed something there (entryCertainlyMissing).
+// The identity of every linked folder place, taken from a listing that showed something there (entryCertainlyMissing).
 const linkedPlaceIdentities = new Map()
+const GONE_SECOND_LOOK_MS = 300
+// Drives seen mounted inside the vault (entry-presence.cjs).
+const innerMounts = createMountMemory()
 let welcomeNoteUpgradeGeneration = -1
 let currentSettings = { ...DEFAULT_SETTINGS }
 
@@ -1545,6 +1549,7 @@ function setCurrentVaultPath(nextVaultPath, { reopened = false } = {}) {
   if (opening) {
     vaultRootIdentity = null
     linkedPlaceIdentities.clear()
+    innerMounts.clear()
     vaultRootRecording = nextVaultPath ? recordVaultRootIdentity() : Promise.resolve()
   }
   if (nextVaultPath) lastKnownVaultPath = nextVaultPath
@@ -2555,20 +2560,6 @@ function rememberFolderLocationMap(vault, map) {
   folderLocationStore = store
 }
 
-/** Hidden files do not count: FaNotes itself writes `.fanotes` and others leave `.Trash` or `.DS_Store` in an empty mount point. */
-function showsEntries(names) {
-  return names.some((name) => !name.startsWith('.'))
-}
-
-/** `device:inode` of a folder that shows something; null for an empty or unreadable one, or no folder at all. */
-async function folderIdentity(directory, stat = fsp.lstat) {
-  try {
-    const info = await stat(directory, { bigint: true })
-    if (!info.isDirectory() || !showsEntries(await fsp.readdir(directory))) return null
-    return `${info.dev}:${info.ino}`
-  } catch { return null }
-}
-
 /** Records the identity of the open vault root, but only from a folder that holds something (see setCurrentVaultPath). */
 async function recordVaultRootIdentity() {
   const generation = currentVaultGeneration
@@ -2576,6 +2567,7 @@ async function recordVaultRootIdentity() {
   if (!opened) return
   const identity = await folderIdentity(opened, fsp.stat)
   if (identity && generation === currentVaultGeneration && currentVaultPath === opened) vaultRootIdentity = identity
+  await innerMounts.remember(opened)
 }
 
 /** Called by the tree listing with what it just read in a linked folder's place: the drive is there at this moment. */
@@ -2589,7 +2581,8 @@ async function rememberLinkedPlace(place, entries) {
 /**
  * Whether an entry that could not be found is CERTAINLY gone, not just out of reach: the vault root is the very folder
  * that was opened (not an empty mount point where a drive used to be), every linked place above the entry is the very
- * folder that was listed, and the folder holding the entry answers. Never trusts the root lease.
+ * folder that was listed, every drive seen mounted above it is still mounted, and the folder holding the entry answers.
+ * Never trusts the root lease.
  * When in doubt: false (keep the row, no sync delete, show the error). The price is a dead row in a folder that really
  * became empty, the safe side.
  */
@@ -2597,7 +2590,7 @@ async function entryCertainlyMissing(logical) {
   if (!currentVaultPath) return false
   // Only the identity taken when the vault was opened counts, never one taken now: the app writes a first note into a
   // vault without notes, also into an empty mount point, and that folder must not pass as the vault.
-  if (!vaultRootIdentity || await folderIdentity(currentVaultPath, fsp.stat) !== vaultRootIdentity) return false
+  if (!sameFolder(vaultRootIdentity, await folderIdentity(currentVaultPath, fsp.stat))) return false
   let root
   try { root = await assertCurrentVaultRoot() } catch { return false }
   const map = folderLocationMap(root)
@@ -2607,15 +2600,25 @@ async function entryCertainlyMissing(logical) {
     const places = folderLocations.exactPaths(map, segments.slice(0, depth).join('/'))
     for (const place of places || []) {
       // The mount point a drive leaves behind is another folder than the one listed, whatever was written into it since.
-      const listed = linkedPlaceIdentities.get(place)
-      if (!listed || await folderIdentity(place) !== listed) return false
+      if (!sameFolder(linkedPlaceIdentities.get(place), await folderIdentity(place))) return false
     }
   }
+  if (await innerMounts.away(root, path.join(root, ...segments))) return false
   const parent = segments.slice(0, -1).join('/')
   if (parent) {
     try { await resolveVaultPath(parent, { expected: 'directory' }) } catch { return false }
   }
   return true
+}
+
+/**
+ * Gone at two looks a moment apart: a file that another program is replacing, or a drive that stutters, is not gone.
+ * `absent` tells whether the file is not found (ENOENT and nothing else).
+ */
+async function entryStaysMissing(logical, absent) {
+  if (!(await absent()) || !(await entryCertainlyMissing(logical))) return false
+  await new Promise((resolve) => setTimeout(resolve, GONE_SECOND_LOOK_MS))
+  return (await absent()) && entryCertainlyMissing(logical)
 }
 
 async function assertCurrentVaultRoot() {
@@ -5888,6 +5891,8 @@ function registerIpcHandlers() {
     const folderColors = await readFolderColors(root)
     const entries = applyFileColors(await readTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root))
     treeScanCache.setLive(generation, root, entries)
+    // A drive mounted inside the vault since it was opened is learnt here.
+    await innerMounts.remember(root)
     // The verified local cache makes subsequent starts independent of a full
     // NAS/disk traversal. Refreshing it must never delay the live tree result.
     setImmediate(() => { void writeTreeCache(root, entries) })
@@ -5909,13 +5914,7 @@ function registerIpcHandlers() {
     if (typeof relativePath !== 'string' || !relativePath) return false
     let logical
     try { logical = normalizeRelativePath(relativePath).split(path.sep).join('/') } catch { return false }
-    try {
-      await resolveVaultEntry(logical)
-      return false
-    } catch (error) {
-      if (error?.code !== 'ENOENT') return false
-    }
-    return entryCertainlyMissing(logical)
+    return entryStaysMissing(logical, () => resolveVaultEntry(logical).then(() => false, (error) => error?.code === 'ENOENT'))
   })
 
   handle(IPC.readFile, async (_event, relativePath) => {
@@ -6669,8 +6668,8 @@ function registerIpcHandlers() {
       } catch (trashError) {
         // Only a certain absence counts as trashed: ENOENT, from a vault root that is still the opened one, in folders that answer.
         // A drive that vanished, an I/O error, a locked file: the entry may still be there, so the error stands.
-        const gone = await fsp.lstat(target).then(() => false, (error) => error?.code === 'ENOENT')
-        if (!gone || !(await entryCertainlyMissing(trashedFileRelativePath))) throw trashError
+        const absent = () => fsp.lstat(target).then(() => false, (error) => error?.code === 'ENOENT')
+        if (!(await entryStaysMissing(trashedFileRelativePath, absent))) throw trashError
         console.warn('FaNotes: Papierkorb meldete einen Fehler, die Datei ist trotzdem weg:', trashError?.message ?? trashError)
       }
       // From here on the entry is gone. Nothing below may fail the call: the window must hear that it is trashed

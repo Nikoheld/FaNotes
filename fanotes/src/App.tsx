@@ -6195,12 +6195,17 @@ export default function App({ startupBootstrap }: AppProps) {
       setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path])
       mutationMarked = true
       // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
+      syncPath = syncPathOfEntry(treeRef.current, path)
+      // The row goes at once: listing a large vault again takes a second or more. It comes back when the call fails.
+      const shown = treeRef.current
+      const without = pruneTreePath(shown, path)
+      treeSyncRef.current!.patch(without)
       const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
-      syncPath = syncPathOfEntry(treeRef.current, path)
       try {
         undoToken = await window.fanotes.trashEntry(path)
       } catch (error) {
+        if (session === vaultSessionGenerationRef.current && treeRef.current === without) treeSyncRef.current!.patch(shown)
         if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
         throw error
       }
@@ -6228,11 +6233,12 @@ export default function App({ startupBootstrap }: AppProps) {
         const previousIndex = shown.findIndex((tab) => tab.path === current)
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
-      // The file is in the trash for good now. A tree that cannot be read right now must neither keep the row nor lose the undo.
+      // The file is in the trash for good now. A scan from before may have listed the row again, and a tree that cannot
+      // be read right now must neither keep it nor lose the undo.
+      treeSyncRef.current!.patch(pruneTreePath(treeRef.current, path))
       try {
         await refreshTree()
       } catch {
-        treeSyncRef.current!.patch(pruneTreePath(treeRef.current, path))
         window.setTimeout(() => { void refreshTree().catch(() => undefined) }, 1500)
       }
       const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, shareBindings, session }

@@ -100,6 +100,18 @@ try {
   ok('refused trash: the note still opens', await yes(until(async () => /fest/u.test(await page.locator('.cm-content').innerText().catch(() => '')), 'opens', 10_000)))
   ok('refused trash: its tab is still there', await tabOpen(page, 'Fest'))
 
+  // The row leaves before the trash has answered, and comes back when it refuses.
+  step('1b slow and blink')
+  fs.writeFileSync(rule, JSON.stringify({ mode: 'slow', match: 'Fest.md' }))
+  await trashOne(page, 'Fest')
+  ok('slow trash: the row is gone while the trash is still working', await gone(page, 'Fest', 2500))
+  ok('slow trash: it comes back when the trash refuses', await yes(until(async () => (await rowCount(page, 'Fest')) === 1, 'back', 10_000)))
+  fs.writeFileSync(rule, JSON.stringify({ mode: 'blink', match: 'Fest.md' }))
+  await trashOne(page, 'Fest')
+  await sleep(2000)
+  ok('a file away for a moment only is not taken as trashed', fs.existsSync(path.join(profile.vault, 'Fest.md')) && (await rowCount(page, 'Fest')) === 1, (await names(page)).join(' | '))
+  fs.writeFileSync(rule, '{}')
+
   step('2 half')
   // 2. The trash reports an error although the file is gone.
   fs.writeFileSync(rule, JSON.stringify({ mode: 'half', match: 'Halb.md' }))

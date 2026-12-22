@@ -307,18 +307,26 @@ class FanoteVault {
 
   /** Like resolve(), but only finds the archive (for rename, move, trash, reveal): no session is opened. */
   async archiveFor(logical, resolveArchive) {
+    // Only "not there" means there is no such note: an archive that is locked or cannot be read is a note that exists,
+    // and saying otherwise could record its delete.
+    let failure = null
     for (const candidate of layout.archiveCandidates(logical)) {
       let archive
       try {
         archive = await resolveArchive(candidate.archive)
-      } catch {
+      } catch (error) {
+        if (error?.code !== 'ENOENT') failure ??= error
         continue
       }
       const summary = await store.peekFanote(archive.target)
-      if (summary.error || !summary.kind) continue
+      if (summary.error || !summary.kind) {
+        if (summary.error !== 'ENOENT') failure ??= Object.assign(new Error('Die Notiz konnte nicht gelesen werden.'), { code: summary.error || 'unreadable' })
+        continue
+      }
       if (!layout.candidateMatches(candidate, summary.kind, summary.legacyExtension) || !layout.isWholeNote(candidate, summary.kind)) continue
       return { ...archive, kind: summary.kind, legacyExtension: summary.legacyExtension, logical }
     }
+    if (failure) throw failure
     return null
   }
 
