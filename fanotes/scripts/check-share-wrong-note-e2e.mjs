@@ -229,9 +229,14 @@ try {
   const asked = (await question.innerText()).replace(/\s+/gu, ' ')
   ok('"Wieder aktualisieren" names the folder and how many notes go out, and sends nothing yet', /Bio \(1 Notiz\)/u.test(asked) && !(await onPage()).includes('GEHEIM'), asked)
   await page.locator(`[data-share-renew-yes="${folderId}"]`).click()
-  await until(async () => (await onPage()).includes('GEHEIM drei'), 'the page shows the new folder', 30_000).catch(() => undefined)
+  // The page first; the list is saved when the server has taken it.
+  await until(async () => (await onPage()).includes('GEHEIM drei') && !(await folder()).paused, 'the page and the list show the new folder', 30_000).catch(() => undefined)
   ok('yes: the same link shows the notes that are there now', (await onPage()).includes('GEHEIM drei') && !(await onPage()).includes('Notiz Kern') && !(await folder()).paused && (await folder()).id === folderId, `${(await folder()).paused} ${await onPage()}`)
   for (let count = 0; count < 2; count += 1) { await page.keyboard.press('Escape'); await sleep(200) }
+  fs.writeFileSync(bio('Neu.md'), '# Neu\n\nspäter dazu\n')
+  await typeElsewhere(' neun')
+  await until(async () => (await onPage()).includes('später dazu'), 'the link goes on', 60_000).catch(() => undefined)
+  ok('and it goes on with what comes into that folder', (await onPage()).includes('später dazu') && (await onPage()).includes('GEHEIM drei') && !(await folder()).paused, `${(await folder()).paused} ${await onPage()}`)
   await quit(app, page)
   app = null
 } catch (error) {
