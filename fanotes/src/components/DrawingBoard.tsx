@@ -12604,7 +12604,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.clearTimeout(timer)
       if (idle && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle)
     }
-  }, [inline])
+  }, [closeConversion, inline])
 
   const graphPreview = useMemo(() => {
     try {

@@ -5,7 +5,7 @@
  * was made from. The note's own `searchTranscript` gets it only together with ink the user changed (`mergeReadLines`),
  * and words the user corrected in the margin win over every new reading.
  *
- * Shared with the Android app: `recognitionHost/main.ts` runs `readPageLines` there; `InkReading.kt` is the Kotlin twin
+ * Shared with the Android app: `recognitionHost/main.ts` runs `readPageLines` there; `PageReading.kt` is the Kotlin twin
  * of the rest and `scripts/fixtures/page-reading-cases.json` holds both to the same results.
  */
 import type { InkRecognitionResult } from './inkRecognition'

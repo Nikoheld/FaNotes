@@ -27,9 +27,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The desktop ink recognizer's files in app storage (`files/recognition/fanotes-ink/`), downloaded
- * on demand (or by itself when the search needs it, [awaitForSearch]) from the repository commit the APK pins ([INK_MODEL_BASE_URL]) and accepted only when
- * every file matches the size and SHA-256 of the manifest shipped in the APK. Nothing about the
- * writer's ink is sent anywhere; the download is the only network use of recognition.
+ * on demand, or by itself when the search needs it ([awaitForSearch]), from the repository commit the
+ * APK pins ([INK_MODEL_BASE_URL]) and accepted only when every file matches the size and SHA-256 of
+ * the manifest shipped in the APK. Nothing about the writer's ink is sent anywhere; the download is the only network use of recognition.
  */
 class InkModelStore(context: Context, private val scope: CoroutineScope) {
     private val appContext = context.applicationContext

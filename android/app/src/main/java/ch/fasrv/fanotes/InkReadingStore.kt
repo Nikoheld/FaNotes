@@ -6,9 +6,10 @@ import java.io.File
  * Readings of handwritten pages for the search, on this device only (the desktop's `electron/ink-readings.cjs`).
  *
  * A file is named by the ink it was read from ([ch.fasrv.fanotes.recognition.inkReadingKey]: reader version and every
- * point), so it can never answer for ink that changed. It holds transcript lines and nothing about the note; an empty one says that the reader found no text. The folder
- * is a cache in the app's own storage: it may be deleted at any time, is limited in size and is never synced. The
- * search looks a reading up for a note it lists, so a deleted or hidden note has no hits from here.
+ * point), so it can never answer for ink that changed. It holds transcript lines and nothing about the note; an empty
+ * one says that the reader found no text. The folder is a cache in the app's own storage: it may be deleted at any time,
+ * is limited in size and is never synced. The search looks a reading up for a note it lists, so a deleted or hidden note
+ * has no hits from here.
  */
 class InkReadingStore(private val directory: File, private val maxEntries: Int = 20_000, private val maxBytes: Long = 64L * 1024 * 1024) {
     /** Key to size, oldest first; null until the folder was listed. */

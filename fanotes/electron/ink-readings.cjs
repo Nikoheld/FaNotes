@@ -6,8 +6,9 @@
  * The key names the ink itself (SHA-256 over the reader version and every point), so a reading can never answer for
  * ink that changed, and a note that was moved keeps its reading. A file holds transcript lines ("0.3120<TAB>text") and
  * nothing about the note; an empty one says that the reader found no text. The folder is a cache: it may be deleted at
- * any time, the pages are then read again in the background. Nothing here is written into a note or synced. Which notes are searched is decided by the callers
- * (they look a reading up for a note they list), so a deleted or hidden note has no hits from here.
+ * any time, the pages are then read again in the background. Nothing here is written into a note or synced. Which notes
+ * are searched is decided by the callers (they look a reading up for a note they list), so a deleted or hidden note has
+ * no hits from here.
  */
 
 const crypto = require('node:crypto')

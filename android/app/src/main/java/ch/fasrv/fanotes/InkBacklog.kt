@@ -45,8 +45,9 @@ class InkBacklog(
             val files = sources.first { it != null }!!
             done.keepOnly(files)
             for (source in files.list) {
-                if (sources.value !== files || failures >= FAILURES || readings.full) break
+                if (sources.value !== files || failures >= FAILURES) break
                 if (done.has(files, source)) continue
+                if (readings.full) break
                 quiet.rest(quietMs)
                 val started = System.nanoTime()
                 try {
