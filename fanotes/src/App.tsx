@@ -2169,11 +2169,15 @@ export default function App({ startupBootstrap }: AppProps) {
   const textFieldsReadOnlyRef = useRef(false)
   /** The note one was last known to have the right to edit. */
   const sharedWritablePathRef = useRef<string | null>(null)
+  const textFieldsPathRef = useRef<string | null>(null)
   useLayoutEffect(() => {
     const path = activeTab?.path ?? null
-    // The right to edit was taken away while the note is open: the last keys of an open box are saved first.
-    if (textFieldsReadOnly && !textFieldsReadOnlyRef.current && sharedWritablePathRef.current === path) {
-      flushNoteTextFieldEditors()
+    // Read-only from now on, with the note open (the right was taken away, or the shares were only read now): the last
+    // keys of an open box are saved first.
+    const turned = textFieldsReadOnly && !textFieldsReadOnlyRef.current && textFieldsPathRef.current === path
+    textFieldsPathRef.current = path
+    if (turned) flushNoteTextFieldEditors()
+    if (turned && sharedWritablePathRef.current === path) {
       toast('Diese geteilte Notiz kannst du jetzt nur noch lesen. Was die anderen noch nicht haben, bleibt auf diesem Gerät.', 'info')
     }
     textFieldsReadOnlyRef.current = textFieldsReadOnly
@@ -7766,8 +7770,11 @@ export default function App({ startupBootstrap }: AppProps) {
     const until = Date.now() + 8000
     const look = () => {
       const box = document.querySelector(`[data-note-text-field="${CSS.escape(boxReveal.id)}"]`)?.closest<HTMLElement>('.note-text-field')
-      if (box && getComputedStyle(box).opacity !== '0') { box.scrollIntoView({ block: 'center', inline: 'nearest' }); setBoxReveal(null) }
-      else if (Date.now() < until) frame = window.requestAnimationFrame(look)
+      const shown = box && getComputedStyle(box).opacity !== '0'
+      if (shown) box.scrollIntoView({ block: 'center', inline: 'nearest' })
+      // Not there in time (deleted meanwhile): given up, so a later visit of the note does not jump.
+      if (shown || Date.now() >= until) setBoxReveal(null)
+      else frame = window.requestAnimationFrame(look)
     }
     frame = window.requestAnimationFrame(look)
     return () => window.cancelAnimationFrame(frame)
@@ -8439,6 +8446,15 @@ export default function App({ startupBootstrap }: AppProps) {
     setExportDialog({ kind, title: current.title, path: pdfPath ?? '' })
   }, [readExportNote, toast])
 
+  /** The text boxes of a note as they are now: of the open one with the last keys, else (and while the open one is still being read) the stored ones. */
+  const readNoteBoxes = useCallback(async (path: string): Promise<readonly NoteTextField[]> => {
+    if (path === activePathRef.current && textFieldSavePathRef.current === path && textFieldBasesRef.current.has(path)) {
+      flushNoteTextFieldEditors()
+      return noteTextFieldsRef.current
+    }
+    return parseNoteTextFields((await window.fanotes.readNoteCompanion?.(path))?.textFields)
+  }, [])
+
   /** The export file of a note (the export dialog, and preview.pdf of .fanote notes). */
   const buildNoteExportFile = useCallback(async (options: NoteExportOptions, signal: AbortSignal, notePath: string, kind: NoteExportKind) => {
     const current = readExportNote(notePath)
@@ -8451,7 +8467,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
       const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
       const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
-      const boxes = stillActive ? noteTextFieldsRef.current : (await window.fanotes.readNoteCompanion?.(notePath).catch(() => null))?.textFields ?? []
+      const boxes = await readNoteBoxes(notePath)
       let markdown = current.note
       let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
       if (sheetItems.length || boxes.length) {
@@ -8464,7 +8480,7 @@ export default function App({ startupBootstrap }: AppProps) {
           return frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null
         }, boxes.map((box) => {
           const frame = stillActive ? document.querySelector(`[data-note-text-field="${CSS.escape(box.id)}"]`)?.closest('.note-text-field') : null
-          return { y: box.y * (box.aspect ?? 1), row: frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null, text: box.text }
+          return { x: box.x, y: box.y * (box.aspect ?? 1), row: frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null, text: box.text }
         }))
         resolveImage = withWorksheetImages(sheetItems, resolveImage)
       }
@@ -8482,7 +8498,7 @@ export default function App({ startupBootstrap }: AppProps) {
       message = result.message
     }
     return { file, message }
-  }, [collectWorksheetExports, exportNonTextNote, readExportNote])
+  }, [collectWorksheetExports, exportNonTextNote, readExportNote, readNoteBoxes])
 
   const runNoteExport = useCallback(async (options: NoteExportOptions, signal: AbortSignal) => {
     // The note the dialog was opened for, not whichever note is active now.
@@ -8552,7 +8568,8 @@ export default function App({ startupBootstrap }: AppProps) {
         const open = tabsRef.current.some((tab) => tab.path === path) ? noteContentFlushed(path) : null
         const content = open ?? await window.fanotes.readFile(path).catch(() => null)
         if (content == null || noteInkId(content)) { skipped.push(path); continue }
-        const boxes = path === activePathRef.current ? noteTextFieldsRef.current : (await window.fanotes.readNoteCompanion?.(path).catch(() => null))?.textFields ?? []
+        const boxes = await readNoteBoxes(path).catch(() => null)
+        if (!boxes) { skipped.push(path); continue }
         notes.push({ path, content: boxes.length ? noteWithTextBoxes(content, boxes) : content })
       }
       if (!notes.length) { toast('In diesem Ordner gibt es keine Notizen zum Exportieren.', 'info'); return }
@@ -8568,7 +8585,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Der Ordner-Export ist fehlgeschlagen.', 'error')
     }
-  }, [noteContentFlushed, toast])
+  }, [noteContentFlushed, readNoteBoxes, toast])
 
   const insertSimpleLatex = useCallback((button: SimpleLatexButton, operands: SimpleLatexOperands) => {
     if (!activePathRef.current || drawingOpen || overviewOpen || homeworkOpen || calendarOpen || kantiOpen || glyphenWerkOpen) {

@@ -485,6 +485,13 @@ await test('typed note: its text boxes go into the text where they stand, with t
   assert.equal(placeWorksheetPagesInMarkdown(note, [], () => null, boxes).replace(/\n{3,}/gu, '\n\n').trim(),
     '# Titel\n\nErster Absatz\ngeht weiter.\n\n- [ ] Aufgabe\n\nZweiter Absatz.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nGanz unten')
   assert.equal(placeWorksheetPagesInMarkdown(note, [], () => null, []), note, 'without boxes nothing changes')
+  const flat = (markdown, list) => placeWorksheetPagesInMarkdown(markdown, [], () => null, list).replace(/\n{3,}/gu, '\n\n').trim()
+  assert.equal(flat('Eins\n\nZwei', [{ x: 0.6, y: 0.1, row: 0, text: 'rechts' }, { x: 0.1, y: 0.1, row: 0, text: 'links' }]), 'Eins\n\nlinks\n\nrechts\n\nZwei', 'at the same height: from left to right')
+  assert.equal(flat('| A |\n| --- |\n| 1 |\n| 2 |\n\nDanach', [{ x: 0.6, y: 0.1, row: 1, text: 'daneben' }]), '| A |\n| --- |\n| 1 |\n| 2 |\n\ndaneben\n\nDanach', 'beside a table: after it, never inside')
+  assert.equal(flat('Eins\n\nZwei', [{ y: 0.1, row: 0, text: '```js\nconst a = 1' }]), 'Eins\n\n```js\nconst a = 1\n```\n\nZwei', 'a code block left open ends with its box')
+  assert.equal(flat('Eins\n\nZwei', [{ y: 0.1, row: 0, text: '~~~\na\n```\n~~~' }]), 'Eins\n\n~~~\na\n```\n~~~\n\nZwei', 'a closed one stays as it is')
+  const many = Array.from({ length: 200 }, (_, index) => ({ x: 0, y: (200 - index) / 100, row: null, text: `Kasten ${200 - index}.` }))
+  assert.deepEqual(flat('', many).split('\n\n'), Array.from({ length: 200 }, (_, index) => `Kasten ${index + 1}.`), '200 boxes and no text')
 })
 
 await test('handwriting PDF: a table and tasks in a text box are drawn, not printed as Markdown', async () => {

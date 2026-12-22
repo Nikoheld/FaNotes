@@ -1,5 +1,5 @@
 // The text of the boxes on a sheet is the note's text: it is found by the search through all notes, and it is in every export.
-//   - a word that stands only in a box is found; the hit opens the note with that box on screen
+//   - a word that stands only in a box is found; the hit opens the note with that box on screen, also on a far page of a PDF note
 //   - a typed note exported as Markdown, LaTeX, Word and PDF has its boxes at the line they stand at, tables as tables
 // Drives the real app (Electron under Xvfb) over CDP with a synthetic vault. Needs a built renderer (`vite build`), xvfb-run and
 // playwright-core (PLAYWRIGHT_CORE). FANOTES_SHOT_DIR=<dir> saves screenshots and the exported files.
@@ -12,6 +12,7 @@ import { captureDownload } from './lib/desktop-flow.mjs'
 import { paragraph, sleep, startTextBoxApp } from './lib/text-box-app.mjs'
 
 const require = createRequire(import.meta.url)
+const JSZip = require('jszip')
 const long = Array.from({ length: 40 }, (_, i) => paragraph(i + 1)).join('\n\n')
 const box = (key, x, y, width, text) => ({ id: `tf-${key}`, page: 1, x, y, width, fontSize: 16, text, updatedAt: 1000, aspect: 1 })
 const app = await startTextBoxApp({
@@ -31,6 +32,13 @@ const app = await startTextBoxApp({
 if (!app) process.exit(0)
 const { page } = app
 fs.writeFileSync(path.join(app.vault, 'punkt.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP8z4APMOGVHbHSAEEsAROxCnMTAAAAAElFTkSuQmCC', 'base64'))
+// A PDF note of 12 pages with a box on page 9.
+const { PDFDocument } = await import('pdf-lib')
+const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
+const pdfDoc = await PDFDocument.create()
+for (let number = 1; number <= 12; number += 1) pdfDoc.addPage([595, 842]).drawText(`Seite ${number}`, { x: 60, y: 760, size: 20 })
+fs.writeFileSync(path.join(app.vault, 'Skript.famd'), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [{ ...box('pdf', 0.3, 0.6, 0.4, 'Merksatz Trägheitsmoment'), page: 9 }] }))
+fs.writeFileSync(path.join(app.vault, 'Skript.pdf'), await pdfDoc.save())
 const shots = process.env.FANOTES_SHOT_DIR
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const downloads = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tb-out-'))
@@ -75,6 +83,24 @@ try {
     await page.keyboard.press('Escape')
   })
 
+  await part('search in a PDF note', async () => {
+    await page.locator('.file-tree__entry-button[data-path="Skript.pdf"]').first().waitFor({ timeout: 30_000 })
+    await page.locator('.search-panel input').fill('Trägheitsmoment').catch(async () => { await page.keyboard.press('Control+Shift+F'); await page.locator('.search-panel input').fill('Trägheitsmoment') })
+    const hit = page.locator('.search-results button', { hasText: 'Skript' }).first()
+    await hit.waitFor({ timeout: 30_000 })
+    await hit.click()
+    const visible = () => page.evaluate(() => {
+      const field = document.querySelector('[data-note-text-field="tf-pdf"]')?.closest('.note-text-field')
+      const r = field?.getBoundingClientRect()
+      return Boolean(r && getComputedStyle(field).opacity !== '0' && r.top >= 80 && r.bottom <= innerHeight)
+    })
+    for (let tries = 0; tries < 60 && !(await visible()); tries += 1) await sleep(250)
+    await sleep(2000)
+    check('a hit in a box of a PDF note opens it at that page, and it stays there', await visible())
+    await shot('search-pdf.png')
+    await page.keyboard.press('Escape')
+  })
+
   const pdfText = async (file) => {
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
     const pdf = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(file)), verbosity: 0 }).promise
@@ -102,12 +128,26 @@ try {
   await part('exports', async () => {
     await page.locator('.search-panel button[aria-label="Suche schließen"]').click({ timeout: 2000 }).catch(() => undefined)
     await app.openNote('Physik', 2)
+    /** The number of the last paragraph that begins above the top of the box, as the sheet shows it. */
+    const paragraphAbove = async (id) => {
+      const field = page.locator(`.note-text-field:has([data-note-text-field="${id}"])`)
+      await field.evaluate((node) => node.scrollIntoView({ block: 'center' }))
+      await sleep(1200)
+      return field.evaluate((node) => {
+        const top = node.getBoundingClientRect().top
+        const above = [...document.querySelectorAll('.markdown-editor:not(.is-embedded) .cm-line')].filter((line) => /^Absatz \d+:/u.test(line.textContent) && line.getBoundingClientRect().top <= top)
+        return Number(/\d+/u.exec(above.at(-1)?.textContent ?? '')?.[0] ?? 0)
+      })
+    }
+    const upper = await paragraphAbove('tf-oben')
+    const lower = await paragraphAbove('tf-unten')
     const markdown = fs.readFileSync(await exportAs('markdown'), 'utf8')
-    check('Markdown: the boxes stand at their place in the text', inOrder(markdown, 'Absatz 1:', '| Kraft | Newton |', 'Absatz 20:', 'Zauberwort', 'Absatz 40:'), markdown.replace(/Der schnelle braune Fuchs springt über den faulen Hund\./gu, '…'))
+    check(`Markdown: the boxes stand where the sheet shows them (after paragraph ${upper} and ${lower})`,
+      upper > 0 && lower > upper && lower < 40 && inOrder(markdown, `Absatz ${upper}:`, '| Kraft | Newton |', `Absatz ${upper + 1}:`, `Absatz ${lower}:`, 'Zauberwort', `Absatz ${lower + 1}:`, 'Absatz 40:'),
+      markdown.replace(/Der schnelle braune Fuchs springt über den faulen Hund\./gu, '…'))
     check('Markdown: the table keeps its lines together', markdown.includes('\n\n| Größe | Einheit |\n| --- | ---: |\n| Kraft | Newton |\n\n- [ ] Formel lernen\n- [x] Heft kaufen\n\n'), markdown.slice(0, 900))
     const tex = fs.readFileSync(await exportAs('latex'), 'utf8')
     check('LaTeX: the boxes are in it, the table as a table', inOrder(tex, 'Absatz 1:', 'Kraft & Newton', 'Zauberwort', 'Absatz 40:'), tex.slice(-1500))
-    const JSZip = require('jszip')
     const xml = await (await JSZip.loadAsync(fs.readFileSync(await exportAs('docx')))).file('word/document.xml').async('string')
     check('Word: the boxes are in it, the table as a table', inOrder(xml, 'Absatz 1:', '<w:tbl>', 'Newton', '</w:tbl>', 'Zauberwort', 'Absatz 40:'))
     const { flat } = await pdfText(await exportAs('pdf'))
@@ -115,11 +155,13 @@ try {
   })
   await part('a note with only boxes', async () => {
     await app.openNote('Kasten', 2)
-    const markdown = fs.readFileSync(await exportAs('markdown'), 'utf8')
-    check('only boxes, Markdown: both are there, the picture too', inOrder(markdown, 'Nur im Kasten', '![Punkt](', 'Weit unten'), markdown)
+    // A note with pictures is a ZIP: the text and its pictures.
+    const packed = await JSZip.loadAsync(fs.readFileSync(await exportAs('markdown')))
+    const markdown = await packed.file('Kasten/Kasten.md')?.async('string') ?? ''
+    const picture = /!\[Punkt\]\(([^)]+)\)/u.exec(markdown)?.[1]
+    check('only boxes, Markdown: both are there, the picture too', inOrder(markdown, 'Nur im Kasten', '![Punkt](', 'Weit unten') && Boolean(picture && packed.file(`Kasten/${picture}`)), `${markdown} ${Object.keys(packed.files)}`)
     const tex = fs.readFileSync(await exportAs('latex'))
     check('only boxes, LaTeX: a file with the picture', tex.length > 200 && (tex.subarray(0, 2).toString() === 'PK' || tex.toString('utf8').includes('Nur im Kasten')))
-    const JSZip = require('jszip')
     const word = await JSZip.loadAsync(fs.readFileSync(await exportAs('docx')))
     const xml = await word.file('word/document.xml').async('string')
     check('only boxes, Word: text and picture', inOrder(xml, 'Nur im Kasten', '<w:drawing>', 'Weit unten') && Object.keys(word.files).some((name) => /media\//u.test(name)), xml.slice(-800))

@@ -313,9 +313,22 @@ const safeInsertLine = (lines: readonly string[], after: number) => {
   return end
 }
 
+/** The Markdown of a box between two parts of the note: a code block left open ends with the box, not with the note. */
+const boxMarkdown = (text: string) => {
+  const lines = text.replace(/\r\n?/gu, '\n').replace(/^(?:[^\S\n]*\n)+|\s+$/gu, '').split('\n')
+  let fence = ''
+  for (const line of lines) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line)
+    if (!marker) continue
+    if (!fence) fence = marker[1]
+    else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = ''
+  }
+  return [...lines, ...(fence ? [fence] : [])].join('\n')
+}
+
 /** The Markdown of a note that is not laid out, with the text of its boxes after it, from top to bottom. */
-export const noteWithTextBoxes = (markdown: string, boxes: ReadonlyArray<{ page: number; y: number; aspect?: number; text: string }>) => (
-  placeWorksheetPagesInMarkdown(markdown, [], () => null, boxes.map((box) => ({ y: box.page * 1000 + box.y * (box.aspect ?? 1), row: null, text: box.text })))
+export const noteWithTextBoxes = (markdown: string, boxes: ReadonlyArray<{ page: number; x: number; y: number; aspect?: number; text: string }>) => (
+  placeWorksheetPagesInMarkdown(markdown, [], () => null, boxes.map((box) => ({ x: box.x, y: box.page * 1000 + box.y * (box.aspect ?? 1), row: null, text: box.text })))
 )
 
 /**
@@ -328,8 +341,8 @@ export const placeWorksheetPagesInMarkdown = (
   markdown: string,
   items: readonly WorksheetExportItem[],
   lineAt: (item: WorksheetExportItem) => number | null,
-  /** The text boxes of the sheet: their Markdown goes in after the line they stand at (`y` in sheet widths, as for pictures). */
-  boxes: ReadonlyArray<{ y: number; row: number | null; text: string }> = [],
+  /** The text boxes of the sheet: their Markdown goes in after the line they stand at (`x`, `y` in sheet widths, as for pictures). */
+  boxes: ReadonlyArray<{ x?: number; y: number; row: number | null; text: string }> = [],
 ): string => {
   if (!items.length && !boxes.length) return markdown
   const lines = stripFamdPayload(markdown).split('\n')
@@ -337,12 +350,13 @@ export const placeWorksheetPagesInMarkdown = (
   const tail: string[] = []
   const blocks = [
     ...items.map((item) => ({
+      x: item.placement?.x ?? 0,
       y: item.placement?.y ?? Infinity,
       row: item.placement ? lineAt(item) : null,
       parts: item.pages.map((_page, index) => `![${sheetAlt(item.placement)}](${worksheetImageSource(item.id, index + 1)})`),
     })),
-    ...boxes.filter((box) => box.text.trim()).map((box) => ({ y: box.y, row: box.row, parts: [box.text.replace(/\r\n?/gu, '\n').replace(/^\n+|\s+$/gu, '')] })),
-  ].sort((a, b) => a.y - b.y)
+    ...boxes.filter((box) => box.text.trim()).map((box) => ({ x: box.x ?? 0, y: box.y, row: box.row, parts: [boxMarkdown(box.text)] })),
+  ].sort((a, b) => (a.y === b.y ? a.x - b.x : a.y - b.y))
   for (const { row, parts } of blocks) {
     const target = row === null || !lines.length ? null : safeInsertLine(lines, Math.max(0, row))
     if (target === null) tail.push(...parts)
