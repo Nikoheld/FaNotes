@@ -65,9 +65,12 @@ try {
   const before = open()
   ok('off: nothing listens and nothing lies in the profile', before.sockets === 0 && left().length === 0 && (await say('live-state')).error?.code === 'audit-off', JSON.stringify([before, left()]))
 
+  /** Chromium closes ports of its own meanwhile (a request over UDP that is done); a new one is never right. The one that stays is the DevTools port of this check. */
+  const noNew = (ports) => ports.every((port) => before.ports.includes(port))
+
   await switchOn()
   const on = open()
-  ok('on: one socket, and no port that was not there before', on.sockets === 1 && JSON.stringify(on.ports) === JSON.stringify(before.ports), JSON.stringify([before, on]))
+  ok('on: one socket, and no port that was not there before', on.sockets === 1 && noNew(on.ports), JSON.stringify([before, on]))
   const { place } = JSON.parse(fs.readFileSync(path.join(folder, 'live.json'), 'utf8'))
   ok('only this user reaches it', (fs.statSync(path.dirname(place)).mode & 0o777) === 0o700 && (fs.statSync(place).mode & 0o777) === 0o600 && (fs.statSync(path.join(folder, 'live.json')).mode & 0o777) === 0o600)
 
@@ -134,18 +137,25 @@ try {
   if (process.env.FANOTES_AUDIT_SHOTS) fs.writeFileSync(path.join(process.env.FANOTES_AUDIT_SHOTS, 'window-picture.png'), png)
   /** What a picture says while something else is open; the list says no word of it that is not the app's own. */
   const closedBy = async (name, why, open, close, secret) => {
+    const count = pictures().length
     await open()
     await sleep(400)
-    const [asked, list] = await Promise.all([say('window-snapshot', '--mode', 'picture', '--text', '--json'), say('window-snapshot', '--text', '--limit', '500', '--json')])
-    const listed = JSON.stringify(list)
-    ok(`no picture: ${name}`, asked.error?.code === 'refused' && why.test(asked.error.message) && pictures().length === 1 && list.ok && !(secret && listed.includes(secret)), JSON.stringify(asked).slice(0, 300))
+    // One after the other: two at once is `busy`.
+    const asked = await say('window-snapshot', '--mode', 'picture', '--text', '--json')
+    const list = await say('window-snapshot', '--text', '--limit', '500', '--json')
+    const right = { reason: asked.error?.code === 'refused' && why.test(asked.error.message), noFile: pictures().length === count, list: list.ok === true, nothingListed: !(secret && JSON.stringify(list).includes(secret)) }
+    ok(`no picture: ${name}`, Object.values(right).every(Boolean), JSON.stringify([right, asked, list.error]).slice(0, 500))
     await close()
     await sleep(300)
   }
   const [OTHER, PEOPLE] = [/Something is open/u, /who a note is shared with/u]
   const escape = () => page.keyboard.press('Escape')
   await closedBy('the settings', OTHER, () => page.locator('button[aria-label="Einstellungen öffnen"]').first().click(), escape)
-  await closedBy('a menu', OTHER, () => page.locator('.sidebar').getByText('Zweite').first().click({ button: 'right' }), escape)
+  // The row in the tree: the one under "Zuletzt geöffnet" above it has no menu.
+  const menu = (target, options) => async () => { await page.locator(target).first().click(options); await page.locator('[role="menu"]').first().waitFor({ state: 'visible', timeout: 5000 }) }
+  await closedBy('the menu of a note', OTHER, menu('.file-tree__entry-button[data-path="Zweite.md"]', { button: 'right' }), escape)
+  await closedBy('the menu of a tab', OTHER, menu('.note-tab', { button: 'right' }), escape)
+  await closedBy('the menu of the toolbar', OTHER, menu('button[aria-label="Weitere Notizaktionen"]'), escape)
   const put = (html, into) => page.evaluate(([html, into]) => { const box = document.createElement('div'); box.id = 'probe'; box.innerHTML = html; document.querySelector(into).append(box) }, [html, into])
   const away = () => page.evaluate(() => document.querySelector('#probe')?.remove())
   for (const [name, why, html, into] of [
@@ -156,6 +166,9 @@ try {
     ['the pen of somebody', PEOPLE, '<div class="live-pen-layer" aria-hidden="true"><div class="live-pen" style="left:40%;top:40%"><span>Probewort</span></div></div>', '.editor-split'],
     ['the cursor of somebody', PEOPLE, '<span class="cm-ySelectionCaret"><div class="cm-ySelectionInfo">Probewort</div></span>', '.editor-split'],
     ['the folder of a share', PEOPLE, '<button type="button" data-path="Mit mir geteilt/Probewort"><span class="file-tree__name">Probewort</span></button>', '.sidebar'],
+    ['that folder while it is renamed', PEOPLE, '<div data-renaming="Mit mir geteilt/Probewort"><input aria-label="Probewort umbenennen" value="Probewort"></div>', '.sidebar'],
+    ['a note of a share in the overview', PEOPLE, '<button type="button" data-path="Mit mir geteilt/Probewort/Blatt.md"><strong>Blatt</strong> <span>Mit mir geteilt / Probewort</span></button>', '.sidebar'],
+    ['words of a style sheet without a size', OTHER, '<style>#words::before { content: "Probewort" }</style><section id="words" style="height:0"></section>', '.app-body'],
     ['a dialog nobody knows', OTHER, '<div role="dialog">Probewort</div>', '.sidebar'], ['a layer nobody knows', OTHER, '<div style="position:fixed;top:90px;left:90px">Probewort</div>', 'body'], ['a part nobody knows', OTHER, '<section>Probewort</section>', '.app-body'], ['a part without a box', OTHER, '<section style="display:contents">Probewort</section>', '.app-body'], ['something that looks like a password', /looks like a password/u, '<p>Passwort: Sommer-2026-Haus</p>', '.sidebar'],
   ]) await closedBy(name, why, () => put(html, into), away, name === 'something that looks like a password' ? 'Sommer-2026-Haus' : 'Probewort')
   await closedBy('a window that changes all the time', /changes all the time/u, () => page.evaluate(() => { let step = 0; window.turning = setInterval(() => { document.querySelector('.app-shell').dataset.probe = String(step += 1) }, 4) }), () => page.evaluate(() => { clearInterval(window.turning); delete document.querySelector('.app-shell').dataset.probe }))
@@ -169,7 +182,10 @@ try {
   await page.keyboard.press('Control+d')
   await page.waitForSelector('.editor-toolbar.is-ink')
   await sleep(1500)
-  await again('and one with the pen')
+  // As laserPointer.ts puts them there while the laser is chosen.
+  await page.evaluate(() => document.body.append(...[['canvas', 'lw-laser-layer'], ['div', 'lw-laser-dot']].map(([tag, name]) => Object.assign(document.createElement(tag), { className: name, textContent: '·' }))))
+  await again('and one with the pen, and the laser')
+  await page.evaluate(() => { for (const layer of document.querySelectorAll('body > .lw-laser-layer, body > .lw-laser-dot')) layer.remove() })
 
   // One click in the middle of a recording.
   const cut = say('performance-trace', '--seconds', '60', '--json')
@@ -182,7 +198,7 @@ try {
   ok('one click ends calls that run', first.error?.code === 'stopped-by-owner' && second.error?.code === 'stopped-by-owner' && ended < 3000, JSON.stringify([first, second, Math.round(ended)]))
   await barShown(false)
   const after = open()
-  ok('and nothing listens or lies there any more', after.sockets === 0 && left().length === 0 && !fs.existsSync(place) && JSON.stringify(after.ports) === JSON.stringify(before.ports), JSON.stringify([after, left()]))
+  ok('and nothing listens or lies there any more', after.sockets === 0 && left().length === 0 && !fs.existsSync(place) && noNew(after.ports), JSON.stringify([before, after, left()]))
   ok('the pictures are gone with the access', pictures().length === 0, pictures().join())
   const calls = fs.readdirSync(path.join(folder, 'access')).flatMap((name) => fs.readFileSync(path.join(folder, 'access', name), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))).filter((line) => line.k === 'call')
   const count = (name) => calls.filter((line) => line.tool === name).length

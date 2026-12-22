@@ -719,6 +719,9 @@ test('a picture of the window: only on request, only of what may be seen, only o
     assert.deepEqual([json.error.code, app.calls.length - byApp, lines(area).length - byTool, listKept(area.profile).length], [code, 1, 0, 1], code)
   }
   openSession(area.profile, JSON.parse(fs.readFileSync(path.join(auditFolder(area.profile), 'session.json'), 'utf8')))
+  // One after the other is never "busy": the turn is over before the answer goes out.
+  before = [{ why: 'other' }]
+  for (let turn = 0; turn < 40; turn += 1) await assert.rejects(ask(area, 'window_snapshot', { mode: 'picture', text: true }), { code: 'refused' })
   // The words of the app; what stands in the note only as a length.
   const tree = (await cli(area, ['window-snapshot', '--json'])).json.data
   assert.deepEqual(tree.parts.map((part) => part.role), ['main', 'button', 'treeitem', 'other', 'note-text', 'textbox', 'other'])
@@ -796,7 +799,12 @@ test('every file that shows a person is known to the list of what a picture may 
   const places = { 'share-presence': 'components/SharePresence.tsx', 'live-avatar': 'components/LivePeople.tsx', 'live-pen': 'components/DrawingBoard.tsx', 'shared-with-me__list': 'components/SharedWithMePanel.tsx', 'cm-ySelectionCaret': '../node_modules/y-codemirror.next/src/y-remote-selections.js' }
   assert.deepEqual([...people.matchAll(/\.([\w-]+)/gu)].map((match) => match[1]).sort(), Object.keys(places).sort())
   for (const [name, file] of Object.entries(places)) assert.match(read(file), new RegExp(`['"\`]${name}[ '"\`]`, 'u'), name)
-  for (const file of ['components/FileTree.tsx', 'components/VaultOverview.tsx']) assert.match(read(file), /data-path=\{/u, file)
+  for (const [file, marks] of [['components/FileTree.tsx', ['data-path={entry.relativePath}', 'data-renaming={entry.relativePath}']], ['components/VaultOverview.tsx', ['data-path={folder.id}', 'data-path={tab.path}']]]) for (const mark of marks) assert.ok(read(file).includes(mark), mark)
+  // The layers a picture may show are on both lists.
+  for (const [name, file] of [['lw-laser-layer', 'lib/laserPointer.ts'], ['lw-laser-dot', 'lib/laserPointer.ts'], ['lw-pen-pointer', 'lib/penPointer.ts']]) {
+    assert.ok(read(file).includes(`'${name}'`), name)
+    assert.equal(read('lib/audit/windowView.ts').split(`.${name}`).length, 3, name)
+  }
 })
 
 test('new lines of the journal come soon, each once, and the command ends with the access', { timeout: 30_000 }, async (context) => {

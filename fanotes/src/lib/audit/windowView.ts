@@ -9,7 +9,7 @@ import { SHARED_INBOX_FOLDER } from '../sync/sharedInbox'
 
 /** From the outside in: in each of these only these parts. */
 const OPEN: readonly (readonly [string, string])[] = [
-  ['body', '#root, #audit-bar-root, .lw-pen-pointer'],
+  ['body', '#root, #audit-bar-root, .lw-pen-pointer, .lw-laser-layer, .lw-laser-dot'],
   ['#root', '.app-shell'],
   ['.app-shell', '.ribbon, .app-body, .snow-layer'],
   ['.app-body', '.sidebar, .workspace, .right-inspector'],
@@ -18,15 +18,15 @@ const OPEN: readonly (readonly [string, string])[] = [
   ['.editor-stage-main', '.editor-split, .editor-placeholder, .vault-overview'],
 ]
 /** Layers above the page that belong to the note, or to the window as it always is: the bar, snow, the zoom of the sheet, the pen. */
-const LAYERS = '#audit-bar-root, .app-shell > .snow-layer, .paper-view-hud, .lw-pen-pointer, .lw-laser-layer'
+const LAYERS = '#audit-bar-root, .app-shell > .snow-layer, .paper-view-hud, .lw-pen-pointer, .lw-laser-layer, .lw-laser-dot'
 const OVERLAYS = 'dialog, [popover], [aria-modal], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"]'
 const FRAMES = 'iframe, frame, webview, object, embed'
 /**
  * Every place outside of a dialog that shows a person: who edits a note (SharePresence.tsx), who is in it (LivePeople.tsx),
  * where their pen (DrawingBoard.tsx) and their cursor is (y-codemirror.next), and who shares with the owner: the list, and
- * the folder of a share, which has the name of that person (`chooseLocalRoot` in userShares.ts).
+ * the folder of a share, which has the name of that person (`chooseLocalRoot` in userShares.ts), also while it is renamed.
  */
-const PEOPLE = `.share-presence, .live-avatar, .live-pen, .cm-ySelectionCaret, .shared-with-me__list, [data-path^="${SHARED_INBOX_FOLDER}/"]`
+const PEOPLE = `.share-presence, .live-avatar, .live-pen, .cm-ySelectionCaret, .shared-with-me__list, [data-path^="${SHARED_INBOX_FOLDER}/"], [data-renaming^="${SHARED_INBOX_FOLDER}/"]`
 /** The text of a note: only its length is said, `note_content` gives it. */
 const NOTE_TEXT = '.cm-content, [contenteditable="true"], .markdown-preview, .textLayer'
 
@@ -64,8 +64,9 @@ const wordsSeen = (element: Element) => [...element.childNodes].some((node) => {
 const isShown = (element: Element, style: CSSStyleDeclaration) => {
   if (!isVisible(element)) return false
   const large = isWider(element.getClientRects(), 1)
-  if (large && (element.shadowRoot || element.matches(DRAWN) || style.backgroundImage !== 'none' || ['::before', '::after'].some((part) => !['none', 'normal', '""'].includes(getComputedStyle(element, part).content)))) return true
-  return (large || style.overflow === 'visible') && wordsSeen(element)
+  if (large && (element.shadowRoot || element.matches(DRAWN) || style.backgroundImage !== 'none')) return true
+  if (!large && /^(?:hidden|clip)$/u.test(style.overflow) && style.display !== 'contents') return false
+  return ['::before', '::after'].some((part) => !['none', 'normal', '""'].includes(getComputedStyle(element, part).content)) || wordsSeen(element)
 }
 const ownText = (element: Element) => [...element.childNodes].map((node) => (node.nodeType === Node.TEXT_NODE ? (node as Text).data : ' ')).join('').replace(/\s+/gu, ' ').trim()
 const flag = (element: Element, name: string) => { const value = element.getAttribute(`aria-${name}`); return value === 'true' ? true : value === 'false' ? false : undefined }

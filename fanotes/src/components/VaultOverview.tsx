@@ -578,6 +578,7 @@ export function VaultOverview({
                       className="vault-overview__recent-item"
                       key={tab.path}
                       title={tab.path}
+                      data-path={tab.path}
                       type="button"
                       onClick={() => openAndClose(tab.path)}
                     >
