@@ -15,6 +15,7 @@ import {
   type ShareMode,
   type SharePort,
   type ShareRenewal,
+  type ShareRenewalAnswer,
 } from '../lib/sync/share'
 
 export type ShareTarget = { path: string; kind: 'file' | 'folder' }
@@ -51,7 +52,7 @@ export function ShareSettingsPage({
   /** `base` is the directory `next` was built from: a later change to the list (a new share) must survive it. */
   onDirectory: (directory: ShareDirectory, base: ShareDirectory) => void
   /** A link that stands still because it is not certain which note it means: what is there now, and the person's yes to it. */
-  renewal?: { look: (id: string) => Promise<ShareRenewal | null>; accept: (offer: ShareRenewal) => Promise<'ok' | 'changed' | 'later'> }
+  renewal?: { look: (id: string) => Promise<ShareRenewal | null>; accept: (offer: ShareRenewal) => Promise<ShareRenewalAnswer> }
   port: SharePort
   origin?: string
 }) {
@@ -99,8 +100,10 @@ export function ShareSettingsPage({
     setProblem('')
     try {
       const result = accepted ? await renewal.accept(accepted) : null
-      if (result === 'later') setProblem('Der Freigabe-Server ist nicht erreichbar. Der Link wird aktualisiert, sobald er antwortet.')
-      if (result === 'ok' || result === 'later') { setOffer(null); return }
+      // The question stays open: the same yes can be tried again.
+      if (result === 'later') { setProblem('Der Link konnte nicht aktualisiert werden. Bitte später noch einmal versuchen.'); return }
+      if (result === 'large') setProblem('Die Notiz ist für eine Freigabe zu groß und wurde nicht geteilt.')
+      if (result === 'ok' || result === 'large' || result === 'stopped') { setOffer(null); return }
       const found = await renewal.look(id)
       setOffer(found)
       if (!found) setProblem('Dort liegt gerade nichts, was sich teilen lässt.')
@@ -212,6 +215,7 @@ export function ShareSettingsPage({
                 {offer?.id === item.id && pausedOf(item) === 'other' && (
                   <span className="share-renewal" role="group" aria-label="Wieder aktualisieren" data-share-renewal={item.id}>
                     <small><span>Dort liegt jetzt</span>: <b data-i18n-ignore>{offer.path}</b>{item.kind === 'folder' && <> (<span data-i18n-ignore>{offer.notes}</span> <span>{offer.notes === 1 ? 'Notiz' : 'Notizen'}</span>)</>}{offer.title && <span data-share-renewal-title data-i18n-ignore> · {offer.title}</span>}</small>
+                    {item.kind !== 'folder' && !offer.title && <small data-share-renewal-untitled>Diese Notiz hat keinen getippten Text.</small>}
                     <small>Soll der Link ab jetzt das zeigen? Wer ihn hat, kann es dann lesen.</small>
                     <span className="share-recent-actions">
                       <button type="button" className="primary-button" data-share-renew-yes={item.id} disabled={looking === item.id} onClick={() => { void renew(item.id, offer) }}>Ja, zeigen</button>

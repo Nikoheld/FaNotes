@@ -117,6 +117,10 @@ export type ShareVaultNode = {
   kind: 'file' | 'folder'
   extension?: string
   children?: ShareVaultNode[]
+  /** The archive behind it; one that cannot be read, or is of a newer app, has no note to show (electron/fanote-mount.cjs). */
+  archivePath?: string
+  fanoteError?: string
+  fanoteReadOnly?: boolean
 }
 
 export type ShareNote = {
@@ -1274,7 +1278,7 @@ const notePrints = (kind: ShareLinkRecord['kind'], notes: readonly ShareNote[], 
 })))
 
 /** `prints`: what tells its notes from others; `all`: exactly what is on it. */
-type SharePage = { paths: ReadonlySet<string>; prints: readonly string[]; all: readonly string[] }
+type SharePage = { notes: readonly ShareNote[]; prints: readonly string[]; all: readonly string[] }
 /** What the pages of the links held when they were last asked for. Only this app changes them (an upload forgets its page). */
 const knownPages = new Map<string, { at: number; page: SharePage }>()
 /** What the server found too large: the same is not uploaded again by itself. */
@@ -1294,9 +1298,9 @@ const pageEnded = (id: string) => {
 }
 
 /** The page of a live link as it is on the server. Throws without an answer (offline, too many requests, no page of this link): that says nothing. */
-const askSharePage = async (share: ShareLinkRecord, port: SharePort, origin: string): Promise<SharePage> => {
+const askSharePage = async (share: ShareLinkRecord, port: SharePort, origin: string, fresh = false): Promise<SharePage> => {
   const known = knownPages.get(share.id)
-  if (known && Date.now() - known.at < PAGE_KNOWN_MS) return known.page
+  if (!fresh && known && Date.now() - known.at < PAGE_KNOWN_MS) return known.page
   const response = await port.exchange(buildShareFetch(share.id, origin))
   const ended = response.status === 404 || response.status === 410
   const payload = response.status === 200 ? parseSharePayload(response.body) : null
@@ -1305,7 +1309,7 @@ const askSharePage = async (share: ShareLinkRecord, port: SharePort, origin: str
   if (!payload || payload.id !== share.id || !payload.notes.length) throw new Error(`The page of the share could not be read (${response.status}).`)
   endedPages.delete(share.id)
   const { notes } = payload
-  const page = { paths: new Set(notes.map((note) => note.path)), prints: await notePrints(share.kind, notes), all: await notePrints(share.kind, notes, exactPrint) }
+  const page = { notes, prints: await notePrints(share.kind, notes), all: await notePrints(share.kind, notes, exactPrint) }
   knownPages.set(share.id, { at: Date.now(), page })
   return page
 }
@@ -1405,7 +1409,7 @@ const readSharedNotes = async (share: ShareLinkRecord, readPath: string, loadEnt
     ? shareScopeNodes(await window.fanotes.getTree(), readPath).filter((node) => normalizePath(node.relativePath) === normalizePath(readPath))
     : [{ relativePath: readPath, kind: 'file' as const, extension: /\.([^./]+)$/u.exec(readPath)?.[1]?.toLowerCase() }]
   const entries = await loadEntries?.(nodes, onFail) ?? []
-  return collectShareNotes(share.kind === 'folder' ? entries : entries.map((entry) => ({ ...entry, path: share.rootPath })), share.rootPath)
+  return { ...collectShareNotes(share.kind === 'folder' ? entries : entries.map((entry) => ({ ...entry, path: share.rootPath })), share.rootPath), nodes }
 }
 
 const firstLine = (note: ShareNote) => (meaningfulLines(noteText(note).replace(/<!--[\s\S]*?-->/gu, ''))[0] ?? '').replace(/^#{1,6}\s+/u, '').slice(0, 80)
@@ -1455,10 +1459,16 @@ const renewShare = (directory: ShareDirectory, offer: ShareRenewal): ShareDirect
 
 /** What would go out is not what the person said yes to. */
 class ShareRenewalChanged extends Error {}
+/** `seen`: the content that was shown (ShareRenewal.seen); `met`: it is what is there now. Without that nothing was sent. */
+type ShareApproval = { seen: string; met?: true }
+
+export type ShareRenewalAnswer = 'ok' | 'changed' | 'later' | 'large' | 'stopped'
 
 /**
- * Uploads what the person said yes to, and only that: when something else is there by now, nothing is sent and the link stands still as
- * before (`changed`: to be asked again). `later`: the server gave no answer, the link goes out as soon as it does.
+ * Uploads what the person said yes to, and only that. The yes is worth this one upload: unless the server took it, the link stands still as
+ * before and remembers nothing, because a loose file that is swapped later could not be told from the one that was shown.
+ * `changed`: something else is there by now, or nobody knows: to be asked again. `later`: it could not be sent (no connection, a server
+ * that refuses, another link being stopped, a note that is not readable now). `large`: more than a share holds. `stopped`: the link has ended.
  */
 export const acceptShareRenewal = async (input: {
   offer: ShareRenewal
@@ -1468,25 +1478,29 @@ export const acceptShareRenewal = async (input: {
   loadEntries: LiveShareLoader
   port: SharePort
   origin?: string
-}): Promise<'ok' | 'changed' | 'later'> => {
+}): Promise<ShareRenewalAnswer> => {
   const { offer } = input
   const changes: ShareSourceChange[] = []
+  const approved: ShareApproval = { seen: offer.seen }
   let failed = false
   shareFileHooks?.forget?.()
   try {
     await refreshLiveShares({
-      directory: renewShare(input.readDirectory(), offer), only: new Set([offer.id]), approved: offer.seen,
+      directory: renewShare(input.readDirectory(), offer), only: new Set([offer.id]), approved,
       loadEntries: input.loadEntries, port: input.port, origin: input.origin, onSources: (items) => { changes.push(...items) },
     })
   } catch (error) {
     if (error instanceof ShareRenewalChanged) return 'changed'
     failed = true
   }
-  if (!failed && !changes.some((item) => item.unsent === false || item.paused === 'large')) return 'changed'
+  if (!input.readDirectory().shares.some((share) => share.id === offer.id && !share.stopped)) return 'stopped'
+  const paused = changes.find((item) => item.id === offer.id)?.paused
+  if (paused === 'large') return 'large'
+  if (failed || !changes.some((item) => item.unsent === false)) return approved.met || paused === 'unreadable' ? 'later' : 'changed'
   // Only now the link means it.
   input.onDirectory(renewShare(input.readDirectory(), offer))
   input.onSources(changes)
-  return failed ? 'later' : 'ok'
+  return 'ok'
 }
 
 type LiveRefresh = {
@@ -1504,8 +1518,8 @@ type LiveRefresh = {
   onSources?: (changes: ShareSourceChange[]) => void
   /** Only these shares. */
   only?: ReadonlySet<string>
-  /** Only this very content (ShareRenewal.seen), else a ShareRenewalChanged. */
-  approved?: string
+  /** Only this very content, else a ShareRenewalChanged. */
+  approved?: ShareApproval
 }
 
 // What the share server takes (fanotes-site/share-api.mjs); more is refused or cut there.
@@ -1514,13 +1528,39 @@ const SHARE_NOTES = 400
 const SHARE_NOTE_CHARS = 500_000
 
 /**
+ * The notes of a folder that are on its page and whose archive cannot be read now (damaged, empty, locked, of a newer app): the page
+ * keeps the version it has. `failed` loses those. They come from the server, so they never prove anything about the folder.
+ */
+const lastVersions = async (nodes: readonly ShareVaultNode[], collected: { notes: ShareNote[] }, failed: { path: string; pause: 'unreadable' | 'large'; gone?: boolean }[], onServer: (fresh?: boolean) => Promise<SharePage>) => {
+  const stemOf = (path: string) => normalizePath(path).normalize('NFC').replace(/\.(?:md|markdown|pdf|famd|fanote)$/iu, '').toLowerCase()
+  const damaged = new Set<string>()
+  const archives = new Set<string>()
+  const walk = (list: readonly ShareVaultNode[]) => {
+    for (const node of list) {
+      if (node.fanoteError || node.fanoteReadOnly) damaged.add(stemOf(node.relativePath))
+      else if (node.archivePath) archives.add(normalizePath(node.relativePath))
+      walk(node.children ?? [])
+    }
+  }
+  walk(nodes)
+  for (const { path, pause, gone } of failed) if (pause === 'unreadable' && !gone && archives.has(path)) damaged.add(stemOf(path))
+  if (!damaged.size) return []
+  const here = new Set(collected.notes.map(({ path }) => path))
+  // Asked anew: another device may have sent a newer version of it.
+  const notes = (await onServer(true)).notes.filter((note) => note.type !== 'image' && !here.has(note.path) && damaged.has(stemOf(note.path)))
+  const found = new Set(notes.map(({ path }) => path))
+  failed.splice(0, failed.length, ...failed.filter(({ path }) => !found.has(path)))
+  return notes
+}
+
+/**
  * Whether these notes are all there is, or why nothing may be sent. A folder goes on without a note that was never on the page.
  * Dropping one that is on it, or its text or handwriting, is not for an upload to decide.
  */
 const assertWhole = async (share: ShareLinkRecord, collected: { notes: ShareNote[] }, failed: readonly { path: string; pause: 'unreadable' | 'large' }[], onServer: () => Promise<SharePage>) => {
   if (failed.length) {
     const page = share.kind === 'folder' ? await onServer().catch(() => null) : null
-    const lost = page ? failed.filter(({ path }) => page.paths.has(path)) : failed
+    const lost = page ? failed.filter(({ path }) => page.notes.some((note) => note.path === path)) : failed
     if (lost.length) throw new ShareIncompleteError(lost.every(({ pause }) => pause === 'large') ? 'large' : 'unreadable')
   }
   const { notes } = collected
@@ -1530,7 +1570,7 @@ const assertWhole = async (share: ShareLinkRecord, collected: { notes: ShareNote
 
 /** The notes of one live share for an upload (shareSource.ts decides), or null: nothing may be sent. */
 const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaultId: string | null, origin: string, change: (item: ShareSourceChange) => void) => {
-  const onServer = () => askSharePage(share, input.port, origin)
+  const onServer = (fresh?: boolean) => askSharePage(share, input.port, origin, fresh)
   if (!shareSourceLookup()) {
     const entries = input.entries ?? await input.loadEntries?.() ?? []
     const collected = collectShareNotes(entries, share.rootPath)
@@ -1545,12 +1585,14 @@ const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaul
     vaultId,
     read: async (readPath, doubt) => {
       if (doubt) shareFileHooks?.forget?.()
-      const failed: { path: string; pause: 'unreadable' | 'large' }[] = []
-      const collected = await readSharedNotes(share, readPath, input.loadEntries, (path, error) => { failed.push({ path, pause: pauseOfError(error) }) })
-      await assertWhole(share, collected, failed, onServer)
+      const failed: { path: string; pause: 'unreadable' | 'large'; gone?: boolean }[] = []
+      const collected = await readSharedNotes(share, readPath, input.loadEntries, (path, error) => { failed.push({ path: normalizePath(path), pause: pauseOfError(error), gone: isMissingFileError(error) }) })
+      // (What a person says yes to is only what the question counted.)
+      const last = share.kind === 'folder' && !input.approved && collected.notes.length ? await lastVersions(collected.nodes, collected, failed, onServer) : []
+      await assertWhole(share, { notes: [...collected.notes, ...last] }, failed, onServer)
       // The note is there, but nothing of it can go on a page.
       if (share.kind !== 'folder' && !collected.notes.length) throw new ShareIncompleteError('unreadable')
-      return collected
+      return { ...collected, last }
     },
     proof: {
       mine: (collected) => notePrints(share.kind, collected.notes),
@@ -1567,7 +1609,9 @@ const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaul
   if (outcome.ok) change({ id: share.id, before: share.source, source: outcome.source, paused: undefined })
   else if (outcome.why === 'wait') change({ id: share.id, before: share.source, source: outcome.source, paused: share.paused, unsent: true })
   else if ('source' in outcome) change({ id: share.id, before: share.source, source: outcome.source, paused: outcome.why })
-  return outcome.ok ? outcome.value : null
+  if (!outcome.ok) return null
+  const { notes, last, ...rest } = outcome.value
+  return { ...rest, notes: last.length ? [...notes, ...last].sort((left, right) => left.path.localeCompare(right.path, 'de')) : notes }
 }
 
 /**
@@ -1596,7 +1640,10 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
       const collected = await collectLiveShare(share, input, vaultId, origin, (item) => { changes.push(item) })
       // The note is not in the vault tree right now (renamed, moved, folder unreachable): keep the page as it is instead of emptying it.
       if (!collected?.notes.length) continue
-      if (input.approved !== undefined && await wholePrint(collected) !== input.approved) throw new ShareRenewalChanged()
+      if (input.approved) {
+        if (await wholePrint(collected) !== input.approved.seen) throw new ShareRenewalChanged()
+        input.approved.met = true
+      }
       const payload: SharePayload = {
         schemaVersion: 1,
         id: share.id,
@@ -1618,7 +1665,12 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
       // No connection, or too many requests: the others would fare the same.
       if (status === 0 || status === 429) silent = true
       if (status === 0 || status === 429 || status === 408 || status >= 500) owe(share)
-      if (revision !== liveRefreshGeneration) return
+      const files = payload.notes.some((item) => item.file)
+      if (revision !== liveRefreshGeneration) {
+        // Cancelled by another link or another save: what the server took is not owed any more.
+        if (share.unsent && status >= 200 && status < 300 && !files) note(share, { unsent: false })
+        return
+      }
       if (status === 0 || status === 410) continue
       if (status === 413) {
         refusedNotes.set(share.id, await wholePrint(collected))
@@ -1630,7 +1682,7 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
         continue
       }
       const upload = input.uploadFiles ?? (shareFileHooks ? (shared: SharePayload, key: string) => shareFileHooks!.upload(shared, key, origin) : null)
-      if (share.ownerKey && upload && payload.notes.some((item) => item.file)) {
+      if (share.ownerKey && upload && files) {
         try {
           await upload(payload, share.ownerKey)
         } catch (error) {

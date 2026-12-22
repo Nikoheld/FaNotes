@@ -89,9 +89,12 @@ const repeated = (values) => {
  * `held`: what the folder holds now, to be remembered. A note that cannot be read keeps the entry it
  * had, or is remembered by its place. While a folder in it cannot be looked into, what was remembered stays (`held` absent).
  * `kept`: how many of the remembered `known` are still there: `archives` by their identity, or converted (back) by this
- * device, `files` by their place alone. The rest is searched for only when that is too little.
+ * device, `files` by their place alone. The rest is searched for only when that is too little. What cannot be read proves nothing:
+ * `unreadable` counts the remembered archives (and folders) that are at their place and cannot be looked into, `unsure` those remembered
+ * by their place alone because that was so then: which note it is was never known.
  * `own`: then, the archives that are certainly remembered ones, whatever else is in the folder (`path`: the app reads it there): each at the
  * place it was remembered at, because one date alone can be another note's.
+ * `stale`: then, the app still has another note open for one of the archives.
  *
  * Notes converted, copied or unpacked in one go share their `created`. One that is known to be on another note too says nothing about an
  * archive at another place than it was remembered at, or than this device's conversion put it.
@@ -119,26 +122,35 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
   const chosen = places.size ? places : pictures
   const held = []
   for (const place of [...chosen.keys()].sort().slice(0, HELD_NOTES)) held.push(await entryOf(place, chosen.get(place)))
-  const kept = { archives: 0, files: 0 }
+  const kept = { archives: 0, files: 0, unreadable: 0, unsure: 0 }
   let own = []
+  let stale = false
   if (known.length) {
     const missing = []
     for (const [place, note] of remembered) {
       const relative = places.get(place) ?? others.get(place)
+      const isFolder = others.has(place) && !all.has(nameOf(relative))
       if (relative === undefined) missing.push([place, note])
-      else if (!note) kept.files += 1
+      else if (!note && isFolder) {
+        kept.unsure += 1
+        if (places.has(place)) kept.unreadable += 1
+      } else if (!note && layout.isFanotePath(relative)) {
+        kept.unsure += 1
+        if ((await lookAt(relative)).summary.error) kept.unreadable += 1
+      } else if (!note) kept.files += 1
       else if (!layout.isFanotePath(relative)) missing.push([place, note])
       else {
         const there = await lookAt(relative)
         if (there.note === note) kept.archives += 1
-        // It is there and cannot be read: as good as a loose file.
-        else if (there.summary.error) kept.files += 1
+        // It is there and cannot be read: another folder can have one at the same place.
+        else if (there.summary.error) kept.unreadable += 1
         else missing.push([place, note])
       }
     }
-    if (missing.length && (kept.archives + kept.files) * 2 <= known.length) {
+    if ((missing.length || kept.unsure) && (kept.archives + kept.files) * 2 <= known.length) {
       const files = [...places.values()].filter((relative) => layout.isFanotePath(relative))
       for (let index = 0; index < files.length; index += 16) await Promise.all(files.slice(index, index + 16).map(lookAt))
+      stale = [...archives.values()].some(({ created, target: file }) => { const open = created && openIdentity?.(file); return Boolean(open) && open !== created })
       const items = await journal().then((data) => (Array.isArray(data?.items) ? data.items : []).filter((item) => typeof item?.mainPath === 'string' && typeof item.target === 'string' && item.created && !item.companion))
       // Which `created` says for certain which note it is.
       const here = [...archives.values()].map(({ note }) => note)
@@ -178,7 +190,7 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       })
     }
   }
-  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}) }
+  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}), ...(stale ? { stale } : {}) }
 }
 
 // ── A loose file while the list of old names changes ─────────────────────────────────────────────────────────────────

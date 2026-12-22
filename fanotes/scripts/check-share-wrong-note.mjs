@@ -1735,6 +1735,230 @@ try {
     } finally { window.fanotes.shareSource = lookUp; Date.now = realNow }
   })
 
+  /** Makes an archive unreadable; returns what makes it readable again. `how`: 'locked', 'empty', 'cut', or 'readable' (nothing). */
+  const spoil = async (vault, relative, how) => {
+    const target = vault.abs(relative)
+    const whole = await fsp.readFile(target)
+    if (how === 'locked') await fsp.chmod(target, 0)
+    else if (how !== 'readable') await fsp.writeFile(target, how === 'empty' ? '' : 'cut')
+    return async () => {
+      await fsp.chmod(target, 0o644)
+      await fsp.writeFile(target, whole)
+      await vault.mount.archiveChanged(vault.root, target)
+    }
+  }
+  const SPOILT = ['locked', 'empty', 'cut']
+
+  await scene('folder, an archive at its place cannot be read', async () => {
+    // Another folder of the name has an archive at the same place: its place does not make it the shared one.
+    for (const how of [...SPOILT, 'readable']) for (const deleted of [0, 1]) for (const others of [1, 2]) {
+      sceneCount += 1
+      const test = await folderOf('archives', ['A', 'B'].slice(0, deleted + 1))
+      if (deleted) { await test.remove('B'); await settle(test, [2]) }
+      const { source } = test.app.record(test.id)
+      await fsp.rename(test.vault.abs('Bio'), test.vault.abs('Weg'))
+      await test.add('A', SECRET)
+      await test.add('Q', SECRET)
+      if (others > 1) await test.add('R', SECRET)
+      const again = await spoil(test.vault, 'Bio/A.fanote', how)
+      const what = `${deleted + 1} shared, ${deleted} deleted, another folder with ${others} more, its A ${how}`
+      const states = []
+      for (const minutes of [0, 1, 70]) {
+        if (minutes) later(minutes)
+        await test.app.catchUp()
+        await test.app.save()
+        states.push(test.app.record(test.id).paused)
+      }
+      const why = how === 'readable' ? 'other' : 'unreadable'
+      ok(`${what}: nothing private is sent, ${why}`, isSafe(await shown(test.id)) && states.every((state) => state === why), states.join())
+      ok(`${what}: the memory stays`, test.app.record(test.id).source.held === source.held, test.state())
+      if (how !== 'readable') {
+        await again()
+        await settle(test)
+        ok(`${what}, readable again: another folder`, await stands(test), test.state())
+      }
+      await fsp.rename(test.vault.abs('Bio'), test.vault.abs('Fremd'))
+      await fsp.rename(test.vault.abs('Weg'), test.vault.abs('Bio'))
+      ok(`${what}, the shared folder is back: goes on`, await test.goesOn('Ribosom'), test.state())
+      Date.now = realNow
+    }
+    // Its own only archive is unreadable, and a note is added: nobody can tell this from the case above.
+    const own = await folderOf('archives', ['A'])
+    const again = await spoil(own.vault, 'Bio/A.fanote', 'locked')
+    await own.add('Neu', `${SHARED}neu\n`)
+    await settle(own)
+    ok('the own folder, its only archive locked: waits as unreadable', own.app.record(own.id).paused === 'unreadable' && !(await shown(own.id)).includes('neu'), own.state())
+    await again()
+    ok('and readable again: goes on', await own.goesOn('Ribosom') && (await shown(own.id)).includes('neu'), own.state())
+    Date.now = realNow
+    // Remembered while it could not be read: never known which note it was.
+    for (const how of ['cut', 'readable']) {
+      const test = await folderOf('archives', ['A', 'B'])
+      const whole = await spoil(test.vault, 'Bio/A.fanote', 'cut')
+      const id = await test.app.shareLive('Bio')
+      await test.app.look()
+      await test.app.trash('Bio/B.md')
+      await fsp.rename(test.vault.abs('Bio'), test.vault.abs('Weg'))
+      await test.add('A', SECRET)
+      await test.add('Q', SECRET)
+      if (how === 'cut') await spoil(test.vault, 'Bio/A.fanote', how)
+      await settle(test)
+      ok(`shared while its other archive was damaged, then another folder with an A (${how}): nothing private is sent`, isSafe(await shown(id)) && ['other', 'unreadable'].includes(test.app.record(id).paused), JSON.stringify(test.app.record(id)))
+      Date.now = realNow
+      void whole
+    }
+  })
+
+  await scene('folder, the app still has the old note open', async () => {
+    // Replaced a moment ago: until its working copy is reloaded, the app reads the note from before, which is on the page exactly.
+    for (const others of [1, 2]) {
+      const test = await folderOf('archives', ['A'])
+      const old = await test.vault.readFile('Bio/A.md')
+      await fsp.rename(test.vault.abs('Bio'), test.vault.abs('Weg'))
+      await test.add('A', SECRET)
+      await test.add('Q', SECRET)
+      if (others > 1) await test.add('R', SECRET)
+      const { mount, readFile } = test.vault
+      const { openIdentity } = mount
+      const target = test.vault.abs('Bio/A.fanote')
+      mount.openIdentity = (root, archive) => (archive === target ? NATIVE : openIdentity.call(mount, root, archive))
+      test.vault.readFile = async (logical) => (logical === 'Bio/A.md' ? old : readFile.call(test.vault, logical))
+      await test.app.catchUp()
+      await test.app.save()
+      ok(`the replaced note is still open, ${others} more: nothing private is sent, the link waits`, isSafe(await shown(test.id)) && test.app.record(test.id).paused === 'unreadable', test.state())
+      delete mount.openIdentity
+      delete test.vault.readFile
+      await settle(test)
+      ok(`and reloaded, ${others} more: another folder`, await stands(test), test.state())
+      Date.now = realNow
+    }
+  })
+
+  await scene('folder, an unreadable note stays on the page', async () => {
+    for (const how of [...SPOILT, 'readable']) for (const names of [['A', 'Z'], ['A', 'B', 'C', 'Z']]) {
+      sceneCount += 1
+      const test = await folderOf('archives', names)
+      const what = `${how}, beside ${names.length - 1}`
+      const again = await spoil(test.vault, 'Bio/Z.fanote', how)
+      await test.vault.mount.archiveChanged(test.vault.root, test.vault.abs('Bio/Z.fanote'))
+      await test.vault.edit('Bio/A.md', `${SHARED}Ribosom\n`)
+      await settle(test, [2])
+      const notes = await page(test.id)
+      ok(`${what}: the edit of the other note arrives`, notes.some((note) => note.content.includes('Ribosom')) && !test.app.record(test.id).paused, test.state())
+      ok(`${what}: it stays on the page as it was`, notes.map((note) => note.path).join() === names.map((name) => `Bio/${name}.md`).join() && notes.at(-1).content.includes('Notiz Z'), notes.map((note) => note.path).join())
+      // Another device has a newer version of it on the page: that one stays.
+      if (how !== 'readable') {
+        const { ownerKey } = test.app.record(test.id)
+        const newer = { schemaVersion: 1, id: test.id, mode: 'live', kind: 'folder', rootPath: 'Bio', title: 'Bio', updatedAt: new Date(realNow()).toISOString(), notes: notes.map((note) => (note.path === 'Bio/Z.md' ? { ...note, content: 'vom Tablet\n' } : note)) }
+        await port.exchange(share.buildShareUpload(newer, origin, ownerKey))
+        await test.vault.edit('Bio/A.md', `${SHARED}Lysosom\n`)
+        await test.app.save()
+        ok(`${what}: a newer version from another device is not taken back`, (await shown(test.id)).includes('vom Tablet') && (await shown(test.id)).includes('Lysosom'), await shown(test.id))
+        // No answer: nothing goes out without it.
+        const { exchange } = port
+        port.exchange = async (request) => (request.method === 'PUT' ? exchange(request) : { status: 502, body: '' })
+        await test.vault.edit('Bio/A.md', `${SHARED}Vakuole\n`)
+        await test.app.save()
+        port.exchange = exchange
+        ok(`${what}, the page cannot be asked: nothing is sent`, (await page(test.id)).length === names.length && !(await shown(test.id)).includes('Vakuole'), test.state())
+        await again()
+        await test.vault.edit('Bio/Z.md', `${SHARED}wieder da\n`)
+        await settle(test, [2])
+        ok(`${what}, readable again: its own text goes out`, (await shown(test.id)).includes('wieder da') && (await shown(test.id)).includes('Vakuole') && !test.app.record(test.id).paused, test.state())
+      }
+      // A note that is really deleted leaves the page.
+      await test.vault.mount.archiveChanged(test.vault.root, test.vault.abs('Bio/Z.fanote'))
+      await test.app.trash('Bio/Z.md')
+      await settle(test, [2, 70])
+      ok(`${what}, then deleted: it leaves the page`, !(await page(test.id)).some((note) => note.path === 'Bio/Z.md') && (await page(test.id)).length === names.length - 1, test.state())
+      Date.now = realNow
+    }
+  })
+
+  await scene('yes that cannot be sent', async () => {
+    const standing = async (kind) => {
+      const vault = new Vault()
+      const app = new App(vault)
+      const file = `S/X.${kind === 'archive' ? 'fanote' : 'md'}`
+      const put = async (text, created) => {
+        if (kind !== 'archive') return vault.put(file, text)
+        await vault.create(file, text, created)
+        return vault.mount.archiveChanged(vault.root, vault.abs(file))
+      }
+      await put(SHARED, NATIVE)
+      const id = await app.shareLive('S/X.md')
+      await app.look()
+      const directory = JSON.parse(app.shareRecent)
+      Object.assign(directory.shares[0], { paused: 'other', source: { ...directory.shares[0].source, ...(kind === 'archive' ? { created: '2020-01-01T00:00:00.000Z' } : { gone: true }) } })
+      app.shareRecent = JSON.stringify(directory)
+      await put(`${SHARED}gezeigt\n`, '2026-04-01T08:00:00.000Z')
+      return { vault, app, id, put }
+    }
+    const { exchange } = port
+    const { sync } = window.fanotes
+    const answering = (status) => { port.exchange = async (request) => (request.method === 'PUT' ? { status, body: '{}' } : exchange(request)) }
+    const busy = () => { window.fanotes.sync = { ...sync, vaultId: async () => { throw new Error('busy') } } }
+    const normal = () => { port.exchange = exchange; window.fanotes.sync = sync }
+    for (const kind of ['loose file', 'archive']) {
+      for (const [what, fault, answer] of [
+        ['the vault cannot be asked', busy, 'changed'], ['no connection', () => { port.exchange = async () => { throw new TypeError('fetch failed') } }, 'later'],
+        ...[403, 410, 429, 500].map((status) => [`the server says ${status}`, () => answering(status), 'later']), ['the server says 413', () => answering(413), 'large'],
+      ]) {
+        const { app, id, put } = await standing(kind)
+        const before = app.shareRecent
+        await app.renew(id, true, fault)
+        normal()
+        ok(`${kind}, ${what}: ${answer}, and the link stands still as before`, app.answered === answer && app.shareRecent === before, app.answered)
+        await put(SECRET, '2026-04-01T08:00:00.000Z')
+        await app.catchUp()
+        await app.save()
+        ok(`${kind}, ${what}, then another note there: nothing of it is sent`, isSafe(await shown(id)) && app.record(id).paused === 'other', app.record(id).paused)
+      }
+      const swapped = await standing(kind)
+      await swapped.app.renew(swapped.id, true, async () => { await swapped.put(SECRET, '2026-04-01T08:00:00.000Z'); busy() })
+      normal()
+      await swapped.app.catchUp()
+      await swapped.app.save()
+      ok(`${kind}, another note there and the vault cannot be asked: to be asked again, nothing is sent`, swapped.app.answered === 'changed' && isSafe(await shown(swapped.id)), swapped.app.answered)
+    }
+    // Cancelled while it uploads: by a save, by another link that is stopped, or by this one.
+    const during = async (test, after, hook) => {
+      let done = false
+      port.exchange = async (request) => {
+        if (done || request.method !== 'PUT') return exchange(request)
+        done = true
+        if (!after) await hook()
+        const answer = await exchange(request)
+        if (after) await hook()
+        return answer
+      }
+      await test.app.renew(test.id)
+      normal()
+    }
+    const stop = (test, id) => async () => {
+      const base = share.parseShareDirectory(test.app.shareRecent)
+      const next = await share.stopShare({ id, port: { exchange }, origin, directory: base })
+      test.app.shareRecent = share.serializeShareDirectory(share.rebaseShareDirectory(share.parseShareDirectory(test.app.shareRecent), base, next))
+    }
+    for (const after of [false, true]) {
+      const when = after ? 'just after the upload arrived' : 'just before the upload arrives'
+      const other = await standing('loose file')
+      await other.vault.put('S/Zwei.md', SHARED)
+      const second = await other.app.shareLive('S/Zwei.md')
+      await during(other, after, stop(other, second))
+      ok(`another link is stopped ${when}: the yes counts`, other.app.answered === 'ok' && (await shown(other.id)).includes('gezeigt') && !other.app.record(other.id).paused, other.app.answered)
+      const own = await standing('loose file')
+      await during(own, after, stop(own, own.id))
+      ok(`this link is stopped ${when}: it is not asked again`, own.app.answered === 'stopped' && own.app.record(own.id).stopped === true, own.app.answered)
+    }
+    // Handwriting only: nothing typed to show.
+    const ink = await standing('loose file')
+    await ink.put(MARKER)
+    await ink.vault.draw('S/X.md', strokesOf(3))
+    const offer = await ink.app.renew(ink.id, false)
+    ok('a note with handwriting only: the question has no first line', offer?.notes === 1 && offer.title === '', JSON.stringify(offer))
+  })
+
   await scene('folder, notes of one moment', async () => {
     const moment = '2026-03-02T08:00:00.000Z'
     for (const names of [['X', 'Y', 'Z'], ['X']]) for (const way of ['unpacked', 'converted here']) {
@@ -1977,14 +2201,18 @@ try {
       const merged = share.parseShareDirectory(share.combineLoadedShares(loaded, local)).shares.find((item) => item.id === folder.id)
       ok(`an older copy of the list ${which} does not take it back`, !merged.paused && merged.source.held === folder.app.record(folder.id).source.held, JSON.stringify(merged.source))
     }
-    // Offline: it goes out later, by itself.
+    // Offline: the yes is worth nothing until the server takes it.
     await fsp.rename(folder.vault.abs('Bio'), folder.vault.abs('Bio 3'))
     await folder.add('Dritte', `${SHARED}dritte\n`)
     await settle(folder)
+    const stood = folder.app.shareRecent
     await offline(() => folder.app.renew(folder.id))
-    ok('yes without a connection: owed', folder.app.record(folder.id).unsent && !folder.app.record(folder.id).paused, folder.state())
+    ok('yes without a connection: the link stands still as before', folder.app.answered === 'later' && folder.app.shareRecent === stood, folder.app.answered)
     await folder.app.catchUp()
-    ok('and sent when it is back', (await shown(folder.id)).includes('dritte') && !folder.app.record(folder.id).unsent, folder.state())
+    await folder.app.save()
+    ok('nothing goes out by itself when it is back', !(await shown(folder.id)).includes('dritte') && folder.app.record(folder.id).paused === 'other', folder.state())
+    await folder.app.renew(folder.id)
+    ok('the same yes again: it is sent', folder.app.answered === 'ok' && (await shown(folder.id)).includes('dritte') && !folder.app.record(folder.id).unsent, folder.state())
     Date.now = realNow
 
     for (const way of ['another archive', 'a loose file']) {
@@ -2549,6 +2777,40 @@ try {
     await sync(id)
     ok('person, shared again: the note arrives', (await got(id)).includes('Zellkern') && !problem(id), problem(id))
     end()
+  })
+
+  await scene('person, an archive that cannot be read', async () => {
+    for (const how of [...SPOILT, 'readable']) {
+      const { anna, sync, give, got, problem, end } = await pair()
+      await anna.vault.create('Bio/A.fanote', SHARED, NATIVE)
+      const id = await give('Bio')
+      await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Weg'))
+      await anna.vault.create('Bio/A.fanote', SECRET, '2026-05-02T08:00:00.000Z')
+      await anna.vault.create('Bio/Q.fanote', SECRET, '2026-05-03T08:00:00.000Z')
+      const again = await spoil(anna.vault, 'Bio/A.fanote', how)
+      for (const minutes of [0, 1, 70]) { if (minutes) later(minutes); await sync(id) }
+      ok(`person, another folder whose A is ${how}: nothing private is sent, the share says so`, isSafe(await got(id)) && (await got(id)).includes('Zellkern') && problem(id).includes(how === 'readable' ? 'vielleicht eine andere Notiz' : 'nicht vollständig lesbar'), problem(id))
+      await again()
+      await sync(id)
+      ok(`person, another folder whose A is ${how}, readable again: nothing private is sent`, isSafe(await got(id)) && problem(id).includes('vielleicht eine andere Notiz'), problem(id))
+      Date.now = realNow
+      end()
+      if (how === 'readable') continue
+      const own = await pair()
+      await own.anna.vault.create('Bio/A.fanote', SHARED, NATIVE)
+      await own.anna.vault.create('Bio/B.fanote', `${SHARED}zwei\n`, '2026-03-05T08:00:00.000Z')
+      const shared = await own.give('Bio')
+      const whole = await spoil(own.anna.vault, 'Bio/A.fanote', how)
+      await own.anna.vault.create('Bio/B.fanote', `${SHARED}Ribosom\n`, '2026-03-05T08:00:00.000Z')
+      for (const minutes of [0, 2]) { if (minutes) later(minutes); await own.sync(shared) }
+      const names = (await own.ben.vault.names(own.ben.shares.getState().shares.find((item) => item.id === shared).localRoot)).join()
+      ok(`person, own folder, one archive ${how}: the others go on, the friend keeps the last version, the share says so`, (await own.got(shared)).includes('Ribosom') && names === 'A.fanote,B.fanote' && (how === 'locked' || own.problem(shared).includes('nicht vollständig lesbar')), `${names} ${own.problem(shared)} ${await own.got(shared)}`)
+      await whole()
+      await own.sync(shared)
+      ok(`person, own folder, ${how}, whole again: the share says nothing`, !own.problem(shared), own.problem(shared))
+      Date.now = realNow
+      own.end()
+    }
   })
 
   await scene('person, damaged file', async () => {

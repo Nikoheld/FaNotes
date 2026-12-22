@@ -224,6 +224,12 @@ read its contents through the format core.
     `created`; no names, and at most 64 entries (those with the smallest hash, 1.7 KB), however big the folder is. The places of pictures are remembered only where there is no note.
     - A note that cannot be read keeps the entry it had, or is remembered by its place alone. A linked folder that is offline is one place, and what
       is remembered already stays as it is.
+    - An archive that cannot be read (locked, empty, cut off) is a missing one: another folder can have an archive at the same place. When the
+      folder would be the shared one only with such archives, nothing is sent, the memory stays and the link says `unreadable`. When enough others
+      are there, the link goes on after the 50 seconds, and the page keeps the version it has of the unreadable note (asked for at every
+      upload, because another device may have sent a newer one). An archive that was unreadable when it was remembered counts on neither side.
+      A share with a person does not upload the unreadable file and does not remove it either. The tablet app stops on any damaged archive.
+    - While the app still has the note from before a replacement open, it would read that one: a folder that has to be proven waits (`stale`).
     - An archive counts by its `created`, wherever it is in the folder; a loose file only by its path, so edits on any device do no harm. Notes
       made in one go often have the same `created`: when the app knows a second note with it (remembered, in the folder, elsewhere in the vault, or
       twice in the conversion journal), it counts only at its own place, or where the journal of the app's own moves put it. A single date at
@@ -240,7 +246,9 @@ read its contents through the format core.
       of them for an hour. The tablet app has the same rule (`ShareFolder.kt`).
     - Otherwise it stands still. "Wieder aktualisieren" in the list of links (`offerShareRenewal`, `acceptShareRenewal`) names the note that would really
       be read (the archive the link remembers or the one its old name stands for, else what is at its path) and its first line, or the folder and
-      how many notes would go out. A yes sends exactly that content: when it is another one by then, nothing is sent and the question comes again.
+      how many notes would go out. A yes sends exactly that content: when it is another one by then, or that cannot be found out, nothing is sent and the
+      question comes again. The yes holds for this one upload: when the server does not take it, the link stands still as before and the
+      person tries again. Nothing is remembered of it, because a loose file that is swapped later could not be told from the one shown.
       Only for a live link of the open vault that stands still because of a doubt (`other`), of a folder or of one note. Not for an editable link:
       its shared document would be mixed with another note.
     - Nothing is remembered (a share made by an older version, or a folder that was empty): the folder at the path is sent, as a loose

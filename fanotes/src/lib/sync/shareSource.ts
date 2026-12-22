@@ -104,23 +104,30 @@ const FOLDER_FORGETS_MS = 60 * 60_000
  * itself renames or deletes is taken along at once (`movedInFolder`).
  * Too few: it goes on when the page of the server proves the folder, or when nothing new is in it, only remembered archives and what
  * is on the page exactly like that (`proveShareSource`). Then nothing becomes public that is not. Else only the person can say so.
+ * An archive that cannot be read is a missing one, whatever its place says. When the folder would be the shared one only with those, nothing
+ * is decided: it stands still as `unreadable` and remembers what it did, until they can be read.
  * While notes are missing they still count, for an hour, so that nothing takes the folder over step by step. With too few of them they
  * count until they are back or the person says so. The tablet app has the same rule (`judgeShareFolder`, ShareFolder.kt).
  * Nothing remembered: a share made before this, or while the folder was empty. The folder at its path is taken, as a loose file is:
  * the version before sent it with every save, and it is remembered from now on.
  */
 const judgeFolder = (known: ShareSource | undefined, answer: ShareSourceAnswer, readPath: string, now: number): Verdict => {
-  const before = notesIn(known?.held).length
+  const { archives = 0, files = 0, unreadable = 0, unsure = 0 } = answer.kept ?? {}
+  const all = notesIn(known?.held).length
+  const before = all - unsure
   const fresh: ShareSource = answer.held !== undefined ? looseSource(answer) : { file: true, ...(known?.held !== undefined ? { held: known.held } : {}) }
-  if (!before) return { go: known?.gone ? 'ask' : 'send', readPath, source: fresh }
-  const { archives = 0, files = 0 } = answer.kept ?? {}
+  if (!all) return { go: known?.gone ? 'ask' : 'send', readPath, source: fresh }
   const left = archives + files
-  if (left >= before) return { go: 'send', readPath, source: fresh }
+  if (before && left >= before) return { go: 'send', readPath, source: fresh }
   // `most` stays through what the app itself deletes: a loss that was small enough does not count again because less is left.
-  const most = (archives ? left * 2 >= before : left * 2 > before) || Boolean(known?.lost?.most && left >= known.lost.left)
+  const accepted = (count: number) => Boolean(known?.lost?.most && count >= known.lost.left)
+  const most = (archives ? left * 2 >= before : left * 2 > before) || accepted(left)
+  if (unreadable && !(most && left) && ((left + unreadable) * 2 >= all || accepted(left + unreadable))) return { go: 'stop', why: 'unreadable', source: known }
   const lost = known?.lost && known.lost.left === left && known.lost.at <= now ? known.lost : { at: now, left, ...(known?.lost?.shrunk ? { shrunk: true as const } : {}), ...(most ? { most: true as const } : {}) }
   const settled = now - lost.at >= FOLDER_SETTLES_MS
   const source = { file: true as const, held: known?.held, lost }
+  // The page would be compared with what the app read before the replacement.
+  if (!most && answer.stale) return { go: 'stop', why: 'unreadable', source: known }
   if (!most) return { go: 'ask', readPath, source: fresh, tidied: { source, settled, own: answer.own ?? [] } }
   return { go: settled ? 'send' : 'wait', readPath, source: now - lost.at >= FOLDER_FORGETS_MS ? fresh : source }
 }

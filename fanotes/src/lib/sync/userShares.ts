@@ -1130,7 +1130,10 @@ export class UserShareManager {
       if (base && base.size === file.size && base.mtimeMs === file.mtimeMs) continue
       const path = this.pathFor(dir, rel)
       if (this.hooks.isPathBusy?.(path) || this.checked.get(entry.view.id)?.has(path) === false) continue
-      const bytes = await host.read(path)
+      const isArchive = /\.fanote$/iu.test(rel)
+      // An archive that is locked or not there for a moment holds up no other file of the share.
+      const bytes = await host.read(path).catch((error: unknown) => { if (isArchive) return null; throw error })
+      if (!bytes || (isArchive && !bytes.length)) { damaged = true; continue }
       if (!bytes.length && file.size > 0) throw new Error(sharePauseLabel('unreadable'))
       const sha = await sha256Hex(bytes)
       // A copy this device wrote for a file whose name was taken under another spelling is not its own file until somebody
