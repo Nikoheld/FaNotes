@@ -552,6 +552,43 @@ test('a check of a backup cut short by the time limit gives rounded counts', { s
   for (const item of seen) { const [accounts, files] = item.split(':').map(Number); assert.ok(accounts === 3 || Number.isInteger(Math.log2(files || 1)), item) }
 })
 
+test('whois gives the folder of a pseudonym to a terminal with the key file, and to nobody else', { skip }, async () => {
+  const { base, add } = world('whois')
+  const { id } = add({ ownerName: 'a' })
+  const key = join(base, 'key')
+  const otherKey = join(base, 'other-key')
+  write(key, randomBytes(32).toString('hex'))
+  write(otherKey, randomBytes(32).toString('hex'))
+  const pseudonym = audit.createContext({ options: { root: base, keyFile: key }, env: {} }).aliases.account(id)
+  const ask = async (argv, isTTY = true) => {
+    let text = ''
+    const code = await audit.run(['whois', ...argv, '--root', base], { env: {}, output: { isTTY, on() {}, write: (chunk, done) => { text += chunk; done?.() } } })
+    return { code, text, ...JSON.parse(text) }
+  }
+  const found = await ask([pseudonym, '--key-file', key])
+  assert.deepEqual([found.code, found.data], [0, { accountFolder: id }])
+  for (const [argv, isTTY, message] of [
+    [[pseudonym, '--key-file', key], false, /only on a terminal/u],
+    [[pseudonym], true, /cannot be found again/u],
+    [[pseudonym, '--key-file', otherKey], true, /No account/u],
+    [['acc-000000000000', '--key-file', key], true, /No account/u],
+    [[id, '--key-file', key], true, /needs one pseudonym/u],
+  ]) {
+    const refused = await ask(argv, isTTY)
+    assert.notEqual(refused.code, 0)
+    assert.match(refused.error.message, message)
+    assert.equal(refused.text.includes(id), false)
+  }
+  // A real process writing into a pipe.
+  const piped = spawnSync(process.execPath, [join(HERE, 'scripts', 'site-audit.mjs'), 'whois', pseudonym, '--key-file', key, '--root', base], { encoding: 'utf8', timeout: 60_000 })
+  assert.deepEqual([piped.status, piped.stdout.includes(id), piped.stderr], [2, false, ''])
+  const context = audit.createContext({ options: { root: base, keyFile: key }, env: {} })
+  const listed = await audit.handleMessage(context, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  assert.equal(listed.result.tools.some((tool) => /whois/u.test(tool.name)), false)
+  const called = await audit.handleMessage(context, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'whois', arguments: {} } })
+  assert.equal(called.error.message, 'Unknown tool.')
+})
+
 test('programs come from fixed paths, and words of the round log from a fixed list', { skip }, async () => {
   const context = audit.createContext({ env: { PATH: join(scratch, 'bin') } })
   assert.deepEqual([context.systemctl, context.journalctl], ['/usr/bin/systemctl', '/usr/bin/journalctl'])

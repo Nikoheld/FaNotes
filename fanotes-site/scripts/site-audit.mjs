@@ -22,7 +22,7 @@ if (!loaded) {
   process.stdout.write(`${JSON.stringify({ ok: false, error: { code: 'failed', message: 'A file of this program is missing or broken. Install it again.' } })}\n`)
   process.exit(1)
 }
-const [{ core, createAliases, envelope }, { DEFAULT_STATE_DIR }, { programFiles }, { storeFolders }, { toolOf, TOOLS }] = loaded
+const [{ core, createAliases, envelope }, { DEFAULT_STATE_DIR }, { programFiles }, { accountNames, storeFolders }, { toolOf, TOOLS }] = loaded
 
 const SITE = fileURLToPath(new URL('..', import.meta.url))
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
@@ -37,6 +37,8 @@ const HELP = () => [
   ...TOOLS.map((tool) => `  ${tool.name.replace(/_/gu, '-').padEnd(14)}${tool.about}`), '',
   '  mcp           The same commands for an agent, over stdin and stdout.',
   '  manifest      The list of program files of a checkout of main, for drift.',
+  '  whois <acc-…> --key-file <file>',
+  '                The folder of the account behind a pseudonym. For the owner at a terminal only, not over MCP.',
   '  help <command>', '',
   'Options of every command:',
   '  --root <dir>       Look at a copy: <dir>/fanotes-sync, <dir>/fanotes-shares, ... The system is not asked.',
@@ -75,7 +77,7 @@ export const parseArguments = (argv) => {
     if (value === undefined) return { error: `${flag} needs a value.` }
     args[name] = rule.type === 'integer' ? Number(value) : value
   }
-  if (words.length && command !== 'help') return { error: 'There is one argument too many.' }
+  if (words.length > (command === 'whois' ? 1 : 0) && command !== 'help') return { error: 'There is one argument too many.' }
   return { command, tool, options, args, json, topic: words[0] }
 }
 
@@ -156,6 +158,17 @@ const serve = async (context, input, output) => {
 
 // ---------------------------------------------------------------- the command line
 
+/**
+ * For the owner: which folder of the sync store is this pseudonym? No tool, so MCP cannot ask it, and only for a
+ * terminal, so that an agent reading through a pipe does not get an id by accident. The id alone: no name, no address.
+ */
+const whois = (context, pseudonym) => {
+  const found = accountNames(context.folders.sync)
+  if (found.state !== 'ok') return core.failure('failed', 'The sync store cannot be read by this user.')
+  const account = found.names.find((id) => context.aliases.account(id) === pseudonym)
+  return account ? { ok: true, data: { accountFolder: account } } : core.failure('not-found', 'No account of this store has that pseudonym with this key file.')
+}
+
 /** Exit code: 0 an answer, 1 an error, 2 a wrong command line. */
 export const run = async (argv, { input = process.stdin, output = process.stdout, ...context } = {}) => {
   output.on?.('error', () => {})
@@ -171,6 +184,15 @@ export const run = async (argv, { input = process.stdin, output = process.stdout
     try { commit = execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch { /* not a repository */ }
     try { await print(JSON.stringify({ commit, files: programFiles(checkout) })) } catch { await print(JSON.stringify(core.failure('failed', 'This is no checkout of FaNotes.'))); return 1 }
     return 0
+  }
+  if (command === 'whois') {
+    if (output.isTTY !== true) return wrong('whois answers only on a terminal.')
+    if (!options.keyFile) return wrong('Without --key-file a pseudonym of another run cannot be found again. Give the audit and whois the same key file.')
+    if (!/^acc-[0-9a-f]{12}$/u.test(topic ?? '')) return wrong('whois needs one pseudonym, as in acc-0123456789ab.')
+    let answer
+    try { answer = whois(createContext({ ...context, options, input }), topic) } catch (error) { answer = core.failureOf(error) }
+    await print(JSON.stringify(answer))
+    return answer.ok ? 0 : 1
   }
   if (command !== 'mcp' && !tool) return wrong('No such command.')
   if (command === 'mcp' && options.log === '-') return wrong('mcp needs standard input for itself: give --log a file.')

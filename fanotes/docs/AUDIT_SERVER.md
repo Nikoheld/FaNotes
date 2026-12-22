@@ -54,6 +54,16 @@ On a small server this leaves many hours and groups empty. That is intended.
 
 Never opened: `server-secret`, the e-mail and user name indexes (only counted), `/etc/fanotes`, the folder sync's sign-in, sync state and list of names. Files are opened for reading only, nothing is locked, and no link below a store folder is followed; a store folder that is itself a link is followed. `systemctl` and `journalctl` are run from `/usr/bin` with an empty environment but the locale. The process runs at low priority and `--verify` rests between blocks.
 
+## Finding the account behind a finding
+
+An owner who reads `acc-… missing 1` needs to know which account to repair. Run the audit with `--key-file <file>`, then:
+
+```
+sudo -u www-data node /opt/fanotes-site/scripts/site-audit.mjs whois acc-0123456789ab --key-file <file>
+```
+
+The answer is the name of the account's folder in the sync store and nothing else: no user name, no e-mail. `whois` is not a tool, so MCP cannot ask it, and it answers only when its output is a terminal, so an agent that runs commands through a pipe does not get an id by accident. This is no barrier against an agent that has a real terminal as this user: it can read the stores anyway.
+
 ## Not included
 
 Certificate age (needs root or the network), the rate limit counters in the server's memory (429 answers are counted from the log), stack frames and feature counters of the diagnostics (their words come from other computers; `scripts/diagnostics-report.mjs` shows them to the owner), contents of the Schulnetz and homework stores (files and damage are counted), a tracing of slow requests.

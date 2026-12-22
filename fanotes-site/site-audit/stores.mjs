@@ -64,7 +64,7 @@ const loadTable = async (directory) => {
   return table
 }
 
-const accountNames = (sync) => {
+export const accountNames = (sync) => {
   const found = folder(below(root(sync), 'accounts'))
   const names = []
   let foreign = 0
