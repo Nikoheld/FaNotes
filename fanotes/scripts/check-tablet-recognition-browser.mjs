@@ -1,6 +1,7 @@
 // Handwriting recognition as the tablet app runs it: its recognition page in a real browser, the shipped model behind it.
 //
 //   npm run check:tablet-recognition                              left-out words, taught words and lines, their copy
+//   … -- --only left-out | taught                                 one half of that
 //   npm run check:tablet-recognition -- --bench [--set tune]      the pages of `bench:recognition` with the desktop's limits
 //   npm run check:tablet-recognition -- --bench --desktop a.json  and the very same text as that run of the desktop (`--out`)
 //
@@ -75,7 +76,7 @@ const writerPage = (text, seed, writer = BENCH_WRITERS.tune[0]) => {
   return { strokes, width: 1_200, height: 240, language: 'de' }
 }
 
-const features = async () => {
+const leftOutInk = async () => {
   // What is crossed out is left out and said, and comes back without touching a correction.
   const struck = benchPages('tune', ink, fixture('ink-recognition-cases.json')).filter((page) => page.struck?.some(Boolean))
   let page = null
@@ -100,15 +101,29 @@ const features = async () => {
   // Text for a caller that cannot say it: everything is read.
   assert.equal((await convert(page, { include: { words: true, drawing: true } })).leftOut.words, 0)
 
-  // A dash gives no text and is no drawing for the reader: it is named, so "Ersetzen" leaves it on the page.
-  const dashed = writerPage('Morgen kein Turnen', 3)
-  dashed.strokes.push({ baseWidth: 3, pressureEnabled: true, points: Array.from({ length: 20 }, (_, at) => ({ x: 0.05 + at * 0.002, y: 0.95, t: 90_000 + at * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) })
-  const beside = await convert(dashed)
-  assert.ok(beside.value && !beside.value.includes('\n'), beside.value)
-  assert.deepEqual(beside.leftOut.drawing, [dashed.strokes.length - 1])
-  assert.deepEqual((await convert(dashed, { include: { words: true, drawing: true } })).leftOut.drawing, [dashed.strokes.length - 1], 'read too, and still no text')
-  assert.deepEqual((await convert(writerPage('Morgen kein Turnen', 3))).leftOut.drawing, [])
+  // A dot, a dash or a line: it is in the text or it is named, so "Ersetzen" never takes ink away that is nowhere.
+  // They stand well below the words; a line close to them is an underline and belongs to them.
+  const upper = writerPage('Morgen kein Turnen', 3)
+  const plain = { ...upper, height: 720, strokes: upper.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, y: point.y / 3 })) })) }
+  const alone = await convert(plain)
+  assert.deepEqual([alone.value, alone.leftOut.drawing], ['Morgen kein Turnen', []])
+  let named = 0
+  for (const [name, x, y, length] of [['dot', 0.5, 0.8, 0.001], ['short dash', 0.5, 0.8, 0.012], ['dash', 0.05, 0.8, 0.04], ['line', 0.05, 0.8, 0.85]]) {
+    const extra = { baseWidth: 3, pressureEnabled: true, points: Array.from({ length: 20 }, (_, at) => ({ x: x + at * length / 20, y, t: 90_000 + at * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) }
+    const marked = { ...plain, strokes: [...plain.strokes, extra] }
+    for (const include of [undefined, { words: true, drawing: true }]) {
+      const answer = await convert(marked, { include })
+      const left = answer.leftOut.drawing.includes(plain.strokes.length)
+      if (left) named += 1
+      assert.ok(left || answer.value !== alone.value, `${name}: neither in ${JSON.stringify(answer.value)} nor left out`)
+      assert.ok(answer.leftOut.drawing.every((at) => at === plain.strokes.length), `${name}: the words are read`)
+    }
+  }
+  assert.ok(named > 0, 'some of them give no text')
 
+}
+
+const taught = async () => {
   // A word the user accepted is known at the next reading.
   const [word, seed, writer] = TAUGHT_WORD
   const strange = writerPage(word, seed, BENCH_WRITERS.tune[writer])
@@ -231,7 +246,11 @@ const features = async () => {
 const TAUGHT_WORD = ['Imhasly', 1, 0]
 
 try {
-  await (args.includes('--bench') ? bench : features)()
+  if (args.includes('--bench')) await bench()
+  else {
+    if (option('only') !== 'taught') await leftOutInk()
+    if (option('only') !== 'left-out') await taught()
+  }
   assert.deepEqual(host.errors, [])
   console.log('check-tablet-recognition ok')
 } finally {
