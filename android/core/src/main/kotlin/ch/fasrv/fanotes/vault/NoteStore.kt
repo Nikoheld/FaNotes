@@ -177,6 +177,16 @@ interface VaultIo {
     }
 
     /**
+     * [writeVerified] for a path that must be free: false, and nothing written, when there is a file. A directory vault
+     * finds out in the same step that puts the file there; the default asks right before.
+     */
+    fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+        if (exists(path)) return false
+        writeVerified(path, open, size, sha256)
+        return true
+    }
+
+    /**
      * [writeVerified] for a sync download, whose complete bytes stay in the app's download cache until this returns
      * (so a failed write is simply tried again from there). A vault that cannot stream its notes' writes (SAF, which
      * journals the bytes in memory) streams these through a staging document instead ([writeStaged]).
@@ -1400,6 +1410,10 @@ class NoteStore(
     @Synchronized
     fun listTrash(): List<TrashItem> = listTrashItems(io)
 
+    /** How many entries [emptyTrash] deletes that [listTrash] does not show, because they look empty or cannot be read. */
+    @Synchronized
+    fun hiddenTrash(): Int = listTrashItems(io).size.let { shown -> (readTrashItems(io).size - shown).coerceAtLeast(0) }
+
     /** Read before anything moves: a restore proves by it which files a killed trash left behind are the entry's own. */
     private fun trashProof(path: String, folder: Boolean, files: List<String>, assets: List<String>, all: List<String>): TrashProof {
         val ink = if (folder) emptyList() else files
@@ -1426,6 +1440,7 @@ class NoteStore(
         if (outcome.leftBehind || !outcome.complete) {
             // The rest keeps its place in the trash and stays listed (what looks empty is hidden until it can be read).
             addToTrashIndex(io, item)
+            if (!io.exists(outcome.path)) throw IllegalStateException("Wiederherstellen ist fehlgeschlagen.")
             return outcome.path
         }
         val bundle = trashBundle(id)
@@ -1883,7 +1898,31 @@ class DirectoryVault(val root: Path) : VaultIo {
     /** The local file behind a vault path (for readers that need a real file, such as the PDF renderer). */
     fun fileOf(path: String): java.io.File = resolve(path).toFile()
 
-    override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
+    override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) =
+        placeVerified(path, open, size, sha256, ::replaceWithTemp)
+
+    override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+        if (exists(path)) return false
+        try {
+            placeVerified(path, open, size, sha256) { temp, target ->
+                try {
+                    Files.createLink(target, temp)
+                    runCatching { Files.delete(temp) }
+                } catch (error: java.nio.file.FileAlreadyExistsException) {
+                    throw error
+                } catch (_: Exception) {
+                    // Shared storage has no links. A move without REPLACE_EXISTING looks once more itself.
+                    Files.move(temp, target)
+                }
+                syncDirectory(target.parent)
+            }
+        } catch (_: java.nio.file.FileAlreadyExistsException) {
+            return false
+        }
+        return true
+    }
+
+    private fun placeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, place: (Path, Path) -> Unit) {
         val target = resolve(path)
         Files.createDirectories(target.parent)
         val temp = target.resolveSibling(".${UUID.randomUUID()}.tmp")
@@ -1896,7 +1935,7 @@ class DirectoryVault(val root: Path) : VaultIo {
             afterTempWrite?.invoke(temp)
             val actual = Files.newInputStream(temp).use { streamSha256(it) }
             if (actual.first != sha256 || actual.second != size) throw java.io.IOException("The new version of $path did not read back intact")
-            replaceWithTemp(temp, target)
+            place(temp, target)
         } catch (error: Throwable) {
             runCatching { Files.deleteIfExists(temp) }
             throw error

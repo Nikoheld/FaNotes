@@ -16,6 +16,7 @@ const { promisify } = require('node:util')
 const { space } = require('../../scripts/lib/audit-fixture.cjs')
 const { PLACES, PNG, WINDOW, imageOf, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { captureProfile, recordProfile } = require('../cpu-profile.cjs')
+const { showsMark } = require('../window-capture.cjs')
 const { createAccessHost } = require('./access-host.cjs')
 const { accessFolder } = require('./access-log.cjs')
 const { failure } = require('./core.cjs')
@@ -719,7 +720,8 @@ test('a picture of the window: only on request, only of what may be seen, only o
   image = drawn
   for (const at of [undefined, 'x', PLACES.slice(1), PLACES.with(3, null), PLACES.with(3, [2, 0.5]), PLACES.with(3, [Number.NaN, 0.5])]) {
     before = [{ words: 'Text', at }]
-    assert.equal((await say('--text')).error.message, 'The window is still drawing.', 'a window that does not say where')
+    const { ok, error } = await say('--text')
+    assert.deepEqual([ok, error?.message], [false, 'The window is still drawing.'], `a window that does not say where: ${JSON.stringify(at)}`)
   }
   before = [{ words: 'Text', at: PLACES }]
   const seen = new Set()
@@ -749,6 +751,15 @@ test('a picture of the window: only on request, only of what may be seen, only o
   assert.deepEqual(tree.parts.map((part) => part.role), ['main', 'button', 'treeitem', 'other', 'note-text', 'textbox', 'other'])
   assert.deepEqual([tree.parts[3].withheld, tree.parts[4].characters, tree.parts[5].secret, tree.parts[5].filled], [true, 900, true, undefined])
   assert.deepEqual(app.calls.at(-1).args.mode, 'tree')
+})
+
+test('a mark is only found where the window says it is: every place is two numbers inside the picture', () => {
+  // All fields alike, so that a place that is taken for another one always fits; with a real mark only one time in twenty.
+  const greys = Array(8).fill(100)
+  const finds = (places) => showsMark(imageOf(greys), greys, places)
+  assert.equal(finds(PLACES), true)
+  for (const part of [null, undefined, Number.NaN, '0', '', true, false, [], [0], {}, -0.1, 1, 2, Infinity]) for (const place of [[part, 0.5], [0.5, part]]) assert.equal(finds(PLACES.with(3, place)), false, JSON.stringify(place))
+  for (const places of [undefined, null, 'x', {}, [], PLACES.slice(1), [...PLACES, PLACES[0]], PLACES.with(3, null), PLACES.with(3, 'ab'), PLACES.with(3, [0.5]), PLACES.with(3, [0.5, 0.5, 0.5]), Array(8).fill([null, null])]) assert.equal(finds(places), false, JSON.stringify(places))
 })
 
 test('the access ends while the window still draws: the mark goes, and the call too', { timeout: 20_000 }, async (context) => {
