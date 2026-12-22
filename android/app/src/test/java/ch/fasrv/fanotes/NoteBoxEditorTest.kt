@@ -256,17 +256,19 @@ class NoteBoxEditorTest {
     }
 
     @Test
-    fun theRightHandleMakesTheBoxWiderAndNarrowerButNeverTooSmall() {
+    fun theRightHandleMakesTheBoxWiderAndNarrowerWithinThePage() {
         val page = Page("a" to "eins")
         val got = Moves(page)
         page.open("a")
         val before = page.place()
-        page.drag(moves = false, 120f to 5f)
-        assertEquals(before.width + 120f, page.place().width, 1f)
+        page.drag(moves = false, 60f to 5f)
+        assertEquals(before.width + 60f, page.place().width, 1f)
         assertEquals(before.left, page.place().left, 0.5f)
+        page.drag(moves = false, 5000f to 0f)
+        assertEquals("it ends before the edge of the page", 0.88, got.widths.last(), 1e-9)
         page.drag(moves = false, -5000f to 0f)
         assertEquals(0.12, got.widths.last(), 1e-9)
-        assertEquals(2, got.widths.size)
+        assertEquals(3, got.widths.size)
         assertTrue(got.moved.isEmpty())
     }
 
