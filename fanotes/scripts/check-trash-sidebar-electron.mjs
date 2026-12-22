@@ -62,6 +62,9 @@ const trashOne = async (page, name) => {
 }
 const gone = (page, name, timeout = 8000) => yes(until(async () => (await rowCount(page, name)) === 0, `${name} leaves the tree`, timeout))
 const back = (page, name) => yes(until(async () => (await rowCount(page, name)) === 1, `${name} is back`, 8000))
+// The row goes before the trash call returns; the Undo offer says it has finished.
+const offered = (page) => yes(until(async () => (await page.locator('.toast-action', { hasText: 'Rückgängig' }).count()) > 0, 'undo offered', 8000))
+const done = async (page, name) => (await gone(page, name)) && offered(page)
 const undo = (page) => page.locator('.toast-action', { hasText: 'Rückgängig' }).first().click({ timeout: 8000 })
 
 let app = launch(profile)
@@ -90,7 +93,7 @@ try {
   await page.locator('.file-tree__row', { hasText: 'Altnotiz' }).first().click()
   await page.waitForSelector('.cm-content', { timeout: 30_000 }).catch(() => {})
   await trashOne(page, 'Altnotiz')
-  ok('legacy note: row leaves the tree', await gone(page, 'Altnotiz'))
+  ok('legacy note: row leaves the tree', await done(page, 'Altnotiz'))
   ok('legacy note: tab closed and nothing in the sidebar names it', !(await tabOpen(page, 'Altnotiz')) && !(await sidebarHas(page, 'Altnotiz')))
   ok('legacy note: file is in the system trash', fs.existsSync(path.join(trashFiles, 'Altnotiz.md')) && !fs.existsSync(path.join(profile.vault, 'Altnotiz.md')))
   await undo(page)
@@ -103,7 +106,7 @@ try {
     await page.locator('.file-tree__row', { hasText: name }).first().click().catch(() => {})
     await sleep(800)
     await trashOne(page, name)
-    ok(`${name} (.fanote): row leaves the tree`, await gone(page, name))
+    ok(`${name} (.fanote): row leaves the tree`, await done(page, name))
     ok(`${name} (.fanote): no archive left in the vault, nothing in the sidebar`, !fs.readdirSync(profile.vault, { recursive: true }).some((file) => String(file).includes(name) && String(file).endsWith('.fanote')) && !(await sidebarHas(page, name)))
     await undo(page)
     ok(`${name} (.fanote): undo brings the row back`, await back(page, name))
@@ -114,11 +117,11 @@ try {
 
   // 3. A PDF note, a folder, several selected.
   await trashOne(page, 'Blatt')
-  ok('PDF note: row leaves the tree', await gone(page, 'Blatt'))
+  ok('PDF note: row leaves the tree', await done(page, 'Blatt'))
   await undo(page)
   ok('PDF note: undo brings it back', await back(page, 'Blatt'))
   await trashOne(page, 'Ordner')
-  ok('folder: row leaves the tree', await gone(page, 'Ordner') && (await rowCount(page, 'Innen')) === 0)
+  ok('folder: row leaves the tree', await done(page, 'Ordner') && (await rowCount(page, 'Innen')) === 0)
   await undo(page)
   ok('folder: undo brings it back', await back(page, 'Ordner'))
 
@@ -127,7 +130,7 @@ try {
   await page.locator('.file-tree__row', { hasText: 'Vierte' }).first().click({ button: 'right' })
   await page.locator('[role=menuitem], .context-menu button', { hasText: /Papierkorb/u }).first().click()
   await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
-  ok('several selected: both rows leave the tree', await gone(page, 'Dritte') && await gone(page, 'Vierte'), (await treeNames(page)).join(' | '))
+  ok('several selected: both rows leave the tree', await gone(page, 'Dritte') && await done(page, 'Vierte'), (await treeNames(page)).join(' | '))
   await undo(page)
   ok('several selected: one undo brings both back', await back(page, 'Dritte') && await back(page, 'Vierte'))
 
@@ -169,6 +172,7 @@ try {
     timed = await confirmAndTime('Tippen')
     await shot(page, '23-key-after')
     ok(`Delete key: the row is gone at once (${timed.ms} ms)`, timed.left && timed.ms < 3000)
+    await yes(until(async () => !(await tabOpen(page, 'Tippen')) && fs.existsSync(path.join(trashFiles, 'Tippen.md')), 'trashed', 8000))
     ok('Delete key: tab closed, file in the system trash, still gone after focus', !(await tabOpen(page, 'Tippen')) && fs.existsSync(path.join(trashFiles, 'Tippen.md')) && await staysGone('Tippen'))
   }
 
@@ -196,6 +200,7 @@ try {
   ok('before restart: the row left', await gone(page, 'Dritte'))
   await trashOne(page, 'Vierte')
   ok('before restart: the second row left', await gone(page, 'Vierte'))
+  await yes(until(() => ['Dritte.md', 'Vierte.md'].every((file) => !fs.existsSync(path.join(profile.vault, file))), 'both trashed', 8000))
   await shot(page, '10-before-restart')
   await quit(app, page)
   await browser.close().catch(() => {})

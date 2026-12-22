@@ -13,6 +13,8 @@ type Props = {
   storageKey: string
   /** Whether a note still exists (the tree knows; the held-back list may not). */
   exists: (path: string) => boolean
+  /** Whether the person moved it to the trash: such a row is not held back. */
+  trashed: (path: string) => boolean
   onOpen: (path: string) => void
   onUnpin: (path: string) => void
 }
@@ -29,10 +31,10 @@ const keyOf = (notes: QuickAccessNote[]) => notes.map((note) => `${note.path}\n$
 /**
  * The lists shown above the tree. Opening or saving a note reorders "Zuletzt geöffnet" and can add or remove a row,
  * which would push the whole tree down or up while the person is working in the sidebar. So a changed "recent"
- * list waits until the person has used the sidebar and left it; pinning and unpinning (their own action) show at once.
+ * list (except for what they trash) waits until the person has used the sidebar and left it; pinning and unpinning (their own action) show at once.
  * "Angeheftet" and "Zuletzt geöffnet" each fold; the choice is remembered.
  */
-export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activePath, storageKey, exists, onOpen, onUnpin }: Props) {
+export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activePath, storageKey, exists, trashed, onOpen, onUnpin }: Props) {
   const [shown, setShown] = useState({ pinned: pinnedNow, recent: recentNow })
   const latest = useRef({ pinned: pinnedNow, recent: recentNow })
   latest.current = { pinned: pinnedNow, recent: recentNow }
@@ -60,7 +62,7 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
     }
   }, [pinnedKey, recentKey, shown])
   const pinned = shown.pinned
-  const recent = reconcileHeldList(shown.recent, recentNow, exists)
+  const recent = reconcileHeldList(shown.recent.filter((note) => exists(note.path) || !trashed(note.path)), recentNow, exists)
   // A held-back row may point at a note that is gone: apply the current list instead of opening a missing path.
   const open = (path: string) => {
     if (exists(path)) { onOpen(path); return }

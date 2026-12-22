@@ -56,6 +56,8 @@ const rowCount = (page, name) => page.locator('.file-tree__row', { hasText: name
 const yes = (promise) => promise.then(() => true, () => false)
 const gone = (page, name, timeout = 8000) => yes(until(async () => (await rowCount(page, name)) === 0, `${name} leaves`, timeout))
 const shot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
+// The row goes before the trash call returns; the Undo offer says it has finished.
+const offered = (page) => yes(until(async () => (await page.locator('.toast-action', { hasText: 'Rückgängig' }).count()) > 0, 'undo offered', 8000))
 const trashOne = async (page, name) => {
   await page.locator('.file-tree__row', { hasText: name }).first().click({ button: 'right' })
   await page.locator('[role=menuitem], .context-menu button', { hasText: 'In Papierkorb' }).first().click()
@@ -119,6 +121,7 @@ try {
   await sleep(500)
   await trashOne(page, 'Halb')
   ok('half trash: the row leaves the tree', await gone(page, 'Halb'))
+  await offered(page)
   ok('half trash: the tab closed', !(await tabOpen(page, 'Halb')))
   ok('half trash: the file is in the trash', fs.existsSync(path.join(trashFiles, 'Halb.md')))
   ok('half trash: an undo is offered', (await page.locator('.toast-action', { hasText: 'Rückgängig' }).count()) > 0)
@@ -129,7 +132,7 @@ try {
   step('3 linked')
   // 3. Linked folder that is there: one entry goes, the other stays, undo works.
   await trashOne(page, 'Fern')
-  ok('linked folder: the row leaves, its neighbour stays', await gone(page, 'Fern') && (await rowCount(page, 'Zweit')) === 1, (await names(page)).join(' | '))
+  ok('linked folder: the row leaves, its neighbour stays', await gone(page, 'Fern') && await offered(page) && (await rowCount(page, 'Zweit')) === 1, (await names(page)).join(' | '))
   ok('linked folder: the file left the linked location', !fs.existsSync(path.join(external, 'Fern.md')) && fs.existsSync(path.join(external, 'Zweit.md')))
   await page.locator('.toast-action', { hasText: 'Rückgängig' }).first().click()
   ok('linked folder: undo restores it to the linked location', await yes(until(async () => (await rowCount(page, 'Fern')) === 1 && fs.existsSync(path.join(external, 'Fern.md')), 'undo', 8000)))

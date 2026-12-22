@@ -1460,6 +1460,8 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Handwriting that was not written because its note is gone from disk: a close keeps it. */
   const heldInkRef = useRef(new Map<string, Record<string, unknown>>())
   const mutatingEntryPathsRef = useRef(new Set<string>())
+  // What the person moved to the trash. Only asked about paths that are gone, so a failed trash needs no removal.
+  const trashedPathsRef = useRef(new Set<string>())
   const vaultSessionGenerationRef = useRef(0)
   const vaultStructureRevisionRef = useRef(0)
   // Every tree result goes through this: a request issued earlier never overwrites a later one.
@@ -6210,6 +6212,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // The row goes at once: listing a large vault again takes a second or more. It comes back when the call fails.
       const shown = treeRef.current
       const without = pruneTreePath(shown, path)
+      trashedPathsRef.current.add(path)
       treeSyncRef.current!.patch(without)
       const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
@@ -10004,6 +10007,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 recent={quickAccess.recent}
                 activePath={activePath}
                 exists={(path) => quickAccess.existing.has(path)}
+                trashed={(path) => [...trashedPathsRef.current].some((gone) => path === gone || path.startsWith(`${gone}/`))}
                 storageKey={`fanotes.quickAccessFolded.v1:${bootstrap?.vaultPath || 'default'}`}
                 onOpen={(path) => { markNoteOpenOrigin('sidebar', path); void openNote(path) }}
                 onUnpin={togglePinnedNote}
