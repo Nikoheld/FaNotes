@@ -2341,7 +2341,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 schulnetzLog.info("refresh skipped reason=start-page-refused lockHeld=true")
                 return null
             }
-            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+            var bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut, schulnetzLog::info, previous, context, skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store, lightLoader = browser::loadLight) }.onFailure { schulnetzLog.error(it) }.getOrNull()
             storeCaptures(bundle)
             notePagesRead(bundle)
             if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)
@@ -2362,7 +2362,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     return null
                 }
                 current = silent
-                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+                bundle = runCatching { client.fetchWeb(baseUrl(), current, browser::load, signedOut = false, trace = schulnetzLog::info, previous = previous, context = trail.snapshot(), skipPages = skipPages, toggler = browser::toggle, restoreAgenda = agendaPending.codes(), agendaPending = agendaPending::store, lightLoader = browser::loadLight) }.onFailure { schulnetzLog.error(it) }.getOrNull()
                 storeCaptures(bundle)
                 notePagesRead(bundle)
                 if (bundle != null && bundle.problem == SessionProblem.FORBIDDEN) return afterForbidden(previous, bundle)

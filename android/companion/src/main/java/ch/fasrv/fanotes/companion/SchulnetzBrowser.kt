@@ -15,6 +15,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import ch.fasrv.fanotes.schulnetz.SessionProblem
 import ch.fasrv.fanotes.schulnetz.MICROSOFT_SETTLE_MS
+import ch.fasrv.fanotes.schulnetz.LIGHT_FETCH_BUDGET_S
 import ch.fasrv.fanotes.schulnetz.SIGN_IN_LOAD_BUDGET_S
 import ch.fasrv.fanotes.schulnetz.bridgeCallAllowed
 import ch.fasrv.fanotes.schulnetz.capturePauseMs
@@ -22,6 +23,8 @@ import ch.fasrv.fanotes.schulnetz.classifySchulnetzPage
 import ch.fasrv.fanotes.schulnetz.cookieNames
 import ch.fasrv.fanotes.schulnetz.isForcedLogoutUrl
 import ch.fasrv.fanotes.schulnetz.isMicrosoftLoginHost
+import ch.fasrv.fanotes.schulnetz.lightFetchRejection
+import ch.fasrv.fanotes.schulnetz.lightReadMayFetch
 import ch.fasrv.fanotes.schulnetz.mayRunSignIn
 import ch.fasrv.fanotes.schulnetz.microsoftPageContinues
 import ch.fasrv.fanotes.schulnetz.newBridgeNonce
@@ -29,6 +32,7 @@ import ch.fasrv.fanotes.schulnetz.pageToken
 import ch.fasrv.fanotes.schulnetz.redactSchulnetzSecrets
 import ch.fasrv.fanotes.schulnetz.tableCount
 import ch.fasrv.fanotes.schulnetz.tamIdentityHostAllowed
+import ch.fasrv.fanotes.schulnetz.usableSchoolPage
 import ch.fasrv.fanotes.schulnetz.webReadAllowed
 import org.json.JSONObject
 import java.net.Inet4Address
@@ -71,7 +75,20 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         identityHosts = hosts
     }
 
-    fun load(url: String): LoadedPage {
+    /** True when the last page this browser delivered was a usable school page: a light fetch may run in its document. */
+    @Volatile private var lastUsable = false
+    /** The last school page a read opened, by navigation or fetch: the Referer a browser would send for a scheduler call. */
+    @Volatile private var openPage = ""
+
+    fun load(url: String): LoadedPage = read(url, light = false)
+
+    /**
+     * Like [load], but the plain page HTML comes from a same-origin fetch() when a school session is open (see
+     * LightRead.kt for the decision). Anything else, and one failed fetch, is a normal [navigate].
+     */
+    fun loadLight(url: String): LoadedPage = read(url, light = true)
+
+    private fun read(url: String, light: Boolean): LoadedPage {
         val started = System.nanoTime()
         val mainThread = Looper.myLooper() == Looper.getMainLooper()
         val kind = if (url.contains("pageid=22202")) "stundenplan" else "page"
@@ -84,7 +101,16 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
             log.info("load end kind=$kind error=main-thread durationMs=0 timeout=false cancelled=true mainThread=true")
             return LoadedPage(url, url, 0, "", "main-thread")
         }
-        val page = if (url.contains("scheduler_processor.php") || url.lowercase().contains(".ics")) fetchDocument(url) else navigate(url)
+        val document = url.contains("scheduler_processor.php") || url.lowercase().contains(".ics")
+        val page = when {
+            document -> fetchDocument(url)
+            light -> fetchPage(url)
+            else -> navigate(url)
+        }
+        if (!document) {
+            lastUsable = usableSchoolPage(page.finalUrl.ifBlank { url }, page.body, page.error)
+            if (lastUsable) openPage = page.finalUrl.ifBlank { url }
+        }
         val duration = (System.nanoTime() - started) / 1_000_000
         val timedOut = page.error == "timeout"
         val cancelled = page.error == "cancelled" || page.error == "render-process-gone" || page.error == "main-thread"
@@ -124,9 +150,58 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
             if (slot.generation != generation.get() || slot.done.get()) return@post
             val view = ensure()
             view.webViewClient = client(slot, url)
+            // Images of a plain school page are never read. Never for a load that may run the sign-in chain.
+            view.settings.blockNetworkImage = webReadAllowed(url) && !mayRunSignIn(url)
             view.loadUrl(url)
         }
         return await(slot, url)
+    }
+
+    /**
+     * One school page as a plain GET from the open school document. Never a navigation, so no sub-resources and no
+     * capture delay. redirect:'manual': a redirect (login, logout, another host) is not followed, because a fetch does
+     * not pass shouldOverrideUrlLoading and a followed logout redirect would log out; it arrives as an opaque redirect
+     * and is rejected, which costs one navigation (the guarded path) instead of a blind request chain. The Referer is
+     * the school root, like the server part sends. cache:'no-store': a cached page would carry an old transid.
+     *
+     * At most one fallback navigation, only for an unusable answer. The fetched answer is dropped whole: its transid is
+     * never adopted (SchulnetzClient adopts from the page it is handed), so a GET that minted a transid the caller never
+     * saw is simply replaced by the newer one the navigation mints.
+     */
+    private fun fetchPage(url: String): LoadedPage {
+        val document = currentUrl()
+        if (!lightReadMayFetch(url, document, lastUsable)) {
+            log.info("light skipped page=${pageToken(url)} usable=$lastUsable document=${pageToken(document)}")
+            return navigate(url)
+        }
+        val root = runCatching { URI(url) }.getOrNull()?.let { "${it.scheme}://${it.host}${it.path.substringBeforeLast('/', "")}/" }.orEmpty()
+        val slot = open(url)
+        val abortMs = (LIGHT_FETCH_BUDGET_S - 3) * 1000
+        val script = """
+            (function(){
+              var target = ${JSONObject.quote(url)};
+              var gen = ${JSONObject.quote(slot.nonce)};
+              var guard = new AbortController();
+              var timer = setTimeout(function(){ guard.abort(); }, $abortMs);
+              fetch(target, {method:'GET', credentials:'include', redirect:'manual', cache:'no-store', referrer:${JSONObject.quote(root)}, signal:guard.signal, headers:{'Accept':'text/html'}})
+                .then(function(r){ return r.text().then(function(body){ return {status:r.status, url:r.url || target, body:body}; }); })
+                .then(function(x){ clearTimeout(timer); window.FanotesHtml.deliverFetch(String(gen), String(x.status), String(x.url), String(x.body)); })
+                .catch(function(e){ clearTimeout(timer); window.FanotesHtml.fail(String(gen), String(e && e.message || e)); });
+            })()
+        """.trimIndent()
+        webHandler.post {
+            if (slot.generation != generation.get() || slot.done.get()) return@post
+            ensure().evaluateJavascript(script, null)
+        }
+        val fetched = await(slot, url, LIGHT_FETCH_BUDGET_S)
+        if (fetched.error == "cancelled") return fetched
+        val why = lightFetchRejection(url, fetched.finalUrl.ifBlank { url }, fetched.status, fetched.error, fetched.body)
+        if (why == null) {
+            log.info("light fetch ok page=${pageToken(url)} status=${fetched.status} bytes=${fetched.body.length}")
+            return fetched
+        }
+        log.info("light fetch fallback reason=$why page=${pageToken(url)} status=${fetched.status}")
+        return navigate(url)
     }
 
     /**
@@ -210,11 +285,14 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         }
         val slot = open(url)
         val quoted = JSONObject.quote(url)
+        // The page a browser would have open: after a light fetch the document is an older page than the last one opened.
+        val opened = openPage
+        val referrer = if (opened.isNotBlank() && runCatching { URI(opened).host }.getOrNull().equals(target?.host, true)) ", referrer:${JSONObject.quote(opened)}" else ""
         val script = """
             (function(){
               var target = $quoted;
               var gen = ${JSONObject.quote(slot.nonce)};
-              fetch(target, {credentials:'include', redirect:'follow', headers:{'Accept':'text/xml,text/calendar,text/plain,*/*'}})
+              fetch(target, {credentials:'include', redirect:'follow'$referrer, headers:{'Accept':'text/xml,text/calendar,text/plain,*/*'}})
                 .then(function(r){ return r.text().then(function(body){ return {status:r.status, url:r.url, body:body}; }); })
                 .then(function(x){ window.FanotesHtml.deliverFetch(String(gen), String(x.status), String(x.url), String(x.body)); })
                 .catch(function(e){ window.FanotesHtml.fail(String(gen), String(e && e.message || e)); });
@@ -268,9 +346,9 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
         }, delayMs)
     }
 
-    private fun await(slot: Slot, url: String): LoadedPage {
+    private fun await(slot: Slot, url: String, seconds: Long = budget(url)): LoadedPage {
         val completed = try {
-            slot.latch.await(budget(url), TimeUnit.SECONDS)
+            slot.latch.await(seconds, TimeUnit.SECONDS)
         } catch (e: InterruptedException) {
             cancel(slot, "cancelled")
             throw e
@@ -329,6 +407,8 @@ class SchulnetzBrowser(context: Context, private val log: SchulnetzLog, private 
                 finish(slot, LoadedPage(requested, target, 0, "", "logout-blocked"))
                 return true
             }
+            // The sign-in chain keeps every resource it asks for.
+            if (isMicrosoftLoginHost(runCatching { URI(target).host }.getOrNull().orEmpty())) view.settings.blockNetworkImage = false
             if (!navigationAllowed(target, tam, identityHosts)) {
                 log.info("blocked navigation url=${redactSchulnetzSecrets(target)}")
                 finish(slot, LoadedPage(requested, target, 0, "", "navigation-blocked"))
