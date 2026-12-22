@@ -477,6 +477,8 @@ export type BootstrapData = {
   vaultPath: string
   vaultName: string
   settings: AppSettings
+  /** Desktop: the share list is stored protected and not in `settings` yet; `loadSecureSettings` returns it. */
+  protectedShares?: boolean
   onboardingRequired: boolean
   starterSubjects: StarterSubject[]
   linuxRuntime?: SendDataLinuxRuntime | null
@@ -881,6 +883,9 @@ export type UnsavedRestoreResult = {
   stories: Array<{ batch: string; key: string; path: string; content: string }>
 }
 
+/** `since`: the oldest day kept (YYYY-MM-DD). `failure`: why nothing can be written at the moment. */
+export type AuditJournalStatus = { on: boolean; bytes: number; files: number; since: string | null; failure: string | null }
+
 export type FaNotesApi = {
   bootstrap: () => Promise<BootstrapData>
   reportRendererReady: () => void
@@ -890,6 +895,11 @@ export type FaNotesApi = {
     preview: () => Promise<unknown>
     resetInstallId: () => Promise<string>
     deleteRemote: () => Promise<boolean>
+  }
+  /** Desktop only: the journal on this device (electron/audit). */
+  audit?: {
+    record: (event: Record<string, unknown>) => void
+    journal: (action: 'status' | 'on' | 'off' | 'clear' | 'folder') => Promise<AuditJournalStatus>
   }
   completeOnboarding: (subjects: string[]) => Promise<BootstrapData>
   selectVault: () => Promise<BootstrapData | null>
@@ -1269,6 +1279,8 @@ export type FaNotesApi = {
   notePopout?: import('./lib/notePopout').NotePopoutApi
   /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
   onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
+  /** The request reached this window (before its render is queued). */
+  fanotePreviewAck?: (requestId: number) => Promise<boolean>
   fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>
   onShareOpen?: (callback: (id: string) => void) => () => void
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */

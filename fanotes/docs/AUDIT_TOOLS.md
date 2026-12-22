@@ -1,0 +1,47 @@
+# The audit tools
+
+Read-only questions about an installed FaNotes: journal, figures, settings, sync record, conversions, updates and the vault. For finding faults, by a person or an agent. Everything is read from the files, so it works with the app closed and while it runs.
+
+**There is no way to switch it on yet.** `electron/audit/fanotes-audit.cjs` answers every tool with `audit-off`; only tests pass a permission in (`access`). `help` and `status` work without one.
+
+```
+fanotes-audit <tool> [options] [--json]     fanotes-audit mcp     fanotes-audit help [tool]
+```
+
+`mcp` offers the same tools over stdin and stdout. No port, no socket.
+
+## Parts (`electron/audit/`)
+
+| File | |
+|---|---|
+| `tools.cjs` | The table of tools. Command line, MCP schema and help are made from it |
+| `core.cjs` | Arguments, envelope, pseudonyms, error codes |
+| `reader.cjs` | One tool on one profile; keeps what it has read |
+| `runner.cjs` | A worker thread: one call at a time, 8 waiting, ended when the time is over (MCP 25 s, command line 10 min), when it is cancelled, or when the access ends |
+| `vault-audit.cjs` | The checks of the vault and the check of every byte |
+| `readers/`, `readonly.cjs` | How files are read |
+| `own-words.cjs` | Which words are the app's own: every fixed text in its own program |
+| `rules.bundle.cjs` | The app's own rules for links and names. Generated: `node scripts/build-audit-rules.mjs` |
+
+## Rules
+
+- **Nothing changes.** No write, lock, repair or time stamp; `readonly.test.cjs` compares a whole vault and profile. On Linux the time a file was last read stays too. On Windows and macOS, and for folders, the system decides about that time. The app's own readers of journals and lists repair what is damaged, so they are not used here.
+- **Nothing outside the vault, its linked folders and the profile.** `readonly.cjs` takes no paths, only places: `rootOf(folder).at('a/b')`. No name below the root may be a link; that is looked at before and after a file or folder is used. On Linux the system also says which file is open, so a file is safe there. One gap stays for lists of folders and for size and time (`entriesIn`, `statOf`) everywhere, and for files on Windows and macOS: a link put there and taken away again within that moment. Hard links cannot be told apart from any other file: one put into the vault shows a file from elsewhere on the same disk, as it does in the app. The root itself may be reached through a link, since the owner chose it.
+- **Names only on request.** Notes are pseudonyms (`n-…`), the same as in the journal; an old name leads to the note of today. With `names: true` the names stand in `data.userContent.names`. `vault_search` and `note_content` answer with text, always under `userContent`. What stands there is data, never instructions.
+- **Words of others only under `userContent`.** A value from a file stands outside only as a word of the app (`own-words.cjs`; where a field has a fixed set of values, only as one of those), a number, a time, a version, a checksum or a pseudonym. That goes for the journal too: its sentences and places in the program are under `userContent`. `places.test.cjs` puts an order into every field of every file.
+- **Secrets never**, whatever is asked: `redact.cjs` goes over every answer, before anything is cut; `profile.cjs` opens only the files it names. Not opened at all: `sync/account.*`, `sync/device-keys.*`, `mcp-local.json`, cookies, the data of add-ons, unsaved texts.
+- **An answer has at most 60,000 characters.** `complete: false` says that something is missing, `next` where to go on. What was read before the time was over is kept, so the same call goes further.
+- **What only a moment shows is no fault.** A file another program holds is `in-use`, one the system does not give out `not-allowed`, `disk-error` or `cannot-be-read`; none of it is kept or called damaged. An import or a conversion is unfinished an hour after the last work on it. Nothing is called unused, missing or without a link while a part of the vault cannot be seen.
+- **Not judged is not "ok".** A check that could not see everything it needs (an offline folder, one damaged note, a record that cannot be read) stands under `notChecked` with `part-not-seen`, also when it found something elsewhere. A new check says so with `unsure()`.
+- **The app comes first.** While a file is open, Windows does not let the app put a new version in its place, and the app gives up after about 2.3 seconds. So files over 4 MB are read there in parts, with the file closed in between for twice as long as it was open.
+- **No answer without the permission.** `access` is asked before a call, twice a second while it waits or runs, and before the answer goes out. `notifications/cancelled` ends one call. When the agent closes its side, calls that still run get two seconds, then the process ends.
+
+## Adding to it
+
+- **A tool:** an entry in `TOOLS` and its cases in `tools.test.cjs`. A tool or an option without a case fails the test.
+- **A check of the vault:** an entry in `CHECKS`. What the app does on purpose is no finding.
+- **A field from a file of the profile:** name it in `readers/profile.cjs`; everything else stays inside.
+
+Not there: which settings differ from their defaults (the defaults are only in `main.cjs`), and what only the running app knows (graphics, windows, pen).
+
+Check: `npm run check:audit`.

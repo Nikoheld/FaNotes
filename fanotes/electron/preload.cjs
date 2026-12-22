@@ -8,6 +8,8 @@ const CHANNELS = Object.freeze({
   diagnosticsPreview: 'fanotes:diagnostics-preview',
   diagnosticsResetId: 'fanotes:diagnostics-reset-id',
   diagnosticsDeleteRemote: 'fanotes:diagnostics-delete-remote',
+  auditRecord: 'fanotes:audit-record',
+  auditJournal: 'fanotes:audit-journal',
   handwritingLearning: 'fanotes:handwriting-learning',
   bootstrap: 'fanotes:bootstrap',
   rendererReady: 'fanotes:renderer-ready',
@@ -244,6 +246,7 @@ const CHANNELS = Object.freeze({
   notePopoutView: 'fanotes:note-popout-view',
   notePopoutMessage: 'fanotes:note-popout-message',
   fanotePreviewRequest: 'fanotes:fanote-preview-request',
+  fanotePreviewAck: 'fanotes:fanote-preview-ack',
   fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
 
@@ -259,6 +262,10 @@ const api = Object.freeze({
     preview: () => invoke(CHANNELS.diagnosticsPreview),
     resetInstallId: () => invoke(CHANNELS.diagnosticsResetId),
     deleteRemote: () => invoke(CHANNELS.diagnosticsDeleteRemote),
+  }),
+  audit: Object.freeze({
+    record: (event) => ipcRenderer.send(CHANNELS.auditRecord, event),
+    journal: (action) => invoke(CHANNELS.auditJournal, action),
   }),
   completeOnboarding: (subjects) => invoke(CHANNELS.completeOnboarding, subjects),
   selectVault: () => invoke(CHANNELS.selectVault),
@@ -542,6 +549,7 @@ const api = Object.freeze({
     ipcRenderer.on(CHANNELS.fanotePreviewRequest, listener)
     return () => ipcRenderer.removeListener(CHANNELS.fanotePreviewRequest, listener)
   },
+  fanotePreviewAck: (requestId) => invoke(CHANNELS.fanotePreviewAck, requestId),
   fanotePreviewResult: (requestId, bytes) => invoke(CHANNELS.fanotePreviewResult, requestId, bytes ?? null),
   onBeforeClose: (callback) => {
     if (typeof callback !== 'function') return () => {}
