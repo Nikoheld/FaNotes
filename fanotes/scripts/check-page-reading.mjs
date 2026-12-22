@@ -31,6 +31,10 @@ try {
   }
   for (const item of cases.margin) assert.equal(margin.replaceTranscriptWord(item.transcript, item.from, item.to, item.line), item.expected, item.name)
   assert.equal(update.transcriptAfterConversion('0.10000\tMaus\n0.2000\talt', 'Neu', 'page'), '0.10000\tMaus\nNeu', 'a page conversion keeps the corrected line')
+  const wholeReading = { text: 'Milch kaufen\nHoile steht dort', whole: true }
+  assert.equal(update.transcriptAfterConversion('0.1000\tMilch kaufen\n0.2000\tHoile steht dort', 'Haus steht dort', 'page', wholeReading), 'Haus steht dort\nMilch kaufen', 'a line taken out of the text stays findable, a corrected one is replaced')
+  assert.equal(update.transcriptAfterConversion('0.1000\tMilch\n0.2000\tKritzel Baum', 'Milch', 'page', { text: 'Milch', whole: false }), '0.2000\tKritzel Baum\nMilch', 'a stored line that the conversion left out stays')
+  assert.equal(update.transcriptAfterConversion('0.1000\tMilch\nNeu', 'Neu', 'selection'), '0.1000\tMilch\nNeu', 'the same selection twice adds one line')
 
   const strokes = cases.key.strokes.map((points) => ({ points: points.map(([x, y]) => ({ x, y })) }))
   assert.equal(await inkReadingKey(strokes, 1), cases.key.expected)

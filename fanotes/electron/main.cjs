@@ -538,6 +538,7 @@ const IPC = Object.freeze({
   readDrawing: 'fanotes:read-drawing',
   readFamdInk: 'fanotes:read-famd-ink',
   hasInkReading: 'fanotes:has-ink-reading',
+  nextUnreadInk: 'fanotes:next-unread-ink',
   saveInkReading: 'fanotes:save-ink-reading',
   readPdfSidePages: 'fanotes:read-pdf-side-pages',
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
@@ -1248,6 +1249,11 @@ function getInkOcr() {
     keepAliveMs: () => ocrKeepAliveMs(currentSettings.ocrModelKeepAliveSeconds),
   })
   return inkOcr
+}
+
+function otherWindowInUse(sender) {
+  const focused = BrowserWindow.getFocusedWindow()
+  return Boolean(focused) && focused.webContents !== sender
 }
 
 async function recognizeInkLine(request) {
@@ -4237,7 +4243,7 @@ function getVaultSearchIndex(root) {
         const document = validateDrawingJson(drawingJson)
         const metadata = drawingLibraryMetadata(document, id, dataInfo.mtime.toISOString())
         const { transcript, inkKey } = await inkSearchText(document)
-        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript, inkKey }
+        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript, inkKey, ink: document }
       } catch {
         // A malformed or half-written drawing must never break vault search.
         return null
@@ -4281,7 +4287,7 @@ async function readSearchableFanote(file) {
     const ocrText = await readPdfOcrTranscript(file.relativePath, { size: file.fanote.documentSize, mtimeMs: fanoteStore.stableDocumentMtime(file.fanote.documentSha256) })
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, inkKey, ownerIds }
+  return { content, inkTranscript, inkKey, ownerIds, ink: ownerInk }
 }
 
 /** Text, handwriting transcript and drawing ids of one note or PDF note, as vault search reads them. */
@@ -4324,7 +4330,7 @@ async function readSearchableNote(file) {
     const ocrText = await readPdfOcrTranscript(relativePath, file.info)
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, inkKey, ownerIds }
+  return { content, inkTranscript, inkKey, ownerIds, ink: ownerInk }
 }
 
 async function readPdfOcrTranscript(relativePath, info) {
@@ -6991,7 +6997,25 @@ function registerIpcHandlers() {
   handle(IPC.hasInkReading, async (_event, key) => inkReadings().has(key))
   handle(IPC.saveInkReading, async (_event, key, text) => {
     await inkReadings().save(key, text)
-    vaultSearchIndex?.markDirty()
+    await vaultSearchIndex?.readingSaved(key)
+  })
+  // The next page of the vault whose handwriting this device has not read (see useBackgroundReading.ts). Null: none left.
+  handle(IPC.nextUnreadInk, async (event, failed) => {
+    await ensureBootstrap()
+    if (otherWindowInUse(event.sender)) return { wait: 5_000 }
+    if (await inkReadings().full()) return null
+    const skip = new Set(Array.isArray(failed) ? failed : [])
+    const index = getVaultSearchIndex(await assertCurrentVaultRoot())
+    const next = await index.nextUnread((key) => skip.has(key))
+    if (!next || next.more) return next && { wait: 100 }
+    const { ink } = (await next.read()) ?? {}
+    const packed = inkReadingsModule.packInk(ink)
+    if (!packed || inkReadingsModule.inkReadingKey(ink.strokes) !== next.inkKey) {
+      // Written on since the index looked at it: the index takes the new ink, which comes with a later question.
+      await index.readingSaved(next.inkKey)
+      return { wait: 1_000 }
+    }
+    return { key: next.inkKey, ...packed }
   })
 
   handle(IPC.readFamdInk, async (_event, relativePath) => {
@@ -8571,7 +8595,8 @@ function registerIpcHandlers() {
 
   handle(IPC.recognizeNativeHandwritingLine, async (_event, request) => recognizeNativeOcrLine(request))
 
-  handle(IPC.recognizeInkLine, async (_event, request) => recognizeInkLine(request))
+  // A reading for the search gives way to whatever the user does in another window (null).
+  handle(IPC.recognizeInkLine, async (event, request) => (request?.background === true && otherWindowInUse(event.sender) ? null : recognizeInkLine(request)))
   handle(IPC.recognizeIndexLine, async (_event, request) => getOcrIndexHost().recognize(request))
   handle(IPC.getOcrIndexInfo, async () => ({
     workers: getOcrIndexHost().workers(),

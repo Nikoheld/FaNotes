@@ -5,8 +5,8 @@
  *
  * The key names the ink itself (SHA-256 over the reader version and every point), so a reading can never answer for
  * ink that changed, and a note that was moved keeps its reading. A file holds transcript lines ("0.3120<TAB>text") and
- * nothing about the note. The folder is a cache: it may be deleted at any time, the page is then read again when its
- * note is opened. Nothing here is written into a note or synced. Which notes are searched is decided by the callers
+ * nothing about the note; an empty one says that the reader found no text. The folder is a cache: it may be deleted at
+ * any time, the pages are then read again in the background. Nothing here is written into a note or synced. Which notes are searched is decided by the callers
  * (they look a reading up for a note they list), so a deleted or hidden note has no hits from here.
  */
 
@@ -16,13 +16,15 @@ const path = require('node:path')
 
 /** `SEARCH_READER_VERSION` in `src/lib/pageReading.ts`. */
 const SEARCH_READER_VERSION = 1
-const MAX_ENTRIES = 6_000
-const MAX_BYTES = 48 * 1024 * 1024
+const MAX_ENTRIES = 20_000
+const MAX_BYTES = 64 * 1024 * 1024
 const MAX_READING_CHARS = 500_000
 const KEY = /^[0-9a-f]{64}$/u
 
 /** The strokes a reader reads: everything but drawings. */
 const handwriting = (strokes) => (Array.isArray(strokes) ? strokes.filter((stroke) => stroke && stroke.purpose !== 'art' && Array.isArray(stroke.points)) : [])
+
+const onGrid = (value) => Math.round(Math.min(1, Math.max(0, Number(value) || 0)) * 65535)
 
 /** Twin of `inkReadingKey` in `src/lib/pageReadingKey.ts` and `PageReading.kt`; the note file's own 1/65535 grid. */
 const inkReadingKey = (strokes, version = SEARCH_READER_VERSION) => {
@@ -39,12 +41,26 @@ const inkReadingKey = (strokes, version = SEARCH_READER_VERSION) => {
     head(points.length, 0)
     const grid = new Uint16Array(points.length * 2)
     for (let index = 0; index < points.length; index += 1) {
-      grid[index * 2] = Math.round(Math.min(1, Math.max(0, Number(points[index]?.x) || 0)) * 65535)
-      grid[index * 2 + 1] = Math.round(Math.min(1, Math.max(0, Number(points[index]?.y) || 0)) * 65535)
+      grid[index * 2] = onGrid(points[index]?.x)
+      grid[index * 2 + 1] = onGrid(points[index]?.y)
     }
     hash.update(grid)
   }
   return hash.digest('hex')
+}
+
+/**
+ * Ink as the background reader gets it: points per stroke and all points on the note file's grid. Null without
+ * handwriting.
+ */
+const packInk = (ink) => {
+  const own = handwriting(ink?.strokes).filter(({ points }) => points.length)
+  if (!own.length) return null
+  const counts = Uint32Array.from(own, ({ points }) => points.length)
+  const grid = new Uint16Array(counts.reduce((sum, count) => sum + count, 0) * 2)
+  let at = 0
+  for (const { points } of own) for (const point of points) { grid[at] = onGrid(point?.x); grid[at + 1] = onGrid(point?.y); at += 2 }
+  return { counts, grid, width: Number(ink.sourceWidth) || 900, height: Number(ink.sourceHeight) || 1273 }
 }
 
 const WORDS = /[\p{L}\p{N}]+/gu
@@ -124,7 +140,9 @@ const createInkReadings = ({ directory, maxEntries = MAX_ENTRIES, maxBytes = MAX
     bytes += size
     while (known.size > 1 && (known.size > maxEntries || bytes > maxBytes)) await forget(known.keys().next().value)
   }
-  return { has, keys, read, save, stats: async () => { await list(); return { entries: known.size, bytes } } }
+  /** Little room left: pages nobody opened are not read any more, they would only push each other out. */
+  const full = async () => { await list(); return known.size >= maxEntries * 0.95 || bytes >= maxBytes * 0.95 }
+  return { has, keys, read, save, full, stats: async () => { await list(); return { entries: known.size, bytes } } }
 }
 
-module.exports = { SEARCH_READER_VERSION, createInkReadings, inkReadingKey, searchableTranscript }
+module.exports = { SEARCH_READER_VERSION, createInkReadings, inkReadingKey, packInk, searchableTranscript }

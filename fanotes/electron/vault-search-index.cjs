@@ -36,7 +36,7 @@
  *                             ('stat-only' entries are never indexed; they only feed companion fingerprints)
  *   readNote(file)         -> { content, inkTranscript, ownerIds[], inkKey } | null   (null = unreadable, skipped)
  *                             `inkKey` names ink this device has no reading of yet; the record is made
- *                             again once `listReadings` has it (see ink-readings.cjs)
+ *                             again once `listReadings` has it (see ink-readings.cjs). `ink`: the note's ink
  *   listReadings()         -> { has(inkKey) }   (optional)
  *   listPdfSidecars()      -> Map<relativePath, fingerprint string>            (OCR sidecar state per PDF)
  *   companionPath(rel)     -> relative path of the companion `.famd` or null
@@ -56,14 +56,17 @@ const { germanIndexOf, germanSearchExpression } = require('./german-search.cjs')
 const { SEARCH_READER_VERSION } = require('./ink-readings.cjs')
 const { inkAnchorForQuery, noteSearchExcerpt, readableTranscript, createExcerpt } = require('./search-ink.cjs')
 
-/** Records name ink this reader has not read yet (`inkKey`), so a newer reader starts a new index. */
-const FORMAT = `fanotes-vault-search-index-v2-reader${SEARCH_READER_VERSION}`
+const FORMAT = 'fanotes-vault-search-index-v1'
+/** The background reader saves the index once for so many pages; what a closed app loses is made again from the readings. */
+const READINGS_PER_SAVE = 200
 const MAX_SEARCH_RESULTS = 250
 const SLICE_MS = 6
 const READ_CONCURRENCY = 8
 /** Background revalidation when nothing marked the index dirty (a missed watcher event must not live forever). */
 const REVALIDATE_MS = 8000
 const SAVE_DELAY_MS = 4000
+/** How often the background reader looks for changed notes. */
+const CHANGES_MS = 60_000
 /** Source texts kept for excerpt building (characters); the shown hits of consecutive keystrokes overlap. */
 const SOURCE_CACHE_CHARS = 3_000_000
 const NO_OWNERS = Object.freeze([])
@@ -161,6 +164,11 @@ const createVaultSearchIndex = (deps) => {
     return value
   }
 
+  const forgetSource = (key) => {
+    sourceChars -= sources.get(key)?.size ?? 0
+    sources.delete(key)
+  }
+
   const emit = (change) => {
     for (const listener of listeners) {
       try { listener(change) } catch { /* a listener must not break indexing */ }
@@ -209,10 +217,6 @@ const createVaultSearchIndex = (deps) => {
     dirty = false
     const [files, sidecars, drawings, readings] = await Promise.all([deps.listFiles(), deps.listPdfSidecars(), deps.listDrawings(), deps.listReadings?.()])
     const current = (known, fingerprint) => Boolean(known) && known.fingerprint === fingerprint && !(known.inkKey && readings?.has(known.inkKey))
-    const forgetSource = (key) => {
-      sourceChars -= sources.get(key)?.size ?? 0
-      sources.delete(key)
-    }
     const byPath = new Map(files.map((file) => [file.relativePath, file]))
     const next = new Map()
     const nextOrder = []
@@ -278,6 +282,62 @@ const createVaultSearchIndex = (deps) => {
     }
   }
 
+  // --- handwriting ---------------------------------------------------------------------------------------
+  const unreadable = new WeakSet()
+  let renewals = 0
+  /** Makes one record again from its files: its ink was read, or the index is from before the readings (`inkOld`). */
+  const renew = async (record) => {
+    let next = null
+    try {
+      indexReads += 1
+      next = record.kind === 'note' ? noteRecord(record.file, record.fingerprint, await deps.readNote(record.file)) : drawingRecord(record, await deps.readDrawing(record.id))
+    } catch { /* handled below */ }
+    // Changed or deleted meanwhile: a refresh reads it. Not readable now: it keeps what it had.
+    if (disposed || records.get(record.key) !== record) return
+    if (!next || next.skip) { unreadable.add(record); return }
+    const changed = !next.buffer.equals(record.buffer)
+    delete record.inkOld
+    delete record.inkKey
+    Object.assign(record, next)
+    forgetSource(record.key)
+    changedSinceSave = true
+    renewals += 1
+    if (renewals % READINGS_PER_SAVE === 0) scheduleSave()
+    if (changed) emit({ added: [], changed: [record.key], removed: [] })
+  }
+
+  /** `readings` has the reading of this ink now: the notes with it are found by its words from here on. */
+  const readingSaved = async (inkKey) => {
+    for (const record of order) if (record.inkKey === inkKey) await renew(record)
+  }
+
+  /**
+   * A note or drawing whose ink this device has not read (`{ inkKey, read() }`), `{ more: true }` when only a part of
+   * the index was looked at, null when everything is read. `skip(inkKey)`: ink that could not be read.
+   */
+  const nextUnread = async (skip = () => false, most = 20) => {
+    await whenReady()
+    // Notes that came or changed; not after every page, because it looks at every file of the vault.
+    if (dirty && Date.now() - validatedAt > CHANGES_MS) await refresh()
+    const readings = await deps.listReadings?.()
+    let left = most
+    for (const record of [...order]) {
+      if (disposed) return null
+      if (!record.buffer || unreadable.has(record)) continue
+      if (record.inkOld || (record.inkKey && readings?.has(record.inkKey))) {
+        if (!left) return { more: true }
+        left -= 1
+        await renew(record)
+        await yieldToLoop()
+      }
+      if (record.inkKey && !record.inkOld && !skip(record.inkKey)) {
+        return { inkKey: record.inkKey, read: () => (record.kind === 'note' ? deps.readNote(record.file) : deps.readDrawing(record.id)) }
+      }
+    }
+    scheduleSave()
+    return null
+  }
+
   const refresh = () => {
     if (!refreshing) {
       refreshing = refreshOnce()
@@ -311,7 +371,7 @@ const createVaultSearchIndex = (deps) => {
       if (!gzip.write(`${JSON.stringify(value)}\n`)) await new Promise((resolve) => gzip.once('drain', resolve))
     }
     let sliceStart = performance.now()
-    await write({ format: FORMAT, root: deps.root })
+    await write({ format: FORMAT, root: deps.root, reader: SEARCH_READER_VERSION })
     for (const record of order) {
       if (record.skip || !record.buffer) continue
       const { buffer, ...rest } = record
@@ -332,6 +392,7 @@ const createVaultSearchIndex = (deps) => {
       stream.pipeline(fs.createReadStream(deps.persistPath), gunzip, () => {})
       const lines = readline.createInterface({ input: gunzip, crlfDelay: Infinity })
       let header = true
+      let readerIsOld = false
       const loaded = new Map()
       const loadedOrder = []
       let sliceStart = performance.now()
@@ -340,12 +401,15 @@ const createVaultSearchIndex = (deps) => {
         const value = JSON.parse(line)
         if (header) {
           if (value.format !== FORMAT || value.root !== deps.root) return
+          // An index of an older reader answers at once; `nextUnread` looks at the ink of its notes one after the other.
+          readerIsOld = value.reader !== SEARCH_READER_VERSION
           header = false
           continue
         }
         if ((value.kind !== 'note' && value.kind !== 'drawing') || typeof value.text !== 'string') continue
         value.buffer = Buffer.from(value.text, 'utf8')
         delete value.text
+        if (readerIsOld) value.inkOld = true
         if (value.kind === 'note' && !value.ownerIds?.length) value.ownerIds = NO_OWNERS
         loaded.set(value.key, value)
         loadedOrder.push(value)
@@ -458,6 +522,8 @@ const createVaultSearchIndex = (deps) => {
   return {
     search,
     whenReady,
+    readingSaved,
+    nextUnread,
     markDirty: () => { dirty = true },
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     *documents() {
