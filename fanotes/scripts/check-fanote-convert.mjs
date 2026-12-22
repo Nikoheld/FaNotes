@@ -788,6 +788,41 @@ await test('a note is planned again while its backup cannot be reached: its arch
   }
 })
 
+await test('an old file that stays locked after its archive was verified is deleted by a later run, and gets no archive of its own', async () => {
+  const notes = async (root) => Object.keys(await snapshot(root)).filter((file) => !file.startsWith('.')).sort()
+  for (const later of ['same', 'edited', 'archive deleted']) {
+    const root = path.join(scratch, `locked-leftover-${later}`)
+    await write(root, 'A.pdf', fakePdf(900, 5))
+    await write(root, 'A.famd', famdFor('', { ink: ink(8) }))
+    await write(root, 'B.md', '# B\n')
+    const { unlink } = fsp
+    fsp.unlink = async (file) => { if (String(file).endsWith('/A.famd')) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); return unlink.call(fsp, file) }
+    try {
+      await converterFor().convertVault(root)
+      for (const run of ['convertStragglers', 'convertVault']) await converterFor()[run](root)
+      assert.deepEqual(await notes(root), ['A.famd', 'A.fanote', 'B.fanote'], `${later}: while it is locked`)
+    } finally { fsp.unlink = unlink }
+    if (later === 'edited') await write(root, 'A.famd', famdFor('', { ink: ink(3) }))
+    if (later === 'archive deleted') await fsp.unlink(path.join(root, 'A.fanote'))
+    const result = await converterFor().convertStragglers(root)
+    const after = await notes(root)
+    if (later === 'same') {
+      assert.deepEqual(after, ['A.fanote', 'B.fanote'])
+      assert.deepEqual(result.removedPaths, ['A.famd'], 'the sync is told')
+    } else {
+      assert.equal(after.length, later === 'edited' ? 3 : 2, `${later}: ${after}`)
+      assert.ok(!after.includes('A.famd'))
+    }
+    await converterFor().convertVault(root, { explicit: true })
+    assert.deepEqual(await notes(root), after, `${later}: nothing new`)
+    const undone = await converterFor().revertVault(root)
+    assert.deepEqual(undone.failed, [])
+    const back = await notes(root)
+    // The edited one is a note of its own, so the PDF comes back beside it under another name, with its own handwriting.
+    assert.deepEqual(back, { same: ['A.famd', 'A.pdf', 'B.md'], edited: ['A (2).famd', 'A (2).pdf', 'A.famd', 'B.md'], 'archive deleted': ['A.famd', 'B.md'] }[later], later)
+  }
+})
+
 await test('a file that cannot be read holds up its own note only, in the conversion and in the undo; nothing is decided without it', async () => {
   for (const code of ['EIO', 'EBUSY', 'EACCES']) {
     const root = path.join(scratch, `unreadable-${code}`)

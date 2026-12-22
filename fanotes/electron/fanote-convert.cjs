@@ -530,8 +530,9 @@ const createConverter = (config = {}) => {
   const prepare = async (root, { stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
     const journal = await loadJournal(root)
     if (explicit && journal && giveUpUndo(journal.data, cfg.now())) await journal.flush()
+    const prefixes = normalizePrefixes(exclude)
+    await finishFailed(root, journal, prefixes)
     if (migrationOpen(journal)) {
-      const prefixes = normalizePrefixes(exclude)
       for (const item of journal.items) {
         if (item.migrationId !== journal.data.id) continue
         // A note under a share created since the plan stays legacy (nothing was written for it yet).
@@ -547,7 +548,7 @@ const createConverter = (config = {}) => {
     const afterFinished = Boolean(journal) && !journal.migration.revertedAt
     const naming = stragglers || afterFinished ? 'konflikt' : 'numbered'
     const migrationId = newMigrationId()
-    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(), { exclude, maxArchiveBytes, explicit })
+    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(journal?.held), { exclude, maxArchiveBytes, explicit })
     if (!items.length) return { journal, resumed: false, skipped, created: false, empty: true }
     // Only notes of linked folders are left to plan while the vault is away: they would lose their side pages in it.
     for (const folder of new Set(await Promise.all(items.map(async (item) => path.dirname(await at(root, item.mainPath)))))) await vaultIsThere(root, folder)
@@ -973,6 +974,48 @@ const createConverter = (config = {}) => {
     return 'removed'
   }
 
+  /**
+   * Notes of earlier runs whose archive is verified, but whose old files could not all be deleted (one was locked, or
+   * their share went away): deleted now, before new notes are planned. What cannot be deleted yet stays with its note
+   * (`journal.held`): planned as a note of its own, it would get one more archive in every pass.
+   */
+  const finishFailed = async (root, journal, prefixes) => {
+    if (!journal) return
+    journal.held = new Set()
+    const failed = journal.items.filter((item) => item.state === 'failed' && item.failedAt === 'verified' && !underPrefix(item.mainPath, prefixes)
+      && !(migrationOpen(journal) && item.migrationId === journal.data.id))
+    for (const item of failed) {
+      const left = []
+      const hold = () => { for (const relative of left) journal.held.add(relative) }
+      try {
+        for (const relative of Object.keys(item.legacy)) if (!item.keep.includes(relative) && await exists(await at(root, relative, item.mainPath))) left.push(relative)
+        if ((await locatorFor(root)).offlineUnder(item.mainPath) || await isBusy(item) || !await writableFor(root, item.mainPath)) { hold(); continue }
+        await cfg.withNoteLock(lockPathsOf(item), async () => {
+          const there = await exists(await at(root, item.target, item.mainPath))
+          // Nothing beside it is here: its share is still away (side pages are on the drive of the vault), or the user
+          // deleted the rest.
+          if (!there && left.every((relative) => relative.startsWith(`${INTERNAL}/`))) return hold()
+          if (there) {
+            item.state = 'verified'
+            if (await convertLocked(root, journal, item) === 'removed') return
+          }
+          // Its archive is gone (deleted or renamed), or a file was changed since: what is left is a note of its own now.
+          item.keep.push(...left)
+          item.state = 'removed'
+          delete item.error
+          delete item.folder
+        })
+      } catch (error) {
+        item.state = 'failed'
+        if (error?.code === 'ENOSPC' || error?.code === VAULT_AWAY) throw error
+        hold()
+        cfg.log('fanote conversion: the old files of a note could not be deleted yet', { path: item.mainPath, error: String(error?.message || error) })
+      }
+      journal.touch()
+    }
+    if (failed.length) await journal.flush()
+  }
+
   const replanItems = async (root, journal, replans, options = {}) => {
     const kept = new Set()
     for (const item of replans) {
@@ -1005,7 +1048,7 @@ const createConverter = (config = {}) => {
       // Its `.famd`, planned as a page of its own by an earlier version, joins it.
       for (const other of journal.items) if (plannedPage(other, item)) other.state = 'superseded'
     }
-    const claimed = new Set()
+    const claimed = new Set(journal.held)
     for (const item of journal.items) if (item.migrationId === journal.data.id && !FINAL_STATES.has(item.state)) for (const relative of Object.keys(item.legacy)) claimed.add(relative)
     const { items: fresh } = await planItems(root, journal, journal.data.id, 'numbered', claimed, options)
     // Notes found during a run (new, edited, or visible since a fix, like linked folders after beta.5) are backed up in
@@ -1098,7 +1141,7 @@ const createConverter = (config = {}) => {
       vaultFolders.set(root, await folderIdOf(root))
       await repairQuietly(root)
       const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
-      if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [] }
+      if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [...removedNow] }
       const { journal } = prepared
       journal.neverAnew = true
       const every = Math.max(cfg.journalEvery, Math.ceil(journal.items.length / 250))
