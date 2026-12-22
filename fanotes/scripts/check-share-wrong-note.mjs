@@ -1873,6 +1873,17 @@ try {
       ok(`${what}, then deleted: it leaves the page`, !(await page(test.id)).some((note) => note.path === 'Bio/Z.md') && (await page(test.id)).length === names.length - 1, test.state())
       Date.now = realNow
     }
+    // A damaged archive that came later says nothing about the loose note of its name.
+    const beside = await folderOf('archives', ['A', 'B'])
+    await beside.vault.put('Bio/Z.md', 'lose Notiz\n')
+    await settle(beside, [])
+    await beside.vault.put('Bio/Z.fanote', 'cut')
+    await settle(beside, [])
+    ok('a loose note beside a damaged archive of its name is shown', (await shown(beside.id)).includes('lose Notiz'), await shown(beside.id))
+    await beside.app.trash('Bio/Z.md')
+    await settle(beside, [2])
+    ok('and deleted in the app: it leaves the page', !(await shown(beside.id)).includes('lose Notiz') && (await page(beside.id)).length === 2 && !beside.app.record(beside.id).paused, beside.state())
+    Date.now = realNow
     // Deleted while the tree is read: listed, but not there any more.
     const test = await folderOf('archives', ['A', 'B', 'Z'])
     await test.remove('Z')
@@ -1883,6 +1894,122 @@ try {
     window.fanotes.getTree = async () => (await getTree()).map((entry) => (entry.relativePath === 'Bio' ? { ...entry, children: [...entry.children, gone] } : entry))
     try { await test.app.save() } finally { window.fanotes.getTree = getTree; Date.now = realNow }
     ok('deleted while the tree is read: it leaves the page', (await page(test.id)).map((note) => note.path).join() === 'Bio/A.md,Bio/B.md', test.state())
+  })
+
+  await scene('folder, the app writes an open note back', async () => {
+    const edit = async (test, name, how) => {
+      if (how === 'text') return test.vault.edit(`Bio/${name}.md`, `${SHARED}Notiz ${name}\nungespeichert\n`)
+      const target = (await test.vault.locate(`Bio/${name}.md`)).replace(/\.md$/u, '.famd')
+      const drawn = famd.serializeFamd('', { updatedAt: NATIVE, ink: { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, strokes: strokesOf(3), createdAt: NATIVE, updatedAt: NATIVE } })
+      return test.vault.mount.guardWrite(target, () => fsp.writeFile(target, drawn))
+    }
+    /** The app ends and starts again: what it had not written is written now. */
+    const restart = async (test) => {
+      test.vault.mount.stop?.()
+      test.vault.mount = new FanoteVault(test.vault.mount.options)
+      await test.vault.mount.recover(test.vault.root)
+    }
+    const writeBack = { 'after a while': (test) => test.vault.mount.packAll({ reason: 'idle' }), 'at the next start': restart }
+    const states = async (test) => {
+      const seen = []
+      for (const minutes of [0, 1, 70]) {
+        if (minutes) later(minutes)
+        await test.app.catchUp()
+        await test.app.save()
+        seen.push(`${isSafe(await shown(test.id)) ? 'safe' : 'SECRET'} ${test.app.record(test.id).paused}`)
+      }
+      return seen.join()
+    }
+    const STANDS = 'safe other,safe other,safe other'
+    for (const [names, open, how, when, looked] of [
+      [['A'], ['A'], 'text', 'after a while', true], [['A'], ['A'], 'handwriting', 'after a while', true], [['A'], ['A'], 'text', 'at the next start', false],
+      [['A', 'B'], ['A'], 'handwriting', 'at the next start', true], [['A', 'B'], ['A', 'B'], 'text', 'after a while', false], [['A', 'B', 'C'], ['A', 'B'], 'text', 'after a while', true],
+    ]) {
+      sceneCount += 1
+      const what = `${names.length} shared, ${open.length} with unsaved ${how}, written back ${when}`
+      const test = await folderOf('archives', names)
+      for (const name of open) await edit(test, name, how)
+      await fsp.rename(test.vault.abs('Bio'), test.vault.abs('Weg'))
+      await test.add('Q', SECRET)
+      if (looked) { await test.app.look(); ok(`${what}: another folder, it stands still`, test.app.record(test.id).paused === 'other', test.state()) }
+      await writeBack[when](test)
+      const files = (await test.vault.names('Bio')).join()
+      const seen = await states(test)
+      ok(`${what}: the old notes are back, nothing private is sent`, files === [...open, 'Q'].map((name) => `${name}.fanote`).join() && seen === STANDS, `${files} ${seen}`)
+      await restart(test)
+      Date.now = realNow
+      const again = await states(test)
+      ok(`${what}: nor after a restart`, again === STANDS, again)
+      Date.now = realNow
+    }
+    // Written back into a folder with notes of the same names: two conflict copies.
+    for (const renamed of [false, true]) {
+      sceneCount += 1
+      const test = await folderOf('archives', ['A', 'B'])
+      for (const name of ['A', 'B']) await edit(test, name, 'text')
+      await fsp.rm(test.vault.abs('Bio'), { recursive: true })
+      for (const name of ['A', 'B', 'Q']) await test.add(name, SECRET)
+      await test.app.look()
+      await test.vault.mount.packAll({ reason: 'idle' })
+      const copies = (await test.vault.names('Bio')).filter((name) => name.includes('Konflikt'))
+      if (renamed) for (const [index, name] of copies.entries()) await fsp.rename(test.vault.abs(`Bio/${name}`), test.vault.abs(`Bio/Kopie ${index}.fanote`))
+      const seen = await states(test)
+      ok(`two conflict copies${renamed ? ', renamed' : ''}: nothing private is sent`, copies.length === 2 && seen === STANDS, `${copies} ${seen}`)
+      await test.app.renew(test.id)
+      ok(`two conflict copies${renamed ? ', renamed' : ''}: the yes is what starts it again`, test.app.answered === 'ok' && !test.app.record(test.id).paused && !isSafe(await shown(test.id)), test.app.answered)
+      later(70)
+      await test.app.look()
+      ok(`two conflict copies${renamed ? ', renamed' : ''}: and it goes on after that`, !test.app.record(test.id).paused, test.state())
+      Date.now = realNow
+    }
+    // The edit is on the page already, only the archive was not written yet: the page is no proof of the folder.
+    const sent = await folderOf('archives', ['A'])
+    await edit(sent, 'A', 'text')
+    await sent.app.save()
+    ok('an edit goes out before its archive is written', (await shown(sent.id)).includes('ungespeichert'))
+    await fsp.rename(sent.vault.abs('Bio'), sent.vault.abs('Weg'))
+    await sent.add('Q', SECRET)
+    await sent.vault.mount.packAll({ reason: 'idle' })
+    const seen = await states(sent)
+    ok('written back exactly as it is on the page: nothing private is sent', seen === STANDS, seen)
+    Date.now = realNow
+    // The same folder, only the file was gone for a moment.
+    for (const names of [['A'], ['A', 'B'], ['A', 'B', 'C']]) {
+      sceneCount += 1
+      const test = await folderOf('archives', names)
+      await edit(test, 'A', 'text')
+      await test.remove('A')
+      await test.app.look()
+      await test.vault.mount.packAll({ reason: 'idle' })
+      await settle(test, [2])
+      ok(`the shared folder of ${names.length}, one file was gone for a moment: goes on by itself`, (await shown(test.id)).includes('ungespeichert') && (await page(test.id)).length === names.length && !test.app.record(test.id).paused, test.state())
+      if (names.length > 1) {
+        await test.add('Neu', `${SHARED}neu\n`)
+        await settle(test, [2, 70])
+        ok(`the shared folder of ${names.length}, one file was gone for a moment, a new note in it: goes on`, (await shown(test.id)).includes('neu\n') && !test.app.record(test.id).paused, test.state())
+      }
+      Date.now = realNow
+    }
+  })
+
+  await scene('folder that stands still, changed in the app', async () => {
+    // What is deleted or renamed in another folder of the name was never remembered.
+    for (const kind of ['archives', 'files']) for (const how of kind === 'files' ? ['readable'] : ['readable', 'cut']) for (const way of ['deleted', 'renamed']) {
+      sceneCount += 1
+      const test = await folderOf(kind, kind === 'files' ? ['A', 'B', 'C'] : ['A'])
+      await fsp.rename(test.vault.abs('Bio'), test.vault.abs('Weg'))
+      await test.add('A', SECRET)
+      await test.add('Q', SECRET)
+      if (kind === 'archives') await spoil(test.vault, 'Bio/A.fanote', how)
+      await test.app.look()
+      const stood = test.app.record(test.id).paused
+      const file = how === 'cut' ? 'Bio/A.fanote' : 'Bio/A.md'
+      if (way === 'deleted') await test.app.trash(file)
+      else await test.app.rename(file, file.replace('/A', '/Neu'))
+      await settle(test)
+      ok(`another folder of ${kind}, a ${how} note of the same name is ${way} in it: nothing private is sent`, stood === (how === 'cut' ? 'unreadable' : 'other') && await stands(test), `${stood} ${test.state()}`)
+      Date.now = realNow
+    }
   })
 
   await scene('yes that cannot be sent', async () => {
@@ -2754,6 +2881,23 @@ try {
     await fsp.rm(anna.vault.abs('Bio/C.md'))
     for (const minutes of [0, 3, 100]) { later(minutes); await sync(id) }
     ok('person, folder refilled by the sync: nothing private is sent, nothing is deleted, the share says so', isSafe(await got(id)) && (await got(id)).includes('Notiz A') && problem(id).startsWith('Wird nicht aktualisiert'), `${problem(id)} ${await got(id)}`)
+    Date.now = realNow
+    end()
+  })
+
+  await scene('person, folder, the app writes an open note back', async () => {
+    const { anna, sync, give, got, problem, end } = await pair()
+    await anna.vault.create('Bio/A.fanote', `${SHARED}Notiz A\n`, '2026-03-01T08:00:00.000Z')
+    const id = await give('Bio')
+    await anna.vault.edit('Bio/A.md', `${SHARED}Notiz A\nungespeichert\n`)
+    await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Weg'))
+    await anna.vault.create('Bio/Q.fanote', SECRET, '2026-05-01T08:00:00.000Z')
+    await sync(id)
+    const before = problem(id)
+    await anna.vault.mount.packAll({ reason: 'idle' })
+    const seen = []
+    for (const minutes of [0, 3, 100]) { later(minutes); await sync(id); seen.push(isSafe(await got(id))) }
+    ok('person, folder, another one in which the app writes an open note back: nothing private is sent, the share says so', (await anna.vault.names('Bio')).join() === 'A.fanote,Q.fanote' && seen.every(Boolean) && before.startsWith('Wird nicht aktualisiert') && problem(id) === before, `${seen} ${before} / ${problem(id)}`)
     Date.now = realNow
     end()
   })

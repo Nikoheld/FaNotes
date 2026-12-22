@@ -11,7 +11,7 @@ import { noteInkMarkerId } from '../noteInkLink'
 import { inkJsonForRewrite } from '../packedInk'
 import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
-import { chosenShareSource, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type SharePause, type ShareSource } from './shareSource'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -1342,6 +1342,8 @@ const shareIsAt = (share: ShareLinkRecord, vaultId: string | null, path: string,
 /** A shared folder after something in it was renamed, moved or deleted in the app. */
 const followInFolder = (share: ShareLinkRecord, change: { from: string; file: string; to?: string; vaultId: string | null; inside?: readonly string[] }): ShareLinkRecord => {
   if (share.stopped || !share.source?.held || !shareInVault(share, change.vaultId)) return share
+  // Not certain to be the shared folder: what is renamed or deleted in it now need not be what is remembered.
+  if (share.paused === 'other' || share.paused === 'unchecked' || share.paused === 'unreadable') return share
   const source = movedInFolder(share.rootPath, share.source, change)
   return source === share.source ? share : { ...share, source }
 }
@@ -1529,17 +1531,19 @@ const SHARE_NOTE_CHARS = 500_000
 
 /**
  * The notes of a folder that are on its page and whose archive cannot be read now (damaged, empty, locked, of a newer app): the page
- * keeps the version it has. `failed` loses those. They come from the server, so they never prove anything about the folder.
+ * keeps the version it has. Only for an archive the link remembers: another one can lie beside a loose note that was deleted.
+ * `failed` loses those. They come from the server, so they never prove anything about the folder.
  */
-const lastVersions = async (nodes: readonly ShareVaultNode[], collected: { notes: ShareNote[] }, failed: { path: string; pause: 'unreadable' | 'large'; gone?: boolean }[], onServer: (fresh?: boolean) => Promise<SharePage>) => {
+const lastVersions = async (share: ShareLinkRecord, nodes: readonly ShareVaultNode[], collected: { notes: ShareNote[] }, failed: { path: string; pause: 'unreadable' | 'large'; gone?: boolean }[], onServer: (fresh?: boolean) => Promise<SharePage>) => {
   const stemOf = (path: string) => normalizePath(path).normalize('NFC').replace(/\.(?:md|markdown|pdf|famd|fanote)$/iu, '').toLowerCase()
   const damaged = new Set<string>()
   const archives = new Set<string>()
+  const remembered = (file: string) => remembersArchive(normalizePath(share.rootPath), share.source, normalizePath(file))
   const walk = (list: readonly ShareVaultNode[]) => {
     for (const node of list) {
       // (Deleted while the tree was read: not a note any more.)
-      if ((node.fanoteError && node.fanoteError !== 'ENOENT') || node.fanoteReadOnly) damaged.add(stemOf(node.relativePath))
-      else if (node.archivePath) archives.add(normalizePath(node.relativePath))
+      if ((node.fanoteError && node.fanoteError !== 'ENOENT') || node.fanoteReadOnly) { if (remembered(node.archivePath ?? node.relativePath)) damaged.add(stemOf(node.relativePath)) }
+      else if (node.archivePath && remembered(node.archivePath)) archives.add(normalizePath(node.relativePath))
       walk(node.children ?? [])
     }
   }
@@ -1589,14 +1593,14 @@ const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaul
       const failed: { path: string; pause: 'unreadable' | 'large'; gone?: boolean }[] = []
       const collected = await readSharedNotes(share, readPath, input.loadEntries, (path, error) => { failed.push({ path: normalizePath(path), pause: pauseOfError(error), gone: isMissingFileError(error) }) })
       // (What a person says yes to is only what the question counted.)
-      const last = share.kind === 'folder' && !input.approved && collected.notes.length ? await lastVersions(collected.nodes, collected, failed, onServer) : []
+      const last = share.kind === 'folder' && !input.approved && collected.notes.length ? await lastVersions(share, collected.nodes, collected, failed, onServer) : []
       await assertWhole(share, { notes: [...collected.notes, ...last] }, failed, onServer)
       // The note is there, but nothing of it can go on a page.
       if (share.kind !== 'folder' && !collected.notes.length) throw new ShareIncompleteError('unreadable')
       return { ...collected, last }
     },
     proof: {
-      mine: (collected) => notePrints(share.kind, collected.notes),
+      mine: async (collected, back) => (await notePrints(share.kind, collected.notes)).map((print, index) => (back.has(collected.notes[index].path.normalize('NFC')) ? '' : print)),
       page: async () => (await onServer()).prints,
       folder: {
         mine: async (collected, own) => {

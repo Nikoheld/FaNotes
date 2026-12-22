@@ -87,10 +87,12 @@ export const parseSharePause = (value: unknown): SharePause | undefined => (valu
  * `tidied`, with `ask` for a folder: most of its notes are gone, and this is what the share remembers when nothing new is in it.
  * `settled`: it has been so for a while. `own`: see ShareSourceAnswer.
  */
-type Verdict = { go: 'send' | 'ask' | 'wait'; readPath: string; source: ShareSource; tidied?: { source: ShareSource; settled: boolean; own: NonNullable<ShareSourceAnswer['own']> } } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
+type Verdict = { go: 'send' | 'ask' | 'wait'; readPath: string; source: ShareSource; back?: readonly string[]; tidied?: { source: ShareSource; settled: boolean; own: NonNullable<ShareSourceAnswer['own']> } } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
 
 const looseSource = (answer: ShareSourceAnswer): ShareSource => ({ file: true, ...(answer.held !== undefined ? { held: answer.held } : {}), ...(answer.rival !== undefined ? { beside: answer.rival } : {}), ...(answer.past !== undefined ? { past: answer.past } : {}) })
 
+/** As many as electron/share-source.cjs remembers. */
+const HELD_NOTES = 64
 const notesIn = (held: string | undefined) => (held ? held.split(' ') : [])
 /** Notes went away: as long as this it can still be the sync, which empties a folder note by note before it fills it with others. */
 const FOLDER_SETTLES_MS = 50_000
@@ -104,6 +106,8 @@ const FOLDER_FORGETS_MS = 60 * 60_000
  * itself renames or deletes is taken along at once (`movedInFolder`).
  * Too few: it goes on when the page of the server proves the folder, or when nothing new is in it, only remembered archives and what
  * is on the page exactly like that (`proveShareSource`). Then nothing becomes public that is not. Else only the person can say so.
+ * An archive the app wrote back after its file was gone, or saved as a conflict copy, is no remembered one, though it is the same note: the
+ * folder it was written into can be another one. It counts from the next memory on.
  * An archive that cannot be read is a missing one, whatever its place says. When the folder would be the shared one only with those, nothing
  * is decided: it stands still as `unreadable` and remembers what it did, until they can be read.
  * While notes are missing they still count, for an hour, so that nothing takes the folder over step by step. With too few of them they
@@ -128,7 +132,7 @@ const judgeFolder = (known: ShareSource | undefined, answer: ShareSourceAnswer, 
   const source = { file: true as const, held: known?.held, lost }
   // The page would be compared with what the app read before the replacement.
   if (!most && answer.stale) return { go: 'stop', why: 'other', source: known }
-  if (!most) return { go: 'ask', readPath, source: fresh, tidied: { source, settled, own: answer.own ?? [] } }
+  if (!most) return { go: 'ask', readPath, source: fresh, back: answer.back, tidied: { source, settled, own: answer.own ?? [] } }
   return { go: settled ? 'send' : 'wait', readPath, source: now - lost.at >= FOLDER_FORGETS_MS ? fresh : source }
 }
 
@@ -237,7 +241,8 @@ export async function readShareSource<T>(input: {
   vaultId: string | null
   read: (readPath: string, doubt?: boolean) => Promise<T>
   proof?: {
-    mine: (value: T) => Promise<readonly string[]>
+    /** `back`: see ShareSourceAnswer; these notes get ''. */
+    mine: (value: T, back: ReadonlySet<string>) => Promise<readonly string[]>
     page: () => Promise<readonly string[]>
     /** See FolderProof. `own`: the paths of the archives that certainly are remembered ones. */
     folder?: { mine: (value: T, own: ReadonlySet<string>) => Promise<readonly string[]>; page: () => Promise<readonly string[]> }
@@ -266,7 +271,7 @@ export async function readShareSource<T>(input: {
   if (after.source === 'folder' && (verdict.tidied ? JSON.stringify([before.held, before.own]) !== JSON.stringify([after.held, after.own]) : judgeShareSource(verdict.source, after).go !== 'send')) return { ok: false, why: 'moved' }
   if (failed) return { ok: false, why: failed, source: input.known }
   if (verdict.go === 'ask') {
-    const mine = await Promise.resolve(input.proof?.mine(value as T) ?? []).catch(() => null)
+    const mine = await Promise.resolve(input.proof?.mine(value as T, new Set((verdict.back ?? []).map((path) => path.normalize('NFC')))) ?? []).catch(() => null)
     const { tidied } = verdict
     const folder = input.proof?.folder
     const whole = tidied && folder ? await folder.mine(value as T, new Set(tidied.own.map(({ path }) => path.normalize('NFC')))).catch(() => null) : []
@@ -362,6 +367,13 @@ export const movedInFolder = (root: string, source: ShareSource | undefined, cha
   return held === source.held ? source : {
     ...source, held, ...(source.lost ? { lost: { ...source.lost, left: Math.max(0, source.lost.left - gone) } } : {}),
   }
+}
+
+/** Whether a shared folder remembers which note the archive at `file` is. With more notes than it remembers, also when it cannot know. */
+export const remembersArchive = (root: string, source: ShareSource | undefined, file: string) => {
+  const entries = notesIn(source?.held)
+  const place = hashText(file.slice(root.length + 1).normalize('NFC'))
+  return entries.some((entry) => entry.startsWith(`${place}.`)) || (entries.length >= HELD_NOTES && entries.every((entry) => entry.slice(0, place.length) < place))
 }
 
 /** The files on disk below the folder `path` of the tree. */

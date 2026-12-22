@@ -74,6 +74,15 @@ const manifestFromPrefix = (prefix) => {
 
 const peekCache = new Map()
 
+/**
+ * Manifest key of an archive the app wrote although its file was gone, or as a conflict copy: a new random value each time. Its
+ * `created` is still the note's, but that it lies in a folder says nothing about the folder: shared folders know such an archive only
+ * once they remember this very value (share-source.cjs). In the archive itself, so nothing can come between the two, and it goes
+ * along with the sync. Every version keeps keys it does not know.
+ */
+const WRITTEN_BACK = 'writtenBack'
+const writtenBackKey = () => ({ [WRITTEN_BACK]: crypto.randomBytes(8).toString('hex') })
+
 const summaryOf = (manifest, readOnly) => {
   const kind = core.isFanoteKind(manifest.kind) ? manifest.kind : null
   return {
@@ -82,6 +91,7 @@ const summaryOf = (manifest, readOnly) => {
     title: manifest.title,
     created: typeof manifest.created === 'string' ? manifest.created : null,
     legacyExtension: typeof manifest.legacyExtension === 'string' ? manifest.legacyExtension : undefined,
+    writtenBack: typeof manifest[WRITTEN_BACK] === 'string' ? manifest[WRITTEN_BACK] : undefined,
     contentHash: manifest.contentHash,
     previewSource: manifest.preview?.source ?? null,
     modified: manifest.modified,
@@ -360,6 +370,7 @@ const placeholderPreviewPdf = () => {
 }
 
 module.exports = {
+  writtenBackKey,
   copyFanoteAsNewNote,
   MAX_ARCHIVE_BYTES,
   PLACEHOLDER_PREVIEW_SOURCE,

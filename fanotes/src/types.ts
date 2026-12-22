@@ -895,6 +895,8 @@ export type ShareSourceAnswer = {
   held?: string
   /** When most of the remembered notes are gone: the archives in it that certainly are remembered ones. */
   own?: { path: string; archive: string }[]
+  /** The archives in it that the app wrote back after their file was gone, and conflict copies: they prove nothing about the folder. */
+  back?: string[]
   /** How many of the remembered notes of a folder are still in it: by their identity, or by their place alone. */
   kept?: { archives: number; files: number; unreadable?: number; unsure?: number }
   /** The app still has another note open for this archive, which was just replaced. */

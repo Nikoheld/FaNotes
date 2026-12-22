@@ -45,6 +45,8 @@ const readInternal = async (root, name) => {
 // of the folder. Pictures count where there is no note, a folder in it that cannot be looked into (linked, offline) as one place.
 const HELD_NOTES = 64
 const NOTE_FILE = /\.(?:fanote|md|markdown|pdf|famd)$/iu
+/** Conflict copies of the app, the sync and the importer (src/lib/sync/conflictNames.ts). */
+const CONFLICT_COPY = / \(Konflikt [^/]*\)\.fanote$/iu
 const PICTURE_FILE = /\.(?:png|jpe?g|webp|gif)$/iu
 /** With the same hash the window takes the app's own renames and deletions along (`movedInFolder` in shareSource.ts). */
 const placeOf = (relative) => hashText(relative.normalize('NFC'))
@@ -94,6 +96,8 @@ const repeated = (values) => {
  * by their place alone because that was so then: which note it is was never known.
  * `own`: then, the archives that are certainly remembered ones, whatever else is in the folder (`path`: the app reads it there): each at the
  * place it was remembered at, because one date alone can be another note's.
+ * `back`: archives the app wrote back after their file was gone, and conflict copies, that the share does not remember as such (the paths
+ * the app reads them under). They have the `created` of a shared note and often its text, in whatever folder is there now: no proof.
  * `stale`: then, the app still has another note open for one of the archives.
  *
  * Notes converted, copied or unpacked in one go share their `created`. One that is known to be on another note too says nothing about an
@@ -108,7 +112,8 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       const found = await locate(`${logical}/${relative}`, 'file').catch(() => null)
       const summary = found ? await store.peekFanote(found.target) : { error: 'unreadable' }
       const created = summary.error ? null : summary.created
-      archives.set(relative, { created, target: found?.target, summary, note: created ? hashText(created) : '' })
+      const back = created ? summary.writtenBack : undefined
+      archives.set(relative, { created, back, target: found?.target, summary, made: created ? hashText(created) : '', note: created ? hashText(back ? `${created}\n${back}` : created) : '' })
     }
     return archives.get(relative)
   }
@@ -153,15 +158,16 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       stale = [...archives.values()].some(({ created, target: file }) => { const open = created && openIdentity?.(file); return Boolean(open) && open !== created })
       const items = await journal().then((data) => (Array.isArray(data?.items) ? data.items : []).filter((item) => typeof item?.mainPath === 'string' && typeof item.target === 'string' && item.created && !item.companion))
       // Which `created` says for certain which note it is.
-      const here = [...archives.values()].map(({ note }) => note)
+      const here = [...archives.values()].map(({ made }) => made)
       const madeAt = new Map()
       for (const { created, mainPath } of items) madeAt.set(created, (madeAt.get(created) ?? new Set()).add(mainPath))
       const mine = new Set(remembered.values())
-      const createds = new Set([...archives.values()].flatMap(({ created, note }) => (mine.has(note) ? [created] : [])))
+      const createds = new Set([...archives.values()].flatMap(({ created, note, made }) => (mine.has(note) || mine.has(made) ? [created] : [])))
       const elsewhere = []
       for (const { file, created } of store.knownWithCreated(createds, target, roots)) if ((await store.peekFanote(file)).created === created) elsewhere.push(hashText(created))
-      const common = new Set([...repeated([...remembered.values()]), ...repeated(here), ...elsewhere, ...[...madeAt].flatMap(([created, paths]) => (paths.size > 1 ? [hashText(created)] : []))])
-      const sure = new Set(here.filter((note) => note && !common.has(note)))
+      const shared = new Set([...repeated(here), ...elsewhere, ...[...madeAt].flatMap(([created, paths]) => (paths.size > 1 ? [hashText(created)] : []))])
+      const common = new Set([...repeated([...remembered.values()]), ...shared, ...[...archives.values()].flatMap(({ made, note }) => (shared.has(made) ? [note] : []))])
+      const sure = new Set([...archives].flatMap(([relative, { note }]) => (note && !common.has(note) && !CONFLICT_COPY.test(relative) ? [note] : [])))
       // This device's own conversions, there and back: the journal says which file became which archive, and where.
       const became = new Map()
       const back = new Set()
@@ -182,15 +188,18 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       const byDate = ([place, note]) => (note ? !back.has(note) && !back.has(`${place}.${note}`) : !isAt(...became.get(place) ?? []))
       const found = missing.filter(isThere)
       if (kept.archives + kept.files || found.length > 1 || !found.every(byDate)) kept.archives += found.length
-      own = [...archives].flatMap(([relative, { note, created, summary, target: file }]) => {
-        const readPath = remembered.get(placeOf(relative)) === note && sure.has(note) && !summary.readOnly ? layout.logicalPathFor(relative, summary.kind, summary.legacyExtension) : null
+      own = [...archives].flatMap(([relative, { note, made, created, summary, target: file }]) => {
+        // (One the app wrote back at its place is still that note. It only says nothing about the others.)
+        const readPath = [note, made].includes(remembered.get(placeOf(relative))) && sure.has(note) && !summary.readOnly ? layout.logicalPathFor(relative, summary.kind, summary.legacyExtension) : null
         // As for a single note: a loose file of the name, or an older note that is still open, would be read in its place.
         const open = readPath ? openIdentity?.(file) : null
         return readPath && !all.has(nameOf(readPath)) && !all.has(nameOf(`${relative.slice(0, -layout.FANOTE_EXTENSION.length)}.famd`)) && (!open || open === created) ? [{ path: `${logical}/${readPath}`, archive: `${logical}/${relative}` }] : []
       })
     }
   }
-  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}), ...(stale ? { stale } : {}) }
+  const notes = new Set(remembered.values())
+  const back = known.length ? [...archives].flatMap(([relative, { note, back: mark, summary }]) => ((mark && !notes.has(note)) || (CONFLICT_COPY.test(relative) && !remembered.has(placeOf(relative))) ? [`${logical}/${layout.logicalPathFor(relative, summary.kind, summary.legacyExtension)}`] : [])) : []
+  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}), ...(back.length ? { back } : {}), ...(stale ? { stale } : {}) }
 }
 
 // ── A loose file while the list of old names changes ─────────────────────────────────────────────────────────────────

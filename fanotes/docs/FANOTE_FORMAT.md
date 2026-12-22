@@ -226,9 +226,14 @@ read its contents through the format core.
       is remembered already stays as it is.
     - An archive that cannot be read (locked, empty, cut off) is a missing one: another folder can have an archive at the same place. When the
       folder would be the shared one only with such archives, nothing is sent, the memory stays and the link says `unreadable`. When enough others
-      are there, the link goes on after the 50 seconds, and the page keeps the version it has of the unreadable note (asked for at every
+      are there, the link goes on after the 50 seconds, and the page keeps the version it has of the unreadable note, if the link remembers that archive (asked for at every
       upload, because another device may have sent a newer one). An archive that was unreadable when it was remembered counts on neither side.
       A share with a person does not upload the unreadable file and does not remove it either. The tablet app stops on any damaged archive.
+    - An archive the app wrote back after its file was gone, and a conflict copy, prove nothing: the app writes open edits into whatever folder has
+      the path by then. The manifest key `writtenBack` says so (in the archive itself, so it holds after a crash or a restart) and is part of
+      the hash the folder remembers; conflict copies are also known by their name. Their text does not count against the page either.
+      The other notes decide, or that nothing new is in the folder. Once remembered, after a yes or with a renewed memory, such an archive counts like any other.
+    - What is renamed or deleted in the app in a folder whose link stands still does not change what the link remembers.
     - While the app still has the note from before a replacement open, it would read that one: a folder that has to be proven waits (`stale`).
     - An archive counts by its `created`, wherever it is in the folder; a loose file only by its path, so edits on any device do no harm. Notes
       made in one go often have the same `created`: when the app knows a second note with it (remembered, in the folder, elsewhere in the vault, or
@@ -404,6 +409,7 @@ read-only (their preview) and do not convert `.story` folders; the desktop owns 
 | `contentHash` | SHA-256 over `name NUL sha256 LF` of every entry except `preview.pdf`, in UTF-8 byte order of the names. Equal content gives an equal hash on every platform; sync uses it as the note's identity |
 | `preview` | `null` or `{ path, source, stale }`. `source` is the `contentHash` the preview was rendered from; `stale` = `source != contentHash` (derived, written for people and tools) |
 | `legacyExtension` | optional: `.markdown` when the note came from such a file (convert back) |
+| `writtenBack` | optional: 16 random hex digits, new each time. The desktop app sets it when it saves open edits although the note's file is gone, and in the conflict copies it writes. `created` stays the note's. Only the folder rule of 2.5 reads it; other versions keep it as an unknown key |
 | anything else | **unknown key: preserved verbatim on every save**. Extensions go at the top level; the nested objects of v1 are closed |
 
 Serialisation (canonical JSON, identical on both platforms):
