@@ -131,7 +131,7 @@ class AppGraph(context: Context) {
     private val appContext = context.applicationContext
     private val secrets = VaultSecrets(context)
     /** What happened in the app, on this tablet only (docs/AUDIT.md). */
-    val deviceJournal = DeviceJournal(context) { deskCache?.second?.filterKeys(DeviceJournal::secretKey)?.values.orEmpty() }
+    val deviceJournal = DeviceJournal(context) { deskCache?.second?.filterKeys { DeviceJournal.secretKey(it) }?.values.orEmpty() }
     val defaultRoot: File = File(context.filesDir, "vault").apply { mkdirs() }
 
     /** The vault's real files: what sync reads and writes. */
