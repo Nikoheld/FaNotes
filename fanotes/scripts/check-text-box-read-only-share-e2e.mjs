@@ -22,6 +22,7 @@ const TEXT = 'Kasten von Anna\n\n- [ ] Aufgabe'
 fs.writeFileSync(path.join(owner.vault, 'Tafel.famd'), serializeFamd('# Tafel\n\nText der Notiz\n', {
   ...emptyFamdPayload(at), paperStyle: 'lines', textFields: [{ id: 'tf-anna', page: 1, x: 0.2, y: 0.3, width: 0.4, fontSize: 16, text: TEXT, updatedAt: 1000, aspect: 1 }],
 }))
+fs.writeFileSync(path.join(owner.vault, 'Andere.md'), '# Andere\n')
 const apps = []
 const pages = []
 const shoot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, name) }).catch(() => undefined) }
@@ -148,6 +149,7 @@ try {
   ok('from then on nothing can be typed', !texts().some((text) => text.includes('XYZ')))
   // The owner writes on: what the reader typed last is still on the reader's device, in the note or in a copy beside it.
   await pageF.keyboard.press('Escape')
+  await pageO.locator('.file-tree__row', { hasText: 'Tafel' }).first().click()
   await pageO.locator('.cm-line', { hasText: 'Text der Notiz' }).first().click()
   await pageO.keyboard.press('End')
   await pageO.keyboard.type(' geht weiter')
@@ -160,7 +162,8 @@ try {
   await sleep(1500)
   await shoot(pageO, 'owner-changed.png')
   // Boxes travel with the file, and the file of a note open on both sides waits: both go to another note.
-  for (const page of [pageO, pageF]) await page.locator('.file-tree__row', { hasText: 'Erste Notiz' }).first().click()
+  await pageO.locator('.file-tree__row', { hasText: 'Andere' }).first().click()
+  await pageF.locator('.file-tree__row', { hasText: 'Erste Notiz' }).first().click()
   const vaultText = () => friendTexts().join('\n')
   ok('the owner\'s next change arrives', await until(async () => vaultText().includes('Neu: Kasten'), 'owner change', 120_000).then(() => true, () => false))
   await sleep(4000)
