@@ -29,6 +29,8 @@ export type SheetField = {
   color?: string
   bold?: boolean
   text: string
+  /** The pictures the box shows, by their source as written. */
+  pictures?: ReadonlyMap<string, SheetImage>
 }
 
 /** One line of the note's typed text, placed where the editor shows it. */
@@ -284,7 +286,7 @@ export const exportInkPdfDetailed = async (
   const placed: PlacedFieldText[] = sheet.fields.map((field) => {
     const padX = FIELD_PAD_X * field.fontSize + FIELD_BORDER
     const padY = FIELD_PAD_Y * field.fontSize + FIELD_BORDER
-    const laid = layoutMarkdown(field.text, Math.max(8, field.width - padX * 2), field.fontSize, measure, { bold: field.bold })
+    const laid = layoutMarkdown(field.text, Math.max(8, field.width - padX * 2), field.fontSize, measure, { bold: field.bold, pictures: field.pictures })
     return {
       field,
       laid,
@@ -293,6 +295,15 @@ export const exportInkPdfDetailed = async (
       bottom: field.top + padY * 2 + laid.height,
     }
   })
+
+  // Pictures of the sheet, and those inside a box where the box's layout left room for them.
+  const images: SheetImage[] = [
+    ...(sheet.images ?? []),
+    ...placed.flatMap((item) => item.laid.lines.flatMap((line) => {
+      const image = line.picture && item.field.pictures?.get(line.picture.source)
+      return line.picture && image ? [{ ...image, x: item.contentLeft, y: item.contentTop + line.top, width: line.picture.width, height: line.picture.height }] : []
+    })),
+  ]
 
   // Rows with ink, text or pictures: where a page cut would hurt.
   const boxes: Array<StrokeBox | null> = sheet.strokes.map((stroke) => strokeBox(stroke, sheetWidth, sheetHeight))
@@ -305,7 +316,7 @@ export const exportInkPdfDetailed = async (
   }
   for (const item of placed) extents.push({ top: item.field.top, bottom: item.bottom })
   for (const text of sheet.body ?? []) extents.push({ top: text.baseline - text.size, bottom: text.baseline + text.size * 0.35 })
-  for (const image of sheet.images ?? []) extents.push({ top: image.y, bottom: image.y + image.height })
+  for (const image of images) extents.push({ top: image.y, bottom: image.y + image.height })
   for (const extent of extents) usedBottom = Math.max(usedBottom, extent.bottom)
   usedBottom = Math.max(1, usedBottom + 16)
   const rowCount = Math.ceil(usedBottom) + 2
@@ -334,7 +345,7 @@ export const exportInkPdfDetailed = async (
   })
   for (const item of placed) addRange(item.field.top, item.bottom)
   for (const text of sheet.body ?? []) addRange(text.baseline - text.size * 0.9, text.baseline + text.size * 0.3)
-  for (const image of sheet.images ?? []) addRange(image.y, image.y + image.height)
+  for (const image of images) addRange(image.y, image.y + image.height)
   const rows = new Int32Array(rowCount)
   let running = 0
   for (let row = 0; row < rowCount; row += 1) {
@@ -359,7 +370,7 @@ export const exportInkPdfDetailed = async (
 
   // Pictures once per document.
   const embedded = new Map<SheetImage, PDFImage>()
-  for (const image of sheet.images ?? []) {
+  for (const image of images) {
     try {
       embedded.set(image, image.mime === 'image/jpeg' ? await doc.embedJpg(image.bytes) : await doc.embedPng(image.bytes))
     } catch {
@@ -388,7 +399,7 @@ export const exportInkPdfDetailed = async (
     if (options.paperBackground) surface.push(...paperOps(surface, sheet.paper.style, sheet.paper.squareMm, sheetWidth, y0, y1))
 
     // Pictures sit under the ink, like the editor's picture layer.
-    for (const image of sheet.images ?? []) {
+    for (const image of images) {
       const embeddedImage = embedded.get(image)
       if (!embeddedImage || image.y + image.height < y0 || image.y > y1) continue
       const name = surface.image(embeddedImage)

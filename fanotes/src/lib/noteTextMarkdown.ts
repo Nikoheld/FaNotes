@@ -22,7 +22,12 @@ export function remarkNoteTextDialect(this: unknown) {
   extensions.push({ disable: { null: ['codeIndented', 'htmlFlow', 'htmlText'] } })
 }
 
-const SCRIPT_TAG = /<(sub|sup)>([^<\n]+)<\/\1>/gu
+/**
+ * The inline HTML tags a note writes (toolbar: underline, highlight, sub- and superscript; also typed bold / italic / strike
+ * tags) and the element each one shows as. Other HTML stays literal text.
+ */
+const INLINE_TAGS: Record<string, string> = { sub: 'sub', sup: 'sup', u: 'u', mark: 'mark', b: 'strong', strong: 'strong', i: 'em', em: 'em', s: 'del', del: 'del' }
+const INLINE_TAG = /<(\/?)(sub|sup|u|mark|b|strong|i|em|s|del)\s*>/giu
 
 /** Cuts pieces out of a text node; each keeps its own source position (for click-to-caret). */
 const textSlicer = (node: MdText, source: string) => {
@@ -43,35 +48,60 @@ const textSlicer = (node: MdText, source: string) => {
   }
 }
 
-const splitScripts = (node: MdNodes, source: string) => {
-  if (!('children' in node)) return
-  const next: MdNodes[] = []
-  let changed = false
-  for (const child of node.children as MdNodes[]) {
-    if (child.type === 'text' && child.value.includes('<s')) {
-      const value = child.value
-      const slice = textSlicer(child, source)
-      let last = 0
-      for (const match of value.matchAll(SCRIPT_TAG)) {
-        changed = true
-        const at = match.index ?? 0
-        if (at > last) next.push(slice(last, at))
-        // An emphasis node rendered as <sub>/<sup>: HTML itself stays inert in text boxes.
-        const inner = at + (match[1]?.length ?? 0) + 2
-        next.push({ type: 'emphasis', data: { hName: match[1] }, children: [slice(inner, inner + (match[2]?.length ?? 0))] } as MdNodes)
-        last = at + match[0].length
-      }
-      if (last === 0) next.push(child)
-      else if (last < value.length) next.push(slice(last, value.length))
-      continue
+type TagPiece = { kind: 'node'; node: MdNodes } | { kind: 'open' | 'close'; tag: string; raw: MdText }
+
+/** Wraps what sits between `<u>` and `</u>` (also across other nodes: `<u>**x**</u>`); a tag without its partner stays text. */
+const wrapInlineTags = (children: MdNodes[], source: string): MdNodes[] | null => {
+  if (!children.some((child) => child.type === 'text' && child.value.includes('<'))) return null
+  const pieces: TagPiece[] = []
+  let any = false
+  for (const child of children) {
+    if (child.type !== 'text' || !child.value.includes('<')) { pieces.push({ kind: 'node', node: child }); continue }
+    const slice = textSlicer(child, source)
+    let last = 0
+    for (const match of child.value.matchAll(INLINE_TAG)) {
+      const at = match.index ?? 0
+      if (at > last) pieces.push({ kind: 'node', node: slice(last, at) })
+      pieces.push({ kind: match[1] ? 'close' : 'open', tag: (match[2] ?? '').toLowerCase(), raw: slice(at, at + match[0].length) })
+      any = true
+      last = at + match[0].length
     }
-    splitScripts(child, source)
-    next.push(child)
+    if (last === 0) pieces.push({ kind: 'node', node: child })
+    else if (last < child.value.length) pieces.push({ kind: 'node', node: slice(last, child.value.length) })
   }
-  if (changed) (node as { children: PhrasingContent[] }).children = next as PhrasingContent[]
+  if (!any) return null
+  const root: MdNodes[] = []
+  const stack: Array<{ tag: string; open: MdText; children: MdNodes[] }> = []
+  const target = () => stack[stack.length - 1]?.children ?? root
+  for (const piece of pieces) {
+    if (piece.kind === 'node') { target().push(piece.node); continue }
+    if (piece.kind === 'open') { stack.push({ tag: piece.tag, open: piece.raw, children: [] }); continue }
+    // A closing tag matches the nearest open one of its kind; tags opened inside it that never closed stay text.
+    let index = stack.length - 1
+    while (index >= 0 && stack[index]?.tag !== piece.tag) index -= 1
+    if (index < 0) { target().push(piece.raw); continue }
+    while (stack.length - 1 > index) {
+      const lost = stack.pop() as { open: MdText; children: MdNodes[] }
+      target().push(lost.open, ...lost.children)
+    }
+    const done = stack.pop() as { tag: string; children: MdNodes[] }
+    target().push({ type: 'emphasis', data: { hName: INLINE_TAGS[done.tag] }, children: done.children } as MdNodes)
+  }
+  while (stack.length) {
+    const lost = stack.pop() as { open: MdText; children: MdNodes[] }
+    target().push(lost.open, ...lost.children)
+  }
+  return root
 }
 
-/** remark plugin: `<sub>x</sub>` and `<sup>x</sup>` (what the toolbar writes) show as sub/superscript. */
+const splitScripts = (node: MdNodes, source: string) => {
+  if (!('children' in node)) return
+  for (const child of node.children as MdNodes[]) splitScripts(child, source)
+  const wrapped = wrapInlineTags(node.children as MdNodes[], source)
+  if (wrapped) (node as { children: PhrasingContent[] }).children = wrapped as PhrasingContent[]
+}
+
+/** remark plugin: `<u>`, `<mark>`, `<sub>`, `<sup>` (what the toolbar writes) and typed `<b>` / `<i>` / `<s>` show like in a note; other HTML stays inert. */
 export function remarkNoteTextScripts() {
   return (tree: MdRoot, file: { value?: unknown }) => splitScripts(tree, String(file.value ?? ''))
 }
@@ -113,7 +143,7 @@ const blankLine = (): MdNodes => ({
 /**
  * remark plugin: empty lines stay visible. Markdown folds any number of blank lines between two blocks into one
  * paragraph gap and drops the ones before the first and after the last block; in a text box each empty line the
- * owner typed shows as an empty line. One blank line stays the ordinary gap between two blocks.
+ * owner typed shows as an empty line of the same height as in the editor, so the box does not change height when it opens.
  */
 export function remarkNoteTextBlankLines() {
   return (tree: MdRoot, file: { value?: unknown }) => {
@@ -126,8 +156,8 @@ export function remarkNoteTextBlankLines() {
       const start = block.position?.start.line
       const before = index === 0 ? 1 : blocks[index - 1]?.position?.end.line
       if (start !== undefined && before !== undefined) {
-        // Between two blocks the first blank line is the paragraph gap itself.
-        const blank = index === 0 ? start - 1 : Math.max(0, start - before - 2)
+        // Every blank line is one empty line, like in the editor (no margin between blocks: the gap is the blank line itself).
+        const blank = index === 0 ? start - 1 : Math.max(0, start - before - 1)
         for (let n = 0; n < blank; n += 1) next.push(blankLine())
       }
       next.push(block)

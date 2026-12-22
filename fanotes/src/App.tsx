@@ -103,6 +103,8 @@ import { toolbarProfilesAvailable, useToolbarProfiles } from './lib/toolbar/stor
 import { FormattingToolbar } from './components/FormattingToolbar'
 import { NoteLinkLayer } from './components/NoteLinkLayer'
 import { NoteTextFieldLayer, NoteTextFieldToolbar } from './components/NoteTextFieldLayer'
+import { flushNoteTextFieldEditors, focusedNoteTextFieldEditor } from './lib/noteTextFieldEditors'
+import { pointBesideTextBox, textBoxOfEvent } from './lib/pictureBesideBox'
 import { StudyAnnotationLayer } from './components/StudyAnnotationLayer'
 import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
@@ -285,6 +287,7 @@ import { pdfFormFieldAt, pdfFormStep, type PdfFormHit } from './lib/pdfForm/sess
 import {
   diffNoteTextFields,
   mergeNoteTextFields,
+  noteTextFieldsKnown,
   noteTextFieldsEqual,
   persistableNoteTextFields,
 } from '../electron/noteTextFieldMerge.mjs'
@@ -2000,6 +2003,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const fromRescue = rescue ? parseNoteTextFields(mergeNoteTextFields(rescue.base, rescue.fields, loadedFields)) : null
         const rescuedSomething = fromRescue !== null && !noteTextFieldsEqual(fromRescue, loadedFields)
         if (rescue && !rescuedSomething) clearNoteTextFieldRescue(path)
+        if (rescue && fromRescue) textFieldBasesRef.current.set(path, noteTextFieldsKnown(rescue.base, fromRescue, loadedFields))
         const rescued = rescuedSomething ? fromRescue : loadedFields
         const local = noteTextFieldsRef.current
         if (local.length || rescuedSomething) {
@@ -4530,7 +4534,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Wechsle zur Tastatur, um das Datum in den Text zu setzen.', 'info')
       return
     }
-    const editor = commandEditor()
+    const editor = focusedNoteTextFieldEditor() ?? commandEditor()
     const stamp = formatNoteStamp(settingsRef.current.dateFormat || 'YYYY-MM-DD', new Date(), withTime)
     const text = editor?.getText()
     const selection = editor?.getSelection()
@@ -4573,7 +4577,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
       return
     }
-    if (!commandEditor()?.toggleTasks()) toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
+    if (!(focusedNoteTextFieldEditor() ?? commandEditor())?.toggleTasks()) toast('Wechsle zur Tastatur, um Text einzufügen.', 'info')
   }, [toast])
 
   /**
@@ -4735,6 +4739,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (textFieldSavePathRef.current !== path) return
     const live = noteTextFieldsRef.current
     const merged = parseNoteTextFields(mergeNoteTextFields(known, live, stored))
+    textFieldBasesRef.current.set(path, noteTextFieldsKnown(known, merged, stored))
     if (noteTextFieldsEqual(merged, live)) return
     noteTextFieldsRef.current = merged
     setNoteTextFields(merged)
@@ -4749,6 +4754,8 @@ export default function App({ startupBootstrap }: AppProps) {
    */
   /** `closing`: the page is going away, so the save must not wait behind a queued re-read. */
   const flushNoteTextFields = useCallback((closing = false): Promise<boolean> => {
+    // The box being edited holds keys the app has not seen yet (its editor reports a moment after typing).
+    flushNoteTextFieldEditors()
     if (textFieldTimerRef.current !== null) {
       window.clearTimeout(textFieldTimerRef.current)
       textFieldTimerRef.current = null
@@ -7440,6 +7447,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!isWeb) return
     // Keeps a synchronous copy of unsaved boxes; the async save may not outlive the page.
     const rescueBoxes = () => {
+      flushNoteTextFieldEditors()
       const path = textFieldSavePathRef.current
       const unsaved = textFieldDirtyRef.current || textFieldTimerRef.current !== null || textFieldQueueRef.current.writes() > 0
       if (path && unsaved) writeNoteTextFieldRescue(path, noteTextFieldsRef.current, textFieldBasesRef.current.get(path) ?? [])
@@ -8107,7 +8115,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * Where a new picture lands on the sheet: centred on the drop point, or on the middle of what the reader sees.
    * Undefined when no sheet is open or the picture's size cannot be read; it then stays a full-width block.
    */
-  const placeNewSheetImage = useCallback(async (file: Blob, at?: { x: number; y: number }) => {
+  const placeNewSheetImage = useCallback(async (file: Blob, at?: { x: number; y: number }, besideBox?: string) => {
     const paper = unifiedPaperRef.current
     if (!paper) return null
     const natural = await createImageBitmap(file, { imageOrientation: 'from-image' }).then((bitmap) => {
@@ -8131,10 +8139,14 @@ export default function App({ startupBootstrap }: AppProps) {
         if (candidate && candidate.x >= shown.left && candidate.x <= shown.right && candidate.y >= shown.top && candidate.y <= shown.bottom) point = candidate
       }
       const frame = measurePaperFrame(paper)
-      return newPdfImagePlacement(pdfPageRects(paper), shown, natural, frame.zoom, point)
+      const rects = pdfPageRects(paper)
+      if (besideBox) point = pointBesideTextBox(paper, besideBox, (centre) => newPdfImagePlacement(rects, shown, natural, frame.zoom, centre), rects) ?? point
+      return newPdfImagePlacement(rects, shown, natural, frame.zoom, point)
     }
     const frame = measurePaperFrame(paper)
     const layoutPaperPx = frame.unit / Math.max(0.01, frame.zoom)
+    // Pasted while a text box is edited: next to that box.
+    if (besideBox) at = pointBesideTextBox(paper, besideBox, (centre) => placementAround({ x: (centre.x - frame.left) / frame.unit, y: (centre.y - frame.top) / frame.unit }, natural, layoutPaperPx)) ?? at
     if (at) {
       return placementAround({ x: (at.x - frame.left) / frame.unit, y: (at.y - frame.top) / frame.unit }, natural, layoutPaperPx)
     }
@@ -8173,7 +8185,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return { placement: clampSheetPlacement({ width, x: (1 - width) / 2, y: top }), aspect: size.aspect }
   }, [])
 
-  const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }) => {
+  const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }, besideBox?: string) => {
     // A picture is stored in the note format; for a file outside the vault the person decides first.
     if (!await ensureNoteFormatRef.current('picture')) return
     if (!window.fanotes.importWorksheetFromData) {
@@ -8182,7 +8194,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const picture = await preparePicture(file)
     let document = await window.fanotes.importWorksheetFromData(picture)
-    const placed = document.kind === 'image' ? await placeNewSheetImage(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), at) : null
+    const placed = document.kind === 'image' ? await placeNewSheetImage(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), at, besideBox) : null
     if (placed) {
       document = await window.fanotes.saveWorksheet({ ...document, placement: placed.placement, aspect: placed.aspect })
       markFreshSheetImage(document.id)
@@ -8952,7 +8964,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'search', label: 'Im Vault suchen', shortcut: 'Ctrl ⇧ F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
     { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Ctrl D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
     { id: 'note-link', label: 'Verlinkung setzen', detail: 'Irgendwo auf der Seite eine neue Notiz verlinken', group: 'Werkzeuge', keywords: 'verlinkung link notiz pdf symbol text', icon: <Link2 size={15} />, run: startNoteLinkPlacement },
-    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <Type size={15} />, run: startTextFieldPlacement },
+    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt ⇧ T', run: startTextFieldPlacement },
     { id: 'subject-book', label: bookOpen ? 'Buch ausblenden' : 'Buch einblenden', detail: currentBook ? 'PDF-Buch des Fachs neben der Notiz' : 'Zuerst über das Fachmenü ein Buch hinzufügen', group: 'Werkzeuge', keywords: 'buch pdf fach links rechts oben unten auspoppen', icon: <BookOpen size={15} />, run: () => {
       if (!currentBook) {
         const subject = activePath ? parentPath(activePath) : ''
@@ -9611,6 +9623,13 @@ export default function App({ startupBootstrap }: AppProps) {
         insertStamp(false)
         return
       }
+      if (event.altKey && event.shiftKey && !mod && event.code === 'KeyT') {
+        const target = event.target as HTMLElement | null
+        if (target?.closest('input, textarea, select')) return
+        event.preventDefault()
+        startTextFieldPlacement()
+        return
+      }
       if (event.altKey && event.shiftKey && !mod && event.code === 'KeyD') {
         const target = event.target as HTMLElement | null
         if (target?.closest('input, textarea, select')) return
@@ -9661,7 +9680,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -9669,7 +9688,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!file) return
       event.preventDefault()
       event.stopPropagation()
-      void importImageBytes(file, at).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
+      // Read now: the box may be left while the picture is read.
+      const besideBox = at ? undefined : textBoxOfEvent(event)
+      void importImageBytes(file, at, besideBox).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
     }
     // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
     const takePdf = (data: DataTransfer | null, event: Event, at?: { x: number; y: number }) => {
@@ -10327,7 +10348,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 const closeMenu = () => setEditorMenuOpen(false)
                 const actions: Record<string, ToolbarAction | null> = {
                   linkPlace: { icon: Link2, title: 'Verlinkung setzen', short: 'Verlinkung', hint: 'Einen Bereich mit einer anderen Notiz verbinden', pressed: noteLinkPlacing, disabled: !activeTab, onClick: startNoteLinkPlacement },
-                  textField: { icon: Type, title: 'Textfeld einfügen', short: 'Textfeld', hint: 'Ein Textfeld auf die Seite setzen', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
+                  textField: { icon: TextCursorInput, title: textFieldPlacing ? 'Textfeld einfügen beenden (Esc)' : 'Textfeld einfügen (Alt+Umschalt+T)', aria: 'Textfeld einfügen', short: 'Textfeld', hint: 'Klicken zum Setzen, Ziehen für die Breite', kbd: '⌥⇧T', className: 'tool-text-field', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
                   importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
                   ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
                   fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
@@ -10642,7 +10663,9 @@ export default function App({ startupBootstrap }: AppProps) {
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
                     noteKey={activeTab.path}
+                    foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)}
                     focusId={textFieldFocusId}
+                    settings={settings}
                     onPlace={placeTextFieldAt}
                     onText={changeTextFieldText}
                     onGeometry={changeTextFieldGeometry}

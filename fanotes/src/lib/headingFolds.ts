@@ -83,6 +83,29 @@ export const headingFoldScope = (vaultPath: string | null | undefined): string =
 /** Storage key of a note: vault scope plus note path. */
 export const headingFoldKey = (scope: string, path: string) => `${scope}|${path}`
 
+/** Storage key of one text box of a note. A line break cannot be in a path, so it separates the two. */
+export const boxHeadingFoldKey = (noteKey: string, boxId: string) => `${noteKey}\n${boxId}`
+const notePathOf = (path: string) => path.split('\n', 1)[0] as string
+
+/** 1-based line ranges the folded headings of `text` hide: the rest of the section up to its last line with text, like the editor's fold. */
+export const foldedLineRanges = (text: string, keys: readonly string[]): Array<{ heading: number; from: number; to: number }> => {
+  if (!keys.length) return []
+  const lines = text.split('\n')
+  const headings = listHeadings(text)
+  return headings.flatMap((heading, index) => {
+    if (!keys.includes(heading.key)) return []
+    let to = (headings.slice(index + 1).find((next) => next.level <= heading.level)?.line ?? lines.length + 1) - 1
+    while (to > heading.line && !(lines[to - 1] as string).trim()) to -= 1
+    return to > heading.line ? [{ heading: heading.line, from: heading.line + 1, to }] : []
+  })
+}
+
+/** `text` without the lines its folded headings hide (an export shows what the sheet shows). */
+export const textWithoutFolds = (text: string, keys: readonly string[]): string => {
+  const ranges = foldedLineRanges(text, keys)
+  return ranges.length ? text.split('\n').filter((_line, index) => !ranges.some((range) => index + 1 >= range.from && index + 1 <= range.to)).join('\n') : text
+}
+
 export const recallHeadingFolds = (path: string, storage?: StorageLike | null): string[] => loadHeadingFolds(storage)[path]?.keys ?? []
 
 /** An empty list forgets the note. */
@@ -94,7 +117,7 @@ export const rememberHeadingFolds = (path: string, keys: readonly string[], stor
   return saveHeadingFolds(store, storage)
 }
 
-const underPath = (candidate: string, path: string) => candidate === path || candidate.startsWith(`${path}/`)
+const underPath = (candidate: string, path: string) => candidate === path || candidate.startsWith(`${path}/`) || candidate.startsWith(`${path}\n`)
 
 /** A renamed or moved note (or folder) keeps its folds; `to === null` (trashed) drops them. */
 export const remapHeadingFolds = (scope: string, from: string, to: string | null, storage?: StorageLike | null) => {
@@ -117,7 +140,7 @@ export const pruneHeadingFolds = (scope: string, existingPaths: ReadonlySet<stri
   const store = loadHeadingFolds(storage)
   let changed = false
   for (const key of Object.keys(store)) {
-    if (key.startsWith(`${scope}|`) && !existingPaths.has(key.slice(scope.length + 1))) { delete store[key]; changed = true }
+    if (key.startsWith(`${scope}|`) && !existingPaths.has(notePathOf(key.slice(scope.length + 1)))) { delete store[key]; changed = true }
   }
   return changed ? saveHeadingFolds(store, storage) : false
 }

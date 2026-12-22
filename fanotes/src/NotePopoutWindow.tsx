@@ -393,6 +393,8 @@ export default function NotePopoutWindow() {
                   sidePages={pdf ? false : undefined}
                   inkPage={!pdf && Boolean(layers.ink)}
                   noteKey={path}
+                  settings={settings}
+                  readOnly
                   onPlace={nothing}
                   onText={nothing}
                   onGeometry={nothing}
