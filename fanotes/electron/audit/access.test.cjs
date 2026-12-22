@@ -387,11 +387,11 @@ test('a profile that is gone for a while is looked at every second, and a new fo
   await until(() => watches === 2, 'the new folder is watched', 3000)
 })
 
-test('a folder whose watching fails again and again is tried once a second, not more', { timeout: 20_000 }, async (context) => {
-  await Promise.all([['at once', () => { throw new Error('ENOSPC') }], ['a moment later', () => { const own = new (require('node:events'))(); own.close = () => {}; setImmediate(() => own.emit('error', new Error('EPERM'))); return own }]].map(async ([label, fail]) => {
+test('a folder whose watching fails or ends again and again is watched anew once a second, not more', { timeout: 20_000 }, async (context) => {
+  await Promise.all([['at once', () => { throw new Error('ENOSPC') }], ['a moment later', () => { const own = new (require('node:events'))(); own.close = () => {}; setImmediate(() => own.emit('error', new Error('EPERM'))); return own }], ['its own name each time', (folder, tell) => { setImmediate(() => tell('rename', path.basename(folder))); return { close() {}, on() {} } }]].map(async ([label, fail]) => {
     const area = setup(context)
     let tries = 0
-    const { host } = appOf(context, area, { watch: () => { tries += 1; return fail() } })
+    const { host } = appOf(context, area, { watch: (folder, _options, tell) => { tries += 1; return fail(folder, tell) } })
     host.open()
     await sleep(3300)
     assert.ok(tries >= 3 && tries <= 5, `${label}: ${tries}`)

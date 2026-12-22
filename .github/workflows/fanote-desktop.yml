@@ -20,6 +20,7 @@ on:
       - 'fanotes/electron/preload.cjs'
       - 'fanotes/electron/local-mcp-*.cjs'
       - 'fanotes/scripts/check-fanote-*.mjs'
+      - 'fanotes/scripts/check-audit-sync.mjs'
       - 'fanotes/scripts/lib/old-format-vault.mjs'
       - 'fanotes/electron/exclusive-publish.cjs'
       - 'fanotes/scripts/build-fanote-icon.mjs'
@@ -72,6 +73,8 @@ jobs:
         run: node scripts/check-fanote-import-two-devices.mjs
       - name: Sync engine (.fanote as one note, capability header, server limit, 426)
         run: node scripts/check-fanote-sync.mjs
+      - name: Comparison with the server for the audit tools (finds every difference, changes nothing)
+        run: node scripts/check-audit-sync.mjs
       - name: Sync pulls an archive after the working copies were packed
         run: node scripts/check-sync-session-pack.mjs
       - name: Sync with real working copies (ink drawn while another device edits)
