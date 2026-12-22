@@ -7811,17 +7811,28 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!boxReveal || boxReveal.path !== activePath) return
     let frame = 0
     const until = Date.now() + 8000
+    let settled = 0
+    const done = () => setBoxReveal(null)
     const look = () => {
       const box = document.querySelector(`[data-note-text-field="${CSS.escape(boxReveal.id)}"]`)?.closest<HTMLElement>('.note-text-field')
       const shown = box && getComputedStyle(box).opacity !== '0'
-      if (shown) box.scrollIntoView({ block: 'center', inline: 'nearest' })
+      // A note that just opened still scrolls to its own place, and its lines are still measured: the box is kept in view until that is over.
+      if (shown) {
+        const { top, bottom } = box.getBoundingClientRect()
+        if (!settled || top > window.innerHeight - 40 || bottom < 100) box.scrollIntoView({ block: 'center', inline: 'nearest' })
+        settled ||= Date.now() + 1500
+      }
       // Not there in time (deleted meanwhile): given up, so a later visit of the note does not jump.
-      if (shown || Date.now() >= until) setBoxReveal(null)
+      if (Date.now() >= (settled || until)) done()
       else frame = window.requestAnimationFrame(look)
     }
     frame = window.requestAnimationFrame(look)
+    // Whoever scrolls, clicks or types from now on decides where the note stands.
+    const inputs = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const
+    for (const input of inputs) window.addEventListener(input, done, { capture: true, passive: true })
     return () => {
       window.cancelAnimationFrame(frame)
+      for (const input of inputs) window.removeEventListener(input, done, { capture: true })
       // The note was left before that: a later visit does not jump either.
       setBoxReveal((current) => (current === boxReveal ? null : current))
     }

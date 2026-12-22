@@ -108,7 +108,11 @@ try {
   await first.page.mouse.move(from.x + 250, from.y + 150, { steps: 8 })
   await first.page.mouse.up()
   await first.page.locator('.ai-front-ask input').fill('Was steht hier?', { timeout: 20_000 })
-  await first.page.keyboard.press('Enter')
+  // Enter counts only once the app knows the models of the provider.
+  for (let tries = 0; tries < 40 && !(await first.page.locator('.ai-actions-card').count()); tries += 1) {
+    if (await first.page.locator('.ai-front-ask input').count()) await first.page.locator('.ai-front-ask input').press('Enter', { timeout: 2_000 }).catch(() => undefined)
+    await sleep(500)
+  }
   await first.page.locator('.ai-actions-answer', { hasText: 'Antwort der AI' }).waitFor({ timeout: 30_000 })
   await first.page.locator('.ai-actions-card footer button', { hasText: /einfügen/iu }).first().click()
   const told = await until(async () => /Textfeld eingefügt|nur lesen|passt nicht/u.exec(await said(first.page)), 'an answer of the app', 8_000).then((match) => match[0], () => 'nothing')

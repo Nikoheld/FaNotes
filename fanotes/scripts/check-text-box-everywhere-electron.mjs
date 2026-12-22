@@ -26,8 +26,9 @@ const app = await startTextBoxApp({
         box('unten', 0.55, 1.9, 0.4, 'Das **Zauberwort** heisst Drehimpuls.'),
       ],
     },
-    // For a search hit whose note does not open at first. The app opens a long note at its end, so a box at the top shows a jump.
-    Sprung: { body: `# Sprung\n\n${long}\n`, boxes: [box('sprung', 0.55, 0.1, 0.4, 'Ganz oben steht Sprungziel.')] },
+    // Boxes that are neither on screen at the top of the note nor where a long note first opens (further down).
+    Oben: { body: `# Oben\n\n${long}\n`, boxes: [box('hoch', 0.55, 0.42, 0.4, 'Hier oben steht Hochsprung.')] },
+    Sprung: { body: `# Sprung\n\n${long}\n`, boxes: [box('sprung', 0.55, 0.42, 0.4, 'Weiter oben steht Sprungziel.')] },
     // No line of text at all: only boxes, one of them with a picture of the vault.
     Kasten: { body: '', boxes: [box('nur', 0.1, 0.2, 0.5, 'Nur im Kasten\n\n![Punkt](punkt.png)'), box('tief', 0.1, 1.2, 0.5, 'Weit unten')] },
   },
@@ -113,6 +114,40 @@ try {
     await page.keyboard.press('Escape')
   })
 
+  /** Records in every frame from now on whether the box is on screen, and how far the note is scrolled. */
+  const record = (id) => page.evaluate((key) => {
+    const frames = []
+    window.fanotesCheckFrames = frames
+    const look = () => {
+      const node = document.querySelector(`[data-note-text-field="${key}"]`)?.closest('.note-text-field')
+      if (node) { const place = node.getBoundingClientRect(); frames.push([place.top < innerHeight - 20 && place.bottom > 100 && getComputedStyle(node).opacity !== '0', Math.round(node.closest('.unified-note-view')?.scrollTop ?? -1)]) }
+      if (window.fanotesCheckFrames === frames) requestAnimationFrame(look)
+    }
+    look()
+  }, id)
+  const recorded = () => page.evaluate(() => { const frames = window.fanotesCheckFrames; window.fanotesCheckFrames = null; return frames })
+  const course = (frames) => frames.filter((frame, index) => !index || frame.join() !== frames[index - 1].join()).slice(0, 25).join(' ')
+
+  await part('a hit in a note that was not open yet', async () => {
+    await page.keyboard.press('Control+Shift+F')
+    await page.locator('.search-panel input').fill('Hochsprung')
+    const hit = page.locator('.search-results button', { hasText: 'Oben' }).first()
+    await hit.waitFor({ timeout: 15_000 })
+    await record('tf-hoch')
+    await hit.click()
+    await page.locator('[data-note-text-field="tf-hoch"]').first().waitFor({ state: 'attached', timeout: 30_000 })
+    await sleep(3000)
+    const frames = await recorded()
+    check('a hit further up in a note that was not open yet is on screen, and stays there', frames.length > 20 && frames.slice(-20).every(([seen]) => seen), course(frames))
+    await shot('hit-first-open.png')
+    // Whoever scrolls away is not pulled back.
+    await page.mouse.move(800, 500)
+    await page.mouse.wheel(0, 1500)
+    await sleep(700)
+    check('and the note can be scrolled away from it', !(await page.locator('.note-text-field:has([data-note-text-field="tf-hoch"])').first().evaluate((node) => { const place = node.getBoundingClientRect(); return place.top < innerHeight - 20 && place.bottom > 100 })))
+    await page.keyboard.press('Escape')
+  })
+
   await part('a search hit whose note does not open', async () => {
     if (!canLock) { console.log('skipped: a file nobody may read (root or Windows)'); return }
     const file = path.join(app.vault, 'Sprung.famd')
@@ -126,15 +161,13 @@ try {
     check('the note of the hit cannot be opened', !(await page.locator('[data-note-text-field="tf-sprung"]').count()))
     fs.chmodSync(file, 0o600)
     await page.keyboard.press('Escape')
+    await record('tf-sprung')
     await page.locator('.file-tree__entry-button[data-path="Sprung.famd"]').first().click()
     await page.locator('[data-note-text-field="tf-sprung"]').first().waitFor({ state: 'attached', timeout: 30_000 })
-    let jumped = false
-    for (let tries = 0; tries < 30 && !jumped; tries += 1) {
-      jumped = await page.locator('.note-text-field:has([data-note-text-field="tf-sprung"])').first().evaluate((node) => { const place = node.getBoundingClientRect(); return place.top < innerHeight && place.bottom > 80 && getComputedStyle(node).opacity !== '0' })
-      await sleep(100)
-    }
+    await sleep(3000)
+    const frames = await recorded()
     await shot('hit-not-opened.png')
-    check('opened from the list later, it does not jump to the box', !jumped)
+    check('opened from the list later, it does not jump to the box', frames.length > 20 && !frames.some(([seen]) => seen), course(frames))
   })
 
   const pdfText = async (file) => {
