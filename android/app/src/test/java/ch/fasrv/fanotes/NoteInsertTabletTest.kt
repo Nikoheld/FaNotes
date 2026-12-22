@@ -307,13 +307,17 @@ class NoteInsertTabletTest {
 
     private val ownMarks = ""","noteLinks":[{"id":"nl-own","sourcePath":"Ziel.md","targetPath":"Quelle.md","page":1,"x":0.5,"y":0.5,"style":"symbol","label":"Quelle"}],"annotations":[{"id":"an-own","kind":"stamp","page":1,"x":0.6,"y":0.6,"stamp":"event","size":24}]"""
 
+    private fun addToSidecar(path: String, fields: String) {
+        val text = file("$path.famd").readText()
+        val json = text.substringAfter("<!-- fanotes-famd").substringAfter(" -->\n").dropLast(1) + fields + "}"
+        put("$path.famd", text.substringBefore("<!-- fanotes-famd") + "<!-- fanotes-famd:v1 chars=${json.length} -->\n$json")
+    }
+
     private fun marked(): FaNotesViewModel {
         note("Ziel", "# Ziel\n\nEigenes\n\n<!-- fanotes-ink:ziel-ink -->\n", 0.5, "Eigenes Feld")
         note("Quelle", "# Quelle\n\nText\n\n<!-- fanotes-ink:quelle-ink -->\n", 0.1, "Fremdes Feld")
-        put("Ziel.famd", file("Ziel.famd").readText().let { text ->
-            val json = text.substringAfter(" -->\n").dropLast(1) + ownMarks + "}"
-            text.substringBefore("<!-- fanotes-famd") + "<!-- fanotes-famd:v1 chars=${json.length} -->\n$json"
-        })
+        addToSidecar("Ziel", ownMarks)
+        addToSidecar("Quelle", ""","annotations":[{"id":"an-src","kind":"stamp","page":1,"x":0.3,"y":0.3,"stamp":"event","size":24}]""")
         val model = opened("Ziel.md")
         settle("marks") { model.studyAnnotations.value.size == 1 && model.noteLinks.value.size == 1 }
         return model
@@ -377,9 +381,10 @@ class NoteInsertTabletTest {
         for (step in listOf("inserted", "undone", "redone")) {
             if (step == "undone") model.undo()
             if (step == "redone") model.redo()
+            settle("marks $step") { model.studyAnnotations.value == ch.fasrv.fanotes.study.readStudyAnnotations(model.open.value!!.payload) }
             val now = model.studyAnnotations.value
+            assertEquals(step, if (step == "undone") 2 else 3, now.size)
             model.undoStudy()
-            model.redoStudy()
             assertEquals(step, now, model.studyAnnotations.value)
         }
         // Steps made on the new sheet work as ever.
