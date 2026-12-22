@@ -9,7 +9,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { test } = require('node:test')
-const { DAY, archive, buildAll, famdText, inkDoc, keep, pdfBytes, space, syncState, writeJournal } = require('../../scripts/lib/audit-fixture.cjs')
+const { DAY, SECRETS, archive, buildAll, famdText, inkDoc, keep, pdfBytes, space, syncState, writeJournal } = require('../../scripts/lib/audit-fixture.cjs')
 const { standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { createReader } = require('./reader.cjs')
 const { readEnds, readText, rootOf } = require('./readonly.cjs')
@@ -18,7 +18,7 @@ const { TOOLS } = require('./tools.cjs')
 const { linksIn } = require('./readers/vault.cjs')
 
 const NOTE = 'Mathe/Algebra.fanote'
-const argsFor = { audit: { depth: 'full' }, note_info: { note: NOTE }, note_content: { note: NOTE }, vault_search: { query: 'a', names: true }, log_follow: { wait: 0 }, performance_trace: { seconds: 5 } }
+const argsFor = { audit: { depth: 'full' }, note_info: { note: NOTE }, note_content: { note: NOTE }, vault_search: { query: 'a', names: true }, log_follow: { wait: 0 }, performance_trace: { seconds: 5 }, render_note: { note: `Mathe/Algebra (Konflikt ${SECRETS.deviceName} 2026-12-01 10-00).fanote`, text: true } }
 
 const walk = (root) => fs.readdirSync(root, { withFileTypes: true }).flatMap((item) => { const target = path.join(root, item.name); return item.isDirectory() ? [target, ...walk(target)] : [target] })
 /** The times first: reading the bytes for the hash would move them. */
@@ -249,7 +249,8 @@ test('files made to hold it up end in time', { timeout: 90_000 }, async (context
   const runner = createRunner({ userData: area.profile, budgetMs: 25_000 })
   const calls = {}
   try {
-    for (const { name } of TOOLS) {
+    // None of these notes has stored pages.
+    for (const { name } of TOOLS.filter((tool) => tool.name !== 'render_note')) {
       const list = name === 'note_content' ? ['Geheimes.md', 'Schrägstriche.md', 'Zitate.md', 'Gleich.md', 'Base.md', 'Eine Zeile.md'].map((note) => ({ note })) : name === 'note_info' ? [{ note: 'Voll.fanote', names: true }, { note: 'Tief.famd' }] : name === 'vault_search' ? [{ query: 'nicht da', names: true }] : ['sync_files'].includes(name) ? [] : [name === 'audit' ? { depth: 'full' } : name === 'log_follow' ? { wait: 0 } : {}]
       for (const args of list) {
         const from = performance.now()

@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const { createHash } = require('node:crypto')
-const { createRedactor, isSecretKey } = require('./redact.cjs')
+const { createRedactor, hasSecret, isSecretKey } = require('./redact.cjs')
 const { createPseudonyms } = require('./pseudonyms.cjs')
 
 const pseudonyms = createPseudonyms(Buffer.alloc(32, 7))
@@ -187,6 +187,14 @@ test('a very long text is cut without leaving half a secret', () => {
       assert.ok(out.length <= 1_000_000 && !/Schr|Kiste|4711/u.test(out), out.slice(-60))
     }
   }
+})
+
+test('hasSecret: looks at all of a long text, and at every seam', () => {
+  const clean = createRedactor({ secrets: () => [] }).text
+  for (const before of [0, 899_990, 949_990, 1_100_000, 1_849_995]) assert.equal(hasSecret(clean, `${'wort '.repeat(before / 5)}\nPasswort: Sommer-2026-Haus\n${'ende '.repeat(20_000)}`), true, String(before))
+  assert.equal(hasSecret(clean, 'wort '.repeat(400_000)), false)
+  // What is blanked already is not counted again.
+  assert.equal(hasSecret(clean, clean('Passwort: Sommer-2026-Haus')), false)
 })
 
 const shareSecrets = (count) => Array.from({ length: count * 2 }, (_, index) => createHash('sha256').update(`share ${index}`).digest('base64url'))

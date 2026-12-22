@@ -13,7 +13,7 @@ const { createAccessHost } = require('./access-host.cjs')
 const { runCli } = require('./fanotes-audit.cjs')
 const { createAccessLog } = require('./access-log.cjs')
 const { createNames, sealOf } = require('./core.cjs')
-const { ID, clearKept, keptFolder, keptOf, listKept, saveKept, tidyKept, writeKept } = require('./kept.cjs')
+const { ID, clearKept, endKept, fileName, keptFolder, keptOf, listKept, saveKept, tidyKept, writeKept } = require('./kept.cjs')
 const { ownVersion } = require('./permission.cjs')
 const { removeKey } = require('./pseudonyms.cjs')
 const { createReader } = require('./reader.cjs')
@@ -72,9 +72,10 @@ test('the store: names, bounds, and nobody else reads it', { timeout: 10_000 }, 
   for (const file of [rest, path.join(keptFolder(profile), 'eigenes.txt')]) { fs.writeFileSync(file, 'x'); fs.utimesSync(file, new Date(now - DAY), new Date(now - DAY)) }
   tidyKept(profile, { now: now + 91 * DAY })
   tidyKept(profile, { now: now + 98 * DAY })
+  tidyKept(profile, { now: now + 98 * DAY })
   assert.deepEqual(fs.readdirSync(keptFolder(profile)), ['eigenes.txt'])
   saveKept(profile, { kind: 'report', text: 'x' })
-  fs.writeFileSync(rest, 'x')
+  for (const file of [rest, path.join(keptFolder(profile), 'past.json.0a1b2c3d.tmp'), path.join(keptFolder(profile), 'past.json.tmp'), path.join(keptFolder(profile), 'past.json')]) fs.writeFileSync(file, 'x')
   assert.equal(clearKept(profile), true)
   assert.deepEqual(fs.readdirSync(keptFolder(profile)), ['eigenes.txt'])
 })
@@ -86,11 +87,10 @@ test('a wrong clock at a start deletes nothing, and the time counts all the same
   for (const kind of ['snapshot', 'report']) saveKept(profile, { kind, text: 'x\n' }, { now })
   // A hundred days ahead, also twice in that hour, then right again.
   for (const at of [now + 100 * DAY, now + 100 * DAY + 3_600_000, now + DAY, now + 8 * DAY, now + 120 * DAY, now + 9 * DAY]) { tidyKept(profile, { now: at }); assert.equal(left(), 2, new Date(at).toISOString()) }
-  // What was noted with the wrong clock does not count later.
-  tidyKept(profile, { now: now + 91 * DAY }); tidyKept(profile, { now: now + 97 * DAY })
+  // Seen a week before its end, it goes on the day; what was noted with the wrong clock does not count.
+  tidyKept(profile, { now: now + 84 * DAY }); tidyKept(profile, { now: now + 89.9 * DAY })
   assert.equal(left(), 2)
-  // Somebody who starts it once a month.
-  tidyKept(profile, { now: now + 130 * DAY })
+  tidyKept(profile, { now: now + 91.1 * DAY }); assert.equal(left(), 0); tidyKept(profile, { now: now + 92 * DAY })
   assert.deepEqual(fs.readdirSync(keptFolder(profile)), [])
   // Anything in that file is no reason to delete.
   const id = saveKept(profile, { kind: 'report', text: 'x\n' }, { now })
@@ -106,11 +106,72 @@ test('a file is listed only once its call is written down, and the oldest go aft
   const answer = await say(area, ['report-export'], { log: () => { seen ??= [ids(), fs.readdirSync(keptFolder(area.profile)).length] } })
   assert.deepEqual(seen, [old, 11])
   assert.deepEqual(ids(), [answer.data.file, ...old.slice(0, 9)])
+  // It cannot get its name: an error, and still one line for the call.
+  const calls = async () => (await createAccessLog({ userData: area.profile }).shown()).reduce((sum, entry) => sum + (entry.k === 'call' ? entry.n : 0), 0)
+  const before = await calls()
+  const stuck = await say(area, ['report-export'], { files: (file) => ({ ...writeKept(area.profile, file), keep: () => { throw new Error('busy') } }) })
+  assert.deepEqual([stuck.error.code, await calls() - before], ['failed', 1])
   // Killed between the two: nobody lists it, and it goes at the next look.
   const { id } = writeKept(area.profile, { kind: 'report', text: 'x\n' })
   assert.equal(ids().includes(id), false)
   tidyKept(area.profile, { now: Date.now() + 120_000 })
   assert.deepEqual(fs.readdirSync(keptFolder(area.profile)).filter((name) => name.endsWith('.tmp')), [])
+})
+
+test('pictures and pages have a room of their own', { timeout: 10_000 }, (context) => {
+  const { profile } = space(context)
+  const limits = { each: 3, fileBytes: 100, totalBytes: 200, days: 90 }
+  const now = Date.now()
+  saveKept(profile, { kind: 'snapshot', text: 'x'.repeat(90) }, { now: now - DAY, limits })
+  for (let index = 0; index < 5; index += 1) saveKept(profile, { kind: index % 2 ? 'picture' : 'preview', names: true, bytes: Buffer.alloc(90) }, { now: now + index * 1000, limits })
+  assert.deepEqual(listKept(profile).map((item) => item.kind), ['preview', 'picture', 'snapshot'])
+  assert.throws(() => saveKept(profile, { kind: 'picture', bytes: Buffer.alloc(101) }, { limits }), { code: 'too-large' })
+  assert.equal(endKept(profile), true)
+  assert.deepEqual(listKept(profile).map((item) => item.kind), ['snapshot'])
+})
+
+test('the access ends while a picture is written: no answer, and no file', { timeout: 30_000 }, async (context) => {
+  const area = await small(context)
+  area.put('N.fanote', await archive({ text: '# N\n', preview: 'current' }))
+  const argv = ['render-note', '--note=N.fanote', '--text']
+  for (const when of ['write', 'keep']) {
+    const session = switchOn(area)
+    const end = () => { endSession(area.profile, session, 'stopped-by-owner', Date.now()); endKept(area.profile) }
+    const files = (file) => {
+      const left = writeKept(area.profile, file)
+      if (when === 'write') { end(); return left }
+      return { ...left, keep: () => { end(); fs.writeFileSync(path.join(keptFolder(area.profile), fileName(left.id)), file.bytes) } }
+    }
+    assert.equal((await say(area, argv, { files })).error.code, 'stopped-by-owner', when)
+    assert.deepEqual(fs.readdirSync(keptFolder(area.profile)), [], when)
+  }
+})
+
+test('the pages of a note: only stored ones, only of a note that hides nothing', { timeout: 30_000 }, async (context) => {
+  const area = await small(context)
+  const pdf = pdfBytes(7)
+  area.put('Aktuell.fanote', await archive({ text: '# A\n', preview: 'current' }))
+  area.put('Alt.fanote', await archive({ text: '# A\n', preview: { source: 'a'.repeat(64) } }))
+  area.put('Schlüssel.fanote', await archive({ text: `# A\n\nPasswort: ${SECRETS.boxPassword}\n`, preview: 'current' }))
+  area.put('Kasten.fanote', await archive({ text: '# A\n', preview: 'current', ink: { textFields: [{ id: 'b', x: 1, y: 1, width: 9, height: 9, text: `Passwort: ${SECRETS.boxPassword}`, updatedAt: 1 }] } }))
+  const box = { textFields: [{ id: 'b', x: 1, y: 1, width: 9, height: 9, text: `Passwort: ${SECRETS.boxPassword}`, updatedAt: 1 }] }
+  area.put('Seite.fanote', await archive({ kind: 'pdf', preview: 'current', side: box }))
+  // Longer than the redactor looks at in one go.
+  area.put('Lang.fanote', await archive({ text: `# A\n\n${'Wort '.repeat(210_000)}\n\nPasswort: ${SECRETS.boxPassword}\n`, preview: 'current' }))
+  // Handwriting that cannot be read: nobody knows what stands in its boxes.
+  area.put('Unklar.fanote', await archive({ text: '# A\n', preview: 'current', extra: { 'note.famd': `# A\n\n<!-- fanotes-famd:v1 chars=99999 -->\n{"schema":"fanotes-famd-v1","textFields":[{"id":"b","text":"Passwort: ${SECRETS.boxPassword}"` } }))
+  area.put('Zu.fanote', await archive({ kind: 'pdf', pdf: Buffer.concat([pdf, utf8('\ntrailer << /Encrypt 5 0 R >>\n')]), preview: 'current' }))
+  area.put('Kaputt.fanote', utf8('kein Archiv'))
+  area.put('Lose.pdf', pdf)
+  const reader = createReader({ userData: area.profile })
+  const render = async (note, args = { text: true }) => { let file = null; const { data } = await reader.run('render_note', { note, ...args }, { onFile: (found) => { file = found } }); return { data, file } }
+  const { data, file } = await render('Aktuell.fanote')
+  assert.deepEqual([data.kind, data.bytes, file.kind, file.names], ['pdf', file.bytes.length, 'preview', true])
+  assert.equal(file.bytes.subarray(0, 5).toString(), '%PDF-')
+  // Drawn before the last change: what was taken out of the note since still stands in them.
+  await assert.rejects(render('Alt.fanote'), (error) => error.code === 'not-found' && /changed after/u.test(error.message) && /opens the note/u.test(error.next))
+  const refused = { 'Aktuell.fanote': [{}, 'refused'], 'Mathe/Zwei.fanote': [undefined, 'not-found'], 'Mathe/Eins.md': [undefined, 'not-found'], 'Lose.pdf': [undefined, 'not-found'], 'Schlüssel.fanote': [undefined, 'refused'], 'Kasten.fanote': [undefined, 'refused'], 'Seite.fanote': [undefined, 'refused'], 'Lang.fanote': [undefined, 'refused'], 'Unklar.fanote': [undefined, 'failed'], 'Zu.fanote': [undefined, 'refused'], 'Kaputt.fanote': [undefined, 'failed'], 'Nirgends.fanote': [undefined, 'not-found'] }
+  for (const [note, [args, code]] of Object.entries(refused)) await assert.rejects(render(note, args), { code }, note)
 })
 
 test('a folder that is a link gets no file, and none is listed or deleted behind it', { timeout: 10_000 }, (context) => {

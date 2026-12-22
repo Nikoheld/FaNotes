@@ -192,6 +192,17 @@ function createContents() {
     return names.map((name) => { const bytes = entries.get(name); return bytes ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8') : null })
   }
 
+  /** The stored preview of an archive. A PDF that is protected by a password, itself or its original, is not given: `{ error: 'encrypted' }`. */
+  const preview = async (file, kind) => {
+    try {
+      const wanted = [layout.ENTRY.preview, ...(kind === 'pdf' ? [layout.ENTRY.documentPdf] : [])]
+      const { entries } = await store.readFanoteEntries(file.place.abs, wanted, { open: () => openHandle(file.place) })
+      const [bytes, original] = wanted.map((name) => (entries.get(name) ? Buffer.from(entries.get(name)) : null))
+      if (!bytes?.subarray(0, 1024).includes('%PDF-')) return { error: 'damaged' }
+      return bytes.includes('/Encrypt') || original?.includes('/Encrypt') ? { error: 'encrypted' } : { bytes }
+    } catch (error) { return failed(error) }
+  }
+
   /** What the text of `.famd` says about whose it is. */
   const inkOf = (text) => {
     let payload = null
@@ -217,7 +228,7 @@ function createContents() {
     const ink = (file) => once('ink', file, () => { try { return inkOf(readText(file.place, MAX_FAMD)) } catch (error) { return failed(error) } })
 
     /**
-     * `{ text, boxes, worksheets, unsure }` of a note, or `{ error }`. `unsure`: handwriting that belongs to it could not be
+     * `{ text, boxes, side, worksheets, unsure }` of a note, or `{ error }`. `side`: the boxes of its side pages. `unsure`: handwriting that belongs to it could not be
      * read. Not kept: a vault's whole text would not fit in memory.
      */
     const words = async (note) => {
@@ -233,7 +244,7 @@ function createContents() {
           const [text, inkText, side] = await entriesOf(note.file, [noteMd, noteFamd, sidePages])
           const own = inkText === null ? null : inkOf(inkText)
           const pages = side === null ? null : inkOf(side)
-          return plain(text ?? own?.body ?? '', { boxes: own?.boxes, worksheets: [...(own?.worksheets ?? []), ...(pages?.worksheets ?? [])], damaged: own?.damaged || pages?.damaged })
+          return { ...plain(text ?? own?.body ?? '', { boxes: own?.boxes, worksheets: [...(own?.worksheets ?? []), ...(pages?.worksheets ?? [])], damaged: own?.damaged || pages?.damaged }), side: pages?.boxes ?? [] }
         }
         const own = note.extension === '.famd' ? ink(note.file) : note.companion ? ink(note.companion) : null
         if (note.extension === '.md' || note.extension === '.markdown') return plain(readText(note.file.place, MAX_NOTE_TEXT), own)
@@ -257,7 +268,7 @@ function createContents() {
 
     /** `{ hash }` of a loose file's bytes, or `{ error }`. */
     const hashOf = (file) => once('hash', file, () => { try { return { hash: sha256(readBytes(file.place, 256 * MB).bytes) } } catch (error) { return failed(error) } })
-    return { entriesOf, facts, hashOf, head, ink, words }
+    return { entriesOf, facts, hashOf, head, ink, preview, words }
   }
   return { during }
 }

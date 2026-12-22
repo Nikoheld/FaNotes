@@ -685,7 +685,12 @@ test('no line, no answer; and nobody pushes old lines out', { timeout: 20_000 },
   fs.mkdirSync(folder)
   const now = new Date(2026, 5, 15, 12).getTime()
   for (const [name, size] of [['2026-01-01.jsonl', 10], ['2026-05-01.jsonl', 4000], ['2026-06-14.jsonl', 4000], ['2026-06-15.jsonl', 5000], ['notes.txt', 9]]) fs.writeFileSync(path.join(folder, name), 'x'.repeat(size))
-  createAccessLog({ userData: area.profile, now: () => now, limits: { ...LIMITS, totalBytes: 10_000 } }).tidy()
+  const tidy = (at, limits = LIMITS) => { createAccessLog({ userData: area.profile, now: () => at, limits }).tidy(); return fs.readdirSync(folder).filter((name) => name.endsWith('.jsonl')).sort() }
+  const all = ['2026-01-01.jsonl', '2026-05-01.jsonl', '2026-06-14.jsonl', '2026-06-15.jsonl']
+  // One start with a clock that is a hundred days ahead deletes nothing.
+  for (const at of [now + 100 * 86_400_000, now - 7 * 86_400_000]) assert.deepEqual(tidy(at), all)
+  assert.deepEqual(tidy(now), all.slice(1), 'a week later it is still too old')
+  tidy(now, { ...LIMITS, totalBytes: 10_000 })
   assert.deepEqual(fs.readdirSync(folder).sort(), ['2026-06-14.jsonl', '2026-06-15.jsonl', 'notes.txt'])
 })
 
@@ -787,7 +792,7 @@ test('the list in Settings: nothing that matters drops out, and no line can brea
   // Dates and values that no program writes: skipped, or only the kinds of values the card knows.
   add(call('overview', { t: 9e15 }), call('overview', { t: -1 }), call('overview', { t: 1.5 }), call('overview', { t: 'x' }), call('overview', { t: now - 91 * 86_400_000 }), 'null', '[]', '{"k":"call"}', call({ a: 1 }, { b: 'x', who: { name: 1 }, ok: 'ja' }), { t: now, k: 'end', reason: { a: 1 } })
   const odd = await log.shown()
-  assert.deepEqual(odd.slice(0, 2), [{ t: now, s: '', k: 'end', reason: '' }, { t: now, s: 'aaaaaaaaaaaaaaaa', k: 'call', tool: '?', ok: false, names: false, b: 0, n: 1 }])
+  assert.deepEqual(odd.slice(0, 2), [{ t: now, s: '', k: 'end', reason: '' }, { t: now, s: 'aaaaaaaaaaaaaaaa', k: 'call', tool: '?', ok: false, names: false, text: false, b: 0, n: 1 }])
   assert.equal(odd.length, 5)
   for (const entry of odd) new Date(entry.t).toISOString()
   // 65 equal calls are one line; hundreds of others leave starts, ends and every read of note text in the list.
@@ -800,17 +805,14 @@ test('the list in Settings: nothing that matters drops out, and no line can brea
   assert.equal(count((entry) => entry.k === 'call' || entry.k === 'more'), 300 + 65 + 3, 'every call is counted')
   assert.deepEqual([list.at(-1).k, count((entry) => entry.tool === 'note_content'), list.filter((entry) => entry.k === 'end').length], ['start', 1, 1])
   // Reads of text between others, over several accesses.
-  const many = summaryOf(Array.from({ length: 4000 }, (_, index) => (index % 1000 === 999 ? { t: 1, s: 'a', k: 'start' } : { t: 1, s: 'a', k: 'call', tool: index % 3 ? 'overview' : 'vault_search', ok: true, names: false, b: 1, n: 1 })), 60)
+  const many = summaryOf(Array.from({ length: 4000 }, (_, index) => (index % 1000 === 999 ? { t: 1, s: 'a', k: 'start' } : { t: 1, s: 'a', k: 'call', tool: index % 3 ? 'overview' : 'vault_search', ok: true, names: false, text: index % 3 === 0, b: 1, n: 1 })), 60)
   assert.ok(many.length < 80, String(many.length))
   assert.equal(many.filter((entry) => entry.tool === 'vault_search').reduce((sum, entry) => sum + entry.n, 0), Array.from({ length: 4000 }, (_, index) => index).filter((index) => index % 3 === 0 && index % 1000 !== 999).length)
   assert.equal(many.filter((entry) => entry.k === 'start').length, 4)
   // A program that calls itself something else each time makes no more lines, and no name stands for all.
-  const renamed = summaryOf(Array.from({ length: 5000 }, (_, index) => ({ t: 1, s: 'a', k: 'call', tool: 'note_content', ok: true, names: index % 2 === 0, b: 1, n: 1, who: `Agent ${index}` })), 60)
+  const renamed = summaryOf(Array.from({ length: 5000 }, (_, index) => ({ t: 1, s: 'a', k: 'call', tool: 'note_content', ok: true, names: index % 2 === 0, text: true, b: 1, n: 1, who: `Agent ${index}` })), 60)
   assert.deepEqual([renamed.length, renamed.reduce((sum, entry) => sum + entry.n, 0), renamed.slice(60).map((entry) => entry.who)], [62, 5000, [undefined, undefined]])
   assert.equal(renamed[0].who, 'Agent 0')
-  // Which tools answer with text: the log and the card have to agree with each other and with the table of tools.
-  const source = fs.readFileSync(path.join(__dirname, '../../src/components/AuditAccessSection.tsx'), 'utf8')
-  assert.deepEqual([...WITH_TEXT].sort(), /WITH_TEXT = new Set\(\[([^\]]+)\]/u.exec(source)[1].match(/[a-z_]+/gu).sort())
   for (const tool of WITH_TEXT) assert.ok(TOOLS.some((item) => item.name === tool), tool)
   assert.ok(nameOf({ name: 'x'.repeat(39), version: '1.2.3' }).length <= 40)
 })
