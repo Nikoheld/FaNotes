@@ -578,10 +578,11 @@ try {
   })
 
   await section('an inserted text box open in its editor', async () => {
-    writeNote('Kastenquelle.md', '# Kastenquelle\n\nZeile zum Kasten.\n', { textFields: [box('tf-offen', 'Aus der **Quelle**', 250)] })
-    writeNote('Kastenziel.md', '# Kastenziel\n\nEigene Zeile.\n')
-    const boxText = () => payload('Kastenziel.famd').textFields?.[0]?.text ?? null
-    const inserted = () => text('Kastenziel.md').includes('Zeile zum Kasten.')
+    // Names that hold no other note's name: a note is opened by a part of its name.
+    writeNote('Feldnotiz.md', '# Feldnotiz\n\nZeile zum Kasten.\n', { textFields: [box('tf-offen', 'Aus der **Quelle**', 250)] })
+    writeNote('Feldseite.md', '# Feldseite\n\nEigene Zeile.\n')
+    const boxText = () => payload('Feldseite.famd').textFields?.[0]?.text ?? null
+    const inserted = () => text('Feldseite.md').includes('Zeile zum Kasten.')
     const editor = page.locator('.note-text-field-editor .cm-content')
     const openBox = async () => {
       await page.locator('.note-text-field-render').first().click()
@@ -594,13 +595,13 @@ try {
     const insertBox = async () => {
       // The message of an earlier insertion has the same button.
       await until(() => page.locator('.toast-action').count().then((n) => n === 0), 'older messages are gone', 20_000)
-      await insertNamed(page, 'kastenquelle')
+      await insertNamed(page, 'feldnotiz')
       await until(() => page.locator('.note-text-field').count().then((n) => n === 1), 'inserted text box')
       const began = Date.now()
       await until(() => page.locator('.toast-action', { hasText: 'Rückgängig' }).count(), 'message with undo', 60_000)
       console.log(`     the insertion was finished ${((Date.now() - began) / 1000).toFixed(1)} s after its box was shown`)
     }
-    await openFile(page, 'Kastenziel')
+    await openFile(page, 'Feldseite')
     await until(() => lineTop(page, 'Eigene Zeile.'), 'target of the box')
 
     await insertBox()
@@ -610,7 +611,7 @@ try {
     await until(() => page.locator('.note-text-field').count().then((n) => n === 0), 'the open box is gone')
     // Longer than the delay of the box's own save: a late save must not bring it back.
     await sleep(2500)
-    ok('undo with the untouched box open: the box goes and does not come back', boxText() === null && await page.locator('.note-text-field').count() === 0, JSON.stringify(payload('Kastenziel.famd').textFields))
+    ok('undo with the untouched box open: the box goes and does not come back', boxText() === null && await page.locator('.note-text-field').count() === 0, JSON.stringify(payload('Feldseite.famd').textFields))
 
     await insertBox()
     await openBox()
