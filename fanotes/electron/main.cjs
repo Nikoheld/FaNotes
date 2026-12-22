@@ -2416,7 +2416,6 @@ const pendingInserts = require('./note-insert/pending.cjs').createPendingInserts
   directory: () => path.join(app.getPath('userData'), 'pending-note-inserts'),
   write: (target, bytes) => atomicWrite(target, bytes, { mode: 0o600, keepAttributes: true }),
   remove: (target) => (fanoteVaultInstance?.isWorkPath(target) ? fanoteVaultInstance.guardRemove(target, () => fsp.rm(target, { force: true })) : fsp.rm(target, { force: true })),
-  forgetPicture: (id, vault, notePath) => mutateWorksheetJournal((entries) => [...entries.filter((entry) => !(entry.vault === vault && entry.id === id)), { vault, id, notePath, at: Date.now() }]),
   log: (message, error) => console.warn(`FaNotes: ${message}:`, error?.code ?? error?.message ?? error),
 })
 let insertRepair = { generation: -1, done: null }
@@ -9207,11 +9206,7 @@ function registerIpcHandlers() {
         await queueFileWrite(file, () => atomicWrite(file, source, { mode: 0o600 }))
         await queueFileWrite(data, () => atomicWrite(data, `${JSON.stringify(checked, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 }))
       },
-      journalWorksheet: (op, id, notePath) => mutateWorksheetJournal((entries) => {
-        const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
-        return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest
-      }),
-      atomicWrite, companionNotePath, deleteWorksheetFiles, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
+      atomicWrite, companionNotePath, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
       noteInkFile, queueFileWrite, rememberNoteWrite, resolveVaultPath, writableNoteInkFile, stripBom, stripFamdPayload, toLf, validateWorksheetBytes, validateWorksheetDocument,
       worksheetIdsFromMarkdown, worksheetsDirectoryFor,
     },
