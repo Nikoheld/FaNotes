@@ -72,7 +72,7 @@ class DeviceJournalTest {
     fun aCrashIsWrittenBeforeTheAppEnds() {
         graph.deviceJournal.crashed(IllegalStateException("Geheimplan of ada@example.com"))
         val text = folder.listFiles().orEmpty().joinToString("") { it.readText() }
-        assertTrue(text, text.contains("\"e\":\"crash\"") && text.contains("IllegalStateException"))
+        assertTrue(text, text.contains("\"e\":\"crash\"") && text.contains("ILLEGAL_STATE") && text.contains("DeviceJournalTest:"))
         noNames(text)
     }
 
