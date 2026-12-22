@@ -16,7 +16,7 @@ import type { WorksheetExportItem } from './worksheetExport'
 
 export type NonTextNoteContext = {
   board: Pick<DrawingBoardHandle, 'exportInkDocument' | 'exportPdfNoteMarks'> | null
-  /** The note's text boxes: a PDF note without ink has no board, and none of its boxes may be missing in the export. */
+  /** The text boxes the sheet shows: a PDF note without ink has no board, and none of its boxes may be missing in the export. */
   boxes?: readonly NoteTextField[]
   /** The open sheet, where the boxes stand. */
   paper?: HTMLElement | null
@@ -97,7 +97,7 @@ export const exportPdfNoteBytes = async (
   return exportInkDocx(
     rendered.map((page, index) => {
       const source = result.pages[index]
-      const fields = source && !source.side && snapshot ? snapshot.fields.filter((field) => field.page === source.page).map((field) => field.text) : []
+      const fields = source && snapshot ? snapshot.fields.filter((field) => field.page === source.page && Boolean(field.side) === source.side).map((field) => field.text) : []
       return { png: page.png, widthPt: page.widthPt, heightPt: page.heightPt, fields }
     }),
     options,

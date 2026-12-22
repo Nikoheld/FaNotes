@@ -2,6 +2,7 @@
 //   - a word that stands only in a box is found; the hit opens the note with that box on screen, also on a far page of a PDF note
 //   - the ZIP of a folder has them too; a note whose boxes cannot be read is named as skipped, and its own export says why it stops
 //   - a PDF note without ink has them in its PDF and its Word file
+//   - the boxes on the blank pages next to a PDF are exported while those pages are shown; hidden, the message says they are left out
 //   - boxes a closed browser tab kept come back although the note could not be read when it was opened
 //   - a typed note exported as Markdown, LaTeX, Word and PDF has its boxes at the line they stand at, tables as tables
 // Drives the real app (Electron under Xvfb) over CDP with a synthetic vault. Needs a built renderer (`vite build`), xvfb-run and
@@ -45,6 +46,11 @@ const pdfDoc = await PDFDocument.create()
 for (let number = 1; number <= 12; number += 1) pdfDoc.addPage([595, 842]).drawText(`Seite ${number}`, { x: 60, y: 760, size: 20 })
 fs.writeFileSync(path.join(app.vault, 'Skript.famd'), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [{ ...box('pdf', 0.3, 0.6, 0.4, 'Merksatz Trägheitsmoment'), page: 9 }] }))
 fs.writeFileSync(path.join(app.vault, 'Skript.pdf'), await pdfDoc.save())
+// A PDF note with a box on its page 2 and one on the blank page next to it.
+const sideDoc = await PDFDocument.create()
+for (let number = 1; number <= 3; number += 1) sideDoc.addPage([595, 842]).drawText(`Blatt ${number}`, { x: 60, y: 760, size: 20 })
+fs.writeFileSync(path.join(app.vault, 'Rand.famd'), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [{ ...box('mitte', 0.3, 0.6, 0.4, 'Auf der Seite'), page: 2 }, { ...box('rand', 0.3, 0.6, 0.4, 'Neben der Seite'), page: 2, side: true }] }))
+fs.writeFileSync(path.join(app.vault, 'Rand.pdf'), await sideDoc.save())
 // A folder for the ZIP: a note with a box, a plain one, and one whose companion cannot be read.
 const folder = path.join(app.vault, 'Fach')
 fs.mkdirSync(folder)
@@ -290,6 +296,53 @@ try {
     check('PDF note: an export whose boxes cannot be read stops and says so', told === 'Die Textfelder dieser Notiz konnten nicht gelesen werden. Es wurde nichts exportiert.', told)
     await dialog.locator('button', { hasText: /Abbrechen|Schließen/u }).first().click({ timeout: 5_000 }).catch(() => undefined)
     await dialog.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined)
+  })
+  await part('boxes on the blank pages next to a PDF', async () => {
+    await page.locator('.file-tree__entry-button[data-path="Rand.pdf"]').first().click()
+    await page.locator('[data-note-text-field="tf-mitte"]').first().waitFor({ state: 'attached', timeout: 30_000 })
+    await sleep(1500)
+    const notes = () => page.locator('.toast, [role="status"], [role="alert"]').allInnerTexts().then((all) => all.join(' '))
+    const LEFT_OUT = 'Textfelder auf den ausgeblendeten Seiten neben dem PDF sind nicht enthalten. Schalte „Leere Seiten daneben“ ein, um sie mit zu exportieren.'
+    const show = async (on) => {
+      const toggle = page.locator('.pdf-note-toolbar button[aria-label="Leere Seiten daneben"]').first()
+      if ((await toggle.getAttribute('aria-pressed') === 'true') !== on) await toggle.click()
+      await page.locator('[data-pdf-side-page="2"]').first().waitFor({ state: on ? 'attached' : 'detached', timeout: 20_000 })
+      await page.locator('[data-note-text-field="tf-rand"]').first().waitFor({ state: on ? 'attached' : 'detached', timeout: 20_000 })
+      await sleep(2000)
+    }
+    const exportsWith = async (on, ink) => {
+      await show(on)
+      const name = `${ink ? 'with' : 'without'} ink, side pages ${on ? 'shown' : 'hidden'}`
+      check(`${name}: the ink board is ${ink ? '' : 'not '}there`, Boolean(await page.locator('.lw-drawing-board').count()) === ink || (on && !ink))
+      for (const format of ['pdf', 'docx']) {
+        // The message of the export before must not be taken for this one.
+        for (let tries = 0; tries < 80 && (await notes()).includes('gespeichert.'); tries += 1) await sleep(250)
+        const file = await exportAs(format)
+        let said = ''
+        for (let tries = 0; tries < 20 && !said.includes('gespeichert.'); tries += 1) { said = await notes(); await sleep(100) }
+        const text = format === 'pdf' ? (await pdfText(file)).flat : (await (await JSZip.loadAsync(fs.readFileSync(file))).file('word/document.xml').async('string')).replace(/<[^>]+>/gu, '').replace(/\s+/gu, '')
+        check(`${name}, ${format}: the box of the page is in it, the one next to it ${on ? 'after it' : 'is not'}`, on ? inOrder(text, 'AufderSeite', 'NebenderSeite') : text.includes('AufderSeite') && !text.includes('NebenderSeite'), text)
+        check(`${name}, ${format}: the message ${on ? 'names nothing left out' : 'says what is left out, and how to get it'}`, said.includes('gespeichert.') && said.includes(LEFT_OUT) === !on, said)
+        if (!on) await shot(`side-hidden-${ink ? 'ink-' : ''}${format}.png`)
+      }
+    }
+    await exportsWith(false, false)
+    await exportsWith(true, false)
+    await show(false)
+    await page.locator('button[aria-label="Stift"]').first().click()
+    await page.waitForSelector('.lw-drawing-board.is-input-active', { timeout: 20_000 })
+    await sleep(1000)
+    const sheet = await page.evaluate(() => { const r = document.querySelector('[data-pdf-page="1"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: Math.max(200, r.top + 150) } })
+    await page.mouse.move(sheet.x, sheet.y)
+    await page.mouse.down()
+    for (let step = 1; step <= 12; step += 1) await page.mouse.move(sheet.x + step * 8, sheet.y + (step % 3) * 12)
+    await page.mouse.up()
+    await sleep(1500)
+    await page.locator('button[aria-label="Tastatur"], button[aria-label="Zur Tastatur wechseln"]').first().click()
+    await sleep(1500)
+    await exportsWith(false, true)
+    await exportsWith(true, true)
+    await show(false)
   })
   await part('the ZIP of a folder', async () => {
     const row = page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Fach' }).first()

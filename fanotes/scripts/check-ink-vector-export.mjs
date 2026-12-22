@@ -522,8 +522,8 @@ await test('typed note: HTML left open in a box takes nothing of the note or the
   const { renderMarkdownBody } = await load('/src/lib/noteExport/htmlBody.ts')
   const { noteToDocx } = await load('/src/lib/noteExport/docx.ts')
   const { noteToLatex } = await load('/src/lib/noteExport/latex.ts')
-  const blocks = ['<script>', '<script>\nlet a = 1', '<SCRIPT src="x"', '<style>\np { }', '<pre>', '<textarea>', '<!--', '<!-- offen\n\nauch hier', '<?php', '<?php\necho 1;', '<!DOCTYPE', '<!DOCTYPE html', '<![CDATA[ x', '<title>', '<iframe>', '<template>', '<select>', '<plaintext>', '<div><!-- x', '<div><script>', '<!-- a --> <!-- b', '<script>\n<style>\n<!--', 'İ\n\n<div>İ<script>']
-  const openers = [...blocks, ...blocks.map((text) => `- ${text.replace(/\n/gu, '\n  ')}`), ...blocks.map((text) => `> ${text.replace(/\n/gu, '\n> ')}`), 'Text <script> innen', 'Text <template> innen', '**a <select> b**']
+  const blocks = ['<script>', '<script>\nlet a = 1', '<SCRIPT src="x"', '<style>\np { }', '<pre>', '<textarea>', '<!--', '<!-- offen\n\nauch hier', '<?php', '<?php\necho 1;', '<!DOCTYPE', '<!DOCTYPE html', '<![CDATA[ x', '<title>', '<iframe>', '<template>', '<select>', '<plaintext>', '<div><!-- x', '<div><script>', '<!-- a --> <!-- b', '<script>\n<style>\n<!--', 'İ\n\n<div>İ<script>', '<script></scriptx>', '<textarea>a</textarea', '<title>a</titles>', '<script><!--<script></script>', '<script>a</script >', '<div><script>a</script ', '<pre>a</pre >']
+  const openers = [...blocks, ...blocks.map((text) => `- ${text.replace(/\n/gu, '\n  ')}`), ...blocks.map((text) => `> ${text.replace(/\n/gu, '\n> ')}`), 'Text <script> innen', 'Text <template> innen', '**a <select> b**', 'Text <template></templatex> innen', 'Text <script><!--<script></script> innen']
   const word = /<w:rPr>(?:(?!<\/w:rPr>).)*<w:b\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t[^>]*>fett</u
   for (const text of openers) {
     const outputs = {
@@ -542,7 +542,7 @@ await test('typed note: HTML left open in a box takes nothing of the note or the
     assert.ok(renderMarkdownBody(outputs['box in the note'], new Map()).includes('&#x3C;') || renderMarkdownBody(outputs['box in the note'], new Map()).includes('&lt;'), `what was typed is shown: ${JSON.stringify(text)}`)
   }
   const flat = (text) => placeWorksheetPagesInMarkdown('Eins\n\nZwei', [], () => null, [{ y: 0.1, row: 0, text }]).replace(/\n{3,}/gu, '\n\n').trim()
-  for (const text of ['<!-- a -->', '<!-->', '<script>1</script>', '<?php echo 1 ?>', '<!DOCTYPE html>', 'Wasser H<sub>2</sub>O und <u>wichtig</u>', 'Text <script>1</script> innen', '<details><summary>Mehr</summary>\n\nInhalt\n\n</details>', '`<script>`', '```html\n<script>\n<!--\n```', '5 < 6 und <3']) assert.equal(flat(text), `Eins\n\n${text}\n\nZwei`, 'closed HTML, code and signs stay as they are')
+  for (const text of ['<!-- a -->', '<!-->', '<script>1</script>', '<div><script>1</script ></div>', '<script><!-- 1 --></script>', '<script><!--<script></script></script>', '<title>a</title\n>', '<?php echo 1 ?>', '<!DOCTYPE html>', 'Wasser H<sub>2</sub>O und <u>wichtig</u>', 'Text <script>1</script> innen', '<details><summary>Mehr</summary>\n\nInhalt\n\n</details>', '`<script>`', '```html\n<script>\n<!--\n```', '5 < 6 und <3']) assert.equal(flat(text), `Eins\n\n${text}\n\nZwei`, 'closed HTML, code and signs stay as they are')
   // A box beside a comment or a script with blank lines goes after it, not into it.
   for (const block of ['<!-- a\n\nb -->', '<script>\na\n\nb\n</script>']) assert.ok(renderMarkdownBody(placeWorksheetPagesInMarkdown(`Eins\n\n${block}\n\nZwei`, [], () => null, [{ y: 0.1, row: 2, text: 'daneben' }]), new Map()).includes('<p>daneben</p>'), block)
   const started = performance.now()

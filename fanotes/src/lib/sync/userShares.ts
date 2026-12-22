@@ -309,10 +309,13 @@ export class UserShareManager {
       // Read first: without a connection the next step fails, and the last known rights are in there.
       const vaultId = await this.host.vaultId()
       if (generation !== this.generation) return
-      this.vaultId = vaultId
-      this.stateId = await sha256Hex(new TextEncoder().encode(`shares:${vaultId}`))
-      this.persisted = await this.loadPersisted(session.accountId)
+      const stateId = await sha256Hex(new TextEncoder().encode(`shares:${vaultId}`))
+      const persisted = await this.loadPersisted(session.accountId, stateId)
       if (generation !== this.generation) return
+      // All three at once: the shares of one vault are never saved into the state of another.
+      this.vaultId = vaultId
+      this.stateId = stateId
+      this.persisted = persisted
       this.set({})
       const identity = await this.engine.sharingIdentity()
       if (generation !== this.generation) return
@@ -361,9 +364,9 @@ export class UserShareManager {
 
   // ── Persistence ─────────────────────────────────────────────────────────
 
-  private async loadPersisted(accountId: string): Promise<PersistedShares> {
+  private async loadPersisted(accountId: string, stateId: string): Promise<PersistedShares> {
     try {
-      const raw = this.host && this.stateId ? await this.host.readState(this.stateId) : null
+      const raw = this.host ? await this.host.readState(stateId) : null
       const parsed = raw ? JSON.parse(raw) as Partial<PersistedShares> : null
       if (parsed?.v === 1 && parsed.accountId === accountId && parsed.shares && typeof parsed.shares === 'object') return { v: 1, accountId, shares: parsed.shares }
     } catch { /* start fresh */ }

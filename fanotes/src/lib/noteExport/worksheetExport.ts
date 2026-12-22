@@ -321,22 +321,57 @@ const safeInsertLine = (lines: readonly string[], blocks: readonly LineBlock[], 
 /** Elements whose content is not Markdown any more, or is not shown at all: left open, they take what follows with them. */
 const HTML_OPENER = /<(?:(!--)|(\?)|(!\[CDATA\[)|(![a-z])|(script|style|textarea|pre|title|iframe|noframes|noembed|xmp|plaintext|template|select)(?=[\s/>]|$))/giu
 
+/** The end of the element `tag` whose content starts at `from`, as a browser reads it (`</script >` ends it, `</scriptx>` does not); -1 when it has none. */
+const elementEnd = (html: string, tag: string, from: number): number => {
+  const marks = new RegExp(tag === 'script' ? '<!--|-->|<script(?=[\\s/>])|</script(?:[\\s/][^>]*)?>' : `</${tag}(?:[\\s/][^>]*)?>`, 'giu')
+  marks.lastIndex = from
+  // In a script, `<!--` and then `<script>` make the next `</script>` end only the inner one.
+  let depth = 0
+  for (let match = marks.exec(html); match; match = marks.exec(html)) {
+    const mark = match[0].toLowerCase()
+    if (mark === '<!--') {
+      depth = Math.max(depth, 1)
+      // `<!-->` is a whole comment.
+      marks.lastIndex -= 2
+    } else if (mark === '-->') depth = 0
+    else if (!mark.startsWith('</')) depth = depth ? 2 : 0
+    else if (depth < 2) return marks.lastIndex
+    else depth = 1
+  }
+  return -1
+}
+
 /** Where in a piece of HTML something starts that it does not end (a comment, `<?`, `<!`, one of the elements above); -1 when all is closed. */
 const openHtmlAt = (html: string, closedLater: (tag: string) => boolean): number => {
   HTML_OPENER.lastIndex = 0
   for (let match = HTML_OPENER.exec(html); match; match = HTML_OPENER.exec(html)) {
     const tag = match[5]?.toLowerCase()
-    const end = tag ? new RegExp(`</${tag}`, 'giu') : match[1] ? /-->/gu : match[2] ? /\?>/gu : match[3] ? /\]\]>/gu : />/gu
+    const end = match[1] ? /-->/gu : match[2] ? /\?>/gu : match[3] ? /\]\]>/gu : />/gu
     // `<!-->` is a whole comment.
     end.lastIndex = match.index + (match[1] ? 2 : match[0].length)
-    if (!end.test(html)) {
+    const at = tag ? elementEnd(html, tag, end.lastIndex) : end.test(html) ? end.lastIndex : -1
+    if (at < 0) {
       if (tag && closedLater(tag)) continue
       return match.index
     }
-    HTML_OPENER.lastIndex = end.lastIndex
+    HTML_OPENER.lastIndex = at
   }
   return -1
 }
+
+/** Whether one of the pieces after an opening tag closes it; every further opening tag needs a closing one of its own. */
+const closedByLater = (later: readonly RootContent[], tag: string) => {
+  const mark = new RegExp(`^<(/?)${tag}[\\s/>]`, 'iu')
+  let open = 1
+  return later.some((piece) => {
+    const match = piece.type === 'html' ? mark.exec(piece.value) : null
+    if (match) open += match[1] ? -1 : 1
+    return open === 0
+  })
+}
+
+/** Markdown ends such a block only at one of these tags written exactly like this; `</script >` leaves it open. */
+const openMarkdownBlock = (html: string) => /^<(?:script|pre|style|textarea)(?:[\s>]|$)/iu.test(html) && !/<\/(?:script|pre|style|textarea)>/iu.test(html)
 
 /** The offsets of the `<` that open such a piece of HTML and leave it open. */
 const openHtml = (markdown: string, tree: Root): number[] => {
@@ -348,7 +383,8 @@ const openHtml = (markdown: string, tree: Root): number[] => {
     const block = node.type === 'root' || node.type === 'blockquote' || node.type === 'listItem' || node.type === 'footnoteDefinition'
     children.forEach((child, index) => {
       if (child.type !== 'html' || child.position?.start.offset === undefined) return walk(child)
-      const at = openHtmlAt(child.value, (tag) => !block && children.slice(index + 1).some((later) => later.type === 'html' && later.value.toLowerCase().startsWith(`</${tag}`)))
+      const at = block && openMarkdownBlock(child.value) ? 0
+        : openHtmlAt(child.value, (tag) => !block && closedByLater(children.slice(index + 1), tag))
       if (at < 0) return
       // In a quote or a list the source has marks the piece itself does not have: the same `<`, counted from its start.
       let offset = markdown.indexOf('<', child.position.start.offset)

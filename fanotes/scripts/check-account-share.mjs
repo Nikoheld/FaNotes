@@ -454,6 +454,37 @@ try {
       return right
     }
     assert.equal(await offlineStart(ben.host), false, 'offline: read-only as before')
+    // Another vault is chosen while the stored shares of the first are still being read: they never get into its state.
+    {
+      const { engine } = ben
+      let vault = await ben.host.vaultId()
+      const first = vault
+      let answer = null
+      const written = new Map()
+      const manager = new UserShareManager({
+        getState: engine.getState, subscribe: engine.subscribe, getSession: () => engine.getSession(), onLocalChange: () => () => undefined, onSyncRequest: () => () => undefined,
+        sharingIdentity: () => engine.sharingIdentity(),
+      }, new SyncApi('http://127.0.0.1:9'))
+      let reads = 0
+      manager.attach({
+        ...ben.host, vaultId: async () => vault, writeState: async (id, json) => { written.set(id, json) },
+        readState: async (id) => {
+          reads += 1
+          if (reads === 1) { await new Promise((resolve) => { answer = resolve }); return ben.host.readState(id) }
+          return null
+        },
+      }, {})
+      manager.start()
+      await until(() => answer, 'the start reads the stored shares')
+      assert.equal(vault, first)
+      vault = 'vault-other'
+      await manager.switchVault()
+      answer()
+      await sleep(50)
+      await manager.save()
+      assert.deepEqual([[...written.values()].map((json) => Object.keys(JSON.parse(json).shares).length), manager.canWriteAt(pdfPath)], [[0], null], 'the state of the other vault holds no share of the first')
+      manager.dispose()
+    }
     // Another vault is chosen while the start still waits for the server: the shares follow, the rights of the first vault stay there.
     {
       const { engine } = ben

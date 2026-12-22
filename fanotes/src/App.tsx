@@ -8530,6 +8530,7 @@ export default function App({ startupBootstrap }: AppProps) {
   // ---- Non-text notes (handwriting, PDF notes) -------------------------------------------------------------
   // A handwriting note becomes a vector PDF (or a DOCX of page pictures plus its text boxes); a PDF note is its
   // original PDF with the user's ink, highlights and text boxes drawn onto the pages (or the untouched original).
+  const sidePagesHidden = pdfSide.available && !pdfSide.shown
   const exportNonTextNote = useCallback(async (
     kind: 'ink' | 'pdf',
     format: 'pdf' | 'docx',
@@ -8548,9 +8549,12 @@ export default function App({ startupBootstrap }: AppProps) {
       // Stored, but not on the sheet yet (they could not be read when the note was opened): the export is made from the sheet.
       const shown = new Set(noteTextFieldsRef.current.map((box) => box.id))
       if (boxes.some((box) => box.text.trim() && !shown.has(box.id))) throw new Error(BOXES_UNREADABLE)
+      // The export shows what the screen shows: with "Leere Seiten daneben" off, the boxes on them stay out, and the message says so.
+      const hidden = kind === 'pdf' && sidePagesHidden ? boxes.filter((box) => box.side) : []
+      const leftOut = hidden.some((box) => box.text.trim())
       const bytes = await exportNonTextNoteBytes(kind, format, options, {
         board: drawingBoardRef.current,
-        boxes,
+        boxes: hidden.length ? boxes.filter((box) => !hidden.includes(box)) : boxes,
         paper: unifiedPaperRef.current,
         worksheets,
         pdfPictures,
@@ -8566,13 +8570,16 @@ export default function App({ startupBootstrap }: AppProps) {
       return {
         filename: `${noteExportBaseName(current.title)}.${docx ? 'docx' : 'pdf'}`,
         blob: new Blob([copy], { type }),
-        message: docx ? 'Word-Dokument gespeichert.' : original ? 'Original-PDF gespeichert. Handschrift und Markierungen sind nicht enthalten.' : kind === 'pdf' ? 'PDF mit Handschrift und Markierungen gespeichert.' : 'PDF gespeichert.',
+        message: leftOut ? docx
+          ? 'Word-Dokument gespeichert. Textfelder auf den ausgeblendeten Seiten neben dem PDF sind nicht enthalten. Schalte „Leere Seiten daneben“ ein, um sie mit zu exportieren.'
+          : 'PDF mit Handschrift und Markierungen gespeichert. Textfelder auf den ausgeblendeten Seiten neben dem PDF sind nicht enthalten. Schalte „Leere Seiten daneben“ ein, um sie mit zu exportieren.'
+          : docx ? 'Word-Dokument gespeichert.' : original ? 'Original-PDF gespeichert. Handschrift und Markierungen sind nicht enthalten.' : kind === 'pdf' ? 'PDF mit Handschrift und Markierungen gespeichert.' : 'PDF gespeichert.',
       }
     } finally {
       if (folds) editorRef.current?.restoreFolds(folds)
       if (kind === 'ink') drawingBoardRef.current?.finishCanvasExport()
     }
-  }, [collectPdfPictures, collectWorksheetExports, readNoteBoxes])
+  }, [collectPdfPictures, collectWorksheetExports, readNoteBoxes, sidePagesHidden])
 
   const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string; path: string } | null>(null)
   const exportOpenRef = useRef(false)
