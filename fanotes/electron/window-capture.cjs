@@ -71,10 +71,10 @@ const MARK_NEAR = 6
 /**
  * Whether a picture shows the mark that was drawn for it (src/lib/audit/windowView.ts). `greys`: 0 to 255 for each field;
  * `places`: its middle, as parts of the width and the height. Looked at in the size the window was drawn in. Copies only the
- * corner with the mark, not the whole picture.
+ * corner with the mark, not the whole picture. A place that is no number comes as null (JSON), and null counts as 0.
  */
 function showsMark(image, greys, places) {
-  if (!Array.isArray(places) || places.length !== greys.length || !places.every((place) => Array.isArray(place) && place.length === 2 && place.every((part) => part >= 0 && part < 1))) return false
+  if (!Array.isArray(places) || places.length !== greys.length || !places.every((place) => Array.isArray(place) && place.length === 2 && place.every((part) => typeof part === 'number' && part >= 0 && part < 1))) return false
   const { width, height } = image.getSize()
   const points = places.map(([x, y]) => [Math.floor(x * width), Math.floor(y * height)])
   const [wide, high] = [0, 1].map((part) => Math.max(...points.map((point) => point[part])) + 1)
