@@ -22,6 +22,7 @@ on:
       - 'fanotes/scripts/check-share-sync-safety.mjs'
       - 'fanotes/scripts/check-share-wrong-note.mjs'
       - 'fanotes/electron/share-source.cjs'
+      - 'fanotes/electron/share-list.cjs'
       - 'fanotes/electron/fanote-convert.cjs'
       - 'fanotes/scripts/check-username.mjs'
       - 'fanotes/scripts/check-qol-night-sharing.mjs'

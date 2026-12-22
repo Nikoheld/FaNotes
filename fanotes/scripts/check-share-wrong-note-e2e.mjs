@@ -30,13 +30,14 @@ fs.writeFileSync(at('Andere.md'), '# Andere\n\nText\n')
 fs.writeFileSync(at('Voll.md'), '# Voll\n\n<!-- fanotes-ink:synthetic-ink -->\n')
 fs.writeFileSync(at('Voll.famd'), inkPage(strokes(900, 80)))
 profile.answerDialogs({ message: [0] })
+/** What the server holds for a link, from its file: asking as often as this check looks would run into the server's limit. */
+const stored = (id) => { try { return JSON.parse(fs.readFileSync(path.join(site.data, 'shares', `${id}.json`), 'utf8')) } catch { return null } }
 /** Every text the page of the link ever showed. */
 const seen = []
 let shareId = ''
 const look = async () => {
   if (!shareId) return ''
-  const body = await fetch(`${site.origin}/api/v1/share/${shareId}`, { headers: { Accept: 'application/json', 'X-FaNotes-Share': '1' } }).then((response) => response.json()).catch(() => null)
-  const text = (body?.notes ?? []).map((note) => note.content).join('\n')
+  const text = (stored(shareId)?.notes ?? []).map((note) => note.content).join('\n')
   if (text && text !== seen.at(-1)) seen.push(text)
   return text
 }
@@ -45,7 +46,7 @@ let app = null
 try {
   const front = await startSyncFront(site, base)
   app = launch(profile, front.args)
-  const { page } = await connect(app)
+  let { page } = await connect(app)
   await dismissNotices(page)
   await until(() => fs.existsSync(at('X.fanote')) && fs.existsSync(at('Andere.fanote')) && fs.existsSync(at('Voll.fanote')), 'the notes are converted', 90_000)
   const row = (name, kind) => page.locator(`.file-tree__row${kind ? `[data-kind="${kind}"]` : ''}`, { hasText: name }).first()
@@ -112,8 +113,8 @@ try {
   // Handwriting: all of it, or nothing.
   const inkOf = async () => {
     const id = (await settings()).find((item) => item.rootPath === 'Mathe/Voll.md')?.id
-    if (!id) return null
-    const body = await fetch(`${site.origin}/api/v1/share/${id}`, { headers: { Accept: 'application/json', 'X-FaNotes-Share': '1' } }).then((response) => response.json())
+    const body = id ? stored(id) : null
+    if (!body?.notes) return null
     return { text: body.notes[0].content, strokes: body.notes[0].ink?.strokes.length ?? 0, points: (body.notes[0].ink?.strokes ?? []).reduce((sum, stroke) => sum + stroke.points.length, 0) }
   }
   await row('Voll').click({ button: 'right' })
@@ -126,14 +127,29 @@ try {
   const whole = fs.readFileSync(at('Voll.fanote'))
   const damaged = Buffer.from(whole)
   damaged[damaged.indexOf('note.famd') + 400] ^= 0xff
+  const restart = async (change) => {
+    await quit(app, page)
+    await stop(app, null).catch(() => undefined)
+    change()
+    app = launch(profile, front.args)
+    page = (await connect(app)).page
+    await dismissNotices(page)
+    if (!await row('Andere').isVisible().catch(() => false)) await row('Mathe', 'folder').click()
+    await row('Andere').waitFor({ state: 'visible', timeout: 15_000 })
+  }
+  // Damaged while the app has the note: it goes on with its own whole copy, and so does the link.
   fs.writeFileSync(at('Voll.fanote'), damaged)
   await sleep(2_000)
   await typeElsewhere(' sechs')
+  ok('its file is damaged under the open app: the page keeps every stroke', (await inkOf()).strokes === 900, JSON.stringify(await inkOf()))
+  await restart(() => fs.writeFileSync(at('Voll.fanote'), damaged))
+  await typeElsewhere(' sechs')
   const record = (await settings()).find((item) => item.rootPath === 'Mathe/Voll.md')
-  ok('its handwriting is damaged: nothing is sent, the share says so', (await inkOf()).strokes === 900 && record.paused === 'unreadable', `${JSON.stringify(await inkOf())} ${record.paused}`)
+  ok('its handwriting is damaged when the app starts: nothing is sent, the share says so', (await inkOf()).strokes === 900 && record.paused === 'unreadable', `${JSON.stringify(await inkOf())} ${record.paused}`)
   fs.writeFileSync(at('Voll.fanote'), whole)
   await sleep(2_000)
   await typeElsewhere(' sieben')
+  await until(async () => !(await settings()).find((item) => item.rootPath === 'Mathe/Voll.md').paused, 'the share goes on', 15_000).catch(() => undefined)
   ok('whole again: the share goes on', !(await settings()).find((item) => item.rootPath === 'Mathe/Voll.md').paused)
 
   // "Ordner duplizieren".

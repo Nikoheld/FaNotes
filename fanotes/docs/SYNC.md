@@ -563,6 +563,10 @@ every line of both copies is kept). `shareRecent` is app-wide, so each entry rec
 made before 2026.11.6 belong to the vault where most of the share's notes exist and match its text (from three
 lines on, 80 % of the share's lines); only those notes are bound, and when unsure nothing is. A note moved to
 the trash stops following its share (undo binds it again), so a new note at that path never joins it.
+Which note a link means is in its entry (`rootPath`, `source`, `paused`, see FANOTE_FORMAT.md); `noteRev` counts the
+changes of these three, and of two copies of the list the higher count wins (`electron/share-list.cjs`, `share.ts`), so
+a window that saves an older copy never points a link at another note. The list is loaded after the start; notes renamed
+or deleted before that wait in `localStorage` (`src/lib/sync/shareMoves.ts`, paths only) and are applied once it is there.
 Handwriting and text boxes of a shared note still go through `POST /edit`.
 
 ### PDFs, handwriting and pictures in link shares
