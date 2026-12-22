@@ -8,7 +8,8 @@
  * - Written and flushed before the old file goes, so no kill leaves a note without its alias.
  * - An old name stays with the note that had it first.
  * - A list that cannot be read is never written over: every alias in it would be lost, here and through the sync on every
- *   device. The note is converted all the same; `catchUp` adds its alias from the journal once the list is readable.
+ *   device. It is looked at before the first archive is written (`assertReadable`), and a run that cannot write its alias
+ *   stops there, unfinished: an old file that goes without one would leave its shares behind. The next run goes on with it.
  */
 
 const crypto = require('node:crypto')
@@ -21,7 +22,8 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
 /** Items whose archive is not (or no longer) the note of the old name. */
 const NOT_CONVERTED = new Set(['reverted', 'superseded', 'excluded', 'failed', 'planned'])
 const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
-const unreadable = (cause) => Object.assign(new Error(`${ALIASES_PATH} cannot be read`), { code: 'aliases-unreadable', cause })
+const UNREADABLE = 'aliases-unreadable'
+const unreadable = (cause) => Object.assign(new Error('Die Liste der umbenannten Notizen (.fanotes/fanote-aliases.json) ist beschädigt oder nicht lesbar. Die Umwandlung wartet, bis sie wieder da ist.'), { code: UNREADABLE, cause })
 
 const readRaw = (file) => fsp.readFile(file, 'utf8').catch((error) => {
   if (error?.code === 'ENOENT') return null
@@ -35,6 +37,9 @@ const parse = (raw) => {
   if (data?.v !== 1 || !data.aliases || typeof data.aliases !== 'object' || Array.isArray(data.aliases)) throw unreadable()
   return data
 }
+
+/** Throws when the list is there but cannot be read; to be asked before anything of a run is written. */
+const assertReadable = async (root) => { parse(await readRaw(path.join(root, ...ALIASES_PATH.split('/')))) }
 
 /** Replaces the list only while it still is `before`. False: the sync (or another program) wrote it meanwhile. */
 const replace = async (file, before, data) => {
@@ -110,13 +115,18 @@ const quietly = async (log, item, work) => {
 
 /**
  * Right before the old files of `item` go (its archive is written and checked). `items`: the journal. Sets `item.alias`: true,
- * the old name leads to this note; false, it is another one's; absent, the list could not be written (`catchUp` tries again).
+ * the old name leads to this note; false, it is another one's. Throws (`UNREADABLE`, or no space) when the list cannot be
+ * written: the old files stay then. `instead`: an archive of an older version of the same file that has the name until now.
  */
-const claimAlias = async (root, items, item, log = () => {}) => {
+const claimAlias = async (root, items, item, instead = null) => {
   if (item.alias !== undefined) return
   const drop = nameHadAnother(items, item)
-  const answer = await quietly(log, item, () => updateAliases(root, [{ from: item.mainPath, to: item.target, drop }]))
-  if (answer) item.alias = answer[0]
+  try {
+    const answer = await updateAliases(root, [...(instead ? [{ from: item.mainPath, to: instead, drop: true }] : []), { from: item.mainPath, to: item.target, drop }])
+    item.alias = answer.at(-1)
+  } catch (error) {
+    throw NO_SPACE.has(error?.code) || error?.code === UNREADABLE ? error : unreadable(error)
+  }
 }
 
 /** The archives of `items` went back to old files, or out of the vault again. */
@@ -128,8 +138,7 @@ const dropAliases = async (root, items, log = () => {}) => {
 }
 
 /**
- * Aliases for notes that were converted without one (by an earlier version, or while the list could not be read), in one
- * write. Only for an archive that is still the converted note: `created` never changes and tells two notes of a name apart.
+ * Aliases for notes that were converted without one (by an earlier version), in one write. Only for an archive that is still the converted note: `created` never changes and tells two notes of a name apart.
  * `mayHave(item)`: whether the old name is this note's at all. Returns whether an item was changed.
  */
 const catchUp = async (root, items, { peek, mayHave, log = () => {} }) => {
@@ -148,4 +157,4 @@ const catchUp = async (root, items, { peek, mayHave, log = () => {} }) => {
   return open.some((item) => item.alias !== undefined)
 }
 
-module.exports = { ALIASES_PATH, catchUp, claimAlias, dropAliases, isConflictCopy, updateAliases }
+module.exports = { ALIASES_PATH, UNREADABLE, assertReadable, catchUp, claimAlias, dropAliases, isConflictCopy, updateAliases }

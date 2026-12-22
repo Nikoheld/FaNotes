@@ -6,8 +6,11 @@
 
 import { deserializeSections, expandSection, readSectionTitle, sectionPoint, sortSections, type InkSection } from '../inkSections'
 import { keepMarkOnPage } from '../noteCanvas'
+import { noteInkMarkerId } from '../noteInkLink'
+import { inkJsonForRewrite } from '../packedInk'
+import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
-import { chosenShareSource, isSourceAt, judgeShareSource, lookAtShareSource, movedSource, parseSharePause, parseShareSource, pickedShareSource, readShareSource, shareSourceLookup, type ChosenShareSource, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isSourceAt, judgeShareSource, lookAtShareSource, movedSource, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, ShareIncompleteError, shareSourceLookup, type ChosenShareSource, type SharePause, type ShareSource } from './shareSource'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -104,6 +107,8 @@ export type ShareEntry = {
   ink?: ShareInk
   textFields?: ShareTextField[]
   textColumn?: ShareTextColumn
+  /** A part of the note is not in this entry: it could not be read, or is more than a share holds. Never uploaded by itself. */
+  cut?: 'unreadable' | 'large'
 } & ShareNoteExtras
 
 export type ShareVaultNode = {
@@ -302,7 +307,8 @@ const drawingRecord = (value: unknown): Record<string, unknown> | null => {
   const record = value as Record<string, unknown>
   if (typeof record.drawingJson !== 'string') return record
   try {
-    const parsed = JSON.parse(record.drawingJson) as unknown
+    // A page with many points comes from the desktop with its points beside the JSON.
+    const parsed = JSON.parse(inkJsonForRewrite(record as { drawingJson: string; packedInk?: PackedInk | null })) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     return parsed as Record<string, unknown>
   } catch {
@@ -356,13 +362,14 @@ const readSheetExtent = (record: Record<string, unknown>) => {
 
 const penPoint = (x: number, y: number): StrokePoint => sectionPoint(x, y)
 
-const draftStrokes = (value: unknown): ShareStrokeDraft[] => {
+/** `onLost`: called for a stroke that is there but whose points cannot be read. */
+const draftStrokes = (value: unknown, onLost?: () => void): ShareStrokeDraft[] => {
   if (!Array.isArray(value)) return []
   const strokes: ShareStrokeDraft[] = []
   for (const entry of value) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { onLost?.(); continue }
     const raw = entry as { color?: unknown; width?: unknown; baseWidth?: unknown; opacity?: unknown; points?: unknown }
-    if (!Array.isArray(raw.points)) continue
+    if (!Array.isArray(raw.points)) { onLost?.(); continue }
     const points: StrokePoint[] = []
     for (const point of raw.points) {
       if (!point || typeof point !== 'object') continue
@@ -372,22 +379,35 @@ const draftStrokes = (value: unknown): ShareStrokeDraft[] => {
       if (x === null || y === null) continue
       points.push(penPoint(x, y))
     }
-    if (!points.length) continue
+    if (!points.length) { if (raw.points.length) onLost?.(); continue }
     strokes.push({ color: raw.color, width: raw.width, baseWidth: raw.baseWidth, opacity: raw.opacity, points })
   }
   return strokes
 }
 
+/** How many points `thinPoints` leaves. */
+const thinnedLength = (length: number, budget: number) => {
+  if (length <= budget) return length
+  const step = Math.ceil(length / budget)
+  return Math.ceil(length / step) + ((length - 1) % step ? 1 : 0)
+}
+
+/** The most points one stroke may keep so that all strokes of the page go out: a full page gets coarser, no stroke is left off. */
+const pointBudget = (drafts: readonly ShareStrokeDraft[]) => {
+  const fits = (budget: number) => drafts.reduce((sum, stroke) => sum + thinnedLength(stroke.points.length, budget), 0) <= SHARE_INK_POINTS
+  let budget = 500
+  while (budget > 2 && !fits(budget)) budget = Math.max(2, Math.floor(budget * 0.9))
+  return budget
+}
+
 const publishStrokes = (drafts: readonly ShareStrokeDraft[]): ShareInkStroke[] => {
   const strokes: ShareInkStroke[] = []
-  let pointsUsed = 0
+  const budget = pointBudget(drafts.slice(0, SHARE_INK_STROKES))
   for (const raw of drafts) {
-    if (strokes.length >= SHARE_INK_STROKES || pointsUsed >= SHARE_INK_POINTS) break
+    if (strokes.length >= SHARE_INK_STROKES) break
     const points = raw.points.map((point) => ({ x: roundUnit(point.x), y: roundUnit(point.y) }))
     if (!points.length) continue
-    const budget = Math.min(500, SHARE_INK_POINTS - pointsUsed)
     const kept = thinPoints(points, budget)
-    if (!kept.length) continue
     const widthValue = finiteNumber(raw.width ?? raw.baseWidth)
     const opacityValue = finiteNumber(raw.opacity)
     strokes.push({
@@ -396,7 +416,6 @@ const publishStrokes = (drafts: readonly ShareStrokeDraft[]): ShareInkStroke[] =
       opacity: opacityValue !== null ? Math.max(0.08, Math.min(1, opacityValue)) : 1,
       points: kept,
     })
-    pointsUsed += kept.length
   }
   return strokes
 }
@@ -463,8 +482,10 @@ const openShareDrawing = (record: Record<string, unknown>, fieldsValue: unknown)
   const extent = readSheetExtent(record)
   let height = extent.height
   let fields = fieldsValue
-  const live = { strokes: draftStrokes(record.strokes) }
-  const sections = deserializeSections<ShareStrokeDraft>(record.sections, draftStrokes)
+  let lost = 0
+  const readStrokes = (value: unknown) => draftStrokes(value, () => { lost += 1 })
+  const live = { strokes: readStrokes(record.strokes) }
+  const sections = deserializeSections<ShareStrokeDraft>(record.sections, readStrokes)
   const visit = (fn: (stroke: ShareStrokeDraft) => void) => {
     for (const stroke of live.strokes) fn(stroke)
   }
@@ -490,7 +511,10 @@ const openShareDrawing = (record: Record<string, unknown>, fieldsValue: unknown)
       (stroke, points) => ({ ...stroke, points }),
     )
   }
-  return { width: extent.width, height, strokes: live.strokes, sections, fields, originX: readOrigin(record.sourceOriginX), originY: readOrigin(record.sourceOriginY) }
+  const cut: ShareEntry['cut'] = lost ? 'unreadable'
+    // A band that is still closed keeps its handwriting to itself.
+    : live.strokes.length > SHARE_INK_STROKES || sections.length > SHARE_SECTIONS || sections.some((section) => section.collapsed) ? 'large' : undefined
+  return { width: extent.width, height, strokes: live.strokes, sections, fields, cut, originX: readOrigin(record.sourceOriginX), originY: readOrigin(record.sourceOriginY) }
 }
 
 export const shareSourceLineCount = (content: string) => (
@@ -565,11 +589,13 @@ export const sharePageFromCompanion = (
   fieldsValue: unknown,
   content: string,
   layout?: ShareTextLayout,
-): { ink?: ShareInk; textFields: ShareTextField[]; textColumn?: ShareTextColumn } => {
+): Pick<ShareEntry, 'ink' | 'textColumn' | 'cut'> & { textFields: ShareTextField[] } => {
   const record = drawingRecord(inkValue)
+  const fieldsCut = textFieldsAreCut(fieldsValue)
   if (!record) {
     const textFields = publicShareTextFields(fieldsValue)
-    return { textFields, ...(textFields.length ? { textColumn: shareTextColumnFor(0, 0, layout) } : {}) }
+    const cut = inkValue ? 'unreadable' as const : fieldsCut ? 'large' as const : undefined
+    return { textFields, ...(textFields.length ? { textColumn: shareTextColumnFor(0, 0, layout) } : {}), ...(cut ? { cut } : {}) }
   }
   const opened = openShareDrawing(record, fieldsValue)
   let { height, fields } = opened
@@ -587,7 +613,17 @@ export const sharePageFromCompanion = (
     ...(ink ? { ink } : {}),
     textFields,
     ...((ink || textFields.length) ? { textColumn } : {}),
+    ...(opened.cut ?? fieldsCut ? { cut: opened.cut ?? 'large' as const } : {}),
   }
+}
+
+const SHARE_TEXT_FIELDS = 200
+const SHARE_TEXT_FIELD_CHARS = 8000
+const fieldText = (field: unknown) => { const text = (field as { text?: unknown } | null)?.text; return typeof text === 'string' && text.trim() ? text : '' }
+/** Whether publicShareTextFields leaves something out. */
+const textFieldsAreCut = (value: unknown) => {
+  const texts = Array.isArray(value) ? value.map(fieldText).filter(Boolean) : []
+  return texts.length > SHARE_TEXT_FIELDS || texts.some((text) => text.length > SHARE_TEXT_FIELD_CHARS)
 }
 
 export const publicShareTextFields = (value: unknown): ShareTextField[] => {
@@ -596,7 +632,7 @@ export const publicShareTextFields = (value: unknown): ShareTextField[] => {
   for (const entry of value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const raw = entry as { page?: unknown; x?: unknown; y?: unknown; width?: unknown; fontSize?: unknown; text?: unknown }
-    const text = typeof raw.text === 'string' ? raw.text.slice(0, 8000) : ''
+    const text = typeof raw.text === 'string' ? raw.text.slice(0, SHARE_TEXT_FIELD_CHARS) : ''
     if (!text.trim()) continue
     const page = finiteNumber(raw.page)
     const x = finiteNumber(raw.x)
@@ -611,7 +647,7 @@ export const publicShareTextFields = (value: unknown): ShareTextField[] => {
       fontSize: fontSize !== null && Number.isInteger(fontSize) && fontSize >= 10 && fontSize <= 48 ? fontSize : 16,
       text,
     })
-    if (fields.length >= 200) break
+    if (fields.length >= SHARE_TEXT_FIELDS) break
   }
   return fields
 }
@@ -780,10 +816,24 @@ export const isMissingFileError = (error: unknown) => {
   return record?.code === 'ENOENT' || /\bENOENT\b/u.test(message) || /^(?:Error: )?Die Datei wurde nicht gefunden\.?$/u.test(message.trim())
 }
 
+/**
+ * What belongs to a note beside its text, or an error: handwriting that is damaged, or that the text names and that is not there
+ * (not synced yet), must not go out as "no handwriting". The browser vault keeps it in its drawing store only.
+ */
+export const readWholeCompanion = async (path: string, content: string): Promise<{ ink?: DrawingLibraryDocument | null; textFields?: unknown } | null> => {
+  const api = window.fanotes
+  const companion = api.readNoteCompanion ? await api.readNoteCompanion(path, true) : null
+  const marker = companion?.ink ? null : noteInkMarkerId(content)
+  if (!marker) return companion
+  const ink = await api.readFamdInk?.(path).catch(() => null) ?? await api.readDrawing?.(marker).catch(() => null)
+  if (!ink) throw new ShareIncompleteError('unreadable')
+  return { ...companion, ink }
+}
+
 export const loadShareEntries = async (
   nodes: readonly ShareVaultNode[],
   readFile: (path: string) => Promise<string>,
-  readCompanion?: (path: string) => Promise<{ ink?: unknown; textFields?: unknown } | null>,
+  readCompanion?: (path: string, content: string) => Promise<{ ink?: unknown; textFields?: unknown } | null>,
   layout?: ShareTextLayout,
   /** PDF notes, handwriting pages and pictures (shareFiles.ts describeShareFile); left out, only markdown is shared. */
   describe?: (path: string) => Promise<ShareEntry | null>,
@@ -818,7 +868,7 @@ export const loadShareEntries = async (
     try {
       content = await readFile(node.path)
       if (typeof content !== 'string') throw new Error('The note cannot be read.')
-      if (readCompanion) companion = onFail ? await readCompanion(node.path) : await readCompanion(node.path).catch(() => null)
+      if (readCompanion) companion = onFail ? await readCompanion(node.path, content) : await readCompanion(node.path, content).catch(() => null)
     } catch (error) {
       if (onFail) { onFail(node.path, error); continue }
       if (!onSkip || !isMissingFileError(error)) throw error
@@ -826,10 +876,12 @@ export const loadShareEntries = async (
       continue
     }
     const page = sharePageFromCompanion(companion?.ink, companion?.textFields, content, layout)
+    if (page.cut && onFail) { onFail(node.path, new ShareIncompleteError(page.cut)); continue }
     entries.push({
       path: node.path,
       kind: 'file',
       content,
+      ...(page.cut ? { cut: page.cut } : {}),
       ...(page.ink ? { ink: page.ink } : {}),
       ...(page.textFields.length ? { textFields: page.textFields } : {}),
       ...(page.textColumn ? { textColumn: page.textColumn } : {}),
@@ -1102,22 +1154,47 @@ export type LiveShareLoader = (nodes?: readonly ShareVaultNode[], onFail?: (path
 
 /** The loader of the app (note saves, the settings page): the notes as the main process reads them. */
 export const liveShareLoader = (tree: () => readonly ShareVaultNode[] | Promise<readonly ShareVaultNode[]>, layout: () => ShareTextLayout): LiveShareLoader => (
-  async (nodes, onFail) => loadShareEntries(
-    nodes ?? await tree(),
-    (path) => window.fanotes.readFile(path),
-    async (path) => (window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path) : null),
-    layout(),
-    undefined,
-    undefined,
-    onFail,
-  )
+  async (nodes, onFail) => {
+    // Without somebody to tell (the web app reads its vault once for all shares), the entry itself says that it is not whole.
+    const failed: ShareEntry[] = []
+    const entries = await loadShareEntries(
+      nodes ?? await tree(),
+      (path) => window.fanotes.readFile(path),
+      readWholeCompanion,
+      layout(),
+      undefined,
+      undefined,
+      onFail ?? ((path, error) => { failed.push({ path, kind: 'file', cut: pauseOfError(error) }) }),
+    )
+    return [...entries, ...failed]
+  }
 )
+
+export const INCOMPLETE_NOTES_MESSAGE = 'Nicht alle Notizen wurden geteilt: Einige sind nicht vollständig lesbar oder für eine Freigabe zu groß.'
+
+/**
+ * The notes of a share somebody makes by hand. One that cannot be read whole, or is more than a share holds, is not shared: alone
+ * it is an error, in a folder it is left out and named (`gone`: moved or deleted since the tree was read).
+ */
+export const loadNewShare = async (tree: readonly ShareVaultNode[], rootPath: string, layout: ShareTextLayout): Promise<{ entries: ShareEntry[]; gone: string[]; incomplete: string[] }> => {
+  const gone: string[] = []
+  const incomplete: string[] = []
+  const nodes = shareScopeNodes(tree, rootPath)
+  const alone = nodes.length === 1 && nodes[0].kind !== 'folder'
+  const entries = await loadShareEntries(nodes, (path) => window.fanotes.readFile(path), readWholeCompanion, layout, undefined, undefined, (path, error) => {
+    if (isMissingFileError(error)) gone.push(path)
+    else if (alone) throw error instanceof Error ? error : new ShareIncompleteError('unreadable')
+    else incomplete.push(path)
+  })
+  return { entries, gone, incomplete }
+}
 
 const inkMarks = (note: ShareNote) => (note.ink?.strokes ?? []).map((stroke) => JSON.stringify([stroke.color, stroke.points]))
 
 /** Whether a local note is the one the server has: the same file, enough of the same text, or (without text) of the same strokes. */
-export const sharedNoteMatches = (shared: ShareNote, local: ShareNote) => {
+export const sharedNoteMatches = (shared: ShareNote, local: ShareNote, exact = false) => {
   if (shared.type !== local.type) return false
+  if (exact && (shared.content.trim() !== local.content.trim() || inkMarks(shared).join('\n') !== inkMarks(local).join('\n'))) return false
   if (shared.file || local.file) return shared.file?.hash === local.file?.hash
   if (shared.content.trim()) return sameNoteText(shared.content, local.content)
   const strokes = inkMarks(shared)
@@ -1126,8 +1203,8 @@ export const sharedNoteMatches = (shared: ShareNote, local: ShareNote) => {
 }
 
 /** More than half of the notes that are in both are the same. */
-const sharedNotesMatch = (payload: SharePayload, notes: readonly ShareNote[]) => {
-  if (payload.kind === 'note') return payload.notes.length === 1 && notes.length === 1 && sharedNoteMatches(payload.notes[0], notes[0])
+const sharedNotesMatch = (payload: SharePayload, notes: readonly ShareNote[], exact: boolean) => {
+  if (payload.kind === 'note') return payload.notes.length === 1 && notes.length === 1 && sharedNoteMatches(payload.notes[0], notes[0], exact)
   const here = new Map(notes.map((note) => [note.path, note]))
   const both = payload.notes.flatMap((note) => { const local = here.get(note.path); return local ? [sharedNoteMatches(note, local)] : [] })
   return both.filter(Boolean).length * 2 > both.length
@@ -1212,33 +1289,59 @@ type LiveRefresh = {
   onSources?: (changes: ShareSourceChange[]) => void
 }
 
+// What the share server takes (fanotes-site/share-api.mjs); more is refused or cut there.
+const SHARE_BODY_BYTES = 8 * 1024 * 1024 - 64 * 1024
+const SHARE_NOTES = 400
+const SHARE_NOTE_CHARS = 500_000
+
+/**
+ * Whether these notes are all there is, or why nothing may be sent. A folder goes on without a note that was never on the page.
+ * Dropping one that is on it, or its text or handwriting, is not for an upload to decide.
+ */
+const assertWhole = async (share: ShareLinkRecord, collected: { notes: ShareNote[] }, failed: readonly { path: string; pause: 'unreadable' | 'large' }[], onServer: () => Promise<SharePayload | null>) => {
+  if (failed.length) {
+    const page = share.kind === 'folder' ? await onServer() : null
+    const lost = page ? failed.filter(({ path }) => page.notes.some((note) => note.path === path)) : failed
+    if (lost.length) throw new ShareIncompleteError(lost.every(({ pause }) => pause === 'large') ? 'large' : 'unreadable')
+  }
+  const { notes } = collected
+  if (notes.length > SHARE_NOTES || notes.some((note) => note.content.length > SHARE_NOTE_CHARS)
+    || new TextEncoder().encode(JSON.stringify(notes)).byteLength > SHARE_BODY_BYTES) throw new ShareIncompleteError('large')
+}
+
 /** The notes of one live share for an upload (shareSource.ts decides), or null: nothing may be sent. */
 const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaultId: string | null, origin: string, change: (item: ShareSourceChange) => void) => {
-  if (!shareSourceLookup()) return collectShareNotes(input.entries ?? await input.loadEntries?.() ?? [], share.rootPath)
   let published: Promise<SharePayload | null> | null = null
   const onServer = () => (published ??= readShare({ id: share.id, port: input.port, origin }))
+  if (!shareSourceLookup()) {
+    const entries = input.entries ?? await input.loadEntries?.() ?? []
+    const collected = collectShareNotes(entries, share.rootPath)
+    const failed = entries.flatMap(({ path, cut }) => (cut && isInsideFolder(path, share.rootPath) ? [{ path: normalizePath(path), pause: cut }] : []))
+    const paused = await assertWhole(share, collected, failed, onServer).then(() => undefined, pauseOfError)
+    if (paused || share.paused) change({ id: share.id, before: share.source, source: share.source, paused })
+    return paused ? null : collected
+  }
   const outcome = await readShareSource({
     path: share.rootPath,
     known: share.source,
     vaultId,
     read: async (readPath, doubt) => {
       if (doubt) shareFileHooks?.forget?.()
-      const failed: string[] = []
+      const failed: { path: string; pause: 'unreadable' | 'large' }[] = []
       const nodes = share.kind === 'folder'
         ? shareScopeNodes(await window.fanotes.getTree(), readPath).filter((node) => normalizePath(node.relativePath) === normalizePath(readPath))
         : [{ relativePath: readPath, kind: 'file' as const, extension: /\.([^./]+)$/u.exec(readPath)?.[1]?.toLowerCase() }]
-      const entries = await input.loadEntries?.(nodes, (path) => { failed.push(path) }) ?? []
-      if (failed.length) {
-        // A folder goes on without a note that was never on the page. Dropping one that is on it, or its text, is not for an upload to decide.
-        const page = share.kind === 'folder' ? await onServer() : null
-        if (!page || page.notes.some((note) => failed.includes(note.path))) throw new Error(`Not readable: ${failed.length}`)
-      }
+      const entries = await input.loadEntries?.(nodes, (path, error) => { failed.push({ path, pause: pauseOfError(error) }) }) ?? []
       // A note keeps its path on the page, whatever its archive is called.
-      return collectShareNotes(share.kind === 'folder' ? entries : entries.map((entry) => ({ ...entry, path: share.rootPath })), share.rootPath)
+      const collected = collectShareNotes(share.kind === 'folder' ? entries : entries.map((entry) => ({ ...entry, path: share.rootPath })), share.rootPath)
+      await assertWhole(share, collected, failed, onServer)
+      // The note is there, but nothing of it can go on a page.
+      if (share.kind !== 'folder' && !collected.notes.length) throw new ShareIncompleteError('unreadable')
+      return collected
     },
-    proves: async (collected) => {
+    proves: async (collected, exact) => {
       const page = await onServer()
-      return Boolean(page) && sharedNotesMatch(page!, collected.notes)
+      return Boolean(page) && sharedNotesMatch(page!, collected.notes, exact)
     },
   })
   if (outcome.ok) change({ id: share.id, before: share.source, source: outcome.source, paused: undefined })
@@ -1277,6 +1380,12 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
       const response = await input.port.exchange(buildShareUpload(payload, origin, share.ownerKey ?? ''))
       if (revision !== liveRefreshGeneration) return
       if (response.status === 410) continue
+      const known = changes.find((item) => item.id === share.id)
+      if (response.status === 413) {
+        if (known) known.paused = 'large'
+        else changes.push({ id: share.id, before: share.source, source: share.source, paused: 'large' })
+        continue
+      }
       if (response.status < 200 || response.status >= 300) {
         failure ??= new Error(`Live-Freigabe wurde nicht aktualisiert (${response.status}).`)
         continue
@@ -1306,7 +1415,7 @@ export async function settleShareSources(input: Pick<LiveRefresh, 'directory' | 
     const verdict = await lookAtShareSource({ path: share.rootPath, known: share.source, vaultId })
     if (!verdict) continue
     if (verdict.go === 'ask' || share.paused === 'unreadable') await collectLiveShare(share, input, vaultId, origin, (item) => { changes.push(item) })
-    else changes.push({ id: share.id, before: share.source, source: verdict.source, paused: verdict.go === 'stop' ? verdict.why : undefined })
+    else changes.push({ id: share.id, before: share.source, source: verdict.source, paused: verdict.go === 'stop' ? verdict.why : share.paused === 'large' ? 'large' : undefined })
   }
   if (changes.length) input.onSources?.(changes)
 }

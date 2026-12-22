@@ -6,6 +6,7 @@
 // lookup (fanote-mount.cjs resolve) takes `X.fanote` for `X.md` whatever note that is: right for opening a note the
 // tree shows, wrong for an upload nobody looks at.
 
+const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 const layout = require('./fanote-layout.cjs')
@@ -16,10 +17,18 @@ const JOURNAL_FILE = 'fanote-migration.json'
 /** Conversions whose archive is not (or no longer) the note of the old path. */
 const NOT_CONVERTED = new Set(['reverted', 'superseded', 'excluded', 'failed', 'planned'])
 
+/** The last version read of either file: they are asked for with every look at a share, and long in a big vault. */
+const lastRead = new Map()
 const readInternal = async (root, name) => {
+  const file = path.join(root, '.fanotes', name)
   try {
-    const data = JSON.parse(await fsp.readFile(path.join(root, '.fanotes', name), 'utf8'))
-    return data && data.v === 1 ? data : null
+    const { ino, mtimeMs, ctimeMs, size } = await fsp.stat(file)
+    const version = `${file}\n${ino}\n${mtimeMs}\n${ctimeMs}\n${size}`
+    if (lastRead.get(name)?.version !== version) {
+      const data = JSON.parse(await fsp.readFile(file, 'utf8'))
+      lastRead.set(name, { version, data: data && data.v === 1 ? data : null })
+    }
+    return lastRead.get(name).data
   } catch (error) {
     if (error?.code === 'ENOENT') return null
     // Damaged or not readable: nothing is known from it. Without it only the text on the server can prove a note.
@@ -38,8 +47,11 @@ const readInternal = async (root, name) => {
  *                      apart), `readPath` (the path the app reads this note under), `proven` (an alias or this device's
  *                      conversion says that the old path became this archive);
  *   'none'             `reason`: 'missing' or 'unreadable'.
+ * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
+ * there now, unlike one that never was converted, need not be the one it was yesterday.
  * `rival`: the `created` of another archive that goes by this very name. `hidden`: loose files of the same name lie over the
- * archive, or an archive's handwriting would be read for a loose note: a read would mix two notes.
+ * archive, a loose file has the share's path beside the remembered archive, or an archive's handwriting would be read for a
+ * loose note: a read would mix two notes, or take the wrong one.
  */
 const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, locate }) => {
   const answer = (value) => ({ vaultId, ...value })
@@ -63,8 +75,16 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     }
     const summary = await store.peekFanote(found.target)
     if (summary.error === 'ENOENT') return null
-    if (summary.error || summary.readOnly || !summary.kind) return { unreadable: true }
-    return { archive: relativePath, kind: summary.kind, legacyExtension: summary.legacyExtension, created: summary.created || '' }
+    // `created` is the note's identity: an archive without one is no note a share can be sure of.
+    if (summary.error || summary.readOnly || !summary.kind || !summary.created) return { unreadable: true }
+    return { archive: relativePath, kind: summary.kind, legacyExtension: summary.legacyExtension, created: summary.created }
+  }
+  const pastOf = async () => {
+    const aliases = (await readInternal(root, ALIASES_FILE))?.aliases
+    const alias = aliases && Object.prototype.hasOwnProperty.call(aliases, logical) ? aliases[logical] : null
+    const items = (await readInternal(root, JOURNAL_FILE))?.items
+    const converted = Array.isArray(items) ? items.filter((item) => item?.mainPath === logical && item.state === 'removed').map((item) => [item.target, item.created]) : []
+    return alias || converted.length ? { past: crypto.createHash('sha256').update(JSON.stringify([alias, converted])).digest('hex').slice(0, 16) } : {}
   }
   const archived = async (found, extra) => {
     const readPath = layout.logicalPathFor(found.archive, found.kind, found.legacyExtension)
@@ -81,9 +101,12 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
         // "Convert back" made it the old file again: the journal says so, the name alone would not.
         const { items = [] } = await readInternal(root, JOURNAL_FILE) ?? {}
         const reverted = Array.isArray(items) && items.some((item) => item?.mainPath === logical && item.target === remembered && item.state === 'reverted')
-        return reverted && await present(logical) ? answer({ source: 'file', readPath: logical, proven: true }) : answer({ source: 'none', reason: 'missing' })
+        return reverted && await present(logical) ? answer({ source: 'file', readPath: logical, proven: true, ...await pastOf() }) : answer({ source: 'none', reason: 'missing' })
       }
-      return found.unreadable ? answer({ source: 'none', reason: 'unreadable' }) : await archived(found, { proven: true })
+      if (found.unreadable) return answer({ source: 'none', reason: 'unreadable' })
+      // An old file has the share's path again beside the remembered archive: which of the two is meant is not certain.
+      const old = remembered !== logical && await present(logical)
+      return await archived(found, { proven: true, ...(old ? { hidden: true } : {}) })
     }
     const candidate = layout.archiveCandidates(logical)[0]
     const fitting = candidate ? await openArchive(candidate.archive) : null
@@ -102,7 +125,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     if (exact) {
       const foreignInk = fitting && !fitting.unreadable && !sameKind && fitting.kind !== 'story'
         && !/\.famd$/iu.test(logical) && !await present(`${candidate.archive.slice(0, -layout.FANOTE_EXTENSION.length)}.famd`)
-      return answer({ source: 'file', readPath: logical, ...(sameKind ? { rival: fitting.created } : {}), ...(foreignInk ? { hidden: true } : {}) })
+      return answer({ source: 'file', readPath: logical, ...await pastOf(), ...(sameKind ? { rival: fitting.created } : {}), ...(foreignInk ? { hidden: true } : {}) })
     }
     if (!candidate) return answer({ source: 'none', reason: 'missing' })
     const matching = (found) => Boolean(found && !found.unreadable && layout.candidateMatches(candidate, found.kind, found.legacyExtension))
@@ -127,7 +150,8 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     const claims = new Set(items.filter((item) => !item.adopted).map((item) => `${item.target}\n${item.created}`))
     if (targets.length === 1 && claims.size <= 1) {
       const found = await openArchive(targets[0])
-      if (matching(found) && items.some((item) => item.adopted || item.created === found.created)) return await archived(found, { proven: true, ...rivalOf(found) })
+      // Not one that was stopped before the old file went: that file may have been edited since and hold the newer text.
+      if (matching(found) && items.some((item) => (item.state ?? 'removed') === 'removed' && (item.adopted || item.created === found.created))) return await archived(found, { proven: true, ...rivalOf(found) })
     }
     if (fitting?.unreadable) return answer({ source: 'none', reason: 'unreadable' })
     return sameKind ? await archived(fitting, { proven: false }) : answer({ source: 'none', reason: 'missing' })

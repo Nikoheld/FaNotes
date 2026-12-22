@@ -91,9 +91,9 @@ import {
   applyShareSources,
   chooseShareSource,
   createFetchSharePort,
+  INCOMPLETE_NOTES_MESSAGE,
   liveShareLoader,
-  loadShareEntries,
-  shareScopeNodes,
+  loadNewShare,
   parseShareDirectory,
   rebaseShareDirectory,
   publishShare,
@@ -781,14 +781,14 @@ export function SettingsModal({
     try {
       const shareTree = await window.fanotes.getTree()
       const source = await chooseShareSource(sharePath, shareTree)
-      const entries = await loadShareEntries(shareScopeNodes(shareTree, sharePath), (path) => window.fanotes.readFile(path), (path) => (
-        window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
-      ), {
+      const { entries, gone, incomplete } = await loadNewShare(shareTree, sharePath, {
         fontSize: settings.editorFontSize,
         lineHeight: settings.lineHeight,
         contentWidth: settings.contentWidth,
         readable: settings.readableLineLength,
       })
+      // As before, a note that is gone fails the share here.
+      if (gone.length) throw new Error('Die Notiz wurde verschoben oder gelöscht und lässt sich nicht teilen.')
       const published = await publishShare({
         entries,
         rootPath: sharePath,
@@ -800,7 +800,7 @@ export function SettingsModal({
       })
       onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), shareBase, published.directory)) })
       setShareLink(published.record.link)
-      setShareNotice('Die Freigabe wurde erstellt.')
+      setShareNotice(incomplete.length ? INCOMPLETE_NOTES_MESSAGE : 'Die Freigabe wurde erstellt.')
     } catch (error) {
       setShareNotice(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.')
     } finally {

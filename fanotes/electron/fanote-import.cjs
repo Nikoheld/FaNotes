@@ -24,7 +24,7 @@ const os = require('node:os')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
-const { ALIASES_PATH, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
+const { ALIASES_PATH, UNREADABLE, assertReadable, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 const { planCompanion } = require('./fanote-companion.cjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
 
@@ -1249,6 +1249,21 @@ const createImporter = (config = {}) => {
     await writeJsonAtomic(path.join(backupDir(ctx.root, ctx.id), BACKUP_INFO), ctx.info)
   }
 
+  /** What the run is about to write, for `olderTry` after a kill. */
+  const logTry = (ctx, item, sha) => fsp.appendFile(path.join(backupDir(ctx.root, ctx.id), IMPORT_LOG), `\n${JSON.stringify({ trying: item.mainPath, target: item.target, sha })}\n`, { mode: 0o600 })
+
+  /**
+   * After a kill: the archive this run wrote for an older version of the same old file, which was edited before the run went
+   * on (`item` is the edited one, under a Konflikt name). The old name must not lead there: a share would send the older text.
+   */
+  const olderTry = async (ctx, item) => {
+    if (!ctx.resumed) return null
+    const name = `${item.target.slice(0, item.target.lastIndexOf(' (Konflikt '))}${layout.FANOTE_EXTENSION}`
+    const sha = await hashFileStreaming(await ctx.loc.physical(name, item.mainPath)).catch(() => null)
+    const log = await fsp.readFile(path.join(backupDir(ctx.root, ctx.id), IMPORT_LOG), 'utf8').catch(() => '')
+    return sha && log.split('\n').includes(JSON.stringify({ trying: item.mainPath, target: name, sha })) ? name : null
+  }
+
   /** Imports one note under its lock. Returns `{ outcome: 'imported' | 'duplicate' | 'left', reason? }`. */
   const importLocked = async (ctx, family, note = null) => {
     if (note?.problem) return { outcome: 'left', reason: note.problem }
@@ -1325,6 +1340,7 @@ const createImporter = (config = {}) => {
         })
         if (ctx.maxArchiveBytes && bytes.length > ctx.maxArchiveBytes) return { outcome: 'left', reason: 'too-large' }
         cfg.onWriting(ctx.root, [target.name, layout.logicalPathFor(target.name, family.kind, item.legacyExtension) ?? target.name])
+        await logTry(ctx, item, sha256(bytes))
         const { sha256: sha } = await store.writeFanoteFile(archiveFile, bytes, { exclusive: true, expectedEntries: entries })
         written = { file: archiveFile, sha }
         ctx.archives.set(fold(target.name), target.name)
@@ -1338,7 +1354,8 @@ const createImporter = (config = {}) => {
         const got = back.entries.get(file.entry)
         if (!got || (target.name ? sha256(got) !== file.sha : !sameEntry(file.entry, file.bytes, got))) throw errorOf('verify-failed', `${item.target}: ${file.entry} differs from ${file.path}`)
       }
-      if (!isConflictCopy(item)) await claimAlias(ctx.root, ctx.journal?.items ?? [], item, cfg.log)
+      const older = isConflictCopy(item) ? await olderTry(ctx, item) : null
+      if (older || !isConflictCopy(item)) await claimAlias(ctx.root, ctx.journal?.items ?? [], item, older)
       await appendLog(ctx.root, ctx.id, item)
       logged = true
       const outcome = await removeOriginals(ctx, item, noteFiles)
@@ -1358,6 +1375,7 @@ const createImporter = (config = {}) => {
       // Another writer took the name between the look and the write.
       if (error?.code === 'EEXIST' || error?.code === 'changed') return { outcome: 'left', reason: 'changed' }
       if (NO_SPACE.has(error?.code)) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
+      if (error?.code === UNREADABLE) throw error
       cfg.log('fanote import: a note stays in the old format', { path: family.main.path, error: String(error?.message || error) })
       return { outcome: 'left', reason: LOCKED.has(error?.code) ? 'locked' : 'failed' }
     } finally {
@@ -1507,7 +1525,7 @@ const createImporter = (config = {}) => {
         await settleLeaving(ctx, id)
         await finishRemovals(ctx, id, prefixes)
       }
-      if (unfinished.length) { ctx.id = unfinished[0].id; ctx.info = unfinished[0].info }
+      if (unfinished.length) { ctx.id = unfinished[0].id; ctx.info = unfinished[0].info; ctx.resumed = true }
       const scan = await scanVault(root, ctx.loc)
       const families = (await familiesOf(scan, ctx.loc)).filter((family) => !isExcluded(family, prefixes))
       for (const relative of scan.archives) { ctx.archives.set(fold(relative), relative); ctx.names.add(relative) }
@@ -1547,6 +1565,7 @@ const createImporter = (config = {}) => {
         if (busy) { leave(family, 'busy'); continue }
         // Also the handwriting that is not there yet: the first stroke on this note waits then, as for the conversion.
         if (['markdown', 'pdf'].includes(family.kind) && !family.famd) locks.push(`${family.dir}${family.stem}.famd`)
+        if (!handled) await assertReadable(root)
         const outcome = await cfg.withNoteLock(locks, () => importLocked(ctx, family, note))
         if (outcome.outcome === 'left') leave(family, outcome.reason)
         else {

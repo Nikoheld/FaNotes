@@ -205,6 +205,17 @@ read its contents through the format core.
   the name does (`X.fanote` can be a later note), so the desktop does not take it for proof. When nothing decides, only
   the text the server already has can prove the note. Otherwise nothing is sent, the server keeps the last version, and
   the share says "Wird nicht aktualisiert". Exports and AI actions still take the note the tree shows.
+  - `created` is the identity of a note: an archive without one is not sent, and a copied archive gets a new one
+    ("Ordner duplizieren"; a copy made in a file manager keeps it and cannot be told from the original).
+  - A loose file at the share's path beside the remembered archive: neither is sent. A loose file at a path that a
+    conversion turned into an archive since the share last looked has to prove itself too.
+  - An archive that lay beside the shared loose file, without a journal or alias that proves it, can be the leftover of a
+    killed conversion with an older text: only the very same text proves it.
+- **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
+  text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share
+  holds (2,500 strokes, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly
+  over all strokes instead. A folder link goes on without such a note only when it was never on the page. A share with a
+  person skips a `.fanote` or `.famd` that is cut off.
 - **Live editing** (Yjs, `live-relay.mjs`, `share-live.mjs`, `collab/`) works on the text, ink and fields, not on
   files. The persistence hooks (`readFile`/`writeFile`, `sharedNotePage.ts` `readPage`/`writePage`) then write
   through the working copy (7.1).
@@ -931,9 +942,12 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 
    Each note is recorded in `.fanotes/fanote-aliases.json` (synced, merged per old path):
    `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`. The entry is written and flushed right before the
-   note's old files go (`electron/fanote-aliases.cjs`). A list that cannot be read is never written over: the note is
-   converted all the same, and the next run adds the entry from the journal. That run also adds the entries of notes
-   converted by versions that recorded renamed notes only.
+   note's old files go (`electron/fanote-aliases.cjs`). A list that cannot be read is never written over. It is looked at
+   before the first archive is written (and before the account is claimed): then nothing is converted, the run stays
+   unfinished and says so, and the next one goes on once the list is back. When the list breaks during a run, the run
+   stops at that note, whose old files stay. A run also adds the entries of notes converted by versions that recorded
+   renamed notes only. An import that was killed and goes on after the old file was edited moves the old name from the
+   archive of the older text to the one of the edited file.
 3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
    `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
    A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.

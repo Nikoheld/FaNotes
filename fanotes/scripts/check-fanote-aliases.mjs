@@ -1,8 +1,9 @@
 // The list of old note names (`.fanotes/fanote-aliases.json`, electron/fanote-aliases.cjs, docs/FANOTE_FORMAT.md 2.5):
 // every converted and every imported note is in it before its old file goes, also after a kill at any point; an old name
-// stays with the first note; a list that cannot be read is never written over; two devices (real sync engine, real server
+// stays with the first note; a list that cannot be read is never written over and stops the run before the first archive;
+// a killed run never leaves the old name with an older text; two devices (real sync engine, real server
 // module) and a sync that writes in the middle lose no entry; 5,000 notes. Synthetic data in temp directories only.
-// Run: node scripts/check-fanote-aliases.mjs [--bench]
+// Run: node scripts/check-fanote-aliases.mjs [--bench]  (ONLY=<part of a name>: these tests)
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -20,7 +21,7 @@ const { createConverter } = require('../electron/fanote-convert.cjs')
 const { createImporter } = require('../electron/fanote-import.cjs')
 const { createSyncHost } = require('../electron/sync.cjs')
 const { ALIASES_PATH, updateAliases } = require('../electron/fanote-aliases.cjs')
-const { core, placeholderPreviewPdf, PLACEHOLDER_PREVIEW_SOURCE } = require('../electron/fanote-store.cjs')
+const { core, placeholderPreviewPdf, PLACEHOLDER_PREVIEW_SOURCE, readFanoteFile } = require('../electron/fanote-store.cjs')
 
 const scratch = fs.mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanote-aliases-'))
 const settings = { appVersion: 'test', deviceName: 'Testgerät', now: () => T0 + 86_400_000, settleMs: 0 }
@@ -48,6 +49,7 @@ const exists = (root, file) => fs.existsSync(path.join(root, file))
 
 const results = []
 const test = async (name, body) => {
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return
   const started = Date.now()
   try { await body(); results.push(['PASS', `${name} (${Date.now() - started} ms)`]) } catch (error) { results.push(['FAIL', name, error]) }
 }
@@ -82,28 +84,99 @@ for (const [way, run] of Object.entries(WAYS)) {
     assert.deepEqual(seen, [['Bio/X.md', 'Bio/X.fanote'], ['Bio/Y.md', 'Bio/Y.fanote']])
   })
 
+  const RUNS = way === 'conversion' ? { stragglers: true } : {}
+  const quiet = (root) => fs.readdirSync(root, { recursive: true }).map(String).filter((file) => file.endsWith('.fanote')).sort()
+  /** The list is as it was, nothing was converted and nothing was made up beside the old files. */
+  const untouched = (root, content) => {
+    assert.equal(fs.readFileSync(listFile(root), 'utf8'), content)
+    assert.deepEqual(fs.readdirSync(path.join(root, '.fanotes')).filter((file) => file.startsWith('fanote-aliases')), ['fanote-aliases.json'], 'not set aside either: the sync would delete it everywhere')
+    assert.deepEqual(quiet(root), [])
+    assert.ok(exists(root, 'X.md') && exists(root, 'Y.md'))
+  }
+  const OTHERS = { 'Alt.md': 'Alt.fanote' }
+
   for (const [what, content] of [['damaged', '{"v":1,"aliases":{"Alt.md":"Alt.fan'], ['empty', ''], ['newer', '{"v":2,"aliases":{"Alt.md":{"archive":"Alt.fanote"}}}']]) {
-    await test(`${way}: a ${what} list is never written over, the note is converted all the same and added later`, async () => {
-      const root = await vault({ 'X.md': '# X\n', [ALIASES_PATH]: content })
-      await run(root)
-      assert.equal(fs.readFileSync(listFile(root), 'utf8'), content)
-      assert.deepEqual(fs.readdirSync(path.join(root, '.fanotes')).filter((file) => file.startsWith('fanote-aliases')), ['fanote-aliases.json'], 'not set aside either: the sync would delete it everywhere')
-      assert.ok(exists(root, 'X.fanote') && !exists(root, 'X.md'))
+    await test(`${way}: a ${what} list stops the run before the first archive, is never written over, and the next run goes on`, async () => {
+      const root = await vault({ 'X.md': '# X\n', 'Y.md': '# Y\n', [ALIASES_PATH]: content })
+      for (let round = 0; round < 3; round += 1) {
+        await assert.rejects(run(root, {}, RUNS), { code: 'aliases-unreadable' })
+        untouched(root, content)
+      }
+      if (way === 'conversion') await assert.rejects(createConverter(settings).preflight(root), { code: 'aliases-unreadable' }, 'the account is not claimed for it either')
       // The sync brought the whole list back.
-      fs.writeFileSync(listFile(root), JSON.stringify({ v: 1, aliases: { 'Alt.md': 'Alt.fanote' } }))
-      await convertAll(root, {}, { stragglers: true })
-      assert.deepEqual(aliasesOf(root), { 'Alt.md': 'Alt.fanote', 'X.md': 'X.fanote' })
+      fs.writeFileSync(listFile(root), JSON.stringify({ v: 1, aliases: OTHERS }))
+      await run(root, {}, RUNS)
+      assert.deepEqual(aliasesOf(root), { ...OTHERS, 'X.md': 'X.fanote', 'Y.md': 'Y.fanote' })
+      assert.deepEqual(quiet(root), ['X.fanote', 'Y.fanote'])
     })
   }
 
   await test(`${way}: a list that cannot be read right now is not taken for a missing one`, async () => {
-    const root = await vault({ 'X.md': '# X\n', [ALIASES_PATH]: '{"v":1,"aliases":{"Alt.md":"Alt.fanote"}}' })
+    const content = JSON.stringify({ v: 1, aliases: OTHERS })
+    const root = await vault({ 'X.md': '# X\n', 'Y.md': '# Y\n', [ALIASES_PATH]: content })
     await patched('readFile', (original) => async (file, ...rest) => {
       if (String(file) === listFile(root)) throw Object.assign(new Error('locked'), { code: 'EBUSY' })
       return original(file, ...rest)
-    }, () => run(root))
-    assert.deepEqual(aliasesOf(root), { 'Alt.md': 'Alt.fanote' })
-    assert.ok(exists(root, 'X.fanote'))
+    }, () => assert.rejects(run(root), { code: 'aliases-unreadable' }))
+    untouched(root, content)
+    await run(root)
+    assert.deepEqual(aliasesOf(root), { ...OTHERS, 'X.md': 'X.fanote', 'Y.md': 'Y.fanote' })
+  })
+
+  for (const [what, breaks] of [
+    ['gets damaged', (root) => { fs.writeFileSync(listFile(root), '{"v":1,"aliases":{"Alt.md":"Alt.fan') }],
+    ['cannot be written', null],
+  ]) {
+    await test(`${way}: a list that ${what} during the run ends it unfinished: no old file goes without its alias, no "X (2)" later`, async () => {
+      const root = await vault({ 'X.md': '# X\n', 'Y.md': '# Y\n', 'Z.md': '# Z\n', [ALIASES_PATH]: JSON.stringify({ v: 1, aliases: OTHERS }) })
+      let archives = 0
+      await patched('open', (original) => async (file, ...rest) => {
+        if (!breaks && String(file).startsWith(`${listFile(root)}.`) && archives > 1) throw Object.assign(new Error('read-only'), { code: 'EROFS' })
+        return original(file, ...rest)
+      }, () => patched('rename', (original) => async (from, to) => {
+        const done = await original(from, to)
+        // The second note's archive is there, its old file not gone yet.
+        if (String(to).endsWith('.fanote') && !String(to).includes('.fanotes') && (archives += 1) === 2) breaks?.(root)
+        return done
+      }, () => patched('link', (original) => async (from, to) => {
+        const done = await original(from, to)
+        if (String(to).endsWith('.fanote') && !String(to).includes('.fanotes') && (archives += 1) === 2) breaks?.(root)
+        return done
+      }, () => assert.rejects(run(root), { code: 'aliases-unreadable' }))))
+      const left = ['X', 'Y', 'Z'].filter((name) => exists(root, `${name}.md`))
+      assert.equal(left.length, 2, `the first note is done, ${left} are not`)
+      if (breaks) assert.equal(fs.readFileSync(listFile(root), 'utf8'), '{"v":1,"aliases":{"Alt.md":"Alt.fan')
+      const [first] = ['X', 'Y', 'Z'].filter((name) => !left.includes(name))
+      if (breaks) fs.writeFileSync(listFile(root), JSON.stringify({ v: 1, aliases: { ...OTHERS, [`${first}.md`]: `${first}.fanote` } }))
+      await run(root)
+      assert.deepEqual(aliasesOf(root), { ...OTHERS, 'X.md': 'X.fanote', 'Y.md': 'Y.fanote', 'Z.md': 'Z.fanote' })
+      assert.deepEqual(quiet(root).filter((file) => !file.startsWith('.fanotes')), ['X.fanote', 'Y.fanote', 'Z.fanote'])
+    })
+  }
+
+  await test(`${way}: killed, the old note is edited, the run goes on: the old name leads to the edited text`, async () => {
+    const script = fileURLToPath(new URL(way === 'import' ? './check-fanote-import.mjs' : './check-fanote-convert.mjs', import.meta.url))
+    let both = 0
+    for (let n = 1; n <= 14; n += 1) {
+      for (const fn of ['rename', 'link', 'unlink']) {
+        const root = await vault({ 'X.md': '# X\n\nVersion 1\n' })
+        const child = spawnSync(process.execPath, [script, '--child', root, JSON.stringify({ fn, n, when: 'after' })], { env: { ...process.env, TMPDIR: scratch } })
+        if (child.signal !== 'SIGKILL') continue
+        if (!exists(root, 'X.md')) continue
+        if (exists(root, 'X.fanote')) both += 1
+        // Saved in place, or as a new file (the app): the backup is a hard link of the first.
+        if (n % 2) fs.rmSync(path.join(root, 'X.md'))
+        fs.writeFileSync(path.join(root, 'X.md'), '# X\n\nVersion 2\n')
+        const then = new Date(T0 - 60_000)
+        fs.utimesSync(path.join(root, 'X.md'), then, then)
+        await run(root)
+        assert.ok(!exists(root, 'X.md'), `${fn} ${n}`)
+        const target = aliasesOf(root)['X.md']
+        const text = target ? Buffer.from((await readFanoteFile(path.join(root, target)).then(({ archive }) => archive.readAll())).get('note.md')).toString() : 'no alias'
+        assert.equal(text, '# X\n\nVersion 2\n', `${fn} ${n}: X.md -> ${target} of ${quiet(root)}`)
+      }
+    }
+    assert.ok(both > 0, 'the kill left the finished archive beside the old file at least once')
   })
 
   await test(`${way}: an entry the sync writes in the middle survives`, async () => {

@@ -883,6 +883,8 @@ export type UnsavedRestoreResult = {
 export type ShareSourceAnswer = {
   vaultId: string
   source: 'file' | 'folder' | 'archive' | 'none'
+  /** The conversions of earlier files of this path, as a short code; absent when there were none. */
+  past?: string
   reason?: 'missing' | 'unreadable'
   readPath?: string
   archive?: string
@@ -1055,8 +1057,11 @@ export type FaNotesApi = {
    */
   mergeNoteTextFields?: (relativePath: string, ops: NoteTextFieldOps<NoteTextField>) => Promise<NoteTextField[] | null>
   writeNoteAnnotations?: (relativePath: string, list: NoteAnnotation[]) => Promise<NoteAnnotation[]>
-  /** Ink, page stats, links, paper style, backups, and text fields from one companion parse. */
-  readNoteCompanion?: (relativePath: string) => Promise<{
+  /**
+   * Ink, page stats, links, paper style, backups, and text fields from one companion parse. `whole` (desktop): handwriting that is
+   * there but cannot be read rejects instead of being left out.
+   */
+  readNoteCompanion?: (relativePath: string, whole?: boolean) => Promise<{
     ink: DrawingLibraryDocument | null
     pageStats: unknown
     paperStyle: PaperStyle | null

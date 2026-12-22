@@ -328,7 +328,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { applyShareSources, assignShareVault, chooseShareSource, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, sharedTextMatches, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { applyShareSources, assignShareVault, chooseShareSource, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, sharedTextMatches, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, INCOMPLETE_NOTES_MESSAGE, loadNewShare, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -6492,22 +6492,20 @@ export default function App({ startupBootstrap }: AppProps) {
         toast('Die Notiz konnte nicht vollständig gespeichert werden.', 'error')
         return
       }
-      const skippedNotes: string[] = []
       const shareTree = await window.fanotes.getTree()
       const source = await chooseShareSource(relativePath, shareTree)
-      const loaded = await loadShareEntries(shareScopeNodes(shareTree, relativePath), (path) => window.fanotes.readFile(path), (path) => (
-        window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
-      ), {
+      const { entries: loaded, gone: skippedNotes, incomplete } = await loadNewShare(shareTree, relativePath, {
         fontSize: settingsRef.current.editorFontSize,
         lineHeight: settingsRef.current.lineHeight,
         contentWidth: settingsRef.current.contentWidth,
         readable: settingsRef.current.readableLineLength,
-      }, undefined, (path) => { skippedNotes.push(path) })
+      })
       // An editable share is edited as text: the local FaMD payload (statistics, embedded ink) stays out of it.
       const entries = mode === 'edit' ? loaded.map((entry) => (typeof entry.content === 'string' ? { ...entry, content: stripFamdPayload(entry.content) } : entry)) : loaded
       const collected = collectShareNotes(entries, relativePath)
       if (collected.notes.length === 0) {
-        if (skippedNotes.length > 0) toast(uiText('Die Notiz wurde verschoben oder gelöscht und lässt sich nicht teilen.', 'The note was moved or deleted and cannot be shared.'), 'error')
+        if (incomplete.length > 0) toast(INCOMPLETE_NOTES_MESSAGE, 'error')
+        else if (skippedNotes.length > 0) toast(uiText('Die Notiz wurde verschoben oder gelöscht und lässt sich nicht teilen.', 'The note was moved or deleted and cannot be shared.'), 'error')
         else toast(collected.kind === 'folder' ? 'Noch keine Notizen vorhanden' : 'Diese Notiz ist noch leer.', 'info')
         return
       }
@@ -6525,6 +6523,7 @@ export default function App({ startupBootstrap }: AppProps) {
       applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
       setShareLinkDialog({ link: published.record.link, mode: shareMode, title: published.record.title })
       if (skippedNotes.length > 0) toast(skippedNotes.length === 1 ? uiText('1 Notiz wurde ausgelassen: Sie wurde verschoben oder gelöscht.', '1 note was left out: it was moved or deleted.') : uiFormat('{p1} Notizen wurden ausgelassen: Sie wurden verschoben oder gelöscht.', '{p1} notes were left out: they were moved or deleted.', { p1: skippedNotes.length }), 'info')
+      if (incomplete.length > 0) toast(INCOMPLETE_NOTES_MESSAGE, 'info')
       if (shareMode === 'edit') void startOwnerLiveShare(published.payload, relativePath, published.record.source)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.', 'error')

@@ -20,7 +20,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
-const { ALIASES_PATH, catchUp, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
+const { ALIASES_PATH, UNREADABLE, assertReadable, catchUp, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, SHARED_INBOX,
@@ -893,7 +893,7 @@ const createConverter = (config = {}) => {
       toRemove.push(relative)
     }
     if (renamedBackup) await journal.flush()
-    if (await mayHaveOldName(root, journal, item)) await claimAlias(root, journal.items, item, cfg.log)
+    if (await mayHaveOldName(root, journal, item)) await claimAlias(root, journal.items, item)
     let keptEdited = false
     for (const relative of toRemove) {
       const file = await at(root, relative, item.mainPath)
@@ -1015,6 +1015,7 @@ const createConverter = (config = {}) => {
       if (prepared.journal) await catchUpAliases(root, prepared.journal)
       if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [] }
       const { journal } = prepared
+      if (journal.items.some((item) => OPEN_STATES.has(item.state))) await assertReadable(root)
       const every = Math.max(cfg.journalEvery, Math.ceil(journal.items.length / 250))
       let converted = 0
       /** Of `converted`: legacy files whose archive existed already with the same bytes (only removed, nothing new). */
@@ -1054,7 +1055,7 @@ const createConverter = (config = {}) => {
             else outcome = await cfg.withNoteLock(lockPathsOf(item), () => convertLocked(root, journal, item))
           } catch (error) {
             cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error?.message || error) })
-            if (error?.code === 'ENOSPC') { await journal.flush(); throw error }
+            if (error?.code === 'ENOSPC' || error?.code === UNREADABLE) { await journal.flush(); throw error }
             outcome = await settleFailure(root, item, error)
             journal.touch()
           }
@@ -1135,7 +1136,7 @@ const createConverter = (config = {}) => {
 
   /**
    * Before the server is asked to close its gate (claim): what a run would convert, and whether there is room. Reads
-   * only file sizes (no hashes, nothing written). Throws `no-space`.
+   * only file sizes (no hashes, nothing written). Throws `no-space`, or that the alias list cannot be read.
    */
   const preflight = async (root, { exclude = [], maxArchiveBytes = 0 } = {}) => {
     const journal = await loadJournal(root)
@@ -1145,6 +1146,7 @@ const createConverter = (config = {}) => {
     const scan = await scanVault(root, loc)
     const prefixes = normalizePrefixes(exclude)
     const { notes } = await findFamilies(root, scan, claimed, loc)
+    if (notes.length || claimed.size) await assertReadable(root)
     let bytes = 0
     let total = 0
     const tooLarge = []

@@ -294,6 +294,30 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
 }
 
 /**
+ * Copies an archive as a note of its own: everything is the same but `created`, which tells two notes apart for life (shares
+ * remember their note by it). An archive this version cannot rewrite faithfully is copied as it is.
+ */
+const copyFanoteAsNewNote = async (source, target, created) => {
+  let copy = null
+  let entries
+  try {
+    const { archive } = await readFanoteFile(source)
+    entries = await archive.readAll()
+    const { manifest } = archive
+    if (!archive.readOnly && archive.kind && !archive.warnings.length) {
+      copy = await core.writeFanote({
+        kind: archive.kind, title: manifest.title, created, modified: manifest.modified, generator: manifest.generator, entries,
+        ...(manifest.preview ? { preview: { source: manifest.preview.source } } : {}),
+        ...(manifest.legacyExtension ? { legacyExtension: manifest.legacyExtension } : {}),
+        unknownKeys: archive.unknownKeys,
+      })
+    }
+  } catch { /* damaged: copied below, byte for byte */ }
+  if (copy) await writeFanoteFile(target, copy.bytes, { exclusive: true, expectedEntries: entries })
+  else await fsp.copyFile(source, target, fs.constants.COPYFILE_EXCL)
+}
+
+/**
  * The modification stamp path-keyed PDF records (pdf-ocr, page-text) use for a PDF inside an archive: the first
  * 48 bits of its SHA-256 as a number. It is the same on every device and changes only with the PDF's bytes.
  */
@@ -332,6 +356,7 @@ const placeholderPreviewPdf = () => {
 }
 
 module.exports = {
+  copyFanoteAsNewNote,
   MAX_ARCHIVE_BYTES,
   PLACEHOLDER_PREVIEW_SOURCE,
   core,

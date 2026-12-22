@@ -316,7 +316,7 @@ const api = Object.freeze({
   writeNoteTextFields: (relativePath, fields) => invoke(CHANNELS.writeNoteTextFields, relativePath, fields),
   mergeNoteTextFields: (relativePath, ops) => invoke(CHANNELS.mergeNoteTextFields, relativePath, ops),
   writeNoteAnnotations: (relativePath, list) => invoke(CHANNELS.writeNoteAnnotations, relativePath, list),
-  readNoteCompanion: (relativePath) => invoke(CHANNELS.readNoteCompanion, relativePath),
+  readNoteCompanion: (relativePath, whole) => invoke(CHANNELS.readNoteCompanion, relativePath, whole === true),
   readSubjectBooks: () => invoke(CHANNELS.readSubjectBooks),
   writeSubjectBooks: (books) => invoke(CHANNELS.writeSubjectBooks, books),
   readToolbarProfiles: () => invoke(CHANNELS.readToolbarProfiles),

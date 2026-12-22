@@ -22,7 +22,7 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { replacedByArchive } from './archivePaths'
 import { sameNoteText } from './share'
 import { chosenShareSource, isSourceAt, lookAtShareSource, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
-import { stripFamdPayload } from '../famd'
+import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 
@@ -736,7 +736,7 @@ export class UserShareManager {
     const local = this.localFor(id)
     // Nobody joins its live session while the server is asked.
     if (verdict.go === 'ask' && !this.standing.has(id)) { this.standing.set(id, 'other'); this.closeLive(id) }
-    const certain = verdict.go === 'send' || (verdict.go === 'ask' && await this.proves(entry, verdict.source, verdict.readPath).catch(() => false))
+    const certain = verdict.go === 'send' || (verdict.go === 'ask' && await this.proves(entry, verdict.source, verdict.readPath, verdict.exact === true).catch(() => false))
     if (verdict.go !== 'stop' && certain) {
       local.source = verdict.source
       this.standing.delete(id)
@@ -752,7 +752,7 @@ export class UserShareManager {
   }
 
   /** Whether what lies there is what the share holds: the file last synced, or (after edits) the same note as the server's version. */
-  private async proves(entry: Opened, source: ShareSource, readPath: string): Promise<boolean> {
+  private async proves(entry: Opened, source: ShareSource, readPath: string, exact: boolean): Promise<boolean> {
     const root = this.rootFor(entry)
     const local = this.persisted?.shares[entry.view.id]
     if (!root || !this.session) return false
@@ -779,6 +779,7 @@ export class UserShareManager {
     if (!/\.(md|markdown)$/iu.test(shared)) return false
     const ours = source.archive ? await window.fanotes.readFile(readPath) : new TextDecoder().decode(bytes)
     const text = stripFamdPayload(new TextDecoder().decode(theirs))
+    if (exact && text.trim() !== stripFamdPayload(ours).trim()) return false
     return Boolean(text.trim()) && sameNoteText(text, stripFamdPayload(ours))
   }
 
@@ -1039,6 +1040,7 @@ export class UserShareManager {
     const scan = await host.scan()
     const maxBytes = shareFileLimit(await this.uploadLimits())
     const oversized: string[] = []
+    let damaged = false
     const files = this.listLocal(entry, scan, maxBytes, oversized)
     let conflicted = false
     const copyHashes = new Map(Object.values(local.copies ?? {}).map((copy) => [copy.path, copy.sha256]))
@@ -1059,6 +1061,8 @@ export class UserShareManager {
         local.files[fileId] = { ...base, size: file.size, mtimeMs: file.mtimeMs }
         continue
       }
+      // Cut off or damaged (a sync or a copy that is not done yet): the other side keeps the last whole version of this file.
+      if (noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
       // Replaced while it was read: not sent.
       if (await this.gate(entry) !== 'send' || stale()) return false
       const blob = await encryptBytes(entry.keys, fileId, bytes)
@@ -1082,6 +1086,7 @@ export class UserShareManager {
       }
     }
     if (oversized.length) this.oversized.set(entry.view.id, shareTooLargeMessage(oversized, maxBytes))
+    else if (damaged) this.oversized.set(entry.view.id, sharePauseLabel('unreadable'))
     else this.oversized.delete(entry.view.id)
     // A file that was synced and is now gone locally becomes a delete. If the whole folder vanished (moved, or a drive
     // that is not mounted), nothing is deleted: that is not an intent to remove the shared content.

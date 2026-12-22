@@ -3,6 +3,7 @@
 // channel. The real server module runs on a local port; two fake devices drive it.
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
+import { createRequire } from 'node:module'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +11,17 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
+const { core, generatorFor, placeholderPreviewPdf, PLACEHOLDER_PREVIEW_SOURCE } = createRequire(import.meta.url)('../electron/fanote-store.cjs')
+/** Real archives by their text: one that is cut off or damaged is never sent. */
+const made = new Map()
+for (const text of ['MEIN FANOTE', 'FREUND FANOTE', 'Archiv Text', 'Konf', 'Kraft', 'Kraft, Ben', 'Kraft, Ben, Anna', 'Kraft, Ben, getippt', 'Mathe', 'Offline des Freundes', 'Zweite Kopie']) {
+  const { bytes } = await core.writeFanote({
+    kind: 'markdown', title: 'Physik', created: '2026-03-02T08:00:00.000Z', modified: '2026-03-02T08:00:00.000Z', generator: generatorFor('test'),
+    entries: new Map([['note.md', new TextEncoder().encode(text)], ['preview.pdf', placeholderPreviewPdf()]]), preview: { source: PLACEHOLDER_PREVIEW_SOURCE },
+  })
+  made.set(text, bytes)
+}
+const archive = (text) => made.get(text)
 const read = (relative) => readFileSync(join(appRoot, relative), 'utf8')
 
 globalThis.window = Object.assign(Object.create(null), {
@@ -307,7 +319,7 @@ try {
   {
     const dir = 'Mit mir geteilt/Anna_F/Mathe'
     const kept = { md: ben.host.files.get(`${dir}/Mathe.md`), famd: ben.host.files.get(`${dir}/Mathe.famd`) }
-    ben.host.put(`${dir}/Mathe.fanote`, new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0]))
+    ben.host.put(`${dir}/Mathe.fanote`, archive('Mathe'))
     ben.host.files.delete(`${dir}/Mathe.md`)
     ben.host.files.delete(`${dir}/Mathe.famd`)
     ben.engine.notifyLocalChange()
@@ -377,7 +389,6 @@ try {
   // ── A converted note (only X.fanote on disk, the tree names it X.md) is shared with its archive; it used to share
   // nothing (the share looked for X.md, which no longer exists). Both sides edit; the recipient opens it by its logical path. ──
   {
-    const archive = (text) => new Uint8Array([0x50, 0x4b, 3, 4, ...new TextEncoder().encode(text)])
     anna.host.put('Schule/Physik.fanote', archive('Kraft'))
     // X.pdf is another note with the same stem: sharing the archive of X.md must not hand it over.
     anna.host.put('Schule/Physik.pdf', 'ANDERE NOTIZ')
@@ -670,7 +681,7 @@ try {
     await until(() => !anna.host.files.has('Ordner/Konf (Konflikt 2026-12-19 03-49 2).md'), 'the friend deleting an unchanged copy removes it at the owner')
     // The owner converts the note while the friend still edits the old X.md: that text is not lost either.
     anna.host.files.delete('Ordner/Konf.md')
-    anna.host.put('Ordner/Konf.fanote', new Uint8Array([0x50, 0x4b, 3, 4, 1, 2, 3]))
+    anna.host.put('Ordner/Konf.fanote', archive('Konf'))
     anna.engine.notifyLocalChange()
     await sleep(1200)
     assert.ok(ben.host.files.has(`${friendDir}/Konf.md`), 'converting the note does not delete the friend copy')
@@ -683,7 +694,6 @@ try {
 
   // The same for a converted note: its archive is the family, copies of it and its aside copies arrive.
   {
-    const archive = (text) => new Uint8Array([0x50, 0x4b, 3, 4, ...new TextEncoder().encode(text)])
     const friendDir = 'Mit mir geteilt/Anna_F/Archiv'
     anna.host.put('Ordner/Archiv.fanote', archive('Archiv Text'))
     anna.host.put('Ordner/Archiv.pdf', 'MEIN ANDERES PDF')
@@ -771,8 +781,8 @@ try {
     anna.engine.notifyLocalChange()
     await until(() => [...anna.host.files.keys()].some((path) => anna.host.text(path) === 'FREUND SPAETER'), 'the held file arrives after the restart once the name is free')
     // A held file stays held until it is really written: a write that fails once (a full disk) loses nothing.
-    anna.host.put(`Pr/${NFC('Prüfung')}.fanote`, 'MEIN FANOTE')
-    ben.host.put(`${dirB}/${NFC('Prüfung')}.fanote`, 'FREUND FANOTE')
+    anna.host.put(`Pr/${NFC('Prüfung')}.fanote`, archive('MEIN FANOTE'))
+    ben.host.put(`${dirB}/${NFC('Prüfung')}.fanote`, archive('FREUND FANOTE'))
     ben.engine.notifyLocalChange()
     await until(() => restarted.getState().shares.find((view) => view.id === id)?.held === 1, 'the friend archive of the name is held')
     anna.host.files.delete(`Pr/${NFC('Prüfung')}.fanote`)
@@ -784,7 +794,7 @@ try {
     assert.equal(restarted.getState().shares.find((view) => view.id === id)?.held, 1, 'and the file is still held')
     ben.engine.notifyLocalChange()
     anna.engine.notifyLocalChange()
-    await until(() => anna.host.text(`Pr/${NFC('Prüfung')}.fanote`) === 'FREUND FANOTE', 'the held file arrives with the next pull')
+    await until(() => anna.host.files.get(`Pr/${NFC('Prüfung')}.fanote`)?.bytes.join() === archive('FREUND FANOTE').join(), 'the held file arrives with the next pull')
     // A copy for a file whose name is taken under another spelling is written once: not again while a page is read again
     // (another file of the page waits because it is open), not once more for every edit of the friend.
     anna.host.put('Pr/Bild.PNG', 'MEIN BILD')

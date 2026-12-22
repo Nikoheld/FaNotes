@@ -4,7 +4,8 @@
 import { companionNotePath, stripFamdPayload } from '../famd'
 import { pdfSheetLayoutOf } from '../pdfInkSheet'
 import { parsePdfSidePages } from '../pdfSidePages'
-import { registerShareFiles, sharePageFromCompanion, type ShareEntry, type ShareFileRef, type SharePayload, type ShareTextLayout } from './share'
+import { ShareIncompleteError } from './shareSource'
+import { readWholeCompanion, registerShareFiles, sharePageFromCompanion, type ShareEntry, type ShareFileRef, type SharePayload, type ShareTextLayout } from './share'
 
 export const SHARE_IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
 /** The app's PDF cap (main.cjs WORKSHEET_FORMATS); the server has its own (FANOTES_SHARE_FILE_BYTES). */
@@ -35,7 +36,7 @@ const fileRefFor = async (path: string, mime: string, strict: boolean): Promise<
     return cached.file
   }
   const bytes = await window.fanotes.readAssetBytes(path)
-  if (strict && !bytes?.length) throw new Error('The file is empty or cannot be read.')
+  if (strict && !(bytes?.length && bytes.length <= SHARE_FILE_MAX_BYTES)) throw new ShareIncompleteError(bytes?.length ? 'large' : 'unreadable')
   if (!bytes?.length || bytes.length > SHARE_FILE_MAX_BYTES) return null
   const file: ShareFileRef = { hash: await sha256Hex(bytes), mime, size: bytes.length, name: path.split('/').pop() || path }
   hashes.set(path, { at: Date.now(), file })
@@ -73,8 +74,9 @@ export const describeShareFile = async (path: string, layout?: ShareTextLayout, 
   const content = extension === 'pdf'
     ? stripFamdPayload(await api.readFile(companionNotePath(path, '.famd')).catch(unreadable('')))
     : await api.readFile(path)
-  const companion = api.readNoteCompanion ? await api.readNoteCompanion(path).catch(unreadable(null)) : null
+  const companion = await readWholeCompanion(path, content).catch(unreadable(null))
   const page = sharePageFromCompanion(companion?.ink, companion?.textFields, content, layout)
+  if (strict && page.cut) throw new ShareIncompleteError(page.cut)
   const sheet = sheetOf(companion?.ink)
   let file: ShareFileRef | undefined
   if (extension === 'pdf') {
@@ -92,6 +94,7 @@ export const describeShareFile = async (path: string, layout?: ShareTextLayout, 
     kind: 'file',
     type: extension === 'pdf' ? 'pdf' : 'handwriting',
     content,
+    ...(page.cut ? { cut: page.cut } : {}),
     ...(page.ink ? { ink: page.ink } : {}),
     ...(page.textFields.length ? { textFields: page.textFields } : {}),
     ...(page.textColumn ? { textColumn: page.textColumn } : {}),

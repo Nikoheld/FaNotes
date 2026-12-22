@@ -1,13 +1,24 @@
 // The real desktop app (Electron under Xvfb, temp profile, synthetic vault, fanotes-site run locally): a live link of a
 // converted note never publishes another note that gets its old name, the settings say when a share is paused, and the
-// link goes on once the shared note is back. The rule itself, with every other case: check-share-wrong-note.mjs.
+// link goes on once the shared note is back. A full handwritten page goes out with all its strokes, a damaged one is not
+// sent, and "Ordner duplizieren" gives every copied note an identity of its own. The rule itself, with every other case: check-share-wrong-note.mjs.
 // Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-share-wrong-note-e2e.mjs
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, quit, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_000, previewIdleMs: 600_000 })
 const { ok, failed } = createReporter()
+const require = createRequire(import.meta.url)
+const famd = require('../electron/famd.cjs')
+const { peekFanote, readFanoteFile } = require('../electron/fanote-store.cjs')
+/** Synthetic handwriting; from 8,000 points on the main process hands the points over apart from the drawing. */
+const strokes = (count, points) => Array.from({ length: count }, (_, index) => ({
+  id: `s${index}`, color: '#20222b', width: 3, points: Array.from({ length: points }, (_, at) => ({ x: ((index * 7 + at) % 900) / 1000, y: ((index * 13 + at * 3) % 900) / 1000, pressure: 0.5 })),
+}))
+const now = '2026-03-01T10:00:00.000Z'
+const inkPage = (list) => famd.serializeFamd('', { updatedAt: now, ink: { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, strokes: list, createdAt: now, updatedAt: now } })
 const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'wrong-note-'))
 const site = await startSite(base)
 const profile = createProfile('wn-', { experimentalFanoteFormat: true })
@@ -16,6 +27,8 @@ const inVault = () => fs.readdirSync(path.join(profile.vault, 'Mathe')).sort()
 fs.mkdirSync(path.join(profile.vault, 'Mathe'), { recursive: true })
 fs.writeFileSync(at('X.md'), '# Vektoren\n\nSkalarprodukt\nKreuzprodukt\nBetrag\n')
 fs.writeFileSync(at('Andere.md'), '# Andere\n\nText\n')
+fs.writeFileSync(at('Voll.md'), '# Voll\n\n<!-- fanotes-ink:synthetic-ink -->\n')
+fs.writeFileSync(at('Voll.famd'), inkPage(strokes(900, 80)))
 profile.answerDialogs({ message: [0] })
 /** Every text the page of the link ever showed. */
 const seen = []
@@ -34,7 +47,7 @@ try {
   app = launch(profile, front.args)
   const { page } = await connect(app)
   await dismissNotices(page)
-  await until(() => fs.existsSync(at('X.fanote')) && fs.existsSync(at('Andere.fanote')), 'the notes are converted', 90_000)
+  await until(() => fs.existsSync(at('X.fanote')) && fs.existsSync(at('Andere.fanote')) && fs.existsSync(at('Voll.fanote')), 'the notes are converted', 90_000)
   const row = (name, kind) => page.locator(`.file-tree__row${kind ? `[data-kind="${kind}"]` : ''}`, { hasText: name }).first()
   if (!await row('Andere').isVisible().catch(() => false)) await row('Mathe', 'folder').click()
   await row('X').waitFor({ state: 'visible', timeout: 15_000 })
@@ -95,6 +108,42 @@ try {
   const after = await pausedLine()
   ok('the note is back: the share is no longer paused', after === '', after)
   ok('and still nothing of the other notes was on the page', seen.length > 0 && seen.every((text) => !text.includes('GEHEIM')))
+
+  // Handwriting: all of it, or nothing.
+  const inkOf = async () => {
+    const id = (await settings()).find((item) => item.rootPath === 'Mathe/Voll.md')?.id
+    if (!id) return null
+    const body = await fetch(`${site.origin}/api/v1/share/${id}`, { headers: { Accept: 'application/json', 'X-FaNotes-Share': '1' } }).then((response) => response.json())
+    return { text: body.notes[0].content, strokes: body.notes[0].ink?.strokes.length ?? 0, points: (body.notes[0].ink?.strokes ?? []).reduce((sum, stroke) => sum + stroke.points.length, 0) }
+  }
+  await row('Voll').click({ button: 'right' })
+  await page.locator('.file-tree__disclosure', { hasText: 'Teilen' }).first().click()
+  await page.locator('.file-tree__share-choice', { hasText: /^\s*Live/u }).first().click()
+  await until(async () => Boolean(await inkOf()), 'the live link of the handwritten note', 20_000)
+  for (let count = 0; count < 3; count += 1) { await page.keyboard.press('Escape'); await sleep(150) }
+  const full = await inkOf()
+  ok('a full handwritten page (72,000 points) goes out with every stroke', full.strokes === 900 && full.points <= 40_000, JSON.stringify(full))
+  const whole = fs.readFileSync(at('Voll.fanote'))
+  const damaged = Buffer.from(whole)
+  damaged[damaged.indexOf('note.famd') + 400] ^= 0xff
+  fs.writeFileSync(at('Voll.fanote'), damaged)
+  await sleep(2_000)
+  await typeElsewhere(' sechs')
+  const record = (await settings()).find((item) => item.rootPath === 'Mathe/Voll.md')
+  ok('its handwriting is damaged: nothing is sent, the share says so', (await inkOf()).strokes === 900 && record.paused === 'unreadable', `${JSON.stringify(await inkOf())} ${record.paused}`)
+  fs.writeFileSync(at('Voll.fanote'), whole)
+  await sleep(2_000)
+  await typeElsewhere(' sieben')
+  ok('whole again: the share goes on', !(await settings()).find((item) => item.rootPath === 'Mathe/Voll.md').paused)
+
+  // "Ordner duplizieren".
+  const { relativePath: copied } = await page.evaluate(() => window.fanotes.duplicateFolder('Mathe'))
+  const names = inVault().filter((name) => name.endsWith('.fanote'))
+  const created = async (directory) => Promise.all(names.map(async (name) => (await peekFanote(path.join(profile.vault, directory, name))).created))
+  const [originals, copies] = [await created('Mathe'), await created(copied)]
+  ok('a duplicated folder: every note in it has an identity of its own', names.length >= 4 && new Set([...copies, ...originals]).size === new Set(originals).size + names.length, `${originals.join()} | ${copies.join()}`)
+  const text = async (directory) => Buffer.from(await (await readFanoteFile(path.join(profile.vault, directory, 'X.fanote'))).archive.read('note.md')).toString()
+  ok('a duplicated folder: the notes are the same', await text('Mathe') === await text(copied))
   await quit(app, page)
   app = null
 } catch (error) {

@@ -6333,6 +6333,8 @@ function registerIpcHandlers() {
       }
       let destination = ''
       let files = 0
+      // Every copied note is a note of its own: no two get the same moment of creation.
+      const copiedAt = Date.now()
       const copyTree = async (from, to) => {
         for (const item of await fsp.readdir(from, { withFileTypes: true })) {
           // Symbolic links and half-written temp files are never copied.
@@ -6344,7 +6346,8 @@ function registerIpcHandlers() {
             await copyTree(source, copy)
           } else if (item.isFile()) {
             if (++files > 20000) throw new Error('Der Ordner ist zu groß zum Duplizieren.')
-            await fsp.copyFile(source, copy, fs.constants.COPYFILE_EXCL)
+            if (fanoteLayout.isFanotePath(item.name)) await fanoteStore.copyFanoteAsNewNote(source, copy, new Date(copiedAt + files).toISOString())
+            else await fsp.copyFile(source, copy, fs.constants.COPYFILE_EXCL)
           }
         }
       }
@@ -7122,7 +7125,8 @@ function registerIpcHandlers() {
     return summary
   })
 
-  handle(IPC.readNoteCompanion, async (_event, relativePath) => {
+  // `whole` (shares): handwriting that is there but cannot be read is an error, not "none".
+  handle(IPC.readNoteCompanion, async (_event, relativePath, whole) => {
     await ensureBootstrap()
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
@@ -7134,13 +7138,15 @@ function registerIpcHandlers() {
         ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: [], textFields: [], annotations: [] }
         : null
     }
+    if (whole === true && loaded.damaged) throw new Error('The handwriting of the note is damaged.')
     const famdRelative = companionNotePath(notePath, '.famd')
     let ink = null
     if (loaded.ink) {
       try {
         ink = await recordInkForEmptyCompanion(loaded, noteInkMarkerId(loaded.markdown))
           ?? readCompanionInkDocument(loaded, famdRelative)
-      } catch {
+      } catch (error) {
+        if (whole === true) throw error
         ink = null
       }
     }

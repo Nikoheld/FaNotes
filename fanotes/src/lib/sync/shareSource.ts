@@ -11,13 +11,27 @@ import type { ShareSourceAnswer } from '../../types'
 /**
  * What a share remembers of its note on this device. `archive` + `created` name one note for life (`created` never changes and
  * tells two notes of one name apart). `file`: it was the loose file at the share's path. `beside`: the archive of the same name
- * that lay next to that file when it was last known to be the right one. `gone`: the note was deleted, moved away or missing
+ * that lay next to that file when it was last known to be the right one. `past`: the conversions of earlier files of this path that
+ * were known then; one more means that the shared file itself may be the archive now, and the file another note. `gone`: the note was deleted, moved away or missing
  * since, so whatever has its name now must prove itself.
  */
-export type ShareSource = { archive?: string; created?: string; file?: true; beside?: string; gone?: true }
+export type ShareSource = { archive?: string; created?: string; file?: true; beside?: string; past?: string; gone?: true }
 
-/** Why a share stands still. `missing`: nothing there. `other`: something else has the name, or it is not sure. */
-export type SharePause = 'missing' | 'other' | 'unreadable'
+/**
+ * Why a share stands still. `missing`: nothing there. `other`: something else has the name, or it is not sure. `unreadable`:
+ * the note, or a part of it (handwriting that is damaged or not synced yet), cannot be read. `large`: more than a share holds.
+ */
+export type SharePause = 'missing' | 'other' | 'unreadable' | 'large'
+
+/** The note was not read whole, or would not go out whole: it is not sent at all. */
+export class ShareIncompleteError extends Error {
+  constructor(readonly pause: 'unreadable' | 'large') {
+    super(pause === 'large' ? 'Die Notiz ist für eine Freigabe zu groß und wurde nicht geteilt.' : 'Die Notiz ist nicht vollständig lesbar (beschädigt oder noch nicht synchronisiert) und wurde nicht geteilt.')
+  }
+}
+
+/** The state of a share whose note could not be read with this error. */
+export const pauseOfError = (error: unknown): 'unreadable' | 'large' => (error instanceof ShareIncompleteError ? error.pause : 'unreadable')
 
 /** `vault`: the open vault is not the share's; `moved`: the note changed place while it was read. Neither is a state of the share: the next upload looks again. */
 export type ShareSourceOutcome<T> =
@@ -41,16 +55,20 @@ export const parseShareSource = (value: unknown): ShareSource | undefined => {
   const archive = text(raw.archive, 1024)
   const created = text(raw.created, 64)
   const beside = text(raw.beside, 64)
+  const past = text(raw.past, 64)
   const source: ShareSource = {
-    ...(archive && /\.fanote$/iu.test(archive) ? { archive, ...(created !== undefined ? { created } : {}) } : raw.file === true ? { file: true as const, ...(beside !== undefined ? { beside } : {}) } : {}),
+    ...(archive && /\.fanote$/iu.test(archive) ? { archive, ...(created !== undefined ? { created } : {}) } : raw.file === true ? { file: true as const, ...(beside !== undefined ? { beside } : {}), ...(past !== undefined ? { past } : {}) } : {}),
     ...(raw.gone === true ? { gone: true as const } : {}),
   }
   return Object.keys(source).length ? source : undefined
 }
 
-export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' ? value : undefined)
+export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' || value === 'large' ? value : undefined)
 
-type Verdict = { go: 'send' | 'ask'; readPath: string; source: ShareSource } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
+/** `exact`: an archive that already lay beside the shared file may hold an older version of it: only the very same text proves it. */
+type Verdict = { go: 'send' | 'ask'; readPath: string; source: ShareSource; exact?: true } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
+
+const looseSource = (answer: ShareSourceAnswer): ShareSource => ({ file: true, ...(answer.rival !== undefined ? { beside: answer.rival } : {}), ...(answer.past !== undefined ? { past: answer.past } : {}) })
 
 /** The rule. `ask`: the name is right but the note is not certain; only the text the server has can prove it. */
 export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSourceAnswer): Verdict => {
@@ -63,7 +81,7 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
   const readPath = answer.readPath ?? ''
   if (!readPath) return stop('unreadable')
   if (known?.archive) {
-    if (answer.source === 'file' && answer.proven) return { go: known.gone ? 'ask' : 'send', readPath, source: { file: true } }
+    if (answer.source === 'file' && answer.proven) return { go: known.gone ? 'ask' : 'send', readPath, source: looseSource(answer) }
     if (answer.source !== 'archive' || answer.archive !== known.archive) return stop('other')
     if (known.created !== undefined && known.created !== answer.created) return stop('other')
     if (answer.hidden) return stop('other')
@@ -74,18 +92,20 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
   if (answer.source === 'folder') return { go: known?.gone ? 'ask' : 'send', readPath, source: { file: true } }
   if (answer.source === 'file') {
     const newRival = answer.rival !== undefined && known?.beside !== answer.rival
-    return { go: known?.gone || newRival ? 'ask' : 'send', readPath, source: { file: true, ...(answer.rival !== undefined ? { beside: answer.rival } : {}) } }
+    const converted = answer.past !== undefined && known?.past !== answer.past
+    return { go: known?.gone || newRival || converted ? 'ask' : 'send', readPath, source: looseSource(answer) }
   }
   // An archive this share does not remember. An alias or this device's own conversion says it was the old file, which is enough
   // alone.
   // Another archive of that name may be it as well, unless it already lay beside the file when the share last knew it.
   const sure = answer.proven && !known?.gone && (answer.rival === undefined || (known?.file && known.beside === answer.rival))
-  return { go: sure ? 'send' : 'ask', readPath, source: { archive: answer.archive, created: answer.created ?? '' } }
+  const exact = !answer.proven && known?.file && known.beside === answer.created
+  return { go: sure ? 'send' : 'ask', readPath, source: { archive: answer.archive, created: answer.created ?? '' }, ...(exact ? { exact } : {}) }
 }
 
 const sameAnswer = (left: ShareSourceAnswer, right: ShareSourceAnswer) => (
   left.vaultId === right.vaultId && left.source === right.source && left.readPath === right.readPath
-  && left.archive === right.archive && left.created === right.created && left.rival === right.rival && Boolean(left.hidden) === Boolean(right.hidden)
+  && left.archive === right.archive && left.created === right.created && left.rival === right.rival && left.past === right.past && Boolean(left.hidden) === Boolean(right.hidden)
 )
 
 /** One look without reading the note. Null: another vault is open, or the desktop did not answer. */
@@ -98,7 +118,7 @@ export async function lookAtShareSource(input: { path: string; known: ShareSourc
 /**
  * Reads the shared note for an upload, or says why nothing may be sent. `read` gets the path the app reads the note under
  * (`doubt`: whether the note still has to be proven, so nothing remembered by path may be used) and must throw when anything of it cannot be read. `proves` compares what was read with what the server has; it is only asked
- * when the name alone does not decide, and its failure (offline) means no.
+ * when the name alone does not decide, and its failure (offline) means no (`exact`: see Verdict).
  */
 export async function readShareSource<T>(input: {
   path: string
@@ -106,7 +126,7 @@ export async function readShareSource<T>(input: {
   /** The share's vault; null: the web app, which has one. */
   vaultId: string | null
   read: (readPath: string, doubt?: boolean) => Promise<T>
-  proves?: (value: T) => Promise<boolean>
+  proves?: (value: T, exact: boolean) => Promise<boolean>
   /** The caller reads the archive itself by its path (shares with a person): loose files of its name do not matter. */
   rawArchive?: boolean
 }): Promise<ShareSourceOutcome<T>> {
@@ -122,13 +142,13 @@ export async function readShareSource<T>(input: {
   const verdict = judgeShareSource(input.known, before)
   if (verdict.go === 'stop') return { ok: false, why: verdict.why, source: verdict.source }
   let value: T | undefined
-  let failed = false
-  try { value = await input.read(verdict.readPath, verdict.go === 'ask') } catch { failed = true }
+  let failed: SharePause | null = null
+  try { value = await input.read(verdict.readPath, verdict.go === 'ask') } catch (error) { failed = pauseOfError(error) }
   // The note may have been swapped, or the vault changed, while it was read.
   const after = await look().catch(() => null)
   if (!after || !sameAnswer(before, after)) return { ok: false, why: 'moved' }
-  if (failed) return { ok: false, why: 'unreadable', source: input.known }
-  if (verdict.go === 'ask' && !await (input.proves?.(value as T) ?? Promise.resolve(false)).catch(() => false)) return { ok: false, why: 'other', source: input.known }
+  if (failed) return { ok: false, why: failed, source: input.known }
+  if (verdict.go === 'ask' && !await (input.proves?.(value as T, verdict.exact === true) ?? Promise.resolve(false)).catch(() => false)) return { ok: false, why: 'other', source: input.known }
   return { ok: true, value: value as T, source: verdict.source, readPath: verdict.readPath }
 }
 
@@ -151,7 +171,7 @@ export const chosenShareSource = async (path: string, archive: string | undefine
   if (!answer) return undefined
   // Gone or converted since the tree was read, a damaged archive: the read that follows says what is wrong.
   if (archive ? answer.source !== 'archive' : answer.source !== 'file' && answer.source !== 'folder') return undefined
-  return { vaultId: answer.vaultId, source: archive ? { archive, created: answer.created ?? '' } : { file: true, ...(answer.rival !== undefined ? { beside: answer.rival } : {}) } }
+  return { vaultId: answer.vaultId, source: archive ? { archive, created: answer.created ?? '' } : looseSource(answer) }
 }
 
 /**
@@ -163,7 +183,9 @@ export const sharePauseLabel = (why: SharePause | 'vault'): string => (
   why === 'missing'
     ? 'Wird nicht aktualisiert: nicht mehr gefunden. Der letzte Stand bleibt geteilt.'
     : why === 'unreadable'
-      ? 'Wird nicht aktualisiert: gerade nicht lesbar. Der letzte Stand bleibt geteilt.'
+      ? 'Wird nicht aktualisiert: gerade nicht vollständig lesbar. Der letzte Stand bleibt geteilt.'
+      : why === 'large'
+      ? 'Wird nicht aktualisiert: für eine Freigabe zu groß. Der letzte Stand bleibt geteilt.'
       : 'Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'
 )
 
