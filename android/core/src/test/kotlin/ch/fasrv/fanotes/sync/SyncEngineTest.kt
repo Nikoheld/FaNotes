@@ -2878,6 +2878,57 @@ class SyncEngineTest {
     }
 
     /**
+     * The first session of a chosen folder kept its sync state under another name (VaultIds.kt). Converted notes (`X.md`
+     * gone, `X.fanote` there, the mark in the state) must not come back beside their archive when that state is adopted.
+     */
+    @Test
+    fun anAdoptedStateKeepsTheConversionMarksSoNoLegacyNoteComesBack() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "none"
+        val hostA = MemoryHost("a")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            val archive = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", archive, 2_000)
+            a.markConverted("Bio/Zelle.md", "Bio/Zelle.fanote")
+            hostA.remove("Bio/Zelle.md")
+            a.syncNow()
+            assertFalse(hostA.files.containsKey("Bio/Zelle.md"))
+            val firstSessionState = hostA.state!!
+            assertTrue(firstSessionState.contains("conversionDeletes"), "the first session recorded the mark")
+            val dir = java.nio.file.Files.createTempDirectory("adopt").toFile()
+            val old = java.io.File(dir, "old.json").also { it.writeText(firstSessionState) }
+
+            suspend fun restartWith(state: String): MemoryHost {
+                val host = MemoryHost("a")
+                synchronized(hostA.files) { hostA.files.forEach { (path, value) -> host.put(path, value.first, value.second) } }
+                host.writeSecrets(hostA.readSecrets())
+                host.state = state
+                val restarted = engine(SyncApi(server), host, "Tablet")
+                try { assertTrue(restarted.startIfNeeded()); restarted.syncNow() } finally { restarted.close() }
+                return host
+            }
+
+            // Control: the same state without the marks brings the legacy note back beside its archive (the gap).
+            val without = (ch.fasrv.fanotes.json.parseJson(firstSessionState) as ch.fasrv.fanotes.json.JsonValue.Obj).also { it.put("conversionDeletes", null) }
+            val gap = restartWith(without.stringify())
+            assertTrue(gap.files.containsKey("Bio/Zelle.md"), "without the marks the note comes back")
+
+            // The adopted state keeps the mark because the archive is in the vault.
+            val current = java.io.File(dir, "current.json")
+            assertTrue(ch.fasrv.fanotes.vault.adoptLegacySyncState(old, current) { path -> hostA.files.containsKey(path) })
+            val host = restartWith(current.readText())
+            assertFalse(host.files.containsKey("Bio/Zelle.md"), "no legacy note beside its archive")
+            assertTrue(host.files.containsKey("Bio/Zelle.fanote"))
+        } finally {
+            a.close()
+        }
+    }
+
+    /**
      * Re-review H1: the account was converting, another device reverted it to none. The cached account info (still
      * "converting") must not let this device upload the next archive and DELETE the legacy note it replaced.
      */

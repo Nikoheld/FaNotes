@@ -80,22 +80,30 @@ class WebInkRecognizer(
     override val neuralInstalled: Boolean get() = models.installed
 
     override suspend fun recognize(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): ConversionResult =
-        parseConversion(call("recognize", pagePayload(page, mapOf("mode" to mode.id, "lastMode" to lastMode)), RECOGNIZE_TIMEOUT_MS))
+        parseConversion(call("recognize", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode)), RECOGNIZE_TIMEOUT_MS))
 
     override suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry> =
-        parseTranscript(call("transcribe", pagePayload(page, mapOf("mode" to mode.id, "lastMode" to lastMode)), TRANSCRIBE_TIMEOUT_MS))
+        parseTranscript(call("transcribe", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode)), TRANSCRIBE_TIMEOUT_MS))
 
     override suspend fun readMath(page: RecognitionPage): MathReading =
-        parseMathReading(call("readMath", pagePayload(page), RECOGNIZE_TIMEOUT_MS))
+        parseMathReading(call("readMath", payload(checked(page)), RECOGNIZE_TIMEOUT_MS))
 
     override suspend fun solve(input: String, action: String, variable: String?): MathSolverResult =
         parseSolverResult(call("solve", solvePayload(input, action, variable), SOLVE_TIMEOUT_MS))
 
     override suspend fun checkSteps(page: RecognitionPage): MathCheckOutcome =
-        parseCheckOutcome(call("checkSteps", pagePayload(page), RECOGNIZE_TIMEOUT_MS))
+        parseCheckOutcome(call("checkSteps", payload(checked(page)), RECOGNIZE_TIMEOUT_MS))
 
     override suspend fun verifyLines(lines: List<MathStepReading>): MathCheckResult =
         parseCheckResult(call("verifyLines", verifyPayload(lines), SOLVE_TIMEOUT_MS))
+
+    /** The caller asked for the line model before the store had looked: the first reading after an app start. */
+    private suspend fun checked(page: RecognitionPage): RecognitionPage =
+        if (page.neural) page else page.copy(neural = models.installedWhenChecked())
+
+    /** The JSON of a full page (megabytes): built away from the main thread, the callers run on it. */
+    private suspend fun payload(page: RecognitionPage, extra: Map<String, String> = emptyMap()): String =
+        withContext(Dispatchers.Default) { pagePayload(page, extra) }
 
     /** Loads the page and the glyph model ahead of a conversion (opening the conversion panel). */
     suspend fun warm() {
