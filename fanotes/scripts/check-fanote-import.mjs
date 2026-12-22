@@ -1793,15 +1793,18 @@ await test('the undo, and the folder of a note is not there: it is reported and 
   }
 })
 
-await test('a linked folder on another drive: that of the folder (import) or of the vault (undo) goes away before any one call and stays away for three tries, and nothing is lost', async () => {
-  for (const what of ['import', 'undo', 'undo of one run']) {
+await test('a linked folder on another drive: that of the folder (import) or of the vault (undo), or either of them (conversion), goes away before any one call and stays away for three tries, and nothing is lost', async () => {
+  for (const what of ['import', 'undo', 'undo of one run', 'conversion', 'conversion, the vault']) {
+    const undoes = what.startsWith('undo')
+    const converts = what.startsWith('conversion')
     const make = async () => {
       const { root, share, config } = await withLinkedPdf()
       await write(share, 'A.famd', famdFor('', { ink: ink(8) }), 3)
       const imported = () => importAll(root, config)
-      const id = what === 'import' ? null : path.basename((await onOwnDrive(share, imported)).backup)
+      const id = !undoes ? null : path.basename((await onOwnDrive(share, imported)).backup)
       const undone = () => convert.createConverter({ now: () => NOW, ...config }).revertVault(root, what === 'undo' ? null : id, { allArchives: what === 'undo' })
-      return { root, share, drive: what === 'import' ? share : root, act: () => onOwnDrive(share, what === 'import' ? imported : undone) }
+      const converted = async () => { for (const options of [{}, { explicit: true }]) await convert.createConverter({ now: () => NOW, ...config }).convertVault(root, options) }
+      return { root, share, drive: what === 'import' || what === 'conversion' ? share : root, act: () => onOwnDrive(share, converts ? converted : undoes ? undone : imported) }
     }
     const found = async ({ root, share }) => {
       const files = [await contentSnapshot(root), await contentSnapshot(share)]
@@ -1811,7 +1814,7 @@ await test('a linked folder on another drive: that of the folder (import) or of 
     let calls = 0
     await withDrive(() => { calls += 1; return null }, whole.act, EVERY_CALL)
     const expected = await found(whole)
-    assert.deepEqual(expected.map((files) => files.map(([file]) => file)), what === 'import' ? [['B.fanote'], ['A.fanote']] : [[LINKED_SIDE, 'B.md'], ['A.famd', 'A.pdf']])
+    assert.deepEqual(expected.map((files) => files.map(([file]) => file)), !undoes ? [['B.fanote'], ['A.fanote']] : [[LINKED_SIDE, 'B.md'], ['A.famd', 'A.pdf']])
     for (const n of callsToFail(calls)) {
       const vault = await make()
       let call = 0
