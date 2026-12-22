@@ -16,8 +16,8 @@ import type { LiveChannel, LivePort, LiveSendBody } from './liveChannel'
 import type { LiveNote } from './liveNotes'
 import type { LiveNoteInfo, LiveOpenOutcome } from '../sync/userShares'
 import { mergeShareText, mergeShareTextWithoutBase, textEdits } from '../sync/shareMerge.mjs'
-import { sameNoteText, sameStrokes } from '../sync/share'
-import { isSourceAt, lookAtShareSource, movedSource, parseSharePause, parseShareSource, readShareSource, ShareIncompleteError, shareSourceLookup, type SharePause, type ShareSource } from '../sync/shareSource'
+import { notePrint } from '../sync/share'
+import { isSourceAt, lookAtShareSource, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, readShareSource, ShareIncompleteError, shareSourceLookup, type SharePause, type ShareSource } from '../sync/shareSource'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload } from '../famd'
 
 export type PublicShareRole = 'owner' | 'editor'
@@ -48,7 +48,7 @@ export type PublicShareBinding = {
 }
 
 /** The note is not there, or it is not certain to be the shared one: no session. (`unreadable` passes: it is only not sent.) */
-const standsStill = (binding: PublicShareBinding) => binding.paused === 'missing' || binding.paused === 'other'
+const standsStill = (binding: PublicShareBinding) => binding.paused === 'missing' || binding.paused === 'other' || binding.paused === 'unchecked'
 
 /** The handwriting page and text boxes of a note, as the host reads and writes them (not open in the editor). */
 export type PublicSharePage = {
@@ -464,7 +464,7 @@ export class PublicShareLive {
   /** A bound note, or a folder holding bound notes, was renamed or moved in the vault. `file`: the entry on disk before that. */
   async renamed(from: string, to: string, file?: string) {
     if (from === to) return
-    const moved = this.bindings.filter((item) => isBindingAt(item, from, file) && !(item.paused === 'other' && !item.source?.archive))
+    const moved = this.bindings.filter((item) => isBindingAt(item, from, file) && !((item.paused === 'other' || item.paused === 'unchecked') && !item.source?.archive && !item.source?.maybe))
     for (const binding of moved) {
       const session = this.sessions.get(binding.vaultPath)
       if (session) await this.closeSession(session)
@@ -487,25 +487,38 @@ export class PublicShareLive {
     this.changed()
   }
 
-  /** Whether the note at `path` is the one the server has: text of its own or handwriting that is the same (sharedNoteMatches). */
-  private async proves(binding: PublicShareBinding, path: string, exact: boolean) {
-    const host = this.host
-    const file = await host?.readFile(path)
-    if (!host || typeof file !== 'string') return false
-    const local = visibleText(file)
-    let shared = binding.basis
-    if (shared === null) {
-      const page = await this.request(this.url(binding.shareId))
-      const note = Array.isArray(page.notes) ? (page.notes as Array<{ path?: unknown; content?: unknown }>).find((item) => item?.path === binding.sharePath) : null
-      if (typeof note?.content !== 'string') return false
-      shared = visibleText(note.content)
+  /** Prints of the pages the server gave: any version of a share's page is one its note had, so asking again can wait. */
+  private readonly pages = new Map<string, { at: number; print: string }>()
+
+  /**
+   * The fingerprints that prove the note at `path` (proveShareSource): its text and handwriting against what was last both in the
+   * file and on the server. Only a binding that never knew that has to ask the server.
+   */
+  private proof(binding: PublicShareBinding, path: () => string) {
+    const strokes = binding.inkBasis ?? []
+    return {
+      mine: async () => {
+        const host = this.host
+        const file = await host?.readFile(path())
+        if (!host || typeof file !== 'string') throw new Error('The note cannot be read.')
+        const { looseIdOf } = await import('./liveInk')
+        const drawn = host.readPage ? (await host.readPage(path()))?.drawing?.strokes : undefined
+        const here = Array.isArray(drawn) ? drawn as Array<Parameters<typeof looseIdOf>[0]> : []
+        return [await notePrint({ text: visibleText(file), strokes: here.map((stroke) => looseIdOf(stroke)) })]
+      },
+      page: async () => {
+        if (binding.basis !== null) return [await notePrint({ text: binding.basis, strokes })]
+        const key = `${binding.shareId}\n${binding.sharePath}`
+        const known = this.pages.get(key)
+        if (known && Date.now() - known.at < PAGE_KNOWN_MS) return [known.print]
+        const page = await this.request(this.url(binding.shareId))
+        if (!Array.isArray(page.notes)) throw new Error('The page of the share could not be read.')
+        const note = (page.notes as Array<{ path?: unknown; content?: unknown }>).find((item) => item?.path === binding.sharePath)
+        const print = typeof note?.content === 'string' ? await notePrint({ text: visibleText(note.content), strokes }) : ''
+        this.pages.set(key, { at: Date.now(), print })
+        return [print]
+      },
     }
-    const { looseIdOf } = await import('./liveInk')
-    const drawn = host.readPage ? (await host.readPage(path))?.drawing?.strokes : undefined
-    const here = (Array.isArray(drawn) ? drawn as Array<Parameters<typeof looseIdOf>[0]> : []).map((stroke) => looseIdOf(stroke))
-    const known = binding.inkBasis ?? []
-    if (!sameStrokes(known, here, exact)) return false
-    return sameNoteText(shared, local, exact) || (known.length > 0 && shared.trim() === local.trim())
   }
 
   /** Shares whose note's text can be read but not its handwriting: the text goes on, the page is left alone, the settings say so. */
@@ -528,7 +541,7 @@ export class PublicShareLive {
         if (value === null) throw new Error('The note cannot be read.')
         return value
       },
-      proves: (_value, exact) => this.proves(binding, path, exact),
+      proof: this.proof(binding, () => path),
     })
     if (!this.bindings.includes(binding)) return null
     if (!outcome.ok) {
@@ -570,7 +583,7 @@ export class PublicShareLive {
       if (occupied) continue
       if (verdict.go === 'send' && !binding.paused && verdict.readPath === binding.vaultPath) continue
       // Nothing joins the share while the server is asked.
-      if (verdict.go === 'ask') await this.pause(binding, 'other', binding.source)
+      if (verdict.go === 'ask' && !standsStill(binding)) await this.pause(binding, 'unchecked', binding.source)
       const settled = this.readBound(binding, (path) => this.host?.readFile(path) ?? Promise.resolve(null)).then((read) => {
         if (read === null || this.bindingFor(binding.vaultPath) !== binding) return
         const session = this.ensureSession(binding)

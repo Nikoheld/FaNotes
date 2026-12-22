@@ -20,8 +20,8 @@ import {
 import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { replacedByArchive } from './archivePaths'
-import { hasOwnText, sameNoteText } from './share'
-import { chosenShareSource, isSourceAt, lookAtShareSource, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
+import { hasOwnText, notePrint } from './share'
+import { chosenShareSource, isSourceAt, lookAtShareSource, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
 import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
@@ -735,52 +735,81 @@ export class UserShareManager {
     if (!verdict || this.opened.get(id)?.title !== entry.title) return 'stop'
     const local = this.localFor(id)
     // Nobody joins its live session while the server is asked.
-    if (verdict.go === 'ask' && !this.standing.has(id)) { this.standing.set(id, 'other'); this.closeLive(id) }
-    const certain = verdict.go === 'send' || (verdict.go === 'ask' && await this.proves(entry, verdict.source, verdict.readPath, verdict.exact === true).catch(() => false))
-    if (verdict.go !== 'stop' && certain) {
+    if (verdict.go === 'ask' && !this.standing.has(id)) { this.standing.set(id, 'unchecked'); this.closeLive(id) }
+    const proven = verdict.go === 'send' ? { ok: true as const }
+      : verdict.go === 'stop' ? { ok: false as const, why: verdict.why, source: verdict.source }
+        : await this.prove(entry, verdict.source, verdict.readPath).catch(() => ({ ok: false as const, why: 'unreadable' as const, source: this.sourceOf(entry) }))
+    if (this.opened.get(id)?.title !== entry.title) return 'stop'
+    if (verdict.go !== 'stop' && proven.ok) {
       local.source = verdict.source
       this.standing.delete(id)
       // The note became an archive after it was shared as a plain file: live editing goes on, its files do not
       // (docs/FANOTE_FORMAT.md 9: a share keeps its format).
       return !verdict.source.archive || verdict.source.archive === entry.title?.archivePath ? 'send' : 'pull'
     }
-    const why = verdict.go === 'stop' ? verdict.why : 'other'
-    if (verdict.go === 'stop' && verdict.source) local.source = verdict.source
+    const why = proven.ok ? 'other' : proven.why
+    if (!proven.ok && proven.source) local.source = proven.source
+    // A candidate that turned out to be another note.
+    else if (local.source?.maybe && why === 'other') delete local.source
     this.standing.set(id, why)
     this.closeLive(id)
     return why === 'missing' ? 'pull' : 'stop'
   }
 
-  /** Whether what lies there is what the share holds: the file last synced, or (after edits) the same note as the server's version. */
-  private async proves(entry: Opened, source: ShareSource, readPath: string, exact: boolean): Promise<boolean> {
+  /** Prints of the files the server gave for a proof: any version of a share's file is one its note had, so asking again can wait. */
+  private readonly pages = new Map<string, { at: number; print: string }>()
+
+  /**
+   * The proof that what lies there is what the share holds, exactly (proveShareSource): what was last synced, else the server's
+   * version. A folder is known by the files last synced; a title or an empty form is in many notes and does not count.
+   */
+  private async prove(entry: Opened, source: ShareSource, readPath: string) {
     const root = this.rootFor(entry)
-    const local = this.persisted?.shares[entry.view.id]
-    if (!root || !this.session) return false
+    const session = this.session
+    const known = this.sourceOf(entry)
+    const files = this.persisted?.shares[entry.view.id]?.files ?? {}
+    if (!root || !session) return { ok: false as const, why: 'unchecked' as const, source: known }
+    const isText = (path: string) => /\.(md|markdown)$/iu.test(path)
+    const visible = (bytes: Uint8Array) => stripFamdPayload(new TextDecoder().decode(bytes))
     if (entry.view.kind === 'folder') {
       const onDisk = new Set((await this.host!.scan()).map((file) => file.path))
-      const both = Object.values(local?.files ?? {}).filter((base) => onDisk.has(this.pathFor(root.dir, base.rel)))
-      let same = 0
-      for (const base of both) if (await this.hashOf(this.pathFor(root.dir, base.rel)) === base.sha256) same += 1
-      return same * 2 > both.length
+      const mine: string[] = []
+      const theirs: string[] = []
+      for (const base of Object.values(files)) {
+        const path = this.pathFor(root.dir, base.rel)
+        const same = onDisk.has(path) && await this.hashOf(path) === base.sha256
+        if (same && isText(path) && !hasOwnText(visible(await this.host!.read(path)))) continue
+        theirs.push(`${base.rel}\n${base.sha256}`)
+        if (same) mine.push(`${base.rel}\n${base.sha256}`)
+      }
+      return proveShareSource(known, source, mine, async () => theirs)
     }
     const shared = entry.title?.archivePath ?? entry.view.sourcePath!
-    const path = source.archive ?? shared
     const fileId = await fileIdFor(entry.keys, basename(shared))
+    const path = source.archive ?? shared
     const bytes = await this.host!.read(path)
-    if (path === shared && local?.files[fileId]?.sha256 === await sha256Hex(bytes)) return true
-    const download = await this.api.shareDownload(this.session, entry.view.id, fileId)
-    if ('deleted' in download) return false
-    const theirs = await decryptBytes(entry.keys, fileId, download.blob)
-    if (/\.fanote$/iu.test(shared)) {
-      const { openFanote } = await import('../fanote/archive')
-      return Boolean(source.created) && (await openFanote(theirs)).manifest.created === source.created
-    }
-    const isText = /\.(md|markdown)$/iu.test(shared)
-    // A title or an empty form is in many notes: the same bytes prove nothing then.
-    if (await sha256Hex(theirs) === await sha256Hex(bytes)) return !isText || hasOwnText(stripFamdPayload(new TextDecoder().decode(theirs)))
-    if (!isText) return false
-    const ours = source.archive ? await window.fanotes.readFile(readPath) : new TextDecoder().decode(bytes)
-    return sameNoteText(stripFamdPayload(new TextDecoder().decode(theirs)), stripFamdPayload(ours), exact)
+    const isArchive = /\.fanote$/iu.test(shared)
+    const printOf = async (content: Uint8Array) => (isText(shared) ? notePrint({ text: visible(content) }) : sha256Hex(content))
+    const mine = isArchive ? source.created ?? ''
+      : source.archive ? await notePrint({ text: stripFamdPayload(await window.fanotes.readFile(readPath)) })
+        : await printOf(bytes)
+    return proveShareSource(known, source, [mine], async () => {
+      if (path === shared && files[fileId]?.sha256 === await sha256Hex(bytes)) return [mine]
+      const key = `${entry.view.id}\n${fileId}`
+      const page = this.pages.get(key)
+      if (page && Date.now() - page.at < PAGE_KNOWN_MS) return [page.print]
+      const download = await this.api.shareDownload(session, entry.view.id, fileId)
+      let print = ''
+      if (!('deleted' in download)) {
+        const theirs = await decryptBytes(entry.keys, fileId, download.blob)
+        if (isArchive) {
+          const { openFanote } = await import('../fanote/archive')
+          print = (await openFanote(theirs)).manifest.created
+        } else print = await printOf(theirs)
+      }
+      this.pages.set(key, { at: Date.now(), print })
+      return [print]
+    })
   }
 
   /** Whether any own share waits for its note (its notice can go only when `recheck` finds it again). */

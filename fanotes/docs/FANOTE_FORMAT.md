@@ -209,11 +209,19 @@ read its contents through the format core.
     ("Ordner duplizieren"; a copy made in a file manager keeps it and cannot be told from the original).
   - A loose file at the share's path beside the remembered archive: neither is sent. A loose file at a path that a
     conversion turned into an archive since the share last looked has to prove itself too.
-  - Proof by content means the very same text, text boxes and handwriting. A title, an empty form or nothing at all is in many
-    notes and proves nothing. An archive that another device converted and edited before this one looked is not proven either:
-    the link stands still and says so.
-  - A link that stands still looks again by itself (every minute, and when the connection is back). Its notice goes when
-    the note is certain and whole again, and what was written meanwhile goes out.
+  - Proof by content means the very same text, text boxes, handwriting and file as on the server (of a folder more than half of its
+    notes). Much alike is no proof: two notes from one form are. A title, an empty form or nothing at all is in many notes and
+    proves nothing. An archive that another device converted and edited before this one looked is not proven either: the link
+    stands still and says so.
+  - No answer from the server is not "another note": the share says that it could not be checked yet and remembers the archive it
+    found, its `created` and a fingerprint of the content at that moment (`source.maybe`). When the server answers, its page is
+    compared with that fingerprint, so an edit made meanwhile does no harm. The candidate alone never proves anything.
+  - A shared folder is known by its device and file number (`source.folder`). Another number is asked about, not refused: a network
+    drive or a restored backup gives the same folder a new one. A single loose file that something outside the app replaced under the
+    same name is still sent.
+  - A link that stands still looks again by itself: at once when a note changes or the connection is back, else after 1, 5, 15 and
+    then every 60 minutes (`shareLooks.ts`). A page that was read once is not read again for an hour. The notice goes when the note is
+    certain and whole again, and what was written meanwhile goes out, as does an edit whose upload found no connection (`unsent`).
 - **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
   text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share
   holds (2,500 strokes, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly

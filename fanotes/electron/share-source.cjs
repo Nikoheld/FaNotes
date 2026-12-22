@@ -38,7 +38,8 @@ const readInternal = async (root, name) => {
 
 /**
  * `locate(relativePath, 'file' | 'directory')` finds a vault path on disk (`{ target }`) and throws ENOENT when it is not
- * there. `archive`: the archive the share remembers; then only that one is looked at.
+ * there. `archive`: the archive the share remembers; then only that one is looked at. `openIdentity(target)`: `created` of the note
+ * the app has open for that archive (FanoteVault.openIdentity), as it reads the note from there.
  *
  * Returns `{ vaultId, source, ... }`:
  *   'file' | 'folder'  exactly this path;
@@ -47,13 +48,14 @@ const readInternal = async (root, name) => {
  *                      apart), `readPath` (the path the app reads this note under), `proven` (this device's conversion
  *                      says that a file of the old path became this very archive; an alias never does);
  *   'none'             `reason`: 'missing' or 'unreadable'.
+ * `folder`: device and file number of the folder: another folder of the name has another one.
  * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
  * there now, unlike one that never was converted, need not be the one it was yesterday.
  * `rival`: the `created` of another archive that goes by this very name. `hidden`: loose files of the same name lie over the
  * archive, a loose file has the share's path beside the remembered archive, or an archive's handwriting would be read for a
  * loose note: a read would mix two notes, or take the wrong one.
  */
-const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, locate }) => {
+const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, locate, openIdentity }) => {
   const answer = (value) => ({ vaultId, ...value })
   const present = async (relativePath) => {
     try {
@@ -77,7 +79,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     if (summary.error === 'ENOENT') return null
     // `created` is the note's identity: an archive without one is no note a share can be sure of.
     if (summary.error || summary.readOnly || !summary.kind || !summary.created) return { unreadable: true }
-    return { archive: relativePath, kind: summary.kind, legacyExtension: summary.legacyExtension, created: summary.created }
+    return { archive: relativePath, target: found.target, kind: summary.kind, legacyExtension: summary.legacyExtension, created: summary.created }
   }
   const pastOf = async () => {
     const aliases = (await readInternal(root, ALIASES_FILE))?.aliases
@@ -87,6 +89,9 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     return alias || converted.length ? { past: crypto.createHash('sha256').update(JSON.stringify([alias, converted])).digest('hex').slice(0, 16) } : {}
   }
   const archived = async (found, extra) => {
+    // The archive was just replaced and the app still has the previous note open: a read now would give that one's text.
+    const open = openIdentity?.(found.target)
+    if (open && open !== found.created) return answer({ source: 'none', reason: 'unreadable' })
     const readPath = layout.logicalPathFor(found.archive, found.kind, found.legacyExtension)
     const stem = found.archive.slice(0, -layout.FANOTE_EXTENSION.length)
     const hidden = await present(readPath) || (found.kind !== 'story' && await present(`${stem}.famd`))
@@ -116,8 +121,11 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
       await locate(logical, 'file')
     } catch (error) {
       if (error?.code !== 'ENOENT') {
-        const folder = await locate(logical, 'directory').then(() => true, () => false)
-        if (folder) return answer({ source: 'folder', readPath: logical })
+        const folder = await locate(logical, 'directory').catch(() => null)
+        if (folder) {
+          const { dev, ino } = await fsp.stat(folder.target, { bigint: true })
+          return answer({ source: 'folder', readPath: logical, ...(ino ? { folder: `${dev}:${ino}` } : {}) })
+        }
         throw error
       }
       exact = false

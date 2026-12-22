@@ -305,6 +305,11 @@ class FanoteVault {
     return null
   }
 
+  /** `created` of the note whose working copy is open for this archive, or null: after a replacement on disk it is another one for a moment. */
+  openIdentity(root, archivePath) {
+    return this.byRoot.get(this.rootKey(root))?.get(archivePath)?.manifest?.created ?? null
+  }
+
   /** Like resolve(), but only finds the archive (for rename, move, trash, reveal): no session is opened. */
   async archiveFor(logical, resolveArchive) {
     for (const candidate of layout.archiveCandidates(logical)) {

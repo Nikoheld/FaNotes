@@ -137,7 +137,7 @@ class Vault {
   }
   source(logical, archive) {
     return shareSource.lookUpShareSource({
-      logical, archive, root: this.root, vaultId: this.id,
+      logical, archive, root: this.root, vaultId: this.id, openIdentity: (target) => this.mount.openIdentity?.(this.root, target),
       locate: async (relative, expected) => {
         const info = await fsp.lstat(this.abs(relative))
         if (expected === 'file' ? !info.isFile() : !info.isDirectory()) throw new Error('Falsche Art von Pfad.')
@@ -229,13 +229,13 @@ class App {
     return published.record.id
   }
   /** A save of any note: the app queues the live upload; `during` runs while it waits. */
-  async save(during) {
+  async save(during, only) {
     const tree = await window.fanotes.getTree()
     share.queueLiveShareRefresh({
       settingsRecent: () => this.shareRecent,
       loadEntries: (nodes, onFail) => this.load(nodes ?? tree, onFail),
       onSources: (changes) => this.apply(changes),
-      port, origin,
+      port, origin, ...(Array.isArray(only) ? { only } : {}),
     })
     if (during) await during()
     await sleep(1_500)
@@ -247,13 +247,18 @@ class App {
   /** The app's look at its shares when the tree changed (no upload). */
   async look() {
     if (!share.settleShareSources) return undefined
-    return share.settleShareSources({ directory: share.parseShareDirectory(this.shareRecent), loadEntries: (nodes, onFail) => this.load(nodes, onFail), port, origin, onSources: (changes) => this.apply(changes) })
+    this.behind = await share.settleShareSources({ directory: share.parseShareDirectory(this.shareRecent), loadEntries: (nodes, onFail) => this.load(nodes, onFail), port, origin, onSources: (changes) => this.apply(changes) })
+    return Array.isArray(this.behind) ? this.behind.length > 0 : this.behind
+  }
+  /** The look as the app does it by itself: what is behind goes out. */
+  async catchUp() {
+    if (await this.look()) await this.save(undefined, this.behind)
   }
   record(id) { return share.parseShareDirectory(this.shareRecent).shares.find((item) => item.id === id) }
   /** A record as a version before this change wrote it. */
   forget(id) {
     const directory = JSON.parse(this.shareRecent)
-    for (const item of directory.shares) if (item.id === id) { delete item.source; delete item.paused; delete item.noteRev }
+    for (const item of directory.shares) if (item.id === id) { for (const key of ['source', 'paused', 'noteRev', 'noteLog', 'unsent']) delete item[key] }
     this.shareRecent = JSON.stringify(directory)
   }
   /** Rename or move inside the app. */
@@ -322,7 +327,7 @@ try {
     await app.rename('S/Plan.md', 'S/Mein Plan.md')
     await vault.put('S/Plan.md', SECRET)
     const now = app.shareRecent
-    const without = JSON.stringify({ shares: JSON.parse(now).shares.map(({ source: _source, paused: _paused, noteRev: _rev, ...item }) => ({ ...item, rootPath: 'S/Plan.md' })) })
+    const without = JSON.stringify({ shares: JSON.parse(now).shares.map(({ source: _source, paused: _paused, noteRev: _rev, noteLog: _log, ...item }) => ({ ...item, rootPath: 'S/Plan.md' })) })
     for (const [what, copy] of [['from before the conversion', before], ['without the new fields', without]]) {
       if (shareList) app.shareRecent = shareList.shareListForSave(now, copy, true)
       await app.save()
@@ -797,7 +802,7 @@ try {
     const exchange = port.exchange
     port.exchange = async () => { throw new Error('Der Freigabe-Server ist nicht erreichbar.') }
     await app.look()
-    ok('offline: not certain, the share says so', app.record(id).paused === 'other', app.record(id).paused)
+    ok('offline: could not be checked yet, the share says so', app.record(id).paused === 'unchecked', app.record(id).paused)
     port.exchange = exchange
     await app.look()
     ok('online again: a look without any save clears it', !app.record(id).paused && app.record(id).source?.archive === 'S/Plan.fanote', JSON.stringify(app.record(id)))
@@ -1159,6 +1164,345 @@ try {
     ok('accepted again: the share goes on', (await shown(id)).includes('mehr') && !app.record(id).paused, app.record(id).paused)
   })
 
+  // Two notes from one form are much alike. Only exactly the same is a proof.
+  const FORM = `# Wochenplan\n\n${Array.from({ length: 40 }, (_, index) => `Aufgabe ${index}: Seite lesen und Fragen beantworten`).join('\n')}\n`
+  const FILLED = `${FORM}GEHEIM: Termin beim Arzt\nGEHEIM: Streit mit Anna\nGEHEIM: Passwort im Heft\n`
+  await scene('same form', async () => {
+    // Deleted in the app, then a new note from the same form.
+    let vault = new Vault()
+    let app = new App(vault)
+    await vault.put('S/X.md', FORM)
+    let id = await app.shareLive('S/X.md')
+    await app.look()
+    await app.trash('S/X.md')
+    await app.look()
+    await vault.put('S/X.md', FILLED)
+    await app.save()
+    await app.catchUp()
+    ok('same form, deleted and made anew: nothing of the new note is sent', isSafe(await shown(id)), app.record(id).paused)
+    ok('same form, deleted and made anew: the share says so', app.record(id).paused === 'other', app.record(id).paused)
+    // Converted, renamed before any look, then a loose note from the same form.
+    vault = new Vault()
+    app = new App(vault)
+    await vault.put('S/X.md', FORM)
+    id = await app.shareLive('S/X.md')
+    await app.look()
+    await vault.convert()
+    await fsp.rename(vault.abs('S/X.fanote'), vault.abs('S/Y.fanote'))
+    await vault.put('S/X.md', FILLED)
+    await app.save()
+    ok('same form, converted, renamed and made anew: nothing of the new note is sent', isSafe(await shown(id)), app.record(id).paused)
+    // The same text, filled in by hand: some strokes of 40 differ.
+    vault = new Vault()
+    app = new App(vault)
+    await vault.put('S/X.md', `${FORM}${MARKER}`)
+    await vault.draw('S/X.md', strokesOf(40))
+    id = await app.shareLive('S/X.md')
+    await app.look()
+    await app.trash('S/X.md')
+    await vault.put('S/X.md', `${FORM}${MARKER}`)
+    await vault.draw('S/X.md', strokesOf(45))
+    await app.save()
+    ok('same form, filled in by hand: the other handwriting is not sent', (await inkOf(id)).length === 40, (await inkOf(id)).length)
+    // A record without a vault (an old version made it): alike is enough for the vault, not for an upload.
+    if (share.assignShareVault) {
+      const old = share.parseShareDirectory(app.shareRecent)
+      const { vaultId: _vault, source: _source, paused: _paused, noteLog: _log, ...bare } = old.shares.find((item) => item.id === id)
+      await vault.put('S/X.md', FILLED)
+      app.shareRecent = share.serializeShareDirectory(share.assignShareVault({ shares: [bare] }, [id], vault.id))
+      await app.save()
+      ok('same form, a record that just got its vault: nothing of the other note is sent', isSafe(await shown(id)), app.record(id).paused)
+    }
+  })
+
+  // The first start after the update without a connection: only the page can prove the converted note, and it is edited meanwhile.
+  await scene('first start offline', async () => {
+    const { exchange } = port
+    const offline = { 'no connection': async () => { throw new TypeError('fetch failed') }, 'too many requests': async () => ({ status: 429, body: '{"error":"Zu viele Anfragen."}' }), 'a broken server': async () => ({ status: 502, body: '<html>' }) }
+    for (const [what, silent] of Object.entries(offline)) {
+      const vault = new Vault()
+      const app = new App(vault)
+      await vault.put('S/X.md', SHARED)
+      const id = await app.shareLive('S/X.md')
+      app.forget(id)
+      await vault.convert()
+      port.exchange = silent
+      try {
+        await app.look()
+        ok(`${what}: it could not be checked yet, the share says so`, app.record(id).paused === 'unchecked', app.record(id).paused)
+        await vault.edit('S/X.md', `${SHARED}offline geschrieben\n`)
+        await app.save()
+      } finally { port.exchange = exchange }
+      ok(`${what}: nothing was sent`, !(await shown(id)).includes('offline'), await shown(id))
+      await app.catchUp()
+      ok(`${what}, an answer again: the edited note is the one that was there, it goes out by itself`, (await shown(id)).includes('offline geschrieben') && !app.record(id).paused, JSON.stringify(app.record(id)))
+    }
+    // What was found offline is no proof by itself: the page says that it was another note from the start.
+    const vault = new Vault()
+    const app = new App(vault)
+    await vault.put('S/X.md', SHARED)
+    const id = await app.shareLive('S/X.md')
+    app.forget(id)
+    await fsp.rm(vault.abs('S/X.md'))
+    await vault.create('S/X.fanote', SECRET, NATIVE)
+    port.exchange = offline['no connection']
+    try { await app.look(); await app.save() } finally { port.exchange = exchange }
+    await app.catchUp()
+    await app.save()
+    ok('offline, another note was there: nothing of it is sent', isSafe(await shown(id)) && app.record(id).paused === 'other', JSON.stringify(app.record(id)))
+    // The right one was found offline, then another archive took its place.
+    const second = new Vault()
+    const other = new App(second)
+    await second.put('S/X.md', SHARED)
+    const link = await other.shareLive('S/X.md')
+    other.forget(link)
+    await second.convert()
+    port.exchange = offline['no connection']
+    try { await other.look() } finally { port.exchange = exchange }
+    await fsp.rm(second.abs('S/X.fanote'))
+    await second.create('S/X.fanote', SECRET, NATIVE)
+    // The app still has the previous note open for a moment, then it reads the new one.
+    await other.catchUp()
+    second.mount = new FanoteVault({ userDataDir: path.join(scratch, 'profile-reread'), appVersion: 'test', deviceName: () => 'Test', timings: { tickMs: 0 } })
+    await other.catchUp()
+    await other.save()
+    ok('found offline and replaced before the answer: nothing of the other note is sent', isSafe(await shown(link)) && Boolean(other.record(link).paused), `${isSafe(await shown(link))} ${other.record(link).paused} ${JSON.stringify(other.record(link).source)}`)
+    // Found offline and renamed in the app: it is followed, and still has to be proven.
+    const third = new Vault()
+    const last = new App(third)
+    await third.put('S/X.md', SHARED)
+    const renamed = await last.shareLive('S/X.md')
+    last.forget(renamed)
+    await third.convert()
+    port.exchange = offline['no connection']
+    try { await last.look(); await last.rename('S/X.md', 'S/Neu.md'); await third.edit('S/Neu.md', `${SHARED}Ribosom\n`); await third.put('S/X.md', SECRET); await last.look() } finally { port.exchange = exchange }
+    await last.catchUp()
+    ok('found offline and renamed: the renamed note goes on, the new one of its name is not sent', (await shown(renamed)).includes('Ribosom') && isSafe(await shown(renamed)), JSON.stringify(last.record(renamed)))
+  })
+
+  // A window with an old copy of the list that changes it more often than the others.
+  await scene('book window', async () => {
+    if (!shareList) return
+    const vault = new Vault()
+    const app = new App(vault)
+    await vault.put('S/X.md', SHARED)
+    const id = await app.shareLive('S/X.md')
+    await app.look()
+    const book = new App(vault)
+    book.shareRecent = app.shareRecent
+    let stored = app.shareRecent
+    const save = (window) => { stored = shareList.shareListForSave(stored, window.shareRecent, true) }
+    await app.rename('S/X.md', 'S/Mein Plan.md')
+    save(app)
+    const note = () => JSON.parse(stored).shares[0]
+    for (let round = 0; round < 3; round += 1) {
+      if (round === 1) await vault.put('S/X.md', SECRET)
+      if (round === 2) await fsp.rm(vault.abs('S/X.md'))
+      await book.look()
+      save(book)
+      ok(`book window, look ${round + 1}: the stored link keeps the renamed note`, note().rootPath === 'S/Mein Plan.md' && !note().paused, JSON.stringify(note()))
+    }
+    await vault.put('S/X.md', SECRET)
+    app.shareRecent = stored
+    await vault.edit('S/Mein Plan.md', `${SHARED}neu dazu\n`)
+    await app.save()
+    ok('book window: at the next start the renamed note is sent, the new one of its name is not', (await shown(id)).includes('neu dazu') && isSafe(await shown(id)), JSON.stringify(app.record(id)))
+    // One window notes a state, the other renames: the rename counts.
+    const base = app.shareRecent
+    const change = (work) => share.serializeShareDirectory(work(share.parseShareDirectory(base)))
+    const state = change((list) => share.applyShareSources(list, [{ id, before: list.shares[0].source, source: list.shares[0].source, paused: 'unreadable' }]))
+    const moved = change((list) => share.moveShareSources(list, { from: 'S/Mein Plan.md', file: 'S/Mein Plan.md', to: 'S/Y.md', vaultId: vault.id }))
+    for (const [what, first, second] of [['state, rename', state, moved], ['rename, state', moved, state]]) {
+      const both = shareList.shareListForSave(shareList.shareListForSave(base, first, true), second, true)
+      ok(`two windows, ${what}: the link follows the rename`, JSON.parse(both).shares[0].rootPath === 'S/Y.md', both)
+    }
+    // Both renamed it: nothing is certain, so another note of either name is not sent.
+    const again = change((list) => share.moveShareSources(list, { from: 'S/Mein Plan.md', file: 'S/Mein Plan.md', to: 'S/Z.md', vaultId: vault.id }))
+    for (const [first, second] of [[moved, again], [again, moved]]) {
+      app.shareRecent = shareList.shareListForSave(shareList.shareListForSave(base, first, true), second, true)
+      for (const name of ['Y', 'Z']) await vault.put(`S/${name}.md`, SECRET)
+      await app.save()
+      ok('two windows renamed it: a note that has one of the names is not sent', isSafe(await shown(id)), JSON.stringify(app.record(id)))
+      const merged = share.combineLoadedShares(first, second)
+      ok('two windows renamed it: the window merges like the main process', JSON.stringify(share.parseShareDirectory(merged).shares[0].source) === JSON.stringify(share.parseShareDirectory(shareList.shareListForSave(first, second, true)).shares[0].source), merged)
+    }
+  })
+
+  // A link that stands still costs next to nothing.
+  await scene('standing still', async () => {
+    const vault = new Vault()
+    const app = new App(vault)
+    await vault.put('S/X.md', `${SHARED}${MARKER}`)
+    await vault.draw('S/X.md', strokesOf(200, 10))
+    const id = await app.shareLive('S/X.md')
+    app.forget(id)
+    await vault.convert()
+    await vault.edit('S/X.md', `${SHARED}anders\n${MARKER}`)
+    const { exchange } = port
+    let asked = 0
+    port.exchange = async (request) => { asked += 1; return exchange(request) }
+    try {
+      for (let index = 0; index < 10; index += 1) await app.look()
+      ok('standing still: ten looks ask for the page once', asked === 1 && app.record(id).paused === 'other', `${asked} ${app.record(id).paused}`)
+      await vault.edit('S/X.md', `${SHARED}${MARKER}`)
+      await app.catchUp()
+      ok('standing still: the shared text is back, the link goes on at once', !app.record(id).paused, app.record(id).paused)
+      // Many of them, and the server has enough: it is not asked for each.
+      const many = new Vault()
+      const other = new App(many)
+      const ids = []
+      for (let index = 0; index < 6; index += 1) { await many.put(`S/N${index}.md`, `${SHARED}${index}\n`); ids.push(await other.shareLive(`S/N${index}.md`)) }
+      for (const link of ids) other.forget(link)
+      await many.convert()
+      asked = 0
+      port.exchange = async () => { asked += 1; return { status: 429, body: '{}' } }
+      await other.look()
+      ok('too many requests: the others wait as well', asked === 1 && ids.every((link) => other.record(link).paused === 'unchecked'), `${asked} ${ids.map((link) => other.record(link).paused)}`)
+    } finally { port.exchange = exchange }
+    // When the app looks: a clock without waiting.
+    const file = path.join(appRoot, 'src', 'lib', 'sync', 'shareLooks.ts')
+    if (!existsSync(file)) { ok('the app looks ever more rarely', false); return }
+    const { startShareLooks } = await vite.ssrLoadModule('/src/lib/sync/shareLooks.ts')
+    const { setTimeout: later, clearTimeout: drop } = window
+    let now = 0
+    let tasks = []
+    let made = 0
+    window.setTimeout = (run, ms) => { made += 1; tasks.push({ at: now + ms, run, id: made }); return made }
+    window.clearTimeout = (task) => { tasks = tasks.filter((item) => item.id !== task) }
+    const pass = async (minutes) => {
+      const end = now + minutes * 60_000
+      for (;;) {
+        const due = tasks.filter((item) => item.at <= end).sort((a, b) => a.at - b.at)[0]
+        if (!due) break
+        tasks = tasks.filter((item) => item !== due)
+        now = due.at
+        due.run()
+        for (let turn = 0; turn < 8; turn += 1) await Promise.resolve()
+      }
+      now = end
+    }
+    try {
+      const seen = []
+      let waits = true
+      const looks = startShareLooks({ look: async () => { seen.push(Math.round(now / 60_000)) }, waits: () => waits })
+      await pass(24 * 60)
+      ok('standing still: looked at after 0, 1, 6, 21 minutes and then every hour', seen.slice(0, 6).join() === '0,1,6,21,81,141' && seen.length < 30, seen.join())
+      const before = seen.length
+      looks.online()
+      await sleep(20)
+      await pass(2)
+      ok('the connection is back: looked at at once', seen.length === before + 2, seen.slice(before).join())
+      waits = false
+      await pass(120)
+      const quiet = seen.length
+      looks.online()
+      await pass(24 * 60)
+      ok('nothing waits: nothing is read', seen.length === quiet, seen.length - quiet)
+      waits = true
+      await pass(2)
+      ok('something waits again: soon', seen.length > quiet, seen.length - quiet)
+      looks.stop()
+      await pass(120)
+      ok('the window closes: no more looks', tasks.length === 0, tasks.length)
+    } finally { Object.assign(window, { setTimeout: later, clearTimeout: drop }) }
+  })
+
+  await scene('edited offline', async () => {
+    const vault = new Vault()
+    const app = new App(vault)
+    await vault.put('S/X.md', SHARED)
+    await vault.put('S/Y.md', `${SHARED}Y\n`)
+    const [id, still] = [await app.shareLive('S/X.md'), await app.shareLive('S/Y.md')]
+    await app.look()
+    const { exchange } = port
+    port.exchange = async () => { throw new TypeError('fetch failed') }
+    try {
+      await vault.edit('S/X.md', `${SHARED}offline geschrieben\n`)
+      await app.save()
+    } finally { port.exchange = exchange }
+    ok('edited offline: the link itself is fine', !app.record(id).paused, app.record(id).paused)
+    // The app may be closed before the connection returns: the list is all that is left.
+    app.shareRecent = String(app.shareRecent)
+    await app.catchUp()
+    ok('edited offline, back online: it goes out without another save', (await shown(id)).includes('offline geschrieben'), await shown(id))
+    let puts = 0
+    port.exchange = async (request) => { if (request.method === 'PUT') puts += 1; return exchange(request) }
+    try { await app.catchUp(); await app.catchUp() } finally { port.exchange = exchange }
+    ok('and only once', puts === 0 && !app.record(id).unsent && !app.record(still).unsent, `${puts}`)
+    // The server refuses the size: the same is not uploaded again and again.
+    port.exchange = async (request) => { if (request.method === 'PUT') { puts += 1; return { status: 413, body: '{}' } } return exchange(request) }
+    try {
+      await vault.edit('S/X.md', `${SHARED}zu viel\n`)
+      await app.save()
+      puts = 0
+      for (let index = 0; index < 4; index += 1) await app.catchUp()
+      ok('refused as too large: the same is not sent again by itself', puts === 0 && app.record(id).paused === 'large', `${puts} ${app.record(id).paused}`)
+    } finally { port.exchange = exchange }
+    await vault.edit('S/X.md', `${SHARED}weniger\n`)
+    await app.catchUp()
+    ok('and goes out when it changed', (await shown(id)).includes('weniger') && !app.record(id).paused, app.record(id).paused)
+  })
+
+  await scene('replaced folder', async () => {
+    for (const archives of [false, true]) {
+      const kind = archives ? 'archives' : 'files'
+      const vault = new Vault()
+      const app = new App(vault)
+      const add = (name, text, created) => (archives ? vault.create(`Bio/${name}.fanote`, text, created) : vault.put(`Bio/${name}.md`, text))
+      await add('X', SHARED, NATIVE)
+      await add('Y', `${SHARED}Golgi\n`, '2026-03-03T08:00:00.000Z')
+      await add('Titel', '# Titel\n', '2026-03-04T08:00:00.000Z')
+      const id = await app.shareLive('Bio')
+      await app.look()
+      // A network drive that was connected again, a backup: the same notes in a folder with another number.
+      await fsp.rename(vault.abs('Bio'), vault.abs('Bio alt'))
+      await fsp.cp(vault.abs('Bio alt'), vault.abs('Bio'), { recursive: true, preserveTimestamps: true })
+      const { exchange } = port
+      port.exchange = async () => { throw new TypeError('fetch failed') }
+      try { await app.look() } finally { port.exchange = exchange }
+      ok(`folder of ${kind} from a backup, offline: could not be checked yet`, app.record(id).paused === 'unchecked', app.record(id).paused)
+      await app.catchUp()
+      await vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
+      await app.save()
+      ok(`folder of ${kind} from a backup: goes on`, (await shown(id)).includes('Ribosom') && !app.record(id).paused, app.record(id).paused)
+      // Another folder of that name, put there outside the app.
+      await fsp.rename(vault.abs('Bio'), vault.abs('Bio 2'))
+      await add('Tagebuch', SECRET, '2026-04-01T08:00:00.000Z')
+      await add('Titel', '# Titel\n', '2026-04-02T08:00:00.000Z')
+      await app.save()
+      await app.catchUp()
+      ok(`another folder of ${kind} with that name: nothing of it is sent, the share says so`, isSafe(await shown(id)) && app.record(id).paused === 'other', `${app.record(id).paused} ${await shown(id)}`)
+    }
+  })
+
+  await scene('waiting renames', async () => {
+    if (!moves) { ok('waiting renames are remembered', false); return }
+    const vault = new Vault()
+    const windowOf = (number) => vite.ssrLoadModule(`/src/lib/sync/shareMoves.ts?w=${number}`)
+    const waiting = () => JSON.parse(storage.get('fanotes.pendingShareMoves') ?? '[]').map((move) => move.path)
+    const [one, two] = [await windowOf(1), await windowOf(2)]
+    for (const window of [one, two]) window.applyShareMoves({ shares: [] })
+    one.queueShareMove({ shares: [] }, { path: 'S/A.md', file: 'S/A.md', to: 'S/B.md', vaultId: vault.id })
+    const second = two.queueShareMove({ shares: [] }, { path: 'S/C.md', file: 'S/C.md', to: 'S/D.md', vaultId: vault.id })
+    ok('two windows: both renames wait', waiting().join() === 'S/A.md,S/C.md', waiting().join())
+    ok('two windows: an undo takes back only its own', two.unqueueShareMove(second) && waiting().join() === 'S/A.md', waiting().join())
+    storage.delete('fanotes.pendingShareMoves')
+    // The list was saved, the app ended before the queue was cleared. A to B, then C to A.
+    const record = (name, rootPath) => ({ id: createHash('md5').update(name).digest('hex'), link: 'x', title: name, rootPath, mode: 'live', kind: 'note', createdAt: '2026-01-01T00:00:00.000Z', stopped: false, vaultId: vault.id, source: { file: true } })
+    const three = await windowOf(3)
+    three.queueShareMove({ shares: [] }, { path: 'S/A.md', file: 'S/A.md', to: 'S/B.md', vaultId: vault.id })
+    three.queueShareMove({ shares: [] }, { path: 'S/C.md', file: 'S/C.md', to: 'S/A.md', vaultId: vault.id })
+    three.queueShareMove({ shares: [] }, { path: 'S/E.md', file: 'S/E.md', vaultId: vault.id })
+    const once = three.applyShareMoves({ shares: [record('one', 'S/A.md'), record('two', 'S/C.md'), record('three', 'S/E.md')] })
+    const stored = share.parseShareDirectory(share.serializeShareDirectory(once.directory))
+    ok('applied once', stored.shares.map((item) => item.rootPath).join() === 'S/B.md,S/A.md,S/E.md' && stored.shares[2].source.gone === true, JSON.stringify(stored.shares))
+    // Afterwards another note was shared as E and one is moved to C; the old changes are still in the queue.
+    const again = (await windowOf(4)).applyShareMoves(stored)
+    ok('applied again after the app was ended: nothing moves twice', JSON.stringify(again.directory) === JSON.stringify(stored), JSON.stringify(again.directory.shares.map((item) => item.rootPath)))
+    ok('and they can be forgotten', again.ids.length === 3 && (moves.forgetShareMoves(again.ids), !waiting().length), again.ids.length)
+    storage.delete('fanotes.pendingShareMoves')
+  })
+
   await scene('web app', async () => {
     // No lookup there; the vault is read once for all shares.
     if (!shareSource) return
@@ -1364,6 +1708,64 @@ try {
     end()
   })
 
+  await scene('person, same form', async () => {
+    // The shared file was deleted outside the app; a new note from the same form takes its name. And a form filled in twice.
+    const { anna, sync, give, got, problem, end } = await pair()
+    await anna.vault.put('Bio/X.md', FORM)
+    const id = await give('Bio/X.md')
+    await fsp.rm(anna.vault.abs('Bio/X.md'))
+    await sync(id)
+    await anna.vault.put('Bio/X.md', FILLED, 3)
+    await sync(id)
+    ok('person, a new note from the same form: nothing of it is sent', isSafe(await got(id)), await got(id))
+    ok('person, a new note from the same form: no live session', !anna.shares.liveInfoFor('Bio/X.md'))
+    if (shareSource) ok('person, a new note from the same form: the share says so', problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
+    end()
+  })
+
+  await scene('person, first start offline', async () => {
+    const { anna, sync, give, got, problem, end } = await pair()
+    await anna.vault.put('Bio/X.md', SHARED)
+    const id = await give('Bio/X.md')
+    // As after the update: the share knows nothing of its note, and it was converted.
+    for (const [key, json] of anna.state) { const value = JSON.parse(json); for (const item of Object.values(value.shares ?? {})) delete item.source; anna.state.set(key, JSON.stringify(value)) }
+    for (const item of Object.values(anna.shares.persisted?.shares ?? {})) delete item.source
+    anna.shares.picked?.clear()
+    await anna.vault.convert()
+    const { api } = anna.shares
+    const download = api.shareDownload.bind(api)
+    api.shareDownload = async () => { throw new TypeError('fetch failed') }
+    await sync(id)
+    if (shareSource) ok('person, no answer: could not be checked yet, the share says so', problem(id).includes('konnte noch nicht geprüft werden'), problem(id))
+    ok('person, no answer: no live session', !anna.shares.liveInfoFor('Bio/X.md'))
+    await anna.vault.edit('Bio/X.md', `${SHARED}offline geschrieben\n`)
+    await sync(id)
+    api.shareDownload = download
+    await sync(id)
+    ok('person, an answer again: the edited note is the one that was there', !problem(id), problem(id))
+    ok('person: Ben still has the shared text only', isSafe(await got(id)))
+    end()
+  })
+
+  await scene('person, replaced folder', async () => {
+    const { anna, sync, give, got, problem, end } = await pair()
+    await anna.vault.put('Bio/X.md', SHARED)
+    await anna.vault.put('Bio/Titel.md', '# Titel\n')
+    const id = await give('Bio')
+    await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Bio alt'))
+    await fsp.cp(anna.vault.abs('Bio alt'), anna.vault.abs('Bio'), { recursive: true, preserveTimestamps: true })
+    await anna.vault.put('Bio/Neu.md', '# Neu\n\nRibosom\n', 4)
+    await sync(id)
+    ok('person, folder from a backup: goes on', (await got(id)).includes('Ribosom') && !problem(id), problem(id))
+    await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Bio 2'))
+    await anna.vault.put('Bio/Tagebuch.md', SECRET, 3)
+    await anna.vault.put('Bio/Titel.md', '# Titel\n', 3)
+    await sync(id)
+    ok('person, another folder of that name: nothing of it is sent, nothing is deleted', isSafe(await got(id)) && (await got(id)).includes('Ribosom'), await got(id))
+    ok('person, another folder of that name: the share says so', problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
+    end()
+  })
+
   await scene('person, damaged file', async () => {
     const { anna, sync, give, got, problem, end } = await pair()
     await anna.vault.create('Bio/X.fanote', SHARED, NATIVE)
@@ -1501,6 +1903,48 @@ try {
     await fsp.writeFile(vault.abs('Bio/X.famd'), whole)
     await app.changed(id, 'Bio/X.md')
     ok('editable link, handwriting back: the share goes on', await until(async () => !app.live.pausedFor?.(id)), app.live.pausedFor?.(id))
+    await app.quit()
+  })
+
+  await scene('editable link, same form', async () => {
+    const vault = new Vault()
+    await vault.put('S/X.md', FORM)
+    const app = await editable(vault)
+    const id = await app.give('S/X.md')
+    await fsp.rm(vault.abs('S/X.md'))
+    await app.changed(id, 'S/X.md')
+    await vault.put('S/X.md', FILLED)
+    await app.changed(id, 'S/X.md')
+    await sleep(800)
+    ok('editable link, a new note from the same form: nothing of it is sent', isSafe(await shown(id)), app.live.pausedFor?.(id))
+    ok('editable link, a new note from the same form: it stays as it is', await vault.readFile('S/X.md') === FILLED)
+    if (shareSource) ok('editable link, a new note from the same form: the share says so', app.live.pausedFor(id) === 'other', app.live.pausedFor(id))
+    await app.quit()
+  })
+
+  await scene('editable link, first start offline', async () => {
+    const vault = new Vault()
+    await vault.put('S/X.md', SHARED)
+    let app = await editable(vault)
+    const id = await app.give('S/X.md')
+    await app.quit()
+    // A binding without its last text (an older version), the note converted meanwhile.
+    for (const [key, json] of app.state) { const value = JSON.parse(json); for (const item of value.bindings ?? []) { delete item.source; delete item.paused; item.basis = null } app.state.set(key, JSON.stringify(value)) }
+    await vault.convert()
+    const online = globalThis.fetch
+    const broken = async (input, init) => { if (String(input?.url ?? input).includes('/api/v1/share/')) throw new TypeError('fetch failed'); return online(input, init) }
+    globalThis.fetch = broken
+    try {
+      app = await editable(vault, app.state)
+      await app.live.recheck?.()
+      await sleep(400)
+      if (shareSource) ok('editable link, no answer: could not be checked yet, the share says so', app.live.pausedFor(id) === 'unchecked', app.live.pausedFor(id))
+      ok('editable link, no answer: its editor joins nothing', !app.live.liveInfoFor('S/X.md') || !shareSource)
+      await vault.edit('S/X.md', `${SHARED}offline geschrieben\n`)
+      await app.live.recheck?.()
+    } finally { globalThis.fetch = online }
+    await app.live.recheck?.()
+    ok('editable link, an answer again: the edit made offline arrives', await until(async () => (await shown(id)).includes('offline geschrieben')), `${app.live.pausedFor?.(id)} ${await shown(id)}`)
     await app.quit()
   })
 

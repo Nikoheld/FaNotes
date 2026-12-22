@@ -887,6 +887,8 @@ export type ShareSourceAnswer = {
   source: 'file' | 'folder' | 'archive' | 'none'
   /** The conversions of earlier files of this path, as a short code; absent when there were none. */
   past?: string
+  /** Device and file number of a folder. */
+  folder?: string
   reason?: 'missing' | 'unreadable'
   readPath?: string
   archive?: string

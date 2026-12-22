@@ -177,28 +177,43 @@ const run = async () => {
     assert.equal(mergeShareLists('garbled', ''), 'garbled')
   })
 
-  // Which note a link means (rootPath, source, paused; share.ts counts its changes in noteRev). Losing or reverting it would
-  // send another note that has the old name now.
+  // Which note a link means (rootPath, source, with paused and unsent). Each change leaves its id in noteLog (share.ts). Losing or
+  // reverting it would send another note that has the old name now.
   await test('the note a link means is not lost by a save', () => {
     const only = (value) => JSON.parse(value).shares[0]
     const note = (more) => list(share('a', more))
-    const file = { source: { file: true }, noteRev: 1 }
-    const converted = { source: { archive: 'a.fanote', created: '2026-12-01T10:00:00.000Z' }, noteRev: 2 }
-    const renamed = { rootPath: 'New.md', source: { archive: 'New.fanote', created: '2026-12-01T10:00:00.000Z' }, noteRev: 3 }
-    const paused = { ...renamed, paused: 'other', noteRev: 4 }
+    const archive = (name) => ({ archive: name, created: '2026-12-01T10:00:00.000Z' })
+    const file = { source: { file: true }, noteLog: ['l-1'] }
+    const converted = { source: archive('a.fanote'), noteLog: ['l-1', 'l-2'] }
+    const renamed = { rootPath: 'New.md', source: archive('New.fanote'), noteLog: ['l-1', 'l-2', 'm-3'] }
+    const back = { source: { archive: 'New.fanote', created: '2026-12-01T10:00:00.000Z' }, rootPath: 'New.md', noteLog: ['l-1', 'l-2', 'm-3', 'l-4'] }
     for (const complete of [true, false]) {
       // A copy without the fields, or with older ones, keeps the stored note; what else it changed counts.
       for (const older of [{}, file, converted]) {
-        const kept = only(shareListForSave(note(paused), note({ ...older, title: 'Changed' }), complete))
-        assert.deepEqual(kept, share('a', { ...paused, title: 'Changed' }))
+        const kept = only(shareListForSave(note({ ...renamed, unsent: true }), note({ ...older, title: 'Changed' }), complete))
+        assert.deepEqual(kept, share('a', { ...renamed, unsent: true, title: 'Changed' }))
       }
       // The note was converted, renamed, stands still, goes on: each change passes as it is.
-      const steps = [{}, file, converted, renamed, paused, { ...renamed, noteRev: 5 }].map(note)
+      const steps = [{}, file, converted, renamed, { ...renamed, paused: 'missing', unsent: true }, renamed, back].map(note)
       for (let at = 1; at < steps.length; at += 1) assert.equal(shareListForSave(steps[at - 1], steps[at], complete), steps[at])
-      assert.equal(only(shareListForSave(steps[4], steps[5], complete)).paused, undefined, 'a state that is over goes')
     }
-    // Two copies with as many changes each: what is stored stays, the link then stands still instead of following a guess.
-    assert.deepEqual(only(shareListForSave(note(converted), note({ source: { file: true }, noteRev: 2 }), true)), share('a', converted))
+    // A window with an old copy, however many changes it made: what it found counts less than a rename it has not heard of.
+    const save = (stored, incoming) => only(shareListForSave(note(stored), note(incoming), true))
+    const busy = { source: { file: true, gone: true }, paused: 'missing', noteLog: ['l-1', 'l-7', 'l-8', 'l-9'] }
+    const loose = { rootPath: 'New.md', source: { file: true }, noteLog: ['l-1', 'm-3'] }
+    for (const kept of [renamed, loose]) {
+      const log = ['l-7', 'l-8', 'l-9', ...kept.noteLog]
+      assert.deepEqual(save(kept, busy), share('a', { ...kept, noteLog: log }))
+      assert.deepEqual(save(busy, kept), share('a', { ...kept, noteLog: log }), 'in either order')
+      assert.deepEqual(save({ ...kept, noteLog: log }, busy), share('a', { ...kept, noteLog: log }), 'and when it saves again')
+    }
+    // Two windows found something: the archive that is known by its identity.
+    assert.deepEqual(save(busy, converted), share('a', { ...converted, noteLog: ['l-7', 'l-8', 'l-9', 'l-1', 'l-2'] }))
+    // Two renames of a loose file: neither name is certain, so whatever is there has to prove itself, also after another save of either.
+    const [one, two] = [{ rootPath: 'B.md', source: { file: true }, noteLog: ['l-1', 'm-2'] }, { rootPath: 'C.md', source: { file: true }, noteLog: ['l-1', 'm-3'] }]
+    const doubtful = { rootPath: 'B.md', source: { file: true, gone: true }, paused: 'other', noteLog: ['m-2', 'l-1', 'm-3', 'x-m-2-m-3'] }
+    assert.deepEqual(save(one, two), share('a', doubtful))
+    for (const again of [one, two]) assert.deepEqual(save(doubtful, again), share('a', doubtful))
     // A later start: the stored part and a part added while the keyring was locked.
     assert.deepEqual(only(mergeShareLists(note(renamed), note({ title: 'Changed' }))), share('a', { ...renamed, title: 'Changed' }))
   })

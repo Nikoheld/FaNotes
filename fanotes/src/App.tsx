@@ -330,9 +330,10 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { applyShareSources, assignShareVault, chooseShareSource, combineLoadedShares, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, sharedTextMatches, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, INCOMPLETE_NOTES_MESSAGE, loadNewShare, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { applyShareSources, assignShareVault, chooseShareSource, combineLoadedShares, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, INCOMPLETE_NOTES_MESSAGE, loadNewShare, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
+import { startShareLooks } from './lib/sync/shareLooks'
 import { applyShareMoves, forgetShareMoves, queueShareMove, unqueueShareMove } from './lib/sync/shareMoves'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
@@ -6664,7 +6665,7 @@ export default function App({ startupBootstrap }: AppProps) {
   // before vault ids belong to the vault whose notes match their text (matchShareToVault); unsure means no.
   const adoptedSharesRef = useRef(new Set<string>())
   useEffect(() => {
-    if (!liveEnabled || !bootstrap?.vaultPath) return undefined
+    if (!liveEnabled || !bootstrap?.vaultPath || popoutBookPath) return undefined
     const identity = shareIdentityFor(syncState.account, settings)
     let cancelled = false
     void publicShareLive.ready().then(async () => {
@@ -6697,10 +6698,10 @@ export default function App({ startupBootstrap }: AppProps) {
             for (const note of notes) {
               if (!note.vaultPath || publicShareLive.isBound(note.vaultPath)) continue
               // What the share remembers decides, not what the tree shows there now: its note may be in the trash. An older share
-              // remembers nothing: its page has to be in the note, which may have grown since. Else the binding only waits.
+              // remembers nothing: its page has to have the very same text. Else the binding only waits.
               const shared = payload.notes.find((item) => item.path === note.sharePath)?.content ?? ''
               const known = payload.kind === 'note' ? share.source : share.source?.gone ? { gone: true as const } : undefined
-              const doubt = !share.source && Boolean(window.fanotes.shareSource) && isTextNotePath(note.vaultPath) && !sharedTextMatches(stripFamdPayload(shared), await readLocal(note.vaultPath) ?? '')
+              const doubt = !share.source && Boolean(window.fanotes.shareSource) && isTextNotePath(note.vaultPath) && stripFamdPayload(shared).trim() !== (await readLocal(note.vaultPath) ?? '').trim()
               const source = doubt ? { gone: true as const } : known
               await publicShareLive.bind({ shareId: share.id, sharePath: note.sharePath, vaultPath: note.vaultPath, role: 'owner', name: identity.name, token, basis: null, ...(source ? { source } : {}) }, false)
             }
@@ -6716,49 +6717,39 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     })
     return () => { cancelled = true }
-  }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId, settings.deviceUsername, syncState.account?.username])
+  }, [applySettings, bootstrap?.vaultPath, liveEnabled, popoutBookPath, settings.shareRecent, settings.profileUsername, settings.profileOwnerId, settings.deviceUsername, syncState.account?.username])
 
   // The notes changed (or the app started): each share looks whether its note is still there, so the settings say at once when
   // one stands still, and a share made before notes were remembered learns its note. One that stands still looks again by itself
-  // (the connection is back, a file can be read again): its notice goes, and what was written meanwhile goes out.
+  // (the connection is back, a file can be read again): its notice goes, and what was written meanwhile goes out. The longer
+  // nothing happens, the rarer (shareLooks.ts). The book's own window has an old copy of the list and stays out of it.
   useEffect(() => {
-    if (!noteLinkReady || !window.fanotes.shareSource) return undefined
-    let ended = false
-    let timer = 0
-    let rounds = 0
-    const look = async () => {
-      timer = 0
-      const input = { loadEntries: loadLiveShareRef.current, port: createFetchSharePort(), origin: resolveShareOrigin(), onSources: (changes: ShareSourceChange[]) => noteShareSourcesRef.current(changes) }
-      const behind = await settleShareSources({ ...input, directory: parseShareDirectory(settingsRef.current.shareRecent) }).catch((error) => {
-        console.warn('[share] the shared notes could not be looked up', error instanceof Error ? error.message : error)
-        return false
-      })
-      if (behind) queueLiveShareRefresh({ ...input, settingsRecent: () => settingsRef.current.shareRecent ?? '' })
-      await publicShareLive.recheck().catch(() => undefined)
-      await userShares.recheck().catch(() => undefined)
-      if (!ended && !timer) timer = window.setTimeout(again, 60_000)
-    }
-    const again = () => {
-      if (ended) return
-      window.clearTimeout(timer)
-      rounds += 1
-      // Too large may be the server's answer to a whole upload: not asked every minute.
-      const waits = parseShareDirectory(settingsRef.current.shareRecent).shares.some((share) => share.paused && !share.stopped && (share.paused !== 'large' || rounds % 10 === 0))
-        || publicShareLive.list().some((binding) => binding.paused && !binding.stopped) || userShares.standsStill()
-      if (waits) void look()
-      else timer = window.setTimeout(again, 60_000)
-    }
-    timer = window.setTimeout(() => { void look() }, 1_000)
-    window.addEventListener('online', again)
-    return () => { ended = true; window.clearTimeout(timer); window.removeEventListener('online', again) }
-  }, [noteLinkReady, tree, bootstrap?.vaultPath, settings.shareRecent])
+    if (!noteLinkReady || !window.fanotes.shareSource || popoutBookPath) return undefined
+    const looks = startShareLooks({
+      look: async () => {
+        const input = { loadEntries: loadLiveShareRef.current, port: createFetchSharePort(), origin: resolveShareOrigin(), onSources: (changes: ShareSourceChange[]) => noteShareSourcesRef.current(changes) }
+        const behind = await settleShareSources({ ...input, directory: parseShareDirectory(settingsRef.current.shareRecent) }).catch((error) => {
+          console.warn('[share] the shared notes could not be looked up', error instanceof Error ? error.message : error)
+          return [] as string[]
+        })
+        if (behind.length) queueLiveShareRefresh({ ...input, only: behind, settingsRecent: () => settingsRef.current.shareRecent ?? '' })
+        await publicShareLive.recheck().catch(() => undefined)
+        await userShares.recheck().catch(() => undefined)
+      },
+      waits: () => parseShareDirectory(settingsRef.current.shareRecent).shares.some((share) => (share.paused || share.unsent) && !share.stopped)
+        || publicShareLive.list().some((binding) => binding.paused && !binding.stopped) || userShares.standsStill(),
+    })
+    window.addEventListener('online', looks.online)
+    return () => { looks.stop(); window.removeEventListener('online', looks.online) }
+  }, [noteLinkReady, popoutBookPath, tree, bootstrap?.vaultPath, settings.shareRecent])
 
   // Links made before owner keys get one: the server adopts it with the link's next upload or stop.
   useEffect(() => {
+    if (popoutBookPath) return
     const directory = parseShareDirectory(settings.shareRecent)
     const keyed = withShareOwnerKeys(directory)
     if (keyed !== directory) applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(withShareOwnerKeys(parseShareDirectory(settingsRef.current.shareRecent))) })
-  }, [applySettings, settings.shareRecent])
+  }, [applySettings, popoutBookPath, settings.shareRecent])
 
   // Handwriting and text boxes of a live-bound note keep the share's own merge (the text is live).
   useEffect(() => {

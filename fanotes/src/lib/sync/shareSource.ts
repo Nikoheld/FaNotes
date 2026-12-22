@@ -1,7 +1,7 @@
 // The one gate in front of every upload that happens by itself: live links and shared folders (share.ts), shares with a
-// person (userShares.ts) and editable links (collab/publicShareLive.ts). Rule: only the exact file, the archive the
-// share remembers, or one that is proven to be the note is sent, never a note that merely has the name now or that an alias names. Not sure: nothing is sent, the server
-// keeps the last version, and the share says why (`SharePause`).
+// person (userShares.ts) and editable links (collab/publicShareLive.ts). Rule: only the exact file, the archive the share
+// remembers, or one that holds exactly what the server has is sent, never a note that merely has the name now, that an alias
+// names or that is much alike. Not sure: nothing is sent, the server keeps the last version, and the share says why (`SharePause`).
 //
 // electron/share-source.cjs finds the facts; this file decides. A caller reads the note between two looks at them
 // (`readShareSource`), so a note that is swapped, or a vault that is changed, while it is read is not sent either.
@@ -13,15 +13,22 @@ import type { ShareSourceAnswer } from '../../types'
  * tells two notes of one name apart). `file`: it was the loose file at the share's path. `beside`: the archive of the same name
  * that lay next to that file when it was last known to be the right one. `past`: the conversions of earlier files of this path that
  * were known then; one more means that the shared file itself may be the archive now, and the file another note. `gone`: the note was deleted, moved away or missing
- * since, so whatever has its name now must prove itself.
+ * since, so whatever has its name now must prove itself. `folder`: device and file number of a shared folder. `maybe`: see ShareCandidate.
  */
-export type ShareSource = { archive?: string; created?: string; file?: true; beside?: string; past?: string; gone?: true }
+export type ShareSource = { archive?: string; created?: string; file?: true; folder?: string; beside?: string; past?: string; gone?: true; maybe?: ShareCandidate }
+
+/**
+ * The archive a share found when the server did not answer, and what was in it then (`print`). Never proof by itself: once the
+ * server answers, its page has to be exactly that. The note may have been edited in between, `created` says it is still this one.
+ */
+export type ShareCandidate = { archive: string; created: string; print: string }
 
 /**
  * Why a share stands still. `missing`: nothing there. `other`: something else has the name, or it is not sure. `unreadable`:
  * the note, or a part of it (handwriting that is damaged or not synced yet), cannot be read. `large`: more than a share holds.
+ * `unchecked`: only the server could say whether it is the note, and it did not answer yet.
  */
-export type SharePause = 'missing' | 'other' | 'unreadable' | 'large'
+export type SharePause = 'missing' | 'other' | 'unreadable' | 'large' | 'unchecked'
 
 /** The note was not read whole, or would not go out whole: it is not sent at all. */
 export class ShareIncompleteError extends Error {
@@ -56,21 +63,24 @@ export const parseShareSource = (value: unknown): ShareSource | undefined => {
   const created = text(raw.created, 64)
   const beside = text(raw.beside, 64)
   const past = text(raw.past, 64)
+  const folder = text(raw.folder, 64)
+  const maybe = (raw.maybe && typeof raw.maybe === 'object' ? raw.maybe : {}) as Record<string, unknown>
+  const [maybeArchive, maybeCreated, print] = [text(maybe.archive, 1024), text(maybe.created, 64), text(maybe.print, 64)]
   const source: ShareSource = {
-    ...(archive && /\.fanote$/iu.test(archive) ? { archive, ...(created !== undefined ? { created } : {}) } : raw.file === true ? { file: true as const, ...(beside !== undefined ? { beside } : {}), ...(past !== undefined ? { past } : {}) } : {}),
+    ...(archive && /\.fanote$/iu.test(archive) ? { archive, ...(created !== undefined ? { created } : {}) } : raw.file === true ? { file: true as const, ...(folder !== undefined ? { folder } : {}), ...(beside !== undefined ? { beside } : {}), ...(past !== undefined ? { past } : {}) } : {}),
     ...(raw.gone === true ? { gone: true as const } : {}),
+    ...(maybeArchive && /\.fanote$/iu.test(maybeArchive) && maybeCreated && print ? { maybe: { archive: maybeArchive, created: maybeCreated, print } } : {}),
   }
   return Object.keys(source).length ? source : undefined
 }
 
-export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' || value === 'large' ? value : undefined)
+export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' || value === 'large' || value === 'unchecked' ? value : undefined)
 
-/** `exact`: the share takes another file for its note (an archive it does not remember): only the very same content proves it. */
-type Verdict = { go: 'send' | 'ask'; readPath: string; source: ShareSource; exact?: true } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
+type Verdict = { go: 'send' | 'ask'; readPath: string; source: ShareSource } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
 
-const looseSource = (answer: ShareSourceAnswer): ShareSource => ({ file: true, ...(answer.rival !== undefined ? { beside: answer.rival } : {}), ...(answer.past !== undefined ? { past: answer.past } : {}) })
+const looseSource = (answer: ShareSourceAnswer): ShareSource => ({ file: true, ...(answer.folder !== undefined ? { folder: answer.folder } : {}), ...(answer.rival !== undefined ? { beside: answer.rival } : {}), ...(answer.past !== undefined ? { past: answer.past } : {}) })
 
-/** The rule. `ask`: the name is right but the note is not certain; only the text the server has can prove it. */
+/** The rule. `ask`: the name is right but the note is not certain; only what the server has can prove it (`proveShareSource`). */
 export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSourceAnswer): Verdict => {
   const stop = (why: SharePause, source = known): Verdict => ({ go: 'stop', why, source })
   if (answer.source === 'none') {
@@ -82,17 +92,21 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
   if (!readPath) return stop('unreadable')
   if (known?.archive) {
     // Converted back; the file there now need not be the one that was written then.
-    if (answer.source === 'file' && answer.proven) return { go: 'ask', readPath, source: looseSource(answer), exact: true }
+    if (answer.source === 'file' && answer.proven) return { go: 'ask', readPath, source: looseSource(answer) }
     if (answer.source !== 'archive' || answer.archive !== known.archive) return stop('other')
     if (known.created !== undefined && known.created !== answer.created) return stop('other')
     if (answer.hidden) return stop('other')
     // A share with a person knows only the archive's name at first (another device made the share, or an older version).
     // With its identity the archive is the note, also when it was in the trash since.
     const source = { archive: known.archive, created: answer.created ?? '' }
-    return known.created ? { go: 'send', readPath, source } : { go: 'ask', readPath, source, exact: true }
+    return known.created ? { go: 'send', readPath, source } : { go: 'ask', readPath, source }
   }
   if (answer.hidden) return stop('other')
-  if (answer.source === 'folder') return { go: known?.gone ? 'ask' : 'send', readPath, source: { file: true } }
+  if (answer.source === 'folder') {
+    // Another number is another folder, or the same one on a network drive that was connected again or from a backup.
+    const swapped = known?.folder !== undefined && known.folder !== answer.folder
+    return { go: known?.gone || swapped ? 'ask' : 'send', readPath, source: looseSource(answer) }
+  }
   if (answer.source === 'file') {
     const newRival = answer.rival !== undefined && known?.beside !== answer.rival
     const converted = answer.past !== undefined && known?.past !== answer.past
@@ -104,13 +118,16 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
   const own = answer.proven && known?.file && !known.gone && answer.past !== undefined && known.past !== answer.past
     && known.beside !== answer.created && (answer.rival === undefined || known.beside === answer.rival)
   const source = { archive: answer.archive, created: answer.created ?? '' }
-  return own ? { go: 'send', readPath, source } : { go: 'ask', readPath, source, exact: true }
+  return own ? { go: 'send', readPath, source } : { go: 'ask', readPath, source }
 }
 
 const sameAnswer = (left: ShareSourceAnswer, right: ShareSourceAnswer) => (
   left.vaultId === right.vaultId && left.source === right.source && left.readPath === right.readPath
-  && left.archive === right.archive && left.created === right.created && left.rival === right.rival && left.past === right.past && Boolean(left.hidden) === Boolean(right.hidden)
+  && left.archive === right.archive && left.created === right.created && left.rival === right.rival && left.past === right.past && left.folder === right.folder && Boolean(left.hidden) === Boolean(right.hidden)
 )
+
+/** How long a page the server gave is good for a proof: any version of it is one the shared note had. */
+export const PAGE_KNOWN_MS = 60 * 60_000
 
 /** One look without reading the note. Null: another vault is open, or the desktop did not answer. */
 export async function lookAtShareSource(input: { path: string; known: ShareSource | undefined; vaultId: string | null; rawArchive?: boolean }) {
@@ -120,9 +137,29 @@ export async function lookAtShareSource(input: { path: string; known: ShareSourc
 }
 
 /**
+ * The proof of a note that is not certain. `mine`: the fingerprints of what lies there now (one, or one per note of a folder);
+ * `page`: those of what the server has; '' where the content cannot tell the note from others. It must throw when the server gives no answer:
+ * that is not "another note", and the archive found now is kept as a candidate. More than half of a folder's notes must be the same.
+ */
+export async function proveShareSource(known: ShareSource | undefined, found: ShareSource, mine: readonly string[], page: () => Promise<readonly string[]>): Promise<{ ok: true } | { ok: false; why: 'other' | 'unchecked'; source: ShareSource | undefined }> {
+  const { maybe: before, ...rest } = known ?? {}
+  const settled = Object.keys(rest).length ? rest : undefined
+  const maybe = before && before.archive === found.archive && before.created === found.created ? before
+    : found.archive && found.created && mine.length === 1 && mine[0] ? { archive: found.archive, created: found.created, print: mine[0] } : undefined
+  let theirs: readonly string[]
+  try {
+    theirs = (await page()).filter(Boolean)
+  } catch {
+    return { ok: false, why: 'unchecked', source: maybe ? { ...rest, maybe } : settled }
+  }
+  const same = (here: readonly string[]) => theirs.filter((print) => here.includes(print)).length * 2 > theirs.length
+  return same(mine) || (maybe && same([maybe.print])) ? { ok: true } : { ok: false, why: 'other', source: settled }
+}
+
+/**
  * Reads the shared note for an upload, or says why nothing may be sent. `read` gets the path the app reads the note under
- * (`doubt`: whether the note still has to be proven, so nothing remembered by path may be used) and must throw when anything of it cannot be read. `proves` compares what was read with what the server has; it is only asked
- * when the name alone does not decide, and its failure (offline) means no (`exact`: see Verdict).
+ * (`doubt`: whether the note still has to be proven, so nothing remembered by path may be used) and must throw when
+ * anything of it cannot be read. `proof` (see proveShareSource) is only asked when the name alone does not decide.
  */
 export async function readShareSource<T>(input: {
   path: string
@@ -130,7 +167,7 @@ export async function readShareSource<T>(input: {
   /** The share's vault; null: the web app, which has one. */
   vaultId: string | null
   read: (readPath: string, doubt?: boolean) => Promise<T>
-  proves?: (value: T, exact: boolean) => Promise<boolean>
+  proof?: { mine: (value: T) => Promise<readonly string[]>; page: () => Promise<readonly string[]> }
   /** The caller reads the archive itself by its path (shares with a person): loose files of its name do not matter. */
   rawArchive?: boolean
 }): Promise<ShareSourceOutcome<T>> {
@@ -152,7 +189,12 @@ export async function readShareSource<T>(input: {
   const after = await look().catch(() => null)
   if (!after || !sameAnswer(before, after)) return { ok: false, why: 'moved' }
   if (failed) return { ok: false, why: failed, source: input.known }
-  if (verdict.go === 'ask' && !await (input.proves?.(value as T, verdict.exact === true) ?? Promise.resolve(false)).catch(() => false)) return { ok: false, why: 'other', source: input.known }
+  if (verdict.go === 'ask') {
+    const mine = await Promise.resolve(input.proof?.mine(value as T) ?? []).catch(() => null)
+    if (!mine) return { ok: false, why: 'unreadable', source: input.known }
+    const proven = await proveShareSource(input.known, verdict.source, mine, input.proof?.page ?? (async () => []))
+    if (!proven.ok) return proven
+  }
   return { ok: true, value: value as T, source: verdict.source, readPath: verdict.readPath }
 }
 
@@ -190,6 +232,8 @@ export const sharePauseLabel = (why: SharePause | 'vault'): string => (
       ? 'Wird nicht aktualisiert: gerade nicht vollständig lesbar. Der letzte Stand bleibt geteilt.'
       : why === 'large'
       ? 'Wird nicht aktualisiert: für eine Freigabe zu groß. Der letzte Stand bleibt geteilt.'
+      : why === 'unchecked'
+      ? 'Wird nicht aktualisiert: konnte noch nicht geprüft werden (keine Antwort vom Server). Der letzte Stand bleibt geteilt.'
       : 'Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'
 )
 
@@ -201,16 +245,18 @@ const movedPath = (path: string, from: string, to: string) => (isAt(path, from) 
  * name alone does not decide: beside a remembered archive another note may have the share's path.
  */
 export const isSourceAt = (sharePath: string, source: ShareSource | undefined, path: string, file: string) => (
-  source?.archive ? isAt(source.archive, file) : isAt(sharePath, path) && (sharePath !== path || !source?.file || file === path)
+  source?.maybe && isAt(source.maybe.archive, file) ? true : source?.archive ? isAt(source.archive, file) : isAt(sharePath, path) && (sharePath !== path || !source?.file || file === path)
 )
 
 /** The share's path and memory after a rename or move inside the app from `from` (on disk `file`) to `to`. */
 export const movedSource = (sharePath: string, source: ShareSource | undefined, change: { from: string; file: string; to: string }): { path: string; source: ShareSource | undefined } => {
   const { from, file, to } = change
+  const movedArchive = (archive: string) => (archive === file && file !== from
+    ? `${to.slice(0, to.length - (/\.[^./]+$/u.exec(to)?.[0].length ?? 0))}.fanote`
+    : movedPath(archive, from, to))
+  // Not checked yet: the archive it may be goes along, and still has to be proven.
+  if (source?.maybe && isAt(source.maybe.archive, file)) return { path: source.maybe.archive === file ? to : movedPath(sharePath, from, to), source: { ...source, maybe: { ...source.maybe, archive: movedArchive(source.maybe.archive) } } }
   // A share that remembers nothing may mean the archive of that name just as well: at the new path the note proves itself.
   if (!source?.archive) return { path: movedPath(sharePath, from, to), source: source?.file ? { file: true } : { gone: true } }
-  const archive = source.archive === file && file !== from
-    ? `${to.slice(0, to.length - (/\.[^./]+$/u.exec(to)?.[0].length ?? 0))}.fanote`
-    : movedPath(source.archive, from, to)
-  return { path: source.archive === file ? to : movedPath(sharePath, from, to), source: { archive, ...(source.created !== undefined ? { created: source.created } : {}) } }
+  return { path: source.archive === file ? to : movedPath(sharePath, from, to), source: { archive: movedArchive(source.archive), ...(source.created !== undefined ? { created: source.created } : {}) } }
 }

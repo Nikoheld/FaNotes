@@ -7631,6 +7631,7 @@
   "Wird nicht aktualisiert: für eine Freigabe zu groß. Der letzte Stand bleibt geteilt.": "Not being updated: too large for a share. The last version stays shared.",
   "Wird nicht aktualisiert: gehört nicht zum geöffneten Vault.": "Not being updated: it does not belong to the open vault.",
   "Wird nicht aktualisiert: gerade nicht vollständig lesbar. Der letzte Stand bleibt geteilt.": "Not being updated: cannot be read completely right now. The last version stays shared.",
+  "Wird nicht aktualisiert: konnte noch nicht geprüft werden (keine Antwort vom Server). Der letzte Stand bleibt geteilt.": "Not being updated: could not be checked yet (no answer from the server). The last version stays shared.",
   "Wird nicht aktualisiert: nicht mehr gefunden. Der letzte Stand bleibt geteilt.": "Not being updated: no longer found. The last version stays shared.",
   "Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.": "Not being updated: another note may have this name now. The last version stays shared.",
   "Wird nur innerhalb der Oberfläche angewandt. Damit kannst du Abstände, Farben und Markdown-Elemente weiter personalisieren.": "Applied only to the interface. Customize spacing, colors, and Markdown elements here.",

@@ -5833,6 +5833,7 @@ function registerIpcHandlers() {
     const answer = await lookUpShareSource({
       logical, archive, root, vaultId: vaultIdOf(root),
       locate: (candidate, expected) => resolveVaultPathPhysical(candidate, { expected }),
+      openIdentity: (target) => fanoteVault().openIdentity(root, target),
     })
     if (root !== currentVaultPath) throw new Error('Der Tresor wurde gewechselt.')
     return answer
@@ -8707,13 +8708,15 @@ function registerIpcHandlers() {
 
   handle(IPC.loadSecureSettings, async () => loadSecureSettings())
 
-  handle(IPC.saveSettings, async (_event, settings, options) => {
+  handle(IPC.saveSettings, async (event, settings, options) => {
     await ensureBootstrap()
     return queueConfigMutation(async () => {
       const previousSettings = { ...currentSettings }
       let nextSettings = keepChannelMarker(diagnostics.keepDiagnosticsVersion(sanitizeSettings(settings, previousSettings), previousSettings), previousSettings)
       // No save drops an open share, and a window that has not loaded the list only adds to it.
-      nextSettings = { ...nextSettings, shareRecent: shareList.shareListForSave(previousSettings.shareRecent, nextSettings.shareRecent, options?.secretsLoaded === true) }
+      // The book's own window shares nothing: its copy of the list is as old as the window.
+      const sharesNothing = Boolean(subjectBookWindow && !subjectBookWindow.isDestroyed() && event.sender === subjectBookWindow.webContents)
+      nextSettings = { ...nextSettings, shareRecent: sharesNothing ? previousSettings.shareRecent : shareList.shareListForSave(previousSettings.shareRecent, nextSettings.shareRecent, options?.secretsLoaded === true) }
       const clearProtectedSecrets = options?.clearProtectedSecrets === true
       if (clearProtectedSecrets) {
         // "Standard wiederherstellen" wipes the other protected secrets but never the AI provider setup and its keys.
