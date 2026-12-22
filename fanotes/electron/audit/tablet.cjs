@@ -12,7 +12,8 @@ const path = require('node:path')
 const { failure } = require('./core.cjs')
 
 const PLACE = 'content://ch.fasrv.fanotes.audit'
-const LIMITS = { ms: 60_000, bytes: 64 * 1024 * 1024 }
+// A full journal (8 MB, packed) takes a slow tablet a while.
+const LIMITS = { ms: 180_000, bytes: 64 * 1024 * 1024 }
 const WHERE = 'On the tablet, the owner switches it on: FaNotes, Settings, Statistik, "Prüfzugriff". FaNotes has to stay on the screen.'
 
 /** `adb` itself, never a shell: `{ code, out, err }`. `code` null: there is no adb. */

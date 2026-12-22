@@ -7,6 +7,25 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -52,7 +71,7 @@ internal class AuditBar(private val activity: Activity, private val graph: AppGr
         val content = activity.findViewById<FrameLayout>(android.R.id.content) ?: return
         val app = content.getChildAt(0) ?: return
         val text = TextView(activity).apply {
-            this.text = ChromeText.ui("Prüfzugriff aktiv bis {p1}").replace("{p1}", DateFormat.getTimeInstance(DateFormat.SHORT, ChromeText.locale).format(Date(until)))
+            this.text = words(until)
             setTextColor(INK)
             textSize = 14f
             maxLines = 1
@@ -114,9 +133,26 @@ internal class AuditBar(private val activity: Activity, private val graph: AppGr
 
     companion object {
         const val TAG = "audit-bar"
-        private const val BAR_DP = 52
-        private const val AMBER = 0xFFFFD27A.toInt()
-        private const val INK = 0xFF2B1D00.toInt()
-        private const val PAPER = 0xFFFFFFFF.toInt()
+        const val BAR_DP = 52
+        const val AMBER = 0xFFFFD27A.toInt()
+        const val INK = 0xFF2B1D00.toInt()
+        const val PAPER = 0xFFFFFFFF.toInt()
+
+        fun words(until: Long): String = ChromeText.ui("Prüfzugriff aktiv bis {p1}").replace("{p1}", DateFormat.getTimeInstance(DateFormat.SHORT, ChromeText.locale).format(Date(until)))
+    }
+}
+
+/** The same bar in the settings, which are a window of their own over the app's. */
+@Composable
+internal fun AuditBarRow(session: AuditAccess.Session, onStop: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().height(AuditBar.BAR_DP.dp).background(Color(AuditBar.AMBER)).padding(start = 16.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(AuditBar.words(session.until), Modifier.weight(1f), color = Color(AuditBar.INK), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(
+            Modifier.height(48.dp).clip(RoundedCornerShape(8.dp)).background(Color(AuditBar.INK)).clickable(role = Role.Button, onClick = onStop).padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) { Text(ChromeText.ui("Zugriff beenden"), color = Color(AuditBar.PAPER), fontSize = 14.sp, fontWeight = FontWeight.Bold) }
     }
 }

@@ -7748,7 +7748,11 @@ fun SettingsScreen(model: FaNotesViewModel, onSync: () -> Unit, onOpenVault: () 
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
         val card = remember { MutableInteractionSource() }
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        // The settings lie over the window and its bar: as long as a program may look, they say so themselves.
+        val access = model.journalGraph.auditAccess
+        val audit by access.session.collectAsStateWithLifecycle()
+        audit?.let { AuditBarRow(it) { access.end("stopped-by-owner") } }
+        BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (audit == null) 0.dp else AuditBar.BAR_DP.dp)) {
             val viewportWidth = maxWidth.value.roundToInt()
             val panel = ch.fasrv.fanotes.desk.settingsModalSize(viewportWidth, maxHeight.value.roundToInt())
             val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(panel.radiusDp).dp)
