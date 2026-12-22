@@ -739,6 +739,12 @@ function ignored(element: Element | null): boolean {
   return Boolean(element?.closest(USER_CONTENT_SELECTOR))
 }
 
+/** For the audit tools (lib/audit/windowView.ts): whether a text in this element is a fixed one of the app, in the language shown. */
+export async function ownUiTexts(): Promise<(element: Element, text: string) => boolean> {
+  const known = new Set(activeLanguage === 'de' ? Object.keys((await CATALOG_LOADERS.en()).default as EnglishCatalog) : Object.values(await loadEnglishCatalog()))
+  return (element, text) => known.has(text) && !ignored(element)
+}
+
 function translateTextNode(node: Text) {
   if (ignored(node.parentElement)) return
   const current = node.data

@@ -20,6 +20,31 @@ if (process.env.FANOTES_TEST_EXTERNAL) {
   shell.showItemInFolder = (target) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `show ${target}\n`) }
 }
 
+// With FANOTES_TEST_TRASH=<file> the system trash can be made to fail: the file holds { "mode": "reject" | "half", "match": "<part of
+// the path>" }. `reject` refuses and leaves the file (locked file, no trash on that drive); `vanish` renames `from` to `to` and refuses; `half` really moves the file and
+// then reports an error anyway. `slow` refuses after four seconds; `blink` takes the file away for 150 ms (another program replacing
+// it) and refuses.
+if (process.env.FANOTES_TEST_TRASH) {
+  const realTrash = shell.trashItem.bind(shell)
+  shell.trashItem = async (target) => {
+    let rule = null
+    try { rule = JSON.parse(fs.readFileSync(process.env.FANOTES_TEST_TRASH, 'utf8')) } catch { /* no rule: the real trash */ }
+    if (rule?.match && String(target).includes(rule.match)) {
+      if (rule.mode === 'half') await realTrash(target)
+      // `vanish`: the drive of a linked folder goes away at this moment (rename), and the trash fails.
+      if (rule.mode === 'vanish') fs.renameSync(rule.from, rule.to)
+      // `placeholder`: the same, but the mount point stays behind as an empty folder.
+      if (rule.mode === 'placeholder') { fs.renameSync(rule.from, rule.to); fs.mkdirSync(rule.from) }
+      // `kill-after`: the file goes to the trash and the process dies right after it (between the moves of two files).
+      if (rule.mode === 'slow') await new Promise((resolve) => { setTimeout(resolve, 4000) })
+      if (rule.mode === 'blink') { fs.renameSync(target, `${target}.swap`); setTimeout(() => fs.renameSync(`${target}.swap`, target), 150) }
+      if (rule.mode === 'kill-after') { await realTrash(target); process.kill(process.pid, 'SIGKILL') }
+      throw new Error(`Test: the trash refused ${path.basename(String(target))}`)
+    }
+    return realTrash(target)
+  }
+}
+
 if (process.env.FANOTES_TEST_HOLD_NEW) {
   const held = process.env.FANOTES_TEST_HOLD_NEW
   const sign = path.join(path.dirname(process.env.FANOTES_TEST_DIALOGS), path.basename(held))
@@ -68,6 +93,8 @@ if (process.env.FANOTES_TEST_DIALOGS) {
   const commands = {
     close: () => mainWindow()?.close(),
     quit: () => app.quit(),
+    // The user comes back to the window (from a file manager): what a `focus` of the real window does in the main process.
+    focus: () => mainWindow()?.emit('focus'),
     'session-end': () => { mainWindow()?.emit('query-session-end', { preventDefault() {} }); mainWindow()?.emit('session-end', {}) },
   }
   // `windows <n>` writes what every window is (place, title, on top) to `<FANOTES_TEST_DIALOGS>.windows-<n>`, `bounds <title>

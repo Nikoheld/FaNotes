@@ -891,9 +891,9 @@ export type AuditJournalStatus = { on: boolean; bytes: number; files: number; si
 /** Whether an agent may look (electron/audit/session.cjs), in ms since 1970. */
 export type AuditAccessState = { on: false } | { on: true; from: number; until: number }
 /** One line of the list (electron/audit/access-log.cjs): `n` equal calls together, `more`: older ones without note text. */
-export type AuditAccessEntry = { t: number; s: string; k: 'start' | 'end' | 'call' | 'more'; reason?: string; tool?: string; names?: boolean; ok?: boolean; b?: number; n?: number; who?: string }
+export type AuditAccessEntry = { t: number; s: string; k: 'start' | 'end' | 'call' | 'more'; reason?: string; tool?: string; names?: boolean; text?: boolean; ok?: boolean; b?: number; n?: number; who?: string }
 /** A file a tool left on this device (electron/audit/kept.cjs). `names`: names of notes are in it. */
-export type AuditKeptFile = { id: string; kind: 'snapshot' | 'report'; at: number; names: boolean; bytes: number }
+export type AuditKeptFile = { id: string; kind: 'snapshot' | 'report' | 'picture' | 'preview'; at: number; names: boolean; bytes: number }
 /** `blocked`: why it cannot be switched on here. `failed`: why it was not switched on just now. `tool`: how an agent starts it, null when that is not possible. */
 export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked: 'in-vault' | 'no-vault' | 'no-watch' | 'portable' | null; failed?: string; tool: McpLaunchInfo | null; entries: AuditAccessEntry[]; files: AuditKeptFile[] }
 /** How a program starts one of the tools of the app over stdin and stdout. */
@@ -938,7 +938,9 @@ export type FaNotesApi = {
    * `fromWatcher`: reuse the vault walk the file watcher just did (desktop). `shown`: the caller puts this tree in the
    * sidebar. Without it a file that is new in the answer is still reported to the sidebar by the watcher.
    */
-  getTree: (options?: { fromWatcher?: boolean; shown?: boolean }) => Promise<VaultEntry[]>
+  getTree: (options?: { fromWatcher?: boolean; shown?: boolean; fresh?: boolean }) => Promise<VaultEntry[]>
+  /** True only when the file is certainly gone: its folder (and every linked location above it) answers and does not list it. An unreachable drive or share is never "missing". */
+  entryMissing: (relativePath: string) => Promise<boolean>
   readFile: (relativePath: string) => Promise<string>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
