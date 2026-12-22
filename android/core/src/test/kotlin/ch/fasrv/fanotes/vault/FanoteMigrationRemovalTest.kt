@@ -247,6 +247,40 @@ class FanoteMigrationRemovalTest {
         assertEquals(setOf(ENTRY_DOCUMENT_PDF, ENTRY_NOTE_FAMD), entries(root).getValue("X (2).fanote").keys)
     }
 
+    private fun ink(tag: String) = famd("", tag, "pdfFrame" to jsonNumber(2.0))
+
+    @Test
+    fun inkSavedWhileItsNoteIsPackedGivesNoSecondArchiveAfterAKill() {
+        val root = vault("Skript.pdf" to FanoteTestVault.pdfBytes, "Skript.famd" to ink("1"))
+        val inner = DirectoryVault(root)
+        var saved = false
+        val io = object : VaultIo by inner {
+            override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
+                inner.writeVerified(path, open, size, sha256)
+                if (path.startsWith(FANOTE_LEGACY_BACKUP_DIR) && path.endsWith("Skript.famd") && !saved) { saved = true; put(root, "Skript.famd", ink("2")) }
+            }
+        }
+        runCatching { migration(io, at = { if (it.state == MigrationItemState.WRITTEN) throw MigrationKilled() }).run() }
+        assertTrue(saved && "Skript.fanote" in names(root))
+        val last = ink("3")
+        put(root, "Skript.famd", last)
+        repeat(2) { assertTrue(migration(inner).run().finished) }
+        assertEquals(listOf("Skript.fanote"), names(root))
+        assertEquals(last.inputStream().use { streamSha256(it).first }, entries(root).getValue("Skript.fanote")[ENTRY_NOTE_FAMD])
+    }
+
+    @Test
+    fun anArchiveOneListingLacksIsKnownAfterAKillWhenItsInkIsDeletedSince() {
+        val root = vault("Skript.pdf" to FanoteTestVault.pdfBytes, "Skript.famd" to ink("1"))
+        val inner = DirectoryVault(root)
+        runCatching { migration(inner, at = { if (it.state == MigrationItemState.WRITTEN) throw MigrationKilled() }).run() }
+        Files.delete(root.resolve("Skript.famd"))
+        var missed = false
+        val io = object : VaultIo by inner { override fun walkFiles() = inner.walkFiles().filter { missed || it.path != "Skript.fanote" }.also { missed = true } }
+        repeat(2) { assertTrue(migration(io).run().finished) }
+        assertEquals(listOf("Skript.fanote"), names(root))
+    }
+
     /** [action] runs right before the call number [at] of the storage; [during] is what that call was. */
     private class Before(private val inner: VaultIo, private val at: Int, private val action: () -> Unit) : VaultIo by inner {
         var calls = 0

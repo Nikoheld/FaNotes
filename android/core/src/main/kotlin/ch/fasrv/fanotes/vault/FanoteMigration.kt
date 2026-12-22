@@ -834,14 +834,16 @@ class FanoteMigration(
         repeat(MIGRATION_REWRITES) {
             if (item.state == MigrationItemState.PLANNED) {
                 val now = current(migrationId, item, others)?.takeIf { it.main in it.legacy }
-                if (now != null) {
+                // Its files changed since a killed run wrote its archive: that is only known by the files of then.
+                val before = if (now != item) adoptExisting(migrationId, item) else null
+                if (now != null && before == null) {
                     // A note written before was settled when it started over; files put back for it are new on disk.
                     if (now.contentHash == null) waitUnlessSettled(now.legacy)
                     // Saved before the archive is written: after a kill the archive is known by exactly these files.
                     if (now != item) { step(now); save() }
                 }
                 // Without its files the note is gone, unless a killed run had converted it: the archive says so.
-                val adopted = adoptExisting(migrationId, item)
+                val adopted = before ?: adoptExisting(migrationId, item)
                 if (adopted != null) {
                     // Another device may have written it: what goes here is in the backup here too.
                     backup(migrationId, item, item.moved.filter { hashOf(it) == item.legacy[it] })
@@ -1041,6 +1043,8 @@ class FanoteMigration(
                 out.fd.sync()
                 result
             }
+            // Saved since its files were looked at: after a kill nobody would know an archive with these files for ours.
+            if (hashes.any { (name, hash) -> manifest.entries[name]?.sha256 != hash }) throw NoteInUse()
             verifyArchiveFile(temp, manifest.contentHash)
             val sha = FileInputStream(temp).use { streamSha256(it).first }
             val there = exists(item.target)
