@@ -283,9 +283,9 @@ class FanoteMigrationLooksTest {
         }
         var listings = 0
         val inner = DirectoryVault(root)
-        val io = object : VaultIo by inner { override fun list(directory: String): List<VaultEntry> { listings += 1; return inner.list(directory) } }
+        val io = object : VaultIo by inner { override fun list(directory: String): List<VaultEntry> { if (directory.trim('/') == ".fanotes/worksheets") listings += 1; return inner.list(directory) } }
         assertTrue(migration(io).run().finished)
-        assertTrue(listings <= notes + 1, "one listing for the plan and one per note with a picture, not $listings")
+        assertTrue(listings in 1..notes + 1, "one listing for the plan and one per note with a picture, not $listings")
     }
 
     // --- Handwriting on a PDF that is not here (FANOTE_FORMAT.md 11.3, desktop `waitsForPdf`)
