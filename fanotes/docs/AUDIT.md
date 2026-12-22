@@ -134,6 +134,19 @@ The tablet app (`DeviceJournal.kt`) keeps it in `no_backup/audit`, on by default
 
 Settings › Statistik › "Protokoll auf diesem Gerät": switch, size, "Löschen", and "Prüfbericht exportieren": `AuditBundle` with the parts `ends` (of a hang also where the main thread stood, classes and methods only), `sync`, `conversion`, `storage` and `settings` (switches and small numbers; of anything else only whether it is set). It reads no note. The file lies in `cache/audit-report` until the next report or the next start; Android's share dialog gives it to the app the owner picks.
 
+### The access over adb
+
+Settings › Statistik › "Prüfzugriff": a program on a computer that is connected by USB debugging may read the same report. It never gets a note, a name or a text, also not on request.
+
+- **On:** only by the owner, in that card, with a question that names the time (15 minutes, 1, 4 or 8 hours). `AuditAccess.begin` has that one caller; a test holds it. No command, setting, file, sync or backup begins it.
+- **It lives in memory only.** After an update, a crash, a restart of the tablet or whenever Android ended the app it is off. It also ends with its time (on the clock that nobody can change), with another vault, with one tap on the bar and with `fanotes-audit tablet off`.
+- **While it is on** a bar with "Zugriff beenden" is on top of the window (`AuditBar`), in the notes and in the writing mode; the app begins below it. Dialogs lie over the darkened bar. If no such window is on the screen, there is no answer (`hidden`).
+- **The door** is `AuditProvider` (`content://ch.fasrv.fanotes.audit`). The manifest asks for `DUMP`, which no app can ask the owner for. It can be given to an app by adb, so the provider also looks at the caller: everyone but the shell of adb and root is refused. It knows two places, `/status` and `/bundle`, and one method, `off`. While the access is off it says `off` and nothing else. The report is made in a file that has no name any more when it is handed over.
+- **The log:** `no_backup/audit/access.jsonl`: every beginning, end and reading. No line, no answer. Shown in the card.
+- **What it cannot keep off:** whatever runs as the shell of adb, also an app on the tablet that was given that right by adb. Such a program can look at the screen and press buttons anyway.
+
+On the computer: `fanotes-audit tablet status`, `tablet bundle --out <file.zip>`, `tablet off`, each with `--serial <device>` if several are connected (`electron/audit/tablet.cjs`; needs `adb`). It is not a tool of the MCP server, and the access of the computer has nothing to do with it. `tablet on` only says who can.
+
 ## Checks
 
 `npm run check:audit` (`access.test.cjs`, `live.test.cjs`; no build needed), `node scripts/check-audit-sync.mjs` (the comparison with a real sync server), `npm run check:audit-access-app` and `npm run check:audit-live-app` (real app). The test with a second user of the computer needs `sudo` without a password: it runs in CI, elsewhere with `FANOTES_AUDIT_OTHER_USER=1`.

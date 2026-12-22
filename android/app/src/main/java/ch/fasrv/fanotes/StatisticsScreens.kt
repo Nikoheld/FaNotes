@@ -148,6 +148,7 @@ internal fun StatisticsSection(model: FaNotesViewModel, viewportWidth: Int, anch
         SyncStatsCard(model)
         DiagnosticsCard(model, anchorY)
         DeviceJournalCard(model.journalGraph, Modifier.settingsAnchor("statistics", "settings-audit-journal", anchorY))
+        AuditAccessCard(model.journalGraph, Modifier.settingsAnchor("statistics", "settings-audit-access", anchorY))
     }
 }
 
@@ -314,7 +315,7 @@ private fun WritingCard(data: VaultStats) {
 
 /** One half of the "Alle Geräte / Dieses Gerät" switch: text only, the chosen one tinted, as the desktop's segmented control. */
 @Composable
-private fun StatsScopeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun StatsScopeChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val ink = LocalStatusInk.current
     Text(
         t(label),
