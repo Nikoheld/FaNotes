@@ -235,6 +235,19 @@ class ShareFolderTest {
         settle { record.notUpdated }
     }
 
+    @Test
+    fun trashingAndRestoringHereKeepsTheFolderGoing() {
+        sharedFolder("Eins", "Zwei", "Drei")
+        store.trashEntry("Bio/Zwei.md", "folder-3", "2026-12-22T00:00:00.000Z")
+        store.trashEntry("Bio/Drei.md", "folder-4", "2026-12-22T00:00:00.000Z")
+        assertEquals(1, record.folder.held.size)
+        file("Bio/Drei.md").writeText("eine andere\n")
+        assertEquals("Bio/Zwei.md", store.restoreTrash("folder-3"))
+        assertEquals("Bio/Drei 2.md", store.restoreTrash("folder-4"))
+        assertEquals(1, sends("Bio/Eins.md"))
+        assertEquals(4, record.folder.held.size)
+    }
+
     /** The store the app really saves with tells the app's own share service. */
     @Test
     fun theAppsStoreTellsTheAppsShares() {

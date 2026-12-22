@@ -379,7 +379,7 @@ fun defaultNoteReadLimit(): Long {
     return noteReadLimitFor(runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory()))
 }
 
-private const val PDF_SIDE_ROOT = ".fanotes/pdf-side"
+internal const val PDF_SIDE_ROOT = ".fanotes/pdf-side"
 
 const val NOT_A_PDF_MESSAGE = "Die Datei ist kein gültiges PDF."
 
@@ -409,6 +409,8 @@ class NoteStore(
      * A legacy file created while the account uses `.fanote` is a leftover every device converts again.
      */
     private val newArchiveGenerator: () -> ch.fasrv.fanotes.fanote.FanoteGenerator? = { null },
+    /** Insertions of a note that are not on the disk yet: the save that carries one is completed after a kill. */
+    private val pendingInserts: PendingInserts? = null,
     /** Told around what this device does with the user's own files (see [NoteChanges]). */
     private val changes: NoteChanges = object : NoteChanges {},
 ) {
@@ -633,7 +635,33 @@ class NoteStore(
         guardDisk: Boolean = false,
         payloadPatch: ((JsonValue.Obj) -> Unit)? = null,
     ): OpenNote {
-        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch)
+        val inserts = pendingInserts
+        val expected = inserts?.expected(note.path) ?: return saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, before = null)
+        return try {
+            // A try that failed between its files (a full disk) has changed them itself: that is no edit from elsewhere.
+            val own = { file: String, sha: String? -> inserts.wrote(note.path, file, sha) }
+            saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, own) { root, files -> inserts.saving(note.path, root, files) }
+                .also { inserts.settled(note.path, expected) }
+        } catch (changed: NoteChangedOnDiskException) {
+            // The insertion is in the conflict copy, with its pictures.
+            inserts.settled(note.path, expected)
+            throw changed
+        }
+    }
+
+    /** [before] hears of the files right before the first one is replaced, with the working copy they are in. */
+    private fun saveFiles(
+        note: OpenNote,
+        document: InkDocument,
+        markdown: String,
+        now: String,
+        textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
+        guardDisk: Boolean,
+        payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        own: (String, String?) -> Boolean = { _, _ -> false },
+        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
+    ): OpenNote {
+        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, own, before)
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
         if (note.inkPending && !io.exists(famdPath)) throw IllegalStateException(INK_PENDING_MESSAGE)
@@ -646,7 +674,7 @@ class NoteStore(
                 payloadPatch?.let { patch -> (note.payload.deepCopy() as JsonValue.Obj).also(patch) } ?: note.payload,
                 markdown, document.strokes.isNotEmpty(), document.paperStyle,
             )
-        if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk)
+        if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk, before)
         val withMarker = attachNoteInk(markdown, note.inkId)
         // The ink as written: the document's strokes, the note's title and this save's time.
         val ink = document.copy(title = note.title, updatedAt = now)
@@ -664,11 +692,13 @@ class NoteStore(
             // Boxes written unchanged keep their stored JSON (desktop side-page boxes stay byte for byte).
             ch.fasrv.fanotes.desk.keepStoredTextFieldItems(payload, note.payload.array("textFields"))
         }
-        var mergeBase = textFieldBase
+        // The sidecar of an own failed try holds this device's boxes already: nothing there to merge in.
+        var mergeBase = textFieldBase.takeUnless { own(famdPath, famdOnDiskSha) }
         val stamp = note.diskStamp
         if (guardDisk && stamp != null) {
-            val famdChanged = famdOnDiskSha != stamp.famd
-            val mdChanged = markdownNote && sha256OrNull(mdOnDisk) != stamp.markdown
+            val famdChanged = famdOnDiskSha != stamp.famd && !own(famdPath, famdOnDiskSha)
+            val mdSha = sha256OrNull(mdOnDisk)
+            val mdChanged = markdownNote && mdSha != stamp.markdown && !own(note.path, mdSha)
             if (mdChanged || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
                 throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ink, now))
             }
@@ -692,6 +722,14 @@ class NoteStore(
         val historyCompanion = if (historyPath == famdPath) null else famdOnDisk
         if (previous != null || (historyCompanion != null && !blankBytes(historyCompanion))) {
             runCatching { recordNoteHistoryBytes(io, historyPath, previous ?: ByteArray(0), companion = historyCompanion) }
+        }
+        if (before != null) {
+            val assetPath = ".fanotes/assets/${note.inkId}.json"
+            before(null, listOfNotNull(
+                NoteFileChange(famdPath, famdOnDisk, famdBytes),
+                mdBytes?.let { NoteFileChange(note.path, mdOnDisk, it) },
+                assetBytes?.let { NoteFileChange(assetPath, io.read(assetPath), it, soft = true) },
+            ))
         }
         // The sidecar first: it holds the ink. The Markdown file then, and the asset (a copy for the desktop) last.
         io.write(famdPath, famdBytes)
@@ -741,6 +779,8 @@ class NoteStore(
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
         guardDisk: Boolean,
         payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        own: (String, String?) -> Boolean,
+        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
         val workspace = workspaceFor()
         // Under the note's lock: no pack can replace the working copy while this save writes into it.
@@ -748,7 +788,7 @@ class NoteStore(
             if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
             val inner = note.copy(path = session.mainTreePath)
             val saved = try {
-                session.store.save(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch)
+                session.store.saveFiles(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, own, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } })
             } catch (changed: NoteChangedOnDiskException) {
                 throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
             }
@@ -881,7 +921,7 @@ class NoteStore(
         return applyLineEnding(text, if (existing != null) detectLineEnding(existing.decodeToString()) else "lf")
     }
 
-    private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean): OpenNote {
+    private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean, before: ((java.io.File?, List<NoteFileChange>) -> Unit)?): OpenNote {
         // Same rule as the sidecar path: a temp-file replace would bypass a read-only flag.
         if (io.isReadOnly(note.path)) throw java.nio.file.ReadOnlyFileSystemException()
         val body = if (markdown.contains("fanotes-famd")) stripFamdPayload(markdown) else markdown
@@ -897,6 +937,7 @@ class NoteStore(
         val bytes = markdownFileText(onDisk, body).encodeToByteArray()
         val previous = onDisk?.decodeToString()
         if (previous != null) runCatching { recordNoteHistory(io, note.path, previous, companion = null) }
+        before?.invoke(null, listOf(NoteFileChange(note.path, onDisk, bytes)))
         io.write(note.path, bytes)
         onSaved(note.path)
         return note.copy(
@@ -1303,6 +1344,7 @@ class NoteStore(
      * Moves a note or folder into `.fanotes/trash`. The ink asset moves with it.
      * Worksheet files stay, because another note can still point at them.
      */
+    @Synchronized
     fun trashEntry(path: String, id: String, now: String): TrashItem {
         val normalized = normalize(path)
         if (normalized == ".fanotes" || normalized.startsWith(".fanotes/")) {
@@ -1310,67 +1352,102 @@ class NoteStore(
         }
         fanote?.closeUnder(normalized)
         val bundle = trashBundle(id)
-        if (io.exists(bundle) || io.exists(TRASH_INDEX) && readTrashIndex(io).any { it.id == id }) {
+        if (io.exists(bundle) || io.exists(TRASH_INDEX) && readTrashItems(io).any { it.id == id }) {
             throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
         }
         val folder = isDirectory(normalized)
+        val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
+        val all = if (folder) io.walkFiles().map { it.path } else emptyList()
+        val files = if (folder) all.filter { it == normalized || it.startsWith("$normalized/") } else noteFiles(normalized)
+        if (files.isEmpty() && (!folder || !io.exists(normalized))) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
+        val assets = referencedAssets(files)
         io.mkdir(bundle)
+        try {
+            writeTrashMeta(io, item, trashProof(normalized, folder, files, assets, all))
+        } catch (failure: Throwable) {
+            runCatching { io.delete(bundle) }
+            throw failure
+        }
+        // A failure half way (an asset that cannot move, a full disk for the index) puts every moved file back. The bundle
+        // is deleted only when it holds nothing any more: a file that could not go back stays in the trash, listed there.
+        // The share links are told only when the whole of it went: put back, it is still where they know it.
         changes.moving(normalized, null) {
-            if (folder) {
-                val inside = io.walkFiles().map { it.path }.filter { it == normalized || it.startsWith("$normalized/") }
-                if (inside.isEmpty() && !io.exists(normalized)) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-                val assets = referencedAssets(inside)
-                val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
-                if (destParent != bundle) io.mkdir(destParent)
-                io.move(normalized, "$bundle/$normalized")
-                moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle)
-            } else {
-                val files = noteFiles(normalized)
-                if (files.isEmpty()) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-                moveAside(files + referencedAssets(files) + listOfNotNull(pdfSidePath(normalized, false)), bundle)
+            val moved = ArrayList<Pair<String, String>>()
+            try {
+                if (folder) {
+                    val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
+                    if (destParent != bundle) io.mkdir(destParent)
+                    // Recorded before the move: a move that took effect and then reported a failure must still be put back.
+                    moved += normalized to "$bundle/$normalized"
+                    io.move(normalized, "$bundle/$normalized")
+                    moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle, moved)
+                } else {
+                    moveAside(files + assets + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
+                }
+                addToTrashIndex(io, item)
+            } catch (failure: Throwable) {
+                for ((from, to) in moved.asReversed()) runCatching { if (io.exists(to) && !io.exists(from)) io.move(to, from) }
+                // The bundle goes only when all of it is found at home again: that it looks empty proves nothing (see [listTrashItems]).
+                val home = runCatching { moved.all { (from, _) -> io.exists(from) } }.getOrDefault(false)
+                if (home) runCatching { pruneEmptyBundleFolders(io, bundle, moved.map { it.second }.filter { io.exists(it) }.toSet()) }
+                if (home && !bundleHolds(io, bundle)) runCatching { io.delete(bundle) } else runCatching { addToTrashIndex(io, item) }
+                throw failure
             }
         }
-        val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
-        writeTrashIndex(io, readTrashIndex(io) + item)
         return item
     }
 
+    @Synchronized
     fun listTrash(): List<TrashItem> = listTrashItems(io)
 
-    /** Puts the entry back. A taken name becomes `Name 2`. Returns the restored path. */
-    fun restoreTrash(id: String): String {
-        val items = readTrashIndex(io)
-        val item = items.find { it.id == id } ?: throw IllegalArgumentException("Der Eintrag ist nicht mehr im Papierkorb.")
-        val bundle = trashBundle(id)
-        val files = io.walkFiles().map { it.path }.filter { it.startsWith("$bundle/") }.map { it.removePrefix("$bundle/") }.sorted()
-        val restored = restoredVaultPath(item.path, item.folder) { io.exists(it) }
-        if (files.isEmpty()) {
-            if (!item.folder) throw IllegalArgumentException("Der Papierkorb-Eintrag ist leer.")
-            io.mkdir(restored)
-        } else {
-            for (file in files) {
-                val side = file.startsWith("$PDF_SIDE_ROOT/")
-                // The side pages restore beside the restored name (`Name 2` when the name was taken).
-                val dest = if (side) "$PDF_SIDE_ROOT/" + remapRestoredFile(item.path, restored, file.removePrefix("$PDF_SIDE_ROOT/")) else remapRestoredFile(item.path, restored, file)
-                if (side && io.exists(dest)) continue
-                val parent = dest.substringBeforeLast('/', "")
-                if (parent.isNotEmpty()) io.mkdir(parent)
-                io.move("$bundle/$file", dest)
-            }
+    /** Read before anything moves: a restore proves by it which files a killed trash left behind are the entry's own. */
+    private fun trashProof(path: String, folder: Boolean, files: List<String>, assets: List<String>, all: List<String>): TrashProof {
+        val ink = if (folder) emptyList() else files
+            .filter { extensionOf(it) in setOf(".md", ".markdown", FAMD_EXTENSION) }
+            .mapNotNull { file -> io.read(file)?.decodeToString()?.let(::noteInkId) }
+        // Side pages carry no ink id, so their bytes are what proves them.
+        val side = pdfSidePath(path, folder)?.takeIf { io.exists(it) }
+        val sides = when {
+            side == null -> emptyList()
+            folder -> all.filter { it.startsWith("$side/") }
+            else -> listOf(side)
         }
-        if (io.exists(bundle)) io.delete(bundle)
-        writeTrashIndex(io, items.filter { it.id != id })
-        return restored
+        return TrashProof(ink.toSet(), sides.mapNotNull { file -> io.openInput(file)?.use { file to streamSha256(it).first } }.toMap(), (files + assets + sides).toSet())
     }
 
+    /**
+     * Puts the entry back under its old name, or the whole note under `Name 2` when something else took it
+     * ([TrashRestore]). Returns the restored path.
+     */
+    @Synchronized
+    fun restoreTrash(id: String): String {
+        val item = readTrashItems(io).find { it.id == id } ?: throw IllegalArgumentException("Der Eintrag ist nicht mehr im Papierkorb.")
+        val outcome = TrashRestore(io, item, readTrashProof(io, id), changes).run()
+        if (outcome.leftBehind || !outcome.complete) {
+            // The rest keeps its place in the trash and stays listed (what looks empty is hidden until it can be read).
+            addToTrashIndex(io, item)
+            return outcome.path
+        }
+        val bundle = trashBundle(id)
+        if (io.exists(bundle)) {
+            // Should the delete fail, the list may finish it.
+            runCatching { io.write("$bundle/$TRASH_RESTORED", "{}".encodeToByteArray()) }
+            io.delete(bundle)
+        }
+        writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
+        return outcome.path
+    }
+
+    @Synchronized
     fun purgeTrash(id: String) {
         val bundle = trashBundle(id)
         if (io.exists(bundle)) io.delete(bundle)
-        writeTrashIndex(io, readTrashIndex(io).filter { it.id != id })
+        writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
     }
 
+    @Synchronized
     fun emptyTrash() {
-        for (item in readTrashIndex(io)) {
+        for (item in readTrashItems(io)) {
             val bundle = trashBundle(item.id)
             if (io.exists(bundle)) io.delete(bundle)
         }
@@ -1440,12 +1517,13 @@ class NoteStore(
         return if (folder.isEmpty()) leaf else "$folder/$leaf"
     }
 
-    private fun moveAside(files: List<String>, bundle: String) {
+    private fun moveAside(files: List<String>, bundle: String, moved: MutableList<Pair<String, String>> = ArrayList()) {
         for (file in files.distinct()) {
             if (!io.exists(file)) continue
             val dest = "$bundle/$file"
             val parent = dest.substringBeforeLast('/', "")
             if (parent.isNotEmpty()) io.mkdir(parent)
+            moved += file to dest
             io.move(file, dest)
         }
     }
@@ -1462,6 +1540,11 @@ class NoteStore(
             if (io.exists(asset)) found += asset
         }
         return found.toList()
+    }
+
+    /** Brings the archive at [path] up to date with its working copy, for a reader of the file itself. */
+    internal fun packForReading(path: String) {
+        fanote?.let { workspace -> if (workspace.writable) workspace.pack(path) }
     }
 
     /**

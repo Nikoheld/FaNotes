@@ -1038,6 +1038,7 @@ export function createBrowserApi(): FaNotesApi {
     getCachedTree: async () => { await ready; return buildTree() },
     getFastTree: async () => { await ready; return buildTree() },
     getTree: async () => { await ready; return buildTree() },
+    entryMissing: async () => false,
     readFile: async (rawPath) => {
       await ready
       const stored = resolveStored(normalizePath(rawPath), false)

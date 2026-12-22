@@ -15,6 +15,8 @@ const { createRunner } = require('./runner.cjs')
 const { TOOLS, toolOf } = require('./tools.cjs')
 
 const NOTE = 'Mathe/Algebra.fanote'
+/** Its pages were drawn, and nothing secret is in its text. */
+const DRAWN = `Mathe/Algebra (Konflikt ${SECRETS.deviceName} 2026-12-01 10-00).fanote`
 const RANGE = { since: '3w', until: new Date(Date.now() + 86_400_000).toISOString() }
 const CASES = {
   overview: [{}],
@@ -41,6 +43,7 @@ const CASES = {
   snapshot_save: [{}, { names: true }],
   compare: [{}, { names: true, limit: 500 }, { from: 'SNAPSHOT', to: 'SNAPSHOT', limit: 1, cursor: 'o0' }],
   report_export: [{}, { names: true, since: '2w' }],
+  render_note: [{ note: DRAWN, text: true }],
   backups: [{}, { names: true, limit: 500, cursor: 'o0' }, { verify: true, names: true }],
   check_import: [{}, { names: true, limit: 1 }, { cursor: 'OLD', names: true }],
   ...LIVE_CASES,
@@ -156,11 +159,11 @@ test('names come only when the call asks for them, and then as one list', { time
   context.after((await standIn(area)).close)
   const reader = createReader({ userData: area.profile })
   for (const [name, list] of Object.entries(CASES)) for (const args of list) {
-    if (args.names === true || ['note_content', 'vault_search'].includes(name)) continue
+    if (args.names === true || args.text === true || ['note_content', 'vault_search'].includes(name)) continue
     const { data } = await reader.run(name, await withFirst((tool, options) => reader.run(tool, options), args))
     assert.equal(data.userContent, undefined, `${name} ${JSON.stringify(args)}`)
-    // What a line of the journal says is content too, but no line holds a name.
-    if (!JOURNAL.includes(name)) assert.equal(JSON.stringify(data).includes('"userContent":'), false, `${name} ${JSON.stringify(args)}`)
+    // What a line of the journal or a button of the window says is content too, but holds no name.
+    if (![...JOURNAL, 'window_snapshot'].includes(name)) assert.equal(JSON.stringify(data).includes('"userContent":'), false, `${name} ${JSON.stringify(args)}`)
   }
   const { data } = await reader.run('vault_list', { names: true, limit: 500 })
   const names = data.userContent.names

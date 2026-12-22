@@ -1,6 +1,7 @@
 // What the window says to the tools of the audit access, while it is on and only when one of them asks (bridge.ts). It
 // only looks: nothing here changes a note, a setting or the sync.
 import { syncEngine } from '../sync/engine'
+import { afterPicture, beforePicture, describeWindow } from './windowView'
 
 const ROWS = 5000
 
@@ -21,5 +22,8 @@ export const answer = async (what: string, wish: Record<string, unknown>, signal
     const found = await syncEngine.compareWithServer({ full: wish.full === true, signal })
     return found.ok ? { ...found, rows: found.rows.slice(0, ROWS), left: Math.max(0, found.rows.length - ROWS) } : found
   }
+  if (what === 'window') return describeWindow({ text: wish.text === true })
+  if (what === 'before-picture') return beforePicture(wish.mark as number[])
+  if (what === 'after-picture') return afterPicture()
   throw new Error('Unknown question.')
 }
