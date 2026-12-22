@@ -12,6 +12,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,13 +39,27 @@ class InkModelStore(context: Context, private val scope: CoroutineScope) {
     private val _state = MutableStateFlow<InkModelState>(InkModelState.Missing)
     val state: StateFlow<InkModelState> = _state
     private var job: Job? = null
+    private val firstCheck = CompletableDeferred<Unit>()
 
     /** Cheap check for app start: the digest was verified when the files arrived. */
     fun refresh() {
         scope.launch(Dispatchers.IO) {
-            if (job?.isActive == true) return@launch
-            _state.value = if (installedQuickly()) InkModelState.Installed(manifest.version, manifest.totalBytes) else InkModelState.Missing
+            try {
+                if (job?.isActive == true) return@launch
+                _state.value = if (installedQuickly()) InkModelState.Installed(manifest.version, manifest.totalBytes) else InkModelState.Missing
+            } finally {
+                firstCheck.complete(Unit)
+            }
         }
+    }
+
+    /**
+     * [installed] once the check of the app start is through. The first reading after a start creates this store, so
+     * asking [installed] right away said "missing" and the page went to the glyph recognizer.
+     */
+    suspend fun installedWhenChecked(): Boolean {
+        firstCheck.await()
+        return installed
     }
 
     val installed: Boolean get() = _state.value is InkModelState.Installed
