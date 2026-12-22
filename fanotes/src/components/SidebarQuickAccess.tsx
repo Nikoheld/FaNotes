@@ -96,7 +96,7 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
                 <button type="button" className="quick-access__note" title={note.path} aria-disabled={deleted || undefined} onClick={() => open(note.path)}>
                   {/\.pdf$/iu.test(note.path) ? <File size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
                   <span>{note.title}</span>
-                  {deleted && <span className="sr-only">{`, ${uiText('gelöscht', 'deleted')}`}</span>}
+                  {deleted && <span className="sr-only">{`, ${uiText('Diese Notiz wurde gelöscht', 'This note was deleted')}`}</span>}
                 </button>
                 {id === 'pinned' && !deleted && (
                   <button type="button" className="quick-access__unpin" aria-label={uiFormat('{p1} lösen', 'Unpin {p1}', { p1: note.title })} title="Von der Leiste lösen" onClick={() => onUnpin(note.path)}>
