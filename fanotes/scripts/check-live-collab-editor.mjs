@@ -28,6 +28,7 @@ await server.listen()
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
 const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
 const errors = []
+const failures = []
 try {
   const context = await browser.newContext({ viewport: { width: 1500, height: 700 }, locale: 'en-US' })
   const page = await context.newPage()
@@ -120,6 +121,168 @@ try {
   await page.waitForTimeout(1500)
   assert.equal(await page.evaluate(() => window.__posts()), idle, 'no traffic while idle')
 
+  // ---- typing while the note is being joined (the editor is locked) ----
+  const locked = async () => {
+    await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/scripts/live-collab-harness/index.html?join`, { waitUntil: 'domcontentloaded' })
+    await page.waitForFunction(() => window.__ready === true && document.querySelectorAll('.cm-editor').length === 1, null, { timeout: 30_000 })
+    assert.equal(await page.getAttribute('.cm-content', 'contenteditable'), 'false', 'the editor is locked during the join')
+  }
+  const focused = () => page.evaluate(() => document.activeElement?.className.includes('cm-content') ?? false)
+  const until = (expected, what) => page.waitForFunction((value) => window.__text(0) === value, expected, { timeout: 3000 }).catch(() => undefined)
+    .then(async () => assert.equal(await text(0), expected, what))
+  const LOCAL = 'Titel\n\nErster Absatz.\n'
+
+  // Typed at a click in the middle, corrected, moved and typed at a second place; the join brings other lines.
+  await locked()
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' einz')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('s')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('-')
+  await page.locator('.cm-line').nth(2).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' zwei')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('drei')
+  assert.equal(await text(0), LOCAL, 'nothing goes into the note before the join')
+  await page.evaluate(() => window.__joined('Neu von Ben\nTitel\n\nErster Absatz.\nEnde von Ben\n'))
+  await until('Neu von Ben\nTitel ein-s\n\nErster Absatz. zwei\ndrei\nEnde von Ben\n', 'typed once, each at its place, beside the shared text')
+  assert.ok(await focused(), 'the editor still has the focus')
+  await page.keyboard.type(' vier')
+  await until('Neu von Ben\nTitel ein-s\n\nErster Absatz. zwei\ndrei vier\nEnde von Ben\n', 'typing goes on at the caret without a click')
+  assert.equal(await page.evaluate(() => window.__shared()), await text(0), 'the session has the same text')
+
+  // Clicked, then somewhere else: the text goes in, the focus stays where the person is.
+  await locked()
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('X')
+  await page.locator('#elsewhere').click()
+  await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\n'))
+  await until('TitelX\n\nErster Absatz.\n', 'typed text arrives')
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'elsewhere', 'the focus is not taken back')
+
+  // The join fails: the note is an ordinary one again.
+  await locked()
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('Y')
+  await page.evaluate(() => window.__joinState({ joining: false }))
+  await until('TitelY\n\nErster Absatz.\n', 'typed text stays without a session')
+  await page.keyboard.type('Z')
+  await until('TitelYZ\n\nErster Absatz.\n', 'and typing goes on')
+
+  // Left before the join is done: the app gets the text.
+  await locked()
+  await page.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type('W')
+  await page.evaluate(() => window.__joinState({ shown: false }))
+  await page.waitForFunction(() => window.__appText() === 'TitelW\n\nErster Absatz.\n', null, { timeout: 3000 })
+
+  const typeAtFirstLine = async (what) => {
+    await locked()
+    await page.locator('.cm-line').first().click()
+    await page.keyboard.press('End')
+    await page.keyboard.type(what)
+  }
+  const asides = () => page.evaluate(() => window.__asides)
+  const appText = () => page.evaluate(() => window.__appText())
+  const scene = async (name, run) => { try { await run() } catch (error) { failures.push(`${name}: ${error.message.split('\n').slice(0, 12).join(' | ')}`) } }
+
+  await scene('the join ends read-only', async () => {
+    await typeAtFirstLine('R')
+    await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\n', false))
+    await page.waitForFunction(() => window.__asides.length > 0, null, { timeout: 3000 }).catch(() => undefined)
+    assert.deepEqual(await asides(), ['TitelR\n\nErster Absatz.\n'], 'what was typed is set aside as soon as the note is bound')
+    await page.evaluate(() => window.__joinState({ shown: false }))
+    await page.waitForTimeout(200)
+    assert.equal(await appText(), LOCAL, 'the note of a reader stays as it is')
+    assert.equal(await page.evaluate(() => window.__shared()), LOCAL, 'and so does the session')
+    assert.equal((await asides()).length, 1, 'one copy')
+  })
+  await scene('the right to write is lost during the join', async () => {
+    await typeAtFirstLine('S')
+    await page.evaluate(() => window.__joinState({ joining: false, locked: true, mayWrite: false }))
+    await page.waitForTimeout(200)
+    await page.evaluate(() => window.__joinState({ shown: false }))
+    await page.waitForTimeout(200)
+    assert.deepEqual(await asides(), ['TitelS\n\nErster Absatz.\n'])
+    assert.equal(await appText(), LOCAL)
+  })
+  await scene('saved in the middle of the join', async () => {
+    await typeAtFirstLine('A')
+    await page.evaluate(() => window.__editor.current.settleHeldTyping())
+    assert.equal(await appText(), 'TitelA\n\nErster Absatz.\n', 'the app has the text at once')
+    assert.equal(await page.getAttribute('.cm-content', 'contenteditable'), 'false', 'the join goes on')
+    await page.keyboard.type('B')
+    await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\nBen\n'))
+    await until('TitelAB\n\nErster Absatz.\nBen\n', 'both parts once, beside the other text')
+    assert.ok(await focused(), 'the focus stays')
+  })
+  await scene('ordinary typing is booked by the same call', async () => {
+    await locked()
+    await page.evaluate(() => window.__joinState({ joining: false }))
+    await page.waitForFunction(() => document.querySelector('.cm-content').getAttribute('contenteditable') === 'true')
+    // In one task: the editor's own report comes later and is not what is seen here.
+    const booked = await page.evaluate(() => {
+      const view = window.__views()[0]
+      view.dispatch({ changes: { from: 5, insert: 'O' }, userEvent: 'input.type' })
+      const before = window.__reported
+      window.__editor.current.settleHeldTyping()
+      return [before ?? null, window.__reported ?? null]
+    })
+    assert.deepEqual(booked, [null, 'TitelO\n\nErster Absatz.\n'])
+  })
+  await scene('typed over a selection the join changed', async () => {
+    for (const key of ['n', 'Backspace']) {
+      await locked()
+      await page.locator('.cm-line').first().click()
+      await page.keyboard.press('Control+a')
+      await page.keyboard.press(key)
+      await page.keyboard.type('eu')
+      await page.evaluate(() => window.__joined('Titel\n\nBens Absatz.\n\nErster Absatz.\n'))
+      await until(`Titel\n\nBens Absatz.\n\nErster Absatz.\n${key === 'n' ? 'neu' : 'eu'}`, `${key}: nothing of the other person goes`)
+    }
+    await locked()
+    await page.locator('.cm-line').first().click()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.type('neu')
+    await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\n'))
+    await until('neu', 'an unchanged selection is replaced')
+  })
+  await scene('paste and Tab', async () => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await typeAtFirstLine('1')
+    await page.evaluate(() => navigator.clipboard.writeText('zwei\r\ndrei'))
+    await page.keyboard.press('Control+v')
+    await page.keyboard.press('Tab')
+    assert.ok(await focused(), 'Tab stays in the note while keys wait')
+    await page.keyboard.type('4')
+    await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\n'))
+    await page.waitForFunction(() => /4/u.test(window.__text(0)), null, { timeout: 3000 }).catch(() => undefined)
+    assert.match(await text(0), /^Titel1zwei\n\s*drei\s*4\n\nErster Absatz\.\n$/u)
+  })
+  await scene('two thousand keys', async () => {
+    await typeAtFirstLine('')
+    await page.evaluate(() => { const target = document.querySelector('.cm-content'); for (let index = 0; index < 2000; index += 1) target.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })) })
+    const started = Date.now()
+    await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\n'))
+    await page.waitForFunction(() => window.__text(0).startsWith(`Titel${'x'.repeat(2000)}\n`), null, { timeout: 30_000 })
+    assert.ok(Date.now() - started < 2_000, `in ${Date.now() - started} ms`)
+  })
+  await scene('the live part cannot be loaded', async () => {
+    await page.route('**/collab/liveEditor*', (route) => route.abort())
+    await typeAtFirstLine('F')
+    await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\n'))
+    await until('TitelF\n\nErster Absatz.\n', 'typed all the same')
+    await page.keyboard.type('G')
+    await until('TitelFG\n\nErster Absatz.\n', 'and typing goes on')
+    await page.unroute('**/collab/liveEditor*')
+  })
+  assert.deepEqual(failures, [], 'scenes')
   assert.deepEqual(errors, [], 'no page errors')
   console.log('live collaboration editor checks passed')
 } finally {

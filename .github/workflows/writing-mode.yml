@@ -163,6 +163,7 @@ jobs:
       - run: node scripts/check-qol-night-sharing.mjs
       - run: node scripts/check-live-collab.mjs
       - run: node scripts/check-live-collab-editor.mjs
+      - run: node scripts/check-aside-copies.mjs
       - run: node scripts/check-live-collab-ink.mjs
       - run: node scripts/check-public-share-live.mjs
       - run: node scripts/check-share-files.mjs

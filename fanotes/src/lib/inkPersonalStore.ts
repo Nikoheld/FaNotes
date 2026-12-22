@@ -210,6 +210,25 @@ export const putInkPersonalProfile = async (profile: InkPersonalProfile) => {
   })
 }
 
+/** The tablet: whether this database has what the app's own copy holds. A cleared or new database has no such mark. */
+export const hasRestoredInkCopy = async () => transact([META_STORE], 'readonly', (transaction) => (
+  requestResult(transaction.objectStore(META_STORE).get('restored-copy'))
+)).then(Boolean)
+
+export const markInkCopyRestored = async () => {
+  await transact([META_STORE], 'readwrite', (transaction) => {
+    transaction.objectStore(META_STORE).put({ key: 'restored-copy' })
+  })
+}
+
+/** For a database that no longer opens; the next access makes a new one. */
+export const deleteInkPersonalDatabase = () => new Promise<void>((resolve, reject) => {
+  const request = indexedDB.deleteDatabase(DB_NAME)
+  request.onsuccess = () => resolve()
+  request.onerror = () => reject(request.error ?? new Error('Der lokale Trainingsspeicher konnte nicht geöffnet werden.'))
+  request.onblocked = () => reject(new Error('Der lokale Trainingsspeicher konnte nicht geöffnet werden.'))
+})
+
 export const clearInkPersonalData = async () => {
   await transact([LINE_STORE, META_STORE], 'readwrite', (transaction) => {
     transaction.objectStore(LINE_STORE).clear()

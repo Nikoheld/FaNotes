@@ -158,6 +158,16 @@ const updateProfile = (change: (profile: InkPersonalProfile) => InkPersonalProfi
   return next
 })
 
+const addWords = async (text: string, language: InkLanguage) => {
+  const words = wordsOf(text, language)
+  if (!words.length) return false
+  await updateProfile((profile) => ({
+    ...profile,
+    vocabulary: { ...profile.vocabulary, [language]: mergedVocabulary(profile.vocabulary[language], words) },
+  }))
+  return true
+}
+
 /**
  * Stores the lines of an inserted conversion with the text the user confirmed. Lines only pair
  * up when the confirmed text has as many lines as the reading; otherwise only the words are
@@ -192,16 +202,17 @@ export const recordInkConversion = async (
     })
     : []
   await putInkLineSamples(samples)
-  const words = wordsOf(confirmedText, language)
-  if (words.length) {
-    await updateProfile((profile) => ({
-      ...profile,
-      vocabulary: { ...profile.vocabulary, [language]: mergedVocabulary(profile.vocabulary[language], words) },
-    }))
-  }
+  const newWords = await addWords(confirmedText, language)
   await reactivate()
   scheduleStyleRefit()
-  return samples.length > 0 || words.length > 0
+  return samples.length > 0 || newWords
+}
+
+/** Only the words of a confirmed text, without its ink (the tablet). Returns true when there were any. */
+export const learnInkWords = async (text: string, language: InkLanguage) => {
+  const added = await addWords(text, language)
+  if (added) await reactivate()
+  return added
 }
 
 /** Lines written against a prompt in GlyphenWerk (already validated by the caller), and the words that were new. */
@@ -265,7 +276,12 @@ export const inkStyleFitDue = async () => {
 
 let refitTimer: ReturnType<typeof setTimeout> | null = null
 
+let automaticStyleFit = true
+/** Off on the tablet: a fit runs the model hundreds of times. */
+export const setAutomaticStyleFit = (enabled: boolean) => { automaticStyleFit = enabled }
+
 const scheduleStyleRefit = () => {
+  if (!automaticStyleFit) return
   if (refitTimer !== null) clearTimeout(refitTimer)
   refitTimer = setTimeout(() => {
     refitTimer = null

@@ -1476,10 +1476,11 @@ export class UserShareManager {
   }
 
   /** A shared copy of the local text that the live state could not take over (kept next to the note). */
-  async keepDivergedCopy(path: string, text: string) {
+  async keepDivergedCopy(path: string, text: string, name?: string) {
     if (!this.host) return null
-    const scan = await this.host.scan()
-    const copy = this.conflictPath(path, new Map(scan.map((file) => [file.path, file])))
+    const existing = new Map((await this.host.scan()).map((file) => [file.path, file]))
+    // A copy that failed before was announced under `name` (the close dialog looks for it there).
+    const copy = name && !existing.has(name) ? name : this.conflictPath(path, existing)
     await this.host.write(copy, new TextEncoder().encode(text), this.hooks.now?.() ?? Date.now())
     return copy
   }

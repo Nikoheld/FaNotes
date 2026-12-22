@@ -144,7 +144,10 @@ try {
     for (const widget of copy.querySelectorAll('.cm-ySelectionInfo, .cm-ySelectionCaret, .cm-ySelectionCaretDot')) widget.remove()
     return copy.textContent.replace(/[\u200b-\u200d\u2060\ufeff]/gu, '')
   }).join('\n'))
+  const locked = (page) => page.locator('.cm-content').first().getAttribute('contenteditable', { timeout: 1000 }).then((value) => value !== 'true', () => true)
   const type = async (page, text) => {
+    // The editor is locked while the note is being joined; the step for typing meanwhile is its own (below).
+    await until(async () => !(await locked(page)), 'the editor can be edited', 30_000)
     await page.locator('.cm-content').first().click()
     await page.keyboard.press('Control+End')
     await page.keyboard.type(text)
@@ -170,6 +173,29 @@ try {
   snap('owner edit visible?')
   ok('friend sees the owner edit', await until(async () => /von Anna/u.test(await editorText(pageF)), 'friend sees edit', 90_000).then(() => true, () => false), (await editorText(pageF)).slice(0, 120))
   await shoot(pageF, 'friend-after-owner-edit.png')
+  // ---- the owner opens the note again and types at once, while it is still being joined ----
+  // The files of both sides settle before and after the note is left: left right after an edit and joined again on a slow
+  // connection, the share's file sync can make a conflict copy, with or without typing. That is not what this step is about.
+  await sleep(10_000)
+  await rowFor(pageO, 'Plain').click()
+  await until(async () => /nur Text/u.test(await editorText(pageO)) && !(await locked(pageO)), 'another note is open', 30_000)
+  await sleep(8000)
+  frontO.setLiveDelay(3000)
+  await rowFor(pageO, 'Vektoren').click()
+  await until(async () => /Skalarprodukt/u.test(await editorText(pageO)) && await locked(pageO), 'locked during the join', 20_000, 50)
+  await pageO.locator('.cm-content .cm-line', { hasText: 'Skalarprodukt' }).first().click()
+  await pageO.keyboard.press('End')
+  await pageO.keyboard.type(' sofort getippt')
+  const stillLocked = await locked(pageO)
+  const during = await pageO.locator('.live-people').innerText({ timeout: 1000 }).catch(() => '')
+  ok('typed while the note was being joined (still locked, the page says so)', stillLocked && /Verbinden/u.test(during), `locked ${stillLocked} "${during}"`)
+  await until(async () => !(await locked(pageO)), 'joined', 30_000).catch(() => undefined)
+  frontO.setLiveDelay(0)
+  ok('the text typed during the join is in the note, at the caret', await until(async () => /^Skalarprodukt sofort getippt$/mu.test(await editorText(pageO)), 'held typing', 10_000).then(() => true, () => false), (await editorText(pageO)).slice(0, 160))
+  await pageO.keyboard.type(' und weiter')
+  const whole = /^Skalarprodukt sofort getippt und weiter$/mu
+  ok('typing goes on without another click', await until(async () => whole.test(await editorText(pageO)), 'typing goes on', 5_000).then(() => true, () => false), (await editorText(pageO)).slice(0, 160))
+  ok('the friend gets it exactly once', await until(async () => whole.test(await editorText(pageF)), 'friend sees it', 60_000).then(() => true, () => false) && (await editorText(pageF)).split('sofort getippt').length === 2, (await editorText(pageF)).slice(0, 160))
   await sleep(8000)
   snap('8s later')
   ok('no conflict copy was made on either side', ![path.join(owner.vault, 'Mathe'), path.join(friend.vault, 'Mit mir geteilt', 'anna.f', 'Vektoren')].some((dir) => fs.readdirSync(dir).some((name) => /Konflikt/u.test(name))), fs.readdirSync(path.join(owner.vault, 'Mathe')).join(','))
