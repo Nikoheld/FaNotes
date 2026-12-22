@@ -1,7 +1,8 @@
 'use strict'
 
 // The app's side of the audit access: switch it on (only after a yes of the owner in a dialog of the system), show it,
-// end it. The permission itself is a file (session.cjs); the tools never talk to the app.
+// end it. The permission itself is a file (session.cjs); the tools ask it themselves. While it is
+// on, the app also listens for them (`live`, live-host.cjs); that connection begins and ends with it.
 //
 // Two rules hold the switch in the owner's hand. The only call that begins an access asks first, in a dialog that no page
 // can answer. And an access it did not begin itself is ended: while the app runs as soon as its file appears, at a start
@@ -27,7 +28,7 @@ const FOLDER_MS = 60_000
 /**
  * `options`: userData(), version, launch ({ packaged, appImage, portable, execPath, platform }), confirm({ minutes, until }) -> true
  * for yes, begun({ until }) for the notice, changed(state) for windows and titles, record(event, details) for the journal,
- * now(). For tests: watch (fs.watch), folderMs, resolve (the real path of a folder).
+ * now(), live (live.cjs): open({ session, holds, log }), close(). For tests: watch (fs.watch), folderMs, resolve (the real path of a folder).
  */
 function createAccessHost(options) {
   const now = options.now ?? Date.now
@@ -50,6 +51,18 @@ function createAccessHost(options) {
   const profileInside = createProfileInside(options.resolve ? { resolve: options.resolve } : {})
   const quiet = (work) => { try { return work() } catch { return undefined } }
 
+  /** Whether the access still is what it was, by the files and the clock. Asked by the live connection at every call. */
+  const holds = (own) => {
+    if (closed || !current || current.session.id !== own.id) return false
+    const found = quiet(() => readSession(userData()))
+    if (!found || found.raw !== current.raw || !isOpen(userData(), found.raw)) return false
+    const place = quiet(placesOf)
+    return endOf(found.session, { now: now(), version: options.version, vaultPath: place?.vaultPath ?? null }) === null
+  }
+  const connect = () => { const { session } = current; quiet(() => { void Promise.resolve(options.live?.open({ session, holds: () => holds(session), log: (call) => logOf().call(call) })).catch(() => {}) }) }
+  /** Before anything else at every end: no call is finished after it, whether or not the rest works. */
+  const disconnect = () => { quiet(() => options.live?.close()) }
+
   const state = () => (current ? { on: true, from: current.session.from, until: current.session.until } : { on: false })
   const tell = () => { quiet(() => options.changed?.(state())) }
 
@@ -60,7 +73,7 @@ function createAccessHost(options) {
     if (!watched || idOf(auditFolder(userData())) !== watchedId) watch()
     check()
   }
-  const wait = (atLeast = 250) => {
+  const wait = (atLeast = 20) => {
     clearTimeout(timer)
     timer = null
     if (closed || !opened) return
@@ -71,6 +84,7 @@ function createAccessHost(options) {
 
   /** The end of an access: the file first, then the log, then the windows. Throws when the file cannot be changed; then it stays on, and stays shown. */
   const end = (session, reason) => {
+    disconnect()
     try { endSession(userData(), session, reason, now()) } catch (error) { wait(LOOK_MS); throw error }
     quiet(() => logOf().ended(session, reason))
     if (current && current.session.id !== session.id) quiet(() => logOf().ended(current.session, 'removed'))
@@ -100,6 +114,7 @@ function createAccessHost(options) {
       if (current) {
         // A tool ended it and wrote that down (`off`), or the file is gone.
         const { session } = current
+        disconnect()
         current = null
         closeMark(userData())
         if (found?.session.id !== session.id) quiet(() => logOf().ended(session, 'removed'))
@@ -180,6 +195,7 @@ function createAccessHost(options) {
         refuse('no-rights')
       }
       current = { raw, session }
+      connect()
       wait()
       quiet(() => options.record?.('access-on', { minutes }))
       quiet(() => options.begun?.({ until: session.until }))
@@ -199,7 +215,7 @@ function createAccessHost(options) {
       watch()
       check()
       quiet(() => logOf().tidy())
-      if (current) tell()
+      if (current) { connect(); tell() }
     },
     begin,
     /** One click in any window. */
@@ -241,6 +257,7 @@ function createAccessHost(options) {
     /** The app ends. An access that quit() did not end goes on until its time is over: a start that fails can be looked into. */
     close() {
       closed = true
+      disconnect()
       clearTimeout(timer)
       clearTimeout(soon)
       quiet(() => watcher?.close())

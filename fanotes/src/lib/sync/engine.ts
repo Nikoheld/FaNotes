@@ -98,6 +98,22 @@ export const conflictBusyMessage = (path: string, reason: ConflictBusyReason) =>
 export type SyncFailure = { path: string; reason: string }
 export type SyncLogEntry = { at: string; level: 'info' | 'warn' | 'error'; text: string }
 
+/** One file where this device and the server differ (`compareWithServer`). `here` and `there` are revisions. */
+export type SyncDifference = {
+  path: string | null
+  state: 'missing-there' | 'missing-here' | 'newer-there' | 'older-there' | 'deleted-there' | 'delete-waiting' | 'held' | 'kept-away' | 'other-name' | 'name-unreadable'
+  id?: string
+  here?: number
+  there?: number
+  deviceId?: string | null
+  bytes?: number
+  /** The name the server has, where it is another one. */
+  name?: string
+}
+export type SyncComparison =
+  | { ok: false; why: 'signed-out' | 'sync-off' | 'offline' | 'server' | 'stopped' | 'changed'; status?: number }
+  | { ok: true; complete: boolean; during: SyncStatus; cursor: number; newest: number; ownDevice: string; entries: number; deleted: number; tracked: number; same: number; rows: SyncDifference[] }
+
 export type SyncPublicState = {
   status: SyncStatus
   /** `email` is empty for an account without one. `credential`: 'device-key' means no password, the account is bound to this device's key. */
@@ -4193,6 +4209,69 @@ export class SyncEngine {
     }
     if (reset) this.log('info', reset === 1 ? 'Abgleich mit dem Server: 1 Datei fehlt dort und wird erneut hochgeladen.' : `Abgleich mit dem Server: ${reset} Dateien fehlen dort und werden erneut hochgeladen.`)
   }
+
+  /**
+   * For the audit access (lib/audit/answers.ts): how this device and the server differ. It only looks. The list is fetched
+   * with an own cursor, and nothing is written: not the state, not the log, not a file, and an error is only an answer.
+   * `full` also opens the encrypted name of every entry; otherwise only of those this device does not have.
+   */
+  async compareWithServer({ full = false, signal }: { full?: boolean; signal?: AbortSignal } = {}): Promise<SyncComparison> {
+    const { session, state, keys } = this
+    if (!session || !state || !keys) return { ok: false, why: 'signed-out' }
+    if (!this.vaultSyncOn()) return { ok: false, why: 'sync-off' }
+    const remote = new Map<string, SyncRemoteEntry>()
+    let since = 0
+    let complete = false
+    try {
+      for (let page = 0; page < 500 && !complete; page += 1) {
+        if (signal?.aborted) return { ok: false, why: 'stopped' }
+        const changes = await this.api.changes(session, since)
+        for (const entry of changes.entries) remote.set(entry.id, entry)
+        since = changes.nextSince
+        complete = !changes.more
+      }
+    } catch (error) {
+      return error instanceof SyncApiError && error.status > 0 ? { ok: false, why: 'server', status: error.status } : { ok: false, why: 'offline' }
+    }
+    const rows: SyncDifference[] = []
+    let same = 0
+    const known = new Set<string>()
+    const nameOf = (entry: SyncRemoteEntry) => (entry.meta ? decryptMeta(keys, entry.id, entry.meta).then((meta) => meta.path, () => null) : Promise.resolve(null))
+    let opened = 0
+    /** Many names in a row leave the window room for typing. */
+    const breathe = async () => { if ((opened += 1) % 100 === 0) await new Promise((resolve) => setTimeout(resolve, 0)) }
+    for (const [path, base] of Object.entries({ ...state.files })) {
+      known.add(base.id)
+      const entry = remote.get(base.id)
+      const row = { path, here: base.revision, ...(entry ? { there: entry.revision, deviceId: entry.deviceId ?? null } : {}) }
+      if (!entry) { if (complete) rows.push({ ...row, state: 'missing-there' }) } else if (this.isPendingDelete(path)) rows.push({ ...row, state: 'delete-waiting' })
+      else if (entry.revision < base.revision) rows.push({ ...row, state: 'older-there' })
+      else if (entry.deleted) rows.push({ ...row, state: 'deleted-there' })
+      else if (entry.revision > base.revision) rows.push({ ...row, state: 'newer-there' })
+      else if (!full) same += 1
+      else {
+        await breathe()
+        if (signal?.aborted) return { ok: false, why: 'stopped' }
+        const name = await nameOf(entry)
+        if (name !== null && name.normalize('NFC') === path.normalize('NFC')) same += 1
+        else rows.push({ ...row, state: name === null ? 'name-unreadable' : 'other-name', ...(name ? { name } : {}) })
+      }
+    }
+    const held = new Map(state.skipped.map((entry) => [entry.id, entry.held === true]))
+    for (const entry of remote.values()) {
+      if (entry.deleted || known.has(entry.id)) continue
+      await breathe()
+      if (signal?.aborted) return { ok: false, why: 'stopped' }
+      const path = await nameOf(entry)
+      rows.push({ path, id: entry.id.slice(0, 12), there: entry.revision, deviceId: entry.deviceId ?? null, bytes: Number(entry.size) || 0, state: path === null ? 'name-unreadable' : !this.acceptsPath(path) ? 'kept-away' : held.get(entry.id) ? 'held' : 'missing-here' })
+    }
+    // Signed out, or another vault or account meanwhile: this says nothing about the one that is open now.
+    if (this.session !== session || this.state !== state) return { ok: false, why: 'changed' }
+    return { ok: true, complete, during: this.snapshot.status, cursor: state.cursor, newest: since, ownDevice: session.deviceId, entries: remote.size, deleted: [...remote.values()].filter((entry) => entry.deleted).length, tracked: known.size, same, rows }
+  }
+
+  /** For the audit access: what the app still holds of a file that is open here, null when nothing. */
+  openWork(path: string) { return this.conflictBusy(path) }
 
   private async settlePendingDeletes(considered: ReadonlySet<string>) {
     if (!this.host || !this.state || !this.state.pendingDeletes.length) return

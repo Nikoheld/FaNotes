@@ -1,6 +1,7 @@
 'use strict'
 
-// The door for an agent: a command line and an MCP server over stdin and stdout. It opens no port and no socket.
+// The door for an agent: a command line and an MCP server over stdin and stdout. It opens no port and listens nowhere; a
+// few tools ask the running app (live-client.cjs).
 //
 //   fanotes-audit <tool> [--option value]… [--json]     fanotes-audit mcp     fanotes-audit status | off | help [tool]
 //
@@ -11,15 +12,17 @@
 const os = require('node:os')
 const { SUPPORTED_VERSIONS, rpcError } = require('../local-mcp.cjs')
 const { defaultUserDataDir, runStdio } = require('../local-mcp-transport.cjs')
-const { createAccessLog } = require('./access-log.cjs')
+const { createAccessLog, nameOf } = require('./access-log.cjs')
 const { NOTICE, failure, reasonOf, schemaOf } = require('./core.cjs')
 const { createPermission, ownVersion } = require('./permission.cjs')
-const { createRunner } = require('./runner.cjs')
+const { createLanes, loggedByApp } = require('./runner.cjs')
 const { endSession, readSession } = require('./session.cjs')
 const { TOOLS, toolOf } = require('./tools.cjs')
 
 const CLI_BUDGET_MS = 10 * 60_000
 const MCP_BUDGET_MS = 25_000
+/** For calls that wait for the app: for its server, or for a recording of a minute. */
+const LIVE_BUDGET_MS = 90_000
 const MAX_BATCH = 10
 /** How often the permission is asked for while a call waits or runs. */
 const WATCH_MS = 500
@@ -46,12 +49,14 @@ const gated = (access, runner, { watchMs = WATCH_MS, log, via }) => async (name,
   // The one the call began with: another one switched on meanwhile did not allow it.
   const allowed = session
   const noted = (answer) => {
+    // The app writes its own answers down before it gives them; only when nothing was held back is that the whole story.
+    if (loggedByApp(answer)) return answer
     try { log?.({ session: allowed, tool: toolOf(name), args, answer, ms: performance.now() - began, via, client }); return answer } catch { return failure('no-log') }
   }
   const revoked = new AbortController()
   const watch = setInterval(async () => { const code = await no(); if (code) revoked.abort(code) }, watchMs)
   try {
-    const answer = await runner.call(name, args, { signal: signal ? AbortSignal.any([revoked.signal, signal]) : revoked.signal })
+    const answer = await runner.call(name, args, { signal: signal ? AbortSignal.any([revoked.signal, signal]) : revoked.signal, via, who: nameOf(client) })
     const after = await no() ?? (session?.id === allowed?.id ? null : 'audit-off')
     return noted(after ? failure(after) : answer)
   } finally { clearInterval(watch) }
@@ -75,7 +80,7 @@ function createMcpServer({ call, version = '1.0.0' }) {
     if (method === 'initialize') client = params.clientInfo
     if (method === 'initialize') return result(id, { protocolVersion: SUPPORTED_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : SUPPORTED_VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'fanotes-audit', title: 'FaNotes audit', version }, instructions: INSTRUCTIONS })
     if (method === 'ping') return result(id, {})
-    if (method === 'tools/list') return result(id, { tools: TOOLS.map((tool) => ({ name: tool.name, description: tool.about, inputSchema: schemaOf(tool), annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } })) })
+    if (method === 'tools/list') return result(id, { tools: TOOLS.map((tool) => ({ name: tool.name, description: tool.about, inputSchema: schemaOf(tool), annotations: { readOnlyHint: tool.changes !== true, destructiveHint: false, idempotentHint: true, openWorldHint: false } })) })
     if (method === 'tools/call') {
       if (!toolOf(params.name)) return rpcError(id, -32602, 'Unknown tool.')
       if (calls.has(id)) return rpcError(id, -32600, 'This request id is in use.')
@@ -158,6 +163,24 @@ async function serve({ call, input, output, lastMs }) {
   input.destroy?.()
 }
 
+/** One entry per line, as they come. */
+async function follow({ call, args, json, output, print }) {
+  let after = args.after
+  let gone = false
+  output.on?.('error', () => { gone = true })
+  output.on?.('close', () => { gone = true })
+  for (;;) {
+    const answer = await call('log_follow', { ...args, ...(after ? { after } : {}) })
+    if (!answer.ok) { await print(JSON.stringify(answer)); return 1 }
+    const { entries, userContent } = answer.data
+    if (json) { if (entries.length) await print(JSON.stringify(answer)) } else for (const entry of entries) await print(JSON.stringify(entry))
+    if (!json && userContent?.names) await print(JSON.stringify({ userContent }))
+    if (gone) return 0
+    if (answer.data.journal === false) { await print(JSON.stringify(failure('failed', 'The journal is switched off, so nothing new comes.'))); return 1 }
+    after = answer.next ?? after
+  }
+}
+
 /** The end can always be asked for. */
 const switchOff = (userData) => {
   const found = readSession(userData)
@@ -187,7 +210,7 @@ async function runCli(argv, { userData = defaultUserDataDir(), access = createPe
     return 0
   }
   if (command === 'on') { await print(JSON.stringify(failure('refused', 'This program cannot switch the access on.', failure('audit-off').error.do))); return 1 }
-  const runner = given ?? createRunner({ userData, budgetMs: budgetMs ?? (command === 'mcp' ? MCP_BUDGET_MS : CLI_BUDGET_MS) })
+  const runner = given ?? createLanes({ userData, laneOf: (name) => toolOf(name)?.lane ?? 'files', budgetMs: budgetMs ?? (command === 'mcp' ? MCP_BUDGET_MS : CLI_BUDGET_MS), budgets: { live: LIVE_BUDGET_MS, follow: LIVE_BUDGET_MS } })
   const call = gated(access, runner, { watchMs, log, via: command === 'mcp' ? 'mcp' : 'cli' })
   try {
     if (command === 'mcp') { await serve({ call, input, output, lastMs }); return 0 }
@@ -195,6 +218,8 @@ async function runCli(argv, { userData = defaultUserDataDir(), access = createPe
     if (!tool) { await print(JSON.stringify(failure('not-found', 'No such command.', 'fanotes-audit help'))); return 2 }
     const { args, json, error } = parseOptions(tool, rest)
     if (error) { await print(JSON.stringify(failure('bad-request', error))); return 2 }
+    // Goes on until the access ends, the app is closed or nobody reads any more; one call that says how long it waits is one call.
+    if (tool.name === 'log_follow' && args.wait === undefined) return await follow({ call, args, json, output, print })
     const answer = await call(tool.name, args)
     await print(json || !answer.ok ? JSON.stringify(answer) : readable(answer))
     return answer.ok ? 0 : 1

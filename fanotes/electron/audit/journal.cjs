@@ -32,6 +32,9 @@ const EVENT = /^[a-z][a-z0-9-]{0,39}(?:\.[a-z0-9-]{1,40})?$/u
 const CODE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/u
 const DETAIL = /^[a-zA-Z][a-zA-Z0-9]{0,31}$/u
 const DAY_MS = 86_400_000
+/** Of this many lines the journal remembers level and area, once somebody waits for news (`news`). */
+const MARKS = 128
+const ORDER = ['error', 'warn', 'info', 'debug']
 const LIMITS = Object.freeze({
   fileBytes: 2 * 1024 * 1024,
   totalBytes: 16 * 1024 * 1024,
@@ -140,6 +143,10 @@ function createJournal(options) {
   let retryAt = 0
   let checkedSpaceAt = -Infinity
   const recent = new Map()
+  /** More detail (`debug`) until this moment of `mono`: 0 for not. Nothing runs for it, each line asks. */
+  let detailUntil = 0
+  let marks = null
+  const waiting = new Set()
 
   // The key is read (or made) with the first name, not at the start. Without one, a name is left out and the rest goes on:
   // a key that cannot be read says nothing about the disk.
@@ -231,15 +238,60 @@ function createJournal(options) {
   function record(level, area, event, fields = {}) {
     if (on === false || closed) return
     try {
-      if (!LEVELS.has(level) || !AREAS.has(area) || !EVENT.test(event) || level === 'debug') return
+      if (!LEVELS.has(level) || !AREAS.has(area) || !EVENT.test(event) || (level === 'debug' && !detailed())) return
       if (metrics.hourPassed(now())) figures()
       metrics.count(`event.${area}.${event}`)
       if (!allowed(`${area}.${event}`)) return
       push(compose(level, area, event, fields))
+      if (marks) marks[sequence % MARKS] = { q: sequence, level, area }
+      if (waiting.size) for (const tell of [...waiting]) tell()
       if (fields.now) flushSync()
       else if (level === 'error' || bytes >= limits.flushBytes) void flush()
       else arm()
     } catch { /* the journal never disturbs what it describes */ }
+  }
+
+  // ---- for the audit access (live-answers.cjs)
+
+  const detailed = () => detailUntil > 0 && mono() < detailUntil
+
+  /** More detail for `ms`; 0 ends it. */
+  function detail(ms) {
+    const was = detailed()
+    detailUntil = 0
+    if (on !== true || closed) return
+    if (ms > 0) { detailUntil = mono() + ms; record('info', 'audit', 'detail-on', { d: { minutes: Math.round(ms / 60_000) } }) } else if (was) record('info', 'audit', 'detail-off')
+  }
+
+  /**
+   * Resolves when a line after number `after` of this start is on the disk that has this level or a worse one and one of
+   * these areas, or after `ms`. The lines themselves are for the readers of the files. Waits for a line, looks at no clock.
+   */
+  async function news({ after = 0, level = 'debug', areas = [], ms, signal, settleMs = 150 }) {
+    if (on !== true || closed) return false
+    const fits = (mark) => ORDER.indexOf(mark.level) <= ORDER.indexOf(level) && (!areas.length || areas.includes(mark.area))
+    marks ??= new Array(MARKS)
+    // Of one it does not remember it cannot say no.
+    const there = () => {
+      if (sequence - after > MARKS) return true
+      for (let q = Math.max(1, after + 1); q <= sequence; q += 1) if (marks[q % MARKS]?.q !== q || fits(marks[q % MARKS])) return true
+      return false
+    }
+    const pause = (time, woken) => new Promise((resolve) => {
+      const done = () => { clearTimeout(limit); waiting.delete(tell); signal?.removeEventListener('abort', done); resolve() }
+      const tell = () => { if (woken()) done() }
+      const limit = setTimeout(done, time)
+      if (signal?.aborted) { done(); return }
+      signal?.addEventListener('abort', done, { once: true })
+      waiting.add(tell)
+    })
+    if (!there()) await pause(ms, there)
+    if (signal?.aborted || !there()) return false
+    // What belongs together comes together, and every line is one write less.
+    await pause(settleMs, () => false)
+    await flush()
+    if (lines.length) await flush()
+    return true
   }
 
   // ---- figures
@@ -600,7 +652,7 @@ function createJournal(options) {
   }
 
   return {
-    start, record, time, merge, open, setOn, clear, status, close, flush, flushSync, tidy, pseudonyms, redactor,
+    start, record, time, merge, detail, detailed, news, open, setOn, clear, status, close, flush, flushSync, tidy, pseudonyms, redactor,
     /** Closes the hour's figures now, for a moment after which there may be none. */
     figures() { if (on && !closed) { figures(); void flush() } },
     /** The write that is running, if any. */

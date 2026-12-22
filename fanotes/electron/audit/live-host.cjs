@@ -1,0 +1,167 @@
+'use strict'
+
+// The app's side of the connection for the tools (live-wire.cjs). It exists only while the access is on: `open` comes
+// after the yes of the owner or, after a crash, with the access that still goes on; `close` comes with every end. Closing
+// is immediate: no call is finished, every connection is cut, and nothing of it is left on the disk.
+//
+// Whether the access holds is not taken from memory: `holds` looks at the session and its mark again before a call begins
+// and once more before the answer goes out. And the line in the access log is written before the answer, by the app.
+
+const fs = require('node:fs')
+const net = require('node:net')
+const os = require('node:os')
+const path = require('node:path')
+const { AuditError, checkArgs, failure, failureOf } = require('./core.cjs')
+const { LIMITS, VERSION, endpointFile, isNumber, proofOf, random, reader, same, send } = require('./live-wire.cjs')
+const { auditFolder } = require('./pseudonyms.cjs')
+const { putFile } = require('./session.cjs')
+
+/** Connections at once, also those that have not proved anything yet. */
+const MOST = 8
+/** What fits into the address of a socket (macOS 104, Linux 108, with its end). */
+const LONGEST_PLACE = 100
+const FOLDER = 'live'
+
+const removeQuietly = (work) => { try { work() } catch { /* not there */ } }
+
+/**
+ * `options`: userData(), answer(name, args, { signal, session, more }) -> value, and for tests
+ * platform, temporary (the folder for a profile whose path is too long), nameOf (the name of a pipe).
+ */
+function createLiveHost(options) {
+  const windows = (options.platform ?? process.platform) === 'win32'
+  let current = null
+
+  /** Folders for the socket, the best first. The second one is for a long path or a disk that has no sockets. */
+  const homes = () => [
+    () => {
+      const folder = path.join(auditFolder(options.userData()), FOLDER)
+      fs.mkdirSync(folder, { mode: 0o700 })
+      return folder
+    },
+    () => fs.mkdtempSync(path.join(options.temporary ?? (process.env.XDG_RUNTIME_DIR || os.tmpdir()), 'fanotes-audit-')),
+  ]
+
+  const listen = (server, place) => new Promise((resolve, reject) => {
+    const failed = (error) => { server.removeListener('listening', ready); reject(error) }
+    const ready = () => { server.removeListener('error', failed); resolve() }
+    server.once('error', failed)
+    server.once('listening', ready)
+    // Never a number or an address: this is a path or the name of a pipe.
+    server.listen({ path: place, readableAll: false, writableAll: false })
+  })
+
+  async function serve(own, socket) {
+    const control = new AbortController()
+    own.sockets.set(socket, control)
+    socket.on('error', () => {})
+    socket.once('close', () => { own.sockets.delete(socket); control.abort('gone') })
+    if (own !== current || own.sockets.size > MOST) { socket.destroy(); return }
+    const read = reader(socket)
+    // The proof counts only against this limit in all, however slowly it comes.
+    const late = setTimeout(() => socket.destroy(), LIMITS.handshakeMs)
+    try {
+      const mine = random()
+      send(socket, { v: VERSION, n: mine })
+      const { n: theirs, m } = await read.next(LIMITS.helloBytes)
+      if (!isNumber(theirs) || !same(m, proofOf(own.key, 'tool', own.place, mine, theirs))) { socket.destroy(); return }
+      send(socket, { m: proofOf(own.key, 'app', own.place, mine, theirs) })
+      const request = await read.next(LIMITS.requestBytes)
+      clearTimeout(late)
+      if (own !== current || !own.holds()) { socket.destroy(); return }
+      const began = performance.now()
+      const { toolOf } = require('./tools.cjs')
+      const tool = typeof request.tool === 'string' ? toolOf(request.tool) : null
+      let args
+      let answer
+      try {
+        if (!tool?.live) throw new AuditError('not-found', 'No such tool.')
+        args = checkArgs(tool, request.args)
+        answer = { ok: true, value: await options.answer(tool.name, args, { signal: control.signal, session: own.session, more: request.more }) }
+        if (JSON.stringify(answer).length > LIMITS.answerBytes) throw new AuditError('too-large')
+      } catch (error) { answer = failureOf(error) }
+      if (control.signal.aborted || own !== current || !own.holds()) { socket.destroy(); return }
+      if (tool) {
+        try { own.log({ session: own.session, tool, args, answer, ms: performance.now() - began, via: request.via === 'mcp' ? 'mcp' : 'cli', client: { name: request.who } }) } catch { answer = failure('no-log') }
+      }
+      socket.end(`${JSON.stringify(answer)}\n`)
+    } catch { socket.destroy() } finally { clearTimeout(late) }
+  }
+
+  const clean = (own) => {
+    removeQuietly(() => fs.unlinkSync(endpointFile(options.userData())))
+    if (windows) return
+    if (own?.place) removeQuietly(() => fs.unlinkSync(own.place))
+    if (own?.folder) removeQuietly(() => fs.rmdirSync(own.folder))
+  }
+  /** What a crash left: a socket nobody listens to, and the note where it was. */
+  const cleanOld = () => {
+    clean(null)
+    if (windows) return
+    const folder = path.join(auditFolder(options.userData()), FOLDER)
+    let names = []
+    try { if (fs.lstatSync(folder).isDirectory()) names = fs.readdirSync(folder) } catch { return }
+    for (const name of names) if (/^[0-9a-f]{8}$/u.test(name)) removeQuietly(() => { if (fs.lstatSync(path.join(folder, name)).isSocket()) fs.unlinkSync(path.join(folder, name)) })
+    removeQuietly(() => fs.rmdirSync(folder))
+  }
+
+  function close() {
+    const own = current
+    current = null
+    if (!own) return
+    for (const [socket, control] of [...own.sockets]) { control.abort('ended'); socket.destroy() }
+    removeQuietly(() => own.server?.close())
+    clean(own)
+  }
+
+  /**
+   * Begins to listen for this access. Resolves to whether it does; without it the tools that read files work all the same.
+   * `holds()`: whether the access still is what it was. `log(call)`: writes the line (access-log.cjs) or throws.
+   */
+  async function open({ session, holds, log }) {
+    close()
+    const own = { session, holds, log, key: random(), place: '', folder: '', server: null, sockets: new Map() }
+    current = own
+    cleanOld()
+    // A name that somebody took before us, or a folder that has no sockets: the next one.
+    for (const home of windows ? [null, null, null] : homes()) {
+      const server = net.createServer({ allowHalfOpen: false }, (socket) => { void serve(own, socket) })
+      server.maxConnections = MOST * 2
+      let folder = ''
+      let place = ''
+      try {
+        if (windows) place = (options.nameOf ?? (() => `\\\\.\\pipe\\fanotes-audit-${random(16)}`))()
+        else {
+          folder = home()
+          const info = fs.lstatSync(folder)
+          if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) !== 0) throw new Error('The folder is not only ours.')
+          place = path.join(folder, random(4))
+          if (Buffer.byteLength(place) > LONGEST_PLACE) throw new Error('The path is too long for a socket.')
+        }
+        own.server = server
+        own.place = place
+        own.folder = folder
+        await listen(server, place)
+        if (own !== current) { removeQuietly(() => server.close()); if (!windows) { removeQuietly(() => fs.unlinkSync(place)); removeQuietly(() => fs.rmdirSync(folder)) } return false }
+        server.on('error', () => { if (own === current) close() })
+        if (!windows) fs.chmodSync(place, 0o600)
+        putFile(endpointFile(options.userData()), `${JSON.stringify({ v: VERSION, s: session.id, place, key: own.key })}\n`)
+        return true
+      } catch {
+        removeQuietly(() => server.close())
+        if (place && !windows) removeQuietly(() => fs.unlinkSync(place))
+        if (folder) removeQuietly(() => fs.rmdirSync(folder))
+        if (own !== current) return false
+        own.server = null
+        own.place = ''
+        own.folder = ''
+      }
+    }
+    if (own === current) close()
+    return false
+  }
+
+  return { open, close, listening: () => Boolean(current?.server?.listening) }
+}
+
+module.exports = { MOST, createLiveHost }

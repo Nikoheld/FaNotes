@@ -17,12 +17,16 @@ const STOP_MS = 1000
 if (!isMainThread && workerData?.fanotesAudit === true) {
   const reader = require('./reader.cjs').createReader({ userData: workerData.userData })
   const stop = new Int32Array(workerData.stop)
-  parentPort.on('message', async ({ id, name, args, budgetMs }) => {
+  parentPort.on('message', async ({ id, name, args, budgetMs, via, who }) => {
     let answer
-    try { answer = await reader.run(name, args, { budgetMs, stopped: () => Atomics.load(stop, 0) === id }) } catch (error) { answer = failureOf(error) }
-    parentPort.postMessage({ id, answer })
+    let logged = false
+    try { answer = await reader.run(name, args, { budgetMs, via, who, onLogged: () => { logged = true }, stopped: () => Atomics.load(stop, 0) === id }) } catch (error) { answer = failureOf(error) }
+    parentPort.postMessage({ id, answer, logged })
   })
 }
+
+/** Answers of the running app, which has written the call into the access log itself. */
+const byApp = new WeakSet()
 
 function createRunner({ userData, budgetMs = 25_000, graceMs = GRACE_MS, stopMs = STOP_MS }) {
   let worker = null
@@ -39,7 +43,7 @@ function createRunner({ userData, budgetMs = 25_000, graceMs = GRACE_MS, stopMs 
     // What a library prints would end up between the answers of MCP.
     own.stdout.resume()
     own.stderr.resume()
-    own.on('message', ({ id, answer }) => { if (worker === own && running?.id === id) { own.unref(); end(answer) } })
+    own.on('message', ({ id, answer, logged }) => { if (worker === own && running?.id === id) { own.unref(); if (logged) byApp.add(answer); end(answer) } })
     const lost = (error) => { if (worker !== own) return; worker = null; if (running) end(failure('failed', error?.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'The tool needed too much memory.' : undefined)) }
     own.on('error', lost)
     own.on('exit', () => lost())
@@ -47,12 +51,12 @@ function createRunner({ userData, budgetMs = 25_000, graceMs = GRACE_MS, stopMs 
   }
   const next = () => {
     if (running || !queue.length) return
-    const { name, args, done } = queue.shift()
+    const { name, args, via, who, done } = queue.shift()
     worker ??= begin()
     worker.ref()
     const id = (number = (number % 0x7fffffff) + 1)
     running = { id, done, timer: setTimeout(() => kill(failure('timeout')), budgetMs + graceMs) }
-    worker.postMessage({ id, name, args, budgetMs })
+    worker.postMessage({ id, name, args, budgetMs, via, who })
   }
   /** `code` says why. The one who asked hears it at once; what was read stays for the next call when the tool stops soon. */
   const cancel = (done, code) => {
@@ -67,14 +71,14 @@ function createRunner({ userData, budgetMs = 25_000, graceMs = GRACE_MS, stopMs 
   }
   return {
     /** `signal.reason`: the code of the answer (core.cjs ERRORS). */
-    call: (name, args, { signal } = {}) => new Promise((resolve) => {
+    call: (name, args, { signal, via, who } = {}) => new Promise((resolve) => {
       if (signal?.aborted) { resolve(failure(signal.reason)); return }
       if (queue.length >= WAITING) { resolve(failure('busy')); return }
       const aborted = () => cancel(done, signal.reason)
       // Only the first answer counts: a cancelled call can still get one from the worker.
       const done = (answer) => { signal?.removeEventListener('abort', aborted); resolve(answer) }
       signal?.addEventListener('abort', aborted, { once: true })
-      queue.push({ name, args, done })
+      queue.push({ name, args, via, who, done })
       next()
     }),
     /** Ends a call that still runs, so that nothing keeps the process open. */
@@ -88,4 +92,17 @@ function createRunner({ userData, budgetMs = 25_000, graceMs = GRACE_MS, stopMs 
   }
 }
 
-module.exports = { createRunner }
+/**
+ * One runner for each lane, made when it is needed: a call that waits for the app does not hold up the ones that read
+ * files (tools.cjs `lane`).
+ */
+function createLanes({ laneOf, budgets = {}, ...options }) {
+  const lanes = new Map()
+  const of = (lane) => { if (!lanes.has(lane)) lanes.set(lane, createRunner({ ...options, budgetMs: budgets[lane] ?? options.budgetMs })); return lanes.get(lane) }
+  return {
+    call: (name, args, more) => of(laneOf(name)).call(name, args, more),
+    close: async () => { await Promise.all([...lanes.values()].map((runner) => runner.close())) },
+  }
+}
+
+module.exports = { createLanes, createRunner, loggedByApp: (answer) => byApp.has(answer) }

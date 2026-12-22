@@ -38,6 +38,57 @@ function postAsync(session, method, params) {
 }
 
 /**
+ * Records for `seconds`, or until `signal` says stop: then the profilers are stopped at once and it resolves to null.
+ * Resolves to `{ seconds, main, renderer, loop }`; `renderer` is null without a window. Throws when the main process cannot
+ * be profiled.
+ */
+async function recordProfile({ seconds, rendererContents = () => null, signal, interval = 500, log = () => undefined, inspector = require('node:inspector'), perfHooks = require('node:perf_hooks') }) {
+  const session = new inspector.Session()
+  let loop = null
+  let contents = null
+  let attached = false
+  const alive = () => contents && !contents.isDestroyed()
+  try {
+    session.connect()
+    await postAsync(session, 'Profiler.enable')
+    await postAsync(session, 'Profiler.setSamplingInterval', { interval })
+    await postAsync(session, 'Profiler.start')
+    loop = perfHooks.monitorEventLoopDelay({ resolution: 5 })
+    loop.enable()
+    try {
+      contents = rendererContents()
+      if (alive()) {
+        if (!contents.debugger.isAttached()) { contents.debugger.attach('1.3'); attached = true }
+        await contents.debugger.sendCommand('Profiler.enable')
+        await contents.debugger.sendCommand('Profiler.start')
+      } else contents = null
+    } catch (error) {
+      contents = null
+      log('profile: the window profile could not start', { error: String(error?.message || error) })
+    }
+    const startedAt = Date.now()
+    if (!signal?.aborted) await new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve() }
+      const timer = setTimeout(done, seconds * 1000)
+      signal?.addEventListener('abort', done, { once: true })
+    })
+    if (signal?.aborted) return null
+    const { profile: main } = await postAsync(session, 'Profiler.stop')
+    loop.disable()
+    let renderer = null
+    if (alive()) {
+      try { renderer = (await contents.debugger.sendCommand('Profiler.stop')).profile } catch (error) { log('profile: the window profile could not be read', { error: String(error?.message || error) }) }
+    }
+    return signal?.aborted ? null : { seconds: Math.round((Date.now() - startedAt) / 1000), main, renderer, loop: { p50: loop.percentile(50) / 1e6, p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 } }
+  } finally {
+    // Ends a profiler that still runs, too. One that was attached before (the developer tools) stays.
+    if (attached && !contents?.isDestroyed()) { try { contents.debugger.detach() } catch { /* already gone */ } }
+    try { session.disconnect() } catch { /* already closed */ }
+    try { loop?.disable() } catch { /* already off */ }
+  }
+}
+
+/**
  * Starts the capture; resolves with the written file paths when it ended. Never throws: a profile that cannot be taken
  * is logged and the app goes on.
  * @param {object} options
@@ -46,67 +97,20 @@ function postAsync(session, method, params) {
  * @param {() => import('electron').WebContents | null} [options.rendererContents]
  * @param {(message: string, detail?: object) => void} [options.log]
  */
-async function captureProfile({ seconds, directory, rendererContents = () => null, log = () => undefined, inspector = require('node:inspector'), perfHooks = require('node:perf_hooks') }) {
+async function captureProfile({ seconds, directory, rendererContents = () => null, log = () => undefined, ...rest }) {
   const written = []
   const stamp = stampOf(new Date())
-  let session = null
-  let loop = null
-  let debuggerContents = null
+  const write = (name, text) => { const file = path.join(directory, name); fs.writeFileSync(file, text, { mode: 0o600 }); written.push(file) }
   try {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
-    session = new inspector.Session()
-    session.connect()
-    await postAsync(session, 'Profiler.enable')
-    await postAsync(session, 'Profiler.setSamplingInterval', { interval: 500 })
-    await postAsync(session, 'Profiler.start')
-    loop = perfHooks.monitorEventLoopDelay({ resolution: 5 })
-    loop.enable()
-    try {
-      debuggerContents = rendererContents()
-      if (debuggerContents && !debuggerContents.isDestroyed()) {
-        if (!debuggerContents.debugger.isAttached()) debuggerContents.debugger.attach('1.3')
-        await debuggerContents.debugger.sendCommand('Profiler.enable')
-        await debuggerContents.debugger.sendCommand('Profiler.start')
-      } else {
-        debuggerContents = null
-      }
-    } catch (error) {
-      debuggerContents = null
-      log('profile: the window profile could not start', { error: String(error?.message || error) })
-    }
     log('profile: capturing', { seconds, directory })
-    const startedAt = Date.now()
-    await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
-    const main = await postAsync(session, 'Profiler.stop')
-    const mainFile = path.join(directory, `fanotes-main-${stamp}.cpuprofile`)
-    fs.writeFileSync(mainFile, JSON.stringify(main.profile), { mode: 0o600 })
-    written.push(mainFile)
-    loop.disable()
-    if (debuggerContents && !debuggerContents.isDestroyed()) {
-      try {
-        const renderer = await debuggerContents.debugger.sendCommand('Profiler.stop')
-        const rendererFile = path.join(directory, `fanotes-renderer-${stamp}.cpuprofile`)
-        fs.writeFileSync(rendererFile, JSON.stringify(renderer.profile), { mode: 0o600 })
-        written.push(rendererFile)
-        debuggerContents.debugger.detach()
-      } catch (error) {
-        log('profile: the window profile could not be read', { error: String(error?.message || error) })
-      }
-    }
-    const summaryFile = path.join(directory, `fanotes-profile-${stamp}.json`)
-    fs.writeFileSync(summaryFile, `${JSON.stringify({
-      seconds: Math.round((Date.now() - startedAt) / 1000),
-      mainLoopDelayMs: { p50: loop.percentile(50) / 1e6, p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 },
-      platform: process.platform,
-      electron: process.versions.electron,
-    }, null, 2)}\n`, { mode: 0o600 })
-    written.push(summaryFile)
+    const { main, renderer, loop, seconds: took } = await recordProfile({ seconds, rendererContents, log, ...rest })
+    write(`fanotes-main-${stamp}.cpuprofile`, JSON.stringify(main))
+    if (renderer) write(`fanotes-renderer-${stamp}.cpuprofile`, JSON.stringify(renderer))
+    write(`fanotes-profile-${stamp}.json`, `${JSON.stringify({ seconds: took, mainLoopDelayMs: loop, platform: process.platform, electron: process.versions.electron }, null, 2)}\n`)
     log('profile: written', { files: written })
   } catch (error) {
     log('profile: failed', { error: String(error?.message || error) })
-  } finally {
-    try { session?.disconnect() } catch { /* already closed */ }
-    try { loop?.disable() } catch { /* already off */ }
   }
   return written
 }
@@ -131,4 +135,4 @@ function installProfileSwitch({ app, getWindow, argv = process.argv, env = proce
   return false
 }
 
-module.exports = { requestedSeconds, captureProfile, installProfileSwitch, DEFAULT_SECONDS }
+module.exports = { requestedSeconds, captureProfile, recordProfile, installProfileSwitch, DEFAULT_SECONDS }

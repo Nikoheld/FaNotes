@@ -10,6 +10,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { test } = require('node:test')
 const { DAY, archive, buildAll, famdText, inkDoc, pdfBytes, space, syncState, writeJournal } = require('../../scripts/lib/audit-fixture.cjs')
+const { standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { createReader } = require('./reader.cjs')
 const { readEnds, readText, rootOf } = require('./readonly.cjs')
 const { createRunner } = require('./runner.cjs')
@@ -17,7 +18,7 @@ const { TOOLS } = require('./tools.cjs')
 const { linksIn } = require('./readers/vault.cjs')
 
 const NOTE = 'Mathe/Algebra.fanote'
-const argsFor = { audit: { depth: 'full' }, note_info: { note: NOTE }, note_content: { note: NOTE }, vault_search: { query: 'a', names: true } }
+const argsFor = { audit: { depth: 'full' }, note_info: { note: NOTE }, note_content: { note: NOTE }, vault_search: { query: 'a', names: true }, log_follow: { wait: 0 }, performance_trace: { seconds: 5 } }
 
 const walk = (root) => fs.readdirSync(root, { withFileTypes: true }).flatMap((item) => { const target = path.join(root, item.name); return item.isDirectory() ? [target, ...walk(target)] : [target] })
 /** The times first: reading the bytes for the hash would move them. */
@@ -27,6 +28,8 @@ const FIELDS = ['ino', 'mode', 'nlink', 'uid', 'gid', 'size', 'mtimeNs', 'ctimeN
 
 test('no tool changes a byte, a name or a time stamp of the vault or the profile', { timeout: 60_000 }, async (context) => {
   const area = await buildAll(context)
+  const app = await standIn(area)
+  context.after(app.close)
   const hashes = hashesOf(area.base)
   // Last read long ago: with the usual settings of Linux the next read moves such a time.
   for (const file of walk(area.base)) { const info = fs.lstatSync(file); fs.utimesSync(file, new Date(Date.now() - 30 * DAY), info.mtime) }
@@ -47,8 +50,10 @@ test('no tool changes a byte, a name or a time stamp of the vault or the profile
 
   const after = statsOf(area.base)
   assert.deepEqual([...after.keys()], [...before.keys()])
+  // The files of the access itself are read before every call, and nobody keeps their last read time.
+  const ofAccess = new Set(['session.json', 'open.json', 'live.json'].map((name) => path.join(area.profile, '.audit', name)))
   for (const [file, info] of before) for (const field of FIELDS) assert.equal(after.get(file)[field], info[field], `${field} of ${path.relative(area.base, file)}`)
-  if (readsShow && fs.constants.O_NOATIME) for (const [file, info] of before) { if (info.isFile()) assert.equal(after.get(file).atimeNs, info.atimeNs, `last read time of ${path.relative(area.base, file)}`) }
+  if (readsShow && fs.constants.O_NOATIME) for (const [file, info] of before) { if (info.isFile() && !ofAccess.has(file)) assert.equal(after.get(file).atimeNs, info.atimeNs, `last read time of ${path.relative(area.base, file)}`) }
   else context.diagnostic('Last read times were not compared: this file system or system does not keep them.')
   assert.deepEqual(hashesOf(area.base), hashes)
 })
@@ -227,15 +232,17 @@ test('files made to hold it up end in time', { timeout: 90_000 }, async (context
   area.put('.fanotes/fanote-aliases.json', JSON.stringify({ v: 1, aliases: Object.fromEntries(Array.from({ length: 30_000 }, (_, index) => [`a${index}.md`, `a${index + 1}.md`])) }))
   area.own('folder-locations.json', '['.repeat(100_000))
   const own = path.join(area.profile, '.audit', 'journal')
-  fs.mkdirSync(own, { recursive: true })
+  fs.mkdirSync(own, { recursive: true, mode: 0o700 })
   const day = new Date(Date.now() - DAY).toISOString().slice(0, 10)
   fs.writeFileSync(path.join(own, `${day}-1.jsonl`), [`{"t":1,"d":"${'x'.repeat(1_000_000)}"}`, JSON.stringify({ t: Date.now() - DAY, s: 'deadbeef', q: 1, l: 'error', a: 'window', e: 'exception', d: { msg: 'k='.repeat(200_000) } }), '{"a":'.repeat(100_000)].join('\n'))
   fs.writeFileSync(path.join(own, `${day}-2.jsonl.gz`), require('node:zlib').gzipSync(Buffer.alloc(60 * 1024 * 1024)))
+  const app = await standIn(area)
+  context.after(app.close)
   const runner = createRunner({ userData: area.profile, budgetMs: 25_000 })
   const calls = {}
   try {
     for (const { name } of TOOLS) {
-      const list = name === 'note_content' ? ['Geheimes.md', 'Schrägstriche.md', 'Zitate.md', 'Gleich.md', 'Base.md', 'Eine Zeile.md'].map((note) => ({ note })) : name === 'note_info' ? [{ note: 'Voll.fanote', names: true }, { note: 'Tief.famd' }] : name === 'vault_search' ? [{ query: 'nicht da', names: true }] : ['sync_files'].includes(name) ? [] : [name === 'audit' ? { depth: 'full' } : {}]
+      const list = name === 'note_content' ? ['Geheimes.md', 'Schrägstriche.md', 'Zitate.md', 'Gleich.md', 'Base.md', 'Eine Zeile.md'].map((note) => ({ note })) : name === 'note_info' ? [{ note: 'Voll.fanote', names: true }, { note: 'Tief.famd' }] : name === 'vault_search' ? [{ query: 'nicht da', names: true }] : ['sync_files'].includes(name) ? [] : [name === 'audit' ? { depth: 'full' } : name === 'log_follow' ? { wait: 0 } : {}]
       for (const args of list) {
         const from = performance.now()
         const answer = await runner.call(name, args)

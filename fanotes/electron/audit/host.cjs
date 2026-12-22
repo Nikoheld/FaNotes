@@ -120,6 +120,7 @@ function createAuditHost(options) {
     const ms = performance.now() - startedAt
     journal.time(`ipc.${name}`, ms)
     const event = EVENTS[name]
+    if (journal.detailed()) journal.record('debug', 'ipc', 'call', { note: typeof args[0] === 'string' && NOTE_FILE.test(args[0]) ? args[0] : undefined, ms, bytes: sizeOf(result), d: { call: name, ...(failed ? { ok: false } : {}) } })
     // Nearly every call ends here.
     if (!event && !failed && !(ms >= SLOW_MS)) return
     const [area, what, where] = event ?? [AREA_OF.find(([pattern]) => pattern.test(name))?.[1] ?? 'ipc', '', 'path']
@@ -281,6 +282,15 @@ function createAuditHost(options) {
     }),
     /** The access for an agent began or ended (access-host.cjs). */
     access: safely((event, d) => journal.record('info', 'audit', event, { d })),
+    /** For the tools while the access is on (live-answers.cjs). `news` is false without a journal. */
+    live: {
+      active: () => journal?.active() === true,
+      start: () => journal?.start ?? '',
+      detailed: () => journal?.detailed() === true,
+      detail: safely((ms) => journal.detail(ms)),
+      news: async (wish) => (journal ? journal.news(wish) : false),
+      clean: (value) => (journal ? journal.redactor.value(value) : value),
+    },
     power: safely((event) => journal.record('info', 'app', event)),
     update: safely((outcome, reason) => journal.record(/fail/u.test(outcome) ? 'warn' : 'info', 'update', outcome, { d: { reason } })),
     /** The end of the app. After it nothing is written. */
