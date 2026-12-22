@@ -14,11 +14,12 @@ const { PassThrough } = require('node:stream')
 const test = require('node:test')
 const { promisify } = require('node:util')
 const { space } = require('../../scripts/lib/audit-fixture.cjs')
-const { WINDOW, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
+const { PLACES, PNG, WINDOW, imageOf, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { captureProfile, recordProfile } = require('../cpu-profile.cjs')
 const { createAccessHost } = require('./access-host.cjs')
 const { accessFolder } = require('./access-log.cjs')
 const { failure } = require('./core.cjs')
+const { keptFolder, listKept, writeKept } = require('./kept.cjs')
 const { runCli } = require('./fanotes-audit.cjs')
 const { createJournal } = require('./journal.cjs')
 const { createLive } = require('./live.cjs')
@@ -664,6 +665,177 @@ test('the server is asked at most once a minute; a window that hangs is told as 
   hung.close()
   assert.equal(await waits, 'app-not-running')
   assert.equal(hung.asked.filter((question) => question.what === 'cancel').length, 2, 'the window hears that nobody waits')
+})
+
+test('a picture of the window: only on request, only of what may be seen, only of the moment that was looked at', { timeout: 30_000 }, async (context) => {
+  const area = space(context)
+  // What the window says, one after the other; the last answer stays.
+  let before = [{ words: '# Algebra', at: PLACES }]
+  let after = [{ same: true }]
+  let mark
+  const drawn = async () => imageOf(mark)
+  let image = drawn
+  let taken = 0
+  const next = (list) => (list.length > 1 ? list.shift() : list[0])
+  const app = await standIn(area, {
+    markMs: 250,
+    window: (what, wish) => (what === 'before-picture' ? (mark = wish.mark, next(before)) : what === 'after-picture' ? next(after) : WINDOW[what]),
+    journal: { clean: require('./redact.cjs').createRedactor({ secrets: () => [] }).value },
+    mainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, capturePage: () => { taken += 1; return image() } } }),
+  })
+  context.after(app.close)
+  const say = async (...more) => (await cli(area, ['window-snapshot', '--mode=picture', ...more, '--json'])).json
+  const why = async (...more) => { const { error } = await say(...more); assert.deepEqual(listKept(area.profile), [], 'no file without an answer'); return [error.code, taken] }
+
+  assert.deepEqual(await why(), ['refused', 0], 'not asked for text')
+  // Also when somebody asks the app without the tool.
+  await assert.rejects(ask(area, 'window_snapshot', { mode: 'picture' }), { code: 'refused' })
+  for (const word of ['other', 'frame', 'secret', 'people', 'hidden', 'something new']) { before = [{ why: word }]; assert.deepEqual(await why('--text'), ['refused', 0], word) }
+  before = [undefined]
+  before = [{}]
+  assert.deepEqual(await why('--text'), ['refused', 0], 'no answer that is one')
+  // Something in it that the other tools would blank: nobody can blank a picture.
+  before = [{ words: `${'Wort '.repeat(300_000)}\nPasswort: Sommer-2026-Haus`, at: PLACES }]
+  assert.equal((await why('--text'))[0], 'refused')
+  // It changes all the time, or once.
+  before = [{ words: 'Text', at: PLACES }]; after = [{ same: false }]; taken = 0
+  assert.deepEqual(await why('--text'), ['refused', 4])
+  before = [{ words: 'Text', at: PLACES }, { why: 'other' }]; taken = 0
+  assert.deepEqual(await why('--text'), ['refused', 1], 'a dialog came in between')
+  image = async () => { throw new Error('no') }; before = [{ words: 'Text', at: PLACES }]; after = [{ same: true }]
+  assert.equal((await why('--text'))[0], 'timeout')
+  image = async () => ({ ...imageOf(mark), getSize: () => ({ width: 0, height: 0 }) })
+  assert.equal((await why('--text'))[0], 'failed')
+  // A picture without its mark is from before the look: another one is taken, and none is given when the mark never comes.
+  after = [{ same: true }]
+  const old = imageOf(mark)
+  const marks = () => app.asked.filter((question) => question.what === 'after-picture').length
+  for (const [name, made] of [['the one before', async () => old], ['a field that is another colour', async () => imageOf(mark.with(2, mark[2].map((part) => (part + 60) % 256)))], ['half as large', async () => ({ ...imageOf(mark), getSize: () => ({ width: 2, height: 1 }) })]]) {
+    image = made; taken = 0
+    const ended = marks()
+    const { error } = await say('--text')
+    assert.deepEqual([error.code, error.message, taken >= 2 && taken <= 4, listKept(area.profile).length, marks() - ended], ['refused', 'The window is still drawing.', true, 0, 1], name)
+  }
+  before = [{ words: 'Text' }]
+  assert.equal((await say('--text')).error.message, 'The window is still drawing.', 'a window that does not say where')
+  before = [{ words: 'Text', at: PLACES }]
+  const seen = new Set()
+  image = async () => { seen.add(JSON.stringify(mark)); return taken === 1 ? old : taken === 2 ? imageOf(mark.map((colour) => colour.map((part) => part + 9))) : drawn() }
+  after = [{ same: false }, { same: true }]; taken = 0
+  const { ok, data } = await say('--text')
+  assert.deepEqual([ok, taken, data.width, data.height, data.bytes], [true, 3, 4, 1, PNG.length])
+  assert.equal(seen.size, 2, 'every turn has its own mark')
+  assert.deepEqual(listKept(area.profile).map(({ id, kind, names }) => [id, kind, names]), [[data.file, 'picture', true]])
+  assert.deepEqual(fs.readFileSync(path.join(keptFolder(area.profile), `${data.file}.png`)), PNG)
+  // One line for one call: the app has written it.
+  assert.deepEqual([app.calls.filter((call) => call.answer.ok).length, lines(area).filter((line) => line.k === 'call' && line.ok).length], [1, 0])
+  // Also when nothing comes of it after the app has answered.
+  const failing = { failed: () => { throw new Error('full') }, 'audit-off': (file) => { closeMark(area.profile); return writeKept(area.profile, file) } }
+  for (const [code, files] of Object.entries(failing)) {
+    before = [{ words: 'Text', at: PLACES }]; after = [{ same: true }]
+    const [byApp, byTool] = [app.calls.length, lines(area).length]
+    const { json } = await cli(area, ['window-snapshot', '--mode=picture', '--text', '--json'], { files })
+    assert.deepEqual([json.error.code, app.calls.length - byApp, lines(area).length - byTool, listKept(area.profile).length], [code, 1, 0, 1], code)
+  }
+  openSession(area.profile, JSON.parse(fs.readFileSync(path.join(auditFolder(area.profile), 'session.json'), 'utf8')))
+  // One after the other is never "busy": the turn is over before the answer goes out.
+  before = [{ why: 'other' }]
+  for (let turn = 0; turn < 40; turn += 1) await assert.rejects(ask(area, 'window_snapshot', { mode: 'picture', text: true }), { code: 'refused' })
+  // The words of the app; what stands in the note only as a length.
+  const tree = (await cli(area, ['window-snapshot', '--json'])).json.data
+  assert.deepEqual(tree.parts.map((part) => part.role), ['main', 'button', 'treeitem', 'other', 'note-text', 'textbox', 'other'])
+  assert.deepEqual([tree.parts[3].withheld, tree.parts[4].characters, tree.parts[5].secret, tree.parts[5].filled], [true, 900, true, undefined])
+  assert.deepEqual(app.calls.at(-1).args.mode, 'tree')
+})
+
+test('the access ends while the window still draws: the mark goes, and the call too', { timeout: 20_000 }, async (context) => {
+  const area = space(context)
+  const app = await standIn(area, { mainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, capturePage: async () => imageOf([[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]) } }) })
+  context.after(app.close)
+  const asked = ask(area, 'window_snapshot', { mode: 'picture', text: true }).then(() => 'answered', () => 'ended')
+  await until(() => app.asked.some((question) => question.what === 'before-picture'), 'the window is asked')
+  await sleep(150)
+  app.close()
+  assert.equal(await asked, 'ended')
+  await until(() => app.asked.at(-1).what === 'after-picture', 'the mark is taken away', 3000)
+})
+
+test('pictures and pages go with the access, however it ends; snapshots and reports stay', { timeout: 30_000 }, async (context) => {
+  const area = space(context)
+  const drawn = require('../../scripts/lib/audit-fixture.cjs').archive
+  area.put('N.fanote', await drawn({ text: '# N\n', preview: 'current' }))
+  const { host } = appOf(context, area)
+  host.open()
+  const kinds = () => listKept(area.profile).map((item) => item.kind).sort()
+  const fill = async () => { assert.equal((await cli(area, ['render-note', '--note=N.fanote', '--text', '--json'])).json.ok, true); assert.equal((await cli(area, ['report-export', '--json'])).json.ok, true) }
+  await host.begin(60)
+  await fill()
+  const entry = lines(area).findLast((line) => line.tool === 'render_note')
+  assert.deepEqual([entry.o, (await host.status()).entries.find((line) => line.tool === 'render_note').text], [{ note: '…', text: true }, true], 'the card says "mit Notiztext"')
+  assert.deepEqual(kinds(), ['preview', 'report'])
+  host.stop()
+  assert.deepEqual(kinds(), ['report'])
+  // Ended by the tool itself, while the app does not run.
+  const second = space(context)
+  second.put('N.fanote', await drawn({ text: '# N\n', preview: 'current' }))
+  openSession(second.profile, newSession({ now: Date.now(), minutes: 15, version: ownVersion(), vaultPath: second.vault }))
+  const render = (more = {}) => cli(second, ['render-note', '--note=N.fanote', '--text', '--json'], more)
+  assert.equal((await render()).json.ok, true)
+  assert.equal(listKept(second.profile).length, 1)
+  await cli(second, ['off'])
+  assert.deepEqual(listKept(second.profile), [])
+  // The app was killed: at its next start, whether the time was up or not.
+  const third = space(context)
+  third.put('N.fanote', await drawn({ text: '# N\n', preview: 'current' }))
+  const session = newSession({ now: Date.now() - 20 * 60_000, minutes: 15, version: ownVersion(), vaultPath: third.vault })
+  openSession(third.profile, session)
+  const { saveKept } = require('./kept.cjs')
+  saveKept(third.profile, { kind: 'picture', names: true, bytes: PNG })
+  saveKept(third.profile, { kind: 'snapshot', text: 'x\n' })
+  const next = createAccessHost({ userData: () => third.profile, version: ownVersion(), confirm: async () => true })
+  context.after(() => next.close())
+  next.open()
+  assert.deepEqual([next.state().on, listKept(third.profile).map((item) => item.kind)], [false, ['snapshot']])
+  // And without anything that says there was an access.
+  saveKept(third.profile, { kind: 'preview', names: true, bytes: PNG })
+  const last = createAccessHost({ userData: () => third.profile, version: ownVersion(), confirm: async () => true })
+  context.after(() => last.close())
+  last.open()
+  assert.deepEqual(listKept(third.profile).map((item) => item.kind), ['snapshot'])
+})
+
+test('a picture another program holds open at the end goes a little later, while the app runs', { timeout: 20_000 }, async (context) => {
+  const area = space(context)
+  const { host } = appOf(context, area, { folderMs: 100 })
+  host.open()
+  await host.begin(15)
+  const held = writeKept(area.profile, { kind: 'picture', names: true, bytes: PNG })
+  held.keep()
+  const real = fs.unlinkSync
+  fs.unlinkSync = (file, ...more) => { if (/picture-/u.test(file)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real(file, ...more) }
+  try { host.stop() } finally { fs.unlinkSync = real }
+  assert.deepEqual(listKept(area.profile).map((item) => item.id), [held.id])
+  await until(() => listKept(area.profile).length === 0, 'the picture goes')
+})
+
+test('every file that shows a person is known to the list of what a picture may show', () => {
+  // Someone new here: is it a dialog (closed anyway), or does it belong to PEOPLE in src/lib/audit/windowView.ts?
+  const known = ['App.tsx', 'components/DrawingBoard.tsx', 'components/LivePeople.tsx', 'components/SharePresence.tsx', 'components/ShareWithUserDialog.tsx', 'components/SharedWithMePanel.tsx', 'components/SyncSettingsSection.tsx', 'components/useLiveNote.ts', 'lib/collab/liveAwareness.ts', 'lib/collab/liveEditor.ts', 'lib/collab/liveNotes.ts', 'lib/sync/userShares.ts']
+  const root = path.join(__dirname, '..', '..', 'src')
+  const read = (name) => fs.readFileSync(path.join(root, name), 'utf8')
+  const found = fs.readdirSync(root, { recursive: true }).map((name) => name.replaceAll('\\', '/')).filter((name) => /\.tsx?$/u.test(name) && !/\.test\./u.test(name) && /LivePerson|liveInitials|SharePeople|\.peer\b|\.recipient\.username|yCollab/u.test(read(name)))
+  assert.deepEqual(found.sort(), known.sort())
+  // And the names in it are still the ones of the components.
+  const people = /const PEOPLE = `([^`]+)`/u.exec(read('lib/audit/windowView.ts'))[1]
+  const places = { 'share-presence': 'components/SharePresence.tsx', 'live-avatar': 'components/LivePeople.tsx', 'live-pen': 'components/DrawingBoard.tsx', 'shared-with-me__list': 'components/SharedWithMePanel.tsx', 'cm-ySelectionCaret': '../node_modules/y-codemirror.next/src/y-remote-selections.js' }
+  assert.deepEqual([...people.matchAll(/\.([\w-]+)/gu)].map((match) => match[1]).sort(), Object.keys(places).sort())
+  for (const [name, file] of Object.entries(places)) assert.match(read(file), new RegExp(`['"\`]${name}[ '"\`]`, 'u'), name)
+  for (const [file, marks] of [['components/FileTree.tsx', ['data-path={entry.relativePath}', 'data-renaming={entry.relativePath}']], ['components/VaultOverview.tsx', ['data-path={folder.id}', 'data-path={tab.path}']]]) for (const mark of marks) assert.ok(read(file).includes(mark), mark)
+  // The layers a picture may show are on both lists.
+  for (const [name, file] of [['lw-laser-layer', 'lib/laserPointer.ts'], ['lw-laser-dot', 'lib/laserPointer.ts'], ['lw-pen-pointer', 'lib/penPointer.ts']]) {
+    assert.ok(read(file).includes(`'${name}'`), name)
+    assert.equal(read('lib/audit/windowView.ts').split(`.${name}`).length, 3, name)
+  }
 })
 
 test('new lines of the journal come soon, each once, and the command ends with the access', { timeout: 30_000 }, async (context) => {

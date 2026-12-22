@@ -52,4 +52,37 @@ function encodeWindowCapture(image) {
   return `data:image/jpeg;base64,${jpeg.toString('base64')}`
 }
 
-module.exports = { MAX_CAPTURE_BYTES, MAX_CAPTURE_EDGE, encodeWindowCapture }
+/** A picture for the audit access (audit/live-answers.cjs): lossless, small enough to hand over. Null when there is none. */
+const PICTURE_BYTES = 4 * 1024 * 1024
+const PICTURE_EDGE = 1600
+function windowPicture(image) {
+  const { width, height } = image.getSize()
+  if (!width || !height) return null
+  for (let scale = Math.min(1, PICTURE_EDGE / Math.max(width, height)), turn = 0; turn < 4; scale *= 0.7, turn += 1) {
+    const smaller = scale < 1 ? resizeImage(image, width * scale, height * scale) : image
+    const png = smaller.toPNG()
+    if (png.length && png.length <= PICTURE_BYTES) return { png, ...smaller.getSize() }
+  }
+  return null
+}
+
+/** Colour profiles move a colour by 1; a made-up one that turns all colours by 10. */
+const MARK_NEAR = 12
+/**
+ * Whether a picture shows the mark that was drawn for it (src/lib/audit/windowView.ts). `colours`: `[red, green, blue]` of
+ * each field; `places`: its middle, as parts of the width and the height. Looked at in the size the window was drawn in.
+ */
+function showsMark(image, colours, places) {
+  const scaleFactor = Math.max(1, ...image.getScaleFactors())
+  const { width, height } = image.getSize(scaleFactor)
+  const pixels = image.toBitmap({ scaleFactor })
+  if (pixels.length !== width * height * 4 || !Array.isArray(places) || places.length !== colours.length) return false
+  return colours.every(([red, green, blue], index) => {
+    const [x, y] = [Math.floor(places[index][0] * width), Math.floor(places[index][1] * height)]
+    if (!(x >= 0 && x < width && y >= 0 && y < height)) return false
+    const at = (y * width + x) * 4
+    return [blue, green, red].every((value, part) => Math.abs(pixels[at + part] - value) <= MARK_NEAR)
+  })
+}
+
+module.exports = { MAX_CAPTURE_BYTES, MAX_CAPTURE_EDGE, PICTURE_BYTES, encodeWindowCapture, showsMark, windowPicture }

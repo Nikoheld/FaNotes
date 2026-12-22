@@ -314,10 +314,17 @@ function createRedactor({ secrets = () => [], pseudonyms = null, appRoots = [] }
 
 const SECRET_KEY = new RegExp(`(?:^|[_.\\-\\s]|[a-z0-9](?=[A-Z]))(?:${SECRET_WORD.slice(3, -1)}|jwt|bearer|pin|otp|mnemonic|k)s?$`, 'u')
 const SECRET_KEY_LOOSE = /pass(?:word|wort|wd|phrase|code)|kennwort|secret|geheimnis|token|api[_-]?key|access[_-]?key|private[_-]?key|owner[_-]?key|vault[_-]?key|device[_-]?key|recovery|credential|authorization|cookie|jwt|bearer|mnemonic|nonce/iu
+/** Whether `clean` would take something out of it. In pieces that overlap: it cuts what is too long. */
+const hasSecret = (clean, words) => {
+  const count = (value) => value.split(SECRET).length
+  for (let from = 0; from === 0 || from < words.length; from += 900_000) { const part = words.slice(from, from + 950_000); if (count(clean(part)) > count(part)) return true }
+  return false
+}
+
 /** A property name whose string value is never shown. Numbers and booleans under it are (`maxTokens`, `hasPassword`). */
 const isSecretKey = (name) => {
   const key = String(name)
   return SECRET_KEY_LOOSE.test(key) || SECRET_KEY.test(key) || SECRET_KEY.test(key.toLowerCase())
 }
 
-module.exports = { NOTE_FILE, PLAIN_WORD, SECRET, createRedactor, escapeHidden, isSecretKey, looksRandom }
+module.exports = { NOTE_FILE, PLAIN_WORD, SECRET, createRedactor, escapeHidden, hasSecret, isSecretKey, looksRandom }

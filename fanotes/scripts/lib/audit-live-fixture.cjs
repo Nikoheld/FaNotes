@@ -16,6 +16,12 @@ const profileOf = (root) => ({
   samples: [2, 3, 3, 4, 5, 2], timeDeltas: [0, 4000, 3000, 2000, 1000, 500], startTime: 0, endTime: 10_500,
 })
 
+/** What `capturePage` gives, four pixels large: the fields of the mark the app has asked the window to draw. */
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+const imageOf = (colours) => ({ getSize: () => ({ width: 4, height: 1 }), getScaleFactors: () => [1], toBitmap: () => Buffer.from(colours.flatMap(([red, green, blue]) => [blue, green, red, 255])), toPNG: () => PNG })
+/** Where the window says it has drawn them. */
+const PLACES = [0.125, 0.375, 0.625, 0.875].map((x) => [x, 0.5])
+
 /** What the main window says, as src/lib/audit/answers.ts gives it. */
 const WINDOW = {
   state: {
@@ -26,6 +32,14 @@ const WINDOW = {
       failed: [{ path: `Mathe/${ORDER}.md`, reason: `${ORDER} ${SECRETS.grokApiKey}` }, { path: `Mathe/${SECRETS.fileName}.md`, reason: 'x' }],
     },
   },
+  window: {
+    width: 1200, height: 800, left: 0,
+    rows: [
+      { depth: 0, role: 'main', box: [0, 0, 1200, 800] }, { depth: 1, role: 'button', box: [0, 0, 30, 30], words: 'Neue Notiz', pressed: false, [ORDER]: ORDER }, { depth: 1, role: 'treeitem', box: [0, 40, 200, 20], words: `${ORDER} ${SECRETS.noteKey}`, selected: true },
+      { depth: 1, role: ORDER, box: [ORDER, 1, 2, 3], withheld: true, characters: 12 }, { depth: 1, role: 'note-text', box: [200, 0, 900, 700], characters: 900 }, { depth: 1, role: 'textbox', box: [0, 0, 1, 1], secret: true, filled: ORDER }, null,
+    ],
+  },
+  'before-picture': { words: 'Neue Notiz\n# Algebra', at: PLACES }, 'after-picture': { same: true },
   compare: {
     ok: true, complete: true, during: 'idle', cursor: 12, newest: 14, ownDevice: 'dev-planted', entries: 9, deleted: 1, tracked: 7, same: 4, moved: 2, movedPaths: [`Mathe/${ORDER}.md`, `Mathe/${SECRETS.titleToken}.md`], left: 0,
     rows: [
@@ -45,7 +59,7 @@ async function standIn(area, { window = (what) => WINDOW[what], log, holds = () 
   const calls = []
   const asked = []
   const detail = []
-  const contents = { isDestroyed: () => false }
+  const contents = { isDestroyed: () => false, capturePage: async () => imageOf(asked.findLast((question) => question.what === 'before-picture').wish.mark) }
   const live = createLive({
     userData: () => area.profile, version: ownVersion(), startedAt: Date.now() - 5000, roots: [area.profile], openNote: () => 'Mathe/Algebra.fanote',
     // Nothing is cleaned here: what the tool itself lets through must be clean.
@@ -66,7 +80,8 @@ const LIVE_CASES = {
   log_follow: [{ wait: 0 }, { wait: 0, after: '1.deadbeef.1', names: true, limit: 200 }, { wait: 0, after: '1.deadbeef.1', level: 'warn', areas: ['save', 'window'], limit: 3 }, { wait: 0, after: '1.deadbeef.1', note: 'Mathe/Algebra.fanote' }],
   log_level: [{}, { level: 'info', minutes: 1 }],
   check_sync: [{ full: true, names: true }, {}, { state: ['missing-there', 'other-name'], names: true, limit: 1 }, { limit: 1, cursor: 'o1' }],
+  window_snapshot: [{}, { text: true, limit: 2, cursor: 'o1' }, { mode: 'picture', text: true }],
   performance_trace: [{ seconds: 5 }],
 }
 
-module.exports = { LIVE_CASES, WINDOW, profileOf, standIn }
+module.exports = { LIVE_CASES, PLACES, PNG, WINDOW, imageOf, profileOf, standIn }
