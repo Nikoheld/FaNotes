@@ -309,7 +309,11 @@ class RecognitionController(
             val known = withContext(Dispatchers.IO) {
                 pending.blockFor(note.path, current.replaced).also { if (gone.isNotEmpty()) pending.begin(note.path, block, gone) }
             }
-            if (!shows(note.path, generation)) return@launch
+            if (!shows(note.path, generation)) {
+                // The note was read again: nothing was inserted, and the card can be used or closed.
+                conversion.value = conversion.value?.copy(inserting = false)
+                return@launch
+            }
             val before = model.markdown.value
             val stands = known?.let { conversionBlockAt(before, it, before.lastIndexOf(it)) } ?: -1
             // The app was killed while this ink was being replaced: its text is here already.

@@ -288,4 +288,17 @@ class ConversionTabletTest {
         settle("the words") { !card().running }
         assertEquals(listOf("Hallo! alte Welt", 2, true), listOf(card().value, card().struckWords, card().included.words))
     }
+
+    @Test
+    fun aNoteReadAgainDuringTheInsertionGetsNoTextAndTheCardCanBeClosed() {
+        val model = withInk(text("Hallo"), stroke(0.1), stroke(0.3))
+        convert(model, 0, 1)
+        model.recognition.insertConversion(removeInk = true)
+        model.session.replace(model.session.document)
+        settle("the card") { model.recognition.conversion.value?.inserting == false }
+        assertEquals("# A\n", model.markdown.value)
+        assertEquals(2, model.session.document.strokes.size)
+        model.recognition.closeConversion()
+        assertNull(model.recognition.conversion.value)
+    }
 }
