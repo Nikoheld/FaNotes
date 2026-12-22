@@ -4,7 +4,7 @@ import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { shareAgeLabel } from '../lib/sync/shareUx'
 import { failedLabel, formatHeldLabel, syncStatusLabel } from '../lib/sync/status'
-import { userShares, type UserShareView } from '../lib/sync/userShares'
+import { isResting, userShares } from '../lib/sync/userShares'
 import { deviceUsernameOf, deviceUsernameProblem, publicProfileNameFor } from '../lib/username'
 import { translateSyncLogText } from '../lib/sync/logText'
 import type { ProfilePort } from '../lib/sync/profile'
@@ -172,7 +172,6 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
 
   /** The resting share whose "Hier weiterführen …" was pressed: asked once more before anything of this vault is shared. */
   const [continueShare, setContinueShare] = useState<string | null>(null)
-  const restingShare = (share: UserShareView) => share.vault !== 'here' && (share.status === 'accepted' || (share.role === 'owner' && share.status === 'pending'))
   const run = async (label: string, task: () => Promise<void>, success?: string) => {
     setBusy(label)
     setNotice(null)
@@ -398,11 +397,11 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                   <div className="setting-copy">
                     <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')} · {share.role === 'owner' ? uiFormat('an {p1}', 'to {p1}', { p1: share.peer }) : uiFormat('von {p1}', 'from {p1}', { p1: share.peer })}</span>
                     <small>{share.status === 'pending' ? 'Wartet auf Annahme' : share.status === 'declined' ? 'Hat die Freigabe abgelehnt' : share.status === 'left' ? 'Hat die Freigabe verlassen' : share.permission === 'edit' ? 'Darf bearbeiten' : 'Darf lesen'}{share.problem ? ` · ${share.problem}` : ''}{share.held > 0 ? ` · ${share.held === 1 ? uiText('1 Datei heisst wie eine eigene Notiz von dir und wurde nicht übernommen.', '1 file has the name of one of your own notes and was not taken over.') : uiFormat('{p1} Dateien heissen wie eigene Notizen von dir und wurden nicht übernommen.', '{p1} files have the names of your own notes and were not taken over.', { p1: String(share.held) })}` : ''}</small>
-                    {restingShare(share) && <small>{share.vault === 'other' ? 'Ruht hier: Die Freigabe gehört zu einem anderen Tresor und geht weiter, sobald er offen ist.' : 'Ruht: FaNotes weiss nicht sicher, ob die Freigabe zu diesem Tresor gehört. Bis du sie weiterführst, wird nichts übertragen.'}</small>}
+                    {isResting(share) && <small>{share.vault === 'other' ? 'Ruht hier: Die Freigabe gehört zu einem anderen Tresor und geht weiter, sobald er offen ist.' : 'Ruht: FaNotes weiss nicht sicher, ob die Freigabe zu diesem Tresor gehört. Bis du sie weiterführst, wird nichts übertragen.'}</small>}
                     {continueShare === share.id && <small role="alert">{share.role === 'owner' ? 'Danach wird geteilt, was in diesem Tresor unter demselben Namen liegt. Wo beide Fassungen abweichen, bleibt deine als Konfliktkopie.' : 'Die Dateien der Freigabe liegen danach in diesem Tresor.'}</small>}
                   </div>
                   <div className="setting-control">
-                    {restingShare(share) && (continueShare === share.id
+                    {isResting(share) && (continueShare === share.id
                       ? <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`vault-${share.id}`, () => userShares.continueHere(share.id), 'Die Freigabe geht in diesem Tresor weiter.').then(() => setContinueShare(null))}>Ja, hier weiterführen</button>
                       : <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => setContinueShare(share.id)}>Hier weiterführen …</button>)}
                     {share.role === 'owner' && share.status !== 'declined' && share.status !== 'left' && <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`perm-${share.id}`, () => userShares.setPermission(share.id, share.permission === 'edit' ? 'read' : 'edit'))}>{share.permission === 'edit' ? 'Nur lesen' : 'Bearbeiten erlauben'}</button>}

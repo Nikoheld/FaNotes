@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer as createHttpServer } from 'node:http'
-import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,7 +39,6 @@ const createHost = (roots) => {
   const state = new Map()
   const secrets = new Map()
   const folders = new Map(roots.map((name, index) => [name, index]))
-  const former = new Map()
   const files = (expected) => {
     if (expected && expected !== vaultIdOf(root)) throw new Error('The vault was switched.')
     return vaults.get(root)
@@ -49,12 +48,19 @@ const createHost = (roots) => {
     open(name) { root = name },
     /** The folder of the vault was renamed or moved on the computer. */
     moveVault(from, to) { vaults.set(to, vaults.get(from)); vaults.delete(from); folders.set(to, folders.get(from)); folders.delete(from); if (root === from) root = to },
-    put(name, path, content) { clock += 1000; vaults.get(name).set(path, { bytes: encoder.encode(content), mtimeMs: clock }) },
+    put(name, path, content) { clock += 1000; vaults.get(name).set(path, { bytes: typeof content === 'string' ? encoder.encode(content) : content, mtimeMs: clock }) },
     text(name, path) { const file = vaults.get(name).get(path); return file ? decoder.decode(file.bytes) : null },
     all(name) { return [...vaults.get(name)].map(([path, file]) => `${path}: ${decoder.decode(file.bytes)}`).sort() },
     secretsProtected: true,
-    async vaultId() { former.set(vaultIdOf(root), folders.get(root)); return vaultIdOf(root) },
-    async movedFrom(id) { return former.get(id) === folders.get(root) },
+    /** A pause in the middle of the start: `atVaultId` runs while the share manager waits for the vault id. */
+    atVaultId: null,
+    async vaultId() { const id = vaultIdOf(root); await host.atVaultId?.(); return id },
+    /** 'stable', 'none' (the file system knows none) or 'new' (another one at every start, as on some drives). */
+    marks: 'stable',
+    starts: 0,
+    async vaultMark(expected) { files(expected); return host.marks === 'none' ? '' : `${host.marks === 'new' ? host.starts : 'folder'}:${folders.get(root)}` },
+    /** A new, empty vault folder. */
+    create(name) { vaults.set(name, new Map()); folders.set(name, Math.random()) },
     async otherStateNames(name, except) { return [...state].some(([id, json]) => id !== except && id.length === 64 && json.includes(`"${name}":{`)) },
     async unavailable() { return [...host.offline] },
     async scan(expected) { return [...files(expected)].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
@@ -110,6 +116,7 @@ const boot = async () => {
   const running = []
 
   const launch = (device) => {
+    device.host.starts += 1
     const settings = { vaultSync: false }
     device.engine = new SyncEngine(new SyncApi(ORIGIN))
     device.engine.attach(device.host, {
@@ -117,7 +124,11 @@ const boot = async () => {
       vaultSync: () => settings.vaultSync, setVaultSync: () => undefined, onApplied: () => undefined,
     })
     device.shares = new UserShareManager(device.engine, new SyncApi(ORIGIN))
-    device.shares.attach(device.host, { onApplied: () => undefined })
+    device.shares.attach(device.host, {
+      onApplied: () => undefined,
+      formerTexts: async (path) => device.history?.[path] ?? [],
+      onResting: (shares) => device.told.push(...shares.map((share) => share.id)),
+    })
     running.push(device.shares, device.engine)
   }
   const idle = async (device) => {
@@ -126,7 +137,7 @@ const boot = async () => {
     for (const share of device.shares.getState().shares) await device.shares.syncShare(share.id)
   }
   const device = async (name, username, roots = ['/a', '/b'], options = {}) => {
-    const self = { name, host: createHost(roots) }
+    const self = { name, host: createHost(roots), told: [] }
     self.settle = () => idle(self)
     /** Saved in the app: the share manager hears of it and pushes after its pause. */
     self.saved = async () => { self.engine.notifyLocalChange(); await sleep(1_700); await idle(self) }
@@ -161,13 +172,15 @@ const boot = async () => {
     httpServer.close()
     rmSync(dataDirectory, { recursive: true, force: true })
   }
-  return { device, close }
+  return { device, close, writeFanote: (await vite.ssrLoadModule('/src/lib/fanote/index.ts')).writeFanote }
 }
 
 /** Anna's vault A holds the shared item, vault B something else at the same path. Ben has accepted. */
-const setup = async ({ device }, { kind = 'note', permission = 'edit', a = { [NOTE]: A_TEXT }, b = { [NOTE]: B_TEXT }, path = kind === 'note' ? NOTE : 'Mathe' } = {}) => {
+const setup = async ({ device }, { kind = 'note', permission = 'edit', a = { [NOTE]: A_TEXT }, b = { [NOTE]: B_TEXT }, path = kind === 'note' ? NOTE : 'Mathe', marks = 'stable' } = {}) => {
   const anna = await device('anna', 'Anna_F')
   const ben = await device('ben', 'Ben_K')
+  anna.host.marks = marks
+  ben.host.marks = marks
   for (const [file, text] of Object.entries(a)) anna.host.put('/a', file, text)
   for (const [file, text] of Object.entries(b)) anna.host.put('/b', file, text)
   const id = await anna.shares.share({ path, kind, username: 'Ben_K', permission })
@@ -306,6 +319,157 @@ const scenes = {
     assert.equal(ben.share(id).vault, 'here')
     assert.equal(ben.host.all('/ben-renamed').length, 1)
   },
+  async 'a new vault folder at the old path rests, the renamed one goes on'(app) {
+    const { anna, ben, id } = await setup(app, { ...FOLDER, b: {} })
+    const friend = ben.host.all('/a')
+    anna.host.moveVault('/a', '/renamed')
+    anna.host.create('/a')
+    // One of the notes was copied over: still not the vault.
+    for (const [path, text] of Object.entries({ ...FOLDER.b, 'Mathe/Matrizen.md': 'Matrizen aus A.\n' })) anna.host.put('/a', path, text)
+    const before = anna.host.all('/a')
+    anna.host.open('/a')
+    await anna.restart()
+    assert.equal(anna.share(id).vault, 'ask')
+    await anna.saved()
+    await ben.settle()
+    assert.deepEqual(ben.host.all('/a'), friend)
+    assert.deepEqual(anna.host.all('/a'), before)
+    anna.host.put('/renamed', 'Mathe/Vektoren.md', `${A_TEXT}Weiter.\n`)
+    await anna.switchTo('/renamed')
+    assert.equal(anna.share(id).vault, 'here')
+    await ben.settle()
+    assert.equal(ben.host.text('/a', `${INBOX}/Anna_F/Mathe/Vektoren.md`), `${A_TEXT}Weiter.\n`)
+    noSecret(ben, 'renamed and replaced')
+  },
+  async 'a drive without folder marks, or with new ones at every start, asks nothing'(app) {
+    const { anna, ben, id } = await setup(app, { ...FOLDER, b: {} })
+    for (const [round, marks] of ['none', 'new', 'new', 'none', 'stable'].entries()) {
+      anna.host.marks = marks
+      const text = `${A_TEXT}Runde ${round}.\n`
+      anna.shares.dispose()
+      anna.host.put('/a', 'Mathe/Vektoren.md', text)
+      await anna.restart()
+      // Half of the files unchanged is no majority; the changed note itself is too short to be recognised: its history knows it.
+      if (anna.share(id).vault !== 'here') {
+        anna.history = { 'Mathe/Vektoren.md': [ben.host.text('/a', `${INBOX}/Anna_F/Mathe/Vektoren.md`)] }
+        await anna.restart()
+      }
+      assert.equal(anna.share(id).vault, 'here', marks)
+      await ben.settle()
+      assert.equal(ben.host.text('/a', `${INBOX}/Anna_F/Mathe/Vektoren.md`), text)
+    }
+  },
+  async 'a refresh while the switch begins: nothing of B goes out or changes'(app) {
+    const { anna, ben } = await setup(app, FOLDER)
+    const before = anna.host.all('/b')
+    const friend = ben.host.all('/a')
+    // The server answers that refresh only when the new vault is known.
+    const changes = anna.shares.api.shareChanges.bind(anna.shares.api)
+    anna.shares.api.shareChanges = async (...args) => {
+      const page = await changes(...args)
+      for (let round = 0; round < 60 && anna.shares.vaultId !== vaultIdOf('/b'); round += 1) await sleep(10)
+      return page
+    }
+    anna.host.atVaultId = async () => {
+      if (new Error().stack.includes('SyncEngine')) return
+      void anna.shares.refresh()
+      // Long enough for a refresh that runs now to have judged the shares, and no longer.
+      for (let round = 0; round < 60 && !anna.shares.opened.size; round += 1) await sleep(10)
+    }
+    await anna.switchTo('/b')
+    anna.host.atVaultId = null
+    await ben.settle()
+    assert.deepEqual(ben.host.all('/a'), friend)
+    assert.deepEqual(anna.host.all('/b'), before)
+  },
+  async 'an update with one vault: an empty note goes on, a share that was left or declined asks nothing'(app) {
+    const { anna, ben, id } = await setup(app, { a: { [NOTE]: '', 'Zwei.md': LONG } })
+    const second = await anna.shares.share({ path: 'Zwei.md', kind: 'note', username: 'Ben_K', permission: 'edit' })
+    await ben.settle()
+    await ben.shares.remove(second)
+    await until(() => anna.share(second)?.status === 'left', 'the friend left the second share')
+    forgetVaults(anna)
+    await anna.restart()
+    assert.equal(anna.share(id).vault, 'here')
+    const now = Date.now
+    Date.now = () => now() + 61_000
+    await anna.settle()
+    await sleep(200)
+    assert.deepEqual(anna.told, [])
+  },
+  async 'a drive without folder marks: a share received or edited while the app runs does not rest'(app) {
+    const { anna, ben, id } = await setup(app, { marks: 'none' })
+    assert.equal(ben.host.text('/a', FRIEND_NOTE), A_TEXT)
+    // A look at the shares between the save and the upload.
+    anna.host.put('/a', NOTE, 'Neu.\n')
+    await anna.shares.refresh()
+    assert.equal(anna.share(id).vault, 'here')
+    await anna.saved()
+    await ben.settle()
+    assert.equal(ben.host.text('/a', FRIEND_NOTE), 'Neu.\n')
+    // Closed before the first download: the copy arrives after the restart.
+    ben.host.vaults.get('/a').clear()
+    for (const [state, json] of ben.host.state) if (json.includes('"localRoot"')) ben.host.state.set(state, JSON.stringify({ ...JSON.parse(json), shares: { [id]: { cursor: 0, files: {}, localRoot: `${INBOX}/Anna_F/Vektoren` } } }))
+    ben.shares.persisted.shares[id] = { cursor: 0, files: {}, localRoot: `${INBOX}/Anna_F/Vektoren` }
+    await ben.restart()
+    assert.equal(ben.host.text('/a', FRIEND_NOTE), 'Neu.\n')
+  },
+  async 'switched during a download: the note of B stays'(app) {
+    const { anna, ben } = await setup(app)
+    ben.host.put('/a', FRIEND_NOTE, `${A_TEXT}Von Ben.\n`)
+    const before = anna.host.all('/b')
+    await switchDuring(anna, (request) => request.method === 'GET' && /\/shares\/[^/]+\/files\//u.test(request.url), () => ben.saved())
+    assert.deepEqual(anna.host.all('/b'), before)
+    await anna.switchTo('/a')
+    assert.deepEqual(anna.host.all('/a'), [`${NOTE}: ${A_TEXT}Von Ben.\n`], 'and the change arrives in its own vault, without a copy')
+  },
+  async 'switched during the answer to an upload that was behind: the note of B stays'(app) {
+    const { anna, ben } = await setup(app)
+    const before = anna.host.all('/b')
+    // Ben's version is on the server, and Anna's pull did not see it yet when hers goes up.
+    const fetchNow = globalThis.fetch
+    let hold = true
+    globalThis.fetch = async (input, init) => {
+      const response = await fetchNow(input, init)
+      if (hold && init?.method === 'PUT' && response.status === 409) {
+        hold = false
+        anna.host.open('/b')
+        void anna.engine.switchVault()
+        await anna.shares.switchVault()
+      }
+      return response
+    }
+    const changes = anna.shares.api.shareChanges.bind(anna.shares.api)
+    anna.shares.api.shareChanges = async (...args) => (hold ? { rev: 0, entries: [] } : changes(...args))
+    ben.host.put('/a', FRIEND_NOTE, `${A_TEXT}Von Ben.\n`)
+    await ben.saved()
+    anna.host.put('/a', NOTE, `${A_TEXT}Von Anna.\n`)
+    anna.engine.notifyLocalChange()
+    await until(() => !hold, 'the upload was refused')
+    await anna.settle()
+    assert.deepEqual(anna.host.all('/b'), before)
+    await anna.switchTo('/a')
+    assert.equal(anna.host.all('/a').length, 2, 'both versions are kept in the vault of the share')
+  },
+  async 'switched while a revoked copy is removed: the files of B stay'(app) {
+    const { anna, ben, id } = await setup(app, FOLDER)
+    for (const path of ['Vektoren.md', 'Matrizen.md']) ben.host.put('/b', `${INBOX}/Anna_F/Mathe/${path}`, `eigene ${path}`)
+    const before = ben.host.all('/b')
+    const remove = ben.host.remove
+    let switched = null
+    ben.host.remove = async (...args) => {
+      await remove(...args)
+      if (switched) return
+      ben.host.open('/b')
+      switched = Promise.all([ben.engine.switchVault(), ben.shares.switchVault()])
+      await until(() => ben.shares.vaultId === vaultIdOf('/b'), 'the new vault is known')
+    }
+    await anna.shares.remove(id)
+    await until(() => switched, 'the copy is being removed')
+    await switched
+    await ben.settle()
+    assert.deepEqual(ben.host.all('/b'), before)
+  },
   async 'an update: a share without a note of its vault is bound by its known content only'(app) {
     const { anna, ben, id } = await setup(app)
     forgetVaults(anna)
@@ -323,6 +487,79 @@ const scenes = {
     assert.equal(anna.share(id).vault, 'here')
     assert.equal(anna.host.text('/a', NOTE), A_TEXT)
     assert.equal(anna.host.all('/a').filter((line) => line.includes('GEHEIM')).length, 1)
+  },
+  async 'an update with one vault: a note edited since the last sync goes on by itself and is sent'(app) {
+    const { anna, ben, id } = await setup(app, { a: { [NOTE]: LONG } })
+    await closedEdit(anna, NOTE, `${LONG}Offline ergänzt.\n`)
+    assert.equal(anna.share(id).vault, 'here')
+    await ben.settle()
+    assert.deepEqual(ben.host.all('/a'), [`${FRIEND_NOTE}: ${LONG}Offline ergänzt.\n`])
+    assert.deepEqual(anna.host.all('/a'), [`${NOTE}: ${LONG}Offline ergänzt.\n`])
+    // The friend's own edit, the same way.
+    await closedEdit(ben, FRIEND_NOTE, `${LONG}Von Ben, offline.\n`)
+    assert.equal(ben.share(id).vault, 'here')
+    await anna.settle()
+    assert.deepEqual(anna.host.all('/a'), [`${NOTE}: ${LONG}Von Ben, offline.\n`])
+  },
+  async 'an update with one vault: a folder whose only file was edited goes on'(app) {
+    const { anna, ben, id } = await setup(app, { kind: 'folder', a: { 'Mathe/Vektoren.md': LONG }, b: {} })
+    await closedEdit(anna, 'Mathe/Vektoren.md', `${LONG}Offline ergänzt.\n`)
+    assert.equal(anna.share(id).vault, 'here')
+    await ben.settle()
+    assert.deepEqual(ben.host.all('/a'), [`${INBOX}/Anna_F/Mathe/Vektoren.md: ${LONG}Offline ergänzt.\n`])
+  },
+  async 'an update with one vault: a note converted to an archive since goes on, the friend keeps it'(app) {
+    const { anna, ben, id } = await setup(app)
+    const archive = async (text) => (await app.writeFanote({ kind: 'markdown', title: 'Vektoren', created: '2026-12-01T10:00:00.123Z', modified: '2026-12-02T10:00:00.000Z', generator: { app: 'test', version: '1', platform: 'test' }, entries: new Map([['note.md', encoder.encode(text)]]) })).bytes
+    anna.host.vaults.get('/a').delete(NOTE)
+    await closedEdit(anna, 'Vektoren.fanote', await archive(A_TEXT))
+    assert.equal(anna.share(id).vault, 'here')
+    await ben.settle()
+    assert.deepEqual(ben.host.all('/a'), [`${FRIEND_NOTE}: ${A_TEXT}`])
+    // Shared as an archive and rewritten from top to bottom: its creation time says that it is this note.
+    anna.host.put('/a', 'Neu.fanote', await archive(A_TEXT))
+    const second = await anna.shares.share({ path: 'Neu.md', archivePath: 'Neu.fanote', kind: 'note', username: 'Ben_K', permission: 'edit' })
+    const rewritten = await archive('Alles neu.\n')
+    // Without the first share, which would already prove the vault.
+    await anna.shares.remove(id)
+    await closedEdit(anna, 'Neu.fanote', rewritten)
+    assert.equal(anna.share(second).vault, 'here')
+    await ben.settle()
+    await until(() => ben.share(second)?.status === 'accepted', 'the second share needs no question')
+    await ben.settle()
+    assert.deepEqual(Buffer.from(ben.host.vaults.get('/a').get(`${INBOX}/Anna_F/Neu/Neu.fanote`).bytes), Buffer.from(rewritten))
+  },
+  async 'an update with one vault: a rewritten short note is known by the vault or by its history'(app) {
+    const { anna, ben, id } = await setup(app)
+    // The account sync recorded another note of this vault, untouched since.
+    anna.host.put('/a', 'Andere.md', LONG)
+    const other = anna.host.vaults.get('/a').get('Andere.md')
+    anna.host.state.set(vaultIdOf('/a'), JSON.stringify({ version: 1, accountId: 'x', files: { 'Andere.md': { sha256: createHash('sha256').update(other.bytes).digest('hex'), size: other.bytes.length, mtimeMs: other.mtimeMs } } }))
+    await closedEdit(anna, NOTE, 'Neu.\n')
+    assert.equal(anna.share(id).vault, 'here')
+    await ben.settle()
+    assert.equal(ben.host.text('/a', FRIEND_NOTE), 'Neu.\n')
+    anna.host.state.delete(vaultIdOf('/a'))
+    anna.history = { [NOTE]: ['Neu.\n'] }
+    await closedEdit(anna, NOTE, 'Noch einmal neu.\n')
+    assert.equal(anna.share(id).vault, 'here')
+    await ben.settle()
+    assert.equal(ben.host.text('/a', FRIEND_NOTE), 'Noch einmal neu.\n')
+  },
+  async 'a share that rests for no known vault says so once'(app) {
+    const { anna, id } = await setup(app)
+    await closedEdit(anna, NOTE, B_TEXT)
+    assert.equal(anna.share(id).vault, 'ask')
+    assert.deepEqual(anna.told, [], 'not at the first look')
+    const now = Date.now
+    Date.now = () => now() + 61_000
+    await anna.settle()
+    await until(() => anna.told.length === 1, 'the resting is said')
+    await anna.restart()
+    Date.now = () => now() + 200_000
+    await anna.settle()
+    await sleep(200)
+    assert.deepEqual(anna.told, [id])
   },
   async 'an update: a share that an older version synced in two vaults asks'(app) {
     const { anna, ben, id } = await setup(app)
@@ -382,20 +619,24 @@ const scenes = {
       let root = join(base, 'A')
       const userDataDirectory = join(base, 'data')
       mkdirSync(root)
-      mkdirSync(join(base, 'B'))
       const start = () => createSyncHost({ vaultRoot: async () => root, userDataDirectory, safeStorage: { isEncryptionAvailable: () => false } })
-      let host = start()
-      const first = await host.vaultId()
-      root = join(base, 'B')
-      await host.vaultId()
-      assert.equal(await host.movedFrom(first), false, 'another folder')
-      cpSync(join(base, 'A'), join(base, 'Copy'), { recursive: true })
-      renameSync(join(base, 'A'), join(base, 'Neu'))
-      host = start()
+      const host = start()
+      await sleep(20)
+      writeFileSync(join(root, 'x.md'), 'x')
+      const first = await host.vaultMark(await host.vaultId())
+      if (!first) console.log('no creation time on this drive: the mark is empty')
+      const expected = await host.vaultId()
+      cpSync(root, join(base, 'Copy'), { recursive: true })
+      renameSync(root, join(base, 'Neu'))
+      mkdirSync(root)
+      await sleep(20)
+      writeFileSync(join(root, 'y.md'), 'y')
+      if (first) assert.notEqual(await host.vaultMark(), first, 'a new folder at the same path')
       root = join(base, 'Copy')
-      assert.equal(await host.movedFrom(first), false, 'a copy')
+      await assert.rejects(() => host.vaultMark(expected), 'another vault is open')
+      if (first) assert.notEqual(await host.vaultMark(), first, 'a copy')
       root = join(base, 'Neu')
-      assert.equal(await host.movedFrom(first), true, 'the renamed folder')
+      assert.equal(await host.vaultMark(), first, 'the renamed folder')
       const [one, two] = ['1'.repeat(64), '2'.repeat(64)]
       await host.writeState(one, JSON.stringify({ shares: { 'share-1': { cursor: 0 } } }))
       assert.equal(await host.otherStateNames('share-1', two), true)
@@ -403,6 +644,40 @@ const scenes = {
       assert.equal(await host.otherStateNames('share-2', two), false)
     } finally { rmSync(base, { recursive: true, force: true }) }
   },
+}
+
+const LONG = `${A_TEXT}${['Betrag', 'Richtung', 'Skalarprodukt'].map((word) => `${word}: ein Satz dazu, der lang genug ist.\n`).join('')}`
+/** Edited while the upload could not run, the app closed, the update installed (no vault noted), the app started. */
+const closedEdit = async (device, path, content) => {
+  device.shares.dispose()
+  device.host.put('/a', path, content)
+  forgetVaults(device)
+  await device.restart()
+}
+
+/** Anna opens vault B while one request of hers is on its way; `start` makes it happen. */
+const switchDuring = async (device, matches, start) => {
+  const before = globalThis.fetch
+  let done = false
+  // The friend's pushes run through the same fetch: only a request of this device's share manager counts.
+  const { api } = device.shares
+  const download = api.shareDownload.bind(api)
+  let mine = false
+  api.shareDownload = async (...args) => { mine = true; try { return await download(...args) } finally { mine = false } }
+  globalThis.fetch = async (input, init) => {
+    const response = await before(input, init)
+    if (mine && !done && matches({ url: String(input), method: init?.method ?? 'GET' })) {
+      done = true
+      device.host.open('/b')
+      void device.engine.switchVault()
+      await device.shares.switchVault()
+    }
+    return response
+  }
+  await start()
+  await until(() => done, 'the vault was switched meanwhile')
+  globalThis.fetch = before
+  await device.settle()
 }
 
 /** As after an update from a version that did not note the vault of a share. */
