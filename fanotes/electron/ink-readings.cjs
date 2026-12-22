@@ -107,17 +107,17 @@ const createInkReadings = ({ directory, maxEntries = MAX_ENTRIES, maxBytes = MAX
   const keys = async () => { await list(); return { has: (key) => known.has(key) } }
   /**
    * `text`: the reading of exactly this ink, by an older reader when this one has not read it yet (null: none).
-   * `missing`: the name of the ink when this reader still has to read it.
+   * `key`: the name of that reading. `missing`: the name of the ink when this reader still has to read it.
    */
   const read = async (strokes) => {
     await list()
-    if (!handwriting(strokes).length) return { missing: null, text: null }
+    if (!handwriting(strokes).some(({ points }) => points.length)) return { missing: null, text: null }
     let missing = null
     for (let version = SEARCH_READER_VERSION; version > 0; version -= 1) {
       const key = inkReadingKey(strokes, version)
       if (known.has(key)) {
         try {
-          return { missing, text: (await fsp.readFile(fileOf(key), 'utf8')).slice(0, MAX_READING_CHARS) }
+          return { missing, key, text: (await fsp.readFile(fileOf(key), 'utf8')).slice(0, MAX_READING_CHARS) }
         } catch {
           await forget(key)
         }
@@ -141,9 +141,30 @@ const createInkReadings = ({ directory, maxEntries = MAX_ENTRIES, maxBytes = MAX
     bytes += size
     while (known.size > 1 && (known.size > maxEntries || bytes > maxBytes)) await forget(known.keys().next().value)
   }
+  /** Drops every reading but `used`: each pause while writing left one of a page as it was then. */
+  const keepOnly = async (used) => { await list(); for (const key of [...known.keys()]) if (!used.has(key)) await forget(key) }
   /** Little room left: pages nobody opened are not read any more, they would only push each other out. */
   const full = async () => { await list(); return known.size >= maxEntries * 0.95 || bytes >= maxBytes * 0.95 }
-  return { has, keys, read, save, full, stats: async () => { await list(); return { entries: known.size, bytes } } }
+  return { has, keys, read, save, keepOnly, full, stats: async () => { await list(); return { entries: known.size, bytes } } }
 }
 
-module.exports = { SEARCH_READER_VERSION, createInkReadings, inkReadingKey, packInk, searchableTranscript }
+/** The next page for the background reader, from the search index: its ink, `{ wait }` to ask again, or null when nothing is left. */
+const nextUnreadPage = async (index, readings, skip) => {
+  if (await readings.full()) {
+    await readings.keepOnly(await index.readKeys())
+    if (await readings.full()) return null
+  }
+  const next = await index.nextUnread(skip)
+  if (!next || next.more) return next && { wait: 100 }
+  const { ink } = (await next.read()) ?? {}
+  const same = Boolean(ink) && inkReadingKey(ink.strokes) === next.inkKey
+  const packed = same ? packInk(ink) : null
+  if (packed) return { key: next.inkKey, ...packed }
+  // Ink without anything to read counts as read, or it would be the next page for ever.
+  if (same) await readings.save(next.inkKey, '')
+  // Otherwise written on since the index looked at it: the index takes the new ink, which comes with a later question.
+  await index.readingSaved(next.inkKey)
+  return { wait: 1_000 }
+}
+
+module.exports = { SEARCH_READER_VERSION, createInkReadings, inkReadingKey, nextUnreadPage, packInk, searchableTranscript }

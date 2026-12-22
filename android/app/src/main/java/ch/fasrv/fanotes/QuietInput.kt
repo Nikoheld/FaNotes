@@ -3,7 +3,18 @@ package ch.fasrv.fanotes
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.TextAttribute
 import androidx.activity.ComponentActivity
+import androidx.annotation.RequiresApi
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -70,6 +81,59 @@ class QuietInput(private val now: () -> Long = SystemClock::uptimeMillis) {
         const val AFTER_CANCEL_MS = 1_000L
     }
 }
+
+/** The on-screen keyboard writes through this connection and sends the activity no event. */
+private class TypingConnection(target: InputConnection, private val typed: () -> Unit) : InputConnectionWrapper(target, false) {
+    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        typed()
+        return super.commitText(text, newCursorPosition)
+    }
+
+    @RequiresApi(33)
+    override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
+        typed()
+        return super.commitText(text, newCursorPosition, textAttribute)
+    }
+
+    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+        typed()
+        return super.setComposingText(text, newCursorPosition)
+    }
+
+    @RequiresApi(33)
+    override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean {
+        typed()
+        return super.setComposingText(text, newCursorPosition, textAttribute)
+    }
+
+    override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+        typed()
+        return super.deleteSurroundingText(beforeLength, afterLength)
+    }
+
+    override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+        typed()
+        return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+    }
+
+    override fun sendKeyEvent(event: KeyEvent?): Boolean {
+        typed()
+        return super.sendKeyEvent(event)
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun typingInterceptor(typed: () -> Unit) = PlatformTextInputInterceptor { request, nextHandler ->
+    nextHandler.startInputMethod(object : PlatformTextInputMethodRequest {
+        override fun createInputConnection(outAttributes: EditorInfo): InputConnection = TypingConnection(request.createInputConnection(outAttributes), typed)
+    })
+}
+
+/** Calls [typed] for all text the keyboard puts into a text field of [content], dialogs included. */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun WatchTyping(typed: () -> Unit, content: @Composable () -> Unit) =
+    InterceptPlatformTextInput(remember { typingInterceptor(typed) }, content)
 
 /** A screen of the app whose input [QuietInput] sees. */
 abstract class WatchedActivity : ComponentActivity() {

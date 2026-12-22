@@ -859,6 +859,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         dirty = true
         unsaved.value = true
         editRevision += 1
+        // Text from the on-screen keyboard reaches no event of the activity.
+        graph.quiet.touched()
         recognition.pauseReading()
         if (refreshCanvas) canvasToken.value += 1
         publishBusy()
@@ -6495,6 +6497,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun scheduleSplitSave() {
+        graph.quiet.touched()
         splitUnsaved.value = true
         splitNote?.let { note ->
             // Sync leaves the split note alone while it holds an unsaved edit (A-12).

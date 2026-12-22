@@ -98,11 +98,11 @@ const loadAll = async () => {
   return { loaded, recognition }
 }
 
-const recognizeNeural = async (page: Page, strokes: Stroke[]) => {
+const recognizeNeural = async (page: Page, strokes: Stroke[], threads?: number) => {
   if (!page.neural) return null
   const { recognizeInk } = await ink()
   // The tablet does not show yet what a conversion leaves out, so it leaves out nothing.
-  return recognizeInk(strokes, page.language, page.width, page.height, { readEverything: true })
+  return recognizeInk(strokes, page.language, page.width, page.height, { readEverything: true, threads })
 }
 
 /** `recognize` in `DrawingBoard.tsx`: the conversion of a selection or a page. */
@@ -340,7 +340,8 @@ const checkSteps = async (page: Page) => {
  * written line, and on a page that is no prose (with `formulas`) also the formulas the glyph recognizer finds.
  */
 const readPage = async (page: Page & { formulas?: string }) => {
-  const reading = await recognizeNeural(page, page.strokes)
+  // Nobody waits for it: one core, the others stay with the app.
+  const reading = await recognizeNeural(page, page.strokes, 1)
   if (!reading) throw new Error('Das Handschriftmodell ist auf diesem Gerät nicht installiert.')
   const formulas: Array<{ y: number; text: string; kind: Mode }> = []
   if (page.formulas && !readsAsProse(reading.text, reading)) {

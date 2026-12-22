@@ -4451,8 +4451,8 @@ const inkReadings = () => {
 const inkSearchText = async (ink) => {
   const stored = typeof ink?.searchTranscript === 'string' ? ink.searchTranscript.slice(0, 500_000) : ''
   if (!Array.isArray(ink?.strokes) || !ink.strokes.length) return { transcript: stored, inkKey: null }
-  const { missing, text } = await inkReadings().read(ink.strokes).catch(() => ({ missing: null, text: null }))
-  return { transcript: inkReadingsModule.searchableTranscript(stored, text), inkKey: missing }
+  const { missing, key, text } = await inkReadings().read(ink.strokes).catch(() => ({ missing: null, text: null }))
+  return { transcript: inkReadingsModule.searchableTranscript(stored, text), inkKey: missing, readKey: key }
 }
 let vaultSearchIndex = null
 let vaultSearchIndexRoot = null
@@ -4520,8 +4520,8 @@ function getVaultSearchIndex(root) {
         ])
         const document = validateDrawingJson(drawingJson)
         const metadata = drawingLibraryMetadata(document, id, dataInfo.mtime.toISOString())
-        const { transcript, inkKey } = await inkSearchText(document)
-        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript, inkKey, ink: document }
+        const { transcript, inkKey, readKey } = await inkSearchText(document)
+        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript, inkKey, readKey, ink: document }
       } catch {
         // A malformed or half-written drawing must never break vault search.
         return null
@@ -4554,7 +4554,7 @@ async function readSearchableFanote(file) {
   else if (parsedFamd) content = toLf(parsedFamd.markdown || '')
   const ink = parsedFamd?.payload?.ink
   if (ink && typeof ink === 'object') ownerInk = ink
-  const { transcript: inkTranscript, inkKey } = await inkSearchText(ownerInk)
+  const { transcript: inkTranscript, inkKey, readKey } = await inkSearchText(ownerInk)
   const ownerIds = []
   const markerId = noteInkMarkerId(content)
   if (markerId) ownerIds.push(markerId)
@@ -4565,7 +4565,7 @@ async function readSearchableFanote(file) {
     const ocrText = await readPdfOcrTranscript(file.relativePath, { size: file.fanote.documentSize, mtimeMs: fanoteStore.stableDocumentMtime(file.fanote.documentSha256) })
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, inkKey, ownerIds, ink: ownerInk }
+  return { content, inkTranscript, inkKey, readKey, ownerIds, ink: ownerInk }
 }
 
 /** Text, handwriting transcript and drawing ids of one note or PDF note, as vault search reads them. */
@@ -4596,7 +4596,7 @@ async function readSearchableNote(file) {
       // Companion search is optional.
     }
   }
-  const { transcript: inkTranscript, inkKey } = await inkSearchText(ownerInk)
+  const { transcript: inkTranscript, inkKey, readKey } = await inkSearchText(ownerInk)
   // Drawings a note embeds, by marker and by its own ink id (the first note that names one owns it).
   const ownerIds = []
   const markerId = noteInkMarkerId(content)
@@ -4608,7 +4608,7 @@ async function readSearchableNote(file) {
     const ocrText = await readPdfOcrTranscript(relativePath, file.info)
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, inkKey, ownerIds, ink: ownerInk }
+  return { content, inkTranscript, inkKey, readKey, ownerIds, ink: ownerInk }
 }
 
 async function readPdfOcrTranscript(relativePath, info) {
@@ -7342,19 +7342,9 @@ function registerIpcHandlers() {
     // One window reads for all, or two would read the same page.
     if (backgroundInkReader && backgroundInkReader !== event.sender && !backgroundInkReader.isDestroyed()) return { wait: 60_000 }
     backgroundInkReader = event.sender
-    if (await inkReadings().full()) return null
     const skip = new Set(Array.isArray(failed) ? failed : [])
     const index = getVaultSearchIndex(await assertCurrentVaultRoot())
-    const next = await index.nextUnread((key) => skip.has(key))
-    if (!next || next.more) return next && { wait: 100 }
-    const { ink } = (await next.read()) ?? {}
-    const packed = inkReadingsModule.packInk(ink)
-    if (!packed || inkReadingsModule.inkReadingKey(ink.strokes) !== next.inkKey) {
-      // Written on since the index looked at it: the index takes the new ink, which comes with a later question.
-      await index.readingSaved(next.inkKey)
-      return { wait: 1_000 }
-    }
-    return { key: next.inkKey, ...packed }
+    return inkReadingsModule.nextUnreadPage(index, inkReadings(), (key) => skip.has(key))
   })
 
   handle(IPC.readFamdInk, async (_event, relativePath) => {

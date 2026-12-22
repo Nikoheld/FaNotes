@@ -39,6 +39,24 @@ class InkReadingStoreTest {
     }
 
     @Test
+    fun onlyTheReadingsInUseStay() {
+        val store = InkReadingStore(directory)
+        for (at in 1..4) store.save(key(at), "x")
+        store.keepOnly(setOf(key(2), key(9)))
+        assertEquals(listOf(key(2)), directory.list()!!.toList())
+        assertEquals(listOf(false, true, false), (1..3).map { store.has(key(it)) })
+    }
+
+    @Test
+    fun aReadingThatCouldNotBeWrittenIsSaidToBe() {
+        val blocked = File(directory, "file").apply { writeText("no folder") }
+        val store = InkReadingStore(blocked)
+        assertFalse(store.save(key(1), "x"))
+        assertFalse(store.has(key(1)))
+        assertTrue(InkReadingStore(directory).save(key(1), "x"))
+    }
+
+    @Test
     fun deletedReadingsAreJustMissing() {
         val store = InkReadingStore(directory)
         store.save(key(1), "0.2500\tHallo")

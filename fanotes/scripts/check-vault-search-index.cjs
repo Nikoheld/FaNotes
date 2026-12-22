@@ -183,7 +183,7 @@ const handwritingCheck = async (plain) => {
     listReadings: async () => store,
     readNote: async (file) => {
       const key = inkOf[file.relativePath]
-      return { ...await plain(file), ...(key ? { inkTranscript: store.get(key) ?? '', inkKey: store.has(key) ? null : key, ink: { of: key } } : {}) }
+      return { ...await plain(file), ...(key ? { inkTranscript: store.get(key) ?? '', inkKey: store.has(key) ? null : key, readKey: store.has(key) ? key : null, ink: { of: key } } : {}) }
     },
   })
   const all = async (index, skip) => {
@@ -207,6 +207,7 @@ const handwritingCheck = async (plain) => {
   assert.deepEqual((await index.search('gelesenk2')).map((hit) => hit.relativePath).sort(), ['b/Lang.md', 'c/Notiz 5.md'], 'two notes with the same ink share the reading')
   assert.equal((await index.search('gelesenk3')).length, 1)
   assert.deepEqual(events.sort(), ['note:a/Zeit.md', 'note:b/Lang.md', 'note:c/Notiz 5.md', 'note:c/Notiz 6.md'])
+  assert.deepEqual([...await index.readKeys()].sort(), ['k1', 'k2', 'k3'], 'the readings in use')
   await index.flush()
   index.dispose()
   const restarted = open()
@@ -230,6 +231,14 @@ const handwritingCheck = async (plain) => {
   const looked = old.stats().indexReads
   assert.deepEqual(await all(old), ['k2'])
   assert.ok(old.stats().indexReads - looked <= 2, 'the others are not looked at again')
+  // Written on: only the reading of the ink as it is now is in use.
+  inkOf['a/Zeit.md'] = 'k4'
+  store.set('k4', '0.5000\tgelesenk4')
+  const time = fs.statSync(path.join(root, 'a/Zeit.md')).mtimeMs / 1000
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), time + 500, time + 500)
+  old.markDirty()
+  assert.deepEqual([...await old.readKeys()].sort(), ['k2', 'k3', 'k4'])
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), time, time)
   old.dispose()
   fs.rmSync(saved, { force: true })
 }

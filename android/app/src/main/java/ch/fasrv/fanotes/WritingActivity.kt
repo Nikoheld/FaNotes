@@ -96,7 +96,7 @@ class WritingActivity : WatchedActivity() {
             }
         }
         intent.getStringExtra(EXTRA_PATH)?.let { holdStory(it) }
-        web.addJavascriptInterface(StoryBridge(graph.vault, onSaved = { graph.engine.notifyLocalChange() }, onClose = { runOnUiThread { finish() } }, onCreated = { path -> runOnUiThread { holdStory(path) } }, onBusy = { busy -> gate?.report(busy) }), "FaNotesAndroid")
+        web.addJavascriptInterface(StoryBridge(graph.vault, onSaved = { graph.engine.notifyLocalChange() }, onClose = { runOnUiThread { finish() } }, onCreated = { path -> runOnUiThread { holdStory(path) } }, onBusy = { busy -> gate?.report(busy) }, onTyped = graph.quiet::touched), "FaNotesAndroid")
         // Edge-to-edge (targetSdk 36): keep the editor out from under the status bar, the gesture bar, a cutout and the keyboard.
         val container = android.widget.FrameLayout(this)
         container.addView(web, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT))
@@ -173,6 +173,8 @@ class WritingActivity : WatchedActivity() {
         /** A (re)loading page has not reported its editor state: everything waits again. */
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) { onPageLoading() }
 
+        override fun onPageFinished(view: WebView, url: String?) { view.evaluateJavascript(TYPING_SIGNAL, null) }
+
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             onGone()
             return true
@@ -234,16 +236,23 @@ class WritingActivity : WatchedActivity() {
     }
 }
 
+/** Text from the on-screen keyboard reaches no event of the activity: the page tells, at most four times a second ([QuietInput]). */
+internal const val TYPING_SIGNAL =
+    "(function(){if('fanotesTyping' in window)return;window.fanotesTyping=0;document.addEventListener('input',function(){var now=Date.now();if(now-window.fanotesTyping>250){window.fanotesTyping=now;FaNotesAndroid.typed()}},true)})()"
+
 /**
  * `window.FaNotesAndroid` for the writing mode. Every method returns a JSON
  * envelope `{ ok, value }` or `{ ok: false, error }`; paths are checked by
  * [StoryFiles] (story files only), except [readFile] and [listNotes], which
  * only read Markdown notes for linking.
  */
-class StoryBridge(private val vault: VaultIo, private val onSaved: () -> Unit, private val onClose: () -> Unit, private val onCreated: (String) -> Unit = {}, private val onBusy: (Boolean) -> Unit = {}) {
+class StoryBridge(private val vault: VaultIo, private val onSaved: () -> Unit, private val onClose: () -> Unit, private val onCreated: (String) -> Unit = {}, private val onBusy: (Boolean) -> Unit = {}, private val onTyped: () -> Unit = {}) {
     private fun ok(value: Any?) = JSONObject().put("ok", true).put("value", value ?: JSONObject.NULL).toString()
     private fun fail(error: Throwable) = JSONObject().put("ok", false).put("error", error.message ?: error.javaClass.simpleName).toString()
     private inline fun guard(block: () -> Any?): String = try { ok(block()) } catch (error: Throwable) { fail(error) }
+
+    /** See [TYPING_SIGNAL]. */
+    @JavascriptInterface fun typed() = onTyped()
 
     @JavascriptInterface fun storyRead(path: String): String = guard { StoryFiles.read(vault, path) }
     @JavascriptInterface fun storyWrite(path: String, content: String): String = guard { StoryFiles.write(vault, path, content); null }

@@ -413,6 +413,7 @@ class MainActivity : WatchedActivity() {
             ) {
                 val touchscreen = androidx.compose.ui.platform.LocalContext.current.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
                 CompositionLocalProvider(LocalTouch provides ch.fasrv.fanotes.desk.TouchMetrics(ch.fasrv.fanotes.desk.touchLarge(desk["touch-large"], touchscreen))) {
+                WatchTyping((application as FaNotesApplication).graph.quiet::touched) {
                 FaNotesScreen(
                     model = model,
                     onOpenVault = { openTree.launch(null) },
@@ -462,6 +463,7 @@ class MainActivity : WatchedActivity() {
                         },
                         onDismiss = { sheetDialog = false },
                     )
+                }
                 }
                 }
             }

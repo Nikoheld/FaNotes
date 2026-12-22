@@ -38,16 +38,23 @@ class InkBacklog(
     private val quietMs: Long = 8_000,
     private val shortestRestMs: Long = 1_000,
 ) {
-    /** Ends when the reader fails on several pages in a row: it does not work here, the next start of the app tries again. */
+    /**
+     * Ends when the reader fails on several pages in a row (it does not work here) or the store is full of readings in use;
+     * the next start of the app tries again.
+     */
     suspend fun run() {
         var failures = 0
-        while (failures < FAILURES && !readings.full) {
+        while (failures < FAILURES) {
             val files = sources.first { it != null }!!
             done.keepOnly(files)
             for (source in files.list) {
                 if (sources.value !== files || failures >= FAILURES) break
                 if (done.has(files, source)) continue
-                if (readings.full) break
+                if (readings.full) {
+                    done.keepOnly(files, always = true)
+                    readings.keepOnly(done.readings())
+                    if (readings.full) return
+                }
                 quiet.rest(quietMs)
                 val started = System.nanoTime()
                 try {
@@ -56,12 +63,18 @@ class InkBacklog(
                         if (!readings.has(ink.key)) {
                             awaitModel()
                             // The open page may have been read meanwhile (`RecognitionController`).
-                            quiet.whileQuiet(quietMs) { if (readings.has(ink.key)) null else read(ink) }?.let { readings.save(ink.key, it.transcript()) }
+                            val read = quiet.whileQuiet(quietMs) { if (readings.has(ink.key)) null else read(ink) }
+                            if (read != null && !readings.save(ink.key, read.transcript())) {
+                                // No room for it: nothing is wrong with this file, it stays unread.
+                                failures += 1
+                                delay(shortestRestMs)
+                                continue
+                            }
                             failures = 0
                         }
                         publish(files, source, ink)
                     }
-                    done.add(files, source)
+                    done.add(files, source, ink?.key)
                     if (ink == null) continue
                 } catch (error: CancellationException) {
                     throw error
@@ -71,7 +84,7 @@ class InkBacklog(
                 }
                 delay(((System.nanoTime() - started) / 1_000_000).coerceIn(shortestRestMs, 30_000))
             }
-            if (failures < FAILURES && !readings.full) sources.first { it !== files }
+            if (failures < FAILURES) sources.first { it !== files }
         }
     }
 
@@ -81,11 +94,14 @@ class InkBacklog(
 }
 
 /**
- * The files [InkBacklog] is through with, one short digest per line. It lies in the folder of the readings: whoever
+ * The files [InkBacklog] is through with, one short digest per line and the name of the file's reading. It lies in the folder of the readings: whoever
  * deletes the readings deletes this too, and everything is read again.
  */
 class DoneFiles(private val file: File) {
-    private val marks: MutableSet<String> by lazy { LinkedHashSet(runCatching { file.readLines() }.getOrDefault(emptyList())) }
+    /** Digest to reading ("" for a file without handwriting). */
+    private val marks: MutableMap<String, String> by lazy {
+        runCatching { file.readLines() }.getOrDefault(emptyList()).associateTo(LinkedHashMap()) { it.substringBefore(' ') to it.substringAfter(' ', "") }
+    }
 
     private fun mark(files: IndexedSources, source: DocSource): String =
         MessageDigest.getInstance("SHA-256")
@@ -94,7 +110,10 @@ class DoneFiles(private val file: File) {
 
     fun has(files: IndexedSources, source: DocSource) = mark(files, source) in marks
 
-    fun add(files: IndexedSources, source: DocSource) = append(mark(files, source))
+    fun add(files: IndexedSources, source: DocSource, reading: String?) = append(mark(files, source), reading.orEmpty())
+
+    /** The readings these files use. */
+    fun readings(): Set<String> = marks.values.filterTo(HashSet()) { it.isNotEmpty() }
 
     /** A file that fails twice is left alone until it changes. */
     fun failed(files: IndexedSources, source: DocSource) {
@@ -102,18 +121,18 @@ class DoneFiles(private val file: File) {
         append(if ("?$mark" in marks) mark else "?$mark")
     }
 
-    private fun append(line: String) {
-        if (marks.add(line)) runCatching {
+    private fun append(mark: String, reading: String = "") {
+        if (marks.put(mark, reading) == null) runCatching {
             file.parentFile?.mkdirs()
-            file.appendText("$line\n")
+            file.appendText("$mark $reading".trim() + "\n")
         }
     }
 
-    /** Every version of a file leaves a line: the old ones go once they are most of the list. */
-    fun keepOnly(files: IndexedSources) {
-        if (marks.size <= files.list.size * 2 + 1_000) return
+    /** Every version of a file leaves a line: the old ones go once they are most of the list, or when their readings must go ([always]). */
+    fun keepOnly(files: IndexedSources, always: Boolean = false) {
+        if (!always && marks.size <= files.list.size * 2 + 1_000) return
         val live = files.list.mapTo(HashSet()) { mark(files, it) }
-        marks.retainAll { it.removePrefix("?") in live }
-        runCatching { file.writeText(marks.joinToString("") { "$it\n" }) }
+        marks.keys.retainAll { it.removePrefix("?") in live }
+        runCatching { file.writeText(marks.entries.joinToString("") { (mark, reading) -> "$mark $reading".trim() + "\n" }) }
     }
 }

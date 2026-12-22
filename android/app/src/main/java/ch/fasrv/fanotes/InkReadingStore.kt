@@ -37,24 +37,35 @@ class InkReadingStore(private val directory: File, private val maxEntries: Int =
         }
     }
 
-    /** A full disk loses the reading, nothing else: the page is read again later. */
+    /** False when it could not be written (a full disk): the reading is lost, nothing else, and the page is read again later. */
     @Synchronized
-    fun save(key: String, transcript: String) {
+    fun save(key: String, transcript: String): Boolean {
         require(KEY.matches(key))
         val map = list()
-        runCatching {
+        val temporary = File(directory, "$key.tmp")
+        val saved = runCatching {
             directory.mkdirs()
-            val temporary = File(directory, "$key.tmp")
             temporary.writeText(transcript.take(MAX_CHARS))
             check(temporary.renameTo(File(directory, key)))
             map.remove(key)
             map[key] = File(directory, key).length()
-        }
+        }.isSuccess
+        if (!saved) temporary.delete()
         var bytes = map.values.sum()
         while (map.size > 1 && (map.size > maxEntries || bytes > maxBytes)) {
             val oldest = map.keys.first()
             bytes -= map.remove(oldest) ?: 0L
             File(directory, oldest).delete()
+        }
+        return saved
+    }
+
+    /** Drops every reading but [used]: each pause while writing left one of a page as it was then. */
+    @Synchronized
+    fun keepOnly(used: Set<String>) {
+        list().keys.filter { it !in used }.forEach {
+            list().remove(it)
+            File(directory, it).delete()
         }
     }
 

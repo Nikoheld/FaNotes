@@ -75,6 +75,35 @@ try {
   const unpacked = Array.from(packed.counts, (count) => ({ points: Array.from({ length: count }, () => ({ x: packed.grid[at++] / 65535, y: packed.grid[at++] / 65535 })) }))
   assert.equal(await inkReadingKey(unpacked, 1), cases.key.expected)
   assert.equal(store.packInk({ strokes: [] }), null)
+
+  // Ink without a point is nothing to read. (It came up as unread again and again, and no other note got its turn.)
+  assert.equal((await again.read([{ points: [] }])).missing, null, 'strokes without points are no handwriting')
+  const questions = (pages) => ({
+    readKeys: async () => new Set(pages.map(({ key }) => key)),
+    readingSaved: async () => {},
+    nextUnread: async (skip) => {
+      for (const { key, ink } of pages) if (!await again.has(key) && !skip(key)) return { inkKey: key, read: async () => ({ ink }) }
+      return null
+    },
+  })
+  const page = (list) => ({ key: store.inkReadingKey(list), ink: { strokes: list } })
+  const empty = page([{ points: [] }])
+  const real = page(moved)
+  const asked = []
+  for (let round = 0; round < 4; round += 1) asked.push((await store.nextUnreadPage(questions([empty, real]), again, () => false))?.key ?? null)
+  assert.deepEqual(asked, [null, real.key, real.key, real.key], 'an index that names it anyway gets past it')
+
+  // Every pause while writing leaves a reading of the page as it was then: a full store drops those, not the reader.
+  const folder = path.join(directory, 'versions')
+  const small = store.createInkReadings({ directory: folder, maxEntries: 20 })
+  await small.save(cases.key.expected, '0.2500\tHallo')
+  for (let index = 0; index < 18; index += 1) await small.save(index.toString(16).padStart(64, '0'), 'alt')
+  assert.equal(await small.full(), true)
+  const used = { ...questions([real]), readKeys: async () => new Set([cases.key.expected]) }
+  assert.equal((await store.nextUnreadPage(used, small, () => false))?.key, real.key, 'the background reading goes on')
+  assert.deepEqual([(await small.stats()).entries, (await small.read(strokes)).text], [1, '0.2500\tHallo'], 'the reading in use stays')
+  const inUse = store.createInkReadings({ directory: folder, maxEntries: 1 })
+  assert.equal(await store.nextUnreadPage(used, inUse, () => false), null, 'full of readings in use: nothing is pushed out')
   // A failing formula model (an optional download) must not bring a closed card back. Not reachable with test data only.
   const board = fs.readFileSync(path.join(here, '..', 'src', 'components', 'DrawingBoard.tsx'), 'utf8')
   assert.match(board, /Optional formula model failed[^\n]*\n\s*\}\n\s*if \(runId !== recognitionRunRef\.current\) return\n/u)

@@ -34,15 +34,16 @@
  *   root, persistPath (optional file path for the saved index)
  *   listFiles()            -> [{ relativePath, absolutePath, info: { size, mtimeMs }, kind: 'markdown' | 'pdf' | 'stat-only' }]
  *                             ('stat-only' entries are never indexed; they only feed companion fingerprints)
- *   readNote(file)         -> { content, inkTranscript, ownerIds[], inkKey } | null   (null = unreadable, skipped)
+ *   readNote(file)         -> { content, inkTranscript, ownerIds[], inkKey, readKey } | null   (null = unreadable, skipped)
  *                             `inkKey` names ink this device has no reading of yet; the record is made
- *                             again once `listReadings` has it (see ink-readings.cjs). `ink`: the note's ink
+ *                             again once `listReadings` has it (see ink-readings.cjs). `readKey`: the reading
+ *                             the transcript came from. `ink`: the note's ink
  *   listReadings()         -> { has(inkKey) }   (optional)
  *   listPdfSidecars()      -> Map<relativePath, fingerprint string>            (OCR sidecar state per PDF)
  *   companionPath(rel)     -> relative path of the companion `.famd` or null
  *   isShadowedFamd(rel, has) -> true when a `.famd` is only the companion of another listed note
  *   listDrawings()         -> [{ id, fingerprint }]
- *   readDrawing(id)        -> { title, dataRelativePath, transcript, inkKey } | null
+ *   readDrawing(id)        -> { title, dataRelativePath, transcript, inkKey, readKey } | null
  *   titleOf(file)          -> display title of a note
  */
 
@@ -185,6 +186,7 @@ const createVaultSearchIndex = (deps) => {
       file: { relativePath: file.relativePath, absolutePath: file.absolutePath, kind: file.kind, info: { size: file.info.size, mtimeMs: file.info.mtimeMs } },
       ownerIds: read.ownerIds?.length ? read.ownerIds : NO_OWNERS,
       ...(read.inkKey ? { inkKey: read.inkKey } : {}),
+      ...(read.readKey ? { readKey: read.readKey } : {}),
       buffer: Buffer.from(text, 'utf8'),
     }
   }
@@ -198,6 +200,7 @@ const createVaultSearchIndex = (deps) => {
       dataRelativePath: read.dataRelativePath,
       buffer: Buffer.from(lower(`${read.title}\n${readableTranscript(read.transcript ?? '')}`), 'utf8'),
       ...(read.inkKey ? { inkKey: read.inkKey } : {}),
+      ...(read.readKey ? { readKey: read.readKey } : {}),
     }
   }
 
@@ -298,6 +301,7 @@ const createVaultSearchIndex = (deps) => {
     const changed = !next.buffer.equals(record.buffer)
     delete record.inkOld
     delete record.inkKey
+    delete record.readKey
     Object.assign(record, next)
     forgetSource(record.key)
     changedSinceSave = true
@@ -309,6 +313,21 @@ const createVaultSearchIndex = (deps) => {
   /** `readings` has the reading of this ink now: the notes with it are found by its words from here on. */
   const readingSaved = async (inkKey) => {
     for (const record of order) if (record.inkKey === inkKey) await renew(record)
+  }
+
+  /** The names of all readings the notes and drawings of the vault use now. */
+  const readKeys = async () => {
+    await whenReady()
+    if (dirty) await refresh()
+    const used = new Set()
+    for (const record of [...order]) {
+      if (record.inkOld) {
+        await renew(record)
+        await yieldToLoop()
+      }
+      if (record.readKey) used.add(record.readKey)
+    }
+    return used
   }
 
   /**
@@ -522,6 +541,7 @@ const createVaultSearchIndex = (deps) => {
   return {
     search,
     whenReady,
+    readKeys,
     readingSaved,
     nextUnread,
     markDirty: () => { dirty = true },

@@ -75,8 +75,8 @@ class InkBacklogTest {
     /** Robolectric's own clock stands still. */
     private fun quiet() = QuietInput { System.nanoTime() / 1_000_000 }.also { it.shown(true) }
 
-    private fun backlog(quiet: QuietInput = quiet(), awaitModel: suspend () -> Unit = {}, read: suspend (NoteInk) -> PageReading = ::read) = InkBacklog(
-        graph.docIndex.sources, graph.inkReadings, DoneFiles(File(graph.defaultRoot.parentFile, "recognition/readings/done")), quiet,
+    private fun backlog(quiet: QuietInput = quiet(), awaitModel: suspend () -> Unit = {}, readings: InkReadingStore = graph.inkReadings, read: suspend (NoteInk) -> PageReading = ::read) = InkBacklog(
+        graph.docIndex.sources, readings, DoneFiles(File(graph.defaultRoot.parentFile, "recognition/readings/done")), quiet,
         graph.docIndex::inkOf, awaitModel, read, graph.docIndex::putHandwriting, quietMs = 20, shortestRestMs = 1,
     )
 
@@ -197,6 +197,49 @@ class InkBacklogTest {
         running(backlog()) { until("the fourth") { hits("Birnbaum").isNotEmpty() } }
         assertEquals(1, reads.get())
         assertTrue(hits("Schmetterling").isEmpty())
+    }
+
+    /** Every pause while writing leaves a reading of the page as it was then: the full store drops those, not the reader. */
+    @Test
+    fun aFullStoreMakesRoomFromOldVersions() = runBlocking {
+        for (at in 1..3) File(vault, "Seite $at.famd").writeBytes(famd(ink(at / 10.0)))
+        graph.docIndex.refresh()
+        val readings = InkReadingStore(File(graph.defaultRoot.parentFile, "small"), maxEntries = 20)
+        for (at in 1..19) readings.save(at.toString().padStart(64, '0'), "0.3000\talt")
+        assertTrue(readings.full)
+        running(backlog(readings = readings)) { until("all three are read") { reads.get() == 3 && DoneFiles(File(graph.defaultRoot.parentFile, "recognition/readings/done")).readings().size == 3 } }
+        assertFalse(readings.has("1".padStart(64, '0')))
+        assertTrue(DoneFiles(File(graph.defaultRoot.parentFile, "recognition/readings/done")).readings().all { readings.has(it) })
+    }
+
+    @Test
+    fun aStoreFullOfReadingsInUseEndsTheReading() = runBlocking {
+        for (at in 1..4) File(vault, "Seite $at.famd").writeBytes(famd(ink(at / 10.0)))
+        graph.docIndex.refresh()
+        val readings = InkReadingStore(File(graph.defaultRoot.parentFile, "tiny"), maxEntries = 2)
+        withTimeout(20_000) { backlog(readings = readings).run() }
+        assertEquals("nothing pushes out what was just read", 2, reads.get())
+    }
+
+    /** A full disk: the page is not counted as read, the next start reads it. */
+    @Test
+    fun aPageWhoseReadingWasNotSavedIsReadAgain() = runBlocking {
+        for (at in 1..3) File(vault, "Seite $at.famd").writeBytes(famd(ink(at / 10.0)))
+        graph.docIndex.refresh()
+        val noFolder = File(graph.defaultRoot.parentFile, "no-folder").apply { parentFile!!.mkdirs(); writeText("a file") }
+        repeat(3) { withTimeout(20_000) { backlog(readings = InkReadingStore(noFolder)).run() } }
+        assertEquals("three pages a start, never given up", 9, reads.get())
+        running(backlog()) { until("read once there is room") { hits("Schmetterling").isNotEmpty() && hits("Regenbogen").isNotEmpty() && hits("Lokomotive").isNotEmpty() } }
+    }
+
+    @Test
+    fun inkWithoutAPointIsNoHandwriting() = runBlocking {
+        val document = ink(0.1)
+        File(vault, "Leer.famd").writeBytes(famd(document.copy(strokes = document.strokes.map { it.copy(points = emptyList()) })))
+        File(vault, "Seite.famd").writeBytes(famd(ink(0.2)))
+        graph.docIndex.refresh()
+        running(backlog()) { until("the real page") { hits("Regenbogen").isNotEmpty() } }
+        assertEquals(1, reads.get())
     }
 
     @Test
