@@ -52,7 +52,7 @@ async function askApp({ userData, tool, args, more, via, who, stopped = () => fa
     // The end of the access is on the disk a moment after the connection is cut.
     await new Promise((resolve) => { setTimeout(resolve, 100) })
     // Cut in the middle: the end of the access (the caller asks why, and says that instead) or of the app.
-    throw new AuditError('app-not-running', 'The app did not answer or was closed.')
+    throw new AuditError('app-not-running', 'The app did not answer: it was closed, it hangs, or other programs keep the connection busy.', 'Try again. If it stays like this, look whether FaNotes still reacts.')
   } finally { clearInterval(watch); socket.destroy() }
   if (answer.ok === true) return answer.value
   const code = Object.hasOwn(ERRORS, answer.error?.code) ? answer.error.code : 'failed'

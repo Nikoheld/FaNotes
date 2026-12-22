@@ -106,7 +106,7 @@ module.exports = ({ NAMES, LIMIT, CURSOR, FILTERS, filterOf, rowOf, placeOf, pag
       }))
       const answer = page(rows, args, 'differences', {
         compared: true, comparedAt: time(said.comparedAt), full: said.full === true, during: word(STATUS, said.during), wholeList: said.complete === true,
-        ...plain(said, ['entries', 'deleted', 'tracked', 'same', 'cursor', 'newest']), states, ...(said.left > 0 ? { leftOut: said.left } : {}),
+        ...plain(said, ['entries', 'deleted', 'tracked', 'same', 'moved', 'cursor', 'newest']), states, ...(said.left > 0 ? { leftOut: said.left } : {}),
       })
       return { ...answer, source: 'app', complete: said.complete === true && !said.left && answer.next === null }
     },

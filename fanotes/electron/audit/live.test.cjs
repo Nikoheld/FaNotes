@@ -15,7 +15,7 @@ const test = require('node:test')
 const { promisify } = require('node:util')
 const { space } = require('../../scripts/lib/audit-fixture.cjs')
 const { WINDOW, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
-const { recordProfile } = require('../cpu-profile.cjs')
+const { captureProfile, recordProfile } = require('../cpu-profile.cjs')
 const { createAccessHost } = require('./access-host.cjs')
 const { accessFolder } = require('./access-log.cjs')
 const { failure } = require('./core.cjs')
@@ -305,6 +305,18 @@ test('a long path, a disk without sockets, a crash before: it listens all the sa
   assert.equal(path.dirname(path.dirname(placeOf(area).place)), temporary, 'a folder that is not empty is not used')
   host.close()
   assert.deepEqual(fs.readdirSync(folder), ['fremd.txt'])
+  // Killed while it listened there: the next start takes that folder away as well, and nothing that is not its own.
+  const other = path.join(temporary, 'fanotes-audit-abcdef')
+  fs.mkdirSync(other)
+  for (let time = 0; time < 2; time += 1) spawnSync(process.execPath, ['-e', `require(${JSON.stringify(path.join(__dirname, 'live-host.cjs'))}).createLiveHost({ userData: () => ${JSON.stringify(area.profile)}, temporary: ${JSON.stringify(temporary)}, answer: async () => ({}) }).open({ session: { id: 'x' }, holds: () => true, log() {} }).then(() => process.kill(process.pid, 'SIGKILL'))`], { timeout: 10_000 })
+  assert.equal(fs.readdirSync(temporary).length, 2)
+  assert.equal(await host.open(wish), true)
+  host.close()
+  assert.deepEqual(fs.readdirSync(temporary), ['fanotes-audit-abcdef'])
+  fs.writeFileSync(endpointFile(area.profile), JSON.stringify({ v: 1, place: path.join(folder, 'fremd.txt') }), { mode: 0o600 })
+  assert.equal(await host.open(wish), true)
+  host.close()
+  assert.deepEqual(fs.readdirSync(folder), ['fremd.txt'])
   // Nowhere to listen: no error, and the access goes on without it.
   fs.rmSync(temporary, { recursive: true })
   assert.equal(await host.open(wish), false)
@@ -387,9 +399,11 @@ test('nothing waits without an end: to listen, for an answer, for somebody to ta
   answer = async () => ({ text: 'x'.repeat(4_000_000) })
   const lazy = await Promise.all(Array.from({ length: MOST }, () => shake(area)))
   for (const line of lazy) { line.socket.pause(); line.say(request) }
-  await sleep(600)
+  await until(() => lazy.every((line) => line.socket.bytesRead > 0 || line.closed), 'the answers')
   answer = async () => ({ fine: true })
-  assert.deepEqual(await ask(area), { fine: true })
+  let said = null
+  for (const from = Date.now(); !said && Date.now() - from < 5000;) said = await ask(area).catch(() => null)
+  assert.deepEqual(said, { fine: true })
   for (const line of lazy) line.socket.destroy()
   host.close()
 
@@ -401,12 +415,98 @@ test('nothing waits without an end: to listen, for an answer, for somebody to ta
   listen.mock.restore()
   nothingLeft(area)
 
-  // The window hangs: the profile of the main process comes all the same, and the debugger is let go.
-  const said = []
-  const contents = { isDestroyed: () => false, debugger: { isAttached: () => false, attach: () => said.push('attach'), detach: () => said.push('detach'), sendCommand: () => new Promise(() => {}) } }
-  const found = await recordProfile({ seconds: 0.1, rendererContents: () => contents, windowMs: 50 })
-  assert.ok(found.main.nodes.length)
-  assert.deepEqual([found.renderer, said], [null, ['attach', 'detach']])
+  // Closed before it began to listen, and opened again meanwhile: every call comes back at once.
+  const patient = createLiveHost({ userData: () => area.profile, answer: async () => ({}) })
+  const soon = Date.now()
+  const [first, second, third] = [patient.open(wish), patient.open(wish), patient.open(wish)]
+  patient.close()
+  assert.deepEqual(await Promise.all([first, second, third]), [false, false, false])
+  assert.ok(Date.now() - soon < LIMITS.listenMs / 2, `${Date.now() - soon} ms`)
+  nothingLeft(area)
+})
+
+/** A window with one profiler, as Chromium has it. `hangs(method)`: this one is never answered. */
+const profiledWindow = (hangs = () => false) => {
+  const own = { attached: false, records: false }
+  own.webContents = { isDestroyed: () => false, debugger: {
+    isAttached: () => own.attached, attach: () => { own.attached = true }, detach: () => { own.attached = false; own.records = false },
+    sendCommand: async (method) => {
+      if (hangs(method)) await new Promise(() => {})
+      if (method === 'Profiler.start') own.records = true
+      if (method !== 'Profiler.stop') return {}
+      if (!own.records) throw new Error('No recording profiles found')
+      own.records = false
+      return { profile: profileOf('/opt/app') }
+    },
+  } }
+  own.isDestroyed = () => false
+  return own
+}
+/** Whether the main process records, seen from beside. */
+const watched = () => {
+  const inspector = require('node:inspector')
+  const own = { records: 0 }
+  own.inspector = { Session: class extends inspector.Session {
+    post(method, ...rest) { if (method === 'Profiler.start') { this.on = true; own.records += 1 } if (method === 'Profiler.stop' && this.on) { this.on = false; own.records -= 1 } return super.post(method, ...rest) }
+    disconnect() { if (this.on) { this.on = false; own.records -= 1 } return super.disconnect() }
+  } }
+  return own
+}
+
+test('a recording ends with the access, whatever the window does, and the next access can record', { timeout: 30_000 }, async (context) => {
+  await Promise.all(['Profiler.enable', 'Profiler.start', 'Profiler.stop'].map(async (hangsAt) => {
+    const area = space(context)
+    let hangs = true
+    const window = profiledWindow((method) => hangs && method === hangsAt)
+    const main = watched()
+    const app = await standIn(area, { mainWindow: () => window, record: (wish) => recordProfile({ ...wish, seconds: 1, inspector: main.inspector }) })
+    context.after(app.close)
+    const call = ask(area, 'performance_trace', { seconds: 5 }).then(() => 'answer', (error) => error.code)
+    await until(() => main.records === 1, `${hangsAt}: it records`)
+    if (hangsAt === 'Profiler.stop') await until(() => main.records === 0 && window.records, 'the window is asked for its profile')
+    else await sleep(200)
+    app.close()
+    await sleep(50)
+    assert.deepEqual([main.records, window.attached], [0, false], `${hangsAt}: over at once`)
+    assert.equal(await call, 'app-not-running')
+    hangs = false
+    assert.equal(await app.live.open(app.wish), true)
+    assert.ok((await ask(area, 'performance_trace', { seconds: 5 })).window, `${hangsAt}: and again`)
+  }))
+  // Without an end of the access: the main process all the same, and the window is let go.
+  const window = profiledWindow((method) => method === 'Profiler.start')
+  const found = await recordProfile({ seconds: 0.1, rendererContents: () => window.webContents, windowMs: 50 })
+  assert.deepEqual([found.renderer, found.main.nodes.length > 0, window.attached], [null, true, false])
+})
+
+test('the owner\'s own profile goes first, has both files, and writes the one of the main process before it asks the window', { timeout: 20_000 }, async (context) => {
+  const area = space(context)
+  const kinds = (files) => files.map((file) => /^fanotes-(main|renderer|profile)-/u.exec(path.basename(file))[1])
+  const window = profiledWindow()
+  const own = (name, seconds, from = window) => captureProfile({ seconds, directory: path.join(area.base, name), rendererContents: () => from.webContents })
+  const app = await standIn(area, { mainWindow: () => window, record: recordProfile })
+  context.after(app.close)
+  const trace = () => ask(area, 'performance_trace', { seconds: 5 }).then(() => 'answer', (error) => error.code)
+  // It begins while an agent records, and the agent asks again while it runs.
+  const running = trace()
+  await until(() => window.records, 'the agent records')
+  const files = own('first', 0.6)
+  assert.equal(await running, 'busy')
+  assert.equal(await trace(), 'busy')
+  assert.deepEqual(kinds(await files), ['main', 'renderer', 'profile'])
+  assert.equal(window.attached, false)
+  // The window hangs at the end, for longer than an agent would wait: the first file is there, and the others come.
+  let hangs = true
+  const slow = profiledWindow()
+  const { sendCommand } = slow.webContents.debugger
+  slow.webContents.debugger.sendCommand = async (method) => { if (method === 'Profiler.stop') while (hangs) await sleep(10); return sendCommand(method) }
+  const late = own('second', 0.1, slow)
+  await until(() => fs.existsSync(path.join(area.base, 'second')) && fs.readdirSync(path.join(area.base, 'second')).length === 1, 'the file of the main process', 2000)
+  // Meanwhile an agent hears about the main process, and leaves the window alone.
+  const [beside] = await Promise.all([recordProfile({ seconds: 0.2, rendererContents: () => slow.webContents }), sleep(3300)])
+  assert.deepEqual([beside.renderer, slow.records], [null, true])
+  hangs = false
+  assert.deepEqual(kinds(await late), ['main', 'renderer', 'profile'])
 })
 
 test('without its mark no access counts, for a connection that is open as well', { timeout: 20_000 }, async (context) => {
@@ -506,6 +606,8 @@ test('every call is in the access log before its answer, once, with who asked an
   full = true
   await assert.rejects(ask(second), (error) => error.code === 'no-log' && error.logged === false)
   assert.equal((await cli(second, ['live-state'])).json.error.code, 'no-log')
+  await assert.rejects(ask(second, 'log_level', { minutes: 5 }), { code: 'no-log' })
+  assert.deepEqual(app.detail, [], 'what is not written down changes nothing')
 })
 
 // ---------------------------------------------------------------- the answers
@@ -612,6 +714,12 @@ test('more detail ends by itself, on request, and with the access', { timeout: 2
   const found = (await cli(area, ['log-search', '--areas', 'ipc,audit', '--order', 'oldest', '--json'])).json.data.entries
   assert.deepEqual(found.filter((entry) => entry.event === 'call').map((entry) => entry.ms), [2])
   assert.deepEqual(found.map((entry) => entry.event).filter((event) => /^detail/u.test(event)), ['detail-on', 'detail-off', 'detail-on'], 'the journal says so itself')
+  // The owner switches the journal off and on: that is the end of it as well.
+  journal.setOn(false)
+  journal.setOn(true)
+  assert.equal(journal.detailed(), false)
+  await cli(area, ['log-level'])
+  assert.equal(journal.detailed(), true)
   host.stop()
   assert.equal(journal.detailed(), false)
 })

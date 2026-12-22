@@ -6,7 +6,7 @@
 const fsp = require('node:fs/promises')
 const { createJournal } = require('./journal.cjs')
 const { ERROR_CLASSES } = require('../diagnostics.cjs')
-const { NOTE_FILE } = require('./redact.cjs')
+const { NOTE_FILE, createRedactor } = require('./redact.cjs')
 const { SETTINGS_SCHEMA } = require('../settings-sanitize.cjs')
 const { RESUME_GRACE_MS } = require('../main-lag.cjs')
 const { journalValue, secretsOf, settingClass } = require('./settings-classes.cjs')
@@ -102,8 +102,11 @@ const memoryFigures = (processes) => {
 /** options: see createJournal, plus getSettings() -> the settings in use, onSwitch(on) when the journal begins or ends. */
 function createAuditHost(options) {
   let journal = null
+  /** Without a journal, what goes to a tool is cleaned all the same. */
+  let spare = null
+  const secrets = () => secretsOf(options.getSettings?.())
   try {
-    journal = createJournal({ ...options, secrets: () => secretsOf(options.getSettings?.()) })
+    journal = createJournal({ ...options, secrets })
   } catch (error) {
     console.warn('FaNotes: Protokoll konnte nicht gestartet werden:', error?.message ?? error)
   }
@@ -289,7 +292,7 @@ function createAuditHost(options) {
       detailed: () => journal?.detailed() === true,
       detail: safely((ms) => journal.detail(ms)),
       news: async (wish) => (journal ? journal.news(wish) : false),
-      clean: (value) => (journal ? journal.redactor.value(value) : value),
+      clean: (value) => (journal?.redactor ?? (spare ??= createRedactor({ secrets, appRoots: options.appRoots }))).value(value),
     },
     power: safely((event) => journal.record('info', 'app', event)),
     update: safely((outcome, reason) => journal.record(/fail/u.test(outcome) ? 'warn' : 'info', 'update', outcome, { d: { reason } })),

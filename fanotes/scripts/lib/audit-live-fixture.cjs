@@ -27,7 +27,7 @@ const WINDOW = {
     },
   },
   compare: {
-    ok: true, complete: true, during: 'idle', cursor: 12, newest: 14, ownDevice: 'dev-planted', entries: 9, deleted: 1, tracked: 7, same: 4, left: 0,
+    ok: true, complete: true, during: 'idle', cursor: 12, newest: 14, ownDevice: 'dev-planted', entries: 9, deleted: 1, tracked: 7, same: 4, moved: 1, left: 0,
     rows: [
       { path: 'Mathe/Algebra.fanote', state: 'newer-there', here: 1, there: 3, deviceId: 'other-planted' }, { path: `Mathe/${ORDER}.md`, state: 'missing-there', here: 2 }, { path: 'Mathe/Analysis.fanote', name: `Kaputt/${SECRETS.titleToken}.fanote`, state: 'other-name', here: 1, there: 1, deviceId: 'dev-planted' },
       { path: `Mathe/${SECRETS.folderName}/x.md`, state: 'missing-here', id: 'abc', there: 1, bytes: 77, deviceId: null }, { path: null, state: 'name-unreadable', id: 'def', there: 1, bytes: 5, deviceId: 'other-planted' }, { path: 'x', state: ORDER },
@@ -39,7 +39,7 @@ const WINDOW = {
  * Switches the access on for `area` (audit-fixture.cjs `space`) and listens. `window(what, wish)`: what the window says,
  * undefined for a window that hangs. `log(call)`: instead of the access log. Returns `{ live, session, raw, calls, asked, close, … }`.
  */
-async function standIn(area, { window = (what) => WINDOW[what], log, holds = () => true, minutes = 60, journal = {}, record, answer, ...more } = {}) {
+async function standIn(area, { window = (what) => WINDOW[what], log, holds = () => true, minutes = 60, journal = {}, record, mainWindow, ...more } = {}) {
   const session = newSession({ now: Date.now(), minutes, version: ownVersion(), vaultPath: area.vault })
   const raw = openSession(area.profile, session)
   const calls = []
@@ -50,7 +50,7 @@ async function standIn(area, { window = (what) => WINDOW[what], log, holds = () 
     userData: () => area.profile, version: ownVersion(), startedAt: Date.now() - 5000, roots: [area.profile], openNote: () => 'Mathe/Algebra.fanote',
     // Nothing is cleaned here: what the tool itself lets through must be clean.
     journal: { active: () => true, start: () => 'deadbeef', detailed: () => (detail.at(-1) ?? 0) > 0, detail: (ms) => detail.push(ms), news: async () => false, clean: (value) => value, ...journal },
-    window: () => ({ isDestroyed: () => false, webContents: contents }),
+    window: mainWindow ?? (() => ({ isDestroyed: () => false, webContents: contents })),
     ask: (_contents, question) => { asked.push(question); const value = question.what === 'cancel' ? undefined : window(question.what, question.wish); if (value !== undefined) setImmediate(() => live.fromWindow(question.id, JSON.stringify({ ok: true, value }))) },
     windows: () => [{ kind: 'main', visible: true, focused: true, title: ORDER }, { kind: ORDER, visible: false }], processes: () => [{ kind: 'main', megabytes: 120, cpuPercent: 0.5 }, { kind: SECRETS.noteShare, megabytes: 'viel' }],
     record: record ?? (async ({ seconds }) => ({ seconds, main: profileOf(area.profile), renderer: profileOf(area.profile), loop: { p50: 1.234, p99: 5, max: 20 } })), ...more,
