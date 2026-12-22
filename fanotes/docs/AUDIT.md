@@ -119,6 +119,17 @@ Passwords and keys that FaNotes stores are never given out. What the owner has w
 
 An AppImage is mounted at another place every time, so the tool is copied to `<profile>/.audit/tool/` (`tool-copy.cjs`) and started with the AppImage as Node. The copy of an older version answers `other-version`; a damaged one is made again when Settings or the switch look at it.
 
+## Android
+
+`android/core` (`ch.fasrv.fanotes.audit`) holds the same journal in Kotlin, for the tablet app. Nothing starts it by itself: an app makes an `AuditJournal` with a folder that is not backed up and calls `record`. The Kanti+ app, which shares `android/core`, does not.
+
+- `AuditJournal`: the same lines, `<day>-<n>.jsonl` and the last days packed. `record` only puts the event in a list; one thread of its own writes it 2 seconds later (an error at once) and ends when nothing is left, so there is no timer at rest. 1 MB a file, 8 MB in all, 30 days, 200 events a second, 5000 of one kind an hour, nothing below 64 MB of free space.
+- `AuditRedactor` and `AuditPseudonyms`: the rules of `redact.cjs` and `pseudonyms.cjs`. Both sides read `scripts/fixtures/audit-vectors.json`: `vectors.test.cjs` makes and checks it on the desktop, `AuditVectorsTest` checks it in Kotlin. After a change of the rules: `FANOTES_WRITE_VECTORS=1 node --test electron/audit/vectors.test.cjs`, then make Kotlin give the same.
+- `AuditBundle`: a ZIP of the journal and the parts the app adds. Every line goes through the rules once more; a line that is no JSON is left out and counted.
+- `SyncEngineOptions.onEvent` (default: none) tells what the sync did in fixed words and numbers. It never gets the sentences of the sync log, because they hold names.
+
+Not there: the figures of the hour, the level `debug` and following the journal live.
+
 ## Checks
 
 `npm run check:audit` (`access.test.cjs`, `live.test.cjs`; no build needed), `node scripts/check-audit-sync.mjs` (the comparison with a real sync server), `npm run check:audit-access-app` and `npm run check:audit-live-app` (real app). The test with a second user of the computer needs `sudo` without a password: it runs in CI, elsewhere with `FANOTES_AUDIT_OTHER_USER=1`.
