@@ -218,12 +218,38 @@ try {
 
   // ── App wiring ───────────────────────────────────────────────────────────
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-  assert.match(app, /editorRef\.current\?\.flushChanges\(\)[\s\S]{0,420}if \(!await flushDocumentLayers\(\)\) return false/, 'a note switch books pending keystrokes under the leaving note')
+  // `settleHeldTyping` is `flushChanges` plus the keys that wait while a shared note is being joined: it has to book ordinary keystrokes too.
+  const editorComponent = readFileSync(new URL('../src/components/MarkdownEditor.tsx', import.meta.url), 'utf8')
+  assert.match(editorComponent, /settleHeldTyping: \(\) => \{\s*settleHeldTypingRef\.current\(\)\s*const view = viewRef\.current\s*if \(view\) flushTableEdits\(view\)\s*changeSchedulerRef\.current\?\.flush\(\)\s*\}/, 'settling the held typing books the ordinary pending keystrokes as well')
+  /** The source of one App callback up to `end`: a pattern found somewhere else in the file proves nothing. */
+  const partOf = (name, end) => {
+    const from = app.indexOf(`  const ${name} = useCallback(`)
+    const to = app.indexOf(end, from)
+    assert.ok(from >= 0 && to > from, `${name} up to "${end}" is in App.tsx`)
+    return app.slice(from, to + end.length)
+  }
+  const MAIN = /(?<![A-Za-z])editorRef\.current\?\.settleHeldTyping\(\)/
+  const SPLIT = /splitEditorRef\.current\?\.settleHeldTyping\(\)/
+  for (const [name, end, what] of [
+    ['openNoteUntracked', 'if (!await flushDocumentLayers()) return false', 'a note switch books pending keystrokes under the leaving note'],
+    ['closeTab', 'await saveContent(', 'closing a tab books its keystrokes first'],
+    ['flushPendingWrites', 'pendingWrites.current.entries()', 'save and quit flush both panes before they decide nothing is pending'],
+    ['renameEntry', 'vaultStructureRevisionRef.current += 1', 'renaming books the keystrokes first'],
+    ['moveEntry', 'vaultStructureRevisionRef.current += 1', 'moving books the keystrokes first'],
+    ['flushPendingEntry', 'pendingWrites.current.entries()', 'deleting an entry books its keystrokes first'],
+  ]) {
+    const part = partOf(name, end)
+    assert.match(part, MAIN, `${what} (main pane)`)
+    assert.match(part, SPLIT, `${what} (second pane)`)
+  }
+  const closing = partOf('closeTab', 'tabsRef.current = stillOpen')
+  for (const [pattern, pane] of [[MAIN, 'main'], [SPLIT, 'second']]) {
+    assert.equal(closing.match(new RegExp(pattern.source, 'gu'))?.length, 2, `closing a tab books what was typed while it was being saved too (${pane} pane)`)
+  }
   assert.match(app, /ref=\{splitEditorRef\}/, 'the second pane exposes its editor so save can flush it')
   assert.match(app, /commandEditor\(\)\?\.format/, 'the format toolbar follows the focused pane')
   assert.match(app, /const editor = commandEditor\(\)/, 'a date stamp is inserted into the focused pane')
-  assert.match(app, /editorRef\.current\?\.flushChanges\(\)\s*\n\s*splitEditorRef\.current\?\.flushChanges\(\)/, 'save and quit flush the split pane before they decide nothing is pending')
-  assert.match(app, /if \(splitPathRef\.current === path\) splitEditorRef\.current\?\.flushChanges\(\)/, 'closing or activating the split note books its keystrokes first')
+  assert.match(partOf('openNoteUntracked', 'if (!await flushDocumentLayers()) return false'), /if \(splitPathRef\.current === path\) splitEditorRef\.current\?\.settleHeldTyping\(\)/, 'activating the split note books its keystrokes first')
   assert.match(app, /drawingSessionKeyRef\.current !== noteDrawingSession\.key/, 'the ink dirty flag belongs to the mounted board')
   assert.match(app, /InkPreviewLayer load=\{loadSplitInk\}/, 'the second pane paints the saved ink')
   // Each pane drives its own camera: zooming one sheet must not move the other.

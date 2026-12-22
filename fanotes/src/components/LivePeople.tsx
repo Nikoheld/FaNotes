@@ -4,7 +4,14 @@ import type { LivePerson } from '../lib/collab/liveNotes'
 import type { LiveStatus } from '../lib/collab/liveChannel'
 
 /** Who else is in the open shared note, as coloured initials in the toolbar. They fade away when the person leaves. */
-export function LivePeople({ people, status }: { people: readonly LivePerson[]; status: LiveStatus | 'plain' }) {
+export function LivePeople({ people, status, connecting = false }: { people: readonly LivePerson[]; status: LiveStatus | 'plain'; connecting?: boolean }) {
+  if (connecting) {
+    return (
+      <div className="live-people">
+        <span className="live-solo" title="Die geteilte Notiz wird verbunden.">Verbinden…</span>
+      </div>
+    )
+  }
   if (status === 'plain') return null
   const offline = status === 'offline'
   return (

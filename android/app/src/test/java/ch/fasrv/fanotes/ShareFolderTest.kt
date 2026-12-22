@@ -35,11 +35,15 @@ class ShareFolderTest {
         val uploads: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
 
         @Volatile var pages = false
+        @Volatile var refusing = false
+        @Volatile var beforeUpload: () -> Unit = {}
         @Volatile private var page: String? = null
 
         override fun exchange(request: ShareHttpRequest): ShareHttpResponse {
             if (request.method == "GET") return page?.takeIf { pages }?.let { ShareHttpResponse(200, it) } ?: ShareHttpResponse(503, "")
             if (request.method == "PUT") {
+                beforeUpload()
+                if (refusing) return ShareHttpResponse(503, "")
                 page = request.body
                 uploads += request.body
             }
@@ -233,6 +237,144 @@ class ShareFolderTest {
         later = 60_000
         assertEquals(0, sends("Bio/Eins.md"))
         settle { record.notUpdated }
+    }
+
+    @Test
+    fun onePrivateNoteWithOneOfTheDatesInTheFolderOfFiveNeverGoesOut() {
+        server.pages = true
+        sharedArchives("Eins", "Zwei", "Drei", "Vier", "Fuenf")
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        archive("Bio/Tagebuch.fanote", day(1), "PRIVATE\n")
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        later = 2 * 60 * 60_000
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        settle { record.notUpdated }
+    }
+
+    /** A folder of one or two notes: a single remembered date in another folder of the name is half of it at most. */
+    private fun aPrivateNoteWithTheOnlyDate(vararg names: String) {
+        server.pages = true
+        sharedArchives(*names)
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        archive("Bio/Tagebuch.fanote", day(1), "PRIVATE\n")
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        later = 2 * 60 * 60_000
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        settle { record.notUpdated && record.unrecognised }
+    }
+
+    @Test
+    fun onePrivateNoteWithTheDateOfTheOnlyNoteNeverGoesOut() = aPrivateNoteWithTheOnlyDate("Eins")
+
+    @Test
+    fun onePrivateNoteWithOneOfTheDatesInTheFolderOfTwoNeverGoesOut() = aPrivateNoteWithTheOnlyDate("Eins", "Zwei")
+
+    private fun answer(ask: ((ShareResume) -> Unit) -> Unit): ShareResume {
+        var result: ShareResume? = null
+        ask { result = it }
+        settle { result != null }
+        return result!!
+    }
+
+    private fun offered() = answer { service.offer(record.id, it) }
+
+    /** Asks and says yes; or what the asking said instead. */
+    private fun resumed(): ShareResume = offered().let { found ->
+        if (found is ShareResume.Ask) answer { service.resume(found.offer, it) } else found
+    }
+
+    private fun stored() = app.getSharedPreferences("fanotes-share", android.content.Context.MODE_PRIVATE).getString("directory", null)
+
+    private fun anotherFolderTakesTheName() {
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        file("Bio/Tagebuch.md").writeText("ein anderer Ordner\n")
+        assertEquals(0, sends("Bio/Tagebuch.md"))
+        settle { record.notUpdated }
+    }
+
+    @Test
+    fun theOwnersYesTakesTheFolderThatIsThereNow() {
+        server.pages = true
+        sharedFolder("Eins", "Zwei")
+        assertEquals(ShareResume.NotOffered, resumed())
+        anotherFolderTakesTheName()
+        settle { record.unrecognised }
+        assertEquals(1, server.uploads.size)
+        assertEquals(ShareResume.Sent, resumed())
+        assertEquals(2, server.uploads.size)
+        assertTrue("ein anderer Ordner" in server.uploads.last())
+        assertEquals(1, record.folder.held.size)
+        assertTrue(!record.unrecognised && !record.notUpdated)
+        assertEquals(1, sends("Bio/Tagebuch.md"))
+    }
+
+    @Test
+    fun aYesCountsOnlyForWhatWasShown() {
+        server.pages = true
+        sharedFolder("Eins", "Zwei")
+        anotherFolderTakesTheName()
+        settle { record.unrecognised }
+        val offer = (offered() as ShareResume.Ask).offer
+        assertEquals("Bio", offer.path)
+        assertEquals(1, offer.notes)
+        file("Bio/Privat.md").writeText("privat\n")
+        val again = answer { service.resume(offer, it) } as ShareResume.Ask
+        assertTrue(again.changed)
+        assertEquals(2, again.offer.notes)
+        assertEquals(1, server.uploads.size)
+        assertEquals(ShareResume.Sent, answer { service.resume(again.offer, it) })
+        assertEquals(2, server.uploads.size)
+    }
+
+    /** Until the upload went through, what is stored is what was there: a kill in between changes nothing. */
+    @Test
+    fun nothingIsForgottenBeforeTheUploadWentThrough() {
+        server.pages = true
+        sharedFolder("Eins", "Zwei")
+        anotherFolderTakesTheName()
+        settle { record.unrecognised }
+        val before = record
+        val written = stored()
+        var during: String? = null
+        server.beforeUpload = { during = stored() }
+        server.refusing = true
+        assertTrue(resumed() is ShareResume.Failed)
+        assertEquals(written, during)
+        assertEquals(before, record)
+        server.refusing = false
+        assertEquals(ShareResume.Sent, resumed())
+    }
+
+    @Test
+    fun theOwnersYesIsRefusedWhileTheFolderIsNotThereOrCannotBeRead() {
+        server.pages = true
+        sharedFolder("Eins", "Zwei")
+        anotherFolderTakesTheName()
+        settle { record.unrecognised }
+        val before = record
+        file("Bio/Kaputt.fanote").writeBytes(ByteArray(50_000) { 7 })
+        assertTrue((resumed() as ShareResume.Failed).message.orEmpty().contains("Kaputt.fanote"))
+        assertTrue(file("Bio").deleteRecursively())
+        assertEquals(ShareResume.NotThere, resumed())
+        assertEquals(before, record)
+        assertEquals(1, server.uploads.size)
+    }
+
+    @Test
+    fun aServerThatDoesNotAnswerIsNoReasonToAskTheOwner() {
+        sharedFolder("Eins", "Zwei")
+        // The upload fails.
+        server.refusing = true
+        file("Bio/Eins.md").writeText("neu\n")
+        service.noteSaved("Bio/Eins.md")
+        settle { record.notUpdated }
+        assertFalse(record.unrecognised)
+        // The page that would decide cannot be read.
+        server.refusing = false
+        anotherFolderTakesTheName()
+        Thread.sleep(300)
+        assertFalse(record.unrecognised)
+        assertEquals(ShareResume.NotOffered, resumed())
     }
 
     @Test
