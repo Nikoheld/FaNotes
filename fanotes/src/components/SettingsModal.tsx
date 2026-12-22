@@ -84,6 +84,7 @@ import { MarkdownDefaultSettings } from './MarkdownDefaultSettings'
 import { PersonalDictionarySection } from './PersonalDictionarySection'
 import { StatisticsPage } from './StatisticsPage'
 import { DiagnosticsCard } from './DiagnosticsCard'
+import { AuditAccessSection } from './AuditAccessSection'
 import { AuditSettingsSection } from './AuditSettingsSection'
 import { SyncConflictsPage } from './SyncConflictsPage'
 import { ShareSettingsPage, type ShareTarget } from './ShareSettingsPage'
@@ -209,6 +210,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Statistik', detail: 'Statistik', section: 'statistics', target: 'settings-stat-activity', keywords: 'statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync' },
   { label: 'Daten senden', detail: 'Absturzberichte, Fehler- und Leistungsdaten', section: 'senddata', target: 'settings-diagnostics', keywords: 'diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz' },
   { label: 'Protokoll auf diesem Gerät', detail: 'Daten senden', section: 'senddata', target: 'settings-audit-journal', keywords: 'protokoll führen gespeichertes log journal fehlersuche ereignisse löschen ordner lokal' },
+  { label: 'Prüfzugriff', detail: 'Daten senden', section: 'senddata', target: 'settings-audit-access', keywords: 'prüfzugriff audit ki programm agent claude fehlersuche nachsehen zugriff protokoll einschalten beenden mcp' },
   { label: 'Konto & Benutzername', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden abmelden registrieren account login benutzername username name profil e-mail geräte nur auf diesem gerät' },
   { label: 'Synchronisierung', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-status', keywords: 'sync synchronisieren jetzt cloud status notizen speicher belegt' },
   { label: 'Sync-Optionen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-options', keywords: 'sync synchronisieren automatisch anhänge bilder ordner ausgeschlossen nur auf diesem gerät versionsverlauf handschriftmodell' },
@@ -1619,6 +1621,7 @@ export function SettingsModal({
               <>
                 <DiagnosticsCard settings={settings} update={update} />
                 <AuditSettingsSection />
+                <AuditAccessSection />
               </>
             )}
 

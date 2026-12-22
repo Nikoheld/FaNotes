@@ -56,7 +56,7 @@ const popoutWebPreferences = (preload, devTools = false) => ({
  * `deps`: BrowserWindow, screen, stateFile (positions), preload, devTools(), pageUrl(), mainWindow(), vaultPath(),
  * busyClosing() (the main window is saving for a quit), frameOptions(), background(), zoomFactor(),
  * canPlaceWindows (false on Wayland, where a client knows no screen positions), prepare(win) (zoom lock, navigation and
- * link rules), writeFile(target, text), visibilityChanged().
+ * link rules), setTitle(win, title), writeFile(target, text), visibilityChanged().
  */
 function createNotePopouts(deps) {
   /** id → { id, win, path, state, onTop, expected } */
@@ -216,7 +216,7 @@ function createNotePopouts(deps) {
         savePlace(entry)
       }
       entry.state = state
-      if (alive(entry.win) && typeof state.title === 'string') entry.win.setTitle(state.title)
+      if (alive(entry.win) && typeof state.title === 'string') (deps.setTitle ?? ((win, title) => win.setTitle(title)))(entry.win, state.title)
       send(entry.win, CHANNELS.view, { state })
     }
     if (Array.isArray(update?.ids)) {

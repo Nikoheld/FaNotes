@@ -490,6 +490,7 @@ import { usePdfSidePages } from './components/usePdfSidePages'
 import { useNoteInsert } from './components/useNoteInsert'
 import { briefHintMs, isBriefHint } from './lib/briefHint'
 import { markNoteOpenOrigin } from './lib/sidebarCalm'
+import { windowTop } from './lib/windowTop'
 const HtmlFileView = lazy(() => import('./components/HtmlFileView').then((module) => ({ default: module.HtmlFileView })))
 const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
 const PdfNoteView = lazy(() => loadPdfNoteViewModule().then((module) => ({ default: module.PdfNoteView })))
@@ -708,7 +709,7 @@ function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, c
       onKeyDown={onMenuKeyDown}
       aria-label={`${uiText('Aktionen für', 'Actions for')} ${title}`}
       onPointerDown={(event) => event.stopPropagation()}
-      style={{ left: Math.min(Math.max(8, menu.x), window.innerWidth - 240), top: Math.min(Math.max(8, menu.y), window.innerHeight - 420) }}
+      style={{ left: Math.min(Math.max(8, menu.x), window.innerWidth - 240), top: Math.max(8 + windowTop(), Math.min(menu.y, window.innerHeight - 420)) }}
     >
       <div className="file-tree__menu-head"><span>{isPdfNotePath(menu.path) ? <File size={16} /> : <FileText size={16} />}</span><div><small>Tab</small><strong>{title}</strong></div></div>
       <button type="button" role="menuitem" disabled={inSplit} onClick={run(onOpenInSplit)}><Columns2 aria-hidden="true" size={15} /> Rechts öffnen</button>

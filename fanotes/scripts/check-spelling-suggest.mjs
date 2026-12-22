@@ -141,7 +141,7 @@ try {
   assert.match(saveBody, /savedContent: tab\.content === content \? content : visibleContent/u)
   const editor = readFileSync(new URL('../src/components/MarkdownEditor.tsx', import.meta.url), 'utf8')
   // Outside text goes through outsideUpdate (a minimal text diff mapped over what was typed), repaired on the way in.
-  assert.match(editor, /outsideUpdate\(view\.state, base, unsent, withOpenEnd\(view\.state, base, unsent, repairInkMarkers\(next\)\)\)/u, 'external content (repaired on the way in) is applied as the smallest change so the selection maps')
+  assert.match(editor, /outsideUpdate\(view\.state, base, unsent, withOpenEnd\(view\.state, base, unsent, embeddedRef\.current \? next : repairInkMarkers\(next\)\)\)/u, 'external content (repaired on the way in) is applied as the smallest change so the selection maps')
   assert.doesNotMatch(editor, /Math\.min\(anchor, nextLength\)/u, 'no more cursor clamping to the new document length')
   assert.match(editor, /spellingCorrections\(\{\s*autocorrectEnabled: \(\) => autocorrectEnabledRef\.current,\s*\}\)/u)
   assert.match(editor, /const autocorrectEnabled = settings\.spellcheck && settings\.autocorrect && !readOnly/u)
@@ -159,7 +159,7 @@ try {
   assert.match(engine, /limit: 4, maxDistance: 1 \}\)/u, 'typing-time autocorrect never runs the two-edit search (TypeScript engine)')
   assert.match(readFileSync(new URL('../src/lib/spellingWasmCore.ts', import.meta.url), 'utf8'), /sortedSuggestions\(typed, among, 1\)\.slice\(0, 4\)/u, 'typing-time autocorrect never runs the two-edit search (wasm engine)')
   assert.match(corrections, /closest\('\.cm-spelling-error, \.cm-autocorrected'\)/u, 'right-click on an underlined word opens the menu')
-  assert.match(corrections, /tooltips\(\{ parent: spellingTooltipParent\(\), position: 'fixed' \}\)/u, 'the suggestion menu is positioned outside the clipped note scroller')
+  assert.match(corrections, /tooltips\(\{\s*parent: spellingTooltipParent\(\),\s*position: 'fixed',/u, 'the suggestion menu is positioned outside the clipped note scroller')
   assert.match(corrections, /querySelector\('\.editor-stage'\)/u, 'the menu host stays inside the themed editor stage')
   assert.match(corrections, /openSpellingMenuAt\(view, pos, options, false\)/u, 'a click on the red word opens suggestions without taking focus')
   assert.match(editor, /spellcheck: 'false'/u, 'the browser spellcheck must not paint a second wave on the word')

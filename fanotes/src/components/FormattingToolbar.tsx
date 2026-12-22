@@ -38,6 +38,7 @@ import type { MarkdownFormatAction } from './MarkdownEditor'
 import { ToolbarMenu } from './ToolbarMenu'
 import { useToolbarSurface } from '../lib/toolbar/layout'
 import { defaultSurface } from '../lib/toolbar/profiles'
+import { windowTop } from '../lib/windowTop'
 
 type FormattingToolbarProps = {
   disabled?: boolean
@@ -181,7 +182,7 @@ function TableRow({ disabled, onPick }: { disabled: boolean; onPick: (rows: numb
     if (!rect || !row) return
     const width = 8 + GRID_MAX * 16
     const left = rect.right + 6 + width <= window.innerWidth ? rect.right + 6 : Math.max(4, rect.left - 6 - width)
-    setFlyout({ left, top: Math.max(4, Math.min(row.top, window.innerHeight - width - 40)) })
+    setFlyout({ left, top: Math.max(4 + windowTop(), Math.min(row.top, window.innerHeight - width - 40)) })
     setOver(true)
   }
   // A short delay lets the pointer cross the gap between the row and the flyout.
