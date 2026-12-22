@@ -55,6 +55,7 @@ val SETTINGS_SEARCH_ITEMS: List<SettingsSearchItem> = listOf(
     SettingsSearchItem("Seitenleisten-Breite", "Bedienung", "accessibility", "settings-comfort", "sidebar informationsleiste panel breite layout"),
     SettingsSearchItem("Statistik", "Statistik", "statistics", "settings-stat-activity", "statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync"),
     SettingsSearchItem("Diagnose & Verbesserung", "Statistik", "statistics", "settings-diagnostics", "diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz"),
+    SettingsSearchItem("Protokoll auf diesem Gerät", "Statistik", "statistics", "settings-audit-journal", "protokoll führen gespeichertes log journal fehlersuche ereignisse löschen lokal prüfbericht exportieren"),
 )
 
 /** Desktop `normalizeSearch`: accents fold away and ß becomes ss. */

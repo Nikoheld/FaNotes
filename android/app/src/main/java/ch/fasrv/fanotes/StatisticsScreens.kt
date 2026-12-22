@@ -147,6 +147,7 @@ internal fun StatisticsSection(model: FaNotesViewModel, viewportWidth: Int, anch
         }
         SyncStatsCard(model)
         DiagnosticsCard(model, anchorY)
+        DeviceJournalCard(model.journalGraph, Modifier.settingsAnchor("statistics", "settings-audit-journal", anchorY))
     }
 }
 
@@ -530,7 +531,7 @@ private fun DiagnosticsCard(model: FaNotesViewModel, anchorY: MutableMap<String,
 }
 
 @Composable
-private fun DiagnosticsButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+internal fun DiagnosticsButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .heightIn(min = 31.dp)

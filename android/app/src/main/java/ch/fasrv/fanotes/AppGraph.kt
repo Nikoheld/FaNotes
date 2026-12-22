@@ -46,6 +46,7 @@ open class FaNotesApplication : Application() {
         graph = AppGraph(this)
         graph.handwritingLearning.attach()
         graph.installDiagnosticsHook()
+        graph.deviceJournal.started(graph.savedTree() != null, graph.vaultPermissionLost)
         graph.reminders.ensureChannel()
         graph.reminders.onSystemChange()
         graph.scope.launch(Dispatchers.IO) {
@@ -54,6 +55,8 @@ open class FaNotesApplication : Application() {
             runCatching {
                 cacheDir.listFiles()?.filter { ch.fasrv.fanotes.desk.isStaleImportTemp(it.name, now - it.lastModified()) }?.forEach { it.deleteRecursively() }
             }
+            runCatching { File(cacheDir, AUDIT_REPORT_FOLDER).deleteRecursively() }
+            graph.deviceJournal.ends()
         }
         graph.scope.launch {
             // `.fanote` working copies: edits a killed process left unpacked go into their archives first (7.5), then
@@ -87,13 +90,17 @@ open class FaNotesApplication : Application() {
             override fun onActivityStarted(activity: android.app.Activity) {
                 // The app came to the front: re-arm the timer a background job may have paused, and sync now when the
                 // last cycle is old, so what other devices changed meanwhile shows up at once.
-                if (startedActivities.getAndIncrement() == 0) graph.engine.resumeAutomaticSync()
+                if (startedActivities.getAndIncrement() == 0) {
+                    graph.engine.resumeAutomaticSync()
+                    graph.deviceJournal.shown(true)
+                }
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
                 // One decrement per stop: true once, when the last screen stops.
                 val last = startedActivities.decrementAndGet() == 0
                 if (!last) return
+                graph.deviceJournal.shown(false)
                 // The app left the screen: open `.fanote` notes are packed (the process may be killed from here on).
                 graph.scope.launch(kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
                 // Left with a large upload not finished: it goes on in a WorkManager job.
@@ -123,6 +130,8 @@ class AppGraph(context: Context) {
     private val prefs = context.getSharedPreferences("fanotes", Context.MODE_PRIVATE)
     private val appContext = context.applicationContext
     private val secrets = VaultSecrets(context)
+    /** What happened in the app, on this tablet only (docs/AUDIT.md). */
+    val deviceJournal = DeviceJournal(context) { deskCache?.second?.filterKeys(DeviceJournal::secretKey)?.values.orEmpty() }
     val defaultRoot: File = File(context.filesDir, "vault").apply { mkdirs() }
 
     /** The vault's real files: what sync reads and writes. */
@@ -187,6 +196,7 @@ class AppGraph(context: Context) {
                 diagnostics.recordError(error)
                 diagnostics.flush()
             }
+            runCatching { deviceJournal.crashed(error) }
             previous?.uncaughtException(thread, error)
         }
     }
@@ -300,6 +310,7 @@ class AppGraph(context: Context) {
                 },
                 // Large files (PDFs, big archives) follow after the notes, streamed here and resumable, never in memory.
                 downloadDirectory = { File(appContext.cacheDir, "sync-downloads") },
+                onEvent = deviceJournal::sync,
             ),
         )
         engine.attach(host())
@@ -423,6 +434,7 @@ class AppGraph(context: Context) {
                 ch.fasrv.fanotes.sync.FanoteRolloutStatus.Stopped(error.javaClass.simpleName)
             }
             fanoteRolloutStatus.value = status
+            deviceJournal.converted(status)
             if (status is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran && status.report.converted > 0) {
                 docIndex.changed()
                 if (reminders.settings.value.enabled) reminders.requestReplan()
@@ -625,7 +637,7 @@ class AppGraph(context: Context) {
     fun automatic(): Boolean = prefs.getBoolean("sync-automatic", true)
 
     private val deskSealer = KeystoreDeskSealer()
-    private var deskCache: Pair<String, Map<String, String>>? = null
+    @Volatile private var deskCache: Pair<String, Map<String, String>>? = null
 
     /** The desk settings; the AI keys and the homework secret are opened from their keystore-sealed form (B-26). */
     fun readDesk(): Map<String, String> {
