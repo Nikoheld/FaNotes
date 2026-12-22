@@ -194,7 +194,7 @@ fun normalizeErrorMessage(message: String): String {
     return collapsed.trim(' ').take(300)
 }
 
-private fun classAndCode(error: Throwable): Pair<String, String> = when (error) {
+internal fun classAndCode(error: Throwable): Pair<String, String> = when (error) {
     is JsonParseException -> "SyntaxError" to "PARSE_ERROR"
     is SocketTimeoutException -> "NetworkError" to "TIMEOUT"
     is UnknownHostException -> "NetworkError" to "UNKNOWN_HOST"
