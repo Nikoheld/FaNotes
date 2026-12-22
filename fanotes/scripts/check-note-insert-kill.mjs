@@ -77,8 +77,11 @@ const prepare = async (base, kind, stored) => {
 /** Everything that syncs, by content; an archive by its entries. The history and an archive's own header are not the note. */
 /** Linked pictures are shared by their content and never deleted: a step taken back leaves them. */
 const notLinked = (files) => Object.fromEntries(Object.entries(files).filter(([name]) => !name.startsWith('.fanotes/assets/inserted/')))
-/** The files without the new sheet pictures, which may stay after a kill. */
-const withoutNew = (now, before) => Object.fromEntries(Object.entries(notLinked(now)).filter(([name]) => name in before || !name.startsWith('.fanotes/worksheets/')))
+/** The files without the whole new sheet pictures, which may stay after a kill. A half one stays in, and fails. */
+const withoutNew = (now, before) => {
+  const whole = (name) => { const sheet = /^\.fanotes\/worksheets\/[^/.]+\./u.exec(name)?.[0]; return Boolean(sheet) && Object.keys(now).filter((other) => other.startsWith(sheet)).length === 2 }
+  return Object.fromEntries(Object.entries(notLinked(now)).filter(([name]) => name in before || !whole(name)))
+}
 const contents = async (base, folder = 'vault') => {
   const found = {}
   const vault = path.join(base, folder)

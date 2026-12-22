@@ -1,12 +1,13 @@
 // "Insert a note" deletes no picture that another note may name. Only an insertion that fails before any file of the note
 // names its pictures takes them away, at once and by their own paths. After a kill in the middle, after an undo whose step
 // is dropped and after a later failure they stay (a picture nothing uses does no harm), and no save ever waits for them.
+// An undo takes the copy a `.fanote` holds of them out of the note, so that it is not shared with it.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { PNG, companion, createTestHost, encode, ink, worksheetJson, writeArchive } from './lib/note-insert-host.mjs'
+import { PNG, companion, createTestHost, encode, ink, store, worksheetJson, writeArchive } from './lib/note-insert-host.mjs'
 
 const require = createRequire(import.meta.url)
 const { createNoteInsert } = require('../electron/note-insert/host.cjs')
@@ -129,6 +130,24 @@ try {
     assert.equal(linked(base).length, 1)
   })
 
+  await check('a write of the text reports an error but went through: the pictures stay', async () => {
+    const base = vault()
+    const app = start(base)
+    const { atomicWrite } = app.host
+    app.host.atomicWrite = async (target, ...rest) => {
+      await atomicWrite(target, ...rest)
+      if (path.basename(target) !== 'Ziel.md') return
+      app.host.atomicWrite = atomicWrite
+      fs.writeFileSync(path.join(base, 'vault', 'Ziel (Konflikt).md'), text(base))
+      throw new Error('Input/output error')
+    }
+    await assert.rejects(insert(app))
+    app.stop()
+    assert.equal(text(base), TARGET)
+    assert.ok(text(base, 'Ziel (Konflikt).md').includes('fanotes-worksheet:'))
+    assert.equal(sheets(base).length, 2)
+  })
+
   await check('it fails before any file of the note names them: its sheet pictures go at once, the linked one stays', async () => {
     const { base, app } = failingAt('Ziel.md')
     await assert.rejects(insert(app))
@@ -148,6 +167,55 @@ try {
     app.stop()
     assert.deepEqual(sheets(base), [])
     assert.equal(filesIn(path.join(other, '.fanotes', 'worksheets')).length, 2)
+  })
+
+  /** `Ziel.fanote` with the insertion in it, packed: the archive holds a copy of the sheet picture. */
+  const packed = async () => {
+    const base = path.join(root, `run-${serial += 1}`)
+    fs.mkdirSync(path.join(base, 'vault'), { recursive: true })
+    await writeArchive(path.join(base, 'vault', 'Ziel.fanote'), 'markdown', { 'note.md': encode(TARGET), 'note.famd': encode(companion(TARGET, { ink: ink([[50, 50], [60, 480]]) })) })
+    const app = createTestHost({ vault: path.join(base, 'vault'), profile: path.join(base, 'profile'), inkInside: true })
+    const running = { ...app, inserts: createNoteInsert(app.host) }
+    const { stepId } = await insert(running)
+    const inside = async () => {
+      await app.archives.packAll({ reason: 'quit' })
+      return (await store.readFanoteFile(path.join(base, 'vault', 'Ziel.fanote'))).archive.names.filter((name) => name.startsWith('pictures/')).length
+    }
+    assert.equal(await inside(), 2)
+    return { base, app: running, stepId, inside }
+  }
+
+  await check('an undo in a .fanote takes the picture out of the note, a redo brings it back', async () => {
+    const { base, app, stepId, inside } = await packed()
+    const [data, record] = sheets(base).sort((a) => (a.endsWith('.json') ? 1 : -1))
+    const id = record.slice(0, -'.json'.length)
+    // Something marked on the picture since it was packed is in the copy only.
+    const copy = path.join((await app.host.worksheetsDirectoryFor(id)).worksheetsDirectory, record)
+    await app.host.atomicWrite(copy, JSON.stringify({ ...JSON.parse(fs.readFileSync(copy, 'utf8')), title: 'Markiert' }))
+    const there = async () => {
+      const { worksheetsDirectory } = await app.host.worksheetsDirectoryFor(id)
+      return JSON.parse(fs.readFileSync(path.join(worksheetsDirectory, record), 'utf8')).title === 'Markiert' && fs.existsSync(path.join(worksheetsDirectory, data))
+    }
+    await app.inserts.change(stepId, 'undo')
+    assert.equal(await inside(), 0)
+    assert.equal(sheets(base).length, 2)
+    await app.inserts.change(stepId, 'redo')
+    assert.ok(await there(), 'shown at once')
+    assert.equal(await inside(), 2)
+    // Also when nothing was packed between the two.
+    await app.inserts.change(stepId, 'undo')
+    await app.inserts.change(stepId, 'redo')
+    assert.ok(await there(), 'shown at once')
+    assert.equal(await inside(), 2)
+    app.archives.stop()
+  })
+
+  await check('the vault does not hold the whole picture: the undo leaves the copy in the .fanote', async () => {
+    const { base, app, stepId, inside } = await packed()
+    for (const name of sheets(base)) if (!name.endsWith('.json')) fs.rmSync(path.join(base, 'vault', '.fanotes', 'worksheets', name))
+    await app.inserts.change(stepId, 'undo')
+    assert.equal(await inside(), 2)
+    app.archives.stop()
   })
 
   console.log(failures.length ? `note insert shared pictures FAILED: ${failures.length}` : `note insert shared pictures ok: ${count} checks`)
