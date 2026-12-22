@@ -31,6 +31,10 @@ on:
       - 'fanotes/src/lib/readingMerge.ts'
       - 'fanotes/src/components/HandwritingTeach.tsx'
       - 'src/components/DrawingCanvas.tsx'
+      - 'fanotes/src/recognitionHost/**'
+      - 'fanotes/recognition.html'
+      - 'fanotes/scripts/check-tablet-recognition-browser.mjs'
+      - 'fanotes/scripts/lib/tablet-recognition-host.mjs'
       - 'fanotes/scripts/bench-recognition.mjs'
       - 'fanotes/scripts/lib/ink-recognition-runtime.mjs'
       - 'fanotes/scripts/lib/recognition-bench-pages.mjs'
@@ -71,7 +75,7 @@ jobs:
       - name: Recognition quality (CER, WER, search, segmentation)
         run: FANOTES_INK_EVAL_OUT="$RUNNER_TEMP/ink-eval.json" npm run eval:ink-recognition
       - name: Whole pages, also the ones nothing is tuned on
-        run: npm run bench:recognition -- --check
+        run: npm run bench:recognition -- --check --out "$RUNNER_TEMP/desktop-bench.json"
       - run: node --experimental-strip-types scripts/check-ink-recognition.mjs
       - name: The answer of the AI for one line is plain text and keeps corrected and taught words
         run: npm run check:ink-line-ai
@@ -81,6 +85,10 @@ jobs:
           if chrome="$(command -v google-chrome)"; then echo "FANOTES_CHROMIUM=$chrome" >> "$GITHUB_ENV"; else npx playwright-core install chromium; fi
       - name: Teach a line in GlyphenWerk and take it back
         run: npm run check:handwriting-teach-browser
+      - name: The tablet's recognition page, left-out words and taught words
+        run: npm run check:tablet-recognition
+      - name: The same pages as the tablet reads them, with the desktop's limits and text
+        run: npm run check:tablet-recognition -- --bench --desktop "$RUNNER_TEMP/desktop-bench.json"
       - name: One line goes to the AI only on a press, as one picture, and comes back as a suggestion
         run: npm run check:conversion-ai-browser
       - uses: actions/upload-artifact@v4
