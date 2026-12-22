@@ -8,7 +8,7 @@
  * same words next to the first one.
  */
 
-import { formatTranscriptLine, parseTranscriptLine } from './searchInkAnchor'
+import { formatTranscriptLine, isCorrectedLine, parseTranscriptLine } from './searchInkAnchor'
 
 /** Pages up to this many handwriting strokes are rebuilt as a whole. */
 export const TRANSCRIPT_REBUILD_LIMIT = 360
@@ -143,10 +143,35 @@ export const mergeTranscriptRun = (input: {
   return [...loose, ...positioned].slice(-TRANSCRIPT_LINE_LIMIT).map((item) => item.line).join('\n')
 }
 
+/** What a conversion of the whole page read. `whole` is false when it left out ink (crossed-out words, drawings). */
+export type ConversionReading = { text: string; whole: boolean }
+
+const wordsOf = (line: string) => parseTranscriptLine(line).text.toLocaleLowerCase('de-DE').match(/[\p{L}\p{N}]+/gu) ?? []
+
+/** Lines most of whose words `text` does not have. */
+const linesMissingIn = (lines: readonly string[], text: string) => {
+  const known = new Set(wordsOf(text.replace(/\s+/gu, ' ')))
+  return lines.filter((line) => {
+    const own = wordsOf(line)
+    return own.filter((word) => !known.has(word)).length * 2 > own.length
+  })
+}
+
 /**
- * The transcript after a converted text was inserted. A whole-page conversion read every line and replaces it. A
- * selection read only some strokes: the lines of the rest of the page stay, or search would lose them while their ink
- * is still on the page.
+ * The transcript after a converted text was inserted. A conversion of the whole page replaces it, except the lines the
+ * user corrected. Two things stay, since their ink is still on the page: lines the user took out of the text before
+ * inserting it, and stored lines the conversion left out. A selection read only some strokes: every stored line stays.
  */
-export const transcriptAfterConversion = (previous: string, converted: string, scope: 'page' | 'selection'): string =>
-  scope === 'selection' ? [previous, converted].filter(Boolean).join('\n') : converted
+export const transcriptAfterConversion = (previous: string, converted: string, scope: 'page' | 'selection', reading?: ConversionReading): string => {
+  const stored = previous.split('\n')
+  if (scope === 'selection') return (stored.includes(converted) ? [previous] : [previous, converted]).filter(Boolean).join('\n')
+  const all = `${reading?.text ?? ''} ${converted}`
+  const written = (text = '') => text.split('\n').map((line) => line.trim()).filter(Boolean)
+  const read = written(reading?.text)
+  return [
+    ...stored.filter((line) => isCorrectedLine(line) || (reading?.whole === false && linesMissingIn([line], all).length > 0)),
+    converted,
+    // As many lines as before: words were corrected, no line was taken out.
+    ...(read.length === written(converted).length ? [] : linesMissingIn(read, converted)),
+  ].filter(Boolean).join('\n')
+}

@@ -608,6 +608,9 @@ const IPC = Object.freeze({
   listDrawings: 'fanotes:list-drawings',
   readDrawing: 'fanotes:read-drawing',
   readFamdInk: 'fanotes:read-famd-ink',
+  hasInkReading: 'fanotes:has-ink-reading',
+  nextUnreadInk: 'fanotes:next-unread-ink',
+  saveInkReading: 'fanotes:save-ink-reading',
   readPdfSidePages: 'fanotes:read-pdf-side-pages',
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
   resolvePdfFrame: 'fanotes:resolve-pdf-frame',
@@ -1329,6 +1332,11 @@ function getInkOcr() {
     keepAliveMs: () => ocrKeepAliveMs(currentSettings.ocrModelKeepAliveSeconds),
   })
   return inkOcr
+}
+
+function otherWindowInUse(sender) {
+  const focused = BrowserWindow.getFocusedWindow()
+  return Boolean(focused) && focused.webContents !== sender
 }
 
 async function recognizeInkLine(request) {
@@ -4434,6 +4442,21 @@ async function ensurePdfOcrDirectory(root) {
 }
 
 const vaultSearchModule = lazyModule(() => require('./vault-search-index.cjs'))
+const inkReadingsModule = lazyModule(() => require('./ink-readings.cjs'))
+let inkReadingStore = null
+let backgroundInkReader = null
+/** This device's readings of handwritten pages for the search (see ink-readings.cjs): in the app's data folder, never in the vault. */
+const inkReadings = () => {
+  inkReadingStore ??= inkReadingsModule.createInkReadings({ directory: path.join(app.getPath('userData'), 'ink-readings') })
+  return inkReadingStore
+}
+/** Search text of a page's ink: this device's reading of exactly this ink, then what else the note's transcript says. */
+const inkSearchText = async (ink) => {
+  const stored = typeof ink?.searchTranscript === 'string' ? ink.searchTranscript.slice(0, 500_000) : ''
+  if (!Array.isArray(ink?.strokes) || !ink.strokes.length) return { transcript: stored, inkKey: null }
+  const { missing, key, text } = await inkReadings().read(ink.strokes).catch(() => ({ missing: null, text: null }))
+  return { transcript: inkReadingsModule.searchableTranscript(stored, text), inkKey: missing, readKey: key }
+}
 let vaultSearchIndex = null
 let vaultSearchIndexRoot = null
 
@@ -4461,6 +4484,7 @@ function getVaultSearchIndex(root) {
     companionPath: (relativePath) => (path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' ? null : companionNotePath(relativePath, '.famd')),
     titleOf: (file) => splitName(path.basename(file.absolutePath)).stem,
     readNote: (file) => readSearchableNote(file),
+    listReadings: () => inkReadings().keys(),
     listPdfSidecars: async () => {
       const byName = new Map()
       const directory = path.join(root, INTERNAL_VAULT_DIRECTORY, 'pdf-ocr')
@@ -4499,8 +4523,8 @@ function getVaultSearchIndex(root) {
         ])
         const document = validateDrawingJson(drawingJson)
         const metadata = drawingLibraryMetadata(document, id, dataInfo.mtime.toISOString())
-        const transcript = typeof document.searchTranscript === 'string' ? document.searchTranscript.slice(0, 500_000) : ''
-        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript }
+        const { transcript, inkKey, readKey } = await inkSearchText(document)
+        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript, inkKey, readKey, ink: document }
       } catch {
         // A malformed or half-written drawing must never break vault search.
         return null
@@ -4524,11 +4548,10 @@ async function readSearchableFanote(file) {
   }
   const text = (name) => (entries.has(name) ? stripBom(Buffer.from(entries.get(name)).toString('utf8')) : null)
   let content = ''
-  let inkTranscript = ''
   let ownerInk = null
   if (kind === 'story') {
     content = toLf(text(file.fanote.entry) ?? '')
-    return { content, inkTranscript, ownerIds: [] }
+    return { content, inkTranscript: '', ownerIds: [] }
   }
   const main = kind === 'markdown' ? text('note.md') : null
   const famd = text('note.famd')
@@ -4537,7 +4560,7 @@ async function readSearchableFanote(file) {
   else if (parsedFamd) content = toLf(parsedFamd.markdown || '')
   const ink = parsedFamd?.payload?.ink
   if (ink && typeof ink === 'object') ownerInk = ink
-  if (ink && typeof ink.searchTranscript === 'string') inkTranscript = ink.searchTranscript.slice(0, 500_000)
+  const { transcript: inkTranscript, inkKey, readKey } = await inkSearchText(ownerInk)
   const ownerIds = []
   const markerId = noteInkMarkerId(content)
   if (markerId) ownerIds.push(markerId)
@@ -4548,7 +4571,7 @@ async function readSearchableFanote(file) {
     const ocrText = await readPdfOcrTranscript(file.relativePath, { size: file.fanote.documentSize, mtimeMs: fanoteStore.stableDocumentMtime(file.fanote.documentSha256) })
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, ownerIds, textFields: searchableTextFields(parsedFamd?.payload) }
+  return { content, inkTranscript, inkKey, readKey, ownerIds, ink: ownerInk, textFields: searchableTextFields(parsedFamd?.payload) }
 }
 
 /** Text, handwriting transcript and drawing ids of one note or PDF note, as vault search reads them. */
@@ -4557,7 +4580,6 @@ async function readSearchableNote(file) {
   const relativePath = file.relativePath
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
   let content = ''
-  let inkTranscript = ''
   let ownerInk = null
   let textFields = []
   let partial = false
@@ -4568,9 +4590,6 @@ async function readSearchableNote(file) {
       content = toLf(parsed.markdown || stripFamdPayload(raw))
       ownerInk = parsed.payload?.ink ?? null
       textFields = searchableTextFields(parsed.payload)
-      if (typeof parsed.payload?.ink?.searchTranscript === 'string') {
-        inkTranscript = parsed.payload.ink.searchTranscript.slice(0, 500_000)
-      }
     } catch {
       return null
     }
@@ -4583,14 +4602,12 @@ async function readSearchableNote(file) {
       if (parsedCompanion) textFields = searchableTextFields(parsedCompanion.payload)
       const ink = parsedCompanion?.payload?.ink
       if (ink && typeof ink === 'object') ownerInk = ink
-      if (ink && typeof ink.searchTranscript === 'string') {
-        inkTranscript = ink.searchTranscript.slice(0, 500_000)
-      }
     } catch {
       // Busy or damaged: the text alone is searched, and the index keeps what it knew of the rest.
       partial = true
     }
   }
+  const { transcript: inkTranscript, inkKey, readKey } = await inkSearchText(ownerInk)
   // Drawings a note embeds, by marker and by its own ink id (the first note that names one owns it).
   const ownerIds = []
   const markerId = noteInkMarkerId(content)
@@ -4602,7 +4619,7 @@ async function readSearchableNote(file) {
     const ocrText = await readPdfOcrTranscript(relativePath, file.info)
     if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
   }
-  return { content, inkTranscript, ownerIds, textFields, ...(partial ? { partial } : {}) }
+  return { content, inkTranscript, inkKey, readKey, ownerIds, ink: ownerInk, textFields, ...(partial ? { partial } : {}) }
 }
 
 async function readPdfOcrTranscript(relativePath, info) {
@@ -7343,6 +7360,24 @@ function registerIpcHandlers() {
     })
   })
 
+  // The search's reading of a page, named by its ink. It stays on this device and changes no note.
+  handle(IPC.hasInkReading, async (_event, key) => inkReadings().has(key))
+  handle(IPC.saveInkReading, async (_event, key, text) => {
+    await inkReadings().save(key, text)
+    await vaultSearchIndex?.readingSaved(key)
+  })
+  // The next page of the vault whose handwriting this device has not read (see useBackgroundReading.ts). Null: none left.
+  handle(IPC.nextUnreadInk, async (event, failed) => {
+    await ensureBootstrap()
+    if (otherWindowInUse(event.sender)) return { wait: 5_000 }
+    // One window reads for all, or two would read the same page.
+    if (backgroundInkReader && backgroundInkReader !== event.sender && !backgroundInkReader.isDestroyed()) return { wait: 60_000 }
+    backgroundInkReader = event.sender
+    const skip = new Set(Array.isArray(failed) ? failed : [])
+    const index = getVaultSearchIndex(await assertCurrentVaultRoot())
+    return inkReadingsModule.nextUnreadPage(index, inkReadings(), (key) => skip.has(key))
+  })
+
   handle(IPC.readFamdInk, async (_event, relativePath) => {
     await ensureBootstrap()
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
@@ -8924,7 +8959,8 @@ function registerIpcHandlers() {
 
   handle(IPC.recognizeNativeHandwritingLine, async (_event, request) => recognizeNativeOcrLine(request))
 
-  handle(IPC.recognizeInkLine, async (_event, request) => recognizeInkLine(request))
+  // A reading for the search gives way to whatever the user does in another window (null).
+  handle(IPC.recognizeInkLine, async (event, request) => (request?.background === true && otherWindowInUse(event.sender) ? null : recognizeInkLine(request)))
   handle(IPC.recognizeIndexLine, async (_event, request) => getOcrIndexHost().recognize(request))
   handle(IPC.getOcrIndexInfo, async () => ({
     workers: getOcrIndexHost().workers(),

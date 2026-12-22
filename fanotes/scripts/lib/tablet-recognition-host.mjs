@@ -13,7 +13,7 @@ export const startTabletHost = async ({ port = 5371 } = {}) => {
   const chromiumPath = process.env.FANOTES_CHROMIUM ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
   const { chromium } = createRequire(import.meta.url)(process.env.FANOTES_PLAYWRIGHT ?? 'playwright-core')
   const model = startInkModel(root)
-  const stats = { runs: 0 }
+  const stats = { runs: 0, threads: [] }
   /** The app's private file with what was taught. */
   const file = { taught: '' }
   /** The start of the app, and the one in which the database first did not open (`TaughtDatabaseFailures`). */
@@ -23,6 +23,7 @@ export const startTabletHost = async ({ port = 5371 } = {}) => {
     for await (const chunk of request) chunks.push(chunk)
     const { image, width, height, threads } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
     stats.runs += 1
+    stats.threads.push(threads)
     const result = await model.recognize({ input: new Float32Array(new Uint8Array(Buffer.from(image, 'base64')).buffer), width, height, threads })
     const { buffer, byteOffset, byteLength } = result.probabilities
     return { ok: true, value: { logits: Buffer.from(buffer, byteOffset, byteLength).toString('base64'), dims: [...result.dims] } }
