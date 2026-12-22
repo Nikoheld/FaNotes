@@ -2,8 +2,10 @@
 // format is converted, a new one is typed and drawn in; both are closed, opened again, and opened after a restart and on
 // a device that has only the archives. Every drawing is in `X.fanote`, none beside it. Then the files an earlier version
 // left beside its archives: the app puts them in, and no version of a drawing is gone. Rename, move, delete and undo of
-// such a note take its handwriting along; its `.famd` alone never stands for the note.
+// such a note take its handwriting along; its `.famd` alone never stands for the note. Handwriting that is not certainly the
+// note's is neither shown nor written with it.
 // Electron under Xvfb, temp profile, synthetic vault. Needs `npx vite build` first. FANOTES_SHOTS=<folder> keeps pictures.
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -33,15 +35,32 @@ const filesOf = async (profile, folder = 'Kurs') => {
   return result
 }
 /**
- * How long a stroke may take into its archive. It is in the working copy at once (a crash keeps it), but the archive is
- * written after the preview of a note opened just before, and rendering one takes up to 30 s.
+ * How long a stroke may take into its archive: 1.6 to 2.5 s measured with the timings above. A preview of a note opened
+ * just before does not hold it up any more (it took 23 s with one), so this has to stay tight.
  */
-const PACKED = 60_000
+const PACKED = 15_000
 const packed = async (check, what) => {
   const began = Date.now()
   const files = await until(check, what, PACKED, 400).catch(() => null)
   console.log(`     ${what}: ${files ? 'in the archive' : 'not in the archive'} after ${((Date.now() - began) / 1000).toFixed(1)} s`)
   return files
+}
+/** A crash keeps only what is in the working copy. Measured 0.6 s. */
+const SAVED = 5_000
+const workingStrokes = (profile, text) => {
+  let found = null
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) if (entry.isDirectory()) walk(path.join(directory, entry.name))
+    const [note, ink] = ['note.md', 'note.famd'].map((name) => path.join(directory, name))
+    try { if (fs.readFileSync(note, 'utf8').includes(text)) found = strokesOf(fs.readFileSync(ink, 'utf8')) } catch { /* another folder, or no ink yet */ }
+  }
+  try { walk(path.join(profile.userData, 'fanote-work')) } catch { /* no working copy yet, or one that just closed */ }
+  return found
+}
+const inWorkingCopy = async (profile, text, strokes, what) => {
+  const began = Date.now()
+  const saved = await until(() => workingStrokes(profile, text) === strokes, what, SAVED, 100).then(() => true, () => false)
+  ok(`${what}: in the working copy within ${SAVED / 1000} s`, saved, `${((Date.now() - began) / 1000).toFixed(1)} s, strokes ${workingStrokes(profile, text)}`)
 }
 const onlyArchives = (files) => Object.keys(files).every((name) => name.endsWith('.fanote'))
 
@@ -119,6 +138,7 @@ try {
   await desk.open('Alt', 'Alter Text')
   ok('converted: the drawing is there', await desk.seesInk())
   await desk.draw(330)
+  await inWorkingCopy(profile, 'Alter Text', 2, 'converted, a new stroke')
   const alt = await packed(async () => { const files = await filesOf(profile); return files['Alt.fanote']?.strokes === 2 ? files : null }, 'the second stroke')
   ok('converted: a new stroke goes into the archive, nothing beside it', Boolean(alt) && onlyArchives(alt), JSON.stringify(alt ?? await filesOf(profile)))
 
@@ -128,6 +148,7 @@ try {
   ok('new: no drawing yet', await desk.seesInk(false))
   await desk.type('Neuer Text')
   await desk.draw(260)
+  await inWorkingCopy(profile, 'Neuer Text', 1, 'new, the first stroke')
   const neu = await packed(async () => { const files = await filesOf(profile); return files['Neu.fanote']?.strokes === 1 && files['Neu.fanote'].text.includes('Neuer Text') ? files : null }, 'text and ink')
   ok('new: text and drawing are in one archive, nothing beside it', Boolean(neu) && onlyArchives(neu), JSON.stringify(neu ?? await filesOf(profile)))
   await desk.open('Alt', 'Alter Text')
@@ -224,11 +245,20 @@ fs.writeFileSync(inVault('Kurs/Blatt.fanote'), (await store.core.writeFanote({
   entries: new Map([['document.pdf', makePdf()], ['note.famd', Buffer.from(companion('', [stroke('a', 0.2)], EARLY))], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
 })).bytes)
 fs.writeFileSync(inVault('Kurs/Blatt.md'), '# Blatt\n\nText\n')
+for (const name of ['Gelesen', 'Danach']) { fs.writeFileSync(inVault(`Kurs/${name}.md`), `# ${name}\n\nText ${name}\n`); age(inVault(`Kurs/${name}.md`)) }
 const fourth = session(waiting)
 try {
   await fourth.start()
   const call = (name, ...values) => fourth.page.evaluate(([method, args]) => window.fanotes[method](...args), [name, values])
   const inkOf = async (note) => { const ink = await call('readFamdInk', note).catch(() => null); return ink ? (typeof ink.drawingJson === 'string' ? JSON.parse(ink.drawingJson) : ink).strokes.length : 0 }
+  // Looked at, not edited: the save of the page statistics when the note is left does not write the text file again. With a
+  // new time each time, the importer took a note in the background for one somebody is at work on, and never got to it.
+  const written = fs.statSync(inVault('Kurs/Gelesen.md')).mtimeMs
+  await fourth.open('Gelesen', 'Text Gelesen')
+  await sleep(4_500)
+  await fourth.open('Danach', 'Text Danach')
+  const counted = await until(() => call('readNotePageStats', 'Kurs/Gelesen.md'), 'the page statistics', 10_000, 200).catch(() => null)
+  ok('a note that was only looked at: its statistics are saved and its file is not', Boolean(counted) && fs.statSync(inVault('Kurs/Gelesen.md')).mtimeMs === written, JSON.stringify({ statistics: Boolean(counted), age: Date.now() - fs.statSync(inVault('Kurs/Gelesen.md')).mtimeMs }))
   ok('loose: the app shows it with the note', await inkOf('Kurs/Lose.md') === 1)
   await call('renameEntry', 'Kurs/Lose.md', 'Anders')
   await call('moveEntry', 'Kurs/Anders.md', 'Ziel')
@@ -243,6 +273,78 @@ try {
   ok('rename and delete of a text of the same name leave it there', await inkOf('Kurs/Blatt.pdf') === 1 && !fs.existsSync(inVault('Kurs/Text zum Blatt.famd')), fs.readdirSync(inVault('Kurs')).join())
   await fourth.quit()
 } catch (error) { await stopped('loose', fourth, error) } finally { await fourth.stop(); waiting.dispose() }
+
+// 5: loose handwriting the importer calls unclear is not the typed note's: the app does not show it there and, above all, no save of
+// the app writes the note's text into it (the page statistics alone would, and the next import would take it for this note's).
+const unsure = createProfile('fanotes-typed-ink-e-', { experimentalFanoteFormat: true })
+const unsureFile = (name) => path.join(unsure.vault, ...name.split('/'))
+fs.mkdirSync(unsureFile('Kurs'))
+const place = (name, data) => { fs.writeFileSync(unsureFile(name), data); age(unsureFile(name)) }
+const pdfArchive = async (title) => (await store.core.writeFanote({
+  kind: 'pdf', title, created: '2026-12-03T08:00:00.000Z', modified: '2026-12-03T08:00:00.000Z', generator: store.generatorFor('2026.12.1'),
+  entries: new Map([['document.pdf', makePdf()], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+})).bytes
+const FOREIGN = { 'Kurs/Zettel.famd': companion('', [stroke('fremd', 0.2)], EARLY), 'Kurs/Allein.famd': famd.serializeFamd('', { ...famd.parseFamd(companion('', [stroke('fremd', 0.2)], EARLY)).payload, pdfFrame: 2 }, 'v2') }
+// Beside the archives of a text and of a PDF, no sign whose it is; and on a PDF that is not here.
+place('Kurs/Zettel.fanote', await archive('Zettel', '# Zettel\n\nText Zettel\n', null))
+place('Kurs/Zettel (PDF).fanote', await pdfArchive('Zettel'))
+place('Kurs/Allein.fanote', await archive('Allein', '# Allein\n\nText Allein\n', null))
+place('Kurs/Dritte.fanote', await archive('Dritte', '# Dritte\n\nText Dritte\n', null))
+for (const [name, text] of Object.entries(FOREIGN)) place(name, text)
+const untouched = () => Object.entries(FOREIGN).filter(([name, text]) => !fs.existsSync(unsureFile(name)) || fs.readFileSync(unsureFile(name), 'utf8') !== text).map(([name]) => name).join()
+const fifth = session(unsure)
+try {
+  await fifth.start()
+  const call = (name, ...values) => fifth.page.evaluate(([method, args]) => window.fanotes[method](...args), [name, values])
+  // "Zettel (PDF)" is in the list as well.
+  const exactly = (name) => new RegExp(`^\\s*${name}\\s*$`, 'u')
+  for (const name of ['Zettel', 'Allein']) {
+    await fifth.open(exactly(name), `Text ${name}`)
+    ok(`unclear, ${name}: the app does not show it with the text`, await fifth.seesInk(false) && await call('readFamdInk', `Kurs/${name}.md`) === null && await call('readNoteCompanion', `Kurs/${name}.md`).then((all) => !all?.ink))
+    // Reading only. Leaving the note saves its page statistics.
+    await sleep(4_500)
+    await fifth.open('Dritte', 'Text Dritte')
+    await sleep(1_500)
+    const stats = await call('readNotePageStats', `Kurs/${name}.md`)
+    ok(`unclear, ${name}: the page statistics are kept, not in the file`, Boolean(stats) && untouched() === '', JSON.stringify({ stats: Boolean(stats), changed: untouched() }))
+    await fifth.open(exactly(name), `Text ${name}`)
+    await fifth.type(' getippt')
+    await fifth.draw(260)
+    const own = await packed(async () => { const now = (await filesOf(unsure))[`${name}.fanote`]; return now?.strokes === 1 && now.text.includes('getippt') ? now : null }, `${name}: text and a stroke`)
+    ok(`unclear, ${name}: what is typed and drawn goes into the note's archive, not into the file`, Boolean(own) && untouched() === '', JSON.stringify({ own, changed: untouched() }))
+    await call('mergeNoteTextFields', `Kurs/${name}.md`, { upserts: [], deletes: [] })
+    await call('writeNoteLinks', `Kurs/${name}.md`, [])
+    ok(`unclear, ${name}: nor do text boxes and links`, untouched() === '', untouched())
+  }
+  await fifth.quit()
+  // The next start imports again: still nobody's.
+  await fifth.start()
+  await fifth.open(exactly('Zettel'), 'getippt')
+  ok('unclear: the note has its own stroke after a restart', await fifth.seesInk() && (await call('readFamdInk', 'Kurs/Zettel.md'))?.drawingJson.includes('fremd') === false)
+  await sleep(20_000)
+  const files = await filesOf(unsure)
+  ok('unclear: it stays where it is after the next import, and becomes neither note\'s', untouched() === '' && files['Zettel.fanote']?.strokes === 1 && files['Allein.fanote']?.strokes === 1 && files['Zettel (PDF).fanote']?.strokes === null && Object.keys(files).length === 6, JSON.stringify(files))
+  await fifth.page.locator('button[aria-label="Einstellungen öffnen"]').first().click()
+  await fifth.page.locator('.settings-nav button', { hasText: 'Experimentell' }).first().click()
+  const list = fifth.page.locator('.fanote-format-devices', { hasText: 'Es ist unklar' }).first()
+  const named = await list.innerText({ timeout: 15_000 }).catch(() => '')
+  ok('unclear: Settings names both files', /Zettel\.famd/u.test(named) && /Allein\.famd/u.test(named), named)
+  await fifth.shot('unclear-settings')
+  await fifth.page.keyboard.press('Escape')
+  // Rename, move and delete of the note leave it there.
+  await call('renameEntry', 'Kurs/Allein.md', 'Umbenannt')
+  await call('trashEntry', 'Kurs/Umbenannt.md')
+  ok('unclear: rename and delete of the note leave it where it is', untouched() === '' && !fs.existsSync(unsureFile('Kurs/Umbenannt.famd')), fs.readdirSync(unsureFile('Kurs')).join())
+  // A save of the statistics that carries text after all (it was refused once, and took in what was typed since) is an
+  // edit: the importer leaves the note alone for as long as after any other.
+  place('Kurs/Nebenher.md', '# Nebenher\n\nText Nebenher\n')
+  await call('writeFile', 'Kurs/Nebenher.md', '# Nebenher\n\nText Nebenher, und getippt\n', { statisticsOnly: true })
+  await sleep(3_000)
+  let answer = null
+  const pass = await until(async () => { answer = await fifth.page.evaluate((options) => window.fanotes.fanoteImport.run(options), { vault: crypto.createHash('sha256').update(fs.realpathSync(unsure.vault)).digest('hex').slice(0, 32), exclude: [] }); return answer.left ? answer : null }, 'an import run', 8_000, 300).catch(() => answer)
+  ok('text saved along with the statistics counts as typed', pass.left?.some((entry) => entry.path === 'Kurs/Nebenher.md' && entry.reason === 'busy') && fs.existsSync(unsureFile('Kurs/Nebenher.md')), JSON.stringify(pass))
+  await fifth.quit()
+} catch (error) { await stopped('unclear', fifth, error) } finally { await fifth.stop(); unsure.dispose() }
 
 console.log(`handwriting of typed notes in the app: ${failed() ? `${failed()} failed` : 'ok'}`)
 process.exit(failed() ? 1 : 0)
