@@ -174,9 +174,12 @@ try {
   ok('friend sees the owner edit', await until(async () => /von Anna/u.test(await editorText(pageF)), 'friend sees edit', 90_000).then(() => true, () => false), (await editorText(pageF)).slice(0, 120))
   await shoot(pageF, 'friend-after-owner-edit.png')
   // ---- the owner opens the note again and types at once, while it is still being joined ----
+  // The files of both sides settle before and after the note is left: left right after an edit and joined again on a slow
+  // connection, the share's file sync can make a conflict copy, with or without typing. That is not what this step is about.
+  await sleep(10_000)
   await rowFor(pageO, 'Plain').click()
   await until(async () => /nur Text/u.test(await editorText(pageO)) && !(await locked(pageO)), 'another note is open', 30_000)
-  await sleep(1000)
+  await sleep(8000)
   frontO.setLiveDelay(3000)
   await rowFor(pageO, 'Vektoren').click()
   await until(async () => /Skalarprodukt/u.test(await editorText(pageO)) && await locked(pageO), 'locked during the join', 20_000, 50)
