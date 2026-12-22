@@ -480,6 +480,29 @@ class ViewModelStartupTest {
         settle("autosaved in the foreground") { file("A.md").readText().contains("foreground edit") }
     }
 
+    /** The on-screen keyboard sends the activity no event: the changed text itself makes the background reading give way. */
+    @Test
+    fun typingInANoteStopsTheReadingInTheBackground() {
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        graph.quiet.shown(true)
+        advance(100)
+        val reading = java.util.concurrent.atomic.AtomicBoolean()
+        val stopped = java.util.concurrent.atomic.AtomicBoolean()
+        val job = model.viewModelScope.launch(Dispatchers.Default) {
+            graph.quiet.whileQuiet(0) {
+                reading.set(true)
+                try { kotlinx.coroutines.awaitCancellation() } finally { stopped.set(true) }
+            }
+        }
+        settle("a page is being read") { reading.get() }
+        assertFalse(stopped.get())
+        model.updateMarkdown("# A\n\nH")
+        settle("the reading gives way") { stopped.get() }
+        job.cancel()
+    }
+
     @Test
     fun anInkOnlyEditSurvivesResolvingAConflictOfTheOpenNote() {
         write("A.md", "# A\n")

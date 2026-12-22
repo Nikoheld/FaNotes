@@ -23,6 +23,7 @@ class OnnxInkModel(private val modelFile: () -> File?) {
     }
     private var session: OrtSession? = null
     private var sessionPath: String? = null
+    private var sessionThreads = 0
     private var idle: ScheduledFuture<*>? = null
 
     class Output(val logits: FloatArray, val dims: LongArray)
@@ -55,7 +56,8 @@ class OnnxInkModel(private val modelFile: () -> File?) {
 
     private fun open(threads: Int): OrtSession {
         val file = modelFile() ?: throw IllegalStateException("Das Handschriftmodell ist auf diesem Gerät nicht installiert.")
-        session?.let { if (sessionPath == file.path) return it }
+        // A reading in the background uses one thread, a conversion more: each gets the session it asks for.
+        session?.let { if (sessionPath == file.path && sessionThreads == threads) return it }
         close()
         val options = OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
@@ -71,6 +73,7 @@ class OnnxInkModel(private val modelFile: () -> File?) {
         val created = environment.createSession(file.path, options)
         session = created
         sessionPath = file.path
+        sessionThreads = threads
         return created
     }
 

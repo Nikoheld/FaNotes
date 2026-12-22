@@ -15,6 +15,7 @@ import ch.fasrv.fanotes.recognition.MathCheckResult
 import ch.fasrv.fanotes.recognition.MathReading
 import ch.fasrv.fanotes.recognition.MathSolverResult
 import ch.fasrv.fanotes.recognition.MathStepReading
+import ch.fasrv.fanotes.recognition.PageReading
 import ch.fasrv.fanotes.recognition.RecognitionPage
 import ch.fasrv.fanotes.recognition.RecognitionPreference
 import ch.fasrv.fanotes.recognition.TranscriptEntry
@@ -45,6 +46,7 @@ internal class FakeReader(var answer: ConversionResult) : InkRecognitionEngine, 
         return answer
     }
     override suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry> = emptyList()
+    override suspend fun readPage(page: RecognitionPage, formulas: Boolean): PageReading = error("unused")
     override suspend fun readMath(page: RecognitionPage): MathReading = error("unused")
     override suspend fun solve(input: String, action: String, variable: String?): MathSolverResult = error("unused")
     override suspend fun checkSteps(page: RecognitionPage): MathCheckOutcome = error("unused")
@@ -144,6 +146,27 @@ class ConversionTabletTest {
         model.undo()
         assertEquals(3, model.session.document.strokes.size)
         assertEquals("# A", model.markdown.value)
+    }
+
+    /** The ink is still on the page: what the conversion left out stays in the text the search of other devices uses. */
+    @Test
+    fun whatAPageConversionLeftOutStaysFindable() {
+        val model = withInk(text("Hallo"), stroke(0.1), stroke(0.3))
+        model.session.setSearchTranscript("0.2000\tHallo gestrichen")
+        fun transcriptAfter(answer: ConversionResult): String {
+            reader.answer = answer
+            convert(model)
+            insert(model, replace = false)
+            val after = model.session.document.extras.string("searchTranscript").orEmpty()
+            model.undo()
+            assertEquals("0.2000\tHallo gestrichen", model.session.document.extras.string("searchTranscript"))
+            return after
+        }
+        val left = transcriptAfter(text("Hallo", words = 1))
+        assertTrue(left, "gestrichen" in left && left.lines().size == 2)
+        assertTrue("gestrichen" in transcriptAfter(text("Hallo", drawing = setOf(1))))
+        val all = transcriptAfter(text("Hallo"))
+        assertTrue(all, "Hallo" in all && "gestrichen" !in all)
     }
 
     @Test

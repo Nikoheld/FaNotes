@@ -122,6 +122,9 @@ private const val FILE_STATUS_STEP_MS = 100L
 private const val DAMAGED_NOTE_MESSAGE = "Die Notiz ist beschädigt oder unvollständig und wird nicht hochgeladen."
 private const val MAX_LOG = 120
 
+/** A round without changes is only told ([SyncEngineOptions.onEvent]) when it took this long. */
+private const val SLOW_ROUND_MS = 5_000L
+
 enum class SyncStatus { UNAVAILABLE, SIGNED_OUT, IDLE, SYNCING, OFFLINE, ERROR, PAUSED }
 
 data class SyncProgress(
@@ -149,6 +152,12 @@ fun syncLogTone(level: String) = when (level) {
     "warn", "warning" -> "warning"
     else -> "soft"
 }
+
+/**
+ * What the engine did, in fixed words, for a journal on the device ([SyncEngineOptions.onEvent]). Never one of the sentences of
+ * [SyncLogEntry]: they hold names. [path] is there to become a pseudonym and is never to be written as it is.
+ */
+data class SyncEvent(val level: String, val word: String, val path: String? = null, val code: String? = null, val ms: Long? = null, val numbers: Map<String, Int> = emptyMap())
 data class SyncAccount(val email: String, val accountId: String, val deviceId: String)
 data class SyncScanEntry(val path: String, val size: Long, val mtimeMs: Long)
 
@@ -407,6 +416,8 @@ class SyncEngineOptions(
     val skipRetryBackoffMs: List<Long> = SKIP_RETRY_BACKOFF_MS,
     /** See [LARGE_WAITING_LIMIT]; tests lower it. */
     val largeWaitingLimit: Int = LARGE_WAITING_LIMIT,
+    /** For a journal on this device. Null: nothing is made for it. Called on the engine's thread, so it must return at once. */
+    val onEvent: ((SyncEvent) -> Unit)? = null,
 )
 
 private data class LocalBase(
@@ -567,7 +578,7 @@ class SyncEngine(
             return
         }
         adoptSecrets(secrets)
-        log("info", "Signed in as ${secrets.email}.")
+        log("info", "Signed in as ${secrets.email}.", "session-kept")
         // Not paused any more: the app came to the front while the session was loading, when [resumeAutomaticSync] had no
         // session to sync with yet.
         if (syncNow || !autoPaused) schedule(0)
@@ -972,7 +983,7 @@ class SyncEngine(
         } finally {
             secret.fill(0)
         }
-        log("info", "Signed in as $label.")
+        log("info", "Signed in as $label.", "signed-in")
         if (shouldUpgradeKdf(kdf.iterations)) upgradeKdf(password, listOf(normalized, result.username, result.email))
     }
 
@@ -1030,7 +1041,7 @@ class SyncEngine(
         val kdf = api.prelogin(who)
         val remembered = readKdfMemory().accounts[who.trim().lowercase()] ?: 0
         if (isKdfDowngrade(kdf, remembered)) {
-            log("warn", "The server offered weaker key parameters than this account has used; sign-in was cancelled.")
+            log("warn", "The server offered weaker key parameters than this account has used; sign-in was cancelled.", "weaker-keys")
             throw IllegalArgumentException(KDF_DOWNGRADE_MESSAGE)
         }
         if (!isValidKdf(kdf)) throw IllegalArgumentException("The server sent unsupported key parameters.")
@@ -1116,7 +1127,7 @@ class SyncEngine(
             leaving = false
             if (session != null) schedule(options.autoIntervalMs)
         }
-        log("info", "Signed out. Notes stay on this device.")
+        log("info", "Signed out. Notes stay on this device.", "signed-out")
     }
 
     suspend fun refreshAccount() = onEngine {
@@ -1356,6 +1367,7 @@ class SyncEngine(
     }
 
     private suspend fun runCycleBody(reason: String, manual: Boolean) {
+        val began = options.now()
         try {
             refreshLimits()
             // A swap it cannot settle stays an unfinished write ([SyncHost.unfinishedWrite]): left alone, not deleted.
@@ -1388,6 +1400,10 @@ class SyncEngine(
             if (reason != "timer" || pushed.uploads > 0 || pushed.deletes > 0 || conflicts > 0) {
                 log("info", "Sync finished (${pushed.uploads} uploaded, ${pushed.deletes} deleted${if (conflicts > 0) ", $conflicts conflict(s)" else ""}).")
             }
+            val took = options.now() - began
+            val moved = pushed.uploads > 0 || pushed.deletes > 0 || conflicts > 0
+            // A round of the timer that found nothing and was quick is no news.
+            if (moved || reason != "timer" || took >= SLOW_ROUND_MS) tell { SyncEvent("info", "round", ms = took, numbers = mapOf("uploads" to pushed.uploads, "deletes" to pushed.deletes, "conflicts" to conflicts)) }
             schedule(options.autoIntervalMs)
             // Large files follow in the background: the notes are in and the status says so already. Parts of files
             // that no longer wait (settled by this cycle, superseded) go first.
@@ -1436,7 +1452,7 @@ class SyncEngine(
             // The state of the finished files is retried by the next cycle's scan.
         }
         publish(state.value.copy(status = if (session != null) SyncStatus.IDLE else state.value.status, progress = null, error = null, pendingLocal = 0))
-        log("info", "Sync stopped.")
+        log("info", "Sync stopped.", "stopped")
         if (!leaving) schedule(options.autoIntervalMs)
     }
 
@@ -1454,7 +1470,7 @@ class SyncEngine(
             failingSince = 0L
             diagnostic("sync cycle failed trigger=${safeLogToken(reason)} status=426 rejected=${api.reason?.let(::safeLogToken) ?: "none"}")
             publish(state.value.copy(status = SyncStatus.ERROR, error = SYNC_UPGRADE_REQUIRED_MESSAGE, progress = null))
-            log("error", SYNC_UPGRADE_REQUIRED_MESSAGE)
+            log("error", SYNC_UPGRADE_REQUIRED_MESSAGE, "upgrade-required", code = "426")
             schedule(AUTO_INTERVAL_MS)
             return
         }
@@ -1475,6 +1491,7 @@ class SyncEngine(
                 "rejected=${api?.reason?.let(::safeLogToken) ?: "none"} failures=$failureStreak transient=${if (transient) 1 else 0} shown=${if (shown) 1 else 0}",
         )
         val message = error.message ?: "Sync failed."
+        tell { SyncEvent(if (transient) "warn" else "error", if (offline) "offline" else "failed", code = api?.let { "http-${it.status}" } ?: safeLogToken(error.javaClass.simpleName), numbers = mapOf("failures" to failureStreak)) }
         if (shown || offline) {
             publish(state.value.copy(status = if (offline) SyncStatus.OFFLINE else SyncStatus.ERROR, error = message, progress = null))
             log(if (offline) "warn" else "error", message)
@@ -1522,6 +1539,7 @@ class SyncEngine(
         // Do not serialize state here. A transient spike retries on its own;
         // opening the app again and a manual sync both clear the hold.
         val pause = memoryStrikes >= 3 || !options.automatic()
+        tell { SyncEvent("error", if (pause) "paused-memory" else "memory", numbers = mapOf("strikes" to memoryStrikes)) }
         if (!pause) {
             memoryCooling = true
             memoryPaused = false
@@ -1563,7 +1581,7 @@ class SyncEngine(
             more = page.more
             if (!more) break
         }
-        if (more) log("warn", "Sync pull stopped after $pages pages; more changes remain.")
+        if (more) log("warn", "Sync pull stopped after $pages pages; more changes remain.", "more-pages", numbers = mapOf("pages" to pages))
         val listed = pending.size
         val seen = pending.map { it.id }.toMutableSet()
         // A manual sync tries every file that failed now, also the large ones waiting in the background.
@@ -1719,7 +1737,7 @@ class SyncEngine(
         diagnostic("sync applyRemote skipped reason=${error.why} deepCopyDepth=0")
         if (table.skipped.none { it.id == entry.id && it.revision == entry.revision }) {
             val subject = error.path?.let { "“$it”" } ?: "A note"
-            log("warn", "$subject could not be taken from the server (${error.label}). It is tried again later.")
+            log("warn", "$subject could not be taken from the server (${error.label}). It is tried again later.", "not-downloaded", error.path, error.why)
         }
         ApplyResult("skipped", error.path)
     } catch (_: OutOfMemoryError) {
@@ -1788,7 +1806,7 @@ class SyncEngine(
             // Edited here after another device deleted it: keep ours and re-upload over the tombstone.
             // The stored identity goes too, or the push would take the file for unchanged and it would stay on this device only.
             table.files[knownPath] = base.copy(revision = entry.revision, sha256 = "", contentSha256 = "")
-            log("info", "“$knownPath” was deleted elsewhere but changed here. The local copy stays.")
+            log("info", "“$knownPath” was deleted elsewhere but changed here. The local copy stays.", "deleted-elsewhere-kept", knownPath)
             return ApplyResult("noop", knownPath)
         }
         if (entry.meta.isNullOrEmpty() || entry.sha256.isNullOrEmpty()) return ApplyResult("skipped", null)
@@ -1905,7 +1923,7 @@ class SyncEngine(
                 } else null
                 if (mergedHomework != null) {
                     // Task-by-task merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
-                    log("info", "“$path” was merged task by task.")
+                    log("info", "“$path” was merged task by task.", "merged", path)
                     // A save made while the remote copy downloaded is newer than the snapshot this merge was built from.
                     if (pathBusy(path) || changedSince(path, local!!.bytes, currentHost)) return ApplyResult("deferred", path)
                     currentHost.writeIfUnchanged(path, mergedHomework, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
@@ -1933,7 +1951,7 @@ class SyncEngine(
                             }
                             table.files[path] = remoteBase
                             idIndex[entry.id] = path
-                            log("info", if (outcome.conflicts > 0) "“$path” was merged paragraph by paragraph; ${outcome.conflicts} paragraph(s) changed on both devices are kept twice." else "“$path” was merged paragraph by paragraph.")
+                            log("info", if (outcome.conflicts > 0) "“$path” was merged paragraph by paragraph; ${outcome.conflicts} paragraph(s) changed on both devices are kept twice." else "“$path” was merged paragraph by paragraph.", "merged", path, numbers = mapOf("doubled" to outcome.conflicts))
                             return ApplyResult("written", path)
                         }
                         outcome is StoryMergeOutcome.KeepLocal || (outcome is StoryMergeOutcome.Pick && outcome.keepLocal) -> {
@@ -1946,7 +1964,7 @@ class SyncEngine(
                                 val conflict = SyncConflict(path, copyPath, isoNow(at.toEpochMilli()))
                                 table.conflicts.add(conflict)
                                 if (table.conflicts.size > 50) table.conflicts.removeAt(0)
-                                log("warn", "Conflict in “$path”. The newer copy on this device stays; the other one is now “$copyPath”.")
+                                log("warn", "Conflict in “$path”. The newer copy on this device stays; the other one is now “$copyPath”.", "conflict", path)
                                 options.onConflict(conflict)
                                 publish(state.value.copy(conflicts = table.conflicts.toList()))
                                 kept = "conflict"
@@ -2007,7 +2025,7 @@ class SyncEngine(
                         table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                         keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
                         idIndex[entry.id] = path
-                        log("info", "“$path” was changed on both devices; the changes were merged.")
+                        log("info", "“$path” was changed on both devices; the changes were merged.", "merged", path)
                         return ApplyResult("written", path)
                     }
                     // Everything this device had is in the server's version already.
@@ -2040,7 +2058,7 @@ class SyncEngine(
                 conflictToRecord?.let { conflict ->
                     table.conflicts.add(conflict)
                     if (table.conflicts.size > 50) table.conflicts.removeAt(0)
-                    log("warn", "Conflict in “$path”. The local copy is now “${conflict.copyPath}”.")
+                    log("warn", "Conflict in “$path”. The local copy is now “${conflict.copyPath}”.", "conflict", path)
                     options.onConflict(conflict)
                     publish(state.value.copy(conflicts = table.conflicts.toList()))
                 }
@@ -2088,7 +2106,7 @@ class SyncEngine(
         // The tracked file (else the first in sort order) syncs; the other stays here, is listed and is never touched.
         val twins = findUnicodeTwins(entries.map { it.path }, table)
         for ((twin, winner) in twins) {
-            if (unicodeTwins[twin] != winner) log("warn", "“$twin”: ${unicodeTwinReason(winner)}")
+            if (unicodeTwins[twin] != winner) log("warn", "“$twin”: ${unicodeTwinReason(winner)}", "name-twin", twin)
         }
         unicodeTwins = twins
         entries = entries.filter { it.path !in twins }
@@ -2108,7 +2126,7 @@ class SyncEngine(
             for (entry in tooLargeForOneRequest) refusedTooLarge[entry.path] = entry.size to entry.mtimeMs
             if (tooLargeForOneRequest.isNotEmpty()) {
                 diagnostic("sync upload refused reason=single-request count=${tooLargeForOneRequest.size}")
-                log("error", syncFilesTooLargeMessage(tooLargeForOneRequest.map { it.path }))
+                log("error", syncFilesTooLargeMessage(tooLargeForOneRequest.map { it.path }), "too-large", numbers = mapOf("files" to tooLargeForOneRequest.size))
             }
         }
         // A file whose server version waits for its background download is not sent meanwhile: the download first
@@ -2192,7 +2210,7 @@ class SyncEngine(
                 if (cycleWide(error)) throw error
                 diagnostic("sync upload refused status=${error.status} rejected=${error.reason?.let(::safeLogToken) ?: "none"}")
                 uploadProblem(entry, FileSyncProblem.REFUSED, error.message ?: "Der Server hat die Datei abgelehnt.")
-                log("error", "“${entry.path}” was not uploaded: ${error.message}")
+                log("error", "“${entry.path}” was not uploaded: ${error.message}", "refused", entry.path, "http-${error.status}")
             } finally {
                 uploadingNow.remove(entry.path)
                 fileStatusMoved()
@@ -2210,7 +2228,7 @@ class SyncEngine(
                 }
             } catch (error: SyncApiError) {
                 if (cycleWide(error)) throw error
-                log("error", "“$path” could not be deleted on the server: ${error.message}")
+                log("error", "“$path” could not be deleted on the server: ${error.message}", "not-deleted", path, "http-${error.status}")
             } finally {
                 done += 1
                 publish(state.value.copy(progress = SyncProgress("push", done, total)))
@@ -2389,7 +2407,7 @@ class SyncEngine(
             keepMetaBase(table, path, revision, meta.sha256, plain)
             table.files[path] = LocalBase(entry.id, revision, meta.sha256, stat.size, stat.mtimeMs, plainIdentity, false)
             idIndex[entry.id] = path
-            log("info", message)
+            log("info", message, "merged", path)
             return ApplyResult("written", path)
         }
         if (!merged.contentEquals(localBytes)) currentHost.write(path, merged, options.now())
@@ -2397,7 +2415,7 @@ class SyncEngine(
         table.files[path] = LocalBase(entry.id, revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
         keepMetaBase(table, path, revision, meta.sha256, plain)
         idIndex[entry.id] = path
-        log("info", message)
+        log("info", message, "merged", path)
         return ApplyResult("written", path)
     }
 
@@ -2448,7 +2466,7 @@ class SyncEngine(
             if (table.files.containsKey(copyPath) && copyPath !in table.pendingDeletes) table.pendingDeletes += copyPath
             table.conflicts.removeAll { it.copyPath == copyPath }
             publish(state.value.copy(conflicts = table.conflicts.toList()))
-            log("info", "The conflict copy “$copyPath” was merged into “$original” and moved to the trash.")
+            log("info", "The conflict copy “$copyPath” was merged into “$original” and moved to the trash.", "conflict-settled", original)
         }
         return written to removed
     }
@@ -2505,7 +2523,7 @@ class SyncEngine(
         return when (val verdict = judgeStoryShrink(entry.path, raw, server)) {
             is ShrinkVerdict.Cut -> StoryCheck.Cut
             is ShrinkVerdict.Merge -> {
-                log("warn", "“${entry.path}” was missing paragraphs of the copy on the server; they were put back.")
+                log("warn", "“${entry.path}” was missing paragraphs of the copy on the server; they were put back.", "paragraphs-put-back", entry.path)
                 StoryCheck.Merge(verdict.bytes)
             }
             is ShrinkVerdict.Guard -> StoryCheck.Guard
@@ -2589,23 +2607,23 @@ class SyncEngine(
                 }
                 cleared.remove(path)
                 table.files[path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, contentIdentity, false)
-                if (recreating) log("info", "“$path” had been deleted on the server. The copy on this device was uploaded again.")
+                if (recreating) log("info", "“$path” had been deleted on the server. The copy on this device was uploaded again.", "uploaded-again", path)
                 return "uploaded"
             } catch (error: SyncApiError) {
                 if (error.serverFull) {
-                    log("warn", "“$path” was not uploaded, the server is full: ${error.message}")
+                    log("warn", "“$path” was not uploaded, the server is full: ${error.message}", "server-full", path)
                     uploadProblem(entry, FileSyncProblem.SERVER_FULL, error.message.orEmpty())
                     return "skipped"
                 }
                 if (error.status == 507) {
-                    log("error", "“$path” does not fit in the account: ${error.message}")
+                    log("error", "“$path” does not fit in the account: ${error.message}", "quota", path)
                     uploadProblem(entry, FileSyncProblem.QUOTA, error.message.orEmpty())
                     return "skipped"
                 }
                 if (error.tooLarge) {
                     refusedTooLarge[path] = entry.size to entry.mtimeMs
                     diagnostic("sync upload refused status=413 bytes=${size + SYNC_ENCRYPTION_OVERHEAD_BYTES}")
-                    log("error", syncFilesTooLargeMessage(listOf(path)))
+                    log("error", syncFilesTooLargeMessage(listOf(path)), "too-large", path)
                     return "skipped"
                 }
                 if (!error.conflict) throw error
@@ -2886,7 +2904,7 @@ class SyncEngine(
         val kind = noteSyncKind(entry.path, raw)
         val baseEarly = table.files[entry.path]
         if (kind == NoteSyncKind.UNREADABLE) {
-            log("warn", "“${entry.path}” could not be read, so it was not uploaded.")
+            log("warn", "“${entry.path}” could not be read, so it was not uploaded.", "unreadable", entry.path)
             uploadProblem(entry, FileSyncProblem.UNREADABLE, DAMAGED_NOTE_MESSAGE)
             if (baseEarly != null && !baseEarly.blank) return restoreInstead(entry, baseEarly, raw, table, syncKeys, active, currentHost)
             abandonUpload(entry.path, table, active)
@@ -2928,7 +2946,7 @@ class SyncEngine(
                 is StoryCheck.Stale -> Unit
             }
         } else if ((kind == NoteSyncKind.BLANK || severeShrink) && baseHoldsContent && !clearing) {
-            log("warn", "“${entry.path}” is empty and was not uploaded over the copy already on the server.")
+            log("warn", "“${entry.path}” is empty and was not uploaded over the copy already on the server.", "empty-not-uploaded", entry.path)
             return restoreInstead(entry, base!!, raw, table, syncKeys, active, currentHost)
         }
         val id = base?.id ?: fileIdFor(syncKeys, entry.path)
@@ -2949,18 +2967,18 @@ class SyncEngine(
                 keepMetaBase(table, entry.path, revision, hash, bytes)
                 keepNoteBase(entry.path, id, revision, hash, bytes, syncKeys, currentHost)
                 table.files[entry.path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, identity, blank)
-                if (recreating) log("info", "“${entry.path}” had been deleted on the server. The copy on this device was uploaded again.")
+                if (recreating) log("info", "“${entry.path}” had been deleted on the server. The copy on this device was uploaded again.", "uploaded-again", entry.path)
                 return "uploaded"
             } catch (_: PlainChanged) {
                 return "skipped"
             } catch (error: SyncApiError) {
                 if (error.serverFull) {
-                    log("warn", "“${entry.path}” was not uploaded, the server is full: ${error.message}")
+                    log("warn", "“${entry.path}” was not uploaded, the server is full: ${error.message}", "server-full", entry.path)
                     uploadProblem(entry, FileSyncProblem.SERVER_FULL, error.message.orEmpty())
                     return "skipped"
                 }
                 if (error.status == 507) {
-                    log("error", "“${entry.path}” does not fit in the account: ${error.message}")
+                    log("error", "“${entry.path}” does not fit in the account: ${error.message}", "quota", entry.path)
                     uploadProblem(entry, FileSyncProblem.QUOTA, error.message.orEmpty())
                     return "skipped"
                 }
@@ -2969,7 +2987,7 @@ class SyncEngine(
                     // local file and its base stay as they are; this version is not sent again, so no retry loop.
                     refusedTooLarge[entry.path] = entry.size to entry.mtimeMs
                     diagnostic("sync upload refused status=413 bytes=${bytes.size + SYNC_ENCRYPTION_OVERHEAD_BYTES}")
-                    log("error", syncFilesTooLargeMessage(listOf(entry.path)))
+                    log("error", syncFilesTooLargeMessage(listOf(entry.path)), "too-large", entry.path)
                     return "skipped"
                 }
                 if (!error.conflict) throw error
@@ -3065,7 +3083,7 @@ class SyncEngine(
         throw error
     } catch (error: Exception) {
         val subject = path?.let { "“$it”" } ?: "A note"
-        log("warn", "$subject changed on the server, but that copy could not be applied (${error.message ?: "unknown"}). The local copy stays.")
+        log("warn", "$subject changed on the server, but that copy could not be applied (${error.message ?: "unknown"}). The local copy stays.", "not-applied", path, safeLogToken(error.javaClass.simpleName))
         "conflict"
     }
 
@@ -3100,9 +3118,9 @@ class SyncEngine(
         table.conflicts.add(conflict)
         if (table.conflicts.size > 50) table.conflicts.removeAt(0)
         if (refused) {
-            log("warn", "The server refused “${entry.path}” because it is empty or much shorter than the copy there. The local copy is now “$copyPath”, and the server copy was restored.")
+            log("warn", "The server refused “${entry.path}” because it is empty or much shorter than the copy there. The local copy is now “$copyPath”, and the server copy was restored.", "conflict", entry.path, "refused-short")
         } else {
-            log("warn", "“${entry.path}” was empty locally. That copy is now “$copyPath”, and the server copy was kept.")
+            log("warn", "“${entry.path}” was empty locally. That copy is now “$copyPath”, and the server copy was kept.", "conflict", entry.path, "was-empty")
         }
         options.onConflict(conflict)
         publish(state.value.copy(conflicts = table.conflicts.toList()))
@@ -3340,7 +3358,7 @@ class SyncEngine(
                     "busy" -> retries[next.id] = (retries[next.id]?.first ?: 0) to options.now() + LOCAL_DEBOUNCE_MS * 4
                     "failed" -> {
                         retryLater(next.id)
-                        log("warn", "“${next.path}” could not be taken from the server. It is tried again later.")
+                        log("warn", "“${next.path}” could not be taken from the server. It is tried again later.", "not-downloaded", next.path, "background")
                     }
                     else -> retryLater(next.id)
                 }
@@ -3429,7 +3447,7 @@ class SyncEngine(
         // Room for the ciphertext (less what a kept part holds already) and the decrypted copy.
         val already = java.io.File(directory, "${item.id}.${item.revision}.part").length()
         if (free in 1 until item.size * 2 + BACKGROUND_SPACE_MARGIN_BYTES - already) {
-            if (!spaceWarned) log("warn", "Not enough free storage to download “${item.path}”. It is tried again later.")
+            if (!spaceWarned) log("warn", "Not enough free storage to download “${item.path}”. It is tried again later.", "no-space", item.path)
             spaceWarned = true
             return "retry"
         }
@@ -3541,7 +3559,7 @@ class SyncEngine(
             plain.delete()
         }
         options.onApplied(listOf(item.path), emptyList())
-        log("info", "“${item.path}” was downloaded (${syncByteLabel(item.size)}).")
+        log("info", "“${item.path}” was downloaded (${syncByteLabel(item.size)}).", "downloaded", item.path)
         return "done"
     }
 
@@ -3692,7 +3710,7 @@ class SyncEngine(
             table.foreignAccountId = former.accountId
             persistState()
             publish(state.value.copy(foreignVault = former.label))
-            log("warn", foreignVaultMessage(former.label))
+            log("warn", foreignVaultMessage(former.label), "foreign-vault")
         }
         schedule(0)
     }
@@ -3719,7 +3737,7 @@ class SyncEngine(
             table.foreignAccountId = null
             persistState()
             publish(state.value.copy(foreignVault = null))
-            log("info", "Die Notizen auf diesem Gerät gehören jetzt zu diesem Konto und werden synchronisiert.")
+            log("info", "Die Notizen auf diesem Gerät gehören jetzt zu diesem Konto und werden synchronisiert.", "vault-adopted")
         }
         syncNow("manual")
     }
@@ -3789,7 +3807,7 @@ class SyncEngine(
         // Only the session ends: nothing about the vault changed on the server (B-16).
         forgetSession(keepState = true)
         publish(state.value.copy(error = reason))
-        log("warn", reason)
+        log("warn", reason, "session-ended")
         options.onSignedOut(reason)
     }
 
@@ -3845,7 +3863,18 @@ class SyncEngine(
         if (host == null) throw IllegalStateException("Sync is not available in this environment.")
     }
 
-    private fun log(level: String, text: String) {
+    private fun tell(event: () -> SyncEvent) {
+        val listener = options.onEvent ?: return
+        try {
+            listener(event())
+        } catch (_: Exception) {
+            // Whoever listens never stops a sync.
+        }
+    }
+
+    /** One line for the owner to read. [word] and what follows it are the same for [SyncEngineOptions.onEvent]. */
+    private fun log(level: String, text: String, word: String? = null, path: String? = null, code: String? = null, numbers: Map<String, Int> = emptyMap()) {
+        if (word != null) tell { SyncEvent(level, word, path, code, null, numbers) }
         val entry = SyncLogEntry(isoNow(options.now()), level, text)
         publish(state.value.copy(log = (state.value.log + entry).takeLast(MAX_LOG)))
     }

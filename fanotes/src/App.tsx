@@ -405,6 +405,7 @@ import { readPdfMarks } from './lib/pdfTextMarks'
 import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
+import { useBackgroundReading } from './lib/useBackgroundReading'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
@@ -7170,6 +7171,7 @@ export default function App({ startupBootstrap }: AppProps) {
       void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.stop())
     }
   }, [bootstrap?.vaultPath, bootstrap?.onboardingRequired, startupTreeShown])
+  useBackgroundReading(Boolean(bootstrap?.vaultPath) && !bootstrap?.onboardingRequired && startupTreeShown, settings.recognitionLanguage === 'de' ? 'de' : 'en')
   // System search: while the setting is on, the document index is mirrored to plain-text files for the OS search.
   const osSearchWanted = settings.osSearchEnabled && Boolean(window.fanotes?.syncOsSearch) && Boolean(bootstrap?.vaultPath) && startupTreeShown
   useEffect(() => {

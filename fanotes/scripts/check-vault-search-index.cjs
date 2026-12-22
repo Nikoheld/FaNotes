@@ -119,6 +119,34 @@ const run = async () => {
   assert.ok(listed && /brandneue/u.test(listed.foldedText()), 'documents() lists the new note (folded text)')
   assert.match(await listed.readText(), /Brandneue Notiz/u, 'readText() reads the original text')
 
+  // This device read the ink of one note: only that note is read again, and its hit names the place on the page.
+  let transcript = '0.1000\talt'
+  const inky = { ...deps(), persistPath: null }
+  const readings = new Set()
+  inky.listReadings = async () => readings
+  const plain = inky.readNote
+  inky.readNote = async (file) => ({ ...await plain(file), ...(file.relativePath === 'a/Zeit.md' ? { inkTranscript: transcript, inkKey: transcript.includes('Fluss') ? null : 'k1' } : {}) })
+  const read = createVaultSearchIndex(inky)
+  assert.equal((await read.search('alt')).length > 0, true)
+  assert.deepEqual(await read.search('fluss'), [])
+  const before = read.stats().indexReads
+  transcript = '0.4000\tDer Fluss ist lang'
+  readings.add('other')
+  read.markDirty()
+  assert.deepEqual(await read.search('fluss'), [], 'a reading of other ink changes nothing')
+  readings.add('k1')
+  read.markDirty()
+  const [hit] = await read.search('fluss')
+  assert.deepEqual([hit.relativePath, hit.inkAnchor], ['a/Zeit.md', { y: 0.4 }])
+  assert.equal(read.stats().indexReads - before, 1)
+  await read.search('fluss')
+  read.markDirty()
+  await read.search('fluss')
+  assert.equal(read.stats().indexReads - before, 1, 'and not again')
+  read.dispose()
+
+  await handwritingCheck(plain)
+
   // Saved index: restored without reading any file.
   await index.flush()
   assert.ok(fs.existsSync(persistPath), 'index saved')
@@ -245,6 +273,130 @@ const run = async () => {
 }
 
 // Memory: the index keeps the folded text once (a UTF-8 buffer), nothing else per note that grows with its size.
+/** The background reader's questions: every unread page once, none twice, also after a restart and with an older index. */
+const handwritingCheck = async (plain) => {
+  const saved = path.join(root, '..', `${path.basename(root)}-ink.json.gz`)
+  const inkOf = { 'a/Zeit.md': 'k1', 'b/Lang.md': 'k2', 'c/Notiz 5.md': 'k2', 'c/Notiz 6.md': 'k3' }
+  const store = new Map()
+  const open = () => createVaultSearchIndex({
+    ...deps(),
+    persistPath: saved,
+    listReadings: async () => store,
+    readNote: async (file) => {
+      const key = inkOf[file.relativePath]
+      return { ...await plain(file), ...(key ? { inkTranscript: store.get(key) ?? '', inkKey: store.has(key) ? null : key, readKey: store.has(key) ? key : null, ink: { of: key } } : {}) }
+    },
+  })
+  const all = async (index, skip) => {
+    const keys = []
+    for (;;) {
+      const next = await index.nextUnread(skip)
+      if (!next) return keys
+      if (next.more) continue
+      assert.equal((await next.read()).ink.of, next.inkKey)
+      keys.push(next.inkKey)
+      store.set(next.inkKey, `0.5000\tgelesen${next.inkKey}`)
+      await index.readingSaved(next.inkKey)
+    }
+  }
+  const index = open()
+  assert.deepEqual(await index.search('gelesenk'), [])
+  store.set('k3', '0.5000\tgelesenk3')
+  const events = []
+  index.subscribe((change) => events.push(...change.changed))
+  assert.deepEqual(await all(index), ['k1', 'k2'], 'every page once; one that has a reading already is not read')
+  assert.deepEqual((await index.search('gelesenk2')).map((hit) => hit.relativePath).sort(), ['b/Lang.md', 'c/Notiz 5.md'], 'two notes with the same ink share the reading')
+  assert.equal((await index.search('gelesenk3')).length, 1)
+  assert.deepEqual(events.sort(), ['note:a/Zeit.md', 'note:b/Lang.md', 'note:c/Notiz 5.md', 'note:c/Notiz 6.md'])
+  assert.deepEqual([...await index.readKeys()].sort(), ['k1', 'k2', 'k3'], 'the readings in use')
+  await index.flush()
+  index.dispose()
+  const restarted = open()
+  assert.deepEqual(await all(restarted), [], 'nothing is read again after a restart')
+  assert.equal(restarted.stats().indexReads, 0)
+  assert.equal((await restarted.search('gelesenk1')).length, 1)
+  restarted.dispose()
+
+  // The index of an app from before the readings: it answers at once, then its notes are looked at in small steps.
+  const zlib = require('node:zlib')
+  const [head, ...records] = zlib.gunzipSync(fs.readFileSync(saved)).toString('utf8').trim().split('\n').map((line) => JSON.parse(line))
+  delete head.reader
+  for (const record of records) { delete record.inkKey; record.text = record.text.replace(/gelesenk\d/gu, '') }
+  fs.writeFileSync(saved, zlib.gzipSync([head, ...records].map((value) => JSON.stringify(value)).join('\n')))
+  store.clear()
+  const old = open()
+  assert.equal((await old.search('quarkspeise')).length > 0, true)
+  assert.equal(old.stats().indexReads, 0, 'the older index answers without reading files')
+  assert.deepEqual(await old.nextUnread(() => true, 3), { more: true }, 'a few notes per question')
+  assert.deepEqual(await all(old, (key) => key === 'k2'), ['k1', 'k3'], 'ink that could not be read is passed over')
+  const looked = old.stats().indexReads
+  assert.deepEqual(await all(old), ['k2'])
+  assert.ok(old.stats().indexReads - looked <= 2, 'the others are not looked at again')
+  // Written on: only the reading of the ink as it is now is in use.
+  inkOf['a/Zeit.md'] = 'k4'
+  store.set('k4', '0.5000\tgelesenk4')
+  const time = fs.statSync(path.join(root, 'a/Zeit.md')).mtimeMs / 1000
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), time + 500, time + 500)
+  old.markDirty()
+  assert.deepEqual([...await old.readKeys()].sort(), ['k2', 'k3', 'k4'])
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), time, time)
+  old.dispose()
+  fs.rmSync(saved, { force: true })
+
+  // Text boxes and handwriting of one note, with an index that knows neither (the released app's).
+  const boxText = [{ id: 'tf-9', text: 'Hausaufgabe Zimtstern' }]
+  let companion = 'free'
+  const bothSaved = path.join(root, '..', `${path.basename(root)}-both.json.gz`)
+  const both = createVaultSearchIndex({
+    ...deps(), persistPath: bothSaved, rereadMs: 200, listReadings: async () => store,
+    readNote: async (file) => {
+      if (file.relativePath !== 'a/Zeit.md') return { ...await plain(file), textFields: [] }
+      if (companion === 'busy') return { ...await plain(file), inkTranscript: '', inkKey: null, readKey: null, ink: null, textFields: [], partial: true }
+      return { ...await plain(file), inkTranscript: store.get('k9') ?? '', inkKey: store.has('k9') ? null : 'k9', readKey: store.has('k9') ? 'k9' : null, ink: { of: 'k9' }, textFields: boxText }
+    },
+  })
+  const found = async (...words) => { for (const word of words) assert.deepEqual((await both.search(word)).map((hit) => hit.relativePath), ['a/Zeit.md'], word) }
+  await found('zimtstern')
+  assert.equal((await both.nextUnread()).inkKey, 'k9', 'a note with a text box: its handwriting is still to be read')
+  store.set('k9', '0.5000\tgelesenk9')
+  await both.readingSaved('k9')
+  await found('zimtstern', 'gelesenk9')
+  assert.equal((await both.search('zimtstern'))[0].textFieldId, 'tf-9')
+  assert.ok((await both.search('gelesenk9'))[0].inkAnchor, 'a hit in the handwriting leads to its line')
+  // The companion is busy: both stay found, and the reading counts as in use, or a full store would drop it.
+  companion = 'busy'
+  const at = fs.statSync(path.join(root, 'a/Zeit.md')).mtimeMs / 1000
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), at + 700, at + 700)
+  both.markDirty()
+  await found('zimtstern', 'gelesenk9')
+  assert.deepEqual([...await both.readKeys()], ['k9'], 'the reading in use')
+  companion = 'free'
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  both.markDirty()
+  await found('zimtstern', 'gelesenk9')
+  assert.equal((await both.search('zimtstern'))[0].textFieldId, 'tf-9')
+  // The reading comes while the companion is busy: the text box is not lost with it.
+  store.delete('k9')
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), at + 800, at + 800)
+  both.markDirty()
+  await found('zimtstern')
+  store.set('k9', '0.5000\tgelesenk9')
+  companion = 'busy'
+  await both.readingSaved('k9')
+  await found('zimtstern')
+  const busyReads = both.stats().indexReads
+  both.markDirty()
+  await found('zimtstern')
+  assert.equal(both.stats().indexReads, busyReads, 'not looked at again and again')
+  companion = 'free'
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  both.markDirty()
+  await found('zimtstern', 'gelesenk9')
+  both.dispose()
+  fs.utimesSync(path.join(root, 'a/Zeit.md'), at, at)
+  fs.rmSync(bothSaved, { force: true })
+}
+
 const memoryCheck = async () => {
   require('node:v8').setFlagsFromString('--expose-gc')
   const gc = require('node:vm').runInNewContext('gc')

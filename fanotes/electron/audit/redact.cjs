@@ -210,6 +210,9 @@ function createRedactor({ secrets = () => [], pseudonyms = null, appRoots = [] }
     // Hidden characters could split a secret in two, so it is looked for with and without them.
     HIDDEN.lastIndex = 0
     let out = clean(source)
+    // Letters in two parts (NFD, as macOS writes them) hide a word from the rules. The text itself stays as it is written.
+    const whole = out.normalize('NFC')
+    if (whole !== out) { const cleaned = clean(whole); if (cleaned !== whole) out = cleaned }
     if (HIDDEN.test(out)) {
       HIDDEN.lastIndex = 0
       const bare = out.replace(HIDDEN, '')
@@ -233,7 +236,7 @@ function createRedactor({ secrets = () => [], pseudonyms = null, appRoots = [] }
    * words of the program (use a pseudonym for the name, or error() for what was thrown).
    */
   const log = (input, max = 300) => {
-    let out = text(input, 4000)
+    let out = text(input, 4000).normalize('NFC')
     if (PLAIN_WORD.test(out) && !NOTE_FILE.test(out)) return out.slice(0, max)
     out = out
       .replace(ADDRESS, '[address]')
@@ -323,7 +326,7 @@ const hasSecret = (clean, words) => {
 
 /** A property name whose string value is never shown. Numbers and booleans under it are (`maxTokens`, `hasPassword`). */
 const isSecretKey = (name) => {
-  const key = String(name)
+  const key = String(name).normalize('NFC')
   return SECRET_KEY_LOOSE.test(key) || SECRET_KEY.test(key) || SECRET_KEY.test(key.toLowerCase())
 }
 
