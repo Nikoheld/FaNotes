@@ -16,7 +16,7 @@ import type { LiveChannel, LivePort, LiveSendBody } from './liveChannel'
 import type { LiveNote } from './liveNotes'
 import type { LiveNoteInfo, LiveOpenOutcome } from '../sync/userShares'
 import { mergeShareText, mergeShareTextWithoutBase, textEdits } from '../sync/shareMerge.mjs'
-import { sameNoteText } from '../sync/share'
+import { sameNoteText, sameStrokes } from '../sync/share'
 import { isSourceAt, lookAtShareSource, movedSource, parseSharePause, parseShareSource, readShareSource, ShareIncompleteError, shareSourceLookup, type SharePause, type ShareSource } from '../sync/shareSource'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload } from '../famd'
 
@@ -487,7 +487,7 @@ export class PublicShareLive {
     this.changed()
   }
 
-  /** Whether the note at `path` is the one the server has: its text, or without text its handwriting. */
+  /** Whether the note at `path` is the one the server has: text of its own or handwriting that is the same (sharedNoteMatches). */
   private async proves(binding: PublicShareBinding, path: string, exact: boolean) {
     const host = this.host
     const file = await host?.readFile(path)
@@ -500,14 +500,12 @@ export class PublicShareLive {
       if (typeof note?.content !== 'string') return false
       shared = visibleText(note.content)
     }
-    if (exact && shared.trim() !== local.trim()) return false
-    if (shared.trim()) return sameNoteText(shared, local)
-    const known = new Set(binding.inkBasis ?? [])
-    if (local.trim() || !known.size || !host.readPage) return false
     const { looseIdOf } = await import('./liveInk')
-    const strokes = (await host.readPage(path))?.drawing?.strokes
-    const here = new Set((Array.isArray(strokes) ? strokes as Array<Parameters<typeof looseIdOf>[0]> : []).map((stroke) => looseIdOf(stroke)))
-    return [...known].filter((id) => here.has(id)).length >= Math.ceil(known.size * (exact ? 1 : 0.8))
+    const drawn = host.readPage ? (await host.readPage(path))?.drawing?.strokes : undefined
+    const here = (Array.isArray(drawn) ? drawn as Array<Parameters<typeof looseIdOf>[0]> : []).map((stroke) => looseIdOf(stroke))
+    const known = binding.inkBasis ?? []
+    if (!sameStrokes(known, here, exact)) return false
+    return sameNoteText(shared, local, exact) || (known.length > 0 && shared.trim() === local.trim())
   }
 
   /** Shares whose note's text can be read but not its handwriting: the text goes on, the page is left alone, the settings say so. */

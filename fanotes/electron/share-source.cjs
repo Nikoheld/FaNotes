@@ -2,7 +2,7 @@
 
 // Which file on disk stands for a shared note path, for uploads that happen by themselves (live links, shared folders,
 // shares with a person, shared live notes). Only facts, no decision: src/lib/sync/shareSource.ts decides, and sends
-// nothing unless the note is the exact file, a valid alias of it, or the archive the share remembers. The normal path
+// nothing unless the note is the exact file, the archive the share remembers, or one that is proven to be the note. The normal path
 // lookup (fanote-mount.cjs resolve) takes `X.fanote` for `X.md` whatever note that is: right for opening a note the
 // tree shows, wrong for an upload nobody looks at.
 
@@ -44,8 +44,8 @@ const readInternal = async (root, name) => {
  *   'file' | 'folder'  exactly this path;
  *                      (`proven`: the remembered archive was converted back to it);
  *   'archive'          `archive`, `created` (the manifest's: it stays with a note for life and tells two notes of one name
- *                      apart), `readPath` (the path the app reads this note under), `proven` (an alias or this device's
- *                      conversion says that the old path became this archive);
+ *                      apart), `readPath` (the path the app reads this note under), `proven` (this device's conversion
+ *                      says that a file of the old path became this very archive; an alias never does);
  *   'none'             `reason`: 'missing' or 'unreadable'.
  * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
  * there now, unlike one that never was converted, need not be the one it was yesterday.
@@ -131,19 +131,8 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     const matching = (found) => Boolean(found && !found.unreadable && layout.candidateMatches(candidate, found.kind, found.legacyExtension))
     const rivalOf = (found) => (sameKind && fitting.archive !== found.archive ? { rival: fitting.created } : {})
 
-    const aliases = await readInternal(root, ALIASES_FILE)
-    const alias = aliases?.aliases && Object.prototype.hasOwnProperty.call(aliases.aliases, logical) ? aliases.aliases[logical] : undefined
-    // `X.md` -> `X.fanote` (every conversion writes it) says no more than the name does: X.fanote may be a later note, after
-    // the converted one was renamed or deleted. The journal or the text on the server has to prove it, as without an alias.
-    if (alias !== undefined && alias !== candidate.archive) {
-      // An alias names an archive beside the old file. One that is gone or something else is no licence to take X.fanote.
-      const beside = typeof alias === 'string' && layout.isFanotePath(alias) && layout.splitPath(alias).dir === layout.splitPath(candidate.archive).dir
-      const found = beside ? await openArchive(alias) : null
-      if (!found) return answer({ source: 'none', reason: 'missing' })
-      if (found.unreadable) return answer({ source: 'none', reason: 'unreadable' })
-      return matching(found) ? await archived(found, { proven: true, ...rivalOf(found) }) : answer({ source: 'none', reason: 'missing' })
-    }
-    // This device's own conversions. Two notes may have had the old name: then the journal proves nothing.
+    // This device's own conversions: `created` in the journal is the archive's identity. Two notes may have had the old name: then
+    // it proves nothing. Neither does an entry for an archive that was there before (`adopted`) when its `created` differs.
     const journal = await readInternal(root, JOURNAL_FILE)
     const items = Array.isArray(journal?.items) ? journal.items.filter((item) => item && item.mainPath === logical && !NOT_CONVERTED.has(item.state) && !item.companion) : []
     const targets = [...new Set(items.map((item) => item.target))]
@@ -151,10 +140,22 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     if (targets.length === 1 && claims.size <= 1) {
       const found = await openArchive(targets[0])
       // Not one that was stopped before the old file went: that file may have been edited since and hold the newer text.
-      if (matching(found) && items.some((item) => (item.state ?? 'removed') === 'removed' && (item.adopted || item.created === found.created))) return await archived(found, { proven: true, ...rivalOf(found) })
+      if (matching(found) && items.some((item) => (item.state ?? 'removed') === 'removed' && item.created === found.created)) return await archived(found, { proven: true, ...await pastOf(), ...rivalOf(found) })
+    }
+    // An alias (this device's, or one that arrived from another) only says which archive to look at. After "convert, rename, new
+    // note with the old name" that is another note, whatever its number, so it is never proof: the text on the server is.
+    const aliases = await readInternal(root, ALIASES_FILE)
+    const alias = aliases?.aliases && Object.prototype.hasOwnProperty.call(aliases.aliases, logical) ? aliases.aliases[logical] : undefined
+    if (alias !== undefined && alias !== candidate.archive) {
+      // It names an archive beside the old file. One that is gone or something else is no licence to take X.fanote.
+      const beside = typeof alias === 'string' && layout.isFanotePath(alias) && layout.splitPath(alias).dir === layout.splitPath(candidate.archive).dir
+      const found = beside ? await openArchive(alias) : null
+      if (!found) return answer({ source: 'none', reason: 'missing' })
+      if (found.unreadable) return answer({ source: 'none', reason: 'unreadable' })
+      return matching(found) ? await archived(found, { proven: false, ...await pastOf(), ...rivalOf(found) }) : answer({ source: 'none', reason: 'missing' })
     }
     if (fitting?.unreadable) return answer({ source: 'none', reason: 'unreadable' })
-    return sameKind ? await archived(fitting, { proven: false }) : answer({ source: 'none', reason: 'missing' })
+    return sameKind ? await archived(fitting, { proven: false, ...await pastOf() }) : answer({ source: 'none', reason: 'missing' })
   } catch (error) {
     // A linked folder that is not reachable, a permission, a link: not "gone", only not readable now.
     return answer({ source: 'none', reason: error?.code === 'ENOENT' ? 'missing' : 'unreadable' })

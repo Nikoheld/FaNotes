@@ -147,10 +147,9 @@ try {
   const record = (await settings()).find((item) => item.rootPath === 'Mathe/Voll.md')
   ok('its handwriting is damaged when the app starts: nothing is sent, the share says so', (await inkOf()).strokes === 900 && record.paused === 'unreadable', `${JSON.stringify(await inkOf())} ${record.paused}`)
   fs.writeFileSync(at('Voll.fanote'), whole)
-  await sleep(2_000)
-  await typeElsewhere(' sieben')
-  await until(async () => !(await settings()).find((item) => item.rootPath === 'Mathe/Voll.md').paused, 'the share goes on', 15_000).catch(() => undefined)
-  ok('whole again: the share goes on', !(await settings()).find((item) => item.rootPath === 'Mathe/Voll.md').paused)
+  // Nothing is typed: the app looks again by itself, once a minute.
+  await until(async () => !(await settings()).find((item) => item.rootPath === 'Mathe/Voll.md').paused, 'the share goes on', 100_000).catch(() => undefined)
+  ok('whole again: the notice goes by itself', !(await settings()).find((item) => item.rootPath === 'Mathe/Voll.md').paused)
 
   // "Ordner duplizieren".
   const { relativePath: copied } = await page.evaluate(() => window.fanotes.duplicateFolder('Mathe'))

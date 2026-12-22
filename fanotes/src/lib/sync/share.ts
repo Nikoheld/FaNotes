@@ -210,11 +210,22 @@ export const sharedTextMatches = (shared: string, local: string) => {
   return hits >= Math.ceil(sharedLines.length * 0.8)
 }
 
+/** Whether a text can tell its note from another: more than a title, empty lines, rules and boxes, or the place of the handwriting. */
+export const hasOwnText = (text: string) => meaningfulLines(text.replace(/<!--[\s\S]*?-->/gu, '')).some((line) => !/^#{1,6}(?:\s|$)/u.test(line) && /[\p{L}\p{N}]/u.test(line))
+
 /**
  * Whether two texts are one note when only the text can tell (shareSource.ts `ask`): alike in both directions, so a new note
- * from the same template with much of its own in it is not taken for the shared one.
+ * from the same template with much of its own in it is not taken for the shared one. `exact`: the very same text.
  */
-export const sameNoteText = (shared: string, local: string) => sharedTextMatches(shared, local) && sharedTextMatches(local, shared)
+export const sameNoteText = (shared: string, local: string, exact = false) => hasOwnText(shared)
+  && (exact ? shared.trim() === local.trim() : sharedTextMatches(shared, local) && sharedTextMatches(local, shared))
+
+/** The same for handwriting, by what tells the strokes apart: all of them, or 80 % of either side. Two notes without any are alike. */
+export const sameStrokes = (shared: readonly string[], local: readonly string[], exact = false) => {
+  if (exact) return shared.length === local.length && [...shared].sort().join('\n') === [...local].sort().join('\n')
+  const covers = (some: readonly string[], all: ReadonlySet<string>) => some.filter((mark) => all.has(mark)).length >= Math.ceil(some.length * 0.8)
+  return covers(shared, new Set(local)) && covers(local, new Set(shared))
+}
 
 /**
  * Which notes of a share made before vault ids (no `vaultId`) are in this vault: `matched` lists the share
@@ -1222,17 +1233,23 @@ export const loadNewShare = async (tree: readonly ShareVaultNode[], rootPath: st
   return { entries, gone, incomplete }
 }
 
-const inkMarks = (note: ShareNote) => (note.ink?.strokes ?? []).map((stroke) => JSON.stringify([stroke.color, stroke.points]))
+// Points between the ends are thinned for a page, by how many there are in all: only the ends stay the same.
+const inkMarks = (note: ShareNote) => (note.ink?.strokes ?? []).map((stroke) => {
+  const ends = [stroke.points[0], stroke.points.at(-1)]
+  return JSON.stringify([stroke.color, ...ends.map((point) => [Math.round((point?.x ?? 0) * 1e4), Math.round((point?.y ?? 0) * 1e4)])])
+})
+const noteText = (note: ShareNote) => [note.content.trim(), ...(note.textFields ?? []).map((field) => field.text.trim()).filter(Boolean)].join('\n')
 
-/** Whether a local note is the one the server has: the same file, enough of the same text, or (without text) of the same strokes. */
+/**
+ * Whether a local note is the one the server has: the same file, or text of its own or handwriting that is the same. A title or an
+ * empty form is in many notes and proves nothing, and the same text does not make other handwriting this note's.
+ */
 export const sharedNoteMatches = (shared: ShareNote, local: ShareNote, exact = false) => {
-  if (shared.type !== local.type) return false
-  if (exact && (shared.content.trim() !== local.content.trim() || inkMarks(shared).join('\n') !== inkMarks(local).join('\n'))) return false
-  if (shared.file || local.file) return shared.file?.hash === local.file?.hash
-  if (shared.content.trim()) return sameNoteText(shared.content, local.content)
+  if (shared.type !== local.type || shared.file?.hash !== local.file?.hash) return false
+  const [text, here] = [noteText(shared), noteText(local)]
   const strokes = inkMarks(shared)
-  const here = new Set(inkMarks(local))
-  return !local.content.trim() && strokes.length > 0 && strokes.filter((mark) => here.has(mark)).length >= Math.ceil(strokes.length * 0.8)
+  if (!sameStrokes(strokes, inkMarks(local), exact)) return false
+  return sameNoteText(text, here, exact) || (text === here && (strokes.length > 0 || Boolean(shared.file)))
 }
 
 /** More than half of the notes that are in both are the same. */
@@ -1432,22 +1449,33 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
 /**
  * Looks at the notes of the live shares without sending anything: after a start, a conversion or any change of the tree. A share
  * made before notes were remembered learns its note here, while the text is still the one on the page, and the settings show at
- * once when a share stands still.
+ * once when a share stands still. True: one that stood still can go on and needs an upload, as its page is behind.
  */
-export async function settleShareSources(input: Pick<LiveRefresh, 'directory' | 'port' | 'origin' | 'loadEntries' | 'onSources'>): Promise<void> {
-  if (!shareSourceLookup()) return
+export async function settleShareSources(input: Pick<LiveRefresh, 'directory' | 'port' | 'origin' | 'loadEntries' | 'onSources'>): Promise<boolean> {
+  if (!shareSourceLookup()) return false
   const origin = input.origin ?? resolveShareOrigin()
   const vaultId = await currentShareVaultId()
   const changes: ShareSourceChange[] = []
+  let behind = false
   for (const share of input.directory.shares) {
     if (share.stopped || share.mode !== 'live' || !shareInVault(share, vaultId)) continue
     // Known and still there: nothing is read, one look at the disk is enough.
     const verdict = await lookAtShareSource({ path: share.rootPath, known: share.source, vaultId })
     if (!verdict) continue
-    if (verdict.go === 'ask' || share.paused === 'unreadable') await collectLiveShare(share, input, vaultId, origin, (item) => { changes.push(item) })
-    else changes.push({ id: share.id, before: share.source, source: verdict.source, paused: verdict.go === 'stop' ? verdict.why : share.paused === 'large' ? 'large' : undefined })
+    if (verdict.go === 'ask' || share.paused === 'unreadable' || share.paused === 'large') {
+      const collected = await collectLiveShare(share, input, vaultId, origin, (item) => {
+        // The server may find it too large as well: that notice goes with an upload it takes.
+        if (share.paused === 'large' && !item.paused) changes.push({ ...item, paused: 'large' })
+        else changes.push(item)
+      })
+      if (share.paused && collected) behind = true
+      continue
+    }
+    if (share.paused && verdict.go === 'send') behind = true
+    changes.push({ id: share.id, before: share.source, source: verdict.source, paused: verdict.go === 'stop' ? verdict.why : undefined })
   }
   if (changes.length) input.onSources?.(changes)
+  return behind
 }
 
 export function liveShareRevision(): number {

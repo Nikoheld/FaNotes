@@ -246,8 +246,8 @@ class App {
   apply(changes) { this.shareRecent = share.serializeShareDirectory(share.applyShareSources(share.parseShareDirectory(this.shareRecent), changes)) }
   /** The app's look at its shares when the tree changed (no upload). */
   async look() {
-    if (!share.settleShareSources) return
-    await share.settleShareSources({ directory: share.parseShareDirectory(this.shareRecent), loadEntries: (nodes, onFail) => this.load(nodes, onFail), port, origin, onSources: (changes) => this.apply(changes) })
+    if (!share.settleShareSources) return undefined
+    return share.settleShareSources({ directory: share.parseShareDirectory(this.shareRecent), loadEntries: (nodes, onFail) => this.load(nodes, onFail), port, origin, onSources: (changes) => this.apply(changes) })
   }
   record(id) { return share.parseShareDirectory(this.shareRecent).shares.find((item) => item.id === id) }
   /** A record as a version before this change wrote it. */
@@ -650,7 +650,7 @@ try {
   await scene('plain alias', async () => {
     // Every conversion writes `X.md -> X.fanote`. On another device (no journal) with a record that remembers no archive: the
     // note itself goes on, a later note that got the name X.fanote does not.
-    for (const [what, later] of [['the converted note', null], ['a later note of that name', SECRET]]) {
+    for (const [what, later] of [['the converted note', null], ['the converted note, edited before the first look', null], ['a later note of that name', SECRET]]) {
       const vault = new Vault()
       const app = new App(vault)
       await vault.put('Bio/X.md', SHARED)
@@ -663,11 +663,162 @@ try {
       if (later) {
         await fsp.rm(vault.abs('Bio/X.fanote'))
         await vault.create('Bio/X.fanote', later, NATIVE)
-      } else await vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
+      } else {
+        if (what === 'the converted note') await app.look()
+        await vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
+      }
       await app.save()
       if (later) ok('plain alias, a later note of that name: it is not sent', isSafe(await shown(id)) && Boolean(app.record(id).paused), await shown(id))
+      else if (what !== 'the converted note') ok(`plain alias, ${what}: no proof any more, the link stands still and says so`, !(await shown(id)).includes('Ribosom') && app.record(id).paused === 'other', `${app.record(id).paused} ${await shown(id)}`)
       else ok('plain alias, the converted note: goes on', (await shown(id)).includes('Ribosom') && !app.record(id).paused, await shown(id))
     }
+  })
+
+  // An alias list that arrives from a tablet names an archive for every converted note. After "convert, rename, new note with
+  // the old name" the archive it names is another note: only the content on the page proves it.
+  const aliasTo = async (vault, target) => {
+    mkdirSync(vault.abs('.fanotes'), { recursive: true })
+    await fsp.writeFile(vault.abs('.fanotes/fanote-aliases.json'), JSON.stringify({ v: 1, aliases: { 'S/Plan.md': target } }))
+  }
+  const TITLE = '# Plan\n'
+  await scene('alias, private target', async () => {
+    for (const old of [false, true]) {
+      for (const target of ['S/Plan.fanote', 'S/Plan (2).fanote']) {
+        for (const when of ['2020-01-01T08:00:00.000Z', '2026-12-20T08:00:00.000Z']) {
+          const vault = new Vault()
+          const app = new App(vault)
+          await vault.put('S/Plan.md', SHARED)
+          const id = await app.shareLive('S/Plan.md')
+          if (old) app.forget(id)
+          await fsp.rename(vault.abs('S/Plan.md'), vault.abs('S/Umbenannt.md'))
+          await vault.create(target, SECRET, when)
+          await aliasTo(vault, target)
+          await app.look()
+          await app.save()
+          const label = `alias to ${target}, ${when.slice(0, 4)}${old ? ', old record' : ''}`
+          ok(`${label}: the note there is not sent, the share says so`, isSafe(await shown(id)) && (await shown(id)).includes('Zellkern') && Boolean(app.record(id).paused), `${app.record(id).paused} ${await shown(id)}`)
+        }
+      }
+    }
+  })
+
+  await scene('alias, no proof in a title', async () => {
+    for (const [what, text] of [['a title', TITLE], ['nothing', '\n'], ['an empty form', '# Plan\n\n- [ ] \n---\n']]) {
+      for (const target of ['S/Plan.fanote', 'S/Plan (2).fanote']) {
+        const vault = new Vault()
+        const app = new App(vault)
+        await vault.put('S/Plan.md', text)
+        const id = await app.shareLive('S/Plan.md')
+        await fsp.rm(vault.abs('S/Plan.md'))
+        await vault.create(target, text, NATIVE)
+        await aliasTo(vault, target)
+        await app.look()
+        await vault.edit(target.replace('.fanote', '.md'), `${text}GEHEIM\n`)
+        await app.save()
+        ok(`only ${what} in both (${target}): no proof, not sent`, isSafe(await shown(id)) && Boolean(app.record(id).paused), `${app.record(id).paused} ${await shown(id)}`)
+      }
+    }
+    // The same title, other handwriting.
+    for (const [what, text] of [['a title', `${TITLE}${MARKER}`], ['the same text', `${SHARED}${MARKER}`]]) {
+      const vault = new Vault()
+      const app = new App(vault)
+      await vault.put('S/Plan.md', text)
+      await vault.draw('S/Plan.md', strokesOf(5))
+      const id = await app.shareLive('S/Plan.md')
+      const other = new Vault()
+      await other.put('S/Plan.md', text)
+      await other.draw('S/Plan.md', strokesOf(9).slice(5))
+      await other.convert()
+      await fsp.rm(vault.abs('S/Plan.md'))
+      await fsp.rm(vault.abs('S/Plan.famd'))
+      await fsp.copyFile(other.abs('S/Plan.fanote'), vault.abs('S/Plan.fanote'))
+      await aliasTo(vault, 'S/Plan.fanote')
+      current = vault
+      await app.look()
+      await app.save()
+      const ink = (await page(id))[0]?.ink?.strokes.length
+      ok(`${what} and other handwriting: not sent`, ink === 5 && Boolean(app.record(id).paused), `${ink} ${app.record(id).paused}`)
+    }
+  })
+
+  await scene('alias, proven', async () => {
+    // A tablet converted the shared note: only the archive and the alias arrive.
+    for (const target of ['S/Plan.fanote', 'S/Plan (2).fanote']) {
+      for (const [what, text, strokes] of [['text', SHARED, null], ['handwriting', `${TITLE}${MARKER}`, strokesOf(6)]]) {
+        const vault = new Vault()
+        const app = new App(vault)
+        await vault.put('S/Plan.md', text)
+        if (strokes) await vault.draw('S/Plan.md', strokes)
+        const id = await app.shareLive('S/Plan.md')
+        await vault.convert()
+        await fsp.rm(vault.abs('.fanotes'), { recursive: true })
+        if (target !== 'S/Plan.fanote') await fsp.rename(vault.abs('S/Plan.fanote'), vault.abs(target))
+        await aliasTo(vault, target)
+        await app.look()
+        ok(`the same ${what} proves ${target}: remembered with its identity`, app.record(id).source?.archive === target && Boolean(app.record(id).source?.created) && !app.record(id).paused, JSON.stringify(app.record(id)))
+        await vault.edit(target.replace('.fanote', '.md'), `${text}Ribosom\n`)
+        await app.save()
+        ok(`the same ${what} proves ${target}: later edits are sent`, (await shown(id)).includes('Ribosom'), await shown(id))
+      }
+    }
+  })
+
+  await scene('an earlier conversion', async () => {
+    // The first Plan.md became an archive long ago; the shared one is a second file of that name. When it is gone, the
+    // journal and the alias still name the first note.
+    for (const first of ['S/Plan.fanote', 'S/Plan (2).fanote']) {
+      const vault = new Vault()
+      const app = new App(vault)
+      if (first !== 'S/Plan.fanote') await vault.create('S/Plan.fanote', '# Dritte\n', NATIVE)
+      await vault.put('S/Plan.md', SECRET)
+      await vault.convert()
+      if (first !== 'S/Plan.fanote') await fsp.rm(vault.abs('S/Plan.fanote'))
+      ok(`${first}: the first note was converted`, (await vault.names('S')).join() === first.slice(2), (await vault.names('S')).join())
+      await vault.put('S/Plan.md', SHARED)
+      const id = await app.shareLive('S/Plan.md')
+      await fsp.rename(vault.abs('S/Plan.md'), vault.abs('../away.md'))
+      await app.save()
+      ok(`${first}: the shared file is gone, the first note is not sent`, isSafe(await shown(id)) && Boolean(app.record(id).paused), `${app.record(id).paused} ${await shown(id)}`)
+      await fsp.rename(vault.abs('../away.md'), vault.abs('S/Plan.md'))
+      await vault.edit('S/Plan.md', `${SHARED}Ribosom\n`)
+      await app.save()
+      ok(`${first}: the file is back, the link goes on`, (await shown(id)).includes('Ribosom') && !app.record(id).paused, `${app.record(id).paused} ${await shown(id)}`)
+    }
+  })
+
+  await scene('the notice clears by itself', async () => {
+    const vault = new Vault()
+    const app = new App(vault)
+    await vault.put('S/Plan.md', SHARED)
+    const id = await app.shareLive('S/Plan.md')
+    await vault.convert()
+    await fsp.rm(vault.abs('.fanotes'), { recursive: true })
+    // Offline: the page cannot be asked, so the note is not proven yet.
+    const exchange = port.exchange
+    port.exchange = async () => { throw new Error('Der Freigabe-Server ist nicht erreichbar.') }
+    await app.look()
+    ok('offline: not certain, the share says so', app.record(id).paused === 'other', app.record(id).paused)
+    port.exchange = exchange
+    await app.look()
+    ok('online again: a look without any save clears it', !app.record(id).paused && app.record(id).source?.archive === 'S/Plan.fanote', JSON.stringify(app.record(id)))
+    // What was written while the link stood still goes out with the look that finds it whole again.
+    const away = vault.abs('../away.fanote')
+    await fsp.rename(vault.abs('S/Plan.fanote'), away)
+    await app.look()
+    ok('missing: the share says so', app.record(id).paused === 'missing', app.record(id).paused)
+    await fsp.rename(away, vault.abs('S/Plan.fanote'))
+    await vault.edit('S/Plan.md', `${SHARED}Ribosom\n`)
+    ok('back: the look asks for an upload', await app.look() === true)
+    ok('back: the notice is gone', !app.record(id).paused, app.record(id).paused)
+    // Too large, then shorter.
+    await vault.edit('S/Plan.md', `${SHARED}${'x'.repeat(500_001)}`)
+    await app.save()
+    ok('too large: the share says so', app.record(id).paused === 'large', app.record(id).paused)
+    ok('too large: a look changes nothing', await app.look() === false && app.record(id).paused === 'large', app.record(id).paused)
+    await vault.edit('S/Plan.md', `${SHARED}Golgi\n`)
+    ok('shorter again: the look asks for an upload', await app.look() === true)
+    await app.save()
+    ok('shorter again: sent, the notice is gone', !app.record(id).paused && (await shown(id)).includes('Golgi'), app.record(id).paused)
   })
 
   await scene('two claims', async () => {
@@ -1136,6 +1287,20 @@ try {
     end()
   })
 
+  await scene('person, alias', async () => {
+    for (const [what, text, later] of [['another note', SHARED, SECRET], ['only the same title', TITLE, TITLE]]) {
+      const { anna, sync, give, got, problem, end } = await pair()
+      await anna.vault.put('S/Plan.md', text)
+      const id = await give('S/Plan.md')
+      await fsp.rm(anna.vault.abs('S/Plan.md'))
+      await anna.vault.create('S/Plan (2).fanote', later, NATIVE)
+      await aliasTo(anna.vault, 'S/Plan (2).fanote')
+      await sync(id)
+      ok(`person, the alias names ${what}: nothing is sent, no live session, the share says so`, isSafe(await got(id)) && !anna.shares.liveInfoFor('S/Plan (2).md') && !anna.shares.liveInfoFor('S/Plan.md') && Boolean(problem(id)), `${problem(id)} ${await got(id)}`)
+      end()
+    }
+  })
+
   await scene('person, renamed in the app', async () => {
     const { anna, sync, give, got, end } = await pair()
     await anna.vault.put('Bio/X.md', SHARED)
@@ -1274,6 +1439,28 @@ try {
     await app.changed(id, 'Bio/X.md')
     ok('editable link, the new note converted too: the shared one goes on', app.live.isBound('Bio/X.md') && isSafe(await shown(id)) && (await shown(id)).includes('Golgi'), await shown(id))
     await app.quit()
+  })
+
+  await scene('editable link, alias', async () => {
+    for (const [what, text, later] of [['another note', SHARED, SECRET], ['only the same title', TITLE, `${TITLE}`]]) {
+      for (const target of ['S/Plan.fanote', 'S/Plan (2).fanote']) {
+        const vault = new Vault()
+        await vault.put('S/Plan.md', text)
+        let app = await editable(vault)
+        const id = await app.give('S/Plan.md')
+        await app.quit()
+        await fsp.rm(vault.abs('S/Plan.md'))
+        await vault.create(target, later, NATIVE)
+        await aliasTo(vault, target)
+        app = await editable(vault, app.state)
+        await app.changed(id, 'S/Plan.md')
+        const logical = target.replace('.fanote', '.md')
+        if (what !== 'another note') await vault.edit(logical, `${later}GEHEIM\n`)
+        await app.changed(id, logical)
+        ok(`editable link, the alias names ${target}, ${what}: not sent, the share says so`, isSafe(await shown(id)) && Boolean(app.live.pausedFor(id)), `${app.live.pausedFor(id)} ${await shown(id)}`)
+        await app.quit()
+      }
+    }
   })
 
   await scene('editable link, app closed', async () => {

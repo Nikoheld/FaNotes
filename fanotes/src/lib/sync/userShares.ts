@@ -20,7 +20,7 @@ import {
 import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { replacedByArchive } from './archivePaths'
-import { sameNoteText } from './share'
+import { hasOwnText, sameNoteText } from './share'
 import { chosenShareSource, isSourceAt, lookAtShareSource, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
 import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
@@ -775,13 +775,16 @@ export class UserShareManager {
       const { openFanote } = await import('../fanote/archive')
       return Boolean(source.created) && (await openFanote(theirs)).manifest.created === source.created
     }
-    if (await sha256Hex(theirs) === await sha256Hex(bytes)) return true
-    if (!/\.(md|markdown)$/iu.test(shared)) return false
+    const isText = /\.(md|markdown)$/iu.test(shared)
+    // A title or an empty form is in many notes: the same bytes prove nothing then.
+    if (await sha256Hex(theirs) === await sha256Hex(bytes)) return !isText || hasOwnText(stripFamdPayload(new TextDecoder().decode(theirs)))
+    if (!isText) return false
     const ours = source.archive ? await window.fanotes.readFile(readPath) : new TextDecoder().decode(bytes)
-    const text = stripFamdPayload(new TextDecoder().decode(theirs))
-    if (exact && text.trim() !== stripFamdPayload(ours).trim()) return false
-    return Boolean(text.trim()) && sameNoteText(text, stripFamdPayload(ours))
+    return sameNoteText(stripFamdPayload(new TextDecoder().decode(theirs)), stripFamdPayload(ours), exact)
   }
+
+  /** Whether any own share waits for its note (its notice can go only when `recheck` finds it again). */
+  standsStill() { return this.standing.size > 0 }
 
   /** The tree changed: a share whose note was replaced stands still at once (and leaves its live session), one that is back goes on. */
   async recheck(path?: string) {

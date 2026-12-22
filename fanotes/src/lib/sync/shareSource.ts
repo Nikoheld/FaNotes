@@ -1,6 +1,6 @@
 // The one gate in front of every upload that happens by itself: live links and shared folders (share.ts), shares with a
-// person (userShares.ts) and editable links (collab/publicShareLive.ts). Rule: only the exact file, a valid alias of it, or
-// the archive the share remembers is sent, never a note that merely has the name now. Not sure: nothing is sent, the server
+// person (userShares.ts) and editable links (collab/publicShareLive.ts). Rule: only the exact file, the archive the
+// share remembers, or one that is proven to be the note is sent, never a note that merely has the name now or that an alias names. Not sure: nothing is sent, the server
 // keeps the last version, and the share says why (`SharePause`).
 //
 // electron/share-source.cjs finds the facts; this file decides. A caller reads the note between two looks at them
@@ -65,7 +65,7 @@ export const parseShareSource = (value: unknown): ShareSource | undefined => {
 
 export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' || value === 'large' ? value : undefined)
 
-/** `exact`: an archive that already lay beside the shared file may hold an older version of it: only the very same text proves it. */
+/** `exact`: the share takes another file for its note (an archive it does not remember): only the very same content proves it. */
 type Verdict = { go: 'send' | 'ask'; readPath: string; source: ShareSource; exact?: true } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
 
 const looseSource = (answer: ShareSourceAnswer): ShareSource => ({ file: true, ...(answer.rival !== undefined ? { beside: answer.rival } : {}), ...(answer.past !== undefined ? { past: answer.past } : {}) })
@@ -81,12 +81,15 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
   const readPath = answer.readPath ?? ''
   if (!readPath) return stop('unreadable')
   if (known?.archive) {
-    if (answer.source === 'file' && answer.proven) return { go: known.gone ? 'ask' : 'send', readPath, source: looseSource(answer) }
+    // Converted back; the file there now need not be the one that was written then.
+    if (answer.source === 'file' && answer.proven) return { go: 'ask', readPath, source: looseSource(answer), exact: true }
     if (answer.source !== 'archive' || answer.archive !== known.archive) return stop('other')
     if (known.created !== undefined && known.created !== answer.created) return stop('other')
     if (answer.hidden) return stop('other')
     // A share with a person knows only the archive's name at first (another device made the share, or an older version).
-    return { go: known.gone || known.created === undefined ? 'ask' : 'send', readPath, source: { archive: known.archive, created: answer.created ?? '' } }
+    // With its identity the archive is the note, also when it was in the trash since.
+    const source = { archive: known.archive, created: answer.created ?? '' }
+    return known.created ? { go: 'send', readPath, source } : { go: 'ask', readPath, source, exact: true }
   }
   if (answer.hidden) return stop('other')
   if (answer.source === 'folder') return { go: known?.gone ? 'ask' : 'send', readPath, source: { file: true } }
@@ -95,12 +98,13 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
     const converted = answer.past !== undefined && known?.past !== answer.past
     return { go: known?.gone || newRival || converted ? 'ask' : 'send', readPath, source: looseSource(answer) }
   }
-  // An archive this share does not remember. An alias or this device's own conversion says it was the old file, which is enough
-  // alone.
-  // Another archive of that name may be it as well, unless it already lay beside the file when the share last knew it.
-  const sure = answer.proven && !known?.gone && (answer.rival === undefined || (known?.file && known.beside === answer.rival))
-  const exact = !answer.proven && known?.file && known.beside === answer.created
-  return { go: sure ? 'send' : 'ask', readPath, source: { archive: answer.archive, created: answer.created ?? '' }, ...(exact ? { exact } : {}) }
+  // An archive this share does not remember. Only this device's own conversion of the shared file says enough alone, and that is one
+  // the share has not heard of yet: an earlier one was of another file of this name, as is an archive that lay beside the file
+  // already. An alias, or the name, says which archive to look at; its content has to be the shared one.
+  const own = answer.proven && known?.file && !known.gone && answer.past !== undefined && known.past !== answer.past
+    && known.beside !== answer.created && (answer.rival === undefined || known.beside === answer.rival)
+  const source = { archive: answer.archive, created: answer.created ?? '' }
+  return own ? { go: 'send', readPath, source } : { go: 'ask', readPath, source, exact: true }
 }
 
 const sameAnswer = (left: ShareSourceAnswer, right: ShareSourceAnswer) => (

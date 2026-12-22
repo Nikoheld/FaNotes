@@ -6719,21 +6719,38 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId, settings.deviceUsername, syncState.account?.username])
 
   // The notes changed (or the app started): each share looks whether its note is still there, so the settings say at once when
-  // one stands still, and a share made before notes were remembered learns its note.
+  // one stands still, and a share made before notes were remembered learns its note. One that stands still looks again by itself
+  // (the connection is back, a file can be read again): its notice goes, and what was written meanwhile goes out.
   useEffect(() => {
     if (!noteLinkReady || !window.fanotes.shareSource) return undefined
-    const timer = window.setTimeout(() => {
-      void settleShareSources({
-        directory: parseShareDirectory(settingsRef.current.shareRecent),
-        loadEntries: loadLiveShareRef.current,
-        port: createFetchSharePort(),
-        origin: resolveShareOrigin(),
-        onSources: (changes) => noteShareSourcesRef.current(changes),
-      }).catch((error) => console.warn('[share] the shared notes could not be looked up', error instanceof Error ? error.message : error))
-      void publicShareLive.recheck().catch(() => undefined)
-      void userShares.recheck().catch(() => undefined)
-    }, 1_000)
-    return () => window.clearTimeout(timer)
+    let ended = false
+    let timer = 0
+    let rounds = 0
+    const look = async () => {
+      timer = 0
+      const input = { loadEntries: loadLiveShareRef.current, port: createFetchSharePort(), origin: resolveShareOrigin(), onSources: (changes: ShareSourceChange[]) => noteShareSourcesRef.current(changes) }
+      const behind = await settleShareSources({ ...input, directory: parseShareDirectory(settingsRef.current.shareRecent) }).catch((error) => {
+        console.warn('[share] the shared notes could not be looked up', error instanceof Error ? error.message : error)
+        return false
+      })
+      if (behind) queueLiveShareRefresh({ ...input, settingsRecent: () => settingsRef.current.shareRecent ?? '' })
+      await publicShareLive.recheck().catch(() => undefined)
+      await userShares.recheck().catch(() => undefined)
+      if (!ended && !timer) timer = window.setTimeout(again, 60_000)
+    }
+    const again = () => {
+      if (ended) return
+      window.clearTimeout(timer)
+      rounds += 1
+      // Too large may be the server's answer to a whole upload: not asked every minute.
+      const waits = parseShareDirectory(settingsRef.current.shareRecent).shares.some((share) => share.paused && !share.stopped && (share.paused !== 'large' || rounds % 10 === 0))
+        || publicShareLive.list().some((binding) => binding.paused && !binding.stopped) || userShares.standsStill()
+      if (waits) void look()
+      else timer = window.setTimeout(again, 60_000)
+    }
+    timer = window.setTimeout(() => { void look() }, 1_000)
+    window.addEventListener('online', again)
+    return () => { ended = true; window.clearTimeout(timer); window.removeEventListener('online', again) }
   }, [noteLinkReady, tree, bootstrap?.vaultPath, settings.shareRecent])
 
   // Links made before owner keys get one: the server adopts it with the link's next upload or stop.

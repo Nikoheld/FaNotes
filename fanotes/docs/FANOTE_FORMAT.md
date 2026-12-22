@@ -200,17 +200,20 @@ read its contents through the format core.
   directions: an incoming file outside the family is never written, and the owner deleting or renaming one never
   removes the friend's copy. See decision 0.5.
 - **Which note an upload sends** (`src/lib/sync/shareSource.ts`, `electron/share-source.cjs`): every upload that happens
-  by itself goes through one gate. It sends the exact file, a valid alias of it, or the archive the share remembers
-  (path and manifest `created`), never a note that merely has the name. An alias `X.md` → `X.fanote` says no more than
-  the name does (`X.fanote` can be a later note), so the desktop does not take it for proof. When nothing decides, only
-  the text the server already has can prove the note. Otherwise nothing is sent, the server keeps the last version, and
+  by itself goes through one gate. It sends the exact file, the archive the share remembers (path and manifest `created`), or
+  one proven to be the shared file: this device's journal says that it converted that very file into it, or its content is
+  what the server already has. Never a note that merely has the name, and never one only because an alias names it: after
+  "convert, rename, new note with the old name" that is another note, whatever its number. Otherwise nothing is sent, the server keeps the last version, and
   the share says "Wird nicht aktualisiert". Exports and AI actions still take the note the tree shows.
   - `created` is the identity of a note: an archive without one is not sent, and a copied archive gets a new one
     ("Ordner duplizieren"; a copy made in a file manager keeps it and cannot be told from the original).
   - A loose file at the share's path beside the remembered archive: neither is sent. A loose file at a path that a
     conversion turned into an archive since the share last looked has to prove itself too.
-  - An archive that lay beside the shared loose file, without a journal or alias that proves it, can be the leftover of a
-    killed conversion with an older text: only the very same text proves it.
+  - Proof by content means the very same text, text boxes and handwriting. A title, an empty form or nothing at all is in many
+    notes and proves nothing. An archive that another device converted and edited before this one looked is not proven either:
+    the link stands still and says so.
+  - A link that stands still looks again by itself (every minute, and when the connection is back). Its notice goes when
+    the note is certain and whole again, and what was written meanwhile goes out.
 - **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
   text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share
   holds (2,500 strokes, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly
