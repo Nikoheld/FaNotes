@@ -94,6 +94,21 @@ android {
             // The renderer pixel tests draw into real bitmaps under Robolectric (native graphics).
             isIncludeAndroidResources = true
             all { test ->
+                // All classes in one JVM need more than Gradle's 512 MB: Robolectric keeps its Android sandboxes, and
+                // the start-up tests ran out of memory. GitHub's runners have 16 GB, beside Gradle's own 6 GB.
+                test.maxHeapSize = "1536m"
+                // A hung test ends the task instead of holding a build slot or a CI job for an hour.
+                test.timeout.set(java.time.Duration.ofMinutes(25))
+                // -Pfanotes.testShard=2/4: only the second quarter of the test classes, by a hash of the class name, so
+                // that every class (a new one too) is in exactly one shard. CI runs the shards in jobs of their own.
+                providers.gradleProperty("fanotes.testShard").orNull?.let { shard ->
+                    val (index, count) = shard.split('/').map(String::toInt)
+                    require(index in 1..count) { "fanotes.testShard must be like 2/4, not $shard" }
+                    test.exclude { element ->
+                        val name = element.relativePath.pathString.removeSuffix(".class").substringBefore('$')
+                        !element.isDirectory && Math.floorMod(name.hashCode(), count) != index - 1
+                    }
+                }
                 // Robolectric runs offline: the android-all jar comes from Gradle (cached by CI), never from Maven at test time.
                 test.dependsOn(syncRobolectricAndroidAll)
                 test.systemProperty("robolectric.offline", "true")
