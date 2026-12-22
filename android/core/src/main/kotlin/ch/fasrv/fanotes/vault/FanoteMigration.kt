@@ -139,6 +139,8 @@ data class MigrationReport(
     val failed: List<Pair<String, String>>,
     val finished: Boolean,
     val aliases: Map<String, String>,
+    /** Nothing was converted because the list of old note names cannot be read; no later run gets further by itself. */
+    val aliasListUnreadable: Boolean = false,
 )
 
 data class RevertReport(val restored: Int, val rewritten: Int, val failed: List<Pair<String, String>>)
@@ -155,6 +157,8 @@ const val SHARED_INBOX_FOLDER = "Mit mir geteilt"
  */
 interface MigrationSyncHooks {
     fun legacyRemoved(legacy: String, archive: String) {}
+    /** After [legacyRemoved], once the file is really gone. */
+    fun legacyGone(legacy: String, archive: String) {}
     fun archiveRemoved(archive: String) {}
     fun legacyRestored(legacy: String) {}
 }
@@ -390,6 +394,12 @@ class FanoteMigration(
      * stop; the journal then says where to resume.
      */
     fun run(shouldContinue: () -> Boolean = { true }): MigrationReport {
+        // A write cut off by a killed process is completed before the aliases are read and written again.
+        io.settleInterruptedWrites()
+        // Without the list of old names no note is converted: a later run could not tell which archive is whose.
+        if (!aliasListReadable() && (readJournal()?.takeIf { !it.reverted && it.finishedAt == null }?.items ?: plan()).isNotEmpty()) {
+            return MigrationReport(0, 0, emptyList(), finished = false, aliases = emptyMap(), aliasListUnreadable = true)
+        }
         var journal = prepare()
         if (journal.items.isEmpty()) return MigrationReport(0, 0, emptyList(), finished = true, aliases = emptyMap())
         val items = journal.items.toMutableList()
@@ -425,6 +435,10 @@ class FanoteMigration(
                 } catch (_: NoteInUse) {
                     skipped.add(index)
                     continue
+                } catch (_: AliasListFailed) {
+                    // The note stays as far as it got (archive written, old file there) and the next run goes on with it.
+                    stopped = true
+                    break
                 } catch (error: Exception) {
                     // Saved while it was copied: no fault of the note, it waits like one that is open.
                     if (runCatching { changedSince(items[index]) }.getOrDefault(false)) { skipped.add(index); continue }
@@ -453,11 +467,18 @@ class FanoteMigration(
         items.clear()
         items.addAll(left)
         dropped.clear()
-        val done = !stopped && items.all { it.state == MigrationItemState.REMOVED || it.state == MigrationItemState.FAILED }
+        var done = !stopped && items.all { it.state == MigrationItemState.REMOVED || it.state == MigrationItemState.FAILED }
         val aliases = items.filter { it.state == MigrationItemState.REMOVED && it.target != it.main.substringBeforeLast('.') + FANOTE_EXTENSION }
             .associate { it.main to it.target }
         if (done) {
-            writeAliases(aliases)
+            done = try {
+                writeAliases(missingAliases(items))
+                true
+            } catch (_: AliasListFailed) {
+                false
+            }
+        }
+        if (done) {
             rewriteMetadata(items.filter { it.state == MigrationItemState.REMOVED }.associate { it.main to it.target })
         }
         journal = journal.copy(items = items.toList(), finishedAt = if (done) isoMillis(now()) else null)
@@ -616,6 +637,8 @@ class FanoteMigration(
      */
     private fun convertItem(migrationId: String, start: MigrationItem, others: List<MigrationItem>, save: () -> Unit, update: (MigrationItem) -> Unit): MigrationItem? {
         var item = start
+        // Resumed just before the removal: since then the archive may have been renamed and another one put there.
+        val resumed = start.state == MigrationItemState.VERIFIED
         fun step(next: MigrationItem) { item = next; update(next) }
         fun startOver(next: MigrationItem) { step(withFreeTarget(next, others)); save() }
         repeat(MIGRATION_REWRITES) {
@@ -647,6 +670,7 @@ class FanoteMigration(
             // Re-read the notes once a note with worksheet files is about to lose them: a note converted or edited since
             // the plan may change who still shows a file. The last look has just listed the pictures.
             val readers = if (item.moved.any { it.startsWith(WORKSHEETS_DIR) && io.exists(it) }) legacyWorksheetReaders(knownPictures()) else null
+            val stillHeld by lazy { !resumed || runCatching { verify(item) }.isSuccess }
             var changed = false
             for (file in item.moved) {
                 if (file.startsWith(WORKSHEETS_DIR) && shownOutside(readers, file, item.legacy.keys)) continue
@@ -658,9 +682,14 @@ class FanoteMigration(
                     changed = true
                     break
                 }
+                // The old name points to its archive before the old file goes: no crash and no upload in between
+                // ever finds the file gone without knowing where the note went.
+                if (file == item.main) writeAliases(mapOf(file to item.target))
                 // The sync learns first: a removed legacy file is a delete of the conversion, never a file to bring back.
                 hooks.legacyRemoved(file, item.target)
                 io.delete(file)
+                // Whoever follows the file is told of the archive only while it is the one made from it.
+                if (stillHeld) hooks.legacyGone(file, item.target)
             }
             if (!changed) {
                 step(item.copy(state = MigrationItemState.REMOVED))
@@ -797,12 +826,59 @@ class FanoteMigration(
         }
     }
 
+    /**
+     * Converted notes without an alias: a run of an earlier version that stopped in between wrote none. Only an archive
+     * that still holds exactly what was converted gets one; another note may have its name by now.
+     */
+    private fun missingAliases(items: List<MigrationItem>): Map<String, String> {
+        val known = noteAliases(io)
+        return items.filter { it.state == MigrationItemState.REMOVED && it.main !in known }
+            .filter { item -> item.contentHash != null && openVaultFanote(io, item.target)?.use { it.actualContentHash() } == item.contentHash }
+            .associate { it.main to it.target }
+    }
+
+    private fun aliasListReadable(): Boolean =
+        runCatching { !io.exists(FANOTE_ALIASES_PATH) || io.read(FANOTE_ALIASES_PATH) != null }.getOrDefault(false)
+
+    private class AliasListFailed(cause: Throwable) : java.io.IOException("$FANOTE_ALIASES_PATH could not be written", cause)
+
     private fun writeAliases(aliases: Map<String, String>) {
         if (aliases.isEmpty()) return
-        val existing = io.read(FANOTE_ALIASES_PATH)?.decodeToString()?.let { runCatching { parseJson(it) as? JsonValue.Obj }.getOrNull() }
+        try {
+            mergeAliases(aliases)
+        } catch (error: Exception) {
+            throw AliasListFailed(error)
+        }
+    }
+
+    /** A damaged list reads as an empty one; its text is kept beside the new one, as for the trash and history indexes. */
+    private fun keepDamagedAliasList(raw: ByteArray) {
+        val first = io.read(FANOTE_ALIASES_UNREADABLE_PATH)
+        if (first?.contentEquals(raw) == true) return
+        val keep = if (first == null && !io.exists(FANOTE_ALIASES_UNREADABLE_PATH)) FANOTE_ALIASES_UNREADABLE_PATH
+        else FANOTE_ALIASES_UNREADABLE_PATH.removeSuffix(".json") + "-" + now() + ".json"
+        io.write(keep, raw)
+    }
+
+    private fun mergeAliases(aliases: Map<String, String>) {
+        val raw = io.read(FANOTE_ALIASES_PATH)
+        // Writing over a list that cannot be read now would drop every alias in it.
+        if (raw == null && io.exists(FANOTE_ALIASES_PATH)) throw java.io.IOException("$FANOTE_ALIASES_PATH cannot be read")
+        val existing = raw?.decodeToString()?.let { runCatching { parseJson(it) as? JsonValue.Obj }.getOrNull() }
+        if (raw != null && raw.isNotEmpty() && existing?.obj("aliases") == null) keepDamagedAliasList(raw)
         val map = LinkedHashMap<String, JsonValue>()
         existing?.obj("aliases")?.fields?.let { map.putAll(it) }
-        for ((from, to) in aliases) map[from] = jsonString(to)
+        val known = noteAliases(io)
+        var changed = false
+        for ((from, to) in aliases) {
+            // Two notes claim one old name: it stays with the first while that note is there, or a link of the first
+            // would lead to the second.
+            val first = known[from]
+            if (first != null && (first == to || io.exists(first))) continue
+            map[from] = jsonString(to)
+            changed = true
+        }
+        if (!changed) return
         val root = JsonValue.Obj()
         root.put("v", jsonNumber(1.0))
         root.put("aliases", JsonValue.Obj(LinkedHashMap(map.toSortedMap())))

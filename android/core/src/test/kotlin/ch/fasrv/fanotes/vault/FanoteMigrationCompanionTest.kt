@@ -345,7 +345,7 @@ class FanoteMigrationCompanionTest {
         v.firstStart("Weg.md")
         Files.delete(v.root.resolve("Weg.md"))
         assertTrue(v.start().finished)
-        assertNull(v.io.read(FANOTE_ALIASES_PATH))
+        assertNull(noteAliases(v.io)["Weg.md"])
         assertTrue(assertNotNull(v.io.read(".fanotes/file-colors.json")).decodeToString().contains("Weg.md"))
     }
 }

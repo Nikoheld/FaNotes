@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.vault
 
+import ch.fasrv.fanotes.fanote.ByteArrayFanoteSource
 import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.fanote.ENTRY_MANIFEST
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
@@ -80,13 +81,31 @@ private val kindCache = object : LinkedHashMap<String, FanoteKind?>(256, 0.75f, 
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FanoteKind?>?) = size > 4096
 }
 
-/** The kind of a listed `.fanote` (null when unknown), from its first 16 KiB; remembered per size and time. */
+/**
+ * The kind of a listed `.fanote` (null when unknown), remembered per size and time: from its first 16 KiB, or from its
+ * directory when they do not tell (a long manifest of a note with many pictures, an archive packed by another tool).
+ */
 fun fanoteKindOf(io: VaultIo, entry: VaultEntry): FanoteKind? {
     val key = "${entry.path}\u0000${entry.size}\u0000${entry.mtimeMs}"
     synchronized(kindCache) { if (kindCache.containsKey(key)) return kindCache[key] }
     val kind = runCatching { io.readHead(entry, PEEK_BYTES)?.bytes?.let(::peekFanoteManifest)?.let { FanoteKind.of(it.kind) } }.getOrNull()
-    synchronized(kindCache) { kindCache[key] = kind }
+        ?: runCatching { openListedFanote(io, entry)?.use { it.kind } }.getOrNull()
+    // Unknown is not remembered: a folder that was offline for a moment would hide the note until the file changes.
+    if (kind != null) synchronized(kindCache) { kindCache[key] = kind }
     return kind
+}
+
+/** [openVaultFanote] for a listed file: by the listing's handle, without looking the path up again (SAF). */
+private fun openListedFanote(io: VaultIo, entry: VaultEntry): FanoteArchive? {
+    val source = io.openSource(entry)
+        ?: io.readHead(entry, Int.MAX_VALUE - 16)?.takeIf { it.complete }?.let { ByteArrayFanoteSource(it.bytes) }
+        ?: return null
+    return try {
+        openFanote(source, ownsSource = true)
+    } catch (_: Exception) {
+        source.close()
+        null
+    }
 }
 
 /** Opens [path] for ranged reads (fully checked directory and manifest); null when it is missing or refused. */
@@ -173,7 +192,7 @@ fun copyFanotePdf(io: VaultIo, path: String, out: java.io.OutputStream): Boolean
  * the PDF) are parsed in a scratch folder that is gone afterwards. For search indexes and previews that read many
  * notes; an editor opens the note through [NoteStore.readNote]. Null when the archive cannot be read.
  */
-fun readFanoteNoteSnapshot(io: VaultIo, path: String, maxEntryBytes: Long = 8L * 1024 * 1024): OpenNote? {
+fun readFanoteNoteSnapshot(io: VaultIo, path: String, maxEntryBytes: Long = 8L * 1024 * 1024, exact: Boolean = false): OpenNote? {
     val parts = readFanoteParts(io, path, maxEntryBytes) ?: return null
     val kind = parts.kind?.takeIf { it.editable } ?: return null
     val scratch = java.nio.file.Files.createTempDirectory("fanote-peek")
@@ -183,7 +202,9 @@ fun readFanoteNoteSnapshot(io: VaultIo, path: String, maxEntryBytes: Long = 8L *
         parts.famd?.let { java.nio.file.Files.write(scratch.resolve("n.famd"), it) }
         if (kind == FanoteKind.PDF) java.nio.file.Files.write(scratch.resolve("n.pdf"), ByteArray(0))
         if (!java.nio.file.Files.exists(scratch.resolve(main))) return null
-        val note = NoteStore(DirectoryVault(scratch)).readNote(main)
+        // [exact]: null as well when the handwriting the text names is not in it (see [NoteStore.peekExactNote]).
+        val scratchStore = NoteStore(DirectoryVault(scratch))
+        val note = scratchStore.readNote(main, scratchStore.readLimit(), exact)
         // An entry past the limit was left out: the note shows as too large, never as one without handwriting.
         return note.copy(path = path, title = titleOf(path), inkTooLarge = note.inkTooLarge || !parts.complete)
     } catch (error: Exception) {

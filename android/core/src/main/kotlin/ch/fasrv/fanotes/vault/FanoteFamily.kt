@@ -26,6 +26,8 @@ import java.time.format.DateTimeFormatter
  */
 
 const val FANOTE_ALIASES_PATH = ".fanotes/fanote-aliases.json"
+/** Where a list of old names that could not be parsed is kept before a new one replaces it. */
+const val FANOTE_ALIASES_UNREADABLE_PATH = ".fanotes/fanote-aliases.unreadable.json"
 const val PDF_SIDE_DIR = ".fanotes/pdf-side/"
 const val WORKSHEETS_DIR = ".fanotes/worksheets/"
 const val INK_ASSETS_DIR = ".fanotes/assets/"

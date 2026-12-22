@@ -109,7 +109,7 @@ export const FAULTS = [
   { fn: 'batch', n: 1 }, { fn: 'batch', n: 3 },
 ]
 
-/** In a child process: SIGKILL at the n-th call of one file system function, before or after it ran. */
+/** In a child process: SIGKILL at the n-th call of one file system function, before or after it ran, or with half a copy written. */
 export const armFault = (fault) => {
   const counters = {}
   const hit = (name, phase) => {
@@ -117,10 +117,15 @@ export const armFault = (fault) => {
     counters[`${name}:${phase}`] = (counters[`${name}:${phase}`] || 0) + 1
     if (counters[`${name}:${phase}`] === fault.n) process.kill(process.pid, 'SIGKILL')
   }
-  for (const name of ['link', 'unlink', 'rename', 'open', 'copyFile', 'writeFile', 'rmdir']) {
+  for (const name of ['link', 'unlink', 'rename', 'open', 'copyFile', 'writeFile', 'rmdir', 'mkdir', 'rm']) {
     const original = fsp[name].bind(fsp)
     fsp[name] = async (...args) => {
       hit(name, 'before')
+      if (name === 'copyFile' && fault.when === 'half' && (counters['copyFile:half'] ?? 0) + 1 === fault.n) {
+        const bytes = await fsp.readFile(args[0])
+        await fsp.writeFile(args[1], bytes.subarray(0, bytes.length >> 1))
+      }
+      hit(name, 'half')
       const result = await original(...args)
       hit(name, 'after')
       return result
@@ -128,3 +133,18 @@ export const armFault = (fault) => {
   }
   return counters
 }
+
+/**
+ * Which note gets `Mix.famd` when several have that name: [files, the text in front of the handwriting, the owner]. The
+ * same for the conversion, the importer and the tablet (FanoteMigrationCompanionTest.kt).
+ */
+export const FAMD_OWNERS = (() => {
+  const [md, markdown, pdf] = [{ 'Mix.md': utf8('# Eins\n') }, { 'Mix.markdown': utf8('# Zwei\n') }, { 'Mix.pdf': fakePdf(900, 32) }]
+  return [
+    [{ ...md, ...markdown, ...pdf }, '# Eins\n', '.md'], [{ ...md, ...markdown, ...pdf }, '# Zwei\n', '.markdown'],
+    [{ ...md, ...markdown, ...pdf }, '# Drei\n', '.pdf'], [{ ...md, ...markdown, ...pdf }, '', '.pdf'],
+    [{ ...md, ...markdown }, '# Zwei\n', '.markdown'], [{ ...md, ...markdown }, '', '.md'],
+    [{ 'Mix.md': utf8(''), ...pdf }, '', '.pdf'],
+  ]
+})()
+export const ownerOfNote = (note) => (note.kind === 'pdf' ? '.pdf' : note.manifest.legacyExtension ?? '.md')

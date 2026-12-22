@@ -472,22 +472,40 @@ const createDiagnosticsService = (options) => {
   }
   const saveState = () => writeJson(statePath, state)
   // Main-process event-loop delay (a blocked main process freezes the window too), without sleep: see main-lag.cjs.
-  // Only runs while the performance switch is on.
+  // Runs while the performance switch or the journal on this device (audit/host.cjs) wants it. Only with the switch does
+  // anything reach the queue that is sent.
+  // The histogram wakes the process once per step, also while it is idle. A block is measured up to one step too long,
+  // never too short, so both steps find every freeze from 500 ms on. The journal alone gets the longer one; at 400 ms
+  // some would be missed.
+  const LAG_STEP_MS = { perf: 100, journal: 250 }
   let lag = null
-  const lagMonitor = (on) => {
+  let journalWantsLag = false
+  const lagMonitor = () => {
+    const on = policy.perf || journalWantsLag
     if (on && !lag) {
       lag = createLagMonitor({
-        histogram: options.lagHistogram ?? (() => { const histogram = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 100 }); histogram.enable(); return histogram }),
+        histogram: () => {
+          const resolution = policy.perf ? LAG_STEP_MS.perf : LAG_STEP_MS.journal
+          if (options.lagHistogram) return options.lagHistogram(resolution)
+          const histogram = require('node:perf_hooks').monitorEventLoopDelay({ resolution })
+          histogram.enable()
+          return histogram
+        },
+        ...(policy.perf ? {} : { gapMs: LAG_STEP_MS.journal }),
         visible: options.isVisible,
         ...options.lagClocks,
         onLag: ({ ms, op }) => {
+          options.onFreeze?.(ms, op)
+          if (!policy.perf) return
           const data = loadQueue()
           data.lag = mergeLag(data.lag, { maxMs: ms, p95Ms: 0, lengths: { [lagBucket(ms)]: 1 }, ops: { [op]: 1 }, paused: 0 })
           persistLater()
         },
-        onPaused: () => { const data = loadQueue(); data.lag = mergeLag(data.lag, { ...emptyLag(), paused: 1 }) },
+        onPaused: () => { if (!policy.perf) return; const data = loadQueue(); data.lag = mergeLag(data.lag, { ...emptyLag(), paused: 1 }) },
         // The computer slept after all. The longest freeze seen before is not known any more, so it starts again.
         onRetract: (events) => {
+          options.onNoFreeze?.(events)
+          if (!policy.perf) return
           const data = loadQueue()
           const kept = mergeLag(data.lag, emptyLag())
           for (const { ms, op } of events) {
@@ -684,13 +702,17 @@ const createDiagnosticsService = (options) => {
     /** Called with the saved settings after every load and save; turning everything off deletes the queue. */
     applySettings(settings) {
       const before = policy
-      policy = policyFromSettings(settings)
-      if (!policy.any) { if (before.any || fs.existsSync(queuePath)) wipe(); return }
+      const next = policyFromSettings(settings)
+      // What was measured for the journal alone is not sent: the journal gets it now, the switch starts from nothing.
+      // Turned off, the journal goes on in its own step.
+      if (next.perf !== before.perf && lag) { lag.look(); lag.stop(); lag = null }
+      policy = next
+      if (!policy.any) { if (before.any || fs.existsSync(queuePath)) wipe(); lagMonitor(); return }
       if (!policy.crashes && queue) queue.crashes = {}
       if (!policy.usage && queue) { queue.counters = {}; queue.vault = null }
       if (!policy.errors && queue) { queue.errors = {}; queue.logs = []; queue.sync = { days: {}, conflicts: [] }; queue.updates = { days: {} } }
       if (!policy.perf && queue) { queue.pen = []; queue.startups = []; queue.stalls = []; queue.stallCounts = {}; queue.lag = emptyLag(); queue.startPhases = [] }
-      lagMonitor(policy.perf)
+      lagMonitor()
       schedule()
     },
     policy: () => policy,
@@ -796,6 +818,8 @@ const createDiagnosticsService = (options) => {
     },
     /** The system ends the session (logout, shutdown, restart): helpers that go now were ended, not crashed. */
     noteSessionEnd,
+    /** The journal on this device records freezes too; nothing of that is sent. */
+    watchFreezes(on) { journalWantsLag = on === true; lagMonitor() },
     suspend: () => lag?.suspend(),
     resume: () => lag?.resume(),
     /** The main process is about to run this IPC channel (or one of the fixed words). */
@@ -873,6 +897,8 @@ module.exports = {
   policyFromSettings,
   scrubStack,
   describeMainError,
+  safeErrorMessage,
+  ERROR_CLASSES,
   buildBatch,
   hashText,
   isTestRun,

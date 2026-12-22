@@ -128,6 +128,8 @@ const peekFanote = async (absolutePath, knownInfo = null) => {
       }
     } catch (error) {
       summary = { error: error?.code || 'unreadable' }
+      // A read the drive refused says nothing about the file: not remembered, the next look asks again.
+      if (/^E[A-Z0-9]+$/u.test(summary.error)) return summary
     }
     if (peekCache.size >= PEEK_CACHE_LIMIT) peekCache.delete(peekCache.keys().next().value)
     peekCache.set(absolutePath, { identity, summary })
@@ -167,10 +169,10 @@ const readFanoteFile = async (absolutePath) => {
  * Reads only some entries of an archive with positioned reads (central directory from the end of the file, then each
  * entry's local header and data), CRC-checked. For readers that need the text of a big note but not its PDF (search,
  * statistics). Anything unusual (ZIP64, encryption, odd methods, a bad name) throws; callers then use readFanoteFile.
- * Returns Map<name, Uint8Array> of the names that exist, plus the entry list.
+ * Returns Map<name, Uint8Array> of the names that exist, plus the entry list. `open`: see audit/readonly.cjs.
  */
-const readFanoteEntries = async (absolutePath, wanted) => {
-  const { handle, info } = await openRegular(absolutePath)
+const readFanoteEntries = async (absolutePath, wanted, { open = openRegular } = {}) => {
+  const { handle, info } = await open(absolutePath)
   try {
     if (info.size > MAX_ARCHIVE_BYTES || info.size < 22) throw new core.FanoteError('not-zip', 'not an archive')
     const tailLength = Math.min(info.size, 22 + 65_535)

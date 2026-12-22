@@ -18,6 +18,11 @@
   "\"{p1}\" ist der {c2}-Speicher und braucht die Berechtigung \"{p3}:{p4}\".": "\"{p1}\" è l’archivio {c2} e richiede l’autorizzazione \"{p3}:{p4}\".",
   "„{p1}“ ist noch im neuen Format. Das Rückgängigmachen wird erst abgeschlossen, wenn keine Notiz mehr im neuen Format ist.": "«{p1}» è ancora nel nuovo formato. L’annullamento si completa solo quando nessuna nota è più nel nuovo formato.",
   "„{p1}“ ist noch nicht im Sync. Versuche es nach dem nächsten Abgleich erneut.": "«{p1}» non è ancora sincronizzato. Riprova dopo la prossima sincronizzazione.",
+  "Der Ordner „{p1}“ ist gerade nicht da. Liegt er auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurde er gelöscht oder umbenannt, es einfach noch einmal versuchen: Seine Notizen werden dann ausgelassen.": "La cartella «{p1}» al momento non è disponibile. Se si trova su un’altra unità, collegala e riprova. Se è stata eliminata o rinominata, riprova semplicemente: le sue note verranno tralasciate.",
+  "Die Ordner „{p1}“, „{p2}“, „{p3}“ und {n4} weitere sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.": "Le cartelle «{p1}», «{p2}», «{p3}» e altre {n4} al momento non sono disponibili. Se si trovano su un’altra unità, collegala e riprova. Se sono state eliminate o rinominate, riprova semplicemente: le loro note verranno tralasciate.",
+  "Die Ordner „{p1}“, „{p2}“, „{p3}“ und 1 weiterer sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.": "Le cartelle «{p1}», «{p2}», «{p3}» e 1 altra al momento non sono disponibili. Se si trovano su un’altra unità, collegala e riprova. Se sono state eliminate o rinominate, riprova semplicemente: le loro note verranno tralasciate.",
+  "Die Ordner „{p1}“, „{p2}“ und „{p3}“ sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.": "Le cartelle «{p1}», «{p2}» e «{p3}» al momento non sono disponibili. Se si trovano su un’altra unità, collegala e riprova. Se sono state eliminate o rinominate, riprova semplicemente: le loro note verranno tralasciate.",
+  "Die Ordner „{p1}“ und „{p2}“ sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.": "Le cartelle «{p1}» e «{p2}» al momento non sono disponibili. Se si trovano su un’altra unità, collegala e riprova. Se sono state eliminate o rinominate, riprova semplicemente: le loro note verranno tralasciate.",
   "„{p1}“ konnte nicht zurückgewandelt werden.": "Non è stato possibile riconvertire «{p1}».",
   "„{p1}“ nach „{p2}“ verschoben.": "«{p1}» spostato in «{p2}».",
   "„{p1}“ wird nicht synchronisiert.": "«{p1}» non viene sincronizzato.",
@@ -38,7 +43,6 @@
   "{n1} Add-on-Updates brauchen neue Berechtigungen und warten im Add-on-Store auf dich.": "{n1} aggiornamenti di add-on richiedono nuove autorizzazioni e ti aspettano nell’add-on store.",
   "{n1} Add-ons wurden aktualisiert.": "{n1} add-on sono stati aggiornati.",
   "{n1} API-Aufrufe · {n2} Fehler · {n3} Neustarts": "{n1} chiamate API · {n2} errori · {n3} riavvii",
-  "{n1} bis zum ersten Personalisierungs-Meilenstein": "{n1} al primo traguardo di personalizzazione",
   "{n1} erkennbare Klassen · {n2} davon personalisiert": "{n1} classi riconoscibili · {n2} personalizzate",
   "{n1} erkennbare Klassen · {n2} davon personalisiert · intern {n3}%": "{n1} classi riconoscibili · {n2} personalizzate · interno {n3}%",
   "{n1} erledigt, {n2} offen, {n3} überfällig": "{n1} completati, {n2} aperti, {n3} scaduti",
@@ -272,6 +276,8 @@
   "Konflikt „{p1}“: offene Änderungen konnten nicht gespeichert werden ({p2}).": "Conflitto «{p1}»: le modifiche aperte non sono state salvate ({p2}).",
   "Konflikt „{p1}“: die geöffnete Notiz konnte nicht neu geladen werden ({p2}).": "Conflitto «{p1}»: non è stato possibile ricaricare la nota aperta ({p2}).",
   "Konflikt „{p1}“: die gesperrten Notizen konnten nicht freigegeben werden ({p2}).": "Conflitto «{p1}»: non è stato possibile sbloccare le note bloccate ({p2}).",
+  "{n1} von {n2} Zeilen bis zur Anpassung": "{n1} righe su {n2} prima dell’adattamento",
+  "Gelernte Zeichen: {n1}": "Caratteri appresi: {n1}",
   "{n1} durchgestrichene Wörter ausgelassen": "{n1} parole cancellate tralasciate",
   "{n1} durchgestrichene Wörter mitgelesen": "{n1} parole cancellate lette anch’esse"
 }

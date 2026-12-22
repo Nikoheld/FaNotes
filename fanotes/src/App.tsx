@@ -70,6 +70,7 @@ import {
   ScanLine,
   Search,
   Settings,
+  Shapes,
   ShieldCheck,
   Sparkles,
   Tag,
@@ -193,6 +194,7 @@ import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { runCloseSavers, unsavedStoryFiles } from './lib/closeSavers'
 import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
+import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
 import { UnsavedAtCloseDialog, UnsavedRecoveryDialog } from './components/UnsavedWorkDialogs'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
@@ -327,7 +329,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, combineLoadedShares, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -399,6 +401,7 @@ import { readPdfMarks } from './lib/pdfTextMarks'
 import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
+import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
@@ -415,7 +418,7 @@ import { getUiContentLanguage, getUiLanguage, getUiLocale, setUiLanguage, transl
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
 import { isPrimaryModifier } from './lib/shortcutModifiers'
-import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
+import type { AppSettings, BootstrapData, CloseRequest, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
@@ -753,12 +756,6 @@ const fileName = (path: string) => path.split('/').pop() ?? path
 const parentPath = (path: string) => path.split('/').slice(0, -1).join('/')
 const NOTE_INK_MARKER = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/u
 const NOTE_WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/gu
-const GLYPHENWERK_VIEW_LABELS: Record<GlyphenWerkView, string> = {
-  capture: 'Training',
-  test: 'Erkennung testen',
-  collection: 'Sammlung',
-  export: 'Exportieren',
-}
 
 const noteInkId = (content: string) => NOTE_INK_MARKER.exec(content)?.[1] ?? null
 
@@ -1107,7 +1104,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [writingPath, setWritingPath] = useState<string | null>(null)
   const writingPathRef = useRef<string | null>(null)
   writingPathRef.current = writingPath
-  const [glyphenWerkView, setGlyphenWerkView] = useState<GlyphenWerkView>('capture')
+  const [glyphenWerkView, setGlyphenWerkView] = useState<GlyphenWerkView>('teach')
   const [glyphenWerkSampleCount, setGlyphenWerkSampleCount] = useState<number | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchHits, setSearchHits] = useState<SearchHit[]>([])
@@ -1206,7 +1203,7 @@ export default function App({ startupBootstrap }: AppProps) {
       },
     })
     void fanoteMigration.maybeStart()
-  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
+  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultId, bootstrap?.vaultPath, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
   // Whether new notes may be archives follows the account's state (another device converts or converts back): asked
   // again after sync cycles, at most once a minute.
   useEffect(() => { void fanoteMigration.updateNotePolicy() }, [syncState.lastSyncAt])
@@ -2418,8 +2415,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
-      // Old-format files copied into the vault by hand are imported like those a sync brings.
-      fanoteMigration.noteApplied({ written: change.added })
+      // The boolean hint covers physical additions hidden by the UI tree without naming internal paths.
+      // Existing-file changes and ordinary autosaves never set it; a first creation can set it once.
+      fanoteMigration.noteApplied({ written: change.added, importHint: change.importHint })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
       if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
@@ -3302,10 +3300,11 @@ export default function App({ startupBootstrap }: AppProps) {
           ink: historyInk,
         }, famdEncodingForSave(nextContent))
       }
+      const statisticsOnly = Boolean(options?.quiet && options.untyped && !historyInk)
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect ? { expect } : undefined)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined)
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
@@ -3328,7 +3327,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
       if (!options?.quiet && !outside) pushEditableShare(path, { content: visibleContent })
-      if (!options?.quiet && !outside) queueLiveShareRefresh({
+      const refreshLinks = () => queueLiveShareRefresh({
         settingsRecent: () => settingsRef.current.shareRecent ?? '',
         loadEntries: () => loadShareEntries(treeRef.current, (notePath) => window.fanotes.readFile(notePath), (notePath) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(notePath).catch(() => null) : Promise.resolve(null)
@@ -3339,6 +3338,11 @@ export default function App({ startupBootstrap }: AppProps) {
         readable: settingsRef.current.readableLineLength,
       }),
       })
+      if (!options?.quiet && !outside) {
+        // Not loaded yet (a locked keyring): this save still reaches its links once the list is there.
+        if (sharesProtectedRef.current && !settingsRef.current.shareRecent) void loadSecureSettings().then(refreshLinks, () => undefined)
+        else refreshLinks()
+      }
       if (savedSession) {
         // Activity during the write builds on the saved session; only the
         // revision that actually reached the disk counts as persisted.
@@ -3369,7 +3373,8 @@ export default function App({ startupBootstrap }: AppProps) {
           pending: () => pendingWrites.current.get(path),
           held: () => Boolean(tabHoldsRef.current[path]),
           othersPending: () => [...pendingWrites.current.keys()].some((other) => other !== path && !tabHoldsRef.current[other]),
-          save: (latest) => saveContentUntracked(path, latest, { ...options, retry: (options?.retry ?? 0) + 1 }),
+          // With what was typed or merged in meanwhile it is an edit, no longer a save of the statistics.
+          save: (latest) => saveContentUntracked(path, latest, { ...options, untyped: options?.untyped && latest === content, retry: (options?.retry ?? 0) + 1 }),
           setState: setSaveState,
         })
       }
@@ -6362,6 +6367,40 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [stopRemoteSupport, syncPublishedHomework, toast])
   applySettingsRef.current = applySettings
 
+  const loadSecureSettings = useCallback(() => {
+    if (!window.fanotes.loadSecureSettings) return Promise.resolve()
+    secureSettingsLoadRef.current ??= window.fanotes.loadSecureSettings()
+      .then((loaded) => {
+        const shareRecent = combineLoadedShares(loaded.shareRecent ?? '', settingsRef.current.shareRecent)
+        // A list the keyring did not hand out yet is asked for again the next time it is needed.
+        if (sharesProtectedRef.current && !loaded.shareRecent) secureSettingsLoadRef.current = null
+        const secrets = { ...loaded, shareRecent }
+        const next = { ...settingsRef.current, ...secrets }
+        settingsRef.current = next
+        setSettings((current) => ({ ...current, ...secrets }))
+        if (
+          next.experimentalHomeworkApi
+          && homeworkApiSecretReady(next.homeworkApiSecret)
+          && HOMEWORK_CHANNEL_ID_PATTERN.test(next.homeworkApiChannelId)
+        ) {
+          lastHomeworkSecretRef.current = next.homeworkApiSecret
+          void syncPublishedHomework(next)
+        }
+      })
+      .catch((error) => {
+        secureSettingsLoadRef.current = null
+        throw error
+      })
+    return secureSettingsLoadRef.current
+  }, [syncPublishedHomework])
+
+  // The share list (links and owner keys) is stored like the API keys: load it right away when there is one.
+  const sharesProtectedRef = useRef(false)
+  sharesProtectedRef.current = Boolean(bootstrap?.protectedShares)
+  useEffect(() => {
+    if (bootstrap?.protectedShares) void loadSecureSettings().catch(() => undefined)
+  }, [bootstrap?.vaultPath, bootstrap?.protectedShares, loadSecureSettings])
+
   /**
    * The username for an editable share: the account's when signed in, otherwise this device's own name (kept only
    * in the settings). Asks once when there is none; an account without a username claims it on the account.
@@ -6427,6 +6466,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (shareInFlight.current || !requestedPath || !window.fanotes?.getTree || !window.fanotes.readFile) return
     shareInFlight.current = true
     try {
+      // The running links, to show one instead of making a second.
+      await loadSecureSettings().catch(() => undefined)
       let relativePath = requestedPath
       // A Word or PowerPoint file is shared as the PDF note it is converted to (converted now if it never was).
       if (officeKindOfPath(relativePath)) {
@@ -6488,7 +6529,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       shareInFlight.current = false
     }
-  }, [applySettings, flushPendingEntry, refreshTree, startOwnerLiveShare, toast])
+  }, [applySettings, flushPendingEntry, loadSecureSettings, refreshTree, startOwnerLiveShare, toast])
 
   const shareFolders = useCallback(() => {
     const folders = ['']
@@ -6941,29 +6982,6 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [toast])
 
-  const loadSecureSettings = useCallback(() => {
-    if (!window.fanotes.loadSecureSettings) return Promise.resolve()
-    secureSettingsLoadRef.current ??= window.fanotes.loadSecureSettings()
-      .then((secrets) => {
-        const next = { ...settingsRef.current, ...secrets }
-        settingsRef.current = next
-        setSettings((current) => ({ ...current, ...secrets }))
-        if (
-          next.experimentalHomeworkApi
-          && homeworkApiSecretReady(next.homeworkApiSecret)
-          && HOMEWORK_CHANNEL_ID_PATTERN.test(next.homeworkApiChannelId)
-        ) {
-          lastHomeworkSecretRef.current = next.homeworkApiSecret
-          void syncPublishedHomework(next)
-        }
-      })
-      .catch((error) => {
-        secureSettingsLoadRef.current = null
-        throw error
-      })
-    return secureSettingsLoadRef.current
-  }, [syncPublishedHomework])
-
   useEffect(() => {
     if (!bootstrap?.vaultPath) return
     if (settingsRef.current.experimentalHomeworkApi) void loadSecureSettings()
@@ -7374,8 +7392,16 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, tabHoldsRef, unsavedNotes])
 
+  /** A line GlyphenWerk still reads is waited for after saving. The window stays usable meanwhile, so it then saves again. */
+  const flushAndKeepTaughtLine = useCallback(async ({ sessionEnding }: CloseRequest) => {
+    const failure = await flushForClose()
+    // At the end of an OS session the main process takes the window after 3 s.
+    if (failure || !await taughtLineStored(sessionEnding ? 1_500 : 8_000)) return failure
+    return flushForClose()
+  }, [flushForClose])
+
   const closeGuard = useCloseGuard({
-    flush: flushForClose,
+    flush: flushAndKeepTaughtLine,
     snapshot: unsavedNotes,
     inProgressRef: closeInProgressRef,
     afterSaved: async () => {
@@ -8449,29 +8475,17 @@ export default function App({ startupBootstrap }: AppProps) {
 
   // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
   useEffect(() => window.fanotes?.onFanoteArchiveWritten?.((change) => syncEngine.notifyArchivePacked(change.reason)), [])
-  useEffect(() => {
-    if (!window.fanotes?.onFanotePreviewRequest) return undefined
-    let dispose: (() => void) | null = null
-    let cancelled = false
-    void import('./lib/fanotePreview').then(({ installFanotePreviewRenderer }) => {
-      if (cancelled) return
-      dispose = installFanotePreviewRenderer({
-        activePath: () => activePathRef.current ?? null,
-        renderActive: async (notePath) => {
-          const current = readExportNote(notePath)
-          if (!current) return null
-          const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
-          const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
-          const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
-          return new Uint8Array(await file.blob.arrayBuffer())
-        },
-      })
-    })
-    return () => {
-      cancelled = true
-      dispose?.()
-    }
-  }, [buildNoteExportFile, readExportNote])
+  useFanotePreviewRenderer({
+    activePath: () => activePathRef.current ?? null,
+    renderActive: async (notePath) => {
+      const current = readExportNote(notePath)
+      if (!current) return null
+      const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
+      const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
+      const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
+      return new Uint8Array(await file.blob.arrayBuffer())
+    },
+  })
 
   /**
    * Folder context menu: every note below the folder in one ZIP. Text notes are Markdown files (with the pictures they
@@ -9885,34 +9899,22 @@ export default function App({ startupBootstrap }: AppProps) {
         <aside aria-label="Seitenleiste" className={`sidebar ${sidebarVisible ? '' : 'is-hidden'} ${glyphenWerkOpen ? 'is-glyphenwerk' : ''}`}>
           {glyphenWerkOpen ? <>
             <div className="sidebar-header glyphenwerk-sidebar-header">
-              <button type="button" className="glyphenwerk-sidebar-brand" onClick={() => openGlyphenWerkView('capture')}>
+              <button type="button" className="glyphenwerk-sidebar-brand" onClick={() => openGlyphenWerkView('teach')}>
                 <span aria-hidden="true">∫</span><div><small>In FaNotes integriert</small><strong>GlyphenWerk</strong></div>
               </button>
               <div className="sidebar-actions"><button className="icon-button sidebar-collapse-button" type="button" title="Seitenleiste einklappen" aria-label="GlyphenWerk-Seitenleiste einklappen" onClick={() => setSidebarVisible(false)}><PanelLeftClose size={16} /></button></div>
             </div>
-            <div className="glyphenwerk-sidebar-intro"><Database size={16} /><span><strong>Sofort bereit</strong><small>Standardmodell nutzen und optional personalisieren</small></span></div>
             <nav className="glyphenwerk-sidebar-nav" aria-label="GlyphenWerk Bereiche">
-              <span>Training &amp; Modell</span>
-              <button type="button" className={glyphenWerkView === 'capture' ? 'active' : ''} aria-current={glyphenWerkView === 'capture' ? 'page' : undefined} onClick={() => openGlyphenWerkView('capture')}><PenLine size={16} /><span><strong>Training</strong><small>Zeichen &amp; Varianten erfassen</small></span></button>
+              <button type="button" className={glyphenWerkView === 'teach' ? 'active' : ''} aria-current={glyphenWerkView === 'teach' ? 'page' : undefined} onClick={() => openGlyphenWerkView('teach')}><PenLine size={16} /><span><strong>Handschrift lehren</strong><small>Zeilen abschreiben</small></span></button>
+              <span>Einzelne Zeichen</span>
+              <button type="button" className={glyphenWerkView === 'capture' ? 'active' : ''} aria-current={glyphenWerkView === 'capture' ? 'page' : undefined} onClick={() => openGlyphenWerkView('capture')}><Shapes size={16} /><span><strong>Training</strong><small>Zeichen &amp; Varianten erfassen</small></span></button>
               <button type="button" className={glyphenWerkView === 'test' ? 'active' : ''} aria-current={glyphenWerkView === 'test' ? 'page' : undefined} onClick={() => openGlyphenWerkView('test')}><ScanLine size={16} /><span><strong>Erkennung testen</strong><small>Text &amp; Mathematik live prüfen</small></span></button>
               <button type="button" className={glyphenWerkView === 'collection' ? 'active' : ''} aria-current={glyphenWerkView === 'collection' ? 'page' : undefined} onClick={() => openGlyphenWerkView('collection')}><LayoutGrid size={16} /><span><strong>Sammlung</strong><small>Trainingsbeispiele verwalten</small></span>{glyphenWerkSampleCount !== null && <em>{glyphenWerkSampleCount}</em>}</button>
               <button type="button" className={glyphenWerkView === 'export' ? 'active' : ''} aria-current={glyphenWerkView === 'export' ? 'page' : undefined} onClick={() => openGlyphenWerkView('export')}><Download size={16} /><span><strong>Exportieren</strong><small>Datensatz als ZIP sichern</small></span></button>
             </nav>
-            <section className="glyphenwerk-sidebar-stats" aria-label="GlyphenWerk Modellstatus">
-              <div><span>Lokales Modell</span><ShieldCheck size={14} /></div>
-              <strong>{glyphenWerkSampleCount ?? '…'}</strong><small>persönliche Beispiele · Standardmodell aktiv</small>
-              <i><span style={{ width: `${Math.min(100, ((glyphenWerkSampleCount ?? 0) / 250) * 100)}%` }} /></i>
-              <p>{glyphenWerkSampleCount === null
-                ? 'Modellstatus wird geladen …'
-                : glyphenWerkSampleCount === 0
-                  ? 'Text & Mathematik funktionieren bereits ohne Training'
-                  : glyphenWerkSampleCount < 250
-                    ? `${250 - glyphenWerkSampleCount} bis zum ersten Personalisierungs-Meilenstein`
-                    : 'Erster Personalisierungs-Meilenstein erreicht'}</p>
-            </section>
             <div className="glyphenwerk-sidebar-spacer" />
             <button type="button" className="glyphenwerk-sidebar-back" onClick={showFiles}><ArrowLeft size={14} /> Zurück zu Fächern &amp; Notizen</button>
-            <div className="sidebar-footer glyphenwerk-sidebar-footer"><span><ShieldCheck size={11} /> Nur lokal gespeichert</span><button type="button" onClick={() => openGlyphenWerkView('test')}><ScanLine size={12} /> Test</button></div>
+            <div className="sidebar-footer glyphenwerk-sidebar-footer"><span><ShieldCheck size={11} /> Nur lokal gespeichert</span></div>
           </> : <>
             <div className="sidebar-header">
               <div className="sidebar-vault" title={bootstrap.vaultPath}>
@@ -10415,7 +10417,7 @@ export default function App({ startupBootstrap }: AppProps) {
             <Suspense fallback={<div className="editor-module-loading"><LoaderCircle className="spin" size={20} /><span>Ansicht wird geladen …</span></div>}>
               {glyphenWerkOpen ? (
               <SafeBoundary name="GlyphenWerk" fallbackTitle="GlyphenWerk ist abgestürzt">
-                <GlyphenWerkWorkspace appearance={{ theme, reduceMotion: settings.reduceMotion }} activeView={glyphenWerkView} onViewChange={setGlyphenWerkView} onClose={() => setGlyphenWerkOpen(false)} onTrainingChanged={handleGlyphenWerkTrainingChanged} onImportTraining={importTrainingFromSettings} />
+                <GlyphenWerkWorkspace recognitionLanguage={settings.recognitionLanguage} appearance={{ theme, reduceMotion: settings.reduceMotion }} activeView={glyphenWerkView} onViewChange={setGlyphenWerkView} onClose={() => setGlyphenWerkOpen(false)} onTrainingChanged={handleGlyphenWerkTrainingChanged} onImportTraining={importTrainingFromSettings} onLineNotKept={() => toast('Die letzte Zeile wurde nicht gemerkt. Du kannst sie nochmals schreiben.')} />
               </SafeBoundary>
             ) : calendarOpen ? (
               <SafeBoundary name="Kalender" fallbackTitle="Der Kalender ist abgestürzt">

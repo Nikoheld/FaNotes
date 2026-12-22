@@ -46,19 +46,21 @@ import { bindHandGestures, pinchFactorFromWheel } from './lib/handGestures'
 type ViewId = 'capture' | 'test' | 'collection' | 'export'
 
 const EMBEDDED_IN_FANOTES = new URLSearchParams(window.location.search).get('embedded') === '1'
+const UNDO_KEYS = /Mac|iPhone|iPad/u.test(navigator.platform) ? '⌘ Z' : getGlyphenWerkLanguage() === 'de' ? 'Strg+Z' : 'Ctrl+Z'
 const isViewId = (value: unknown): value is ViewId => value === 'capture' || value === 'test' || value === 'collection' || value === 'export'
-const FANOTES_THEMES = new Set(['dark', 'light', 'midnight', 'forest', 'aurora', 'sepia'])
+const FANOTES_THEMES = new Set(['dark', 'light', 'midnight', 'forest', 'aurora', 'sepia', 'snow', 'oled', 'hyprland'])
 const FANOTES_PALETTE_KEYS = new Set([
   'bg', 'bg-elevated', 'panel', 'panel-strong', 'panel-hover', 'border', 'border-strong',
   'text', 'text-soft', 'text-muted', 'danger', 'success', 'warning', 'shadow', 'accent',
   'accent-secondary', 'accent-readable', 'on-accent', 'ui-font',
 ])
 
-const applyFaNotesAppearance = (message: { theme?: unknown; reduceMotion?: unknown; palette?: unknown }) => {
+const applyFaNotesAppearance = (message: { theme?: unknown; dark?: unknown; reduceMotion?: unknown; palette?: unknown }) => {
   if (typeof message.theme !== 'string' || !FANOTES_THEMES.has(message.theme)) return
   if (!message.palette || typeof message.palette !== 'object' || Array.isArray(message.palette)) return
   const root = document.documentElement
   root.dataset.fanotesTheme = message.theme
+  root.dataset.fanotesScheme = message.dark === true ? 'dark' : 'light'
   root.dataset.fanotesReduceMotion = message.reduceMotion === true ? 'true' : 'false'
   Object.entries(message.palette).forEach(([key, rawValue]) => {
     if (!FANOTES_PALETTE_KEYS.has(key) || typeof rawValue !== 'string') return
@@ -202,6 +204,7 @@ const App = () => {
     const requestedView = new URLSearchParams(window.location.search).get('view')
     return isViewId(requestedView) ? requestedView : 'capture'
   })
+  const [inkTheme, setInkTheme] = useState('')
   const [samples, setSamples] = useState<Sample[]>([])
   const [customLabels, setCustomLabels] = useState<LabelDefinition[]>(() => {
     try {
@@ -323,10 +326,13 @@ const App = () => {
     if (!EMBEDDED_IN_FANOTES || window.parent === window) return
     const receiveNavigation = (event: MessageEvent<unknown>) => {
       if (event.source !== window.parent || !event.data || typeof event.data !== 'object') return
-      const message = event.data as { type?: unknown; schemaVersion?: unknown; view?: unknown; theme?: unknown; reduceMotion?: unknown; palette?: unknown; requestId?: unknown; text?: unknown; exactProjectionSafe?: unknown; confidence?: unknown; lineCount?: unknown; wordCount?: unknown; knownWordRatio?: unknown; personalizedCharacters?: unknown; personalizedSource?: unknown; personalizedConfidence?: unknown }
+      const message = event.data as { type?: unknown; schemaVersion?: unknown; view?: unknown; theme?: unknown; dark?: unknown; reduceMotion?: unknown; palette?: unknown; requestId?: unknown; text?: unknown; exactProjectionSafe?: unknown; confidence?: unknown; lineCount?: unknown; wordCount?: unknown; knownWordRatio?: unknown; personalizedCharacters?: unknown; personalizedSource?: unknown; personalizedConfidence?: unknown }
       if (message.schemaVersion !== 1) return
       if (message.type === 'glyphenwerk:navigate' && isViewId(message.view)) setView(message.view)
-      if (message.type === 'glyphenwerk:appearance') applyFaNotesAppearance(message)
+      if (message.type === 'glyphenwerk:appearance') {
+        applyFaNotesAppearance(message)
+        setInkTheme(`${document.documentElement.dataset.fanotesTheme ?? ''} ${document.documentElement.dataset.fanotesScheme ?? ''}`)
+      }
       if (
         message.type === 'glyphenwerk:neural-result'
         && typeof message.requestId === 'string'
@@ -1214,6 +1220,7 @@ const App = () => {
                     ref={canvasRef}
                     brushSize={brushSize}
                     pressureEnabled={pressureEnabled}
+                    inkTheme={inkTheme}
                     onStateChange={setCanvasState}
                   />
                   <span className="canvas-corner top-left" />
@@ -1242,7 +1249,7 @@ const App = () => {
                 </div>
 
                 <div className="capture-footer">
-                  <div className="keyboard-hint"><kbd>Enter</kbd> speichern <span>·</span> <kbd>⌘ Z</kbd> zurück</div>
+                  <div className="keyboard-hint"><kbd>Enter</kbd> speichern <span>·</span> <kbd data-i18n-ignore>{UNDO_KEYS}</kbd> zurück</div>
                   <button className="primary-button save-button" disabled={!canvasState.hasInk || isSaving} onClick={() => void handleSave()}>
                     {isSaving ? 'Speichert …' : <><Icon name="check" size={19} /> Beispiel speichern</>}
                   </button>
@@ -1389,6 +1396,7 @@ const App = () => {
                     ref={testCanvasRef}
                     brushSize={brushSize}
                     pressureEnabled={pressureEnabled}
+                    inkTheme={inkTheme}
                     onStateChange={setTestCanvasState}
                     onStrokesChange={handleTestStrokesChange}
                   />

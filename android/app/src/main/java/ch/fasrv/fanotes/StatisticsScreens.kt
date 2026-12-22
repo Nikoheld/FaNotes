@@ -464,7 +464,7 @@ private fun DiagnosticsCard(model: FaNotesViewModel, anchorY: MutableMap<String,
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     comment,
-                    { comment = it.take(ch.fasrv.fanotes.desk.DIAGNOSTICS_MAX_COMMENT) },
+                    { comment = it.take(ch.fasrv.fanotes.desk.DIAGNOSTICS_MAX_COMMENT_INPUT) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
                     placeholder = { Text(t("Was ist passiert? (optional)"), fontSize = 12.sp) },
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),

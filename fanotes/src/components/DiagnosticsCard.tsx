@@ -2,6 +2,7 @@ import { ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteMyDiagnostics, getInstallStatus, previewManualReport, previewQueuedDiagnostics, rotateInstallId, sendLogsNow } from '../lib/diagnosticsClient'
 import { getUiLanguage } from '../i18n'
+import { DIAGNOSTICS_MAX_COMMENT_INPUT } from '../lib/diagnostics.mjs'
 import type { AppSettings } from '../types'
 import './diagnostics.css'
 
@@ -84,7 +85,7 @@ export function DiagnosticsCard({ settings, update }: { settings: AppSettings; u
       </details>
       <div className="setting-row diagnostics-send">
         <div className="setting-copy"><span>Jetzt Logs senden</span><small>Schickt einmalig die letzten Fehler (nur Art, Code und Code-Zeilen), auch wenn die Schalter aus sind. Dein Kommentar wird gesendet, wie du ihn in der Vorschau siehst, nach dem Entfernen von Pfaden, Namen und Zugangsdaten. Er ist optional.</small>
-          <textarea value={comment} maxLength={1000} rows={2} placeholder="Was ist passiert? (optional)" aria-label="Kommentar zum Bericht" onChange={(event) => setComment(event.target.value)} />
+          <textarea value={comment} maxLength={DIAGNOSTICS_MAX_COMMENT_INPUT} rows={2} placeholder="Was ist passiert? (optional)" aria-label="Kommentar zum Bericht" onChange={(event) => setComment(event.target.value)} />
         </div>
         <div className="setting-control"><button type="button" className="secondary-button" disabled={busy} onClick={() => void send()}>Jetzt Logs senden</button></div>
       </div>

@@ -15,7 +15,13 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
-    "jsx": "react-jsx"
+    "jsx": "react-jsx",
+    // ../src/components (GlyphenWerk's sheet) uses the app's React, as the bundler does (dedupe), also when the packages of the
+    // repository root are not installed.
+    "paths": {
+      "react": ["./node_modules/@types/react"],
+      "react/*": ["./node_modules/@types/react/*"]
+    }
   },
   "include": ["src", "electron/famdV2.d.mts", "electron/famdPack.d.mts", "electron/noteHistoryPolicy.d.mts", "../src/types.ts", "../src/hershey.d.ts", "../src/lib/recognition.ts", "../src/lib/standardRecognition.ts", "../src/lib/handGestures.ts", "../src/data/catalog.ts", "../src/data/germanLanguage.ts", "../src/data/supplementalProperNames.ts"]
 }
