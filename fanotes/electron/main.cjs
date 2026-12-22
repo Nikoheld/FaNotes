@@ -109,6 +109,7 @@ const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitiz
 const diagnostics = require('./diagnostics.cjs')
 const { createAuditHost, memoryFigures } = require('./audit/host.cjs')
 const { createAccessHost } = require('./audit/access-host.cjs')
+const { keptFolder } = require('./audit/kept.cjs')
 const { createLive } = require('./audit/live.cjs')
 const { createTitles } = require('./audit/titles.cjs')
 const { createAccessibilityGuard, createKeyringGuard } = require('./linux-bus-guard.cjs')
@@ -429,9 +430,10 @@ const auditAccess = createAccessHost({
       title: say('Prüfzugriff'),
       message: say({ 15: 'Prüfzugriff für 15 Minuten einschalten?', 60: 'Prüfzugriff für 1 Stunde einschalten?', 240: 'Prüfzugriff für 4 Stunden einschalten?', 480: 'Prüfzugriff für 8 Stunden einschalten?' }[minutes]),
       detail: [
-        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text. Ändern kann es nichts.'),
+        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text. An Notizen und Einstellungen ändert es nichts.'),
         say('Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.'),
         say('Was es liest, kann es an seinen Anbieter senden.'),
+        say('Berichte ohne Notiztext bleiben auch nach dem Zugriff auf diesem Gerät, etwa 90 Tage.'),
         say('Er endet um {time}, oder wenn du FaNotes schließt.').replace('{time}', clockTime(until, language)),
       ].join('\n\n'),
       buttons: [say('Abbrechen'), say('Einschalten')],
@@ -2414,7 +2416,6 @@ const pendingInserts = require('./note-insert/pending.cjs').createPendingInserts
   directory: () => path.join(app.getPath('userData'), 'pending-note-inserts'),
   write: (target, bytes) => atomicWrite(target, bytes, { mode: 0o600, keepAttributes: true }),
   remove: (target) => (fanoteVaultInstance?.isWorkPath(target) ? fanoteVaultInstance.guardRemove(target, () => fsp.rm(target, { force: true })) : fsp.rm(target, { force: true })),
-  forgetPicture: (id, vault, notePath) => mutateWorksheetJournal((entries) => [...entries.filter((entry) => !(entry.vault === vault && entry.id === id)), { vault, id, notePath, at: Date.now() }]),
   log: (message, error) => console.warn(`FaNotes: ${message}:`, error?.code ?? error?.message ?? error),
 })
 let insertRepair = { generation: -1, done: null }
@@ -3678,10 +3679,11 @@ function localPageStats() {
  * Returns true when the sidecar write was skipped. An existing sidecar keeps
  * being updated, so notes with ink, worksheets or text boxes behave as before.
  */
-async function keepStatsLocal(markdownRelativePath, famdRelativePath, target, content) {
+async function keepStatsLocal(markdownRelativePath, famdRelativePath, target, content, unedited = false) {
   if (typeof content !== 'string' || !currentVaultPath) return false
   const payload = incomingPayload(content)
-  if (!payloadIsStatsOnly(payload, payload ? stripFamdPayload(content) : '')) return false
+  // A visit does not make a companion for a note with worksheets that has none either.
+  if (!payloadIsStatsOnly(unedited && payload ? { ...payload, worksheets: [] } : payload, payload && !unedited ? stripFamdPayload(content) : '')) return false
   const exists = target !== null && await fsp.lstat(target).then(() => true).catch((error) => {
     if (error?.code === 'ENOENT') return false
     throw error
@@ -3693,16 +3695,19 @@ async function keepStatsLocal(markdownRelativePath, famdRelativePath, target, co
   return true
 }
 
-/** `options.inkJson` is the text of `ink`: a large drawing is composed from it in the famd worker. */
+/**
+ * `options.inkJson` is the text of `ink`: a large drawing is composed from it in the famd worker. `options.unedited`: text and
+ * ink are what the file holds, only the page statistics are new. Nothing else is added to the note then.
+ */
 async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefined, options = {}) {
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
   if (!isNoteExtension(extension)) return
   const famdRelativePath = companionNotePath(markdownRelativePath, '.famd')
   const { target } = await noteInkFile(markdownRelativePath)
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
-  if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown)) return
+  if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
   if (!target) await writableNoteInkFile(markdownRelativePath)
-  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, options.statisticsOnly === true)
+  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true })
   if (options.heldQueueTarget === target) return write()
   return queueFileWrite(target, write)
 }
@@ -3757,8 +3762,9 @@ async function mutateFamdCompanionNow(notePath, mutate) {
   })
 }
 
-async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, statisticsOnly = false) {
+async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false } = {}) {
   invalidateFamdCompanion(famdRelativePath)
+  const paper = unedited ? null : currentSettings.paperStyle
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
   // PDF notes and `.famd` files keep history on the `.famd`. A `.markdown`
   // note keeps it on that file; a `.md` path would miss the history panel
@@ -3788,7 +3794,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
       const info = await statRegularFileNoFollow(target, MAX_FAMD_BYTES)
       // A large companion, or a large note text going into a small one (QA D-36).
       if (info.size >= FAMD_ASYNC_CHARS || (typeof markdown === 'string' && markdown.length >= FAMD_ASYNC_CHARS)) {
-        text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', currentSettings.paperStyle, MAX_FAMD_BYTES)
+        text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', paper, MAX_FAMD_BYTES)
       }
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error
@@ -3797,10 +3803,10 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
   if (text == null && inkJson !== undefined) {
     // A large drawing: the worker parses the new ink, packs it, and returns
     // the file. Packing 320k samples here took about 0.3 s after each pause.
-    text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', currentSettings.paperStyle, MAX_FAMD_BYTES, inkJson)
+    text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', paper, MAX_FAMD_BYTES, inkJson)
   }
   if (text == null) {
-    text = composeFamdCompanion(await readNoteInkFile(markdownRelativePath), markdown, ink, currentSettings.paperStyle)
+    text = composeFamdCompanion(await readNoteInkFile(markdownRelativePath), markdown, ink, paper)
   }
   const body = stripFamdPayload(text)
   const save = () => atomicWrite(target, text, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly })
@@ -5785,8 +5791,10 @@ function registerIpcHandlers() {
     if (action === 'state') return auditAccess.state()
     if (action === 'stop') return auditAccess.stop()
     if (action === 'status') return auditAccess.status()
-    if (action !== 'ask') throw new TypeError('Unknown action.')
+    if (!['ask', 'open-files', 'clear-files'].includes(action)) throw new TypeError('Unknown action.')
     if (!mainWindow || mainWindow.isDestroyed() || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Nicht vertrauenswürdiger IPC-Aufruf wurde blockiert.')
+    if (action === 'clear-files') return auditAccess.clearFiles()
+    if (action === 'open-files') { if (await shell.openPath(keptFolder(app.getPath('userData')))) throw new Error('Der Ordner ließ sich nicht öffnen.'); return undefined }
     try { await auditAccess.begin(minutes) } catch (error) { return { ...await auditAccess.status(), failed: typeof error?.code === 'string' && /^[a-z-]{1,20}$/u.test(error.code) ? error.code : 'error' } }
     return auditAccess.status()
   })
@@ -6141,7 +6149,7 @@ function registerIpcHandlers() {
           }
           const isFamdFile = path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd'
           let written
-          let unchanged = false
+          let sameText = false
           if (isFamdFile) {
             const markdownBody = stripFamdPayload(content)
             // A large note is rewritten in the famd worker. This thread also
@@ -6159,7 +6167,8 @@ function registerIpcHandlers() {
             written = size >= FAMD_ASYNC_CHARS
               ? await rewriteFamdTextOffThread(target, markdownBody, MAX_FAMD_BYTES, guardOf)
               : rewriteFamdText(assertHeldVersion(await readOptionalNoteFile(normalizedRelativePath), guardOf, target), markdownBody)
-            if (statisticsOnly && existing && size) unchanged = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).equals(Buffer.from(written, 'utf8'))
+            // An edit nearly always changes the length: a large note is seldom read for this.
+            if (existing && size && Buffer.byteLength(written, 'utf8') === size) sameText = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).equals(Buffer.from(written, 'utf8'))
           } else {
             const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
             // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
@@ -6167,10 +6176,11 @@ function registerIpcHandlers() {
             written = content.length >= FAMD_ASYNC_CHARS
               ? await composeMarkdownOffThread(existingMd, content, guardOf, target)
               : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content)
-            // The statistics are not in this file. Written again with a new time, the text would look edited: it would go
-            // to the server once more, and the importer would leave the note alone for another 15 s each time.
-            unchanged = statisticsOnly && written === existingMd
+            sameText = written === existingMd
           }
+          // The statistics are not in a `.md`. Written again with a new time, the text would look edited: it would go to the
+          // server once more, and the importer would leave the note alone for another 15 s each time.
+          const unchanged = statisticsOnly && sameText
           // Whatever the window calls it: a save that changes the text is an edit, also one that took in what was typed since.
           if (!unchanged) {
             await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(expect && existing ? { unchangedSince: existing } : {}) })
@@ -6184,7 +6194,12 @@ function registerIpcHandlers() {
           // is the new handwriting and has to replace it.
           const incomingInk = incomingPayload(content)?.ink
           const companionInk = incomingInk && typeof incomingInk === 'object' ? incomingInk : undefined
-          await writeFamdCompanion(normalizedRelativePath, content, companionInk, { heldQueueTarget: target, statisticsOnly: statisticsOnly && unchanged })
+          await writeFamdCompanion(normalizedRelativePath, content, companionInk, {
+            heldQueueTarget: target,
+            statisticsOnly: unchanged,
+            // Also when a tab is closed or the app quits: those saves carry the statistics of a note nobody typed in.
+            unedited: sameText && companionInk === undefined,
+          })
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const info = await fsp.stat(target)
           return { modifiedAt: info.mtime.toISOString() }
@@ -9199,11 +9214,7 @@ function registerIpcHandlers() {
         await queueFileWrite(file, () => atomicWrite(file, source, { mode: 0o600 }))
         await queueFileWrite(data, () => atomicWrite(data, `${JSON.stringify(checked, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 }))
       },
-      journalWorksheet: (op, id, notePath) => mutateWorksheetJournal((entries) => {
-        const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
-        return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest
-      }),
-      atomicWrite, companionNotePath, deleteWorksheetFiles, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
+      atomicWrite, companionNotePath, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
       noteInkFile, queueFileWrite, rememberNoteWrite, resolveVaultPath, writableNoteInkFile, stripBom, stripFamdPayload, toLf, validateWorksheetBytes, validateWorksheetDocument,
       worksheetIdsFromMarkdown, worksheetsDirectoryFor,
     },

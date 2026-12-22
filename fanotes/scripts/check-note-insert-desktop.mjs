@@ -562,8 +562,9 @@ try {
       clearInterval(watch)
       ok(`${note}: the next start brings it back byte for byte`, seen[1] === noted('before'), `${noted('before')} / ${seen.join(' ')}`)
       ok(`${note}: what was made in it is there`, JSON.parse(state())[first] === JSON.parse(last)[first] && written(note) === made, `${written(note)} / ${made}`.slice(0, 600))
-      await until(() => JSON.stringify(sheetIds()) === JSON.stringify(pictures), 'pictures cleared', 20_000).catch(() => {})
-      ok(`${note}: no picture of the insertion stays behind`, JSON.stringify(sheetIds()) === JSON.stringify(pictures), sheetIds().join(' '))
+      // A whole picture of the insertion may stay (a copy could name it): what was there is there, and none is half.
+      const files = fs.readdirSync(inVault('.fanotes', 'worksheets'))
+      ok(`${note}: the earlier pictures are there and none is half`, pictures.every((id) => sheetIds().includes(id)) && files.every((name) => files.some((other) => other !== name && other.split('.')[0] === name.split('.')[0])), files.join(' '))
       ok(`${note}: its record is gone`, fs.existsSync(records) && fs.readdirSync(records).length === 0)
     }
     const noteFiles = (note) => (note === 'Skript' ? ['Skript.pdf', 'Skript.famd'] : ['Leer.md', 'Leer.famd'])

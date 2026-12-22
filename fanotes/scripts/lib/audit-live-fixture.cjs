@@ -27,7 +27,7 @@ const WINDOW = {
     },
   },
   compare: {
-    ok: true, complete: true, during: 'idle', cursor: 12, newest: 14, ownDevice: 'dev-planted', entries: 9, deleted: 1, tracked: 7, same: 4, moved: 1, left: 0,
+    ok: true, complete: true, during: 'idle', cursor: 12, newest: 14, ownDevice: 'dev-planted', entries: 9, deleted: 1, tracked: 7, same: 4, moved: 2, movedPaths: [`Mathe/${ORDER}.md`, `Mathe/${SECRETS.titleToken}.md`], left: 0,
     rows: [
       { path: 'Mathe/Algebra.fanote', state: 'newer-there', here: 1, there: 3, deviceId: 'other-planted' }, { path: `Mathe/${ORDER}.md`, state: 'missing-there', here: 2 }, { path: 'Mathe/Analysis.fanote', name: `Kaputt/${SECRETS.titleToken}.fanote`, state: 'other-name', here: 1, there: 1, deviceId: 'dev-planted' },
       { path: `Mathe/${SECRETS.folderName}/x.md`, state: 'missing-here', id: 'abc', there: 1, bytes: 77, deviceId: null }, { path: null, state: 'name-unreadable', id: 'def', there: 1, bytes: 5, deviceId: 'other-planted' }, { path: 'x', state: ORDER },

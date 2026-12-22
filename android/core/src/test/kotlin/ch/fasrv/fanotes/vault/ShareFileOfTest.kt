@@ -55,11 +55,9 @@ class ShareFileOfTest {
         val none = { fail("no proof is asked for") }
         assertTrue(link.copy(identity = "a").isNoteOf("a", none))
         assertFalse(link.copy(identity = "a").isNoteOf("b", none))
-        // From before identities: a link on the archive itself takes only a note that was there when it was made.
-        assertTrue(link.isNoteOf("2026-12-01T08:00:00.000Z", none))
-        assertTrue(link.isNoteOf("2026-12-05T10:00:30.000Z", none), "a clock a little ahead")
-        assertFalse(link.isNoteOf("2026-12-05T10:02:00.000Z", none))
-        assertFalse(link.isNoteOf("not a time", none))
+        // From before identities: a date proves nothing, an older note can get the path. Only the server's page can.
+        assertFalse(link.isNoteOf("2026-12-01T08:00:00.000Z", none))
+        assertFalse(link.isNoteOf("2026-12-05T10:00:30.000Z", none))
         // A link of a file of its own takes an archive only with the same bytes, whatever its date says.
         val loose = link.copy(rootPath = "X.md")
         assertFalse(loose.isNoteOf("2026-12-01T08:00:00.000Z") { "p" }, "nothing known of the file")

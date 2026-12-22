@@ -4,9 +4,10 @@ name: Android app
 # - core: the core and sync tests on every pull request (both apps build core, and its tests read desktop files:
 #   the merge fixtures, en.json, App.tsx, DrawingBoard.tsx, and the real sync server and desktop sync engine for
 #   CrossClientSyncTest, which needs fanotes/node_modules). Kanti+ (android-companion.yml) does not run them again.
-# - build: only when the tablet app can be affected (the paths in the "changes" job): both builds (the GitHub
-#   sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks, the versionCode unit test,
-#   the PDF scrolling guard (app: PdfPageStoreTest) and the app's start-up and save tests (ViewModelStartupTest).
+# - scripts, build, tests, tests-complete: only when the tablet app can be affected (the paths in the "changes" job).
+#   build: both builds (the GitHub sideload APK and the Google Play App Bundle, unsigned here) and the Play bundle
+#   checks. tests: ALL unit tests of :app, in four shards by class name (android/app/build.gradle.kts,
+#   fanotes.testShard). tests-complete: every test class in the sources ran in exactly one shard.
 # Release signing and publishing only happen in release-build.yml and release.yml.
 on:
   pull_request:
@@ -176,6 +177,7 @@ jobs:
           done
 
   build:
+    # The tests have their own jobs below. The name stays: scripts/release/checks.mjs reads it.
     name: Test and build both flavors
     needs: changes
     if: needs.changes.outputs.app == 'true'
@@ -229,7 +231,7 @@ jobs:
         run: |
           if version="$(node fanotes/scripts/next-beta-version.mjs)"; then node fanotes/scripts/set-version.mjs --version "$version" --notes x
           else echo "::warning::The next beta version is unknown; building as the current one."; fi
-      - name: App start-up and PDF page store tests, GitHub APK and Play bundle (release, unsigned)
+      - name: GitHub APK and Play bundle (release, unsigned)
         working-directory: android
         env:
           # lintVital needs its own tool download, which Maven Central refuses (429) to uncached pull request runners.
@@ -244,8 +246,7 @@ jobs:
           version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
           # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
           for attempt in 1 2 3 4; do
-            # The core tests run in the core job.
-            if ./gradlew :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' --tests 'ch.fasrv.fanotes.ViewModelStartupTest' --tests 'ch.fasrv.fanotes.AccountStatsViewModelTest' --tests 'ch.fasrv.fanotes.FanoteTabletTest' --tests 'ch.fasrv.fanotes.AreaPictureTest' --tests 'ch.fasrv.fanotes.AiActionsControllerTest' :app:assembleGithubRelease :app:bundlePlayRelease "${skip[@]}" -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if ./gradlew :app:assembleGithubRelease :app:bundlePlayRelease "${skip[@]}" -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
             if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
             echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
             sleep $((attempt * 90))
@@ -262,3 +263,114 @@ jobs:
             --manifest app/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml \
             --github-manifest app/build/intermediates/merged_manifest/githubRelease/processGithubReleaseMainManifest/AndroidManifest.xml \
             --version "$version" --version-code "$version_code"
+
+  tests:
+    name: App tests
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # One shard on main writes the cache with the test dependencies; four would crowd out the others.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || matrix.shard != 1 }}
+      - name: Gradle settings for CI
+        # As in the core job: CI only, never in release.yml, and test results never come from the build cache.
+        run: |
+          cat >> "$GRADLE_USER_HOME/gradle.properties" <<EOF
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          org.gradle.workers.max=$(nproc)
+          org.gradle.caching=true
+          org.gradle.configuration-cache=true
+          EOF
+      - name: Install Android SDK
+        run: |
+          set -euo pipefail
+          sdk_root="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk_root/cmdline-tools"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 -o "$RUNNER_TEMP/cmdline.zip" https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
+          unzip -q "$RUNNER_TEMP/cmdline.zip" -d "$sdk_root/cmdline-tools"
+          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          # sdkmanager closes the license pipe early. pipefail would turn that into a failed job.
+          set +o pipefail
+          yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
+          set -o pipefail
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0"
+      - name: App tests, shard ${{ matrix.shard }} of 4
+        working-directory: android
+        env:
+          SHARD: ${{ matrix.shard }}/4
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
+          for attempt in 1 2 3 4; do
+            if ./gradlew :app:testGithubDebugUnitTest -Pfanotes.testShard="$SHARD" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
+            echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
+            sleep $((attempt * 90))
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-test-results-${{ matrix.shard }}
+          path: android/app/build/test-results/testGithubDebugUnitTest/*.xml
+          retention-days: 7
+
+  tests-complete:
+    name: Every app test class ran
+    needs: [changes, tests]
+    if: always() && needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: app-test-results-*
+          path: ${{ runner.temp }}/results
+      - name: The four shards together are all test classes
+        run: |
+          python3 - "$RUNNER_TEMP/results" <<'EOF'
+          import pathlib, re, sys
+          import xml.etree.ElementTree as ET
+
+          # Every class of the :app test sources that holds a @Test.
+          wanted = set()
+          for source in pathlib.Path('android/app/src').glob('test*/**/*'):
+              if source.suffix not in ('.kt', '.java'):
+                  continue
+              text = source.read_text()
+              package = re.search(r'^package\s+([\w.]+)', text, re.M)
+              parts = re.split(r'^(?:(?:public|internal|open|final)\s+)*class\s+(\w+)', text, flags=re.M)
+              for name, body in zip(parts[1::2], parts[2::2]):
+                  if re.search(r'@Test\b', body):
+                      wanted.add(f'{package.group(1)}.{name}' if package else name)
+
+          ran = {}
+          for report in pathlib.Path(sys.argv[1]).glob('app-test-results-*/*.xml'):
+              name = ET.parse(report).getroot().get('name')
+              ran.setdefault(name, []).append(report.parent.name)
+          missing = sorted(wanted - set(ran))
+          twice = sorted(name for name, shards in ran.items() if len(shards) > 1)
+          print(f'{len(wanted)} test classes in the sources, {len(ran)} ran.')
+          if missing or twice or not wanted:
+              sys.exit(f'Did not run: {missing}\nRan more than once: {twice}')
+          EOF

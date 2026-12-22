@@ -892,8 +892,10 @@ export type AuditJournalStatus = { on: boolean; bytes: number; files: number; si
 export type AuditAccessState = { on: false } | { on: true; from: number; until: number }
 /** One line of the list (electron/audit/access-log.cjs): `n` equal calls together, `more`: older ones without note text. */
 export type AuditAccessEntry = { t: number; s: string; k: 'start' | 'end' | 'call' | 'more'; reason?: string; tool?: string; names?: boolean; ok?: boolean; b?: number; n?: number; who?: string }
+/** A file a tool left on this device (electron/audit/kept.cjs). `names`: names of notes are in it. */
+export type AuditKeptFile = { id: string; kind: 'snapshot' | 'report'; at: number; names: boolean; bytes: number }
 /** `blocked`: why it cannot be switched on here. `failed`: why it was not switched on just now. `tool`: how an agent starts it, null when that is not possible. */
-export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked: 'in-vault' | 'no-vault' | 'no-watch' | 'portable' | null; failed?: string; tool: McpLaunchInfo | null; entries: AuditAccessEntry[] }
+export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked: 'in-vault' | 'no-vault' | 'no-watch' | 'portable' | null; failed?: string; tool: McpLaunchInfo | null; entries: AuditAccessEntry[]; files: AuditKeptFile[] }
 /** How a program starts one of the tools of the app over stdin and stdout. */
 export type McpLaunchInfo = { packaged: boolean; appImage: string; execPath: string; entryPath: string; platform: string }
 
@@ -922,6 +924,9 @@ export type FaNotesApi = {
       /** Asks the owner in a dialog of the system; the answer is how it stands afterwards. */
       ask: (minutes: number) => Promise<AuditAccessStatus>
       stop: () => Promise<AuditAccessState>
+      /** The folder with the files the tools left, and all of them deleted. */
+      openFiles: () => Promise<void>
+      clearFiles: () => Promise<AuditAccessStatus>
       onChange: (callback: (state: AuditAccessState) => void) => () => void
     }
   }

@@ -79,7 +79,7 @@ try {
     await inserts.change(first.stepId, 'undo')
     assert.equal(fs.readFileSync(at('Ziel.md'), 'utf8'), TARGET)
     assert.equal(famd.parseFamd(fs.readFileSync(at('Ziel.famd'), 'utf8')).payload.ink.strokes.length, 1)
-    assert.equal(await journaled(), 1, 'the picture is deleted at the next start if this one crashes')
+    assert.equal(await journaled(), 0, 'nothing is handed to the next start: a copy may name the picture')
     assert.equal(fs.readdirSync(worksheetsDirectory).length, 2, 'but stays for the redo')
     await inserts.change(first.stepId, 'redo')
     assert.equal(fs.readFileSync(at('Ziel.md'), 'utf8').replace(/fanotes-ink:[a-z0-9-]+/u, ''), after.replace(/fanotes-ink:[a-z0-9-]+/u, ''))
@@ -87,7 +87,7 @@ try {
     assert.equal(await codeOf(inserts.change(first.stepId, 'redo')), 'step-gone')
     await inserts.change(first.stepId, 'undo')
     await inserts.forget([first.stepId])
-    assert.equal(fs.readdirSync(worksheetsDirectory).length, 0)
+    assert.equal(fs.readdirSync(worksheetsDirectory).length, 2, 'a dropped step deletes nothing')
     writeTarget()
     await insert(good)
     assert.equal(fs.readdirSync(at('.fanotes', 'assets', 'inserted')).length, 1)
@@ -106,7 +106,12 @@ try {
       // The drawing record is a copy for other readers; the note itself is complete then.
       if (result === 'done') continue
       failures += 1
-      assert.deepEqual(snapshot(), before, `write ${nth}`)
+      // Whole sheet pictures may stay when a file that names them was on the disk; never a half one.
+      const now = snapshot()
+      const left = Object.keys(now).filter((name) => !(name in before))
+      assert.ok(left.every((name) => name.startsWith(path.join('.fanotes', 'worksheets') + path.sep)), `write ${nth}: ${left}`)
+      for (const name of left) assert.ok(left.includes(name.replace(/\.[^.]+$/u, name.endsWith('.json') ? '.png' : '.json')), `write ${nth}: half a picture ${name}`)
+      assert.deepEqual(Object.fromEntries(Object.entries(now).filter(([name]) => !left.includes(name))), before, `write ${nth}`)
     }
     assert.ok(failures >= 4, `${failures} failing writes tried`)
   })
