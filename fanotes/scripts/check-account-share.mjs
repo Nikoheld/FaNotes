@@ -2,6 +2,7 @@
 // and end-to-end encrypted shares to a username that appear instantly through the push
 // channel. The real server module runs on a local port; two fake devices drive it.
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { createServer as createHttpServer } from 'node:http'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -37,7 +38,11 @@ const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-account-share-'))
 process.env.FANOTES_SYNC_DIR = dataDirectory
 process.env.FANOTES_MCP_DIR = join(dataDirectory, 'mcp')
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
-const PORT = 19_100 + Math.floor(Math.random() * 300)
+// A free port: the scenes of a join run next to this one.
+const PORT = await new Promise((resolve) => {
+  const probe = createHttpServer()
+  probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) })
+})
 const ORIGIN = `http://127.0.0.1:${PORT}`
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
@@ -49,7 +54,7 @@ const httpServer = createHttpServer(async (request, response) => {
 })
 await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 
-const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
+const vite = await createServer({ root: appRoot, cacheDir: join(dataDirectory, 'vite'), appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false } })
 const crypto = await vite.ssrLoadModule('/src/lib/sync/crypto.ts')
 const { SyncApi, SyncApiError } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine, isSyncablePath } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
@@ -111,6 +116,121 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
   return self
 }
 
+// The scenes of a slow join run in a process each (`--scene D`): their gates and slow requests must not reach another scene.
+const JOIN_SCENES = ['A', 'C', 'D', 'E', 'ink', 'slow', 'together']
+const scene = process.argv.includes('--scene') ? process.argv[process.argv.indexOf('--scene') + 1] : null
+const runScene = (name) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--scene', name], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = ''
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk })
+  child.on('close', (code) => resolve({ name, code, output }))
+})
+
+/**
+ * Anna opens a note she had live before; nobody is in the session. Ben's changed file reaches the server without a session.
+ * A: the room request is slow. C: he saved while Anna was offline. D: the live fetch is slow. E: as D, and Anna saves meanwhile.
+ * ink: his ink file. slow: he does nothing. together: he is in the session too.
+ */
+const joinScene = async (name, anna, ben) => {
+  const apath = 'Neu/Eins.md'
+  const bpath = 'Mit mir geteilt/Anna_F/Eins/Eins.md'
+  anna.host.put(apath, 'eins')
+  if (name === 'ink') anna.host.put('Neu/Eins.famd', '{"ink":"alt"}')
+  const id = await anna.shares.share({ path: apath, kind: 'note', username: 'ben.k', permission: 'edit' })
+  await until(() => ben.shares.getState().pending.length === 1, 'the share is offered')
+  await ben.shares.respond(id, true)
+  await until(() => ben.host.text(bpath) === 'eins', 'the note arrives')
+  await until(() => anna.shares.getState().shares[0]?.status === 'accepted', 'the owner sees the acceptance')
+  if (name === 'ink') await until(() => ben.host.text(bpath.replace('.md', '.famd')), 'the ink arrives')
+  const copies = () => [...anna.host.files.keys(), ...ben.host.files.keys()].filter((path) => /Konflikt/u.test(path))
+  /** The editor: every change of the session's text is saved a moment later, also after the note was left. */
+  const edit = (device, path, note) => {
+    let timer = null
+    const save = () => { timer = null; device.host.put(path, note.ytext.toString()); device.engine.notifyLocalChange() }
+    // What was saved here after the join had read the text is merged in, as the editor does it when it takes over.
+    note.mergeLateTyping(device.host.text(path))
+    if (device.host.text(path) !== note.ytext.toString()) save()
+    note.ytext.observe(() => { timer ??= setTimeout(save, 150) })
+    return note
+  }
+  const open = (device, path) => device.shares.openLive(path, () => device.host.text(path))
+  await (await open(anna, apath)).note.close()
+  await sleep(600)
+  const saved = (path, text) => async () => {
+    const revision = () => Object.values(ben.shares.persisted.shares[id].files).find((file) => path.endsWith(file.rel))?.revision
+    const before = revision()
+    ben.host.put(path, text)
+    ben.engine.notifyLocalChange()
+    await until(() => revision() !== before, 'the other person\'s file is on the server')
+  }
+  const benSaves = saved(bpath, 'eins\nBEN')
+  const api = anna.shares.api
+  const slow = (method, ms) => { const real = api[method].bind(api); api[method] = async (...args) => { await sleep(ms); return real(...args) } }
+  const both = async (...parts) => {
+    const good = (text) => parts.every((part) => text?.split(part).length === 2)
+    await until(() => good(anna.host.text(apath)) && anna.host.text(apath) === ben.host.text(bpath), `${parts} on both sides`, 15_000)
+      .catch((error) => { throw new Error(`${error.message}: Anna ${JSON.stringify(anna.host.text(apath))}, Ben ${JSON.stringify(ben.host.text(bpath))}, copies ${copies()}`) })
+  }
+
+  if (name === 'together') {
+    const benNote = edit(ben, bpath, (await open(ben, bpath)).note)
+    const annaNote = edit(anna, apath, (await open(anna, apath)).note)
+    const typing = async (note, word) => { for (const letter of word) { note.ytext.insert(note.ytext.length, letter); await sleep(60) } }
+    await typing(annaNote, ' Anna schreibt hier einen Satz.')
+    await typing(benNote, ' Ben schreibt weiter an derselben Zeile.')
+    await Promise.all([typing(annaNote, ' abc'.repeat(6)), typing(benNote, ' XYZ'.repeat(6))])
+    await benNote.close()
+    await typing(annaNote, ' Ende')
+    await annaNote.close()
+    await until(() => anna.host.text(apath) === ben.host.text(bpath) && anna.host.text(apath) === annaNote.ytext.toString(), 'both files hold the session\'s text', 15_000)
+    assert.ok(!anna.host.text(apath).includes('\n'), `no line twice: ${anna.host.text(apath)}`)
+    assert.equal(anna.host.text(apath).length, 'eins Anna schreibt hier einen Satz. Ben schreibt weiter an derselben Zeile. Ende'.length + 48)
+    assert.deepEqual(copies(), [])
+    return
+  }
+  if (name === 'ink') {
+    const note = edit(anna, apath, (await open(anna, apath)).note)
+    await saved(bpath.replace('.md', '.famd'), '{"ink":"Ben"}')()
+    anna.host.put('Neu/Eins.famd', '{"ink":"Anna"}')
+    anna.engine.notifyLocalChange()
+    await until(() => ben.host.text(bpath.replace('.md', '.famd')) === '{"ink":"Anna"}', 'the ink of the session arrives')
+    assert.deepEqual(copies().filter((path) => path.startsWith('Neu/')).map((path) => anna.host.text(path)), ['{"ink":"Ben"}'], 'ink nobody has read is kept')
+    await note.close()
+    return
+  }
+
+  let gate = () => undefined
+  if (name === 'A') {
+    const real = api.liveRoom.bind(api)
+    const wait = new Promise((resolve) => { gate = resolve })
+    api.liveRoom = async (...args) => { await wait; return real(...args) }
+  } else slow('liveFetch', 2_500)
+  if (name === 'C') {
+    const real = api.shareChanges.bind(api)
+    api.shareChanges = async () => { throw new SyncApiError(0, 'offline') }
+    await benSaves()
+    setTimeout(() => { api.shareChanges = real; anna.engine.notifyLocalChange() }, 2_200)
+  }
+  const joining = open(anna, apath)
+  await sleep(100)
+  if (name !== 'C' && name !== 'slow') await benSaves()
+  if (name === 'E' || name === 'slow') { anna.host.put(apath, 'ANNA\neins'); anna.engine.notifyLocalChange() }
+  if (name === 'A') { await sleep(500); gate() }
+  const { note } = await joining
+  assert.ok(note, 'joined')
+  edit(anna, apath, note)
+  note.ytext.insert(0, 'x')
+  const parts = name === 'slow' ? ['xANNA', 'eins'] : name === 'E' ? ['xANNA', 'eins', 'BEN'] : ['xeins', 'BEN']
+  await both(...parts)
+  assert.deepEqual(copies(), [], 'no conflict copy')
+  // Leaving right after a letter changes nothing about that.
+  note.ytext.insert(note.ytext.length, '!')
+  await note.close()
+  await sleep(1_500)
+  await both(...parts, '!')
+  assert.deepEqual(copies(), [], 'no conflict copy after leaving')
+}
+
 const devices = []
 const annaNotes = []
 const createDevice = (name, hostOptions) => {
@@ -154,7 +274,8 @@ const serverFiles = (directory) => {
   return out
 }
 
-try {
+const scenes = scene ? [] : JOIN_SCENES.map(runScene)
+run: try {
   // ── Pure rules ──────────────────────────────────────────────────────
   assert.equal(isSyncablePath('Mit mir geteilt/anna/Notiz/Notiz.md'), false, 'received shares never enter the cloud vault')
   assert.equal(isSyncablePath('Schule/Notiz.md'), true)
@@ -238,6 +359,7 @@ try {
   const found = await anna.shares.lookup('ben.k')
   assert.equal(found.username, 'Ben.K')
   assert.match(found.fingerprint, /^[0-9a-f]{4}( [0-9a-f]{4}){4}$/u)
+  if (scene) { await joinScene(scene, anna, ben); console.log(`scene ${scene} passed`); break run }
 
   anna.host.put('Schule/Mathe.md', 'Geheimer Satz im Heft.')
   anna.host.put('Schule/Mathe.famd', '{"ink":"striche"}')
@@ -645,10 +767,12 @@ try {
     }
     const again = (await rejoin('eins\nAnna', 'eins\nBen', false)).note
     assert.ok(again, 'joined')
-    // The session's text goes into the file, as the editor does it.
-    anna.host.put('Neu/Eins.md', 'eins\nAnna\nBen')
+    // The session's text goes into the file, as the editor does it: it holds what the other person saved meanwhile.
+    assert.deepEqual(again.ytext.toString().split('\n').sort(), ['Anna', 'Ben', 'eins'])
+    const both = again.ytext.toString()
+    anna.host.put('Neu/Eins.md', both)
     anna.engine.notifyLocalChange()
-    await until(() => ben.host.text(bpath) === 'eins\nAnna\nBen', 'the session\'s text reaches the other file')
+    await until(() => ben.host.text(bpath) === both, 'the session\'s text reaches the other file')
     await again.close()
     await sleep(500)
     assert.deepEqual(copies(), [], 'no conflict copy after a join')
@@ -1104,6 +1228,8 @@ try {
   assert.ok(read('src/components/SharedWithMePanel.tsx').includes('Mit mir geteilt'))
   assert.ok(read('src/components/ShareWithUserDialog.tsx').includes('Nur lesen'))
 
+  const failed = (await Promise.all(scenes)).filter((result) => result.code !== 0)
+  assert.equal(failed.length, 0, failed.map((result) => `scene ${result.name}: ${result.output}`).join('\n'))
   console.log('account and share checks passed')
 } finally {
   for (const device of devices) {
