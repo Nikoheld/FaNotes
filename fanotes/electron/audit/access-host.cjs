@@ -16,7 +16,7 @@ const path = require('node:path')
 const { createAccessLog } = require('./access-log.cjs')
 const { createPlaces } = require('./permission.cjs')
 const { auditFolder } = require('./pseudonyms.cjs')
-const { CHOICES, closeMark, createProfileInside, endOf, endSession, isOpen, newSession, openSession, readSession, sessionFile } = require('./session.cjs')
+const { CHOICES, closeMark, createProfileInside, endOf, endSession, isOpen, markFile, newSession, openSession, readSession, sessionFile } = require('./session.cjs')
 const { copyTool } = require('./tool-copy.cjs')
 
 const SETTLE_MS = 60
@@ -35,6 +35,8 @@ function createAccessHost(options) {
   /** `{ raw, session }` of the access that is on. */
   let current = null
   let asking = false
+  /** How often FaNotes was closed: a yes from before that is none. */
+  let closings = 0
   let watcher = null
   let watched = false
   /** Which folder is watched: '' for none. */
@@ -67,7 +69,8 @@ function createAccessHost(options) {
   const tell = () => { quiet(() => options.changed?.(state())) }
 
   const folderMs = options.folderMs ?? FOLDER_MS
-  const idOf = (folder) => { try { const info = fs.lstatSync(folder, { bigint: true }); return `${info.dev}|${info.ino}` } catch { return '' } }
+  /** With its birth: a file system can give the number of a deleted folder to the next one. */
+  const idOf = (folder) => { try { const info = fs.lstatSync(folder, { bigint: true }); return `${info.dev}|${info.ino}|${info.birthtimeNs}` } catch { return '' } }
   const look = () => {
     if (closed) return
     if (!watched || idOf(auditFolder(userData())) !== watchedId) watch()
@@ -99,7 +102,8 @@ function createAccessHost(options) {
     if (closed) return
     const found = quiet(() => readSession(userData()))
     if (found?.session.on) {
-      let reason = found.raw === current?.raw ? null : 'not-from-here'
+      // Without its mark the tools give no answers any more: then the bar must not say that it is on.
+      let reason = found.raw !== current?.raw ? 'not-from-here' : isOpen(userData(), found.raw) ? null : 'removed'
       if (!reason) {
         const place = quiet(placesOf)
         reason = endOf(found.session, { now: now(), version: options.version, vaultPath: place?.vaultPath ?? null })
@@ -136,10 +140,12 @@ function createAccessHost(options) {
       const id = idOf(folder)
       const name = path.basename(sessionFile(userData()))
       const mine = (options.watch ?? fs.watch)(folder, { persistent: false }, (_event, changed) => {
-        // Its own name: the folder was moved or deleted, and what stands there now is another one.
-        if (closed || (changed && ![name, path.basename(folder)].includes(String(changed)))) return
-        clearTimeout(soon)
-        soon = setTimeout(look, SETTLE_MS)
+        if (closed || (changed && ![name, path.basename(markFile(userData())), path.basename(folder)].includes(String(changed)))) return
+        // Its own name: the folder was moved or deleted, and what stands there now is another one, also with the same number.
+        if (String(changed) === path.basename(folder)) watchedId = ''
+        // The first report counts: many of them must not put the look off.
+        if (soon) return
+        soon = setTimeout(() => { soon = null; look() }, SETTLE_MS)
         soon.unref?.()
       })
       watcher = mine
@@ -156,8 +162,8 @@ function createAccessHost(options) {
     const place = quiet(placesOf)
     if (!place) return 'no-vault'
     if (await profileInside(userData(), [place.vaultPath, ...place.folders])) return 'in-vault'
-    // An access that nobody would see begin or change.
-    if (!watched && opened && !closed) { watch(); wait() }
+    // An access that nobody would see begin or change: this folder must be the one that is watched.
+    if (opened && !closed && (!watched || idOf(auditFolder(userData())) !== watchedId)) { watch(); wait() }
     return watched ? null : 'no-watch'
   }
   const refuse = (code) => { throw Object.assign(new Error('The access is not possible here.'), { code }) }
@@ -173,12 +179,13 @@ function createAccessHost(options) {
       const vaultPath = placesOf()?.vaultPath
       // What the owner reads is what holds, however long the question stays open.
       const until = now() + minutes * 60_000
+      const before = closings
       if (await options.confirm({ minutes, until }) !== true || closed) return false
       const still = await blocked()
       if (still) refuse(still)
       // The yes was for the vault that was open then.
       if (!vaultPath || quiet(placesOf)?.vaultPath !== vaultPath) refuse('vault-changed')
-      if (closed) return false
+      if (closed || closings !== before) return false
       const from = now()
       if (from >= until) refuse('too-late')
       const session = newSession({ now: from, until, version: options.version, vaultPath })
@@ -230,6 +237,7 @@ function createAccessHost(options) {
      */
     quit() {
       if (!opened || closed) return
+      closings += 1
       const session = current?.session ?? quiet(() => readSession(userData()))?.session
       if (session?.on) quiet(() => end(session, 'closed'))
       quiet(() => closeMark(userData()))

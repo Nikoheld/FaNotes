@@ -37,8 +37,9 @@ None of the five changes a note, a setting or the sync. `log_level` changes one 
 
 ## When FaNotes is closed
 
-- **Closed normally:** the access ends (`closed`). That goes for the window, "Beenden", an update, a reset of the app data, logging off and shutting down, and for `SIGTERM`. FaNotes has no icon in the notification area, so closing the window closes the app. On macOS, where the app stays without a window, the access ends with the window, because nothing would show it.
+- **Closed normally:** the access ends (`closed`). That goes for the window, "Beenden", an update, a reset of the app data, for `SIGTERM`, `SIGINT` and `SIGHUP`, and for logging off and shutting down as far as the system tells FaNotes (Linux: see below). A question that is still open then begins nothing, also after a yes. FaNotes has no icon in the notification area, so closing the window closes the app. On macOS, where the app stays without a window, the access ends with the window, because nothing would show it.
 - **After a crash, a kill or a start that failed:** it goes on until its time is over, so that a program can look into it. Nothing shows it in that time; the next start does.
+- **Logging off on Linux** ends it only when FaNotes gets a signal before its display goes away. If the display goes first, Electron ends the app in the same moment ("Failed to shutdown"; tried with X11, not with Wayland), and no code of FaNotes runs any more. Then it is like a crash: the access goes on until its time is over or the computer starts again, and programs of the same user that still run get answers. The next start shows it.
 - **At a start:** a session counts only with its mark. Every end takes the mark away, also the one when FaNotes is closed. A session without it, or with an unclear one, is ended as `not-from-here` and stands in the list. The tools ask for the mark too, so a session that was put back does not open anything while the app is closed.
 
 ## Its end
@@ -53,11 +54,11 @@ None of the five changes a note, a setting or the sync. `log_level` changes one 
 | `restarted`, `clock` | The computer was started again, the clock was changed |
 | `in-vault` | The profile now lies in the vault or a linked folder, so sync could carry the file |
 | `not-from-here` | The app did not write the file: it appeared or changed while the app runs, or it lay there without its mark at a start |
-| `removed` | The file is gone |
+| `removed` | The file is gone, or its mark is gone or damaged while the app runs |
 
 The tools look at the file themselves, before a call, twice a second during it and before the answer goes out. The end does not depend on the app.
 
-The app hears of changes in `.audit` from the system. Once a minute it also looks whether the folder is still the same one, because not every system reports that a folder was moved or put back.
+The app hears of changes in `.audit` from the system. Once a minute it also looks whether the folder is still the same one, because not every system reports that a folder was moved or put back. A deleted folder can leave its number to the next one, so its time of birth counts too, and a report about the folder itself is always taken as another folder.
 
 "Fast Startup" of Windows is no restart for this: the system keeps its running time. Shutting down ends the access anyway, because FaNotes is closed then.
 
@@ -71,7 +72,7 @@ Settings show all of it: equal calls that follow each other as one line with the
 
 A program that runs as the same user can do what the user can. It can read notes and profile without any of this, write a session file and its mark while the app is closed, change the log, or change the app. Nothing in the app can prevent that. The switch is an agreement with programs that keep to it, and it shows and records what they do; it is no wall against others. In Settings this stands in one sentence.
 
-What still holds against careless programs and old copies: a session written while the app runs is ended within moments and logged as `not-from-here`. One without its mark opens nothing. A copy of both files, made while the access was on and put back while the app is closed, counts until its end time, on the same computer and only until that is started again.
+What still holds against careless programs and old copies: a session written while the app runs is ended within a minute, nearly always within moments, and logged as `not-from-here`. One without its mark opens nothing. A copy of both files, made while the access was on and put back while the app is closed, counts until its end time, on the same computer and only until that is started again. That can also be a backup of the profile, made during an access and put back after FaNotes was closed; the next start shows the bar.
 
 The name of the program in the log is what it says about itself; Settings write "nennt sich …". It is free text, so a program could write words of a note there.
 

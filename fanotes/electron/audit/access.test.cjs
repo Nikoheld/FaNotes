@@ -284,6 +284,80 @@ test('a folder .audit that is moved, deleted or put back brings no access that n
   await until(() => !host.state().on, 'the new folder is watched')
 })
 
+test('a new folder .audit with the number of the deleted one is another folder', { timeout: 30_000 }, async (context) => {
+  const area = setup(context)
+  const folder = path.dirname(sessionFile(area.profile))
+  // What ext4 does when a folder is deleted and made again at once, here on every file system.
+  const { lstatSync } = fs
+  let birth = false
+  context.mock.method(fs, 'lstatSync', (file, options) => { const info = lstatSync(file, options); if (file === folder && options?.bigint) { info.ino = 77n; if (!birth) info.birthtimeNs = 77n } return info })
+  const swap = () => { fs.rmSync(folder, { recursive: true, maxRetries: 5 }); fs.mkdirSync(folder, { mode: 0o700 }) }
+  const { host } = appOf(context, area)
+  host.open()
+  await host.begin(60)
+  const files = [markFile(area.profile), sessionFile(area.profile)].map((file) => [file, fs.readFileSync(file)])
+  host.stop()
+  await sleep(200)
+  swap()
+  await sleep(500)
+  for (const [file, data] of files) fs.writeFileSync(file, data, { mode: 0o600 })
+  await until(() => readSession(area.profile).session.on === false, 'both files put there again', 3000)
+  assert.equal((await cli(area, ['overview'])).json.error.code, 'audit-off')
+  swap()
+  await sleep(500)
+  assert.equal(await host.begin(60), true)
+  await cli(area, ['off'])
+  await until(() => !host.state().on, 'the end in the new folder is seen', 3000)
+  // Without a report of the system its birth tells.
+  birth = true
+  const second = setup(context)
+  let looks = 0
+  const quiet = appOf(context, second, { folderMs: 100, watch: () => { looks += 1; return { close() {}, on() {} } } })
+  const other = path.dirname(sessionFile(second.profile))
+  fs.lstatSync.mock.mockImplementation((file, options) => { const info = lstatSync(file, options); if (file === other && options?.bigint) info.ino = 77n; return info })
+  quiet.host.open()
+  await sleep(300)
+  assert.equal(looks, 1)
+  fs.rmSync(other, { recursive: true, maxRetries: 5 })
+  fs.mkdirSync(other, { mode: 0o700 })
+  await until(() => looks === 2, 'the new folder is watched', 3000)
+})
+
+test('without its mark an access is over in the app too, and the bar goes', { timeout: 20_000 }, async (context) => {
+  for (const change of [(file) => fs.unlinkSync(file), (file) => fs.writeFileSync(file, 'x'), (file) => fs.writeFileSync(file, '')]) {
+    const area = setup(context)
+    const { host, seen } = appOf(context, area)
+    host.open()
+    await host.begin(60)
+    // Its own begin is reported too, and changes nothing.
+    await sleep(300)
+    assert.equal(host.state().on, true)
+    change(markFile(area.profile))
+    await until(() => !host.state().on, 'the bar goes', 3000)
+    assert.deepEqual([seen.states.at(-1), readSession(area.profile).session.reason, lines(area).at(-1).reason, fs.existsSync(markFile(area.profile))], [{ on: false }, 'removed', 'removed', false])
+  }
+})
+
+test('a yes to a question from before FaNotes was closed begins nothing', { timeout: 20_000 }, async (context) => {
+  const area = setup(context)
+  let yes
+  const { host } = appOf(context, area, { confirm: () => new Promise((resolve) => { yes = resolve }) })
+  host.open()
+  const asked = host.begin(60)
+  await until(() => yes, 'the question')
+  // The last window closes; on macOS the app stays.
+  host.quit()
+  yes(true)
+  assert.equal(await asked, false)
+  assert.deepEqual([host.state(), readSession(area.profile), fs.existsSync(markFile(area.profile)), lines(area)], [{ on: false }, null, false, []])
+  // Opened again, it can be asked again.
+  yes = null
+  const again = host.begin(60)
+  await until(() => yes, 'the question')
+  yes(true)
+  assert.equal(await again, true)
+})
+
 test('a folder that cannot be watched: no access begins, one that is on stays shown, and it is tried again', { timeout: 20_000 }, async (context) => {
   const area = setup(context)
   let works = false
@@ -651,6 +725,10 @@ test('the list in Settings: nothing that matters drops out, and no line can brea
   assert.ok(many.length < 80, String(many.length))
   assert.equal(many.filter((entry) => entry.tool === 'vault_search').reduce((sum, entry) => sum + entry.n, 0), Array.from({ length: 4000 }, (_, index) => index).filter((index) => index % 3 === 0 && index % 1000 !== 999).length)
   assert.equal(many.filter((entry) => entry.k === 'start').length, 4)
+  // A program that calls itself something else each time makes no more lines, and no name stands for all.
+  const renamed = summaryOf(Array.from({ length: 5000 }, (_, index) => ({ t: 1, s: 'a', k: 'call', tool: 'note_content', ok: true, names: index % 2 === 0, b: 1, n: 1, who: `Agent ${index}` })), 60)
+  assert.deepEqual([renamed.length, renamed.reduce((sum, entry) => sum + entry.n, 0), renamed.slice(60).map((entry) => entry.who)], [62, 5000, [undefined, undefined]])
+  assert.equal(renamed[0].who, 'Agent 0')
   // Which tools answer with text: the log and the card have to agree with each other and with the table of tools.
   const source = fs.readFileSync(path.join(__dirname, '../../src/components/AuditAccessSection.tsx'), 'utf8')
   assert.deepEqual([...WITH_TEXT].sort(), /WITH_TEXT = new Set\(\[([^\]]+)\]/u.exec(source)[1].match(/[a-z_]+/gu).sort())

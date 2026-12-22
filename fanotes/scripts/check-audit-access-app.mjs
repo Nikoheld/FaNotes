@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
@@ -25,6 +26,10 @@ const profile = createProfile('audit-access-', { theme: 'light', auditAccess: tr
 fs.writeFileSync(path.join(profile.vault, 'Geheimplan.md'), '# Geheimplan\n\nMein Tagebuch.\n')
 fs.writeFileSync(path.join(profile.vault, 'Zweite.md'), '# Zweite\n\nText.\n')
 fs.mkdirSync(path.join(profile.vault, 'Schreiben'))
+// A text box at the top edge of its sheet, with a table: its toolbar has the least room there.
+const { serializeFamd, emptyFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
+const TABLE = '| Name | Wert |\n| --- | --- |\n| Alpha | 1 |\n| Beta | 2 |\n\nText darunter'
+fs.writeFileSync(path.join(profile.vault, 'Kasten.famd'), serializeFamd(`# Kasten\n\n${'Ein Absatz.\n\n'.repeat(60)}`, { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), paperStyle: 'lines', textFields: [{ id: 'tf-oben', page: 1, x: 0.3, y: 0.002, width: 0.4, fontSize: 16, text: TABLE, updatedAt: 1000, aspect: 1.2 }] }))
 const sessionFile = path.join(profile.userData, '.audit', 'session.json')
 const session = () => { try { return JSON.parse(fs.readFileSync(sessionFile, 'utf8')) } catch { return null } }
 const questions = () => { try { return fs.readFileSync(`${profile.dialogs}.messages`, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } }
@@ -129,7 +134,7 @@ try {
   const { tool } = await page.evaluate(() => window.fanotes.audit.access.status())
   const ask = (...argv) => { const { stdout, stderr } = spawnSync(electronBinary, [tool.entryPath, ...argv], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', XDG_CONFIG_HOME: profile.configHome, HOME: profile.home }, encoding: 'utf8', timeout: 30_000 }); try { return JSON.parse(stdout) } catch { return { ok: false, stdout, stderr } } }
   const list = ask('vault-list', '--names', '--json')
-  ok('the tool answers', list.ok === true && list.data.notes.length === 2, JSON.stringify(list).slice(0, 200))
+  ok('the tool answers', list.ok === true && list.data.notes.length === 3, JSON.stringify(list).slice(0, 200))
   await page.keyboard.press('Escape')
   await page.locator('.settings-modal').waitFor({ state: 'detached', timeout: 5000 })
   ok('the app below it is whole', wellPlaced(await bar(page)) && await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight))
@@ -169,6 +174,38 @@ try {
   await page.keyboard.press('Escape')
   await page.locator('.wm-root button[title="Zurück zu den Notizen"]').click()
   await page.locator('.wm-root').waitFor({ state: 'detached', timeout: 10_000 })
+  // The text box at the top of its sheet: the bar of its table, the menus of the toolbar, and the sheet scrolled under it.
+  await page.locator('.file-tree__entry-button[data-path="Kasten.famd"]').click()
+  const box = page.locator('.note-text-field').first()
+  await box.locator('.note-text-field-render td').first().click({ timeout: 20_000 })
+  const tableBar = page.locator('.note-text-field-editor .cm-table-toolbar-host')
+  await tableBar.waitFor({ timeout: 10_000 })
+  await sleep(300)
+  /** Whether the whole of it can be seen and clicked, below the bar. */
+  const reachable = () => tableBar.evaluate((host) => { const line = document.querySelector('.audit-bar').getBoundingClientRect().bottom; const buttons = [...host.querySelectorAll('button')].filter((item) => item.offsetWidth); return { line, top: host.getBoundingClientRect().top, buttons: buttons.length, hidden: buttons.filter((item) => { const at = item.getBoundingClientRect(); const hit = document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2); return at.top < line || !item.contains(hit) }).map((item) => item.title || item.innerText) } })
+  const free = async (what) => { const it = await reachable(); ok(`the bar of a table in a text box can be reached: ${what}`, it.buttons > 0 && it.hidden.length === 0, JSON.stringify(it)); await clear(page, `text box, ${what}`) }
+  await free('at the top of the sheet')
+  if (shots) await page.screenshot({ path: path.join(shots, 'access-textbox.png') })
+  await page.locator('.paper-view').first().hover()
+  await page.mouse.wheel(0, 70)
+  await sleep(400)
+  await free('sheet scrolled')
+  await page.mouse.wheel(0, -400)
+  for (const menu of await page.locator('.note-text-field-toolbar [aria-haspopup]:visible, .note-text-field-toolbar .ftb-trigger:visible').all()) {
+    const name = await menu.getAttribute('aria-label') ?? await menu.getAttribute('title')
+    await menu.click()
+    await sleep(120)
+    await clear(page, `text box, menu "${name}"`)
+    await page.keyboard.press('Escape')
+  }
+  for (let press = 0; press < 3; press += 1) await page.keyboard.press('Escape')
+  await page.locator('.note-tab', { hasText: 'Kasten' }).click({ button: 'right' })
+  await page.locator('.tab-context-menu button', { hasText: 'In eigenem Fenster öffnen' }).click()
+  const second = await until(async () => { for (const one of browser.contexts().flatMap((context) => context.pages())) if (one !== win && one.url().includes('#note-popout=') && await one.evaluate(() => Boolean(document.querySelector('.note-text-field'))).catch(() => false)) return one; return null }, 'the window of the note with the box')
+  await second.locator('.note-text-field td').first().click()
+  await sleep(300)
+  await clear(second, 'text box in a note window')
+  await second.close()
   // And each of their boxes by itself, whatever opens it.
   const roots = [...fs.readFileSync(path.join(root, 'src/components/auditBar.css'), 'utf8').matchAll(/:is\(([^)]+)\) \{ top: var\(--audit-bar\)/gu)].flatMap(([, list]) => list.split(',').map((item) => item.trim().slice(1)))
   const tops = await page.evaluate((names) => names.map((name) => { const box = document.createElement('div'); box.className = name; document.body.append(box); const { y } = box.getBoundingClientRect(); box.remove(); return y }), roots)
@@ -238,6 +275,12 @@ try {
   await until(() => session()?.on === false, 'the session of the other folder ends')
   ok('also in a folder that was put back', session().reason === 'not-from-here' && await bar(page) === null)
 
+  // Without its mark the tools get nothing, and no window says that it is on.
+  await switchOn()
+  fs.unlinkSync(path.join(folder, 'open.json'))
+  await barGone(page)
+  ok('without its mark it is over in the windows too', session().reason === 'removed' && ask('overview').error?.code === 'audit-off', JSON.stringify(session()))
+
   // Closed by the owner: over, and nothing brings it back.
   await switchOn()
   const kept = fs.readFileSync(sessionFile)
@@ -254,7 +297,7 @@ try {
   process.kill(Number(main[0]), 'SIGTERM')
   await until(() => app.child.exitCode !== null, 'the end of the app')
   ok('logging off ends it as well', session().reason === 'closed', JSON.stringify(session()))
-  ok('one question for every time it was switched on', questions().length === 5, questions().length)
+  ok('one question for every time it was switched on', questions().length === 6, questions().length)
 } catch (error) {
   ok('ran to the end', false, error?.stack ?? error)
 } finally {
