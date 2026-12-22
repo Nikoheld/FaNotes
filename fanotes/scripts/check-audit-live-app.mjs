@@ -114,6 +114,20 @@ try {
   const slowest = await page.evaluate(() => { window.asking = false; return window.slowest })
   const png = pictures().length === 1 ? fs.readFileSync(path.join(kept, pictures()[0])) : Buffer.alloc(24)
   ok('a picture of the window with a note open', picture.ok && png.length > 8000 && png.length === picture.data.bytes && png.readUInt32BE(16) === picture.data.width && picture.data.width <= 1600 && (fs.statSync(path.join(kept, pictures()[0])).mode & 0o777) === 0o600, JSON.stringify(picture).slice(0, 400))
+  // Not empty and not black: many colours, and most of it as bright as the light theme.
+  const look = await page.evaluate(async (base64) => {
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))], { type: 'image/png' })).catch(() => null)
+    if (!image) return { colours: 0, bright: 0 }
+    const canvas = new OffscreenCanvas(image.width, image.height)
+    const pen = canvas.getContext('2d')
+    pen.drawImage(image, 0, 0)
+    const { data } = pen.getImageData(0, 0, image.width, image.height)
+    const colours = new Set()
+    let bright = 0
+    for (let at = 0; at < data.length; at += 4) { colours.add((data[at] << 16) | (data[at + 1] << 8) | data[at + 2]); if (data[at + 1] > 200) bright += 1 }
+    return { colours: colours.size, bright: bright / (data.length / 4) }
+  }, png.toString('base64'))
+  ok('and the window is really in it', look.colours > 30 && look.bright > 0.5, JSON.stringify(look))
   console.log(`  the main process was held up for ${Math.round(slowest)} ms at most (${picture.data?.width}x${picture.data?.height}, ${Math.round(png.length / 1024)} KB)`)
   if (process.env.FANOTES_AUDIT_SHOTS) fs.writeFileSync(path.join(process.env.FANOTES_AUDIT_SHOTS, 'window-picture.png'), png)
   /** What a picture says while something else is open; the list says no word of it that is not the app's own. */
