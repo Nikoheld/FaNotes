@@ -589,6 +589,20 @@ test('whois gives the folder of a pseudonym to a terminal with the key file, and
   assert.equal(called.error.message, 'Unknown tool.')
 })
 
+test('a server fault of the website is a finding, by kind of route and without its path', { skip }, async () => {
+  const { base, ctx } = world('faults')
+  const secret = 'zqfaultpathvx'
+  const fault = (label, stamp = '') => [`${stamp}[${label}] server fault: Error: ENOENT: no such file or directory, lstat '/mnt/${secret}/INSTALL_ARCH.md'`, '    at async lstat (node:internal/fs/promises:1:1) {', '  errno: -2,', `  path: '/mnt/${secret}'`, '}']
+  const now = `${Math.floor(Date.now() / 1000)}.000001 host node[1]: `
+  write(join(base, 'log'), [...fault('GET /download/windows-guide'), ...fault('HEAD /download/beta/install-guide', now), ...fault('GET /download/install-guide', '1000000000.000001 host node[1]: '), ...fault(`GET /${secret}`), ...fault(secret), ...fault('bug-report')].join('\n'))
+  const context = ctx({ log: join(base, 'log') })
+  const log = await dataOf(context, 'log', { section: 'errors' })
+  assert.deepEqual(log.errors.serverFaults, [{ what: 'install-guide', count: 2 }, { what: 'bug-report', count: 1 }, { what: 'other', count: 1 }, { what: 'page', count: 1 }])
+  const findings = (await dataOf(context, 'audit')).findings.filter((item) => item.id === 'server-faults')
+  assert.deepEqual(findings.find((item) => item.route === 'install-guide')?.count, 2)
+  assert.equal(JSON.stringify([log, findings]).includes(secret), false)
+})
+
 test('programs come from fixed paths, and words of the round log from a fixed list', { skip }, async () => {
   const context = audit.createContext({ env: { PATH: join(scratch, 'bin') } })
   assert.deepEqual([context.systemctl, context.journalctl], ['/usr/bin/systemctl', '/usr/bin/journalctl'])

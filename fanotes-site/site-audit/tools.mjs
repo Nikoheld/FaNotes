@@ -86,6 +86,7 @@ const audit = async (ctx) => {
     if (data.source.state !== 'ok') return data.source.state === 'not-asked' ? 'not-asked' : 'not-readable'
     const serverErrors = data.byStatus.find((row) => row.what === '5xx')?.count ?? 0
     add(serverErrors > 0, 'medium', 'server-errors', serverErrors, 'log --section errors')
+    for (const fault of data.errors.serverFaults) add(true, 'medium', 'server-faults', fault.count, 'log --section errors', { route: fault.what })
     const refused = data.uploads.refused.filter((row) => row.why !== 'conflict').reduce((sum, row) => sum + row.count, 0)
     add(refused > 0, 'medium', 'uploads-refused', refused, 'log --section uploads')
     add(data.conflicts.repeatWarnings > 0, 'medium', 'repeated-conflicts', data.conflicts.filesRepeated, 'log --section conflicts')
