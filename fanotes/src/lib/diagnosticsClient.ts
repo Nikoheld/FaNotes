@@ -4,7 +4,8 @@
 // Without the desktop bridge (web build) every record call does nothing.
 import { APP_VERSION } from './appVersion'
 import { diagnosticListeners } from './bugReport'
-import { templateHashOf } from './errorIdentity'
+import { addFigure } from './audit/figures'
+import { sourceOf } from './errorIdentity'
 import { fileErrorCode } from './fileErrors'
 import {
   COUNTER_NAME,
@@ -77,6 +78,7 @@ export const recordFeature = (name: string) => {
 
 /** Pen input latency (ms from the event time stamp to our handler). Buffered; no timer. */
 export const recordPenLatency = (ms: number) => {
+  addFigure('pen.delay', ms)
   if (!consent.perf || !Number.isFinite(ms) || ms < 0) return
   penSamples.push(Math.round(ms * 10) / 10)
   if (penSamples.length >= PEN_FLUSH_AT) flushBuffers()
@@ -104,11 +106,13 @@ export const recordShownError = async (message: string, shownAt: Error) => {
   const code = fileErrorCode(message) ?? ''
   // The first frame is the toast function itself, the same for every error.
   const frames = describeError(shownAt).frames.slice(1, 5)
-  const template = await templateHashOf(message)
+  const source = await sourceOf(message)
+  const template = source ? hashText(source) : ''
   const place = frames[0] ? `${frames[0].file}:${frames[0].line}:${frames[0].col ?? 0}` : ''
   const entry = { class: 'Error', code, frames, hash: hashText(`shown|${code}|${template || place}`), ...(template ? { template } : {}) }
   logs = [...logs, { ...entry, at: Date.now() }].slice(-DIAGNOSTICS_MAX_LOGS)
   if (consent.errors) bridge()?.record({ k: 'error', ...entry })
+  if (typeof window !== 'undefined') window.fanotes?.audit?.record({ k: 'error', shown: true, ...entry, msg: source })
 }
 
 /** A finished sync cycle, or one conflict (fixed words only, see syncDiagnostics.ts). */

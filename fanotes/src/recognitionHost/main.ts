@@ -15,7 +15,7 @@
  */
 import type { Stroke } from '../../../src/types'
 import type { AutomaticRecognitionResult, RecognitionToken } from '../../../src/lib/recognition'
-import { assessNeuralTextModeCandidate, hasDecisiveMathLayout } from '../lib/recognitionModeSelection'
+import { assessNeuralTextModeCandidate, hasDecisiveMathLayout, readsAsProse } from '../lib/recognitionModeSelection'
 import { polishRecognizedText } from '../lib/recognitionPolish'
 import { groupMathInkLines } from '../lib/mathInkSelection'
 import type { MathCheckResult } from '../lib/mathChecker'
@@ -113,8 +113,8 @@ const recognize = async (page: Page & { mode: Preference; lastMode: Mode }) => {
   let value = ''
   let automatic = null as AutomaticRecognitionResult | null
   // The glyph recognizer costs more than linear in the strokes of a page (minutes for thousands), so it reads the page in
-  // bands (as on the desktop), and a text conversion that the line model reads skips it. No timer yield: a headless WebView
-  // may throttle timers (see `transcribe`).
+  // bands (as on the desktop), and a page that the line model reads as text (in automatic mode: clearly as prose) skips it.
+  // No timer yield: a headless WebView may throttle timers (see `transcribe`).
   const runClassic = async () => {
     const { recognizeClassicPage } = await import('../lib/pageRecognition')
     const { createRecognitionGate } = await import('../lib/recognitionGate')
@@ -124,41 +124,38 @@ const recognize = async (page: Page & { mode: Preference; lastMode: Mode }) => {
     value = classic.value
     automatic = classic.automatic
   }
-  const inkFirst = page.mode === 'text' && page.neural
-  if (!inkFirst) await runClassic()
-  let confidence = automatic?.confidence ?? averageConfidence(recognized)
-  let reason = automatic?.reason ?? ''
+  if (page.mode === 'math' || !page.neural) await runClassic()
+  let reading: Awaited<ReturnType<typeof recognizeNeural>> = null
   let engineName: 'glyphenwerk' | 'fanotes-ink' = 'glyphenwerk'
   let neuralError = ''
   if (page.mode !== 'math' && page.neural) {
     try {
-      const result = await recognizeNeural(page, strokes)
-      if (result) {
-        const compact = result.text.replace(/\s/gu, '')
-        const assessment = assessNeuralTextModeCandidate(result.text, page.language, result, automatic)
-        const usableExplicitText = page.mode === 'text' && (compact.length >= 1 || assessment.letters >= 1)
-        if (result.text && (usableExplicitText || automatic?.mode === 'text' || assessment.shouldUseText)) {
-          resolvedMode = 'text'
-          value = result.text
-          confidence = result.confidence
-          engineName = 'fanotes-ink'
-          reason = result.personalized
-            ? 'lokale Stifterkennung mit persönlicher Anpassung'
-            : 'lokale Stifterkennung (Zeilenmodell mit Sprachmodell)'
-        }
-      }
+      reading = await recognizeNeural(page, strokes)
     } catch (error) {
       // The classic glyph result stays, as on the desktop.
       neuralError = error instanceof Error ? error.message : String(error)
       // Cancelled by the app (it refuses further model calls): do not start the slow fallback.
       if (/abgebrochen/u.test(neuralError)) throw error
     }
+    const enough = page.mode === 'text' ? Boolean(reading?.text.trim()) : Boolean(reading && readsAsProse(reading.text, reading))
+    if (!enough) await runClassic()
   }
-  if (inkFirst && engineName === 'glyphenwerk') {
-    // The line model gave nothing for the text conversion: the glyph recognizer reads the page after all.
-    await runClassic()
-    confidence = averageConfidence(recognized)
-    reason = ''
+  const detected = automatic as AutomaticRecognitionResult | null
+  let confidence = detected?.confidence ?? averageConfidence(recognized)
+  let reason = detected?.reason ?? ''
+  if (reading) {
+    const compact = reading.text.replace(/\s/gu, '')
+    const assessment = assessNeuralTextModeCandidate(reading.text, page.language, reading, detected)
+    const usableExplicitText = page.mode === 'text' && (compact.length >= 1 || assessment.letters >= 1)
+    if (reading.text && (usableExplicitText || detected?.mode === 'text' || assessment.shouldUseText)) {
+      resolvedMode = 'text'
+      value = reading.text
+      confidence = reading.confidence
+      engineName = 'fanotes-ink'
+      reason = reading.personalized
+        ? 'lokale Stifterkennung mit persönlicher Anpassung'
+        : 'lokale Stifterkennung (Zeilenmodell mit Sprachmodell)'
+    }
   }
   return { mode: resolvedMode, value, confidence, reason, engine: engineName, neuralError }
 }
