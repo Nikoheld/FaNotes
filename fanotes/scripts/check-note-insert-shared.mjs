@@ -3,11 +3,12 @@
 // is dropped and after a later failure they stay (a picture nothing uses does no harm), and no save ever waits for them.
 // An undo takes the copy a `.fanote` holds of them out of the note, so that it is not shared with it.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { PNG, companion, createTestHost, encode, ink, store, worksheetJson, writeArchive } from './lib/note-insert-host.mjs'
+import { PDF, PNG, companion, createTestHost, encode, ink, store, worksheetJson, writeArchive } from './lib/note-insert-host.mjs'
 
 const require = createRequire(import.meta.url)
 const { createNoteInsert } = require('../electron/note-insert/host.cjs')
@@ -185,6 +186,38 @@ try {
     return { base, app: running, stepId, inside }
   }
 
+  /** The same for the other kinds of note: their first entry is not `note.md`. */
+  const otherKinds = {
+    'a handwriting note': { notePath: 'Ziel.famd', kind: 'famd', entries: { 'note.famd': encode(companion('', { ink: ink([[50, 50], [60, 480]]) })) }, request: () => ({ options: { mode: 'note', geometry } }) },
+    'a PDF note': {
+      notePath: 'Ziel.pdf', kind: 'pdf', entries: { 'document.pdf': new Uint8Array(PDF('alt')) },
+      request: () => ({ options: { mode: 'pages', sourceRatios: [1.4], targetRatios: [1.4, 1.4], after: 1, frame: 2 }, pdf: { bytes: PDF('zusammen'), expectedSha256: createHash('sha256').update(PDF('alt')).digest('hex') } }),
+    },
+  }
+  for (const [which, { notePath, kind, entries, request }] of Object.entries(otherKinds)) {
+    await check(`an undo in ${which} takes the picture out of its .fanote, a redo brings it back`, async () => {
+      const base = path.join(root, `run-${serial += 1}`)
+      fs.mkdirSync(path.join(base, 'vault'), { recursive: true })
+      await writeArchive(path.join(base, 'vault', 'Ziel.fanote'), kind, entries)
+      const app = createTestHost({ vault: path.join(base, 'vault'), profile: path.join(base, 'profile'), inkInside: true })
+      const inserts = createNoteInsert(app.host)
+      const opened = await inserts.open({ file: source })
+      const { stepId } = await inserts.apply({ sessionId: opened.sessionId, notePath, text: '', ...request() }, sender)
+      inserts.close(opened.sessionId)
+      const inside = async () => {
+        await app.archives.packAll({ reason: 'quit' })
+        return (await store.readFanoteFile(path.join(base, 'vault', 'Ziel.fanote'))).archive.names.filter((name) => name.startsWith('pictures/')).length
+      }
+      assert.equal(await inside(), 2)
+      await inserts.change(stepId, 'undo')
+      assert.equal(await inside(), 0)
+      assert.equal(sheets(base).length, 2)
+      await inserts.change(stepId, 'redo')
+      assert.equal(await inside(), 2)
+      app.archives.stop()
+    })
+  }
+
   await check('an undo in a .fanote takes the picture out of the note, a redo brings it back', async () => {
     const { base, app, stepId, inside } = await packed()
     const [data, record] = sheets(base).sort((a) => (a.endsWith('.json') ? 1 : -1))
@@ -207,6 +240,45 @@ try {
     await app.inserts.change(stepId, 'redo')
     assert.ok(await there(), 'shown at once')
     assert.equal(await inside(), 2)
+    app.archives.stop()
+  })
+
+  for (const [which, updatedAt] of [['newer', '2099-01-01T00:00:00.000Z'], ['older', '2000-01-01T00:00:00.000Z']]) {
+    await check(`marks in the vault (${which} than the copy in the .fanote) stay at an undo, and so do those in the copy`, async () => {
+      const { base, app, stepId, inside } = await packed()
+      const record = sheets(base).find((name) => name.endsWith('.json'))
+      const id = record.slice(0, -'.json'.length)
+      const inVault = path.join(base, 'vault', '.fanotes', 'worksheets', record)
+      const inNote = async () => path.join((await app.host.worksheetsDirectoryFor(id)).worksheetsDirectory, record)
+      const mark = async (file, title, at) => app.host.atomicWrite(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), title, updatedAt: at }))
+      const title = (file) => JSON.parse(fs.readFileSync(file, 'utf8')).title
+      // The same picture in another note, marked there or by another device.
+      await mark(inVault, 'Im Vault markiert', updatedAt)
+      await mark(await inNote(), 'In der Notiz markiert', '2050-01-01T00:00:00.000Z')
+      await app.inserts.change(stepId, 'undo')
+      assert.equal(title(inVault), 'Im Vault markiert')
+      assert.equal(await inside(), 2)
+      await app.inserts.change(stepId, 'redo')
+      assert.equal(title(inVault), 'Im Vault markiert')
+      assert.equal(title(await inNote()), 'In der Notiz markiert')
+      app.archives.stop()
+    })
+  }
+
+  await check('marks made between undo and redo and after it are in the vault after the next undo', async () => {
+    const { base, app, stepId, inside } = await packed()
+    const record = sheets(base).find((name) => name.endsWith('.json'))
+    const inVault = path.join(base, 'vault', '.fanotes', 'worksheets', record)
+    const mark = async (file, title) => app.host.atomicWrite(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), title }))
+    await app.inserts.change(stepId, 'undo')
+    await mark(inVault, 'Dazwischen')
+    await app.inserts.change(stepId, 'redo')
+    const inNote = path.join((await app.host.worksheetsDirectoryFor(record.slice(0, -'.json'.length))).worksheetsDirectory, record)
+    assert.equal(JSON.parse(fs.readFileSync(inNote, 'utf8')).title, 'Dazwischen')
+    await mark(inNote, 'Danach')
+    await app.inserts.change(stepId, 'undo')
+    assert.equal(JSON.parse(fs.readFileSync(inVault, 'utf8')).title, 'Danach')
+    assert.equal(await inside(), 0)
     app.archives.stop()
   })
 

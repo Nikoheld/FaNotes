@@ -403,6 +403,8 @@ function createNoteInsert(host) {
         await host.snapshotNoteHistory(notePath === host.companionNotePath(notePath, '.famd') || target.pdf ? host.companionNotePath(notePath, '.famd') : notePath, { force: true })
         const copy = previousPdf ? await pdfCopyOf(notePath, null, previousPdf) : null
         const planned = []
+        /** The record of each picture as this step last wrote it to the vault. */
+        const records = new Map()
         for (const { document, extension } of pictures) {
           const { worksheetsDirectory } = await host.worksheetsDirectoryFor(document.id)
           const names = [`${document.id}${extension}`, `${document.id}.json`]
@@ -416,10 +418,11 @@ function createNoteInsert(host) {
           prepare: async () => {
             for (const file of linked) await host.queueFileWrite(file.target, () => host.atomicWrite(file.target, file.bytes, { mode: 0o600 }))
             for (const entry of pictures) await host.writeNewWorksheet(entry)
+            for (const { id, files: [, record] } of planned) records.set(id, await fsp.readFile(record).catch(() => null))
           },
         })
         written(target)
-        remember(info.id, { notePath, step, worksheetIds: info.worksheetIds, linked: session.about.embedded.map((file) => `${file.sha256}${file.extension}`), state: 'in', pdf: copy ? { before: copy.name, after: null, beforeSha: sha256(previousPdf), afterSha: sha256(pdfBytes) } : null })
+        remember(info.id, { records, notePath, step, worksheetIds: info.worksheetIds, linked: session.about.embedded.map((file) => `${file.sha256}${file.extension}`), state: 'in', pdf: copy ? { before: copy.name, after: null, beforeSha: sha256(previousPdf), afterSha: sha256(pdfBytes) } : null })
         progress(1)
         return { stepId: info.id, text: files.text, info }
       } finally { session.writing = false }
@@ -448,17 +451,25 @@ function createNoteInsert(host) {
   /** Takes the copies of an undone step's pictures out of the note, where the vault holds them whole. */
   const unpackPictures = async (target, step, files) => {
     step.unpacked = []
-    if (path.basename(target.main) !== 'note.md' || path.basename(path.dirname(target.main)) !== 'entries') return
+    if (path.basename(path.dirname(target.main)) !== 'entries') return
     const inside = path.join(path.dirname(target.main), 'pictures')
     const vault = await vaultWorksheets()
     for (const id of step.worksheetIds) {
       const names = await pictureFiles(inside, id)
-      if (files.text.includes(id) || files.companion?.includes(id)) continue
+      // With neither known, the note may still name the picture: the copy stays.
+      if ((files.text ?? files.companion) == null || files.text?.includes(id) || files.companion?.includes(id)) continue
       const data = names.filter((name) => name !== `${id}.json`)
       const whole = await Promise.all(data.map(async (name) => (await fsp.readFile(path.join(vault, name))).equals(await fsp.readFile(path.join(inside, name))))).then((same) => same.length > 0 && same.every(Boolean), () => false)
       if (!whole) continue
-      // Marks and boxes made on the picture since it was packed are in the copy only.
-      if (names.includes(`${id}.json`)) await host.atomicWrite(path.join(vault, `${id}.json`), await fsp.readFile(path.join(inside, `${id}.json`)), { mode: 0o600 })
+      // Marks and boxes made on the picture since it was packed are in the copy only. Those another note or device made
+      // since then are in the vault only: where both could differ, both stay.
+      const [there, copy] = await Promise.all([vault, inside].map((directory) => fsp.readFile(path.join(directory, `${id}.json`)).catch(() => null)))
+      if (!there || !copy) continue
+      if (!there.equals(copy)) {
+        if (!step.records.get(id)?.equals(there)) continue
+        await host.atomicWrite(path.join(vault, `${id}.json`), copy, { mode: 0o600 })
+        step.records.set(id, copy)
+      }
       for (const name of names.reverse()) await host.pending.remove(path.join(inside, name))
       step.unpacked.push(id)
     }
@@ -470,7 +481,11 @@ function createNoteInsert(host) {
     const vault = await vaultWorksheets()
     for (const id of step.unpacked ?? []) {
       await fsp.mkdir(inside, { recursive: true, mode: 0o700 })
-      for (const name of await pictureFiles(vault, id)) await host.atomicWrite(path.join(inside, name), await fsp.readFile(path.join(vault, name)), { mode: 0o600 })
+      for (const name of await pictureFiles(vault, id)) {
+        const bytes = await fsp.readFile(path.join(vault, name))
+        await host.atomicWrite(path.join(inside, name), bytes, { mode: 0o600 })
+        if (name === `${id}.json`) step.records.set(id, bytes)
+      }
     }
     step.unpacked = []
   }
