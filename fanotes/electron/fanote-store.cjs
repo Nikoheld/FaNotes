@@ -295,7 +295,7 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
     if (exclusive) await publishNewFile(temporaryPath, targetPath)
     else if (replaces) {
       await retryWhileBusy(async () => {
-        if (await archiveReplacedSince(targetPath, replaces)) throw Object.assign(new Error('Die Notiz wurde während des Speicherns verändert.'), { code: 'fanote-archive-changed' })
+        if (await archiveReplacedSince(targetPath, replaces)) throw Object.assign(new Error('the archive was replaced during the save'), { code: 'fanote-archive-changed' })
         await fsp.rename(temporaryPath, targetPath)
       })
     } else await renameWithRetry(temporaryPath, targetPath)
