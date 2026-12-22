@@ -52,6 +52,10 @@ on:
       - 'fanotes/scripts/check-page-stats.mjs'
       - 'fanotes/scripts/check-search-excerpt.mjs'
       - 'fanotes/scripts/check-transcript-update.mjs'
+      - 'fanotes/scripts/check-page-reading.mjs'
+      - 'fanotes/scripts/fixtures/page-reading-cases.json'
+      - 'fanotes/src/lib/pageReading*.ts'
+      - 'fanotes/electron/ink-readings.cjs'
       - 'fanotes/src/lib/transcriptUpdate.ts'
       - 'fanotes/src/lib/marginTranscript.ts'
       - 'fanotes/src/lib/searchInkAnchor.ts'
@@ -171,6 +175,7 @@ jobs:
       - run: node scripts/check-page-stats.mjs
       - run: node scripts/check-search-excerpt.mjs
       - run: node scripts/check-transcript-update.mjs
+      - run: node scripts/check-page-reading.mjs
 
   kotlin:
     runs-on: ubuntu-24.04

@@ -23,15 +23,15 @@ try {
   const twice = '0.1000\tHallo Welt\n0.5000\tHallo Welt'
   assert.equal(
     margin.replaceTranscriptWord(twice, 'Welt', 'Erde', 1),
-    '0.1000\tHallo Welt\n0.5000\tHallo Erde',
+    '0.1000\tHallo Welt\n0.50000\tHallo Erde',
   )
-  assert.equal(margin.replaceTranscriptWord(twice, 'Hallo', 'Hi', 0), '0.1000\tHi Welt\n0.5000\tHallo Welt')
-  assert.equal(margin.replaceTranscriptWord('a b a', 'a', 'x', 0, 1), 'a b x')
-  assert.equal(margin.replaceTranscriptWord('\n\nfoo bar\nbar', 'bar', 'z', 0), '\n\nfoo z\nbar')
+  assert.equal(margin.replaceTranscriptWord(twice, 'Hallo', 'Hi', 0), '0.10000\tHi Welt\n0.5000\tHallo Welt')
+  assert.equal(margin.replaceTranscriptWord('a b a', 'a', 'x', 0, 1), '0.15000\ta b x', 'the fifth decimal marks a corrected line')
+  assert.equal(margin.replaceTranscriptWord('\n\nfoo bar\nbar', 'bar', 'z', 0), '\n\n0.00000\tfoo z\nbar')
   assert.equal(margin.replaceTranscriptWord('foo\nfoo', 'foo', 'x'), 'x\nfoo', 'no line index keeps first match')
   // HR4: dollar patterns stay literal.
   for (const to of ['$&', '$1', '$$', "$'", '$`', '5$']) {
-    assert.equal(margin.replaceTranscriptWord('0.2000\ta b c', 'b', to, 0), `0.2000\ta ${to} c`)
+    assert.equal(margin.replaceTranscriptWord('0.2000\ta b c', 'b', to, 0), `0.20000\ta ${to} c`)
     assert.equal(margin.replaceTranscriptWord('a b c', 'b', to), `a ${to} c`)
   }
 

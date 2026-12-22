@@ -88,6 +88,7 @@ open class FaNotesApplication : Application() {
             delay(8_000)
             graph.docIndex.refresh()
             graph.shares.refreshPublicOverview()
+            graph.readBacklog()
         }
         if (Build.VERSION.SDK_INT >= 26) {
             // The always-on sync service is gone (B-6): drop its channel from the system settings.
@@ -105,6 +106,7 @@ open class FaNotesApplication : Application() {
                     graph.engine.resumeAutomaticSync()
                     graph.deviceJournal.shown(true)
                 }
+                graph.quiet.shown(true)
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
@@ -114,6 +116,7 @@ open class FaNotesApplication : Application() {
                 val last = startedActivities.decrementAndGet() == 0
                 if (!last) return
                 graph.deviceJournal.shown(false)
+                graph.quiet.shown(false)
                 // The app left the screen: open `.fanote` notes are packed (the process may be killed from here on).
                 graph.scope.launch(kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
                 // Left with a large upload not finished: it goes on in a WorkManager job.
@@ -225,10 +228,29 @@ class AppGraph(context: Context) {
     val shares by lazy { ShareService(appContext, this) }
     val reminders by lazy { ReminderScheduler(appContext, this) }
 
+    /** This device's readings of handwritten pages, for the search. */
+    val inkReadings by lazy { InkReadingStore(java.io.File(appContext.filesDir, "recognition/readings")) }
+
     /** Handwriting recognition (work package 4): the on-demand ink model and the desktop recognizers. */
     val inkModels by lazy { InkModelStore(appContext, scope).also { it.refresh() } }
     private val inkRecognizerLazy = lazy { WebInkRecognizer(appContext, inkModels, OnnxInkModel { inkModels.modelFile() }) }
     val inkRecognizer by inkRecognizerLazy
+    val quiet = QuietInput()
+
+    /** Reads the handwriting of all notes for the search, as long as the app runs (see [InkBacklog]). */
+    suspend fun readBacklog() {
+        if (!inkRecognizer.bundled) return
+        InkBacklog(
+            docIndex.sources, inkReadings, DoneFiles(java.io.File(appContext.filesDir, "recognition/readings/done")), quiet,
+            inkOf = docIndex::inkOf,
+            awaitModel = inkModels::awaitForSearch,
+            read = { ink ->
+                val language = ch.fasrv.fanotes.recognition.recognitionLanguage(readDesk()[SETTING_RECOGNITION_LANGUAGE])
+                inkRecognizer.readPage(ch.fasrv.fanotes.recognition.RecognitionPage(ink.strokes, ink.width, ink.height, language, neural = true), formulas = false)
+            },
+            publish = docIndex::putHandwriting,
+        ).run()
+    }
 
     /**
      * The system asks for memory back (B-22). Once the app is in the background list, or the device is critically low,

@@ -190,7 +190,7 @@ const errorText = (reason: string): string => ({
 }[reason] ?? uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.'))
 
 export function AiActions({
-  settings, connected, title, notePath, isPdf, pdfPath, readOnly, request, getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, onSettingsChange, onOpenProvider, onApplyPdfMarks, toast,
+  settings, connected, title, notePath, isPdf, pdfPath, readOnly, request, getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, textBoxesReadOnly, onSettingsChange, onOpenProvider, onApplyPdfMarks, toast,
 }: {
   settings: AppSettings
   connected: boolean
@@ -208,6 +208,8 @@ export function AiActions({
   transformNote: (change: (doc: string) => string) => (() => void) | null
   /** Puts a text box with an answer below a place of the open page. Returns an undo function, or null when it could not. */
   insertTextBox: (text: string, below: Box) => (() => void) | null
+  /** The open note is shared with this user for reading only. */
+  textBoxesReadOnly: boolean
   onSettingsChange: (changes: Partial<AppSettings>) => void
   onOpenProvider: () => void
   onApplyPdfMarks: (marks: PdfImportantMark[]) => void
@@ -233,8 +235,8 @@ export function AiActions({
   const rawRef = useRef('')
   sessionRef.current = session
   const settingsRef = useRef(settings); settingsRef.current = settings
-  const propsRef = useRef({ getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected })
-  propsRef.current = { getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected }
+  const propsRef = useRef({ getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, textBoxesReadOnly, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected })
+  propsRef.current = { getEditor, getDocumentContext, getVaultNotes, transformNote, insertTextBox, textBoxesReadOnly, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected }
 
   const customDefs = useMemo(() => customActions.map(customToDef), [customActions])
   const allDefs = useMemo(() => [...AI_ACTIONS, ...customDefs], [customDefs])
@@ -568,7 +570,8 @@ export function AiActions({
       const box = target.area?.box ?? { left: target.anchor.left, top: target.anchor.top, width: 1, height: Math.max(1, target.anchor.bottom - target.anchor.top) }
       const undo = propsRef.current.insertTextBox(text, box)
       if (!undo) {
-        propsRef.current.toast(uiText('Die Antwort passt nicht in ein Textfeld auf dieser Seite. Kopiere sie stattdessen.', 'The answer does not fit into a text box on this page. Copy it instead.'), 'error')
+        if (propsRef.current.textBoxesReadOnly) propsRef.current.toast(uiText('Diese geteilte Notiz kannst du nur lesen.', 'You can only read this shared note.'), 'info')
+        else propsRef.current.toast(uiText('Die Antwort passt nicht in ein Textfeld auf dieser Seite. Kopiere sie stattdessen.', 'The answer does not fit into a text box on this page. Copy it instead.'), 'error')
         return false
       }
       propsRef.current.toast(uiText('Als Textfeld eingefügt.', 'Inserted as a text box.'), 'success', { label: uiText('Rückgängig', 'Undo'), run: undo })

@@ -3,17 +3,23 @@
  * `board` is the open DrawingBoard handle of the note.
  */
 import type { DrawingBoardHandle } from '../../components/DrawingBoard'
+import type { NoteTextField } from '../noteTextField'
 import { loadVaultPdfBytes } from '../pdfDocument'
 import { readPdfMarks } from '../pdfTextMarks'
 import { exportInkDocx } from './inkDocx'
 import { exportAnnotatedPdfNoteDetailed, type PdfNoteMarksSnapshot, type PdfNotePicture } from './pdfNote'
 import { openPdfTextSource, renderPdfPagesToPng } from './pdfRaster'
 import { rendererFontLoader } from './rendererFonts'
+import { capturePdfNoteMarks } from './sheetCapture'
 import type { NoteExportOptions } from './types'
 import type { WorksheetExportItem } from './worksheetExport'
 
 export type NonTextNoteContext = {
   board: Pick<DrawingBoardHandle, 'exportInkDocument' | 'exportPdfNoteMarks'> | null
+  /** The text boxes the sheet shows: a PDF note without ink has no board, and none of its boxes may be missing in the export. */
+  boxes?: readonly NoteTextField[]
+  /** The open sheet, where the boxes stand. */
+  paper?: HTMLElement | null
   /** Vault path of the PDF (PDF notes). */
   pdfPath?: string
   /** The note's markdown (carries the PDF text marks). */
@@ -41,6 +47,17 @@ const noteInkFrame = async (pdfPath: string): Promise<'legacy' | 'page'> => {
   }
 }
 
+export const BOXES_UNREADABLE = 'Die Textfelder dieser Notiz konnten nicht gelesen werden. Es wurde nichts exportiert.'
+
+/** Ink and text boxes of the open PDF note. Stops rather than leaving something out without a word. */
+const noteMarks = async ({ board, boxes = [], paper }: NonTextNoteContext): Promise<PdfNoteMarksSnapshot | null> => {
+  const written = boxes.filter((box) => box.text.trim())
+  if (!board && !written.length) return null
+  const snapshot = board ? await board.exportPdfNoteMarks() : paper ? await capturePdfNoteMarks(paper, written) : null
+  if (!snapshot) throw new Error('PDF-Export fehlgeschlagen.')
+  return snapshot
+}
+
 export const exportPdfNoteBytes = async (
   format: 'pdf' | 'docx',
   options: NoteExportOptions,
@@ -50,7 +67,7 @@ export const exportPdfNoteBytes = async (
   const original = await loadVaultPdfBytes(context.pdfPath)
   if (options.annotations === false && format === 'pdf') return copyBytes(original)
   const annotate = options.annotations !== false
-  const snapshot: PdfNoteMarksSnapshot | null = annotate ? await context.board?.exportPdfNoteMarks() ?? null : null
+  const snapshot = annotate ? await noteMarks(context) : null
   const marks = annotate ? readPdfMarks(context.note) : []
   const text = annotate && marks.length ? await openPdfTextSource(original) : null
   let result
@@ -71,12 +88,16 @@ export const exportPdfNoteBytes = async (
   } finally {
     await text?.close()
   }
+  // A box of a page the PDF does not have (any more) has no place in it; every other one has to be there.
+  const pageCount = Math.max(0, ...result.pages.map((page) => page.page))
+  const drawn = new Set(snapshot?.fields.map((field) => field.id))
+  if (annotate && context.boxes?.some((box) => box.text.trim() && box.page <= pageCount && !drawn.has(box.id))) throw new Error(BOXES_UNREADABLE)
   if (format === 'pdf') return result.bytes
   const rendered = await renderPdfPagesToPng(result.bytes, 200)
   return exportInkDocx(
     rendered.map((page, index) => {
       const source = result.pages[index]
-      const fields = source && !source.side && snapshot ? snapshot.fields.filter((field) => field.page === source.page).map((field) => field.text) : []
+      const fields = source && snapshot ? snapshot.fields.filter((field) => field.page === source.page && Boolean(field.side) === source.side).map((field) => field.text) : []
       return { png: page.png, widthPt: page.widthPt, heightPt: page.heightPt, fields }
     }),
     options,
