@@ -1873,6 +1873,16 @@ try {
       ok(`${what}, then deleted: it leaves the page`, !(await page(test.id)).some((note) => note.path === 'Bio/Z.md') && (await page(test.id)).length === names.length - 1, test.state())
       Date.now = realNow
     }
+    // Deleted while the tree is read: listed, but not there any more.
+    const test = await folderOf('archives', ['A', 'B', 'Z'])
+    await test.remove('Z')
+    await settle(test, [])
+    later(2)
+    const { getTree } = window.fanotes
+    const gone = { name: 'Z.fanote', relativePath: 'Bio/Z.fanote', kind: 'file', extension: 'fanote', archivePath: 'Bio/Z.fanote', fanoteError: 'ENOENT' }
+    window.fanotes.getTree = async () => (await getTree()).map((entry) => (entry.relativePath === 'Bio' ? { ...entry, children: [...entry.children, gone] } : entry))
+    try { await test.app.save() } finally { window.fanotes.getTree = getTree; Date.now = realNow }
+    ok('deleted while the tree is read: it leaves the page', (await page(test.id)).map((note) => note.path).join() === 'Bio/A.md,Bio/B.md', test.state())
   })
 
   await scene('yes that cannot be sent', async () => {

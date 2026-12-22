@@ -1537,7 +1537,8 @@ const lastVersions = async (nodes: readonly ShareVaultNode[], collected: { notes
   const archives = new Set<string>()
   const walk = (list: readonly ShareVaultNode[]) => {
     for (const node of list) {
-      if (node.fanoteError || node.fanoteReadOnly) damaged.add(stemOf(node.relativePath))
+      // (Deleted while the tree was read: not a note any more.)
+      if ((node.fanoteError && node.fanoteError !== 'ENOENT') || node.fanoteReadOnly) damaged.add(stemOf(node.relativePath))
       else if (node.archivePath) archives.add(normalizePath(node.relativePath))
       walk(node.children ?? [])
     }
