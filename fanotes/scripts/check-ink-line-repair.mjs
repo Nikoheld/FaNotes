@@ -16,8 +16,9 @@ const source = at < 0 ? appRoot : path.resolve(process.argv[at + 1])
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts', 'fixtures', name), 'utf8'))
 const knows = (word) => fs.readFileSync(path.join(source, 'src', 'lib', 'inkRecognition.ts'), 'utf8').includes(word)
 const hasMerge = fs.existsSync(path.join(source, 'src', 'lib', 'readingMerge.ts'))
+const hasPicked = fs.existsSync(path.join(source, 'src', 'lib', 'pickedCharacter.ts'))
 const runtime = await startInkRecognition({ source, entry: `export { groupInkLines${['withoutCrossedOut', 'inkLinesToRead'].filter((name) => knows(`export const ${name}`)).map((name) => `, ${name}`).join('')} } from './src/lib/inkRecognition'
-${hasMerge ? "export { mergeReading } from './src/lib/readingMerge'" : ''}
+${hasMerge ? "export { mergeReading } from './src/lib/readingMerge'" : ''}${hasPicked ? "\nexport { placePickedCharacter } from './src/lib/pickedCharacter'\nexport * from './src/lib/inkTokens'" : ''}
 export { loadRecogWasm } from './src/lib/recogCore'${knows('withoutCrossedOut') ? "\nexport { figureStrokes } from './src/lib/inkLineRepair'" : ''}` })
 await runtime.app.loadRecogWasm()
 
@@ -178,6 +179,18 @@ await check('where it is not clear which word was corrected, the typed text stay
   assert.equal(merge('war warm', 'war kalt warm', 'war kalt WARM'), null, 'the crossed-out word was typed in already, and more changed')
   assert.equal(merge('war warm', 'war kalt warm', 'war kalt warm'), 'war kalt warm')
 })
+await check('a huge text is refused at once', () => {
+  const merge = runtime.app.mergeReading
+  const page = (lines) => Array.from({ length: lines }, (_, index) => `Zeile ${index} mit fünf Wörtern`)
+  const pressed = (list) => merge(list.join('\n'), [`${list[0]} breit`, ...list.slice(1)].join('\n'), [...list.slice(0, -1), 'GEÄNDERT!'].join('\n'))
+  assert.ok(pressed(page(400)), '400 lines are merged')
+  const started = performance.now()
+  assert.equal(pressed(page(401)), null)
+  assert.equal(pressed(page(20_000)), null)
+  const long = page(2_000).join(' ')
+  assert.equal(merge(`${long}\nEnde`, `${long} breit\nEnde`, `${long}\nENDE`), null, 'one line with thousands of words')
+  assert.ok(performance.now() - started < 1_000, `${performance.now() - started} ms`)
+})
 await check('typing, undoing, reading too and leaving out in any order changes no typed word and doubles none', () => {
   const merge = runtime.app.mergeReading
   let seed = 7
@@ -256,6 +269,23 @@ await check('typing, undoing, reading too and leaving out in any order changes n
   }
   assert.ok(totals.correctedRefused < totals.corrected * 0.15, JSON.stringify(totals))
   console.log(`     ${totals.presses} presses, the typed text stayed alone in ${totals.refused}; with corrected words only ${totals.correctedRefused} of ${totals.corrected}`)
+})
+await check('a picked character changes its own place only', () => {
+  const pick = runtime.app.placePickedCharacter
+  assert.ok(pick, 'this build rebuilds the whole text')
+  const read = 'Der Flüss ist lang\nund tief'
+  const picked = 'Der Fluss ist lang\nund tief'
+  assert.equal(pick(read, picked, read), picked)
+  assert.equal(pick(read, picked, 'Der Flüss ist breit lang\nund tief'), 'Der Fluss ist breit lang\nund tief', 'words read too stay')
+  assert.equal(pick(read, picked, 'Der grosse Flüss ist lang\nund TIEF!'), 'Der grosse Fluss ist lang\nund TIEF!', 'typed text before and behind stays')
+  assert.equal(pick('Der Fluss ist lang', 'Der Fluss ist lanq', 'Den Fluss ist lang'), 'Den Fluss ist lanq', 'an earlier pick stays')
+  assert.equal(pick(read, picked, 'Der Strom ist lang\nund tief'), null, 'the same place typed by the user')
+  // The characters of a reading give its text back, with spaces and lines, without the old character recognizer.
+  const characters = (text) => [...text].map((char) => ({ char, confidence: 90, alternatives: char === 'ü' ? [{ char: 'u', confidence: 40 }] : [] }))
+  const tokens = runtime.app.inkRecognitionTokens({ lines: read.split('\n').map((text) => ({ bbox: {}, characters: characters(text) })) })
+  assert.equal(runtime.app.inkTokensText?.(tokens), read)
+  assert.equal(runtime.app.inkTokensText(tokens.map((token) => (token.char === 'ü' ? runtime.app.correctInkToken(token, 'ink:u') : token))), picked)
+  assert.equal(pick(read, picked, 'Titel\n\nDer Flüss ist lang\nund tief'), 'Titel\n\nDer Fluss ist lang\nund tief', 'a new line above')
 })
 await check('large writing alone on a page is writing, not a drawing', () => {
   const large = pages.find((page) => page.id === 'tune-heading')
