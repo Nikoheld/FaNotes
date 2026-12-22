@@ -453,11 +453,10 @@ class AppGraph(context: Context) {
     }
 
     /**
-     * Puts an insertion right that a killed app left half written, before anything opens, packs or syncs a note. A
-     * folder is bound by its address when it is chosen and by that address' fingerprint after a start: one place for both.
+     * Puts an insertion right that a killed app left half written, before anything opens, packs or syncs a note.
      */
     private fun pendingInsertsFor(io: VaultIo, id: String) =
-        ch.fasrv.fanotes.vault.PendingInserts(File(appContext.noBackupFilesDir, "pending-inserts/" + if (id.startsWith("content:")) fingerprint(id) else id)).also { pending ->
+        ch.fasrv.fanotes.vault.PendingInserts(File(appContext.noBackupFilesDir, "pending-inserts/$id")).also { pending ->
             val recovery = ch.fasrv.fanotes.vault.NoteRecovery(File(appContext.filesDir, "note-recovery"))
             pending.repair(io) { note -> recovery.fileFor(note).isFile }
         }
