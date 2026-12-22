@@ -3,7 +3,6 @@
 // catalog and the sentence templates with placeholders), and only which one it was is kept: the hash of the app's own
 // German source text, the same for everybody. A sentence that is not in there is identified by its error code and the
 // place in the app bundle that showed it.
-import { hashText } from './diagnostics.mjs'
 import { getUiLanguage, type UiLanguage } from '../i18n'
 import { UI_TEMPLATE_RULES } from './uiTemplates'
 
@@ -83,12 +82,7 @@ const indexForLanguage = () => {
   return loaded!.index
 }
 
-/** The hash of the app sentence `message` came from (12 hex), or '' when it is not one of them. */
-export const templateHashOf = async (message: string): Promise<string> => {
-  try {
-    const source = sourceOfMessage(message, await indexForLanguage())
-    return source ? hashText(source) : ''
-  } catch {
-    return ''
-  }
+/** The app's own German sentence `message` came from, or '' when it is not one of them. */
+export const sourceOf = async (message: string): Promise<string> => {
+  try { return sourceOfMessage(message, await indexForLanguage()) } catch { return '' }
 }
