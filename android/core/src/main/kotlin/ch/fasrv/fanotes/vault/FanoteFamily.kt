@@ -65,6 +65,8 @@ data class LegacyFamily(
     val picturesMissing: Boolean = false,
     /** The same for a file of its ink record. */
     val inkMissing: Boolean = false,
+    /** Files of the note that are listed or named, but whose text could not be read. */
+    val unread: List<String> = emptyList(),
 ) {
     val folder: String get() = main.substringBeforeLast('/', "")
     val stem: String get() = main.substringAfterLast('/').substringBeforeLast('.')
@@ -151,8 +153,7 @@ fun referencedInkAssets(io: VaultIo, texts: List<String>): List<String> {
     return ids.flatMap { id -> listOf("$INK_ASSETS_DIR$id.json", "$INK_ASSETS_DIR$id.png").filter { io.exists(it) } }
 }
 
-private fun textOf(io: VaultIo, path: String?): String? =
-    path?.let { io.readHead(it, 32 * 1024 * 1024)?.bytes?.decodeToString() }
+private fun textOf(io: VaultIo, path: String): String? = io.readHead(path, 32 * 1024 * 1024)?.bytes?.decodeToString()
 
 /**
  * Collects the family of the note at [main] (an `.md`, `.markdown`, `.famd` or `.pdf` path). [index] is
@@ -174,7 +175,8 @@ fun legacyFamilyFor(io: VaultIo, main: String, index: Map<String, List<String>> 
         else -> throw IllegalArgumentException("Not a note: $main")
     }
     val side = if (kind == FanoteKind.PDF) pdfSidePagesPath(main).takeIf { io.exists(it) } else null
-    val texts = listOfNotNull(textOf(io, markdown), textOf(io, famd), textOf(io, side))
+    val read = listOfNotNull(markdown, famd, side).associateWith { textOf(io, it) }
+    val texts = read.values.filterNotNull()
     val assets = referencedInkAssets(io, texts)
     return LegacyFamily(
         kind = kind,
@@ -187,6 +189,7 @@ fun legacyFamilyFor(io: VaultIo, main: String, index: Map<String, List<String>> 
         assets = assets,
         picturesMissing = texts.any { text -> namedWorksheets(text).any { it !in index } },
         inkMissing = assets.size < 2 * texts.mapNotNull { noteInkId(it) }.distinct().size,
+        unread = read.filterValues { it == null }.keys.toList(),
     )
 }
 

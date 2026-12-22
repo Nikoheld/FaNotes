@@ -20,9 +20,15 @@ private val CONTENT_ENTRIES = listOf(ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_DOCUM
 
 /** The `.famd` mirrors this text, so it belongs to that note (11.3, `X.md` beside `X.pdf`). */
 internal fun famdMirrors(io: VaultIo, prosePath: String, famdPath: String): Boolean {
-    val prose = io.readHead(prosePath, 8 * 1024 * 1024)?.bytes?.decodeToString()?.replace("\r\n", "\n")?.trim() ?: return false
+    val prose = io.readHead(prosePath, 8 * 1024 * 1024)?.bytes?.decodeToString() ?: return false
     val famd = io.readHead(famdPath, 32 * 1024 * 1024)?.bytes?.decodeToString() ?: return false
-    return stripFamdPayload(famd).replace("\r\n", "\n").trim() == prose
+    return famdMirrors(prose, famd)
+}
+
+/** An empty text mirrors nothing: the `.famd` of a PDF has no text either. */
+internal fun famdMirrors(prose: String, famd: String): Boolean {
+    fun body(text: String) = text.replace("\r\n", "\n").trim { it.isWhitespace() || it == '\uFEFF' }
+    return body(prose).let { it.isNotEmpty() && body(stripFamdPayload(famd)) == it }
 }
 
 /** The files of the unconverted note at [main] that hold what a link sends: archive entry -> vault path. */
