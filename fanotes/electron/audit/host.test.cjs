@@ -84,6 +84,20 @@ test('failures: code and place, not the message; a missing file is an answer, no
   assert.deepEqual(lines.slice(5).map((line) => `${line.a}.${line.e}`), ['import.files', 'app.quit'], 'what waits for a person is not slow')
 })
 
+test('a text of the window is cleaned before it is cut: no part of a secret on the edge', (context) => {
+  const secret = 'geheimWort7788xyzABCD'
+  const { host, read } = setup(context, { openAiApiKey: secret })
+  host.open()
+  // Around every length at which something is cut: 300 in the journal, 400 before.
+  for (const edge of [290, 300, 390, 400]) for (let before = edge - 8; before < edge + 4; before += 3) {
+    const text = `${'wort '.repeat(100).slice(0, before - 1)} ${secret} Ende`
+    host.fromWindow({ k: 'error', shown: true, class: 'Error', hash: '0123456789ab', msg: text })
+    host.fromWindow({ k: 'sync', level: 'warn', msg: text, values: { c1: text } })
+  }
+  host.fromWindow({ k: 'sync', level: 'warn', msg: 'x'.repeat(5_000_000) })
+  assert.equal(JSON.stringify(read().lines).includes(secret.slice(0, 4)), false)
+})
+
 test('what the window sends is checked field by field', (context) => {
   const { host, read, note } = setup(context)
   host.open()

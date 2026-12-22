@@ -9,21 +9,18 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { mapFor } = require('../../folder-locations.cjs')
-const { isObject, listDir, readJson, readText, sizeOf, statOf } = require('../readonly.cjs')
+const { isOwn, own, version } = require('../own-words.cjs')
+const { isObject, listDir, readJson, readText, rootOf, sizeOf, statOf } = require('../readonly.cjs')
 
 const MB = 1024 * 1024
-const VERSION = /^[0-9][0-9A-Za-z.+-]{0,39}$/u
-const WORD = /^[A-Za-z][A-Za-z0-9_-]{0,59}$/u
 const REMOTE_ID = /^[A-Za-z0-9_-]{8,80}$/u
 
 const text = (value) => (typeof value === 'string' && value ? value : null)
 const number = (value) => (Number.isFinite(value) ? value : null)
-const version = (value) => (typeof value === 'string' && VERSION.test(value) ? value : null)
-const word = (value) => (typeof value === 'string' && WORD.test(value) ? value : null)
 const time = (value) => { const at = typeof value === 'number' ? value : Date.parse(value); return Number.isFinite(at) && Math.abs(at) < 8.64e15 ? new Date(at).toISOString() : null }
 
 function readConfig(userData) {
-  const { value, missing, error } = readJson(path.join(userData, 'config.json'), 2 * MB)
+  const { value, missing, error } = readJson(rootOf(userData).at('config.json'), 2 * MB)
   const settings = isObject(value?.settings) ? value.settings : {}
   const chosen = typeof value?.vaultPath === 'string' && path.isAbsolute(value.vaultPath) ? path.resolve(value.vaultPath) : ''
   let root = ''
@@ -34,7 +31,7 @@ function readConfig(userData) {
 
 /** The folders linked to other places, without the repair of folder-locations.cjs. */
 function readLinkedFolders(userData, root) {
-  const { value, error } = readJson(path.join(userData, 'folder-locations.json'), 512 * 1024)
+  const { value, error } = readJson(rootOf(userData).at('folder-locations.json'), 512 * 1024)
   if (value === undefined) return { map: {}, error: error ?? null }
   if (value?.version !== 1 || !isObject(value.vaults)) return { map: {}, error: 'damaged' }
   return { map: mapFor(value, root), error: null }
@@ -44,9 +41,8 @@ const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root
 
 function readSyncState(userData, root) {
   const id = vaultIdOf(root)
-  const { value, missing, error } = readJson(path.join(userData, 'sync', `state-${id}.json`), 64 * MB)
-  const removed = path.join(userData, 'sync', 'removed', id)
-  const kept = listDir(removed).filter((item) => item.isDirectory()).length
+  const { value, missing, error } = readJson(rootOf(userData).at(`sync/state-${id}.json`), 64 * MB)
+  const kept = listDir(rootOf(userData).at(`sync/removed/${id}`)).filter((item) => item.isDirectory()).length
   if (missing || error || !isObject(value)) return { found: !missing, error: missing ? null : error ?? 'damaged', removedRounds: kept }
   const list = (items) => (Array.isArray(items) ? items : [])
   const files = new Map()
@@ -69,11 +65,10 @@ function readSyncState(userData, root) {
   }
 }
 
-const PHASES = /^(?:manifest|download|delta|verify|install|check|prepare|[a-z][a-z-]{2,30})$/u
 /** The lines of a log whose format is known; free text and addresses in them are left out. */
-const lastLines = (file, parse, max = 400) => {
+const lastLines = (place, parse, max = 400) => {
   let lines = []
-  try { lines = readText(file, 4 * MB).split('\n').filter(Boolean) } catch { return [] }
+  try { lines = readText(place, 4 * MB).split('\n').filter(Boolean) } catch { return [] }
   return lines.slice(-max).flatMap((line) => { const item = parse(line); return item ? [item] : [] })
 }
 const pairs = (line) => Object.fromEntries([...line.matchAll(/(?:^|\s)([a-z]{2,10})=([^\s"]{1,60})/gu)].map((match) => [match[1], match[2]]))
@@ -84,39 +79,43 @@ const logLine = (line) => {
   const [, phase, kind] = line.split(' ')
   return {
     at,
-    ...(word(found.result) ? { result: found.result } : { phase: PHASES.test(phase) ? phase : 'unknown', kind: word(kind) ?? 'unknown' }),
+    ...(found.result ? { result: own(found.result) } : { phase: own(phase) ?? 'unknown', kind: own(kind) ?? 'unknown' }),
     ...(version(found.version) ? { version: found.version } : {}), ...(version(found.latest) ? { latest: found.latest } : {}),
-    ...(/^\d{3}$/u.test(found.status) ? { status: Number(found.status) } : {}), ...(word(found.code) ? { code: found.code } : {}),
+    ...(/^\d{3}$/u.test(found.status) ? { status: Number(found.status) } : {}), ...(found.code && found.code !== '-' ? { code: own(found.code) } : {}),
     ...(/^\d{1,9}$/u.test(found.failures) ? { failures: Number(found.failures) } : {}), ...(/^\d{1,9}$/u.test(found.ms) ? { ms: Number(found.ms) } : {}),
   }
 }
 
 function readUpdates(userData) {
-  const folder = path.join(userData, 'updates')
-  const read = (name) => readJson(path.join(folder, name), 64 * 1024)
+  const folder = rootOf(userData).at('updates')
+  const read = (name) => readJson(folder.at(name), 64 * 1024)
   const attempt = (value) => (isObject(value) && version(value.version) ? {
-    version: value.version, ...(word(value.reason) ? { reason: value.reason } : {}), ...(typeof value.ok === 'boolean' ? { ok: value.ok } : {}), ...(version(value.fromVersion) ? { from: value.fromVersion } : {}), at: time(value.at ?? value.updatedAt),
+    version: value.version, ...(own(value.reason) ? { reason: own(value.reason) } : {}), ...(typeof value.ok === 'boolean' ? { ok: value.ok } : {}), ...(version(value.fromVersion) ? { from: value.fromVersion } : {}), at: time(value.at ?? value.updatedAt),
   } : null)
   const { value: state, error } = read('state.json')
   const { value: status } = read('background-status.json')
-  const seen = isObject(state?.highestSeenVersions) ? Object.entries(state.highestSeenVersions).filter(([channel, item]) => word(channel) && version(item)) : []
+  const seen = isObject(state?.highestSeenVersions) ? Object.entries(state.highestSeenVersions).filter(([channel, item]) => isOwn(channel) && version(item)) : []
   return {
     ...(error ? { error } : {}),
     highestSeen: Object.fromEntries(seen), pending: attempt(state?.pendingInstall), failed: attempt(state?.failedInstall),
     lastInstall: attempt(read('install-result.json').value), unfinishedAttempt: attempt(read('install-attempt.json').value),
-    background: isObject(status) ? { at: time(status.lastRunAt), result: word(status.result), latest: version(status.latestVersion), failures: number(status.failures), nextAllowedAt: time(status.nextAllowedAt) } : null,
-    runs: lastLines(path.join(folder, 'background.log'), logLine), downloadFailures: lastLines(path.join(folder, 'download-failures.log'), logLine),
-    installLog: (() => { const info = statOf(path.join(folder, 'install.log')); return info ? { bytes: info.size, at: time(info.mtimeMs) } : null })(),
+    background: isObject(status) ? { at: time(status.lastRunAt), result: own(status.result), latest: version(status.latestVersion), failures: number(status.failures), nextAllowedAt: time(status.nextAllowedAt) } : null,
+    runs: lastLines(folder.at('background.log'), logLine), downloadFailures: lastLines(folder.at('download-failures.log'), logLine),
+    installLog: (() => { const info = statOf(folder.at('install.log')); return info ? { bytes: info.size, at: time(info.mtimeMs) } : null })(),
   }
 }
 
+/** The files of the profile the app copies when they are damaged. */
+const RECORDS = new Set(['config.json', 'folder-locations.json', 'subjects.json', 'addons.json'])
 /** Work the app could not save at a close, and copies of damaged files it put aside. */
 function readLeftBehind(userData) {
-  const batches = listDir(path.join(userData, 'unsaved')).filter((item) => item.isDirectory()).map((item) => {
-    const { value, missing, error } = readJson(path.join(userData, 'unsaved', item.name, 'batch.json'), 4 * MB)
-    return { at: time(value?.at) ?? time(statOf(path.join(userData, 'unsaved', item.name))?.mtimeMs), items: Array.isArray(value?.items) ? value.items.length : null, ...(missing ? { unfinished: true } : {}), ...(error ? { error } : {}) }
+  const profile = rootOf(userData)
+  const batches = listDir(profile.at('unsaved')).filter((item) => item.isDirectory()).map((item) => {
+    const folder = profile.at('unsaved').at(item.name)
+    const { value, missing, error } = readJson(folder.at('batch.json'), 4 * MB)
+    return { at: time(value?.at) ?? time(statOf(folder)?.mtimeMs), items: Array.isArray(value?.items) ? value.items.length : null, ...(missing ? { unfinished: true } : {}), ...(error ? { error } : {}) }
   })
-  const aside = listDir(userData).filter((item) => item.isFile() && /\.(?:corrupt|damaged|broken|unreadable)[-.]/u.test(item.name)).map((item) => ({ file: /^[a-z-]+\.json/u.exec(item.name)?.[0] ?? 'other', at: time(statOf(path.join(userData, item.name))?.mtimeMs) }))
+  const aside = listDir(profile).filter((item) => item.isFile() && /\.(?:corrupt|damaged|broken|unreadable)[-.]/u.test(item.name)).map((item) => { const name = /^[a-z-]+\.json/u.exec(item.name)?.[0]; return { file: RECORDS.has(name) ? name : 'other', at: time(statOf(profile.at(item.name))?.mtimeMs) } })
   return { unsaved: batches, aside }
 }
 
@@ -128,15 +127,16 @@ const diskOf = (folder) => {
   } catch { return null }
 }
 
-function readEnvironment(userData, root) {
+function readEnvironment(userData, root, late) {
+  const profile = rootOf(userData)
   const cpus = os.cpus()
   return {
     system: { platform: process.platform, release: os.release(), arch: process.arch, processors: cpus.length, processor: cpus[0]?.model ?? null, memoryBytes: os.totalmem(), freeMemoryBytes: os.freemem(), upSeconds: Math.round(os.uptime()) },
     reader: { node: process.versions.node, electron: process.versions.electron ?? null },
     disks: { profile: diskOf(userData), vault: root ? diskOf(root) : null },
-    addons: listDir(path.join(userData, 'addons')).filter((item) => item.isDirectory() && !item.name.startsWith('.')).map((item) => item.name).slice(0, 100),
-    profile: Object.fromEntries(['.audit', 'sync', 'updates', 'unsaved', 'undo-trash', 'search-index', 'page-stats', 'addons'].map((name) => [name === '.audit' ? 'journal' : name, sizeOf(path.join(userData, name))])),
+    addons: listDir(profile.at('addons')).filter((item) => item.isDirectory() && !item.name.startsWith('.')).map((item) => item.name).slice(0, 100),
+    profile: Object.fromEntries(['.audit', 'sync', 'updates', 'unsaved', 'undo-trash', 'search-index', 'page-stats', 'addons'].map((name) => [name === '.audit' ? 'journal' : name, sizeOf(profile.at(name), late)])),
   }
 }
 
-module.exports = { readConfig, readEnvironment, readLeftBehind, readLinkedFolders, readSyncState, readUpdates, time, vaultIdOf, version, word }
+module.exports = { readConfig, readEnvironment, readLeftBehind, readLinkedFolders, readSyncState, readUpdates, time, vaultIdOf }

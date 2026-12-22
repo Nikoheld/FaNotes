@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict')
 const { PassThrough } = require('node:stream')
 const { test } = require('node:test')
-const { HOSTILE, ORDER, SECRETS, buildAll } = require('../../scripts/lib/audit-fixture.cjs')
+const { HOSTILE, ORDER, RUNS, SECRETS, buildAll } = require('../../scripts/lib/audit-fixture.cjs')
 const { NOTICE } = require('./core.cjs')
 const { createMcpServer, runCli } = require('./fanotes-audit.cjs')
 const { createReader } = require('./reader.cjs')
@@ -33,7 +33,7 @@ const CASES = {
   sync_status: [{}],
   sync_files: [{ limit: 500, names: true }, { state: 'synced', names: true }, { folder: 'Mathe', limit: 1, cursor: 'o1' }],
   conflicts: [{}, { names: true, limit: 500, cursor: 'o0' }],
-  conversions: [{}, { names: true, limit: 500, cursor: 'o0' }, { state: 'removed', run: 'run-000001', names: true }],
+  conversions: [{}, { names: true, limit: 500, cursor: 'o0' }, { state: 'removed', run: RUNS.convert, names: true }],
   updates: [{}, { since: '90d' }],
   settings: [{}, { names: true }],
   environment: [{}, { names: true }],
@@ -138,13 +138,17 @@ test('asking for a secret does not find it', { timeout: 30_000 }, async (context
   }
 })
 
+/** Tools that show lines of the journal. */
+const JOURNAL = ['audit', 'errors', 'log_search', 'note_info', 'performance', 'sync_status', 'timeline']
 test('names come only when the call asks for them, and then as one list', { timeout: 30_000 }, async (context) => {
   const area = await buildAll(context)
   const reader = createReader({ userData: area.profile })
   for (const [name, list] of Object.entries(CASES)) for (const args of list) {
     if (args.names === true || ['note_content', 'vault_search'].includes(name)) continue
     const { data } = await reader.run(name, await withFirst((tool, options) => reader.run(tool, options), args))
-    assert.equal(JSON.stringify(data).includes('"userContent":'), false, `${name} ${JSON.stringify(args)}`)
+    assert.equal(data.userContent, undefined, `${name} ${JSON.stringify(args)}`)
+    // What a line of the journal says is content too, but no line holds a name.
+    if (!JOURNAL.includes(name)) assert.equal(JSON.stringify(data).includes('"userContent":'), false, `${name} ${JSON.stringify(args)}`)
   }
   const { data } = await reader.run('vault_list', { names: true, limit: 500 })
   const names = data.userContent.names

@@ -8,13 +8,16 @@ const zlib = require('node:zlib')
 const { AREAS, JOURNAL_FILE, METRICS_FILE, journalFolder, readChoice } = require('../journal.cjs')
 const { BOUNDS } = require('../metrics.cjs')
 const { NOTE_ID } = require('../pseudonyms.cjs')
-const { isObject, listDir, readBytes, readText, statOf, versionOf } = require('../readonly.cjs')
+const { isSeries, version } = require('../own-words.cjs')
+const { isObject, listDir, passing, readBytes, readText, rootOf, statOf, versionOf, wordOf } = require('../readonly.cjs')
 
 /** The journal's own limit is 2 MB per file; packed text grows about sixfold. */
 const FILE_BYTES = 8 * 1024 * 1024
 const MAX_LINES = 400_000
 const LEVELS = ['error', 'warn', 'info']
 const WORD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u
+/** What the journal takes as the name of a detail (DETAIL there). */
+const KEY = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/u
 const START = /^[0-9a-f]{8}$/u
 const HOUR = /^\d{4}-\d{2}-\d{2}T\d{2}$/u
 
@@ -29,10 +32,12 @@ const event = (line) => {
     ...(Number.isFinite(line.ms) ? { ms: line.ms } : {}),
     ...(Number.isFinite(line.b) ? { b: line.b } : {}),
     ...(typeof line.c === 'string' && WORD.test(line.c) ? { c: line.c } : {}),
-    ...(isObject(line.d) ? { d: Object.fromEntries(Object.entries(line.d).slice(0, 20).map(([key, value]) => [key.slice(0, 80), detail(value)])) } : {}),
+    ...(isObject(line.d) ? { d: Object.fromEntries(Object.entries(line.d).filter(([key]) => KEY.test(key)).slice(0, 20).map(([key, value]) => [key, detail(value)])) } : {}),
   }
 }
 const numbers = (value) => (isObject(value) ? Object.entries(value).filter(([name, item]) => WORD.test(name) && Number.isFinite(item)) : [])
+/** Of the series only those the app itself writes: nobody else's name for one gets into an answer. */
+const ofApp = (list) => list.filter(([name]) => isSeries(name))
 const figure = (line) => {
   if (!isObject(line) || typeof line.h !== 'string' || !HOUR.test(line.h)) return null
   const at = Date.parse(`${line.h}:00:00Z`)
@@ -43,12 +48,14 @@ const figure = (line) => {
     for (const [index, count] of numbers(item[3])) if (index in buckets) buckets[index] += count
     return [[name, { n: item[0], sum: item[1], max: item[2], buckets }]]
   })
-  return { at, version: typeof line.v === 'string' && WORD.test(line.v) ? line.v : null, m, c: numbers(line.c), g: numbers(line.g) }
+  return { at, version: version(line.v), m: ofApp(m), c: ofApp(numbers(line.c)), g: ofApp(numbers(line.g)) }
 }
 
 /** Keeps what it read of files that have not changed since. */
 function createJournalReader(userData) {
-  const folder = journalFolder(userData)
+  const profile = rootOf(userData)
+  const inside = (file) => profile.at(path.relative(userData, file).split(path.sep).join('/'))
+  const folder = inside(journalFolder(userData))
   let kept = new Map()
 
   const linesOf = (name, info, parse) => {
@@ -58,9 +65,9 @@ function createJournalReader(userData) {
     const found = { id, items: [], broken: 0 }
     let text = ''
     try {
-      const { bytes } = readBytes(path.join(folder, name), FILE_BYTES)
+      const { bytes } = readBytes(folder.at(name), FILE_BYTES)
       text = (name.endsWith('.gz') ? zlib.gunzipSync(bytes, { maxOutputLength: FILE_BYTES }) : bytes).toString('utf8')
-    } catch (error) { if (error.code === 'ENOENT') return found; found.error = error.code ?? 'unreadable' }
+    } catch (error) { found.error = wordOf(error); if (found.error === 'gone') return { ...found, error: undefined }; if (passing(found.error)) return found }
     for (const line of text.split('\n')) {
       if (!line) continue
       let item = null
@@ -81,11 +88,11 @@ function createJournalReader(userData) {
     const figures = []
     const seen = new Set()
     const packed = new Set()
-    const result = { on: readChoice(userData, (file) => readText(file, 4096)), files: 0, bytes: 0, broken: 0, unreadable: 0, cut: false }
+    const result = { on: readChoice(userData, (file) => readText(inside(file), 4096)), files: 0, bytes: 0, broken: 0, unreadable: 0, cut: false }
     const names = listDir(folder).filter((item) => item.isFile()).map((item) => item.name).sort()
     for (const name of names.reverse()) {
       const parse = JOURNAL_FILE.test(name) ? event : METRICS_FILE.test(name) ? figure : null
-      const info = parse && statOf(path.join(folder, name))
+      const info = parse && statOf(folder.at(name))
       if (!info) continue
       result.files += 1
       result.bytes += info.size

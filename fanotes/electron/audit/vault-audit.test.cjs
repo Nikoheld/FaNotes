@@ -8,14 +8,14 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const { test } = require('node:test')
-const zlib = require('node:zlib')
-const { archive, core, famdText, fixtures, inkDoc, pdfBytes, sha, space, syncState, utf8 } = require('../../scripts/lib/audit-fixture.cjs')
+const { RUNS, archive, core, famdText, fixtures, inkDoc, pdfBytes, sha, space, syncState, utf8, withManifest } = require('../../scripts/lib/audit-fixture.cjs')
 const store = require('../fanote-store.cjs')
 const { createReader } = require('./reader.cjs')
 const { toolOf } = require('./tools.cjs')
 const { CHECKS } = require('./vault-audit.cjs')
 
-const readerOf = (area) => createReader({ userData: area.profile })
+/** `later`: as if so many hours had passed since the files were made. */
+const readerOf = (area, later = 0) => createReader({ userData: area.profile, now: () => Date.now() + later * 3_600_000 })
 /** An answer with the names put back, the way somebody with `names: true` reads it. */
 const named = async (reader, tool, args) => {
   const { data, ...frame } = await reader.run(tool, { ...(toolOf(tool).params.limit ? { limit: 500 } : {}), names: true, ...args })
@@ -23,8 +23,8 @@ const named = async (reader, tool, args) => {
   return { ...frame, data: JSON.parse(JSON.stringify(data), (key, value) => (typeof value === 'string' && Object.hasOwn(names, value) ? names[value] : value)) }
 }
 /** `check(area, id)` -> its findings without the frame. */
-const check = async (area, id) => {
-  const { data, complete } = await named(readerOf(area), 'vault_audit', { checks: [id] })
+const check = async (area, id, later) => {
+  const { data, complete } = await named(readerOf(area, later), 'vault_audit', { checks: [id] })
   assert.equal(complete, true, id)
   return data.findings.map(({ check: _check, ...item }) => item)
 }
@@ -83,34 +83,6 @@ test('check_integrity finds a changed byte, a cut, a wrong content hash and a cu
   assert.deepEqual(Object.keys(codes(await check(area, 'damaged'))).filter((name) => name.endsWith('.fanote')).sort(), ['leer.fanote', 'null.fanote'])
 })
 
-/** The same archive with another manifest, everything else in order. */
-const withManifest = (bytes, change) => {
-  const parts = []
-  for (let at = 0; bytes.readUInt32LE(at) === 0x04034b50;) {
-    const [method, size, name, extra] = [bytes.readUInt16LE(at + 8), bytes.readUInt32LE(at + 18), bytes.readUInt16LE(at + 26), bytes.readUInt16LE(at + 28)]
-    const from = at + 30 + name + extra
-    const data = bytes.subarray(from, from + size)
-    parts.push([bytes.toString('utf8', at + 30, at + 30 + name), method === 8 ? zlib.inflateRawSync(data) : data])
-    at = from + size
-  }
-  const central = []
-  const local = []
-  let offset = 0
-  for (const [name, original] of parts) {
-    const data = name === 'manifest.json' ? utf8(JSON.stringify(change(JSON.parse(original.toString('utf8'))))) : original
-    const common = Buffer.alloc(26)
-    common.writeUInt16LE(20, 0); common.writeUInt16LE(0x0800, 2); common.writeUInt16LE(0x21, 8); common.writeUInt32LE(zlib.crc32(data), 10); common.writeUInt32LE(data.length, 14); common.writeUInt32LE(data.length, 18); common.writeUInt16LE(name.length, 22)
-    local.push(Buffer.from('PK\u0003\u0004', 'latin1'), common, utf8(name), data)
-    const tail = Buffer.alloc(14)
-    tail.writeUInt32LE(offset, 10)
-    central.push(Buffer.from('PK\u0001\u0002\u0014\u0000', 'latin1'), common, tail, utf8(name))
-    offset += 30 + name.length + data.length
-  }
-  const index = Buffer.concat(central)
-  const end = Buffer.alloc(18)
-  end.writeUInt16LE(parts.length, 4); end.writeUInt16LE(parts.length, 6); end.writeUInt32LE(index.length, 8); end.writeUInt32LE(offset, 12)
-  return Buffer.concat([...local, index, Buffer.from('PK\u0005\u0006', 'latin1'), end])
-}
 test('check_integrity compares the content hash itself, not only the parts', { timeout: 10_000 }, async (context) => {
   const area = space(context)
   const sound = await archive({ text: '# Text\n' })
@@ -213,7 +185,7 @@ test('after a real conversion, its undo and an import nothing sound is called da
   const undone = (await named(readerOf(area), 'conversions', { state: 'reverted' })).data
   assert.ok(undone.total >= 12)
   const moved = undone.notes.filter((item) => item.undoneAs && item.undoneAs !== item.from)
-  const last = (await named(readerOf(area), 'vault_audit')).data.findings
+  const last = (await named(readerOf(area, 2), 'vault_audit')).data.findings
   if (undo.failed.length) assert.ok(last.some((item) => item.code === 'undo-unfinished'))
   else {
     assert.ok(undone.runs[0].undoneAt)
@@ -240,11 +212,11 @@ test('names after an undo and an import: with a record, and "X (2)" that is only
   for (const name of ['Plan.md', 'Plan (2).md', 'Kapitel (2).md', 'Lose.md', 'Lose (2).md']) area.put(name, `# ${name}\n`)
   area.put('Buch.fanote', await archive({ text: '# Buch\n' }))
   area.put('Buch (PDF).fanote', await archive({ kind: 'pdf' }))
-  area.put('.fanotes/fanote-migration.json', JSON.stringify({ v: 1, id: 'run-000001', migrations: { 'run-000001': { startedAt: '2026-12-01T10:00:00.000Z', finishedAt: '2026-12-01T10:05:00.000Z', revertStartedAt: '2026-12-02T10:00:00.000Z', revertedAt: '2026-12-02T10:01:00.000Z', mode: 'local' } }, items: [
-    { migrationId: 'run-000001', kind: 'markdown', mainPath: 'Plan.md', desired: 'Plan.fanote', target: 'Plan.fanote', naming: 'numbered', legacy: {}, state: 'reverted', revertedAs: { mainPath: 'Plan (2).md' } },
+  area.put('.fanotes/fanote-migration.json', JSON.stringify({ v: 1, id: RUNS.convert, migrations: { [RUNS.convert]: { startedAt: '2026-12-01T10:00:00.000Z', finishedAt: '2026-12-01T10:05:00.000Z', revertStartedAt: '2026-12-02T10:00:00.000Z', revertedAt: '2026-12-02T10:01:00.000Z', mode: 'initial' } }, items: [
+    { migrationId: RUNS.convert, kind: 'markdown', mainPath: 'Plan.md', desired: 'Plan.fanote', target: 'Plan.fanote', naming: 'numbered', legacy: {}, state: 'reverted', revertedAs: { mainPath: 'Plan (2).md' } },
   ] }))
-  area.put('.fanotes/legacy-backup/import-0001/.backup-info.json', JSON.stringify({ kind: 'import', createdAt: '2026-12-01T10:00:00.000Z', finishedAt: '2026-12-01T10:01:00.000Z' }))
-  area.put('.fanotes/legacy-backup/import-0001/.import-log.jsonl', `${JSON.stringify({ mainPath: 'Buch.pdf', target: 'Buch (PDF).fanote' })}\n`)
+  area.put(`.fanotes/legacy-backup/${RUNS.first}/.backup-info.json`, JSON.stringify({ kind: 'import', createdAt: '2026-12-01T10:00:00.000Z', finishedAt: '2026-12-01T10:01:00.000Z' }))
+  area.put(`.fanotes/legacy-backup/${RUNS.first}/.import-log.jsonl`, `${JSON.stringify({ mainPath: 'Buch.pdf', target: 'Buch (PDF).fanote' })}\n`)
   const found = await check(area, 'renamed')
   assert.deepEqual(found.map((item) => [item.note, item.code, item.was]).sort(), [['Buch (PDF).fanote', 'by-import', 'Buch.pdf'], ['Lose (2).md', 'no-record', 'Lose.md'], ['Plan (2).md', 'by-undo', 'Plan.md']])
   assert.ok(found.every((item) => item.severity === 'info'))
@@ -253,9 +225,9 @@ test('names after an undo and an import: with a record, and "X (2)" that is only
 test('unfinished and failed conversions and imports, damaged records', { timeout: 10_000 }, async (context) => {
   const area = space(context)
   area.put('A.md', '# A\n')
-  const item = (state, name = 'A', more = {}) => ({ migrationId: 'run-000001', kind: 'markdown', mainPath: `${name}.md`, desired: `${name}.fanote`, target: `${name}.fanote`, naming: 'numbered', legacy: {}, state, ...more })
-  const record = (items, run = {}) => area.put('.fanotes/fanote-migration.json', JSON.stringify({ v: 1, id: 'run-000001', migrations: { 'run-000001': { startedAt: '2026-12-01T10:00:00.000Z', mode: 'local', ...run } }, items }))
-  const found = async () => (await check(area, 'leftovers')).map((entry) => entry.code).sort()
+  const item = (state, name = 'A', more = {}) => ({ migrationId: RUNS.convert, kind: 'markdown', mainPath: `${name}.md`, desired: `${name}.fanote`, target: `${name}.fanote`, naming: 'numbered', legacy: {}, state, ...more })
+  const record = (items, run = {}) => area.put('.fanotes/fanote-migration.json', JSON.stringify({ v: 1, id: RUNS.convert, migrations: { [RUNS.convert]: { startedAt: '2026-12-01T10:00:00.000Z', mode: 'initial', ...run } }, items }))
+  const found = async () => (await check(area, 'leftovers', 2)).map((entry) => entry.code).sort()
   record([item('removed')], { finishedAt: '2026-12-01T11:00:00.000Z' })
   assert.deepEqual(await found(), [])
   record([item('planned'), item('written', 'B'), item('verified', 'C'), item('failed', 'D', { attempts: 3 }), item('neu-erfunden', 'E'), { mainPath: '../aus.md', state: 'failed' }])
@@ -267,8 +239,8 @@ test('unfinished and failed conversions and imports, damaged records', { timeout
   assert.deepEqual(await found(), ['undo-unfinished'])
   area.put('.fanotes/fanote-migration.json', '{"v":1,')
   area.put('.fanotes/fanote-migration.json.damaged-20261201', 'x')
-  area.put('.fanotes/legacy-backup/import-0002/.backup-info.json', JSON.stringify({ kind: 'import', createdAt: '2026-12-01T10:00:00.000Z' }))
-  area.put('.fanotes/legacy-backup/import-0002/.leaving/x.md', 'x')
+  area.put(`.fanotes/legacy-backup/${RUNS.second}/.backup-info.json`, JSON.stringify({ kind: 'import', createdAt: '2026-12-01T10:00:00.000Z' }))
+  area.put(`.fanotes/legacy-backup/${RUNS.second}/.leaving/x.md`, 'x')
   assert.deepEqual(await found(), ['conversion-record-copies', 'conversion-record-damaged', 'import-unfinished'])
 })
 

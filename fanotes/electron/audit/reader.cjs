@@ -4,16 +4,21 @@
 // second call on a big vault is quick.
 
 const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope } = require('./core.cjs')
+const { version } = require('./own-words.cjs')
 const { secretsOf } = require('./settings-classes.cjs')
 const { toolOf } = require('./tools.cjs')
 const { createPicture } = require('./vault-audit.cjs')
-const { readConversions } = require('./readers/conversions.cjs')
+const { readAliases, readConversions } = require('./readers/conversions.cjs')
 const { createJournalReader } = require('./readers/journal.cjs')
 const { readConfig, readEnvironment, readLeftBehind, readLinkedFolders, readSyncState, readUpdates } = require('./readers/profile.cjs')
 const { createContents, notesOf, scan, spellingsOf } = require('./readers/vault.cjs')
 
 /** How old the list of files may be when a call does not need the newest. */
 const SCAN_MS = 20_000
+/** For how long a list that took more than one call goes on. */
+const GO_ON_MS = 15 * 60_000
+/** The longest time a list that took long is used again. */
+const SLOW_MS = 10 * 60_000
 const UNIT = { m: 60_000, h: 3_600_000, d: 86_400_000, w: 7 * 86_400_000 }
 const cleanPath = (value) => value.replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '').normalize('NFC')
 
@@ -22,22 +27,29 @@ function createReader({ userData, now: clock = Date.now }) {
   const contents = createContents()
   let vault = null
 
-  const lookAt = async (config, late, fresh) => {
-    const same = vault && vault.root === config.root && !vault.scanned.truncated && clock() - vault.at < SCAN_MS
-    if (same && !fresh) return vault
+  const lookAt = async (config, late, fresh, budgetMs) => {
+    const age = vault?.root === config.root ? Math.abs(clock() - vault.at) : Infinity
+    // On a slow disk the list alone can take longer than a call: the next one goes on with it.
+    const unfinished = vault?.scanned.truncated === 'time'
+    // Where the list takes a good part of a call, one with the newest list each time would never get to the notes.
+    const slow = vault && vault.took > budgetMs / 4 && age < Math.min(SLOW_MS, 20 * vault.took)
+    if (!unfinished && (fresh ? slow : age < SCAN_MS || slow)) return vault
+    const began = performance.now()
     const linked = readLinkedFolders(userData, config.root)
-    const scanned = await scan({ root: config.root, map: linked.map, late })
-    vault = { root: config.root, at: clock(), scanned, linkError: linked.error, ...notesOf(scanned.files), ids: null }
+    const places = JSON.stringify(linked.map)
+    const from = unfinished && age < GO_ON_MS && vault.places === places ? vault.scanned : null
+    const scanned = await scan({ root: config.root, map: linked.map, late, from })
+    vault = { root: config.root, at: clock(), took: performance.now() - began + (from ? vault.took : 0), places, scanned, linkError: linked.error, ...notesOf(scanned.files), ids: null }
     return vault
   }
 
-  async function run(name, given, { budgetMs = 25_000 } = {}) {
+  async function run(name, given, { budgetMs = 25_000, stopped = () => false } = {}) {
     const tool = toolOf(name)
     if (!tool) throw new AuditError('not-found', 'No such tool.', 'help lists them')
     const args = checkArgs(tool, given)
     const now = clock()
     const until = performance.now() + budgetMs
-    const late = () => performance.now() > until
+    const late = () => performance.now() > until || stopped()
     const config = readConfig(userData)
     let current = null
     let ids = null
@@ -46,18 +58,18 @@ function createReader({ userData, now: clock = Date.now }) {
     const once = (work) => { let value; let done = false; return () => { if (!done) { value = work(); done = true } return value } }
     const journal = once(() => journalReader.read())
     /** Every start of the app the journal knows, with its version. */
-    const starts = once(() => journal().events.filter((item) => item.a === 'app' && item.e === 'start').map((item) => ({ t: item.t, s: item.s, version: typeof item.d?.version === 'string' ? item.d.version : null })))
+    const starts = once(() => journal().events.filter((item) => item.a === 'app' && item.e === 'start').map((item) => ({ t: item.t, s: item.s, version: version(item.d?.version) })))
 
     const look = async (fresh) => {
       if (!config.root) return null
       if (!current) {
-        current = await lookAt(config, late, fresh)
+        current = await lookAt(config, late, fresh, budgetMs)
         // Every spelling of a note leads to it. A file that is there under a name keeps that name.
         if (!current.ids) {
           current.ids = new Map()
           const { pseudonyms } = names
-          for (const note of current.notes.values()) for (const spelling of spellingsOf(note)) if (!current.scanned.files.has(spelling) || spelling === note.companion?.path) current.ids.set(pseudonyms.note(spelling), note.path)
-          for (const { from, to } of readConversions(config.root).aliases.entries) if (current.notes.has(to) && !current.scanned.files.has(from)) current.ids.set(pseudonyms.note(from), to)
+          for (const note of current.notes.values()) for (const spelling of spellingsOf(note)) if ((!current.notes.has(spelling) && !current.scanned.files.has(spelling)) || spelling === note.companion?.path) current.ids.set(pseudonyms.note(spelling), note.path)
+          for (const { from, to } of readAliases(config.root).entries) if (current.notes.has(to) && !current.notes.has(from) && !current.scanned.files.has(from)) current.ids.set(pseudonyms.note(from), to)
         }
         ids = current.ids
       }
@@ -69,7 +81,7 @@ function createReader({ userData, now: clock = Date.now }) {
         if (optional) return null
         throw new AuditError('not-found', config.chosen ? 'The vault cannot be reached.' : 'No vault is chosen.')
       }
-      return createPicture({ scanned: found.scanned, notes: found.notes, families: found.families, contents, conversions: readConversions(config.root), sync: readSyncState(userData, config.root), settings: config.settings, left: readLeftBehind(userData), linkError: found.linkError, late, now })
+      return createPicture({ scanned: found.scanned, notes: found.notes, families: found.families, contents: contents.during(late), conversions: readConversions(config.root, late), sync: readSyncState(userData, config.root), settings: config.settings, left: readLeftBehind(userData), linkError: found.linkError, late, now })
     }
     const timeOf = (value, end = false) => {
       const span = /^(\d{1,4})([mhdw])$/u.exec(value)
@@ -91,12 +103,13 @@ function createReader({ userData, now: clock = Date.now }) {
       range: ({ since, until: end }) => [since === undefined ? -Infinity : timeOf(since), end === undefined ? now : timeOf(end, true)].map((value) => Math.max(value, 0)),
       versions: () => { const seen = new Map(); for (const item of starts()) if (item.version && !seen.has(item.version)) seen.set(item.version, new Date(item.t).toISOString()); return [...seen].slice(-20).map(([version, since]) => ({ version, since })) },
       updates: once(() => readUpdates(userData)),
-      environment: () => readEnvironment(userData, config.root),
+      environment: () => readEnvironment(userData, config.root, late),
       idOf: (value) => (NOTE_ID.test(value) ? names.id(value) : names.path(cleanPath(value))),
       noteOf: (view, value) => {
         const wanted = NOTE_ID.test(value) ? names.id(value) : names.path(cleanPath(value))
         const direct = NOTE_ID.test(value) ? null : view.notes.get(cleanPath(value))
         const note = direct ?? [...view.notes.values()].find((item) => names.path(item.path) === wanted)
+        if (!note && view.truncated === 'time') throw new AuditError('timeout', 'The list of files is not complete yet.', 'The same call again goes further.')
         if (!note) throw new AuditError('not-found', 'No such note in the vault now.', 'log_search with this note shows what the journal knows of it')
         return note
       },
@@ -105,6 +118,7 @@ function createReader({ userData, now: clock = Date.now }) {
         for (const at of view.files.keys()) for (let index = at.indexOf('/'); index > 0; index = at.indexOf('/', index + 1)) folders.add(at.slice(0, index))
         const wanted = cleanPath(value)
         const found = TEXT_ID.test(value) ? [...folders].find((item) => names.pseudonyms.text(item) === value) : [...folders].find((item) => item.normalize('NFC') === wanted)
+        if (!found && view.truncated === 'time') throw new AuditError('timeout', 'The list of files is not complete yet.', 'The same call again goes further.')
         if (!found) throw new AuditError('not-found', 'No such folder in the vault.')
         return found
       },

@@ -8,11 +8,11 @@
 
 const path = require('node:path')
 const { isWindowsUnsafePath } = require('../entry-names.cjs')
-const { famdMirrorsMarkdown, fold, pdfProblem } = require('../fanote-import.cjs')
+const { famdMirrorsMarkdown, fold, pdfProblemOf } = require('../fanote-import.cjs')
 const layout = require('../fanote-layout.cjs')
 const store = require('../fanote-store.cjs')
-const { readBytes, readEnds, readText } = require('./readonly.cjs')
-const { codeOf, familyOf } = require('./readers/vault.cjs')
+const { passing, readBytes, readEnds, readText, wordOf } = require('./readonly.cjs')
+const { familyOf } = require('./readers/vault.cjs')
 const { imageCandidates, parseConflictCopyPath, parseHyperlink, pathIsSyncExcluded, resolveNoteLinkPath, syncPrefixesFromSetting } = require('./rules.bundle.cjs')
 
 const { core } = store
@@ -20,11 +20,20 @@ const MB = 1024 * 1024
 const HOUR = 3_600_000
 /** What the server takes when it says nothing else (src/lib/sync/engine.ts). */
 const SYNC_FILE_BYTES = 100 * MB
-const MAX_LOOSE_PDF = 512 * MB
+/**
+ * What the system says about a file it does not give out. None of it is damage: `in-use` is another program that holds the
+ * file now. Not named at all: a file that is replaced or gone while the list is read, and what the time did not reach.
+ */
+const HELD = { 'in-use': 'low', 'cannot-be-read': 'low', 'not-allowed': 'medium', 'is-a-link': 'medium', 'disk-error': 'high' }
+const UNNAMED = new Set(['gone', 'changing', 'no-time'])
+const held = (word) => (Object.hasOwn(HELD, word) ? { severity: HELD[word] } : {})
+/** A record of the app that cannot be used: damaged, or only not to be had now. */
+const recordProblem = (name, word) => (!word || UNNAMED.has(word) ? [] : [{ code: `${name}-${word}`, severity: 'high', ...held(word) }])
 const LABEL = /^(.*) \((Markdown|Handschrift|PDF|Schreibprojekt)(?: \d{1,3})?\)$/u
 const NUMBERED = /^(.*) \((\d{1,3})\)$/u
 const TEXT_KINDS = new Set(['.md', '.markdown', '.pdf', '.famd', '.story'])
 
+/** Null when it cannot be said: a newer or damaged archive, or one that is not read yet. */
 const kindOf = (picture, note) => (note.form === 'archive' ? picture.contents.head(note.file).kind ?? null : { '.pdf': 'pdf', '.famd': 'famd', '.story': 'story' }[note.extension] ?? 'markdown')
 /** The path links use for a note: `X.md` for `X.fanote`. */
 const logicalOf = (picture, note) => (note.form === 'archive' ? layout.logicalPathFor(note.path, kindOf(picture, note), picture.contents.head(note.file).legacyExtension) ?? note.path : note.path)
@@ -36,21 +45,25 @@ const logicalOf = (picture, note) => (note.form === 'archive' ? layout.logicalPa
 async function ownerOfInk(picture, note) {
   const { contents } = picture
   const ink = contents.ink(note.file)
+  if (passing(ink.error)) return null
   if (ink.error || ink.damaged) return { code: 'damaged-ink' }
   const { dir, name } = layout.splitPath(note.path)
   const stem = layout.stemOf(name)
   const near = picture.archivesByFolder.get(fold(dir)) ?? []
-  const typed = near.find((item) => item.family === note.family && kindOf(picture, item) === 'markdown')
-  const pdfs = near.filter((item) => kindOf(picture, item) === 'pdf' && (item.family === note.family || (() => {
+  const named = (item) => {
     const own = layout.stemOf(layout.splitPath(item.path).name)
     return [LABEL.exec(own)?.[1], NUMBERED.exec(own)?.[1]].some((base) => base !== undefined && fold(base) === fold(stem))
-  })()))
+  }
+  const candidates = near.filter((item) => item.family === note.family || named(item))
+  if (candidates.some((item) => passing(contents.head(item.file).error))) return null
+  const typed = candidates.find((item) => item.family === note.family && kindOf(picture, item) === 'markdown')
+  const pdfs = candidates.filter((item) => kindOf(picture, item) === 'pdf')
   if (!typed && !pdfs.length) return near.some((item) => item.family === note.family) ? { code: 'own-page' } : null
   if (typed) {
     try {
       const [text] = await contents.entriesOf(typed.file, [layout.ENTRY.noteMd])
-      if (famdMirrorsMarkdown(readText(note.file.abs, 64 * MB), text ?? '') || (ink.inkId && layout.inkIdsIn(text ?? '').includes(ink.inkId))) return { code: 'belongs', to: typed.path }
-    } catch { return { code: 'note-unreadable', to: typed.path } }
+      if (famdMirrorsMarkdown(readText(note.file.place, 64 * MB), text ?? '') || (ink.inkId && layout.inkIdsIn(text ?? '').includes(ink.inkId))) return { code: 'belongs', to: typed.path }
+    } catch (error) { return passing(wordOf(error)) ? null : { code: 'note-unreadable', to: typed.path } }
   }
   const recorded = pdfs.find((item) => picture.conversions.backups.some((run) => run.imported.some((entry) => entry.to === item.path && fold(entry.from) === fold(`${dir}${stem}.pdf`)))
     || picture.conversions.items.some((entry) => entry.to === item.path && fold(entry.from) === fold(`${dir}${stem}.pdf`)))
@@ -59,6 +72,12 @@ async function ownerOfInk(picture, note) {
   if (!typed) return { code: 'beside-pdf', to: pdfs[0].path }
   return pdfs.length ? { code: 'unclear', to: typed.path } : { code: 'belongs', to: typed.path }
 }
+
+/** Work of the last hour goes on, or can still be taken up again. A time in the future says nothing. */
+const recent = (picture, at) => at !== null && Math.abs(picture.now - at) <= HOUR
+/** A conversion, its undo or an import that is under way: old files and archives stand side by side then. */
+const working = ({ conversions, ...picture }) => conversions.runs.some((run) => (run.undoStartedAt ? !run.undoneAt && !run.undoGivenUpAt : !run.finishedAt) && recent(picture, run.touchedAt))
+  || conversions.backups.some((run) => run.kind === 'import' && !run.finishedAt && recent(picture, run.touchedAt))
 
 const looseInk = (picture) => picture.memo('ink', async () => {
   const found = []
@@ -74,10 +93,19 @@ const looseInk = (picture) => picture.memo('ink', async () => {
 const mentioned = (picture) => picture.memo('ids', async () => {
   const worksheets = new Set()
   const ink = new Set()
-  let unread = 0
+  // With one note unseen nobody can say that none uses them.
+  let unread = picture.unseen ? 1 : 0
+  for (const file of picture.files.values()) {
+    if (!file.path.startsWith(layout.PDF_SIDE_PREFIX)) continue
+    const side = picture.contents.ink(file)
+    if (side.error || side.damaged) { unread += 1; continue }
+    for (const id of side.worksheets) worksheets.add(id)
+    for (const id of layout.inkIdsIn(side.body)) ink.add(id)
+  }
   for (const note of picture.notes.values()) {
     const facts = await picture.contents.facts(note)
-    if (facts.error || picture.late()) { unread += 1; continue }
+    if (facts.error || facts.unsure) unread += 1
+    if (facts.error) continue
     for (const id of facts.worksheets) worksheets.add(id)
     for (const id of facts.inkIds) ink.add(id)
   }
@@ -114,7 +142,7 @@ const linkMap = (picture) => picture.memo('links', async () => {
         if (/^[a-z][a-z0-9+.-]*:|^\/\//iu.test(href)) continue
         const candidates = imageCandidates((() => { try { return decodeURIComponent(href.split('#')[0]) } catch { return href } })(), source)
         links += 1
-        if (!candidates.some((item) => files.has(fold(item))) && !picture.offlineUnder(candidates)) broken.push({ note: note.path, code: 'picture-missing', target: candidates[0] ?? href })
+        if (!candidates.some((item) => files.has(fold(item))) && !picture.unseenUnder(candidates)) broken.push({ note: note.path, code: 'picture-missing', target: candidates[0] ?? href })
         continue
       }
       if (link?.kind !== 'note' || !link.target) continue
@@ -135,7 +163,7 @@ const linkMap = (picture) => picture.memo('links', async () => {
       const spellings = [link.target, `${link.target}.md`, `${link.target}.famd`, `${link.target}.pdf`].map(fold)
       const alias = spellings.map((item) => aliases.get(item) ?? aliases.get(fold(`${layout.splitPath(source).dir}${item}`))).find(Boolean)
       if (alias) broken.push({ note: note.path, code: picture.files.has(alias) ? 'old-name' : 'missing', target: alias, was: link.target })
-      else if (!picture.offlineUnder([link.target, `${layout.splitPath(source).dir}${link.target}`])) broken.push({ note: note.path, code: 'missing', target: link.target })
+      else if (!(picture.unseen && !link.target.includes('/')) && !picture.unseenUnder([link.target, `${layout.splitPath(source).dir}${link.target}`])) broken.push({ note: note.path, code: 'missing', target: link.target })
     }
   }
   return { broken, ambiguous, incoming, links, unread }
@@ -146,9 +174,9 @@ const sameBytes = (picture) => picture.memo('same', async () => {
   const sizes = new Map()
   const add = (key, note) => { if (!groups.has(key)) groups.set(key, []); groups.get(key).push(note) }
   for (const note of picture.notes.values()) {
-    if (note.form === 'archive') { const head = picture.contents.head(note.file); if (!head.error && Object.values(head.entries).some((entry) => entry.size > 0)) add(`a${head.contentHash}`, note) } else if (note.file?.size && !note.companion) { const key = `${note.extension}${note.file.size}`; sizes.set(key, [...(sizes.get(key) ?? []), note]) }
+    if (note.form === 'archive') { const head = picture.contents.head(note.file); if (!head.error && head.contentHash && !isEmpty(picture, note)) add(`a${head.contentHash}`, note) } else if (note.file?.size && !note.companion) { const key = `${note.extension}${note.file.size}`; sizes.set(key, [...(sizes.get(key) ?? []), note]) }
   }
-  for (const list of sizes.values()) if (list.length > 1) for (const note of list) { if (picture.late()) break; const hash = picture.contents.hashOf(note.file); if (hash) add(`l${hash}`, note) }
+  for (const list of sizes.values()) if (list.length > 1) for (const note of list) { const { hash } = picture.contents.hashOf(note.file); if (hash) add(`l${hash}`, note) }
   return [...groups.values()].filter((list) => list.length > 1)
 })
 
@@ -167,19 +195,17 @@ const isEmpty = (picture, note) => {
  */
 const CHECKS = {
   damaged: {
-    severity: 'high', needs: 'heads', about: 'Notes that do not open. Only the first bytes are read; check_integrity reads everything.',
+    severity: 'high', needs: 'heads', about: 'Notes that do not open. Only the first bytes are read; check_integrity reads everything. "in-use", "not-allowed", "disk-error": the system does not give the file out now, which says nothing about what is in it.',
     run: (picture) => {
-      const found = picture.unreadable.map((item) => ({ folder: item.path, code: item.code }))
+      const found = picture.unreadable.filter((item) => !UNNAMED.has(item.code)).map((item) => ({ folder: item.path, code: item.code, ...held(item.code) }))
       for (const note of picture.notes.values()) {
         if (note.form === 'archive') {
           const head = picture.contents.head(note.file)
-          // Gone or replaced while the list was read: the app is working.
-          if (head.error && !['ENOENT', 'changing'].includes(head.error)) found.push({ note: note.path, code: head.error })
-          else if (!head.error && (head.kind === null || head.newer)) found.push({ note: note.path, code: 'needs-newer-app', severity: 'info' })
+          if (head.error) { if (!UNNAMED.has(head.error)) found.push({ note: note.path, code: head.error, ...held(head.error) }) } else if ( head.kind === null || head.newer) found.push({ note: note.path, code: 'needs-newer-app', severity: 'info' })
         } else for (const file of [note.extension === '.famd' ? note.file : null, note.companion]) {
           if (!file || !file.size) continue
           const ink = picture.contents.ink(file)
-          if (ink.damaged || (ink.error && !['ENOENT', 'changing'].includes(ink.error))) found.push({ note: note.path, code: ink.error ?? 'ink-damaged' })
+          if (ink.damaged || (ink.error && !UNNAMED.has(ink.error))) found.push({ note: note.path, code: ink.error ?? 'ink-damaged', ...held(ink.error) })
         }
       }
       return found
@@ -197,7 +223,7 @@ const CHECKS = {
       for (const list of picture.families.values()) {
         const archive = list.find((note) => note.form === 'archive')
         if (!archive || archive.shared) continue
-        for (const note of list) if (note.form === 'loose' && !ink.has(note.path)) found.push({ note: note.path, beside: archive.path, code: 'not-imported' })
+        for (const note of list) if (note.form === 'loose' && !ink.has(note.path)) found.push({ note: note.path, beside: archive.path, ...(working(picture) ? { code: 'import-running', severity: 'info' } : { code: 'not-imported' }) })
       }
       return found
     },
@@ -242,7 +268,7 @@ const CHECKS = {
     },
   },
   'loose-files': {
-    severity: 'low', needs: 'texts', about: 'Side pages, worksheets and drawings in .fanotes that no note uses, and notes still in the old format.',
+    severity: 'low', needs: 'texts', about: 'Side pages, worksheets and drawings in .fanotes that no note uses now, and notes still in the old format. An older version of a note or a deleted note can still show such a picture. Nothing is said of them while a part of the vault cannot be seen.',
     run: async (picture) => {
       const found = []
       const ids = await mentioned(picture)
@@ -252,9 +278,9 @@ const CHECKS = {
           if (!candidate) { found.push({ file: file.path, code: 'unknown-file' }); continue }
           if (picture.files.has(candidate.logicalNote)) continue
           const archive = picture.notes.get(candidate.archive)
+          if (!archive && picture.unseenUnder([candidate.logicalNote])) continue
           found.push({ file: file.path, code: archive && kindOf(picture, archive) === 'pdf' ? 'side-pages-beside-archive' : 'side-pages-without-pdf', ...(archive ? { beside: archive.path } : {}) })
         } else if (file.path.startsWith(layout.WORKSHEETS_PREFIX) || (file.path.startsWith(layout.ASSETS_PREFIX) && !file.path.slice(layout.ASSETS_PREFIX.length).includes('/'))) {
-          // With one note unread nobody can say that none uses it.
           if (ids.unread) continue
           const id = layout.splitPath(file.path).name.split('.')[0]
           const known = file.path.startsWith(layout.WORKSHEETS_PREFIX) ? ids.worksheets : ids.ink
@@ -268,10 +294,10 @@ const CHECKS = {
     },
   },
   aliases: {
-    severity: 'medium', needs: 'names', about: 'The list of old names (.fanotes/fanote-aliases.json).',
+    severity: 'medium', needs: 'names', about: 'The list of old names (.fanotes/fanote-aliases.json). "target-missing" is normal for a note renamed or deleted since: the list keeps the name it had.',
     run: (picture) => {
       const { entries, unsafe, error } = picture.conversions.aliases
-      if (error) return [{ code: 'list-damaged', severity: 'high' }]
+      if (error) return recordProblem('list', error)
       const found = unsafe ? [{ code: 'path-outside-vault', count: unsafe }] : []
       const names = new Map(entries.map((item) => [fold(item.from), item]))
       const targets = new Map()
@@ -279,7 +305,7 @@ const CHECKS = {
       for (const item of entries) {
         const next = names.get(fold(item.to))
         if (next) found.push({ alias: item.from, target: item.to, code: fold(next.to) === fold(item.from) || next === item ? 'loop' : 'chain' })
-        else if (!picture.files.has(item.to) && !picture.notes.has(item.to) && !picture.offlineUnder([item.to])) found.push({ alias: item.from, target: item.to, code: 'target-missing' })
+        else if (!picture.files.has(item.to) && !picture.notes.has(item.to) && !picture.unseenUnder([item.to])) found.push({ alias: item.from, target: item.to, code: 'target-missing', severity: 'info' })
         else if (recorded.has(fold(item.from)) && recorded.get(fold(item.from)) !== item.to) found.push({ alias: item.from, target: item.to, code: 'another-note' })
         // The old name is a note again: whoever asks for it gets that one.
         const same = picture.files.get(item.from) ?? picture.notes.get(item.from)
@@ -296,12 +322,12 @@ const CHECKS = {
   },
   orphans: {
     severity: 'info', needs: 'texts', about: 'Notes no other note links to.',
-    run: async (picture) => { const { incoming, unread } = await linkMap(picture); return unread ? [] : [...picture.notes.values()].filter((note) => !incoming.has(note.path)).map((note) => ({ note: note.path, code: 'no-links' })) },
+    run: async (picture) => { const { incoming, unread } = await linkMap(picture); return unread || picture.unseen ? [] : [...picture.notes.values()].filter((note) => !incoming.has(note.path)).map((note) => ({ note: note.path, code: 'no-links' })) },
   },
   names: {
-    severity: 'medium', needs: 'names', about: 'Names another system cannot hold or tell apart.',
+    severity: 'medium', needs: 'names', about: 'Names another system cannot hold or tell apart, and folders deeper than the app shows them (too-deep).',
     run: (picture) => {
-      const found = []
+      const found = picture.tooDeep.slice(0, 500).map((folder) => ({ folder, code: 'too-deep' }))
       const folded = new Map()
       for (const file of picture.files.values()) {
         if (file.path.startsWith('.fanotes/')) continue
@@ -336,20 +362,23 @@ const CHECKS = {
     run: (picture) => [...picture.notes.values()].filter((note) => isEmpty(picture, note)).map((note) => ({ note: note.path, code: 'empty', ...(note.form === 'loose' && note.extension === '.pdf' ? { severity: 'medium' } : {}) })),
   },
   leftovers: {
-    severity: 'medium', needs: 'names', about: 'Unfinished conversions, imports and saves, and temporary files older than a day.',
+    severity: 'medium', needs: 'names', about: 'Conversions, imports and saves that did not end and were not worked on for an hour, and temporary files older than a day. link-in-app-folder: a link inside .fanotes, which the audit does not follow.',
     run: (picture) => {
       const { conversions, left } = picture
       const old = picture.temporary.filter((file) => picture.now - file.mtimeMs > 24 * HOUR)
-      const open = conversions.items.filter((item) => item.open)
+      const rests = (at) => !recent(picture, at)
+      const byId = new Map(conversions.runs.map((run) => [run.run, run]))
+      const open = conversions.items.filter((item) => item.open && rests(byId.get(item.run)?.touchedAt ?? conversions.touchedAt))
       return [
-        ...(conversions.error ? [{ code: 'conversion-record-damaged', severity: 'high' }] : []),
+        ...recordProblem('conversion-record', conversions.error),
+        ...(conversions.linkedInside ? [{ code: 'link-in-app-folder', count: conversions.linkedInside }] : []),
         ...(conversions.damagedCopies ? [{ code: 'conversion-record-copies', count: conversions.damagedCopies, severity: 'low' }] : []),
-        ...conversions.runs.filter((run) => !run.finishedAt && !run.undoneAt).map((run) => ({ code: 'conversion-unfinished', run: run.run, at: run.startedAt })),
-        ...conversions.runs.filter((run) => run.undoStartedAt && !run.undoneAt && !run.undoGivenUpAt).map((run) => ({ code: 'undo-unfinished', run: run.run, at: run.undoStartedAt })),
+        ...conversions.runs.filter((run) => !run.finishedAt && !run.undoneAt && rests(run.touchedAt)).map((run) => ({ code: 'conversion-unfinished', run: run.run, at: run.startedAt })),
+        ...conversions.runs.filter((run) => run.undoStartedAt && !run.undoneAt && !run.undoGivenUpAt && rests(run.touchedAt)).map((run) => ({ code: 'undo-unfinished', run: run.run, at: run.undoStartedAt })),
         ...(open.length ? [{ code: 'notes-in-conversion', count: open.length }] : []),
         ...conversions.items.filter((item) => item.state === 'failed').map((item) => ({ note: item.from, code: 'conversion-failed', attempts: item.attempts })),
-        ...conversions.backups.filter((run) => run.leaving).map((run) => ({ code: 'import-unfinished', run: run.run, count: run.leaving, severity: 'high' })),
-        ...conversions.backups.filter((run) => run.kind === 'import' && !run.finishedAt && !run.leaving && run.createdAt && picture.now - Date.parse(run.createdAt) > HOUR).map((run) => ({ code: 'import-not-closed', run: run.run, severity: 'low' })),
+        ...conversions.backups.filter((run) => run.leaving && rests(run.touchedAt)).map((run) => ({ code: 'import-unfinished', run: run.run, count: run.leaving, severity: 'high' })),
+        ...conversions.backups.filter((run) => run.kind === 'import' && !run.finishedAt && !run.leaving && rests(run.touchedAt)).map((run) => ({ code: 'import-not-closed', run: run.run, severity: 'low' })),
         ...(conversions.linkedLeftovers ? [{ code: 'linked-leftovers', count: conversions.linkedLeftovers, severity: 'low' }] : []),
         ...(old.length ? [{ code: 'temporary-files', count: old.length, bytes: old.reduce((sum, file) => sum + file.size, 0), severity: 'low' }] : []),
         ...left.unsaved.map((batch) => ({ code: 'unsaved-work', at: batch.at, count: batch.items ?? 0, severity: 'high' })),
@@ -374,7 +403,7 @@ const CHECKS = {
           if (!known.has(file.path.normalize('NFC')) && takesPart(file.path) && last - file.mtimeMs > HOUR / 2 && last - file.ctimeMs > HOUR / 2 && file.size <= SYNC_FILE_BYTES) found.push({ file: file.path, code: 'unknown-to-sync' })
         }
       }
-      if (!picture.offline.length && !picture.truncated) {
+      if (!picture.unseen) {
         const here = new Set([...picture.files.keys()].map((item) => item.normalize('NFC')))
         const waiting = new Set([...sync.pendingDeletes, ...sync.pendingRenames.map((item) => item.from)])
         for (const name of sync.files.keys()) if (!here.has(name.normalize('NFC')) && !waiting.has(name) && !name.startsWith('.') && takesPart(name) && (TEXT_KINDS.has(path.posix.extname(name).toLowerCase()) || layout.isFanotePath(name))) found.push({ file: name, code: 'gone-here' })
@@ -384,7 +413,7 @@ const CHECKS = {
   },
   'linked-folders': {
     severity: 'medium', needs: 'names', about: 'Folders linked to another place that cannot be reached, or whose folder in the vault is gone, so that the app does not show them.',
-    run: (picture) => [...(picture.linkError ? [{ code: 'list-damaged' }] : []), ...picture.offline.map((folder) => ({ folder, code: 'offline' })), ...picture.placeless.map((folder) => ({ folder, code: 'no-folder-in-vault' })), ...picture.twice.slice(0, 500).map((file) => ({ file, code: 'in-two-places', severity: 'low' }))],
+    run: (picture) => [...recordProblem('list', picture.linkError).map((item) => (item.severity === 'high' ? { ...item, severity: 'medium' } : item)), ...picture.offline.map((folder) => ({ folder, code: 'offline' })), ...picture.placeless.map((folder) => ({ folder, code: 'no-folder-in-vault' })), ...picture.twice.slice(0, 500).map((file) => ({ file, code: 'in-two-places', severity: 'low' }))],
   },
 }
 
@@ -400,10 +429,14 @@ function createPicture({ scanned, notes, families, contents, conversions, sync, 
     if (!archivesByFolder.has(dir)) archivesByFolder.set(dir, [])
     archivesByFolder.get(dir).push(note)
   }
+  // Parts of the vault nobody can look into now. What a check does not find there is no finding.
+  const hidden = [...scanned.offline, ...scanned.placeless, ...scanned.tooDeep, ...scanned.unreadable.map((item) => item.path)].map(fold)
+  const blind = Boolean(scanned.truncated || linkError)
   return {
     ...scanned, notes, families, contents, conversions, sync, settings, left, linkError, late, now, archives, archivesByFolder,
     memo: (key, work) => { if (!memory.has(key)) memory.set(key, work()); return memory.get(key) },
-    offlineUnder: (paths) => scanned.offline.some((folder) => paths.some((item) => typeof item === 'string' && fold(item).startsWith(`${fold(folder)}/`))),
+    unseen: blind || hidden.length > 0,
+    unseenUnder: (paths) => blind || hidden.some((folder) => paths.some((item) => typeof item === 'string' && (folder === '' || fold(item).startsWith(`${folder}/`)))),
   }
 }
 
@@ -416,35 +449,62 @@ async function runCheck(id, picture) {
 
 // ---------------------------------------------------------------- every byte
 
+/** How far from its end a PDF is searched for its end mark. */
+const PDF_SEARCH = 64 * MB
+/**
+ * The importer's own rule for the end of a PDF. With an end mark and more than 2 KB behind it the PDF opens in the app and
+ * the importer leaves it as it is: `pdf-more-after-end`, no damage. `last(n)`: the last n bytes.
+ */
+const pdfEnd = (size, head, last) => {
+  const code = pdfProblemOf({ size, head, tail: last(Math.min(size, 2048)) })
+  if (!code) return []
+  // A web-optimised PDF has an end mark near its start too, which ends nothing. It says itself how long it is.
+  const length = head.includes('/Linearized') ? Number(/\/L\s+(\d+)/u.exec(head.toString('latin1'))?.[1] ?? NaN) : null
+  const behind = length === null ? PDF_SEARCH : size - length + 2048
+  if (code === 'incomplete' && head.includes('%PDF-') && behind >= 2048 && behind <= PDF_SEARCH) {
+    const end = last(Math.min(size, behind))
+    if ((length === null ? end : end.subarray(0, 2048)).includes('%%EOF')) return [{ code: 'pdf-more-after-end', severity: 'low' }]
+  }
+  return [{ code: `pdf-${code}` }]
+}
+
 /**
  * Reads a note completely: structure, CRC of every entry, the hashes the archive lists, its content hash, the end of its
- * PDF. `[]` for a sound note. An archive that is written or replaced meanwhile is read again, never called damaged.
+ * PDF. Of a loose PDF, which lists no checksums, only the beginning and the end. `[]` for a sound note. An archive that is written or replaced meanwhile is read again, never called damaged.
  */
 async function integrityOf(note) {
   const problems = []
-  const pdf = (bytes) => { const code = pdfProblem(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)); if (code) problems.push({ code: `pdf-${code}` }) }
   try {
     if (note.form === 'archive') {
-      const { bytes } = readBytes(note.file.abs, store.MAX_ARCHIVE_BYTES)
+      const { bytes } = readBytes(note.file.place, store.MAX_ARCHIVE_BYTES)
       const archive = core.openFanote(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
       const damaged = new Set()
-      for (const name of archive.names) { try { const entry = await archive.read(name); if (name === layout.ENTRY.documentPdf) pdf(entry) } catch (error) { damaged.add(name); problems.push({ code: codeOf(error), entry: name }) } }
+      for (const name of archive.names) {
+        try {
+          const entry = await archive.read(name)
+          if (name !== layout.ENTRY.documentPdf) continue
+          const data = Buffer.from(entry.buffer, entry.byteOffset, entry.byteLength)
+          problems.push(...pdfEnd(data.length, data.subarray(0, 1024), (length) => data.subarray(data.length - length)))
+        } catch (error) { damaged.add(name); problems.push({ code: wordOf(error), entry: name }) }
+      }
       if (!damaged.size && await archive.actualContentHash() !== archive.manifest.contentHash) problems.push({ code: 'content-hash-mismatch' })
       const known = new Set(problems.map((item) => `${item.code}${item.entry ?? ''}`))
       for (const item of archive.warnings) if (!known.has(`${item.code}${item.name ?? ''}`)) { known.add(`${item.code}${item.name ?? ''}`); problems.push({ code: item.code, ...(item.name ? { entry: item.name } : {}), ...(/^(?:mimetype|unlisted)/u.test(item.code) ? { severity: 'info' } : {}) }) }
     } else if (note.extension === '.pdf') {
-      if (note.file.size > MAX_LOOSE_PDF) { const { tail } = readEnds(note.file.abs, 0, 2048); if (!tail.includes('%%EOF')) problems.push({ code: 'pdf-incomplete' }) } else pdf(readBytes(note.file.abs, MAX_LOOSE_PDF).bytes)
+      const { info, head } = readEnds(note.file.place, 1024, 0)
+      problems.push(...pdfEnd(info.size, head, (length) => readEnds(note.file.place, 0, length).tail))
     } else for (const file of note.parts ?? [note.file]) {
-      const { bytes } = readBytes(file.abs, 512 * MB)
+      const { bytes } = readBytes(file.place, 512 * MB)
       if (/\.(?:md|markdown|famd|json)$/iu.test(file.path)) {
         if (bytes.length && bytes.every((value) => value === 0)) problems.push({ code: 'only-zeros' })
         else { try { new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { problems.push({ code: 'not-utf8', severity: 'low' }) } }
       }
     }
   } catch (error) {
-    const code = codeOf(error)
-    if (code === 'ENOENT') return { gone: true, problems: [] }
-    if (code === 'changing') return { busy: true, problems: [] }
+    const code = wordOf(error)
+    if (code === 'gone' || code === 'is-a-link') return { gone: true, problems: [] }
+    if (code === 'not-allowed' || code === 'disk-error') return { problems: [{ code, ...held(code) }] }
+    if (passing(code)) return { busy: true, problems: [] }
     problems.push({ code })
   }
   return { problems }

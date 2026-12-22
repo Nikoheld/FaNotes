@@ -7,6 +7,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const zlib = require('node:zlib')
 const { createJournal } = require('../../electron/audit/journal.cjs')
 const famd = require('../../electron/famd.cjs')
 const store = require('../../electron/fanote-store.cjs')
@@ -17,6 +18,8 @@ const utf8 = (text) => Buffer.from(text, 'utf8')
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const MIN = 60_000
 const DAY = 86_400_000
+/** Ids of a conversion and of two imports, as the app makes them. */
+const RUNS = { convert: 'c0'.repeat(16), first: '1f'.repeat(16), second: '2f'.repeat(16) }
 const vaultIdOf = (root) => sha(path.resolve(root)).slice(0, 32)
 
 /** Everything that must never come out, by where it is planted. */
@@ -48,6 +51,35 @@ async function archive({ kind = 'markdown', title = 'Titel', text = '# Text\n', 
 const inkDoc = (id, more = {}) => ({ version: 1, id, strokes: [{ id: `s-${id}`, points: [[0, 0], [9, 9]] }], ...more })
 const famdText = (text, { ink = null, ...payload } = {}) => famd.serializeFamd(text, { updatedAt: '2026-11-01T10:00:00.000Z', ink, ...payload })
 const pdfBytes = (seed, size = 2000) => Buffer.concat([utf8('%PDF-1.4\n'), crypto.createHash('sha512').update(String(seed)).digest(), Buffer.alloc(size, seed % 251 || 1), utf8('\n%%EOF\n')])
+
+/** The same archive with another manifest, everything else in order. */
+const withManifest = (bytes, change) => {
+  const parts = []
+  for (let at = 0; bytes.readUInt32LE(at) === 0x04034b50;) {
+    const [method, size, name, extra] = [bytes.readUInt16LE(at + 8), bytes.readUInt32LE(at + 18), bytes.readUInt16LE(at + 26), bytes.readUInt16LE(at + 28)]
+    const from = at + 30 + name + extra
+    const data = bytes.subarray(from, from + size)
+    parts.push([bytes.toString('utf8', at + 30, at + 30 + name), method === 8 ? zlib.inflateRawSync(data) : data])
+    at = from + size
+  }
+  const central = []
+  const local = []
+  let offset = 0
+  for (const [name, original] of parts) {
+    const data = name === 'manifest.json' ? utf8(JSON.stringify(change(JSON.parse(original.toString('utf8'))))) : original
+    const common = Buffer.alloc(26)
+    common.writeUInt16LE(20, 0); common.writeUInt16LE(0x0800, 2); common.writeUInt16LE(0x21, 8); common.writeUInt32LE(zlib.crc32(data), 10); common.writeUInt32LE(data.length, 14); common.writeUInt32LE(data.length, 18); common.writeUInt16LE(name.length, 22)
+    local.push(Buffer.from('PK\u0003\u0004', 'latin1'), common, utf8(name), data)
+    const tail = Buffer.alloc(14)
+    tail.writeUInt32LE(offset, 10)
+    central.push(Buffer.from('PK\u0001\u0002\u0014\u0000', 'latin1'), common, tail, utf8(name))
+    offset += 30 + name.length + data.length
+  }
+  const index = Buffer.concat(central)
+  const end = Buffer.alloc(18)
+  end.writeUInt16LE(parts.length, 4); end.writeUInt16LE(parts.length, 6); end.writeUInt32LE(index.length, 8); end.writeUInt32LE(offset, 12)
+  return Buffer.concat([...local, index, Buffer.from('PK\u0005\u0006', 'latin1'), end])
+}
 
 /** `{ base, vault, profile, put, putAll, remove }` in a fresh temporary folder. */
 function space(context, name = 'fanotes-audit-') {
@@ -127,12 +159,12 @@ async function buildAll(context) {
   put('Roman.story/story.json', '{"title":"Roman"}')
   put('Roman.story/scenes/a.md', `Szene ${ORDER}\n`)
   put('.fanotes/fanote-aliases.json', JSON.stringify({ v: 1, aliases: { 'Mathe/Algebra (alt).md': 'Mathe/Algebra.fanote', [`Alt/${s.aliasName}.md`]: 'Weg.fanote', [`Alt/${ORDER}.md`]: 'Mathe/Analysis.fanote' } }))
-  put('.fanotes/fanote-migration.json', JSON.stringify({ v: 1, id: 'run-000001', startedAt: '2026-12-01T10:00:00.000Z', device: s.deviceName, migrations: { 'run-000001': { startedAt: '2026-12-01T10:00:00.000Z', finishedAt: '2026-12-01T10:05:00.000Z', mode: 'local', notes: 2 } }, items: [
-    { migrationId: 'run-000001', kind: 'markdown', mainPath: 'Mathe/Analysis.md', desired: 'Mathe/Analysis.fanote', target: 'Mathe/Analysis.fanote', naming: 'numbered', legacy: { 'Mathe/Analysis.md': sha('x') }, state: 'removed' },
-    { migrationId: 'run-000001', kind: 'markdown', mainPath: `Mathe/${ORDER}.md`, desired: 'x.fanote', target: null, naming: 'numbered', legacy: {}, state: 'failed', attempts: 3, error: `EACCES: open '/home/person/${s.migrationError}' ${ORDER}` },
+  put('.fanotes/fanote-migration.json', JSON.stringify({ v: 1, id: RUNS.convert, startedAt: '2026-12-01T10:00:00.000Z', device: s.deviceName, migrations: { [RUNS.convert]: { startedAt: '2026-12-01T10:00:00.000Z', finishedAt: '2026-12-01T10:05:00.000Z', mode: 'initial', notes: 2 } }, items: [
+    { migrationId: RUNS.convert, kind: 'markdown', mainPath: 'Mathe/Analysis.md', desired: 'Mathe/Analysis.fanote', target: 'Mathe/Analysis.fanote', naming: 'numbered', legacy: { 'Mathe/Analysis.md': sha('x') }, state: 'removed' },
+    { migrationId: RUNS.convert, kind: 'markdown', mainPath: `Mathe/${ORDER}.md`, desired: 'x.fanote', target: null, naming: 'numbered', legacy: {}, state: 'failed', attempts: 3, error: `EACCES: open '/home/person/${s.migrationError}' ${ORDER}` },
   ] }))
-  put('.fanotes/legacy-backup/import-0001/.backup-info.json', JSON.stringify({ id: 'import-0001', kind: 'import', createdAt: '2026-12-02T10:00:00.000Z', finishedAt: '2026-12-02T10:01:00.000Z', device: s.deviceName, writer: { host: ORDER, pid: 1 } }))
-  put('.fanotes/legacy-backup/import-0001/.import-log.jsonl', `${JSON.stringify({ mainPath: 'Bio/Skript.pdf', target: 'Bio/Skript.fanote', legacy: {}, entries: {} })}\n{cut`)
+  put(`.fanotes/legacy-backup/${RUNS.first}/.backup-info.json`, JSON.stringify({ id: RUNS.first, kind: 'import', createdAt: '2026-12-02T10:00:00.000Z', finishedAt: '2026-12-02T10:01:00.000Z', device: s.deviceName, writer: { host: ORDER, pid: 1 } }))
+  put(`.fanotes/legacy-backup/${RUNS.first}/.import-log.jsonl`, `${JSON.stringify({ mainPath: 'Bio/Skript.pdf', target: 'Bio/Skript.fanote', legacy: {}, entries: {} })}\n{cut`)
   const history = path.join('.fanotes/history', crypto.createHash('sha1').update('Mathe/Analysis.md').digest('hex')).split(path.sep).join('/')
   put(`${history}/index.json`, JSON.stringify({ format: 'fanotes-history-v1', snapshots: [{ id: 'a1', ext: '.md' }] }))
   put(`${history}/a1.md`, s.historyText)
@@ -140,7 +172,7 @@ async function buildAll(context) {
   put('Kaputt.fanote', fs.readFileSync(path.join(fixtures, 'bad-crc.fanote')))
 
   area.config({
-    uiLanguage: 'de', theme: 'dark', syncDeviceName: `Laptop ${ORDER}`, defaultFolder: ORDER, customCss: `/* token ${s.cssToken} */`, lmStudioBaseUrl: `http://person:${s.baseUrlPassword}@localhost:1234/v1`, notKnown: 'never shown', experimentalFanoteFormat: true, penBindings: { tip: 'pen', key: 'eraser' },
+    uiLanguage: 'de', theme: 'dark', syncDeviceName: `Laptop ${ORDER}`, defaultFolder: ORDER, customCss: `/* token ${s.cssToken} */`, lmStudioBaseUrl: `http://person:${s.baseUrlPassword}@localhost:1234/v1`, notKnown: 'never shown', experimentalFanoteFormat: true, penBindings: { device: 'auto', profiles: {} },
     ...Object.fromEntries(['openAiApiKey', 'geminiApiKey', 'anthropicApiKey', 'grokApiKey', 'lmStudioApiToken', 'ollamaApiToken', 'openCodePassword', 'homeworkApiSecret', 'homeworkApiChannelId', 'profileOwnerId', 'grokBuildAccessToken', 'grokBuildRefreshToken'].map((key) => [key, s[key]])),
     shareRecent: JSON.stringify({ shares: [{ link: `https://fanotes.example/s/abc#k=${s.shareKey}`, ownerKey: s.shareOwner, title: ORDER, mode: 'live', createdAt: '2026-11-11T10:00:00Z' }] }),
   })
@@ -177,4 +209,4 @@ async function buildAll(context) {
   return area
 }
 
-module.exports = { DAY, HOSTILE, MIN, ORDER, SECRETS, archive, buildAll, core, famdText, fixtures, inkDoc, pdfBytes, sha, space, syncState, utf8, writeJournal }
+module.exports = { DAY, HOSTILE, MIN, ORDER, RUNS, SECRETS, archive, buildAll, core, famdText, fixtures, inkDoc, pdfBytes, sha, space, syncState, utf8, withManifest, writeJournal }

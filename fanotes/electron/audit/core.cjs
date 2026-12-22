@@ -12,8 +12,9 @@
 //   - Text that a person wrote stands only under a key `userContent`.
 //   - Everything passes the redactor of redact.cjs, with the secrets of the settings as exact values.
 
+const { relative, sep } = require('node:path')
 const { NOTE_ID, TEXT_ID, createPseudonyms, loadKey } = require('./pseudonyms.cjs')
-const { readText } = require('./readonly.cjs')
+const { readText, rootOf } = require('./readonly.cjs')
 const { createRedactor } = require('./redact.cjs')
 
 const MAX_RESULT_CHARS = 60_000
@@ -32,11 +33,15 @@ const ERRORS = {
   'not-found': ['Not found.', undefined],
   refused: ['Refused.', undefined],
   'bad-request': ['The request is not valid.', 'See: help <tool>'],
+  cancelled: ['The call was cancelled.', undefined],
+  stopped: ['The call was ended.', undefined],
   failed: ['The tool failed.', undefined],
 }
 class AuditError extends Error {
   constructor(code, message, next) { super(message ?? ERRORS[code][0]); this.code = code; this.next = next ?? ERRORS[code][1] }
 }
+/** Whatever says no: an answer names one of the reasons above. */
+const reasonOf = (code) => (typeof code === 'string' && Object.hasOwn(ERRORS, code) ? code : 'audit-off')
 const failure = (code, message, next) => ({ ok: false, error: { code, message: message ?? ERRORS[code][0], ...(next ?? ERRORS[code][1] ? { do: next ?? ERRORS[code][1] } : {}) } })
 /** Only the messages written for it go out: what a system call throws can hold a path. */
 const failureOf = (error) => (error instanceof AuditError ? failure(error.code, error.message, error.next) : failure('failed', typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,30}$/u.test(error.code) ? `The tool failed (${error.code}).` : undefined))
@@ -89,23 +94,19 @@ const schemaOf = (tool) => ({
  * one pseudonym in every answer. Without the key of the journal the pseudonyms hold for this process only.
  */
 function createNames(userData, canonical = () => undefined) {
-  const key = loadKey(userData, { read: (file) => readText(file, 4096) })
+  const key = loadKey(userData, { read: (file) => readText(rootOf(userData).at(relative(userData, file).split(sep).join('/')), 4096) })
   const pseudonyms = createPseudonyms(key ?? createNames.key)
   const known = new Map()
-  const path = (value) => {
-    const id = pseudonyms.note(value)
-    const same = canonical(id)
-    if (same !== undefined && same !== value) return path(same)
-    known.set(id, value)
-    return id
-  }
+  const old = (value) => { const id = pseudonyms.note(value); known.set(id, value); return id }
+  // One step: a list of old names that leads in a circle must not lead this in one.
+  const path = (value) => old(canonical(pseudonyms.note(value)) ?? value)
   return {
     lasting: Boolean(key), pseudonyms, path,
     /** A name a note had: it stays its own, while a tool that gets this pseudonym still finds the note of today. */
-    old: (value) => { const id = pseudonyms.note(value); known.set(id, value); return id },
+    old,
     other: (value) => { const id = pseudonyms.text(value); known.set(id, value); return id },
     /** An id from the journal, in the spelling of the other tools. */
-    id: (value) => { const same = NOTE_ID.test(value) ? canonical(value) : undefined; return same === undefined ? value : path(same) },
+    id: (value) => { const same = NOTE_ID.test(value) ? canonical(value) : undefined; return same === undefined ? value : old(same) },
     listFor: (text) => {
       const list = {}
       for (const [id] of text.matchAll(AN_ID)) if (known.has(id)) list[id] = known.get(id)
@@ -149,4 +150,4 @@ function envelope({ tool, result, args, names, redactor, now }) {
 
 const createCleaner = (secrets, pseudonyms) => createRedactor({ secrets: () => secrets, pseudonyms })
 
-module.exports = { AuditError, ERRORS, MAX_RESULT_CHARS, NOTE_ID, NOTICE, TEXT_ID, checkArgs, createCleaner, createNames, envelope, failure, failureOf, schemaOf }
+module.exports = { AuditError, ERRORS, MAX_RESULT_CHARS, NOTE_ID, NOTICE, TEXT_ID, checkArgs, createCleaner, createNames, envelope, failure, failureOf, reasonOf, schemaOf }

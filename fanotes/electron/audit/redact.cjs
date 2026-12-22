@@ -82,7 +82,7 @@ const base64url = (value) => value.replace(/\+/gu, '-').replace(/\//gu, '_').rep
 const spellingsOf = (secret) => {
   const bytes = Buffer.from(secret, 'utf8')
   // Keys and tokens look the same in JSON and in an address; only what a person typed has more spellings.
-  const spellings = new Set(/^[\w.~-]+$/u.test(secret) ? [secret] : [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), encodeURI(secret), secret.normalize('NFC'), secret.normalize('NFD')])
+  const spellings = new Set(/^[\w.~-]+$/u.test(secret) ? [secret] : [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), encodeURIComponent(encodeURIComponent(secret)), encodeURI(secret), secret.normalize('NFC'), secret.normalize('NFD')])
   if (bytes.length >= 6) {
     spellings.add(bytes.toString('hex'))
     for (const shift of [0, 1, 2]) {

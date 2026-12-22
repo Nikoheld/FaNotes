@@ -11,7 +11,7 @@ const path = require('node:path')
 const { test } = require('node:test')
 const { DAY, archive, buildAll, famdText, inkDoc, pdfBytes, space, syncState, writeJournal } = require('../../scripts/lib/audit-fixture.cjs')
 const { createReader } = require('./reader.cjs')
-const { readEnds, readText } = require('./readonly.cjs')
+const { readEnds, readText, rootOf } = require('./readonly.cjs')
 const { createRunner } = require('./runner.cjs')
 const { TOOLS } = require('./tools.cjs')
 const { linksIn } = require('./readers/vault.cjs')
@@ -57,6 +57,7 @@ for (const [label, times] of [['with the times of this system', false], ['also w
   test(`a file that changes while it is read is read again, and never given out as a mixture: ${label}`, { timeout: 10_000 }, (context) => {
     const area = space(context)
     const file = area.put('N.md', 'alt0'.repeat(1000))
+    const place = rootOf(area.vault).at('N.md')
     let changes = 1
     const [readSync, fstatSync] = [fs.readSync, fs.fstatSync]
     // A rewrite of the same length within one step of the clock, as on Windows.
@@ -69,14 +70,14 @@ for (const [label, times] of [['with the times of this system', false], ['also w
       fs.writeFileSync(file, `neu${changes % 10}`.repeat(1000))
       return got
     })
-    assert.equal(readText(file, 10_000), 'neu0'.repeat(1000))
+    assert.equal(readText(place, 10_000), 'neu0'.repeat(1000))
     changes = 1
-    assert.equal(readEnds(file, 4000, 0).head.toString(), 'neu0'.repeat(1000))
+    assert.equal(readEnds(place, 4000, 0).head.toString(), 'neu0'.repeat(1000))
     changes = 500
-    assert.throws(() => readText(file, 10_000), { code: 'changing' })
-    assert.throws(() => readEnds(file, 4000, 100), { code: 'changing' })
+    assert.throws(() => readText(place, 10_000), { code: 'changing' })
+    assert.throws(() => readEnds(place, 4000, 100), { code: 'changing' })
     changes = 0
-    assert.throws(() => readText(file, 100), { code: 'too-large' })
+    assert.throws(() => readText(place, 100), { code: 'too-large' })
   })
 }
 
@@ -104,21 +105,23 @@ test('while the app writes every tool answers and nothing is called damaged', { 
   syncState(area, notes)
   const writer = spawn(process.execPath, ['-e', `
     const { archive } = require(${JSON.stringify(require.resolve('../../scripts/lib/audit-fixture.cjs'))})
+    const { renameWithRetry } = require(${JSON.stringify(require.resolve('../fs-retry.cjs'))})
     const fs = require('node:fs'), path = require('node:path')
     const [vault, profile] = process.argv.slice(1)
-    const put = (file, bytes) => { const temporary = path.join(path.dirname(file), '.fanotes-' + process.pid + '.' + require('node:crypto').randomBytes(10).toString('hex') + '.tmp'); fs.writeFileSync(temporary, bytes); try { fs.renameSync(temporary, file) } catch (error) { try { fs.rmSync(temporary, { force: true }) } catch {} if (process.platform !== 'win32') throw error } }
+    // As the app does it, with the same patience on Windows. A failure ends the writer, and the test with it.
+    const put = async (file, bytes) => { const temporary = path.join(path.dirname(file), '.fanotes-' + process.pid + '.' + require('node:crypto').randomBytes(10).toString('hex') + '.tmp'); fs.writeFileSync(temporary, bytes); await renameWithRetry(temporary, file) }
     const state = path.join(profile, 'sync', fs.readdirSync(path.join(profile, 'sync'))[0])
     const text = fs.readFileSync(state)
     let round = 0, end = false
     process.on('message', () => { end = true })
     ;(async () => { while (!end) {
       round += 1
-      put(path.join(vault, 'N' + (round % 30) + '.fanote'), await archive({ text: '# Runde ' + round + '\\n' + 'x'.repeat(round % 5000) }))
-      put(state, text)
+      await put(path.join(vault, 'N' + (round % 30) + '.fanote'), await archive({ text: '# Runde ' + round + '\\n' + 'x'.repeat(round % 5000) }))
+      await put(state, text)
       // Windows does not delete or replace a file somebody has open.
       try { fs.writeFileSync(path.join(vault, 'Neu.md'), 'Runde ' + round); if (round % 7 === 0) fs.rmSync(path.join(vault, 'Neu.md'), { force: true }) } catch (error) { if (process.platform !== 'win32') throw error }
       await new Promise((done) => setImmediate(done))
-    } process.send(round); process.disconnect() })()
+    } process.send(round); process.disconnect() })().catch((error) => { console.error(error); process.exit(1) })
   `, area.vault, area.profile], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
   let trouble = ''
   writer.stderr.on('data', (part) => { trouble += part })
@@ -183,16 +186,18 @@ test('a vault with 5,000 notes: every tool answers, and a second call is quick',
   const short = createReader({ userData: area.profile })
   const whole = await short.run('vault_list', { limit: 1 }, { budgetMs: 25_000 })
   assert.equal(whole.complete, true)
-  let answer = await short.run('check_integrity', { folder: 'Fach 1' }, { budgetMs: 40 })
+  // The list of files may take more than one call as well.
+  const patient = async (...call) => { for (let round = 0; ; round += 1) { try { return await short.run(...call) } catch (error) { if (error.code !== 'timeout' || round > 400) throw error } } }
+  let answer = await patient('check_integrity', { folder: 'Fach 1' }, { budgetMs: 40 })
   assert.equal(answer.complete, false)
   const all = answer.data.notes
   let { checked } = answer.data
-  for (let round = 0; answer.next && round < 400; round += 1) { answer = await short.run('check_integrity', { folder: 'Fach 1', cursor: answer.next }, { budgetMs: 100 }); checked += answer.data.checked }
+  for (let round = 0; answer.next && round < 400; round += 1) { answer = await patient('check_integrity', { folder: 'Fach 1', cursor: answer.next }, { budgetMs: 100 }); checked += answer.data.checked }
   assert.deepEqual([checked, answer.complete], [all, true])
   assert.ok(all > MANY / 13)
   // Also when the time was over before the first note.
   const none = await short.run('check_integrity', { folder: 'Fach 2' }, { budgetMs: 0 }).catch((error) => error)
-  assert.ok(none.code === 'not-found' || none.complete === false)
+  assert.ok(none.code === 'timeout' || none.complete === false)
   await short.run('vault_list', { limit: 1 }, { budgetMs: 25_000 })
   const search = await short.run('vault_search', { query: `Absatz ${MANY - 1} mit`, names: true }, { budgetMs: 0 })
   assert.deepEqual([search.complete, search.data.matches.length, Boolean(search.next)], [false, 0, true])

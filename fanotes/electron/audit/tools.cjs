@@ -3,23 +3,27 @@
 // What an agent can ask. One entry per tool: the command line, MCP and the help are made from this table. `run` gets
 // `{ args, names, late, … }` (see reader.cjs) and returns `{ data, … }` for core.cjs `envelope`. Tools only read; one that
 // would change a file, a setting or the vault does not belong here.
+//
+// Whatever a file says stands outside `userContent` only as one of the app's own words (own-words.cjs), a number, a time,
+// a version, a checksum or a pseudonym. Everything else is somebody's text, also in the journal.
 
 const { createHash } = require('node:crypto')
-const { describeSettings } = require('./settings-classes.cjs')
-const { AuditError, NOTE_ID } = require('./core.cjs')
+const { describeSettings, settingClass } = require('./settings-classes.cjs')
+const { AuditError, NOTE_ID, TEXT_ID } = require('./core.cjs')
 const { DAY, GROUPS, KINDS, between, performanceOf, series, seriesList } = require('./figures.cjs')
 const { LEVELS } = require('./readers/journal.cjs')
 const { AREAS } = require('./journal.cjs')
-const { PLAIN_WORD } = require('./redact.cjs')
+const { isOwn, own, version } = require('./own-words.cjs')
 const { CHECKS, integrityOf, kindOf, logicalOf, runCheck } = require('./vault-audit.cjs')
-const { abs } = require('../fanote-import.cjs')
 const { PLACEHOLDER_PREVIEW_SOURCE } = require('../fanote-store.cjs')
-const { readJson, sizeOf, statOf } = require('./readonly.cjs')
-const { time, version, word } = require('./readers/profile.cjs')
+const { readJson, rootOf, sizeOf, statOf } = require('./readonly.cjs')
+const { time } = require('./readers/profile.cjs')
 const { sha256 } = require('./readers/vault.cjs')
 
 const iso = (at) => new Date(at).toISOString()
 const count = (list, of) => { const out = {}; for (const item of list) { const key = of(item) ?? 'unknown'; out[key] = (out[key] ?? 0) + 1 } return out }
+/** The redactor takes no more of one text (redact.cjs MAX_TEXT). */
+const SEARCHED = 1_000_000
 const RANK = { high: 0, medium: 1, low: 2, info: 3 }
 
 const NAMES = { type: 'boolean', about: 'Also give the names behind the pseudonyms (under userContent.names).' }
@@ -29,6 +33,9 @@ const SINCE = (def) => ({ type: 'string', max: 40, ...(def ? { default: def } : 
 const UNTIL = { type: 'string', max: 40, about: 'Until when: as since.' }
 const NOTE = (required) => ({ type: 'string', required, about: 'A note: its pseudonym n-… from another answer, or its path in the vault.' })
 const FOLDER = { type: 'string', about: 'Only this folder of the vault (path or pseudonym x-…), with everything below.' }
+
+/** The code an error text of the app begins with. */
+const errorWord = (text) => { const code = /^[A-Za-z][A-Za-z0-9_-]{2,40}(?=:|$)/u.exec(text)?.[0]; return isOwn(code) ? code : 'see-text' }
 
 /** Offset paging for lists that are built anew with every call. */
 const page = (all, { cursor, limit }, rows, rest = {}) => {
@@ -40,12 +47,33 @@ const page = (all, { cursor, limit }, rows, rest = {}) => {
 
 // ---------------------------------------------------------------- journal
 
-/** `key` is the name of a setting there; under that word the redactor would blank it. */
-const detailsOf = (names, details) => Object.fromEntries(Object.entries(details).slice(0, 20).map(([key, value]) => [key === 'key' ? 'setting' : key, typeof value === 'string' ? names.id(value) : value]))
-const rowOf = (names, item) => ({
-  at: iso(item.t), start: item.s, level: item.l, area: item.a, event: item.e, ...(item.n ? { note: names.id(item.n) } : {}),
-  ...(item.ms !== undefined ? { ms: item.ms } : {}), ...(item.b !== undefined ? { bytes: item.b } : {}), ...(item.c ? { code: item.c } : {}), ...(item.d ? { details: detailsOf(names, item.d) } : {}),
-})
+const TIME = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z?)?$/u
+/** Whether a value may stand outside `userContent`. */
+const isPlain = (value) => {
+  if (typeof value === 'string') return value === '' || isOwn(value) || NOTE_ID.test(value) || TEXT_ID.test(value) || /^#?[0-9a-f]{3,64}$/iu.test(value) || TIME.test(value) || version(value) !== null
+  return value && typeof value === 'object' ? Object.entries(value).every(([key, item]) => (Array.isArray(value) || isOwn(key)) && isPlain(item)) : true
+}
+/** `n1`, `p2`, `c1`: the parts put into a sentence. */
+const PART = /^[a-z]\d{1,2}$/u
+/** What an entry of the journal says, in two parts: the words of the app, and the rest under `userContent`. */
+const said = (names, item) => {
+  const details = {}
+  const content = {}
+  for (const [key, value] of Object.entries(item.d ?? {}).slice(0, 20)) {
+    // `key` is the name of a setting there; under that word the redactor would blank it.
+    const name = key === 'key' ? 'setting' : key
+    const shown = typeof value === 'string' ? names.id(value) : value
+    if ((isOwn(key) || PART.test(key)) && isPlain(shown)) details[name] = shown
+    else content[name] = shown
+  }
+  if (!isOwn(item.e)) content.event = item.e
+  if (item.c && !isOwn(item.c)) content.code = item.c
+  return { event: own(item.e), ...(item.c ? { code: own(item.c) } : {}), ...(Object.keys(details).length ? { details } : {}), ...(Object.keys(content).length ? { userContent: content } : {}) }
+}
+const rowOf = (names, item) => {
+  const { event, ...rest } = said(names, item)
+  return { at: iso(item.t), start: item.s, level: item.l, area: item.a, event, ...(item.n ? { note: names.id(item.n) } : {}), ...(item.ms !== undefined ? { ms: item.ms } : {}), ...(item.b !== undefined ? { bytes: item.b } : {}), ...rest }
+}
 const about = (names, item, id) => [item.n, ...Object.values(item.d ?? {})].some((value) => typeof value === 'string' && NOTE_ID.test(value) && names.id(value) === id)
 const FILTERS = {
   level: { type: 'enum', values: LEVELS, about: 'This level and worse.' },
@@ -83,14 +111,14 @@ const errorGroups = (ctx, events) => {
     if (item.l === 'info' || item.a === 'audit') continue
     const id = item.d?.hash ? `${item.a}.${item.e}.${item.d.hash}` : [item.a, item.e, item.c, item.d?.call ?? item.d?.during ?? item.d?.msg ?? item.d?.reason].filter(Boolean).join('.')
     let group = groups.get(id)
-    if (!group) groups.set(id, group = { level: item.l, area: item.a, event: item.e, count: 0, first: iso(item.t), last: '', versions: new Set(), notes: new Set(), item })
+    if (!group) groups.set(id, group = { level: item.l, area: item.a, event: own(item.e), count: 0, first: iso(item.t), last: '', versions: new Set(), notes: new Set(), item })
     group.count += 1
     group.last = iso(item.t)
     group.item = item
     if (versions.get(item.s)) group.versions.add(versions.get(item.s))
     if (item.n && group.notes.size < 5) group.notes.add(ctx.names.id(item.n))
   }
-  return [...groups.values()].map(({ item, versions: seen, notes, ...group }) => ({ ...group, versions: [...seen], ...(notes.size ? { notes: [...notes] } : {}), ...(item.c ? { code: item.c } : {}), ...(item.d ? { details: detailsOf(ctx.names, item.d) } : {}) }))
+  return [...groups.values()].map(({ item, versions: seen, notes, ...group }) => ({ ...group, versions: [...seen], ...(notes.size ? { notes: [...notes] } : {}), ...said(ctx.names, item) }))
     .sort((left, right) => LEVELS.indexOf(left.level) - LEVELS.indexOf(right.level) || right.count - left.count || (left.last < right.last ? 1 : -1))
 }
 const journalState = (journal) => ({ on: journal.on, from: journal.events.length ? iso(journal.events[0].t) : null, to: journal.events.length ? iso(journal.events.at(-1).t) : null, figuresFrom: journal.figures.length ? iso(journal.figures[0].at) : null, lines: journal.events.length, bytes: journal.bytes, ...(journal.broken ? { cutLines: journal.broken } : {}), ...(journal.unreadable ? { unreadableFiles: journal.unreadable } : {}) })
@@ -105,7 +133,8 @@ const lostLines = (events) => {
 
 // ---------------------------------------------------------------- sync
 
-const NOTE_STATES = ['synced', 'changed', 'new', 'gone', 'pending-delete', 'held', 'conflict', 'uploading']
+/** `not-seen`: in a folder nobody can look into now. */
+const NOTE_STATES = ['synced', 'changed', 'new', 'gone', 'not-seen', 'pending-delete', 'held', 'conflict', 'uploading']
 /** File by file: what is on the disk against what the sync knew at its last round. */
 const syncRows = (ctx, picture) => {
   const { sync } = picture
@@ -124,7 +153,7 @@ const syncRows = (ctx, picture) => {
     const state = uploads.has(file.path) ? 'uploading' : conflicts.has(file.path) ? 'conflict' : !known ? 'new' : held.has(known.id) ? 'held' : known.size !== file.size || Math.abs((known.mtimeMs ?? 0) - file.mtimeMs) > 1 ? 'changed' : 'synced'
     rows.push({ file: file.path, state, bytes: file.size, modified: iso(file.mtimeMs), ...(known ? { revision: known.revision } : {}) })
   }
-  for (const [name, known] of base) if (!here.has(name)) rows.push({ file: name, state: deleted.has(name) ? 'pending-delete' : 'gone', revision: known.revision })
+  for (const [name, known] of base) if (!here.has(name)) rows.push({ file: name, state: deleted.has(name) ? 'pending-delete' : picture.unseenUnder([name]) ? 'not-seen' : 'gone', revision: known.revision })
   return rows
 }
 const needSync = (picture) => {
@@ -152,6 +181,7 @@ const syncSummary = (ctx, picture) => {
 const PATHS = ['note', 'file', 'beside', 'of', 'target', 'to']
 const OLD = ['was', 'alias']
 const STANDARD = new Set(['note.md', 'note.famd', 'document.pdf', 'side-pages.famd', 'preview.pdf', 'story.json', 'manifest.json', 'mimetype'])
+const ownOrName = (names, value) => (typeof value !== 'string' || !value ? null : isOwn(value) ? value : names.other(value))
 const entryName = (names, entry) => (STANDARD.has(entry) ? entry : names.other(entry))
 const findingOf = (names, item) => {
   const out = { ...item }
@@ -163,9 +193,11 @@ const findingOf = (names, item) => {
   if (out.entry) out.entry = entryName(names, out.entry)
   return out
 }
+/** `not-read`: the time of the call was over before this archive. */
+const kindWord = (picture, note) => kindOf(picture, note) ?? (note.form === 'archive' && picture.contents.head(note.file).error === 'no-time' ? 'not-read' : 'unknown')
 const inFolder = (folder) => (folder === null ? () => true : (at) => at.startsWith(`${folder}/`))
 const touches = (item, inside) => [...PATHS.map((key) => item[key]), ...OLD.map((key) => item[key]), ...(item.notes ?? []), ...(item.files ?? []), item.folder].some((at) => typeof at === 'string' && inside(at))
-const noteRow = (ctx, picture, note) => ({ note: ctx.names.path(note.path), kind: kindOf(picture, note) ?? 'unknown', form: note.form, bytes: note.size, modified: iso(note.mtimeMs), ...(note.companion ? { handwritingBeside: true } : {}), ...(note.shared ? { shared: true } : {}) })
+const noteRow = (ctx, picture, note) => ({ note: ctx.names.path(note.path), kind: kindWord(picture, note), form: note.form, bytes: note.size, modified: iso(note.mtimeMs), ...(note.companion ? { handwritingBeside: true } : {}), ...(note.shared ? { shared: true } : {}) })
 
 /** Runs checks one after the other while there is time; the rest is named. */
 async function runChecks(ctx, picture, ids, folder = null) {
@@ -182,6 +214,9 @@ async function runChecks(ctx, picture, ids, folder = null) {
   }
   return { done, missed }
 }
+const whole = (picture) => !picture.truncated && !picture.late()
+/** Why an answer is not complete, and what helps. */
+const cutShort = (picture) => (picture.truncated === 'files' ? { hint: 'The vault has more files than the audit looks at. Ask for a folder.' } : whole(picture) ? {} : { hint: 'The time was not enough. What was read is kept: the same call again goes further.' })
 const checkRow = ({ check, found, complete }) => ({ check, severity: found[0]?.severity ?? 'ok', count: found.length, codes: count(found, (item) => item.code), ...(complete ? {} : { complete: false }) })
 
 const integrity = async (ctx, notes, onProblem) => {
@@ -197,7 +232,7 @@ const integrity = async (ctx, notes, onProblem) => {
     if (gone) continue
     if (moving) { busy += 1; continue }
     checked += 1
-    bytes += note.size
+    bytes += note.extension === '.pdf' ? Math.min(note.size, 3072) : note.size
     // One archive can have thousands of broken entries: the first ones say it, and an answer always holds a whole note.
     for (const item of problems.slice(0, 20)) onProblem({ severity: 'high', note: note.path, ...item }, note)
     if (problems.length > 20) onProblem({ severity: 'high', note: note.path, code: 'more-problems', count: problems.length - 20 }, note)
@@ -207,9 +242,9 @@ const integrity = async (ctx, notes, onProblem) => {
 
 const historyOf = (picture, note) => {
   for (const at of new Set([note.path, logicalOf(picture, note)])) {
-    const folder = abs(picture.root, `.fanotes/history/${createHash('sha1').update(at).digest('hex')}`)
-    const { value } = readJson(`${folder}/index.json`, 8 * 1024 * 1024)
-    if (value?.format === 'fanotes-history-v1' && Array.isArray(value.snapshots)) return { points: value.snapshots.length, ...sizeOf(folder), newest: iso(statOf(`${folder}/index.json`)?.mtimeMs ?? 0) }
+    const folder = rootOf(picture.root).at(`.fanotes/history/${createHash('sha1').update(at).digest('hex')}`)
+    const { value } = readJson(folder.at('index.json'), 8 * 1024 * 1024)
+    if (value?.format === 'fanotes-history-v1' && Array.isArray(value.snapshots)) return { points: value.snapshots.length, ...sizeOf(folder, picture.late), newest: iso(statOf(folder.at('index.json'))?.mtimeMs ?? 0) }
   }
   return { points: 0 }
 }
@@ -219,7 +254,7 @@ const recognised = (picture, note) => {
   const pages = new Map()
   const name = `${sha256(logicalOf(picture, note)).slice(0, 32)}.json`
   for (const folder of ['page-text', 'pdf-ocr']) {
-    const { value } = readJson(abs(picture.root, `.fanotes/${folder}/${name}`), 8 * 1024 * 1024)
+    const { value } = readJson(rootOf(picture.root).at(`.fanotes/${folder}/${name}`), 8 * 1024 * 1024)
     for (const item of Array.isArray(value?.pages) ? value.pages : []) if (Number.isSafeInteger(item?.page) && typeof item.text === 'string' && !pages.has(item.page)) pages.set(item.page, item.text)
   }
   return [...pages].sort((left, right) => left[0] - right[0]).map(([number, text]) => `[${number}]\n${text}`).join('\n\n')
@@ -286,8 +321,8 @@ const TOOLS = [
       }
       if (wanted('errors')) {
         const groups = errorGroups(ctx, journal.events.filter((item) => item.t >= from && item.t <= to))
-        report('errors', groups.slice(0, 15).map(({ details, versions, ...group }) => ({
-          severity: group.area === 'disk' || ['gone', 'exception'].includes(group.event) ? 'high' : group.level === 'error' ? 'medium' : 'low', id: `${group.area}-${group.event}`, count: group.count, last: group.last, evidence: [{ ...(group.code ? { code: group.code } : {}), ...(group.notes ? { note: group.notes[0] } : {}), ...details, versions }],
+        report('errors', groups.slice(0, 15).map(({ details, userContent, versions, ...group }) => ({
+          severity: group.area === 'disk' || ['gone', 'exception'].includes(group.event) ? 'high' : group.level === 'error' ? 'medium' : 'low', id: `${group.area}-${group.event}`, count: group.count, last: group.last, evidence: [{ ...(group.code ? { code: group.code } : {}), ...(group.notes ? { note: group.notes[0] } : {}), ...details, versions, ...(userContent ? { userContent } : {}) }],
           next: { tool: 'errors', args: { since: args.since } },
         })))
       }
@@ -295,7 +330,7 @@ const TOOLS = [
         const slow = ['start', 'open', 'save', 'input'].flatMap((kind) => performanceOf(journal.figures, kind, from, to).filter((row) => row.count >= 5 && row.p95Ms >= (kind === 'start' ? 5000 : 500) && (!row.before || row.p95Ms > row.before.p95Ms)).slice(0, 3)
           .map((row) => ({ severity: row.before?.count >= 5 && row.p95Ms >= 2 * row.before.p95Ms ? 'medium' : 'low', id: `${kind}-slow`, evidence: [row], next: { tool: 'performance', args: { kind } } })))
         const freezes = journal.events.filter((item) => item.e === 'freeze' && item.t >= from && item.t <= to)
-        report('performance', [...slow, ...(freezes.length ? [{ severity: freezes.some((item) => item.ms >= 5000) || freezes.length > 20 ? 'medium' : 'low', id: 'freezes', count: freezes.length, evidence: [{ longestMs: Math.max(...freezes.map((item) => item.ms ?? 0)), during: count(freezes, (item) => item.d?.during) }], next: { tool: 'performance', args: { kind: 'freeze' } } }] : [])])
+        report('performance', [...slow, ...(freezes.length ? [{ severity: freezes.some((item) => item.ms >= 5000) || freezes.length > 20 ? 'medium' : 'low', id: 'freezes', count: freezes.length, evidence: [{ longestMs: Math.max(...freezes.map((item) => item.ms ?? 0)), during: count(freezes, (item) => own(item.d?.during)) }], next: { tool: 'performance', args: { kind: 'freeze' } } }] : [])])
       }
       if (wanted('updates')) {
         const updates = ctx.updates()
@@ -339,7 +374,7 @@ const TOOLS = [
         }
       }
       findings.sort((left, right) => RANK[left.severity] - RANK[right.severity])
-      return { complete: !notChecked.some((item) => item.why === 'no-time') && !picture?.truncated, rows: 'findings', data: { range: { from: iso(from), to: iso(to), journal: journalState(journal) }, app: ctx.starts().at(-1)?.version ?? null, worst: count(findings, (item) => item.severity), findings, ok: fine, notChecked } }
+      return { complete: !notChecked.some((item) => item.why === 'no-time') && (!picture || whole(picture)), rows: 'findings', data: { range: { from: iso(from), to: iso(to), journal: journalState(journal) }, app: ctx.starts().at(-1)?.version ?? null, worst: count(findings, (item) => item.severity), findings, ok: fine, notChecked } }
     },
   },
   {
@@ -375,7 +410,7 @@ const TOOLS = [
           const key = args.group === 'start' ? item.s : new Date(item.t).toLocaleDateString('sv')
           if (!groups.has(key)) groups.set(key, { [args.group]: key, from: iso(item.t), to: '', events: {}, errors: 0 })
           const group = groups.get(key)
-          const event = item.other ? `${item.other.area}.${item.other.event}` : `${item.a}.${item.e}`
+          const event = item.other ? `${item.other.area}.${item.other.event}` : `${item.a}.${own(item.e)}`
           group.to = iso(item.t)
           group.events[event] = (group.events[event] ?? 0) + 1
           if (item.l === 'error') group.errors += 1
@@ -430,15 +465,16 @@ const TOOLS = [
       const notes = [...picture.notes.values()]
       const folders = new Map()
       for (const note of notes) { const at = note.path.includes('/') ? note.path.split('/')[0] : ''; const row = folders.get(at) ?? { notes: 0, bytes: 0 }; row.notes += 1; row.bytes += note.size; folders.set(at, row) }
-      const inner = (name) => sizeOf(abs(picture.root, `.fanotes/${name}`))
+      const inner = (name) => sizeOf(rootOf(picture.root).at(`.fanotes/${name}`), picture.late)
       const ages = [['last7Days', 7], ['last30Days', 30], ['last365Days', 365]].map(([name, days]) => [name, notes.filter((note) => ctx.now - note.mtimeMs < days * DAY).length])
-      return { complete: !picture.truncated, data: {
-        notes: notes.length, files: picture.files.size, folders: picture.folders, bytes: [...picture.files.values()].reduce((sum, file) => sum + file.size, 0), kinds: count(notes, (note) => kindOf(picture, note)), forms: count(notes, (note) => note.form), shared: notes.filter((note) => note.shared).length, changed: Object.fromEntries(ages),
+      const answer = {
+        notes: notes.length, files: picture.files.size, folders: picture.folders, bytes: [...picture.files.values()].reduce((sum, file) => sum + file.size, 0), kinds: count(notes, (note) => kindWord(picture, note)), forms: count(notes, (note) => note.form), shared: notes.filter((note) => note.shared).length, changed: Object.fromEntries(ages),
         topFolders: [...folders].sort((left, right) => right[1].notes - left[1].notes).slice(0, 40).map(([at, row]) => ({ folder: at ? ctx.names.other(at) : '/', ...row })),
         largest: [...notes].sort((left, right) => right.size - left.size).slice(0, 10).map((note) => noteRow(ctx, picture, note)), newest: [...notes].sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, 10).map((note) => noteRow(ctx, picture, note)),
         internal: Object.fromEntries(['history', 'legacy-backup', 'worksheets', 'assets', 'pdf-side', 'trash', 'page-text', 'pdf-ocr'].map((name) => [name, inner(name)])),
-        linkedFolders: picture.linked.length, offlineFolders: picture.offline.length, symbolicLinksSkipped: picture.links, unreadableFolders: picture.unreadable.length,
-      } }
+        linkedFolders: picture.linked.length, offlineFolders: picture.offline.length, symbolicLinksSkipped: picture.links, unreadableFolders: picture.unreadable.length, ...(picture.tooDeep.length ? { foldersTooDeep: picture.tooDeep.length } : {}),
+      }
+      return { complete: whole(picture), data: { ...answer, ...cutShort(picture) } }
     },
   },
   {
@@ -453,7 +489,7 @@ const TOOLS = [
       const order = ['names', 'heads', 'texts']
       const { done, missed } = await runChecks(ctx, picture, [...ids].sort((left, right) => order.indexOf(CHECKS[left].needs) - order.indexOf(CHECKS[right].needs)), args.folder === undefined ? null : ctx.folderOf(picture, args.folder))
       const complete = !missed.some((item) => item.why === 'no-time') && done.every((item) => item.complete)
-      const rest = { checked: { notes: picture.notes.size, files: picture.files.size }, checks: done.map(checkRow), ...(missed.length || ids.includes('damaged') ? { notChecked: [...missed, ...(ids.includes('damaged') ? [{ check: 'damaged', why: 'only-first-bytes', next: { tool: 'check_integrity' } }] : [])] } : {}), ...(complete ? {} : { hint: 'The time was not enough. What was read is kept: the same call again goes further.' }) }
+      const rest = { checked: { notes: picture.notes.size, files: picture.files.size }, checks: done.map(checkRow), ...(missed.length || ids.includes('damaged') ? { notChecked: [...missed, ...(ids.includes('damaged') ? [{ check: 'damaged', why: 'only-first-bytes', next: { tool: 'check_integrity' } }] : [])] } : {}), ...cutShort(picture) }
       if (done.length === 1) return { complete, ...page(done[0].found.map((item) => ({ check: done[0].check, ...findingOf(ctx.names, item) })), args, 'findings', rest) }
       const findings = done.flatMap(({ check, found }) => found.slice(0, args.limit).map((item) => ({ check, ...findingOf(ctx.names, item) }))).sort((left, right) => RANK[left.severity] - RANK[right.severity])
       const more = done.filter((item) => item.found.length > args.limit).map((item) => ({ tool: 'vault_audit', args: { checks: [item.check], cursor: `o${args.limit}` } }))
@@ -461,7 +497,7 @@ const TOOLS = [
     },
   },
   {
-    name: 'check_integrity', slow: true, about: 'Reads notes completely: structure, checksums of every entry, the hashes an archive lists, its content hash, the end of its PDF. Goes on with cursor when the time is over.',
+    name: 'check_integrity', slow: true, about: 'Reads notes completely: structure, checksums of every entry, the hashes an archive lists, its content hash, the end of its PDF (pdf-more-after-end: it opens, and the importer leaves it as it is). Of a PDF in the old format the beginning and the end. Goes on with cursor when the time is over.',
     params: { folder: FOLDER, note: NOTE(false), cursor: CURSOR, limit: LIMIT(200), names: NAMES },
     async run(ctx) {
       const { args, names } = ctx
@@ -478,7 +514,7 @@ const TOOLS = [
       // Cut inside a note, the next answer starts with that note again.
       const cursors = owners.map((id, index) => (owners[index + 1] === id ? owners.slice(0, index).findLast((other) => other !== id) ?? null : id))
       const more = !result.done || full
-      return { complete: !more && !picture.truncated, rows: 'problems', cursors, next: more && result.last ? names.path(result.last.path) : null, data: { notes: all.length, before: from, checked: result.checked, bytes: result.bytes, ...(result.busy ? { changedMeanwhile: result.busy } : {}), codes: count(problems, (item) => item.code), problems } }
+      return { complete: !more && !picture.truncated, rows: 'problems', cursors, next: more && result.last ? names.path(result.last.path) : null, data: { notes: all.length, before: from, checked: result.checked, bytes: result.bytes, ...(result.busy ? { changingOrInUse: result.busy } : {}), codes: count(problems, (item) => item.code), problems } }
     },
   },
   {
@@ -490,10 +526,10 @@ const TOOLS = [
       const inside = inFolder(args.folder === undefined ? null : ctx.folderOf(picture, args.folder))
       const from = args.changedSince === undefined ? -Infinity : ctx.timeOf(args.changedSince)
       const sorted = { newest: (a, b) => b.mtimeMs - a.mtimeMs, oldest: (a, b) => a.mtimeMs - b.mtimeMs, largest: (a, b) => b.size - a.size, path: (a, b) => (a.path < b.path ? -1 : 1) }[args.sort]
-      const all = [...picture.notes.values()].filter((note) => inside(note.path) && note.mtimeMs >= from && (!args.form || note.form === args.form) && (!args.kind || (kindOf(picture, note) ?? 'unknown') === args.kind)).sort((a, b) => sorted(a, b) || (a.path < b.path ? -1 : 1))
+      const all = [...picture.notes.values()].filter((note) => inside(note.path) && note.mtimeMs >= from && (!args.form || note.form === args.form) && (!args.kind || kindWord(picture, note) === args.kind)).sort((a, b) => sorted(a, b) || (a.path < b.path ? -1 : 1))
       const found = page(all, args, 'notes')
       found.data.notes = found.data.notes.map((note) => noteRow(ctx, picture, note))
-      return { complete: !picture.truncated, ...found }
+      return { complete: whole(picture), ...found }
     },
   },
   {
@@ -510,21 +546,26 @@ const TOOLS = [
       const matches = []
       const cursors = []
       let last = null
+      let cut = 0
+      let unread = 0
       for (const note of all.slice(from)) {
         if ((last && ctx.late()) || matches.length >= args.limit) break
         last = note
-        const { text = '', boxes = [] } = await picture.contents.words(note)
-        const whole = [note.path, text, ...boxes].join('\n').normalize('NFC')
-        if (!whole.toLowerCase().includes(query)) continue
+        const { text = '', boxes = [], error } = await picture.contents.words(note)
+        if (error) unread += 1
+        const content = [note.path, text, ...boxes].join('\n').normalize('NFC')
+        // Counted whether the words are there or not: what is cleaned ends there, and the answer must not say what is behind.
+        if (content.length > SEARCHED) cut += 1
+        if (!content.toLowerCase().includes(query)) continue
         // Looked for once more in what may go out: a secret is not found by asking for it.
-        const clean = redactor.text(whole)
+        const clean = redactor.text(content, SEARCHED)
         const at = clean.toLowerCase().indexOf(query)
         if (at < 0) continue
         matches.push({ note: names.path(note.path), userContent: { excerpt: clean.slice(Math.max(0, at - 100), at + query.length + 160) } })
         cursors.push(names.path(note.path))
       }
       const more = Boolean(last) && last !== all.at(-1)
-      return { complete: !more && !picture.truncated, rows: 'matches', cursors, next: more ? names.path(last.path) : null, data: { matches } }
+      return { complete: !more && !cut && !unread && !picture.truncated, rows: 'matches', cursors, next: more ? names.path(last.path) : null, data: { ...(cut ? { searchedToCharacter: SEARCHED, longerNotes: cut } : {}), ...(unread ? { notRead: unread } : {}), matches } }
     },
   },
   {
@@ -546,7 +587,7 @@ const TOOLS = [
       return { data: {
         ...noteRow(ctx, picture, note),
         ...(head ? { archive: head.error ? { error: head.error } : {
-          title: names.other(head.title ?? ''), created: time(head.created), modified: time(head.modified), writtenBy: { app: word(head.generator?.app), version: version(head.generator?.version), platform: word(head.generator?.platform) }, contentHash: head.contentHash, needsNewerApp: head.newer, preview: !head.entries['preview.pdf'] ? 'missing' : head.previewSource === PLACEHOLDER_PREVIEW_SOURCE ? 'stand-in' : head.previewSource === head.contentHash ? 'current' : 'old',
+          title: names.other(typeof head.title === 'string' ? head.title : ''), created: time(head.created), modified: time(head.modified), writtenBy: { app: ownOrName(names, head.generator?.app), version: version(head.generator?.version) ?? ownOrName(names, head.generator?.version), platform: ownOrName(names, head.generator?.platform) }, contentHash: head.contentHash, needsNewerApp: head.newer, preview: !head.entries['preview.pdf'] ? 'missing' : head.previewSource === PLACEHOLDER_PREVIEW_SOURCE ? 'stand-in' : head.previewSource === head.contentHash ? 'current' : 'old',
           entries: Object.entries(head.entries).slice(0, 100).map(([entry, item]) => ({ entry: entryName(names, entry), bytes: item.size, sha256: item.sha256 })),
         } } : { files: files.slice(0, 100).map((file) => ({ file: names.path(file.path), bytes: file.size, modified: iso(file.mtimeMs) })) }),
         text: facts.error ? { error: facts.error } : { characters: facts.length, links: facts.links.filter((item) => !item.image).length, pictures: facts.links.filter((item) => item.image).length, worksheets: facts.worksheets.length },
@@ -554,7 +595,7 @@ const TOOLS = [
         sync: !sync?.files ? null : base.length ? base.slice(0, 20).map(({ file, known }) => ({ file: names.path(file.path), revision: known.revision, sameAsLastSync: known.size === file.size && Math.abs((known.mtimeMs ?? 0) - file.mtimeMs) <= 1 })) : 'unknown-to-sync',
         events: { total: events.length, last: events.slice(-10).reverse().map((item) => rowOf(names, item)) },
         next: [{ tool: 'check_integrity', args: { note: id } }, { tool: 'timeline', args: { note: id, since: '30d' } }],
-      } }
+      }, complete: whole(picture) }
     },
   },
   {
@@ -578,10 +619,10 @@ const TOOLS = [
       let end = Math.min(clean.length, from + args.maxChars)
       // Quotes and line ends take more room in the answer than in the text.
       while (end > from + 1 && JSON.stringify(clean.slice(from, end)).length > 55_000) end = from + Math.floor((end - from) * 0.8)
-      return { complete: end >= clean.length, next: end < clean.length ? `o${end}` : null, data: { note: names.path(note.path), part: args.part, characters: clean.length, from, ...(raw.length > 1_000_000 ? { onlyTheFirst: 1_000_000 } : {}), userContent: { text: clean.slice(from, end) } } }
+      return { complete: end >= clean.length, next: end < clean.length ? `o${end}` : null, data: { note: names.path(note.path), part: args.part, characters: clean.length, from, ...(raw.length > SEARCHED ? { onlyTheFirst: SEARCHED } : {}), userContent: { text: clean.slice(from, end) } } }
     },
   },
-  { name: 'sync_status', slow: true, about: 'The sync of this vault as it stands in the files: account (pseudonym), last round, what waits.', params: {}, async run(ctx) { return { data: syncSummary(ctx, await ctx.picture()) } } },
+  { name: 'sync_status', slow: true, about: 'The sync of this vault as it stands in the files: account (pseudonym), last round, what waits.', params: {}, async run(ctx) { const picture = await ctx.picture(); return { data: syncSummary(ctx, picture), complete: whole(picture) } } },
   {
     name: 'sync_files', slow: true, about: 'File by file: what is on the disk against what the sync knew at its last round.',
     params: { state: { type: 'enum', values: NOTE_STATES, about: 'Only this state.' }, folder: FOLDER, limit: LIMIT(100), cursor: CURSOR, names: NAMES },
@@ -593,7 +634,7 @@ const TOOLS = [
       const rows = syncRows(ctx, picture).filter((row) => inside(row.file))
       const found = page(rows.filter((row) => (args.state ? row.state === args.state : row.state !== 'synced')), args, 'files', { states: count(rows, (row) => row.state) })
       found.data.files = found.data.files.map((row) => ({ ...row, file: names.path(row.file) }))
-      return { complete: !picture.truncated, ...found }
+      return { complete: whole(picture), ...found }
     },
   },
   {
@@ -603,20 +644,21 @@ const TOOLS = [
       const { found } = await runCheck('conflict-copies', picture)
       const size = (at) => picture.notes.get(at)?.size ?? null
       const recorded = (picture.sync?.conflicts ?? []).filter((item) => !picture.files.has(item.copyPath)).length
-      return page(found.sort((a, b) => ((a.at ?? '') < (b.at ?? '') ? 1 : -1)).map(({ severity, ...item }) => ({ ...findingOf(ctx.names, item), bytes: size(item.note), ...(item.of ? { bytesOfNote: size(item.of) } : {}) })), ctx.args, 'conflicts', { recordedButGone: recorded })
+      return { complete: whole(picture), ...page(found.sort((a, b) => ((a.at ?? '') < (b.at ?? '') ? 1 : -1)).map(({ severity, ...item }) => ({ ...findingOf(ctx.names, item), bytes: size(item.note), ...(item.of ? { bytesOfNote: size(item.of) } : {}) })), ctx.args, 'conflicts', { recordedButGone: recorded }) }
     },
   },
   {
     name: 'conversions', about: 'Conversions to .fanote, their undo, and imports of old files: runs, notes that are open or failed, backups, the list of old names.',
-    params: { state: { type: 'enum', values: ['open', 'failed', 'planned', 'written', 'verified', 'removed', 'reverted', 'superseded', 'excluded', 'other'], about: 'Only notes in this state; without it the open and failed ones.' }, run: { type: 'string', max: 64, pattern: /^[a-z0-9-]+$/u, hint: 'the id of a run', about: 'Only this run.' }, limit: LIMIT(100), cursor: CURSOR, names: NAMES },
+    params: { state: { type: 'enum', values: ['open', 'failed', 'planned', 'written', 'verified', 'removed', 'reverted', 'superseded', 'excluded', 'other'], about: 'Only notes in this state; without it the open and failed ones.' }, run: { type: 'string', max: 32, pattern: /^[0-9a-f]{32}$/u, hint: 'the id of a run', about: 'Only this run.' }, limit: LIMIT(100), cursor: CURSOR, names: NAMES },
     async run(ctx) {
       const { args, names, redactor } = ctx
       const { conversions: found } = await ctx.picture()
       const items = found.items.filter((item) => (!args.run || item.run === args.run) && (args.state === 'open' || !args.state ? item.open || (!args.state && item.state === 'failed') : item.state === args.state))
-      const rows = items.map((item) => ({ from: names.old(item.from), ...(item.to ? { to: names.path(item.to) } : {}), kind: item.kind, state: item.state, run: item.run, attempts: item.attempts, ...(item.error ? { error: /^[A-Z][A-Z0-9_]{2,30}(?=:|$)/u.exec(item.error)?.[0] ?? 'see-text', ...(args.names === true ? { userContent: { error: redactor.text(item.error) } } : {}) } : {}), ...(item.undoneAs ? { undoneAs: names.path(item.undoneAs) } : {}) }))
+      const rows = items.map((item) => ({ from: names.old(item.from), ...(item.to ? { to: names.path(item.to) } : {}), kind: item.kind, state: item.state, run: item.run, attempts: item.attempts, ...(item.error ? { error: errorWord(item.error), ...(args.names === true ? { userContent: { error: redactor.text(item.error, 400) } } : {}) } : {}), ...(item.undoneAs ? { undoneAs: names.path(item.undoneAs) } : {}) }))
       return page(rows, args, 'notes', {
-        ...(found.error ? { recordError: found.error } : {}), runs: found.runs.slice(-50), states: count(found.items, (item) => item.state),
-        backups: found.backups.slice(-100).map(({ imported, ...run }) => ({ ...run, ...(run.kind === 'import' ? { imported: imported.length, conflicts: imported.filter((item) => item.conflict).length, duplicates: imported.filter((item) => item.adopted).length } : {}) })), oldNames: { count: found.aliases.entries.length, ...(found.aliases.error ? { error: found.aliases.error } : {}) },
+        ...(found.error ? { recordError: found.error } : {}), runs: found.runs.slice(-50).map(({ touchedAt, ...run }) => run), states: count(found.items, (item) => item.state),
+        ...(found.otherBackups ? { otherFolders: found.otherBackups } : {}),
+        backups: found.backups.slice(-100).map(({ imported, touchedAt, ...run }) => ({ ...run, ...(run.kind === 'import' ? { imported: imported.length, conflicts: imported.filter((item) => item.conflict).length, duplicates: imported.filter((item) => item.adopted).length } : {}) })), oldNames: { count: found.aliases.entries.length, ...(found.aliases.error ? { error: found.aliases.error } : {}) },
       })
     },
   },
@@ -628,14 +670,12 @@ const TOOLS = [
       const changed = new Map(ctx.journal().events.filter((item) => item.a === 'settings' && item.e === 'changed' && typeof item.d?.key === 'string').map((item) => [item.d.key, iso(item.t)]))
       const { settings, unclassified } = describeSettings(ctx.config.settings, { redactor: ctx.redactor, names: ctx.args.names === true })
       const typed = {}
-      // The file can hold anything: outside userContent stands only what is made of single words, numbers and switches.
-      const wordsOnly = (value) => (typeof value === 'string' ? value === '' || PLAIN_WORD.test(value) || /^#[0-9a-f]{3,8}$/iu.test(value) : value && typeof value === 'object' ? Object.entries(value).every(([key, item]) => PLAIN_WORD.test(key) && wordsOnly(item)) : true)
       // A row and not a key per setting: below a key such as openAiApiKey the redactor blanks everything.
       const rows = Object.entries(settings).map(([setting, { value, ...item }]) => {
         const shown = value && typeof value === 'object' ? JSON.stringify(value) : value
-        const own = value !== undefined && (item.class === 'name' || !wordsOnly(value))
-        if (own) typed[setting] = shown
-        return { setting, ...item, ...(own || value === undefined ? {} : { value: shown }), ...(changed.has(setting) ? { lastChanged: changed.get(setting) } : {}) }
+        const typedIn = value !== undefined && (item.class === 'name' || !isPlain(value))
+        if (typedIn) typed[setting] = shown
+        return { setting, ...item, ...(typedIn || value === undefined ? {} : { value: shown }), ...(changed.has(setting) ? { lastChanged: changed.get(setting) } : {}) }
       })
       return { data: { unclassified, settings: rows, ...(Object.keys(typed).length ? { userContent: { values: Object.entries(typed).map(([setting, value]) => ({ setting, value })) } } : {}) } }
     },
@@ -644,7 +684,7 @@ const TOOLS = [
     name: 'environment', about: 'Computer, system, disks, add-ons, size of the parts of the profile.', params: { names: NAMES },
     async run(ctx) {
       const { addons, ...found } = ctx.environment()
-      const features = Object.fromEntries(Object.entries(ctx.config.settings).filter(([key, value]) => key.startsWith('experimental') && typeof value === 'boolean'))
+      const features = Object.fromEntries(Object.entries(ctx.config.settings).filter(([key, value]) => key.startsWith('experimental') && settingClass(key) === 'plain' && typeof value === 'boolean'))
       return { data: { app: ctx.starts().at(-1)?.version ?? null, ...found, addons: addons.map((name) => ctx.names.other(name)), experiments: features, notAvailable: [{ what: 'graphics, screens, pen', why: 'needs the running app' }] } }
     },
   },

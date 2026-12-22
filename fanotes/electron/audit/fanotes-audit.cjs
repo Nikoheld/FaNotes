@@ -10,13 +10,17 @@
 const os = require('node:os')
 const { SUPPORTED_VERSIONS, rpcError } = require('../local-mcp.cjs')
 const { defaultUserDataDir, runStdio } = require('../local-mcp-transport.cjs')
-const { NOTICE, failure, schemaOf } = require('./core.cjs')
+const { NOTICE, failure, reasonOf, schemaOf } = require('./core.cjs')
 const { createRunner } = require('./runner.cjs')
 const { TOOLS, toolOf } = require('./tools.cjs')
 
 const CLI_BUDGET_MS = 10 * 60_000
 const MCP_BUDGET_MS = 25_000
 const MAX_BATCH = 10
+/** How often the permission is asked for while a call waits or runs. */
+const WATCH_MS = 500
+/** Time for calls that still run when the agent is gone. */
+const LAST_MS = 2000
 
 /** `{ ok: true }`, or `{ code }` with one of the codes of core.cjs. */
 const locked = async () => ({ code: 'audit-off' })
@@ -27,20 +31,33 @@ const INSTRUCTIONS = [
   NOTICE,
 ].join(' ')
 
-const gated = (access, runner) => async (name, args) => {
-  let state = null
-  try { state = await access() } catch { /* not allowed */ }
-  if (state?.ok !== true) return failure(state?.code ?? 'audit-off')
-  return runner.call(name, args)
+/**
+ * No answer without a permission: asked for before the call, while it waits or runs, and once more before the answer goes
+ * out. Taken away, the call ends and what it found is dropped.
+ */
+const gated = (access, runner, watchMs = WATCH_MS) => async (name, args, signal) => {
+  const no = async () => { try { const state = await access(); return state?.ok === true ? null : reasonOf(state?.code) } catch { return 'audit-off' } }
+  const before = await no()
+  if (before) return failure(before)
+  const revoked = new AbortController()
+  const watch = setInterval(async () => { const code = await no(); if (code) revoked.abort(code) }, watchMs)
+  try {
+    const answer = await runner.call(name, args, { signal: signal ? AbortSignal.any([revoked.signal, signal]) : revoked.signal })
+    const after = await no()
+    return after ? failure(after) : answer
+  } finally { clearInterval(watch) }
 }
 
 // ---------------------------------------------------------------- MCP
 
+/** `end()` ends every call that waits or runs. */
 function createMcpServer({ call, version = '1.0.0' }) {
+  const calls = new Map()
   const result = (id, value) => ({ jsonrpc: '2.0', id, result: value })
   const one = async (message) => {
     if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') return rpcError(null, -32600, 'Invalid request.')
     const { id, method } = message
+    if (method === 'notifications/cancelled') { calls.get(message.params?.requestId)?.abort('cancelled'); return null }
     if (typeof method !== 'string' || id === undefined || id === null) return null
     if (typeof id !== 'string' && typeof id !== 'number') return rpcError(null, -32600, 'Invalid request id.')
     const params = message.params && typeof message.params === 'object' && !Array.isArray(message.params) ? message.params : {}
@@ -49,12 +66,19 @@ function createMcpServer({ call, version = '1.0.0' }) {
     if (method === 'tools/list') return result(id, { tools: TOOLS.map((tool) => ({ name: tool.name, description: tool.about, inputSchema: schemaOf(tool), annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } })) })
     if (method === 'tools/call') {
       if (!toolOf(params.name)) return rpcError(id, -32602, 'Unknown tool.')
-      const answer = await call(params.name, params.arguments)
+      if (calls.has(id)) return rpcError(id, -32600, 'This request id is in use.')
+      const control = new AbortController()
+      calls.set(id, control)
+      let answer
+      try { answer = await call(params.name, params.arguments, control.signal) } catch { return rpcError(id, -32603, 'Internal error.') } finally { calls.delete(id) }
+      // Who cancelled a request expects no answer to it.
+      if (control.signal.reason === 'cancelled') return null
       return result(id, { content: [{ type: 'text', text: JSON.stringify(answer) }], isError: !answer.ok })
     }
     return rpcError(id, -32601, 'Method not found.')
   }
   return {
+    end: () => { for (const control of [...calls.values()]) control.abort('stopped') },
     handle: async (payload) => {
       if (!Array.isArray(payload)) return one(payload)
       if (!payload.length || payload.length > MAX_BATCH) return rpcError(null, -32600, `Invalid batch (1 to ${MAX_BATCH} messages).`)
@@ -104,23 +128,43 @@ const readable = (value, depth = 0) => {
   }).join('\n')
 }
 
+/** The MCP server until the agent closes its side; then calls that still run get a moment, and the process can end. */
+async function serve({ call, input, output, lastMs }) {
+  const server = createMcpServer({ call })
+  let timer = null
+  let leave
+  const gone = new Promise((resolve) => { leave = resolve })
+  const end = () => { server.end(); setTimeout(leave, 200) }
+  const last = () => { timer ??= setTimeout(end, lastMs) }
+  input.once('end', last)
+  input.once('close', last)
+  input.once('error', last)
+  // Nobody reads the answers any more.
+  output.once('error', end)
+  await Promise.race([runStdio({ server, input, output }), gone])
+  clearTimeout(timer)
+  input.destroy?.()
+}
+
 /**
  * Resolves to the exit code: 0 an answer, 1 an error, 2 a wrong command line. `options.access` is the only way in, and
  * nothing outside this process can set it. `runner`: one to use again, which stays open.
  */
-async function runCli(argv, { access = locked, userData = defaultUserDataDir(), input = process.stdin, output = process.stdout, budgetMs, runner: given } = {}) {
+async function runCli(argv, { access = locked, userData = defaultUserDataDir(), input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS } = {}) {
   const [command = 'help', ...rest] = argv
+  // Whoever reads may be gone (`fanotes-audit help | head -1`): no reason to fail.
+  output.on?.('error', () => {})
   const print = (text) => new Promise((resolve) => { output.write(`${text}\n`, () => resolve()) })
   if (['help', '--help', '-h'].includes(command)) { await print(helpText(rest[0])); return 0 }
   if (command === 'status') {
     const state = await Promise.resolve().then(access).catch(() => null)
-    await print(JSON.stringify(state?.ok === true ? { ok: true, on: true } : { ok: true, on: false, code: state?.code ?? 'audit-off' }))
+    await print(JSON.stringify(state?.ok === true ? { ok: true, on: true } : { ok: true, on: false, code: reasonOf(state?.code) }))
     return 0
   }
   const runner = given ?? createRunner({ userData, budgetMs: budgetMs ?? (command === 'mcp' ? MCP_BUDGET_MS : CLI_BUDGET_MS) })
-  const call = gated(access, runner)
+  const call = gated(access, runner, watchMs)
   try {
-    if (command === 'mcp') { await runStdio({ server: createMcpServer({ call }), input, output }); return 0 }
+    if (command === 'mcp') { await serve({ call, input, output, lastMs }); return 0 }
     const tool = toolOf(command.replace(/-/gu, '_'))
     if (!tool) { await print(JSON.stringify(failure('not-found', 'No such command.', 'fanotes-audit help'))); return 2 }
     const { args, json, error } = parseOptions(tool, rest)
