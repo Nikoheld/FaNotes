@@ -81,7 +81,7 @@ const foldName = (value: string) => [...value.normalize('NFC')].map(foldChar).jo
  * `held`: files of the share that were not taken over because the owner has another note of that name; kept by id with
  * the revision seen and the share-relative path, looked at again on every pull (the path may be free later).
  */
-type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string; held?: Record<string, { revision: number; rel: string }>
+type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?: string; /** The right in a received share when the server listed it last: used until it lists the shares again (a start without a connection). */ canWrite?: boolean; held?: Record<string, { revision: number; rel: string }>
   /** Files written as a copy because their name was taken under another spelling: per file id the revision, the copy's path and the hash written. */
   copies?: Record<string, { revision: number; path: string; sha256: string }>
   /** The copy made of this device's own version when both sides changed a file: per file id the shared revision, the local hash copied and the copy's path. Not made again while the shared file cannot be written. */
@@ -208,6 +208,8 @@ export class UserShareManager {
   private persisted: PersistedShares | null = null
   private stateId: string | null = null
   private opened = new Map<string, Opened>()
+  /** The server has listed the shares since the start: `opened` is what counts. */
+  private listed = false
   private unsubscribe: (() => void) | null = null
   private unsubscribeLocal: (() => void) | null = null
   private unsubscribeRetry: (() => void) | null = null
@@ -915,6 +917,7 @@ export class UserShareManager {
             if (generation !== this.generation) return
             local.localRoot = localRoot
           }
+          local.canWrite = opened.view.permission === 'edit'
           opened.view.localRoot = local.localRoot
         } else if (opened.view.role === 'recipient') {
           opened.view.localRoot = this.persisted?.shares[opened.view.id]?.localRoot ?? null
@@ -1250,9 +1253,6 @@ export class UserShareManager {
   foldersAround(path: string): string[] {
     return [...this.opened.values()].flatMap(({ view }) => (view.role === 'owner' && view.kind === 'folder' && view.vault === 'here' && view.sourcePath && isInFolder(view.sourcePath, path) ? [view.sourcePath] : []))
   }
-
-  /** The list of shares came at least once since the vault was opened. */
-  private listed = false
 
   /**
    * Which share the note belongs to is not known yet, but a new note of its name must not go out later. (Notes in shared folders need
@@ -1682,6 +1682,23 @@ export class UserShareManager {
     if (this.standing.has(entry.view.id)) return false
     if (entry.view.kind === 'folder' || !this.hooks.archiveOf) return true
     return this.hooks.archiveOf(path) === (this.sourceOf(entry)?.archive ?? null)
+  }
+
+  /**
+   * The right in the share that any file of the vault belongs to, PDF notes too (they have no live text session). Until
+   * the server has listed the shares, the last known one. Null: not in a share, or not known.
+   */
+  canWriteAt(path: string): boolean | null {
+    if (this.listed) {
+      for (const entry of this.opened.values()) {
+        const { role, status, permission } = entry.view
+        if (status === 'accepted' && this.noteRootFor(entry, path)) return role === 'owner' || permission === 'edit'
+      }
+      return null
+    }
+    const account = this.engine.getSession()?.accountId
+    if (!account || this.persisted?.accountId !== account) return null
+    return Object.values(this.persisted.shares).find((local) => local.localRoot && path.startsWith(`${local.localRoot}/`))?.canWrite ?? null
   }
 
   /** The archive's path inside the share: the note's folder in the share plus the archive's own name. */

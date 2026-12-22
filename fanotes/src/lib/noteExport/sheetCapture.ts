@@ -7,6 +7,7 @@ import type { NoteTextField } from '../noteTextField'
 import type { SheetField, SheetImage, SheetText } from './inkPdf'
 import { recallHeadingFolds, textWithoutFolds } from '../headingFolds'
 import { formBoxPx, type FormBoxPx } from '../pdfForm/fit'
+import type { PdfNoteMarksSnapshot } from './pdfNote'
 import type { WorksheetExportItem } from './worksheetExport'
 
 /** Camera zoom of the sheet: painted height over layout height. */
@@ -258,6 +259,18 @@ export const captureWorksheetImages = (paper: HTMLElement, items: readonly Works
 }
 
 export type PdfPageBox = { page: number; side: boolean; left: number; top: number; width: number; height: number; rotation: number }
+
+/** The marks of a PDF note as the screen shows them; `ink` is what the board holds (none without a board: it only opens with ink). */
+export const capturePdfNoteMarks = async (paper: HTMLElement, boxes: readonly NoteTextField[], ink: Pick<PdfNoteMarksSnapshot, 'strokes' | 'smoothing'> = { strokes: [], smoothing: 0 }): Promise<PdfNoteMarksSnapshot> => {
+  const fields = await withFieldPictures(paper, captureTextFields(paper, boxes))
+  return {
+    paperWidth: Math.max(1, paper.offsetWidth),
+    paperHeight: Math.max(1, paper.offsetHeight),
+    ...ink,
+    pages: capturePdfPageBoxes(paper),
+    fields: fields.map((field) => ({ id: field.id, page: field.page, side: field.side, left: field.left, top: field.top, width: field.width, fontSize: field.fontSize, color: field.color, bold: field.bold, text: field.text, ...(field.pictures ? { pictures: field.pictures } : {}), ...(field.form ? { form: field.form } : {}) })),
+  }
+}
 
 /** PDF pages and blank side pages of a PDF note, in paper px. */
 export const capturePdfPageBoxes = (paper: HTMLElement, zoom = paperZoom(paper)): PdfPageBox[] => {

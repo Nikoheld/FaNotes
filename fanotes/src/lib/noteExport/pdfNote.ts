@@ -15,7 +15,7 @@ import { pdfMarkPieces } from '../pdfMarkGeometry'
 import type { PdfTextMark } from '../pdfTextMarks'
 import type { PaperStyle } from '../../types'
 import { emitStroke, fmt, parseInkColor, rgbOperands, strokeBox, symbolStampLineWidth, type ExportInkStroke } from './inkGeometry'
-import { HIGHLIGHT_RGB, paperOps, type SheetImage } from './inkPdf'
+import { HIGHLIGHT_RGB, paperOps, shapeOps, type SheetImage } from './inkPdf'
 import { canvasGlyphRaster, PdfFontBook, type FontFace, type FontFileLoader, type GlyphRaster } from './pdfFonts'
 import { PageSurface } from './pdfSurface'
 import { svgPathOperators } from './svgPath'
@@ -303,6 +303,7 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
         ops.push(`q 0.6 0.6 0.62 RG ${fmt3(0.6 * scale)} w ${fmt3(x0)} ${fmt3(y0)} m ${fmt3(x1)} ${fmt3(y1)} l S Q`)
         continue
       }
+      for (const shape of line.shapes ?? []) ops.push(shapeOps(shape, (x, y) => toPage(field.left + padX + x, field.top + padY + y), scale))
       for (const run of line.runs) {
         if (!run.text) continue
         let cursor = field.left + padX + run.x

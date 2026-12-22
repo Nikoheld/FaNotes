@@ -444,7 +444,92 @@ try {
     await until(() => ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.pdf'), 'the PDF note arrives')
     await sleep(1500)
     assert.equal(ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.fanote'), false, 'the archive of the other note stays with its owner')
+    // The right covers the PDF note as well, but it joins no live text session.
+    const pdfPath = 'Mit mir geteilt/Anna_F/Physik/Physik.pdf'
+    assert.equal(ben.shares.canWriteAt(pdfPath), false, 'a PDF note shared for reading cannot be edited')
+    assert.equal(ben.shares.liveInfoFor(pdfPath), null)
+    assert.equal(ben.shares.canWriteAt('Schule/Eigene.md'), null, 'a note of ones own is in no share')
+    assert.equal(anna.shares.canWriteAt('Schule/Physik.pdf'), true, 'the owner may always write')
+    // A start without a connection: the shares cannot be listed, the last known right counts.
+    const offlineStart = async (host) => {
+      const { engine } = ben
+      const manager = new UserShareManager({
+        getState: engine.getState, subscribe: engine.subscribe, getSession: () => engine.getSession(), onLocalChange: () => () => undefined, onSyncRequest: () => () => undefined,
+        sharingIdentity: async () => { throw new Error('offline') },
+      }, new SyncApi('http://127.0.0.1:9'))
+      manager.attach(host, {})
+      manager.start()
+      await until(() => manager.getState().error, 'the start without a connection fails')
+      const right = manager.canWriteAt(pdfPath)
+      manager.dispose()
+      return right
+    }
+    assert.equal(await offlineStart(ben.host), false, 'offline: read-only as before')
+    // Another vault is chosen while the stored shares of the first are still being read: they never get into its state.
+    {
+      const { engine } = ben
+      let vault = await ben.host.vaultId()
+      const first = vault
+      let answer = null
+      const written = new Map()
+      const manager = new UserShareManager({
+        getState: engine.getState, subscribe: engine.subscribe, getSession: () => engine.getSession(), onLocalChange: () => () => undefined, onSyncRequest: () => () => undefined,
+        sharingIdentity: () => engine.sharingIdentity(),
+      }, new SyncApi('http://127.0.0.1:9'))
+      let reads = 0
+      manager.attach({
+        ...ben.host, vaultId: async () => vault, writeState: async (id, json) => { written.set(id, json) },
+        readState: async (id) => {
+          reads += 1
+          if (reads === 1) { await new Promise((resolve) => { answer = resolve }); return ben.host.readState(id) }
+          return null
+        },
+      }, {})
+      manager.start()
+      await until(() => answer, 'the start reads the stored shares')
+      assert.equal(vault, first)
+      vault = 'vault-other'
+      await manager.switchVault()
+      answer()
+      await sleep(50)
+      const cycle = manager.cycle()
+      assert.ok(cycle, 'the start for the other vault went through')
+      await manager.save(cycle)
+      assert.deepEqual([[...written.values()].map((json) => Object.keys(JSON.parse(json).shares).length), manager.canWriteAt(pdfPath)], [[0], null], 'the state of the other vault holds no share of the first')
+      manager.dispose()
+    }
+    // Another vault is chosen while the start still waits for the server: the shares follow, the rights of the first vault stay there.
+    {
+      const { engine } = ben
+      let vault = await ben.host.vaultId()
+      let answer = null
+      let asked = 0
+      const used = []
+      const manager = new UserShareManager({
+        getState: engine.getState, subscribe: engine.subscribe, getSession: () => engine.getSession(), onLocalChange: () => () => undefined, onSyncRequest: () => () => undefined,
+        sharingIdentity: async () => { asked += 1; if (asked === 1) await new Promise((resolve) => { answer = resolve }); return engine.sharingIdentity() },
+      }, new SyncApi('http://127.0.0.1:9'))
+      manager.attach({ ...ben.host, vaultId: async () => vault, scan: async (id) => { used.push(id); return [] } }, {})
+      manager.start()
+      await until(() => answer, 'the start waits for the identity')
+      vault = 'vault-other'
+      const switching = manager.switchVault()
+      await sleep(50)
+      answer()
+      await switching
+      await until(() => manager.getState().ready, 'the shares start for the new vault')
+      await manager.cycle().host.scan()
+      assert.deepEqual([manager.canWriteAt(pdfPath), used.at(-1)], [null, 'vault-other'], 'no right and no file call of the vault before')
+      manager.dispose()
+    }
+    await anna.shares.setPermission(pdfId, 'edit')
+    await until(() => ben.shares.canWriteAt(pdfPath) === true, 'the right to edit arrives')
+    await until(async () => await offlineStart(ben.host) === true, 'offline: the newest right')
+    // A state from before the right was kept: not known, so nothing is locked.
+    const older = async (id) => { const raw = await ben.host.readState(id); return raw?.includes('canWrite') ? raw.replace(/"canWrite":(?:true|false),?/gu, '').replace(/,\}/gu, '}') : raw }
+    assert.equal(await offlineStart({ ...ben.host, readState: older }), null, 'a right that was never known')
     await anna.shares.remove(pdfId)
+    await until(() => ben.shares.canWriteAt(pdfPath) === null, 'no share, no right')
   }
 
   // ── Opening a shared note live: what is typed while it is joined is never lost ──
