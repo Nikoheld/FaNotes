@@ -517,6 +517,39 @@ await test('typed note: a code block or formula left open in a box ends with the
   assert.equal(parseNoteMarkdown(open).children.at(-1).type, 'paragraph', 'a box after an open code block of the note is not code')
 })
 
+await test('typed note: HTML left open in a box takes nothing of the note or the other boxes with it', async () => {
+  const { placeWorksheetPagesInMarkdown, noteWithTextBoxes } = await load('/src/lib/noteExport/worksheetExport.ts')
+  const { renderMarkdownBody } = await load('/src/lib/noteExport/htmlBody.ts')
+  const { noteToDocx } = await load('/src/lib/noteExport/docx.ts')
+  const { noteToLatex } = await load('/src/lib/noteExport/latex.ts')
+  const blocks = ['<script>', '<script>\nlet a = 1', '<SCRIPT src="x"', '<style>\np { }', '<pre>', '<textarea>', '<!--', '<!-- offen\n\nauch hier', '<?php', '<?php\necho 1;', '<!DOCTYPE', '<!DOCTYPE html', '<![CDATA[ x', '<title>', '<iframe>', '<template>', '<select>', '<plaintext>', '<div><!-- x', '<div><script>', '<!-- a --> <!-- b', '<script>\n<style>\n<!--', 'İ\n\n<div>İ<script>']
+  const openers = [...blocks, ...blocks.map((text) => `- ${text.replace(/\n/gu, '\n  ')}`), ...blocks.map((text) => `> ${text.replace(/\n/gu, '\n> ')}`), 'Text <script> innen', 'Text <template> innen', '**a <select> b**']
+  const word = /<w:rPr>(?:(?!<\/w:rPr>).)*<w:b\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t[^>]*>fett</u
+  for (const text of openers) {
+    const outputs = {
+      'box in the note': placeWorksheetPagesInMarkdown('Anfang\n\nDanach **fett** hier', [], () => null, [{ y: 0.1, row: 0, text }]),
+      'box before a box': noteWithTextBoxes('Anfang', [{ page: 1, x: 0, y: 0, text }, { page: 1, x: 0, y: 1, text: 'Danach **fett** hier' }]),
+      'note before a box': noteWithTextBoxes(`Anfang\n\n${text}`, [{ page: 1, x: 0, y: 1, text: 'Danach **fett** hier' }]),
+      'a marker line after it': noteWithTextBoxes(`Anfang\n\n${text}\n\n<!-- fanotes-worksheet:abc -->`, [{ page: 1, x: 0, y: 1, text: 'Danach **fett** hier' }]),
+    }
+    for (const [where, markdown] of Object.entries(outputs)) {
+      const html = renderMarkdownBody(markdown, new Map())
+      assert.ok(html.includes('Anfang') && /<p>Danach <strong>fett<\/strong> hier<\/p>/u.test(html), `PDF, ${where}, after ${JSON.stringify(text)}: ${html}`)
+      const xml = await (await JSZip.loadAsync(await noteToDocx({ markdown, title: 'T' }, { ...options, format: 'docx' }))).file('word/document.xml').async('string')
+      assert.match(xml, word, `Word, ${where}, after ${JSON.stringify(text)}`)
+      assert.ok((await noteToLatex({ markdown, title: 'T' }, { ...options, format: 'latex' })).tex.includes('Danach \\textbf{fett} hier'), `LaTeX, ${where}, after ${JSON.stringify(text)}`)
+    }
+    assert.ok(renderMarkdownBody(outputs['box in the note'], new Map()).includes('&#x3C;') || renderMarkdownBody(outputs['box in the note'], new Map()).includes('&lt;'), `what was typed is shown: ${JSON.stringify(text)}`)
+  }
+  const flat = (text) => placeWorksheetPagesInMarkdown('Eins\n\nZwei', [], () => null, [{ y: 0.1, row: 0, text }]).replace(/\n{3,}/gu, '\n\n').trim()
+  for (const text of ['<!-- a -->', '<!-->', '<script>1</script>', '<?php echo 1 ?>', '<!DOCTYPE html>', 'Wasser H<sub>2</sub>O und <u>wichtig</u>', 'Text <script>1</script> innen', '<details><summary>Mehr</summary>\n\nInhalt\n\n</details>', '`<script>`', '```html\n<script>\n<!--\n```', '5 < 6 und <3']) assert.equal(flat(text), `Eins\n\n${text}\n\nZwei`, 'closed HTML, code and signs stay as they are')
+  // A box beside a comment or a script with blank lines goes after it, not into it.
+  for (const block of ['<!-- a\n\nb -->', '<script>\na\n\nb\n</script>']) assert.ok(renderMarkdownBody(placeWorksheetPagesInMarkdown(`Eins\n\n${block}\n\nZwei`, [], () => null, [{ y: 0.1, row: 2, text: 'daneben' }]), new Map()).includes('<p>daneben</p>'), block)
+  const started = performance.now()
+  const many = noteWithTextBoxes('Eins', [{ page: 1, x: 0, y: 0, text: '<script>\n\n<!-- \n\n'.repeat(1000) }, { page: 1, x: 0, y: 1, text: 'Danach' }])
+  assert.ok(renderMarkdownBody(many, new Map()).includes('<p>Danach</p>') && performance.now() - started < 10_000, `2000 openers: ${Math.round(performance.now() - started)} ms`)
+})
+
 await test('typed note: a box beside a formula or a code block with blank lines comes after it', async () => {
   const { placeWorksheetPagesInMarkdown } = await load('/src/lib/noteExport/worksheetExport.ts')
   const flat = (markdown, row) => placeWorksheetPagesInMarkdown(markdown, [], () => null, [{ y: 0.1, row, text: 'daneben' }]).replace(/\n{3,}/gu, '\n\n').trim()

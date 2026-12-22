@@ -199,7 +199,7 @@ import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
 import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
 import { UnsavedAtCloseDialog, UnsavedRecoveryDialog } from './components/UnsavedWorkDialogs'
-import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
+import { clearNoteTextFieldRescue, foldNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
 import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
 import { chooseStartSurface } from './lib/dashboardLayout'
@@ -2006,14 +2006,11 @@ export default function App({ startupBootstrap }: AppProps) {
         const loadedFields = parseNoteTextFields(fields?.textFields)
         textFieldBasesRef.current.set(path, loadedFields)
         // Boxes a closing browser tab could not save any more come back first.
-        const rescue = readNoteTextFieldRescue(path)
-        const fromRescue = rescue ? parseNoteTextFields(mergeNoteTextFields(rescue.base, rescue.fields, loadedFields)) : null
-        const rescuedSomething = fromRescue !== null && !noteTextFieldsEqual(fromRescue, loadedFields)
-        if (rescue && !rescuedSomething) clearNoteTextFieldRescue(path)
-        if (rescue && fromRescue) textFieldBasesRef.current.set(path, noteTextFieldsKnown(rescue.base, fromRescue, loadedFields))
-        const rescued = rescuedSomething ? fromRescue : loadedFields
+        const rescue = foldNoteTextFieldRescue(path, loadedFields)
+        if (rescue) textFieldBasesRef.current.set(path, rescue.known)
+        const rescued = rescue ? rescue.fields : loadedFields
         const local = noteTextFieldsRef.current
-        if (local.length || rescuedSomething) {
+        if (local.length || rescue) {
           // The user placed or typed a box before the read came back: keep it next to the stored ones.
           const merged = local.length ? parseNoteTextFields(mergeNoteTextFields([], local, rescued)) : rescued
           noteTextFieldsRef.current = merged
@@ -4767,14 +4764,26 @@ export default function App({ startupBootstrap }: AppProps) {
       if (textFieldSavePathRef.current === path) refreshNoteTextFieldsRef.current()
       return
     }
-    textFieldBasesRef.current.set(path, [...stored])
-    if (textFieldSavePathRef.current !== path) return
+    if (textFieldSavePathRef.current !== path) {
+      textFieldBasesRef.current.set(path, [...stored])
+      return
+    }
+    // The stored boxes could not be read when the note was opened: what a closing browser tab kept comes back now.
+    const rescue = textFieldBasesRef.current.has(path) ? null : foldNoteTextFieldRescue(path, stored)
     const live = noteTextFieldsRef.current
-    const merged = parseNoteTextFields(mergeNoteTextFields(known, live, stored))
+    let merged = parseNoteTextFields(mergeNoteTextFields(known, live, stored))
     textFieldBasesRef.current.set(path, noteTextFieldsKnown(known, merged, stored))
-    if (noteTextFieldsEqual(merged, live)) return
-    noteTextFieldsRef.current = merged
-    setNoteTextFields(merged)
+    if (rescue) {
+      merged = parseNoteTextFields(mergeNoteTextFields(stored, merged, rescue.fields))
+      textFieldBasesRef.current.set(path, rescue.known)
+    }
+    if (!noteTextFieldsEqual(merged, live)) {
+      noteTextFieldsRef.current = merged
+      setNoteTextFields(merged)
+    }
+    if (!rescue) return
+    textFieldDirtyRef.current = true
+    void flushNoteTextFieldsRef.current()
   }, [])
 
   /**
@@ -4824,7 +4833,7 @@ export default function App({ startupBootstrap }: AppProps) {
           stored = parseNoteTextFields(await api.writeNoteTextFields!(path, persist))
         }
         absorbStoredTextFields(path, persist, stored, session)
-        // This window's boxes are on disk now, including anything a closed tab had rescued (looked at when the note is read).
+        // This window's boxes are on disk now, with anything a closed tab had kept (folded in when `known` was read).
         if (known) clearNoteTextFieldRescue(path)
         pushEditableShare(path, { textFields: publicShareTextFields(stored) })
         return true
@@ -7498,7 +7507,7 @@ export default function App({ startupBootstrap }: AppProps) {
       flushNoteTextFieldEditors()
       const path = textFieldSavePathRef.current
       const unsaved = textFieldDirtyRef.current || textFieldTimerRef.current !== null || textFieldQueueRef.current.writes() > 0
-      if (path && unsaved) writeNoteTextFieldRescue(path, noteTextFieldsRef.current, textFieldBasesRef.current.get(path) ?? [])
+      if (path && unsaved) writeNoteTextFieldRescue(path, noteTextFieldsRef.current, textFieldBasesRef.current.get(path) ?? null)
       return unsaved
     }
     const guard = (event: BeforeUnloadEvent) => {
@@ -8454,6 +8463,21 @@ export default function App({ startupBootstrap }: AppProps) {
     return pictures
   }, [collectWorksheetExports])
 
+  /** The text boxes of a note as they are now: of the open one with the last keys, else the stored ones. Fails when they cannot be read. */
+  const readNoteBoxes = useCallback(async (path: string): Promise<readonly NoteTextField[]> => {
+    const open = path === activePathRef.current && textFieldSavePathRef.current === path
+    if (open) flushNoteTextFieldEditors()
+    if (open && textFieldBasesRef.current.has(path)) return noteTextFieldsRef.current
+    const made = open ? noteTextFieldsRef.current : []
+    try {
+      const stored = parseNoteTextFields((await window.fanotes.readNoteCompanion?.(path))?.textFields)
+      // Not read (yet) when the note was opened: the stored boxes, and those made here since.
+      return made.length ? parseNoteTextFields(mergeNoteTextFields([], made, stored)) : stored
+    } catch {
+      throw new Error('Die Textfelder dieser Notiz konnten nicht gelesen werden. Es wurde nichts exportiert.')
+    }
+  }, [])
+
   // ---- Non-text notes (handwriting, PDF notes) -------------------------------------------------------------
   // A handwriting note becomes a vector PDF (or a DOCX of page pictures plus its text boxes); a PDF note is its
   // original PDF with the user's ink, highlights and text boxes drawn onto the pages (or the untouched original).
@@ -8464,15 +8488,21 @@ export default function App({ startupBootstrap }: AppProps) {
     current: { note: string; title: string },
     notePath: string,
   ): Promise<{ filename: string; blob: Blob; message: string } | null> => {
-    const { exportNonTextNoteBytes } = await import('./lib/noteExport/nonTextNote')
+    const { BOXES_UNREADABLE, exportNonTextNoteBytes } = await import('./lib/noteExport/nonTextNote')
     const pdfPath = notePath || undefined
     // A handwriting note is the sheet on screen, with every section open.
     const folds = kind === 'ink' ? editorRef.current?.captureFolds() ?? [] : null
     try {
       const worksheets = kind === 'ink' ? await collectWorksheetExports() : []
       const pdfPictures = kind === 'pdf' ? await collectPdfPictures() : undefined
+      const boxes = options.annotations === false && kind === 'pdf' ? [] : await readNoteBoxes(notePath)
+      // Stored, but not on the sheet yet (they could not be read when the note was opened): the export is made from the sheet.
+      const shown = new Set(noteTextFieldsRef.current.map((box) => box.id))
+      if (boxes.some((box) => box.text.trim() && !shown.has(box.id))) throw new Error(BOXES_UNREADABLE)
       const bytes = await exportNonTextNoteBytes(kind, format, options, {
         board: drawingBoardRef.current,
+        boxes,
+        paper: unifiedPaperRef.current,
         worksheets,
         pdfPictures,
         pdfPath,
@@ -8493,7 +8523,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (folds) editorRef.current?.restoreFolds(folds)
       if (kind === 'ink') drawingBoardRef.current?.finishCanvasExport()
     }
-  }, [collectPdfPictures, collectWorksheetExports])
+  }, [collectPdfPictures, collectWorksheetExports, readNoteBoxes])
 
   const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string; path: string } | null>(null)
   const exportOpenRef = useRef(false)
@@ -8508,21 +8538,6 @@ export default function App({ startupBootstrap }: AppProps) {
     const kind: NoteExportKind = pdfPath && isPdfNotePath(pdfPath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
     setExportDialog({ kind, title: current.title, path: pdfPath ?? '' })
   }, [readExportNote, toast])
-
-  /** The text boxes of a note as they are now: of the open one with the last keys, else the stored ones. Fails when they cannot be read. */
-  const readNoteBoxes = useCallback(async (path: string): Promise<readonly NoteTextField[]> => {
-    const open = path === activePathRef.current && textFieldSavePathRef.current === path
-    if (open) flushNoteTextFieldEditors()
-    if (open && textFieldBasesRef.current.has(path)) return noteTextFieldsRef.current
-    const made = open ? noteTextFieldsRef.current : []
-    try {
-      const stored = parseNoteTextFields((await window.fanotes.readNoteCompanion?.(path))?.textFields)
-      // Not read (yet) when the note was opened: the stored boxes, and those made here since.
-      return made.length ? parseNoteTextFields(mergeNoteTextFields([], made, stored)) : stored
-    } catch {
-      throw new Error('Die Textfelder dieser Notiz konnten nicht gelesen werden. Es wurde nichts exportiert.')
-    }
-  }, [])
 
   /** The export file of a note (the export dialog, and preview.pdf of .fanote notes). */
   const buildNoteExportFile = useCallback(async (options: NoteExportOptions, signal: AbortSignal, notePath: string, kind: NoteExportKind) => {

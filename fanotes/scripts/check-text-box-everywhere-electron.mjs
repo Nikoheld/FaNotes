@@ -1,6 +1,8 @@
 // The text of the boxes on a sheet is the note's text: it is found by the search through all notes, and it is in every export.
 //   - a word that stands only in a box is found; the hit opens the note with that box on screen, also on a far page of a PDF note
 //   - the ZIP of a folder has them too; a note whose boxes cannot be read is named as skipped, and its own export says why it stops
+//   - a PDF note without ink has them in its PDF and its Word file
+//   - boxes a closed browser tab kept come back although the note could not be read when it was opened
 //   - a typed note exported as Markdown, LaTeX, Word and PDF has its boxes at the line they stand at, tables as tables
 // Drives the real app (Electron under Xvfb) over CDP with a synthetic vault. Needs a built renderer (`vite build`), xvfb-run and
 // playwright-core (PLAYWRIGHT_CORE). FANOTES_SHOT_DIR=<dir> saves screenshots and the exported files.
@@ -51,6 +53,10 @@ fs.writeFileSync(path.join(folder, 'Schlicht.md'), '# Schlicht\n\nOhne Kasten.\n
 fs.writeFileSync(path.join(folder, 'Gesperrt.md'), '# Gesperrt\n\nText.\n')
 fs.writeFileSync(path.join(folder, 'Gesperrt.famd'), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [box('zu', 0.3, 0.6, 0.4, 'Nicht lesbar')] }))
 fs.chmodSync(path.join(folder, 'Gesperrt.famd'), 0o000)
+for (const name of ['Rettung', 'Notanker']) {
+  fs.writeFileSync(path.join(folder, `${name}.md`), `# ${name}\n\nText.\n`)
+  fs.writeFileSync(path.join(folder, `${name}.famd`), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [box('alt', 0.3, 0.3, 0.4, 'Schon gespeichert')] }))
+}
 const canLock = process.platform !== 'win32' && process.getuid() !== 0
 const shots = process.env.FANOTES_SHOT_DIR
 if (shots) fs.mkdirSync(shots, { recursive: true })
@@ -259,6 +265,32 @@ try {
     const { flat, images } = await pdfText(await exportAs('pdf'))
     check('only boxes, PDF: text and picture', inOrder(flat, 'NurimKasten', 'Weitunten') && images >= 1, `${flat} ${images} pictures`)
   })
+  await part('a PDF note without ink', async () => {
+    await page.locator('.file-tree__entry-button[data-path="Skript.pdf"]').first().click()
+    await page.locator('[data-note-text-field="tf-pdf"]').first().waitFor({ state: 'attached', timeout: 30_000 })
+    await sleep(1500)
+    check('the PDF note has no ink board', !(await page.locator('.lw-drawing-board').count()))
+    const { flat } = await pdfText(await exportAs('pdf'))
+    check('PDF note, PDF: the box is on its page', inOrder(flat, 'Seite9', 'MerksatzTrägheitsmoment', 'Seite10'), flat)
+    const xml = await (await JSZip.loadAsync(fs.readFileSync(await exportAs('docx')))).file('word/document.xml').async('string')
+    check('PDF note, Word: the text of the box is in it', xml.includes('Merksatz Trägheitsmoment'), xml.slice(-600))
+    if (!canLock) { console.log('skipped: a file nobody may read (root or Windows)'); return }
+    await page.locator('.file-tree__entry-button[data-path="Kasten.famd"]').first().click()
+    await sleep(1000)
+    fs.chmodSync(path.join(app.vault, 'Skript.famd'), 0o000)
+    await page.locator('.file-tree__entry-button[data-path="Skript.pdf"]').first().click()
+    await page.locator('[data-pdf-page="1"]').first().waitFor({ state: 'attached', timeout: 30_000 })
+    await sleep(1500)
+    await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
+    await page.locator('[role=menuitem][aria-label="Exportieren …"]').click()
+    await dialog.locator('[data-format="pdf"]').click()
+    await dialog.locator('.primary-button').click()
+    const told = await dialog.locator('[role="alert"]').innerText({ timeout: 15_000 }).catch(() => '')
+    fs.chmodSync(path.join(app.vault, 'Skript.famd'), 0o600)
+    check('PDF note: an export whose boxes cannot be read stops and says so', told === 'Die Textfelder dieser Notiz konnten nicht gelesen werden. Es wurde nichts exportiert.', told)
+    await dialog.locator('button', { hasText: /Abbrechen|Schließen/u }).first().click({ timeout: 5_000 }).catch(() => undefined)
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined)
+  })
   await part('the ZIP of a folder', async () => {
     const row = page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Fach' }).first()
     await row.click({ button: 'right' })
@@ -287,16 +319,50 @@ try {
     await dialog.locator('button', { hasText: 'Abbrechen' }).first().click()
     await dialog.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined)
 
+    /** At this height of the window, so that no box is put onto another one. */
+    const placeBox = async (text, y) => {
+      await page.keyboard.press('Alt+Shift+T')
+      await page.locator('.note-text-layer.is-placing').first().waitFor({ timeout: 10_000 })
+      const paper = await page.locator('.unified-paper').first().boundingBox()
+      await page.mouse.click(paper.x + paper.width * 0.5, Math.min(paper.y + paper.height * 0.8, y))
+      await page.locator('.note-text-field .cm-content').first().waitFor({ timeout: 10_000 })
+      await page.keyboard.type(text)
+      await page.keyboard.press('Escape')
+      await sleep(1500)
+    }
+    // A closed browser tab kept a box; the note cannot be read as it opens. The box comes back with the first read that
+    // works (Rettung) or with the first save that does (Notanker), and a later save does not take the kept copy away.
+    for (const [name, way] of [['Rettung', 'read'], ['Notanker', 'save']]) {
+      const file = path.join(folder, `${name}.famd`)
+      const texts = () => (parseFamd(fs.readFileSync(file, 'utf8')).payload?.textFields ?? []).map((item) => item.text).sort()
+      const old = box('alt', 0.3, 0.3, 0.4, 'Schon gespeichert')
+      await page.evaluate(([key, kept]) => localStorage.setItem(key, kept), [`fanotes-text-field-rescue:Fach/${name}.md`, JSON.stringify({ fields: [old, { ...box('kept', 0.3, 0.5, 0.4, 'Aus dem Tab'), updatedAt: 2000 }], base: [old], at: 2000 })])
+      fs.chmodSync(file, 0o000)
+      await page.locator(`.file-tree__entry-button[data-path="Fach/${name}.md"]`).first().click()
+      await page.locator('.cm-content', { hasText: name }).waitFor({ timeout: 30_000 })
+      // The app itself asks once more after two seconds: that is over before the file can be read again.
+      await sleep(3000)
+      if (way === 'save') await placeBox('Neu eins', 780)
+      fs.chmodSync(file, 0o600)
+      if (way === 'read') await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await sleep(1000)
+      await placeBox('Neu zwei', 700)
+      const wanted = ['Aus dem Tab', ...(way === 'save' ? ['Neu eins'] : []), 'Neu zwei', 'Schon gespeichert'].join('|')
+      for (let tries = 0; tries < 24 && texts().join('|') !== wanted; tries += 1) await sleep(250)
+      check(`a box a closed tab kept is saved after the first ${way} that works`, texts().join('|') === wanted, texts().join('|'))
+      check('and it is on screen', (await page.locator('.note-text-layer').first().innerText()).includes('Aus dem Tab'))
+      await placeBox('Neu drei', 620)
+      for (let tries = 0; tries < 24 && !texts().includes('Neu drei'); tries += 1) await sleep(250)
+      check('it is still there after the next save, and the copy is gone', texts().includes('Aus dem Tab') && await page.evaluate((key) => localStorage.getItem(key), `fanotes-text-field-rescue:Fach/${name}.md`) === null, texts().join('|'))
+      await shot(`rescued-${name}.png`)
+    }
+    await page.locator('.file-tree__entry-button[data-path="Fach/Gesperrt.md"]').first().click()
+    await page.locator('.cm-content', { hasText: 'Gesperrt' }).waitFor({ timeout: 30_000 })
+    await sleep(1500)
+
     // A box made while the stored ones are unknown: once the file can be read, both are there, on screen and on disk.
     const locked = path.join(folder, 'Gesperrt.famd')
-    await page.keyboard.press('Alt+Shift+T')
-    await page.locator('.note-text-layer.is-placing').first().waitFor({ timeout: 10_000 })
-    const paper = await page.locator('.unified-paper').first().boundingBox()
-    await page.mouse.click(paper.x + paper.width * 0.5, Math.min(paper.y + paper.height * 0.8, 780))
-    await page.locator('.note-text-field .cm-content').first().waitFor({ timeout: 10_000 })
-    await page.keyboard.type('Neuer Kasten')
-    await page.keyboard.press('Escape')
-    await sleep(1500)
+    await placeBox('Neuer Kasten', 780)
     fs.chmodSync(locked, 0o600)
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     const stored = () => (parseFamd(fs.readFileSync(locked, 'utf8')).payload?.textFields ?? []).map((item) => item.text).sort()

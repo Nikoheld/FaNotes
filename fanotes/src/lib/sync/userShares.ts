@@ -291,7 +291,8 @@ export class UserShareManager {
 
   /** The vault changed: shares are looked up again for the new vault. */
   async switchVault() {
-    if (!this.session) return
+    // Also while a start is still running (it waits for the server and has no session yet): it was for the vault before.
+    if (!this.unsubscribe || !this.engine.getSession()) return
     await this.end(false)
     await this.begin()
   }

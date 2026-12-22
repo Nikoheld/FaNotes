@@ -454,6 +454,30 @@ try {
       return right
     }
     assert.equal(await offlineStart(ben.host), false, 'offline: read-only as before')
+    // Another vault is chosen while the start still waits for the server: the shares follow, the rights of the first vault stay there.
+    {
+      const { engine } = ben
+      let vault = await ben.host.vaultId()
+      let answer = null
+      let asked = 0
+      const used = []
+      const manager = new UserShareManager({
+        getState: engine.getState, subscribe: engine.subscribe, getSession: () => engine.getSession(), onLocalChange: () => () => undefined, onSyncRequest: () => () => undefined,
+        sharingIdentity: async () => { asked += 1; if (asked === 1) await new Promise((resolve) => { answer = resolve }); return engine.sharingIdentity() },
+      }, new SyncApi('http://127.0.0.1:9'))
+      manager.attach({ ...ben.host, vaultId: async () => vault, scan: async (id) => { used.push(id); return [] } }, {})
+      manager.start()
+      await until(() => answer, 'the start waits for the identity')
+      vault = 'vault-other'
+      const switching = manager.switchVault()
+      await sleep(50)
+      answer()
+      await switching
+      await until(() => manager.getState().ready, 'the shares start for the new vault')
+      await manager.host.scan()
+      assert.deepEqual([manager.canWriteAt(pdfPath), used.at(-1)], [null, 'vault-other'], 'no right and no file call of the vault before')
+      manager.dispose()
+    }
     await anna.shares.setPermission(pdfId, 'edit')
     await until(() => ben.shares.canWriteAt(pdfPath) === true, 'the right to edit arrives')
     await until(async () => await offlineStart(ben.host) === true, 'offline: the newest right')
