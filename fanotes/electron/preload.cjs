@@ -248,6 +248,7 @@ const CHANNELS = Object.freeze({
   notePopoutView: 'fanotes:note-popout-view',
   notePopoutMessage: 'fanotes:note-popout-message',
   fanotePreviewRequest: 'fanotes:fanote-preview-request',
+  fanotePreviewAck: 'fanotes:fanote-preview-ack',
   fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
 
@@ -563,6 +564,7 @@ const api = Object.freeze({
     ipcRenderer.on(CHANNELS.fanotePreviewRequest, listener)
     return () => ipcRenderer.removeListener(CHANNELS.fanotePreviewRequest, listener)
   },
+  fanotePreviewAck: (requestId) => invoke(CHANNELS.fanotePreviewAck, requestId),
   fanotePreviewResult: (requestId, bytes) => invoke(CHANNELS.fanotePreviewResult, requestId, bytes ?? null),
   onBeforeClose: (callback) => {
     if (typeof callback !== 'function') return () => {}
