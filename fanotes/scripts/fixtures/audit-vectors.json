@@ -1,0 +1,3748 @@
+{
+ "key": "0707070707070707070707070707070707070707070707070707070707070707",
+ "held": [
+  "Gänse/füßchen \"42\" & mehr",
+  "abc",
+  "Kiste 47",
+  "ΟΔΟΣ ΑΘΗΝΑΣ",
+  "q7Rt-Zz9Yy8Xx7Ww6_Vv5Uu4",
+  "abcdefgh",
+  "efghijkl"
+ ],
+ "text": [
+  {
+   "in": [
+    "fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\nfnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\nsk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\nsk-",
+    "ant-api03-Zz1Yy2Xx3Ww4\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\nghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\ngithub_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\nAIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "xai-",
+    "qW3eR5tY7uI9oP1aS2dF4"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (xai-",
+    "qW3eR5tY7uI9oP1aS2dF4)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"xai-",
+    "qW3eR5tY7uI9oP1aS2dF4\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\nxai-",
+    "qW3eR5tY7uI9oP1aS2dF4\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=xai-",
+    "qW3eR5tY7uI9oP1aS2dF4&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„xai-",
+    "qW3eR5tY7uI9oP1aS2dF4“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'xai-",
+    "qW3eR5tY7uI9oP1aS2dF4'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "xoxb-",
+    "1234567890-abcdefGHIJ"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (xoxb-",
+    "1234567890-abcdefGHIJ)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"xoxb-",
+    "1234567890-abcdefGHIJ\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\nxoxb-",
+    "1234567890-abcdefGHIJ\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=xoxb-",
+    "1234567890-abcdefGHIJ&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„xoxb-",
+    "1234567890-abcdefGHIJ“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'xoxb-",
+    "1234567890-abcdefGHIJ'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "AKIA",
+    "IOSFODNN7EXAMPLE"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (AKIA",
+    "IOSFODNN7EXAMPLE)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"AKIA",
+    "IOSFODNN7EXAMPLE\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\nAKIA",
+    "IOSFODNN7EXAMPLE\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=AKIA",
+    "IOSFODNN7EXAMPLE&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„AKIA",
+    "IOSFODNN7EXAMPLE“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'AKIA",
+    "IOSFODNN7EXAMPLE'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u\"}"
+   ],
+   "out": "{\"x\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "a\neyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u\nb"
+   ],
+   "out": "a\n[secret]\nb"
+  },
+  {
+   "in": [
+    "url?x=eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u“"
+   ],
+   "out": "„[secret]“"
+  },
+  {
+   "in": [
+    "'eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u'"
+   ],
+   "out": "'[secret]'"
+  },
+  {
+   "in": [
+    "Authorization: Bearer abc.DEF-123_xyz"
+   ],
+   "out": "Authorization: [secret]"
+  },
+  {
+   "in": [
+    "authorization=Basic dXNlcjpwYXNzd29ydA=="
+   ],
+   "out": "authorization=[secret]"
+  },
+  {
+   "in": [
+    "Cookie: sid=9f8e7d6c5b; other=1"
+   ],
+   "out": "Cookie: [secret]"
+  },
+  {
+   "in": [
+    "Set-Cookie: fanotes_session=Q1w2E3r4T5; Path=/"
+   ],
+   "out": "Set-Cookie: [secret]"
+  },
+  {
+   "in": [
+    "-----BEGIN ",
+    "PRIVATE KEY-----\nMIIEvQIBADANBgkq\nhkiG9w0BAQ\n-----END PRIVATE KEY-----"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "-----BEGIN ",
+    "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "\"pem\":\"-----BEGIN ",
+    "EC PRIVATE KEY-----\\nMHcCAQEEIIr\\n-----END EC PRIVATE KEY-----\""
+   ],
+   "out": "\"pem\":\"[secret]\""
+  },
+  {
+   "in": [
+    "Schlüssel: Abcd-1234"
+   ],
+   "out": "Schlüssel: [secret]"
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": "WIEDERHERSTELLUNGSSCHLÜSSEL: [secret]"
+  },
+  {
+   "in": [
+    "Müller sagt: Passwort = Grün-2026"
+   ],
+   "out": "Müller sagt: Passwort = [secret]"
+  },
+  {
+   "in": [
+    "http://anna:Sommer2026@192.168.1.4:4096/v1"
+   ],
+   "out": "http://[secret]@192.168.1.4:4096/v1"
+  },
+  {
+   "in": [
+    "https://fanotes.example/share/0123456789abcdef0123456789abcdef#k=Zz9Yy8Xx7Ww6"
+   ],
+   "out": "https://fanotes.example/share/[secret]#[secret]"
+  },
+  {
+   "in": [
+    "https://fanotes.example/api/v1/share/0123456789abcdef0123456789abcdef/files/1"
+   ],
+   "out": "https://fanotes.example/api/v1/share/[secret]"
+  },
+  {
+   "in": [
+    "fanotes://share/0123456789abcdef0123456789abcdef"
+   ],
+   "out": "fanotes://share/[secret]"
+  },
+  {
+   "in": [
+    "https://x.example/cb?code=4/0AX4XfWh&state=1"
+   ],
+   "out": "https://x.example/cb?code=[secret]&state=1"
+  },
+  {
+   "in": [
+    "https://x.example/v1?api_key=abcd1234"
+   ],
+   "out": "https://x.example/v1?api_key=[secret]"
+  },
+  {
+   "in": [
+    "password: hunter2"
+   ],
+   "out": "password: [secret]"
+  },
+  {
+   "in": [
+    "PASSWORT: hunter2"
+   ],
+   "out": "PASSWORT: [secret]"
+  },
+  {
+   "in": [
+    "Passwort ist hunter2!"
+   ],
+   "out": "Passwort ist [secret]"
+  },
+  {
+   "in": [
+    "{\"apiKey\":\"abcd-1234\"}"
+   ],
+   "out": "{\"apiKey\":\"[secret]\"}"
+  },
+  {
+   "in": [
+    "{\\\"password\\\":\\\"hunter2x\\\"}"
+   ],
+   "out": "{\\\"password\\\":\\\"[secret]\\\"}"
+  },
+  {
+   "in": [
+    "ownerKey=0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+   ],
+   "out": "ownerKey=[secret]"
+  },
+  {
+   "in": [
+    "OPENAI_API_KEY=plainlooking1"
+   ],
+   "out": "OPENAI_API_KEY=[secret]"
+  },
+  {
+   "in": [
+    "the key abcDEF123456ghiJKL789 was refused"
+   ],
+   "out": "the key [secret] was refused"
+  },
+  {
+   "in": [
+    "Wiederherstellungscode: ABCD-EFGH-1234"
+   ],
+   "out": "Wiederherstellungscode: [secret]"
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": "WIEDERHERSTELLUNGSSCHLÜSSEL: [secret]"
+  },
+  {
+   "in": [
+    "Schlüssel abcDEF123456ghiJKL789"
+   ],
+   "out": "Schlüssel [secret]"
+  },
+  {
+   "in": [
+    "Der Schlüssel zum Erfolg ist Übung."
+   ],
+   "out": "Der Schlüssel zum Erfolg ist Übung."
+  },
+  {
+   "in": [
+    "Zürich/Übung.fanote ist da"
+   ],
+   "out": "Zürich/Übung.fanote ist da"
+  },
+  {
+   "in": [
+    "Das Passwort fehlt."
+   ],
+   "out": "Das Passwort fehlt."
+  },
+  {
+   "in": [
+    "token: missing"
+   ],
+   "out": "token: missing"
+  },
+  {
+   "in": [
+    "Aufgabe 3: f(x) = 2x + 1"
+   ],
+   "out": "Aufgabe 3: f(x) = 2x + 1"
+  },
+  {
+   "in": [
+    "Mathe/Analysis.fanote, 48213 Bytes, 2026-12-21"
+   ],
+   "out": "Mathe/Analysis.fanote, 48213 Bytes, 2026-12-21"
+  },
+  {
+   "in": [
+    "https://de.wikipedia.org/wiki/Schl%C3%BCssel"
+   ],
+   "out": "https://de.wikipedia.org/wiki/Schl%C3%BCssel"
+  },
+  {
+   "in": [
+    "key: value"
+   ],
+   "out": "key: value"
+  },
+  {
+   "in": [
+    "maxTokens 4096"
+   ],
+   "out": "maxTokens 4096"
+  },
+  {
+   "in": [
+    "3f2a91c07be4d5e6"
+   ],
+   "out": "3f2a91c07be4d5e6"
+  },
+  {
+   "in": [
+    "Zeile 1\nZeile 2\tTab"
+   ],
+   "out": "Zeile 1\nZeile 2\tTab"
+  },
+  {
+   "in": [
+    "Zeile\r\nzwei"
+   ],
+   "out": "Zeile\nzwei"
+  },
+  {
+   "in": [
+    "a‮b​c\u0007"
+   ],
+   "out": "a\\u{202e}b\\u{200b}c\\u{7}"
+  },
+  {
+   "in": [
+    "Text󠁁󠁂"
+   ],
+   "out": "Text\\u{e0041}\\u{e0042}"
+  },
+  {
+   "in": [
+    "Stift 🖊 und \ud800 allein"
+   ],
+   "out": "Stift 🖊 und \\u{d800} allein"
+  },
+  {
+   "in": [
+    "sk-",
+    "proj-A​b3De6Gh9Jk2Mn5Pq8"
+   ],
+   "out": "[secret]\\u{200b}[secret]"
+  },
+  {
+   "in": [
+    "pass­word: hunter2"
+   ],
+   "out": "password: [secret]"
+  },
+  {
+   "in": [
+    ""
+   ],
+   "out": ""
+  },
+  {
+   "in": [
+    "„Geheimplan“ wurde nicht hochgeladen: „Zürich Ferien“ fehlt"
+   ],
+   "out": "„Geheimplan“ wurde nicht hochgeladen: „Zürich Ferien“ fehlt"
+  },
+  {
+   "in": [
+    "Konflikt bei „Der \"Geheimplan\" von Lena“"
+   ],
+   "out": "Konflikt bei „Der \"Geheimplan\" von Lena“"
+  },
+  {
+   "in": [
+    "„Der “Geheimplan” von Lena“ fehlt"
+   ],
+   "out": "„Der “Geheimplan” von Lena“ fehlt"
+  },
+  {
+   "in": [
+    "„Der “Geheimplan“ von Lena“ fehlt"
+   ],
+   "out": "„Der “Geheimplan“ von Lena“ fehlt"
+  },
+  {
+   "in": [
+    "„Der \"Geheimplan\" von Lena“ und „Ämter“ fehlen"
+   ],
+   "out": "„Der \"Geheimplan\" von Lena“ und „Ämter“ fehlen"
+  },
+  {
+   "in": [
+    "ENOENT: no such file or directory, open '/home/lena/Zürich Ferien/Geheimplan.md'"
+   ],
+   "out": "ENOENT: no such file or directory, open '/home/lena/Zürich Ferien/Geheimplan.md'"
+  },
+  {
+   "in": [
+    "can't open 'Lena's Geheimplan.md'"
+   ],
+   "out": "can't open 'Lena's Geheimplan.md'"
+  },
+  {
+   "in": [
+    "Unexpected token 'G', \"Geheimplan \"... is not valid JSON"
+   ],
+   "out": "Unexpected token 'G', \"Geheimplan \"... is not valid JSON"
+  },
+  {
+   "in": [
+    "Datei Zürich Ferien/Geheimplan.fanote fehlt"
+   ],
+   "out": "Datei Zürich Ferien/Geheimplan.fanote fehlt"
+  },
+  {
+   "in": [
+    "Datei Lena Geheimplan.md fehlt"
+   ],
+   "out": "Datei Lena Geheimplan.md fehlt"
+  },
+  {
+   "in": [
+    "C:\\Users\\Lena\\Geheimplan.md gesperrt"
+   ],
+   "out": "C:\\Users\\Lena\\Geheimplan.md gesperrt"
+  },
+  {
+   "in": [
+    "\\\\nas\\Lena\\Geheimplan"
+   ],
+   "out": "\\\\nas\\Lena\\Geheimplan"
+  },
+  {
+   "in": [
+    "~/Geheimplan/Lena"
+   ],
+   "out": "~/Geheimplan/Lena"
+  },
+  {
+   "in": [
+    "Vault /home/lena/Meine Notizen/Geheimplan nicht erreichbar"
+   ],
+   "out": "Vault /home/lena/Meine Notizen/Geheimplan nicht erreichbar"
+  },
+  {
+   "in": [
+    "Freigabe „Geheimplan"
+   ],
+   "out": "Freigabe „Geheimplan"
+  },
+  {
+   "in": [
+    "anna.müller@geheimplan.example schreibt"
+   ],
+   "out": "anna.müller@geheimplan.example schreibt"
+  },
+  {
+   "in": [
+    "„Lena Ämter“ fehlt in Zürich/Ämter.md"
+   ],
+   "out": "„Lena Ämter“ fehlt in Zürich/Ämter.md"
+  },
+  {
+   "in": [
+    "lena@geheimplan.example schreibt an http://geheimplan.local/Lena?x=Ämter von 192.168.1.17:8080 und [fe80::1]:80"
+   ],
+   "out": "lena@geheimplan.example schreibt an http://geheimplan.local/Lena?x=Ämter von 192.168.1.17:8080 und [fe80::1]:80"
+  },
+  {
+   "in": [
+    "«Geheimplan» und ‚Lena‘ und `Ämter`"
+   ],
+   "out": "«Geheimplan» und ‚Lena‘ und `Ämter`"
+  },
+  {
+   "in": [
+    "Geheimplan/Lena/Ämter"
+   ],
+   "out": "Geheimplan/Lena/Ämter"
+  },
+  {
+   "in": [
+    "“Conflict” in “Mathe/Analysis.md”"
+   ],
+   "out": "“Conflict” in “Mathe/Analysis.md”"
+  },
+  {
+   "in": [
+    "lena@ämter.example"
+   ],
+   "out": "lena@ämter.example"
+  },
+  {
+   "in": [
+    "2001:db8:0:1:2:3:4:5 nicht erreichbar"
+   ],
+   "out": "2001:db8:0:1:2:3:4:5 nicht erreichbar"
+  },
+  {
+   "in": [
+    "„Mathe/Analysis.md“ fehlt"
+   ],
+   "out": "„Mathe/Analysis.md“ fehlt"
+  },
+  {
+   "in": [
+    "sync.done"
+   ],
+   "out": "sync.done"
+  },
+  {
+   "in": [
+    "Geheimplan.md"
+   ],
+   "out": "Geheimplan.md"
+  },
+  {
+   "in": [
+    "HTTP 503 nach 3 Versuchen"
+   ],
+   "out": "HTTP 503 nach 3 Versuchen"
+  },
+  {
+   "in": [
+    "3/4 fertig, 12 km/h, n/a"
+   ],
+   "out": "3/4 fertig, 12 km/h, n/a"
+  },
+  {
+   "in": [
+    "Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“."
+   ],
+   "out": "Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“."
+  },
+  {
+   "in": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx "
+   ],
+   "out": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx "
+  }
+ ],
+ "log": [
+  {
+   "in": [
+    "fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\nfnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\nsk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\nsk-",
+    "ant-api03-Zz1Yy2Xx3Ww4\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\nghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\ngithub_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\nAIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "xai-",
+    "qW3eR5tY7uI9oP1aS2dF4"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (xai-",
+    "qW3eR5tY7uI9oP1aS2dF4)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"xai-",
+    "qW3eR5tY7uI9oP1aS2dF4\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\nxai-",
+    "qW3eR5tY7uI9oP1aS2dF4\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=xai-",
+    "qW3eR5tY7uI9oP1aS2dF4&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„xai-",
+    "qW3eR5tY7uI9oP1aS2dF4“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'xai-",
+    "qW3eR5tY7uI9oP1aS2dF4'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "xoxb-",
+    "1234567890-abcdefGHIJ"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (xoxb-",
+    "1234567890-abcdefGHIJ)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"xoxb-",
+    "1234567890-abcdefGHIJ\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\nxoxb-",
+    "1234567890-abcdefGHIJ\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=xoxb-",
+    "1234567890-abcdefGHIJ&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„xoxb-",
+    "1234567890-abcdefGHIJ“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'xoxb-",
+    "1234567890-abcdefGHIJ'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "AKIA",
+    "IOSFODNN7EXAMPLE"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (AKIA",
+    "IOSFODNN7EXAMPLE)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"AKIA",
+    "IOSFODNN7EXAMPLE\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\nAKIA",
+    "IOSFODNN7EXAMPLE\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=AKIA",
+    "IOSFODNN7EXAMPLE&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„AKIA",
+    "IOSFODNN7EXAMPLE“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'AKIA",
+    "IOSFODNN7EXAMPLE'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Fehler (eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u)"
+   ],
+   "out": "Fehler ([secret])"
+  },
+  {
+   "in": [
+    "{\"x\":\"eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "a\neyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u\nb"
+   ],
+   "out": "a [secret] b"
+  },
+  {
+   "in": [
+    "url?x=eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u&y=1"
+   ],
+   "out": "url?x=[secret]&y=1"
+  },
+  {
+   "in": [
+    "„eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u“"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "'eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u'"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "Authorization: Bearer abc.DEF-123_xyz"
+   ],
+   "out": "Authorization: [secret]"
+  },
+  {
+   "in": [
+    "authorization=Basic dXNlcjpwYXNzd29ydA=="
+   ],
+   "out": "authorization=[secret]"
+  },
+  {
+   "in": [
+    "Cookie: sid=9f8e7d6c5b; other=1"
+   ],
+   "out": "Cookie: [secret]"
+  },
+  {
+   "in": [
+    "Set-Cookie: fanotes_session=Q1w2E3r4T5; Path=/"
+   ],
+   "out": "Set-Cookie: [secret]"
+  },
+  {
+   "in": [
+    "-----BEGIN ",
+    "PRIVATE KEY-----\nMIIEvQIBADANBgkq\nhkiG9w0BAQ\n-----END PRIVATE KEY-----"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "-----BEGIN ",
+    "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk"
+   ],
+   "out": "[secret]"
+  },
+  {
+   "in": [
+    "\"pem\":\"-----BEGIN ",
+    "EC PRIVATE KEY-----\\nMHcCAQEEIIr\\n-----END EC PRIVATE KEY-----\""
+   ],
+   "out": "…:[secret]"
+  },
+  {
+   "in": [
+    "Schlüssel: Abcd-1234"
+   ],
+   "out": "Schlüssel: [secret]"
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": "WIEDERHERSTELLUNGSSCHLÜSSEL: [secret]"
+  },
+  {
+   "in": [
+    "Müller sagt: Passwort = Grün-2026"
+   ],
+   "out": "Müller sagt: Passwort = [secret]"
+  },
+  {
+   "in": [
+    "http://anna:Sommer2026@192.168.1.4:4096/v1"
+   ],
+   "out": "[address]"
+  },
+  {
+   "in": [
+    "https://fanotes.example/share/0123456789abcdef0123456789abcdef#k=Zz9Yy8Xx7Ww6"
+   ],
+   "out": "[address]"
+  },
+  {
+   "in": [
+    "https://fanotes.example/api/v1/share/0123456789abcdef0123456789abcdef/files/1"
+   ],
+   "out": "[address]"
+  },
+  {
+   "in": [
+    "fanotes://share/0123456789abcdef0123456789abcdef"
+   ],
+   "out": "[address]"
+  },
+  {
+   "in": [
+    "https://x.example/cb?code=4/0AX4XfWh&state=1"
+   ],
+   "out": "[address]"
+  },
+  {
+   "in": [
+    "https://x.example/v1?api_key=abcd1234"
+   ],
+   "out": "[address]"
+  },
+  {
+   "in": [
+    "password: hunter2"
+   ],
+   "out": "password: [secret]"
+  },
+  {
+   "in": [
+    "PASSWORT: hunter2"
+   ],
+   "out": "PASSWORT: [secret]"
+  },
+  {
+   "in": [
+    "Passwort ist hunter2!"
+   ],
+   "out": "Passwort ist [secret]"
+  },
+  {
+   "in": [
+    "{\"apiKey\":\"abcd-1234\"}"
+   ],
+   "out": "{…:[secret]}"
+  },
+  {
+   "in": [
+    "{\\\"password\\\":\\\"hunter2x\\\"}"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "ownerKey=0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+   ],
+   "out": "ownerKey=[secret]"
+  },
+  {
+   "in": [
+    "OPENAI_API_KEY=plainlooking1"
+   ],
+   "out": "OPENAI_API_KEY=[secret]"
+  },
+  {
+   "in": [
+    "the key abcDEF123456ghiJKL789 was refused"
+   ],
+   "out": "the key [secret] was refused"
+  },
+  {
+   "in": [
+    "Wiederherstellungscode: ABCD-EFGH-1234"
+   ],
+   "out": "Wiederherstellungscode: [secret]"
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": "WIEDERHERSTELLUNGSSCHLÜSSEL: [secret]"
+  },
+  {
+   "in": [
+    "Schlüssel abcDEF123456ghiJKL789"
+   ],
+   "out": "Schlüssel [secret]"
+  },
+  {
+   "in": [
+    "Der Schlüssel zum Erfolg ist Übung."
+   ],
+   "out": "Der Schlüssel zum Erfolg ist Übung."
+  },
+  {
+   "in": [
+    "Zürich/Übung.fanote ist da"
+   ],
+   "out": "n-ff84f6c90804 ist da"
+  },
+  {
+   "in": [
+    "Das Passwort fehlt."
+   ],
+   "out": "Das Passwort fehlt."
+  },
+  {
+   "in": [
+    "token: missing"
+   ],
+   "out": "token: missing"
+  },
+  {
+   "in": [
+    "Aufgabe 3: f(x) = 2x + 1"
+   ],
+   "out": "Aufgabe 3: f(x) = 2x + 1"
+  },
+  {
+   "in": [
+    "Mathe/Analysis.fanote, 48213 Bytes, 2026-12-21"
+   ],
+   "out": "n-d6d2772f4481, 48213 Bytes, 2026-12-21"
+  },
+  {
+   "in": [
+    "https://de.wikipedia.org/wiki/Schl%C3%BCssel"
+   ],
+   "out": "[address]"
+  },
+  {
+   "in": [
+    "key: value"
+   ],
+   "out": "key: value"
+  },
+  {
+   "in": [
+    "maxTokens 4096"
+   ],
+   "out": "maxTokens 4096"
+  },
+  {
+   "in": [
+    "3f2a91c07be4d5e6"
+   ],
+   "out": "3f2a91c07be4d5e6"
+  },
+  {
+   "in": [
+    "Zeile 1\nZeile 2\tTab"
+   ],
+   "out": "Zeile 1 Zeile 2 Tab"
+  },
+  {
+   "in": [
+    "Zeile\r\nzwei"
+   ],
+   "out": "Zeile zwei"
+  },
+  {
+   "in": [
+    "a‮b​c\u0007"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "Text󠁁󠁂"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "Stift 🖊 und \ud800 allein"
+   ],
+   "out": "Stift 🖊 und \\u{d800} allein"
+  },
+  {
+   "in": [
+    "sk-",
+    "proj-A​b3De6Gh9Jk2Mn5Pq8"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "pass­word: hunter2"
+   ],
+   "out": "password: [secret]"
+  },
+  {
+   "in": [
+    ""
+   ],
+   "out": ""
+  },
+  {
+   "in": [
+    "„Geheimplan“ wurde nicht hochgeladen: „Zürich Ferien“ fehlt"
+   ],
+   "out": "… wurde nicht hochgeladen: … fehlt"
+  },
+  {
+   "in": [
+    "Konflikt bei „Der \"Geheimplan\" von Lena“"
+   ],
+   "out": "Konflikt bei …"
+  },
+  {
+   "in": [
+    "„Der “Geheimplan” von Lena“ fehlt"
+   ],
+   "out": "…"
+  },
+  {
+   "in": [
+    "„Der “Geheimplan“ von Lena“ fehlt"
+   ],
+   "out": "…"
+  },
+  {
+   "in": [
+    "„Der \"Geheimplan\" von Lena“ und „Ämter“ fehlen"
+   ],
+   "out": "…"
+  },
+  {
+   "in": [
+    "ENOENT: no such file or directory, open '/home/lena/Zürich Ferien/Geheimplan.md'"
+   ],
+   "out": "ENOENT: no such file or directory, open …"
+  },
+  {
+   "in": [
+    "can't open 'Lena's Geheimplan.md'"
+   ],
+   "out": "can't open n-9d241155beb1"
+  },
+  {
+   "in": [
+    "Unexpected token 'G', \"Geheimplan \"... is not valid JSON"
+   ],
+   "out": "Unexpected token …, …... is not valid JSON"
+  },
+  {
+   "in": [
+    "Datei Zürich Ferien/Geheimplan.fanote fehlt"
+   ],
+   "out": "n-5b54a2f3ec36 fehlt"
+  },
+  {
+   "in": [
+    "Datei Lena Geheimplan.md fehlt"
+   ],
+   "out": "n-1d18f18a2aac fehlt"
+  },
+  {
+   "in": [
+    "C:\\Users\\Lena\\Geheimplan.md gesperrt"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "\\\\nas\\Lena\\Geheimplan"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "~/Geheimplan/Lena"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "Vault /home/lena/Meine Notizen/Geheimplan nicht erreichbar"
+   ],
+   "out": "Vault [path]"
+  },
+  {
+   "in": [
+    "Freigabe „Geheimplan"
+   ],
+   "out": "Freigabe …"
+  },
+  {
+   "in": [
+    "anna.müller@geheimplan.example schreibt"
+   ],
+   "out": "[email] schreibt"
+  },
+  {
+   "in": [
+    "„Lena Ämter“ fehlt in Zürich/Ämter.md"
+   ],
+   "out": "n-4f87ce575e7f"
+  },
+  {
+   "in": [
+    "lena@geheimplan.example schreibt an http://geheimplan.local/Lena?x=Ämter von 192.168.1.17:8080 und [fe80::1]:80"
+   ],
+   "out": "[email] schreibt an [address] von [ip] und [ip]"
+  },
+  {
+   "in": [
+    "«Geheimplan» und ‚Lena‘ und `Ämter`"
+   ],
+   "out": "… und … und …"
+  },
+  {
+   "in": [
+    "Geheimplan/Lena/Ämter"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "“Conflict” in “Mathe/Analysis.md”"
+   ],
+   "out": "… in n-29e7ae463d87"
+  },
+  {
+   "in": [
+    "lena@ämter.example"
+   ],
+   "out": "[email]"
+  },
+  {
+   "in": [
+    "2001:db8:0:1:2:3:4:5 nicht erreichbar"
+   ],
+   "out": "[ip] nicht erreichbar"
+  },
+  {
+   "in": [
+    "„Mathe/Analysis.md“ fehlt"
+   ],
+   "out": "n-29e7ae463d87 fehlt"
+  },
+  {
+   "in": [
+    "sync.done"
+   ],
+   "out": "sync.done"
+  },
+  {
+   "in": [
+    "Geheimplan.md"
+   ],
+   "out": "n-6d68c3e3c4cc"
+  },
+  {
+   "in": [
+    "HTTP 503 nach 3 Versuchen"
+   ],
+   "out": "HTTP 503 nach 3 Versuchen"
+  },
+  {
+   "in": [
+    "3/4 fertig, 12 km/h, n/a"
+   ],
+   "out": "3/4 fertig, 12 [path] n/a"
+  },
+  {
+   "in": [
+    "Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“."
+   ],
+   "out": "Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“."
+  },
+  {
+   "in": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx "
+   ],
+   "out": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+  }
+ ],
+ "logWithoutNames": [
+  {
+   "in": [
+    "„Geheimplan“ wurde nicht hochgeladen: „Zürich Ferien“ fehlt"
+   ],
+   "out": "… wurde nicht hochgeladen: … fehlt"
+  },
+  {
+   "in": [
+    "Konflikt bei „Der \"Geheimplan\" von Lena“"
+   ],
+   "out": "Konflikt bei …"
+  },
+  {
+   "in": [
+    "„Der “Geheimplan” von Lena“ fehlt"
+   ],
+   "out": "…"
+  },
+  {
+   "in": [
+    "„Der “Geheimplan“ von Lena“ fehlt"
+   ],
+   "out": "…"
+  },
+  {
+   "in": [
+    "„Der \"Geheimplan\" von Lena“ und „Ämter“ fehlen"
+   ],
+   "out": "…"
+  },
+  {
+   "in": [
+    "ENOENT: no such file or directory, open '/home/lena/Zürich Ferien/Geheimplan.md'"
+   ],
+   "out": "ENOENT: no such file or directory, open …"
+  },
+  {
+   "in": [
+    "can't open 'Lena's Geheimplan.md'"
+   ],
+   "out": "can't open …"
+  },
+  {
+   "in": [
+    "Unexpected token 'G', \"Geheimplan \"... is not valid JSON"
+   ],
+   "out": "Unexpected token …, …... is not valid JSON"
+  },
+  {
+   "in": [
+    "Datei Zürich Ferien/Geheimplan.fanote fehlt"
+   ],
+   "out": "… fehlt"
+  },
+  {
+   "in": [
+    "Datei Lena Geheimplan.md fehlt"
+   ],
+   "out": "… fehlt"
+  },
+  {
+   "in": [
+    "C:\\Users\\Lena\\Geheimplan.md gesperrt"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "\\\\nas\\Lena\\Geheimplan"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "~/Geheimplan/Lena"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "Vault /home/lena/Meine Notizen/Geheimplan nicht erreichbar"
+   ],
+   "out": "Vault [path]"
+  },
+  {
+   "in": [
+    "Freigabe „Geheimplan"
+   ],
+   "out": "Freigabe …"
+  },
+  {
+   "in": [
+    "anna.müller@geheimplan.example schreibt"
+   ],
+   "out": "[email] schreibt"
+  },
+  {
+   "in": [
+    "„Lena Ämter“ fehlt in Zürich/Ämter.md"
+   ],
+   "out": "…"
+  },
+  {
+   "in": [
+    "lena@geheimplan.example schreibt an http://geheimplan.local/Lena?x=Ämter von 192.168.1.17:8080 und [fe80::1]:80"
+   ],
+   "out": "[email] schreibt an [address] von [ip] und [ip]"
+  },
+  {
+   "in": [
+    "«Geheimplan» und ‚Lena‘ und `Ämter`"
+   ],
+   "out": "… und … und …"
+  },
+  {
+   "in": [
+    "Geheimplan/Lena/Ämter"
+   ],
+   "out": "[path]"
+  },
+  {
+   "in": [
+    "“Conflict” in “Mathe/Analysis.md”"
+   ],
+   "out": "… in …"
+  },
+  {
+   "in": [
+    "lena@ämter.example"
+   ],
+   "out": "[email]"
+  },
+  {
+   "in": [
+    "2001:db8:0:1:2:3:4:5 nicht erreichbar"
+   ],
+   "out": "[ip] nicht erreichbar"
+  },
+  {
+   "in": [
+    "„Mathe/Analysis.md“ fehlt"
+   ],
+   "out": "… fehlt"
+  },
+  {
+   "in": [
+    "sync.done"
+   ],
+   "out": "sync.done"
+  },
+  {
+   "in": [
+    "Geheimplan.md"
+   ],
+   "out": "…"
+  },
+  {
+   "in": [
+    "HTTP 503 nach 3 Versuchen"
+   ],
+   "out": "HTTP 503 nach 3 Versuchen"
+  },
+  {
+   "in": [
+    "3/4 fertig, 12 km/h, n/a"
+   ],
+   "out": "3/4 fertig, 12 [path] n/a"
+  },
+  {
+   "in": [
+    "Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“."
+   ],
+   "out": "Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“."
+  },
+  {
+   "in": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx "
+   ],
+   "out": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+  }
+ ],
+ "textWithHeld": [
+  {
+   "in": [
+    "x Gänse/füßchen \"42\" & mehr y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x \"Gänse/füßchen \\\"42\\\" & mehr\" y"
+   ],
+   "out": "x \"[secret]\" y"
+  },
+  {
+   "in": [
+    "x G%C3%A4nse%2Ff%C3%BC%C3%9Fchen%20%2242%22%20%26%20mehr y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x G%C3%A4nse/f%C3%BC%C3%9Fchen%20%2242%22%20&%20mehr y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x 47C3A46E73652F66C3BCC39F6368656E20223432222026206D656872 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x Gänse/füßchen \"42\" & mehr y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x R8OkbnNlL2bDvMOfY2hlbiAiNDIiICYgbWVocg== y"
+   ],
+   "out": "x [secret]g== y"
+  },
+  {
+   "in": [
+    "x YUfDpG5zZS9mw7zDn2NoZW4gIjQyIiAmIG1laHJh y"
+   ],
+   "out": "x YU[secret]Jh y"
+  },
+  {
+   "in": [
+    "x YWJHw6Ruc2UvZsO8w59jaGVuICI0MiIgJiBtZWhyYWI= y"
+   ],
+   "out": "x YWJ[secret]YWI= y"
+  },
+  {
+   "in": [
+    "x YWJHw6Ruc2UvZsO8w59jaGVuICI0MiIgJiBtZWhyeg y"
+   ],
+   "out": "x YWJ[secret]eg y"
+  },
+  {
+   "in": [
+    "x GÄNSE/FÜSSCHEN \"42\" & MEHR y"
+   ],
+   "out": "x GÄNSE/FÜSSCHEN \"42\" & MEHR y"
+  },
+  {
+   "in": [
+    "x gänse/füßchen \"42\" & mehr y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x abc y"
+   ],
+   "out": "x abc y"
+  },
+  {
+   "in": [
+    "x \"abc\" y"
+   ],
+   "out": "x \"abc\" y"
+  },
+  {
+   "in": [
+    "x abc y"
+   ],
+   "out": "x abc y"
+  },
+  {
+   "in": [
+    "x abc y"
+   ],
+   "out": "x abc y"
+  },
+  {
+   "in": [
+    "x 616263 y"
+   ],
+   "out": "x 616263 y"
+  },
+  {
+   "in": [
+    "x abc y"
+   ],
+   "out": "x abc y"
+  },
+  {
+   "in": [
+    "x YWJj y"
+   ],
+   "out": "x YWJj y"
+  },
+  {
+   "in": [
+    "x YWFiY2E= y"
+   ],
+   "out": "x YWFiY2E= y"
+  },
+  {
+   "in": [
+    "x YWJhYmNhYg== y"
+   ],
+   "out": "x YWJhYmNhYg== y"
+  },
+  {
+   "in": [
+    "x YWJhYmN6 y"
+   ],
+   "out": "x YWJhYmN6 y"
+  },
+  {
+   "in": [
+    "x ABC y"
+   ],
+   "out": "x ABC y"
+  },
+  {
+   "in": [
+    "x abc y"
+   ],
+   "out": "x abc y"
+  },
+  {
+   "in": [
+    "x Kiste 47 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x \"Kiste 47\" y"
+   ],
+   "out": "x \"[secret]\" y"
+  },
+  {
+   "in": [
+    "x Kiste%2047 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x Kiste%2047 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x 4B69737465203437 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x Kiste 47 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x S2lzdGUgNDc= y"
+   ],
+   "out": "x [secret]c= y"
+  },
+  {
+   "in": [
+    "x YUtpc3RlIDQ3YQ== y"
+   ],
+   "out": "x YU[secret]YQ== y"
+  },
+  {
+   "in": [
+    "x YWJLaXN0ZSA0N2Fi y"
+   ],
+   "out": "x YWJ[secret]2Fi y"
+  },
+  {
+   "in": [
+    "x YWJLaXN0ZSA0N3o y"
+   ],
+   "out": "x YWJ[secret]3o y"
+  },
+  {
+   "in": [
+    "x KISTE 47 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x kiste 47 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x ΟΔΟΣ ΑΘΗΝΑΣ y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x \"ΟΔΟΣ ΑΘΗΝΑΣ\" y"
+   ],
+   "out": "x \"[secret]\" y"
+  },
+  {
+   "in": [
+    "x %CE%9F%CE%94%CE%9F%CE%A3%20%CE%91%CE%98%CE%97%CE%9D%CE%91%CE%A3 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x %CE%9F%CE%94%CE%9F%CE%A3%20%CE%91%CE%98%CE%97%CE%9D%CE%91%CE%A3 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x CE9FCE94CE9FCEA320CE91CE98CE97CE9DCE91CEA3 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x ΟΔΟΣ ΑΘΗΝΑΣ y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x zp/OlM6fzqMgzpHOmM6Xzp3Okc6j y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x Yc6fzpTOn86jIM6RzpjOl86dzpHOo2E= y"
+   ],
+   "out": "x Yc[secret]2E= y"
+  },
+  {
+   "in": [
+    "x YWLOn86Uzp/OoyDOkc6YzpfOnc6RzqNhYg== y"
+   ],
+   "out": "x YWL[secret]NhYg== y"
+  },
+  {
+   "in": [
+    "x YWLOn86Uzp_OoyDOkc6YzpfOnc6RzqN6 y"
+   ],
+   "out": "x YWL[secret]N6 y"
+  },
+  {
+   "in": [
+    "x ΟΔΟΣ ΑΘΗΝΑΣ y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x οδος αθηνας y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x q7Rt-Zz9Yy8Xx7Ww6_Vv5Uu4 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x \"q7Rt-Zz9Yy8Xx7Ww6_Vv5Uu4\" y"
+   ],
+   "out": "x \"[secret]\" y"
+  },
+  {
+   "in": [
+    "x q7Rt-Zz9Yy8Xx7Ww6_Vv5Uu4 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x q7Rt-Zz9Yy8Xx7Ww6_Vv5Uu4 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x 713752742D5A7A395979385878375777365F567635557534 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x q7Rt-Zz9Yy8Xx7Ww6_Vv5Uu4 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x cTdSdC1aejlZeThYeDdXdzZfVnY1VXU0 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x YXE3UnQtWno5WXk4WHg3V3c2X1Z2NVV1NGE= y"
+   ],
+   "out": "x YX[secret]GE= y"
+  },
+  {
+   "in": [
+    "x YWJxN1J0LVp6OVl5OFh4N1d3Nl9WdjVVdTRhYg== y"
+   ],
+   "out": "x YWJ[secret]RhYg== y"
+  },
+  {
+   "in": [
+    "x YWJxN1J0LVp6OVl5OFh4N1d3Nl9WdjVVdTR6 y"
+   ],
+   "out": "x YWJ[secret]R6 y"
+  },
+  {
+   "in": [
+    "x Q7RT-ZZ9YY8XX7WW6_VV5UU4 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x q7rt-zz9yy8xx7ww6_vv5uu4 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x abcdefgh y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x \"abcdefgh\" y"
+   ],
+   "out": "x \"[secret]\" y"
+  },
+  {
+   "in": [
+    "x abcdefgh y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x abcdefgh y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x 6162636465666768 y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x abcdefgh y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x YWJjZGVmZ2g= y"
+   ],
+   "out": "x [secret]g= y"
+  },
+  {
+   "in": [
+    "x YWFiY2RlZmdoYQ== y"
+   ],
+   "out": "x YW[secret]YQ== y"
+  },
+  {
+   "in": [
+    "x YWJhYmNkZWZnaGFi y"
+   ],
+   "out": "x YWJ[secret]GFi y"
+  },
+  {
+   "in": [
+    "x YWJhYmNkZWZnaHo y"
+   ],
+   "out": "x YWJ[secret]Ho y"
+  },
+  {
+   "in": [
+    "x ABCDEFGH y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x abcdefgh y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x efghijkl y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x \"efghijkl\" y"
+   ],
+   "out": "x \"[secret]\" y"
+  },
+  {
+   "in": [
+    "x efghijkl y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x efghijkl y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x 65666768696A6B6C y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x efghijkl y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x ZWZnaGlqa2w= y"
+   ],
+   "out": "x [secret]w= y"
+  },
+  {
+   "in": [
+    "x YWVmZ2hpamtsYQ== y"
+   ],
+   "out": "x YW[secret]YQ== y"
+  },
+  {
+   "in": [
+    "x YWJlZmdoaWprbGFi y"
+   ],
+   "out": "x YWJ[secret]GFi y"
+  },
+  {
+   "in": [
+    "x YWJlZmdoaWprbHo y"
+   ],
+   "out": "x YWJ[secret]Ho y"
+  },
+  {
+   "in": [
+    "x EFGHIJKL y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "x efghijkl y"
+   ],
+   "out": "x [secret] y"
+  },
+  {
+   "in": [
+    "1 abcdefghijkl 2"
+   ],
+   "out": "1 [secret] 2"
+  },
+  {
+   "in": [
+    "İİ KISTE 47 ende"
+   ],
+   "out": "İİ [secret] ende"
+  },
+  {
+   "in": [
+    "abc bleibt"
+   ],
+   "out": "abc bleibt"
+  }
+ ],
+ "value": [
+  {
+   "in": [
+    "{\"apiKey\":\"plain\",\"nested\":[{\"password\":\"hunter2\",\"list\":{\"refreshToken\":[\"aaaa\",{\"inner\":\"bbbb\"}]}}],\"maxTokens\":4096,\"hasPassword\":true,\"secret\":\"\",\"note\":\"mit ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a\",\"xai-",
+    "qW3eR5tY7uI9oP1aS2dF4\":1,\"cookie\":{\"deep\":{\"deeper\":[\"cccc\",1,true,null]}},\"k\":\"x\",\"kind\":\"Text‮\"}"
+   ],
+   "out": "{\"apiKey\":\"[secret]\",\"nested\":[{\"password\":\"[secret]\",\"list\":{\"refreshToken\":[\"[secret]\",{\"inner\":\"[secret]\"}]}}],\"maxTokens\":4096,\"hasPassword\":true,\"secret\":\"\",\"note\":\"mit [secret]\",\"[secret]\":1,\"cookie\":{\"deep\":{\"deeper\":[\"[secret]\",1,true,null]}},\"k\":\"[secret]\",\"kind\":\"Text\\\\u{202e}\"}"
+  },
+  {
+   "in": [
+    "[[[[[[[[[[[[[[\"zu tief\"]]]]]]]]]]]]]]"
+   ],
+   "out": "[[[[[[[[[[[[[\"…\"]]]]]]]]]]]]]"
+  },
+  {
+   "in": [
+    "\"token: abcd1234\""
+   ],
+   "out": "\"token: [secret]\""
+  },
+  {
+   "in": [
+    "3.5"
+   ],
+   "out": "3.5"
+  },
+  {
+   "in": [
+    "null"
+   ],
+   "out": "null"
+  }
+ ],
+ "hasSecret": [
+  {
+   "in": [
+    "fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\nfnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'fnmcp_",
+    "Zt7Kp2Qx9Lm4Rw8Nv3Bc6'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\nsk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'sk-",
+    "proj-Ab3De6Gh9Jk2Mn5Pq8'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\nsk-",
+    "ant-api03-Zz1Yy2Xx3Ww4\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'sk-",
+    "ant-api03-Zz1Yy2Xx3Ww4'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\nghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'ghp_",
+    "16C7e42F292c6912E7710c838347Ae178B4a'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\ngithub_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'github_pat_",
+    "11ABCDEFG0aBcDeFgHiJkL'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\nAIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'AIza",
+    "SyD3m0K3yV4lu3F0rT3stsOnly12345678'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "xai-",
+    "qW3eR5tY7uI9oP1aS2dF4"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (xai-",
+    "qW3eR5tY7uI9oP1aS2dF4)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"xai-",
+    "qW3eR5tY7uI9oP1aS2dF4\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\nxai-",
+    "qW3eR5tY7uI9oP1aS2dF4\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=xai-",
+    "qW3eR5tY7uI9oP1aS2dF4&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„xai-",
+    "qW3eR5tY7uI9oP1aS2dF4“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'xai-",
+    "qW3eR5tY7uI9oP1aS2dF4'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "xoxb-",
+    "1234567890-abcdefGHIJ"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (xoxb-",
+    "1234567890-abcdefGHIJ)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"xoxb-",
+    "1234567890-abcdefGHIJ\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\nxoxb-",
+    "1234567890-abcdefGHIJ\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=xoxb-",
+    "1234567890-abcdefGHIJ&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„xoxb-",
+    "1234567890-abcdefGHIJ“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'xoxb-",
+    "1234567890-abcdefGHIJ'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "AKIA",
+    "IOSFODNN7EXAMPLE"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (AKIA",
+    "IOSFODNN7EXAMPLE)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"AKIA",
+    "IOSFODNN7EXAMPLE\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\nAKIA",
+    "IOSFODNN7EXAMPLE\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=AKIA",
+    "IOSFODNN7EXAMPLE&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„AKIA",
+    "IOSFODNN7EXAMPLE“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'AKIA",
+    "IOSFODNN7EXAMPLE'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Fehler (eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u)"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"x\":\"eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "a\neyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u\nb"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "url?x=eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u&y=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "„eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u“"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "'eyJ",
+    "hbGciOiJIUzI1NiJ9.eyJ",
+    "zdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27u'"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Authorization: Bearer abc.DEF-123_xyz"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "authorization=Basic dXNlcjpwYXNzd29ydA=="
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Cookie: sid=9f8e7d6c5b; other=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Set-Cookie: fanotes_session=Q1w2E3r4T5; Path=/"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "-----BEGIN ",
+    "PRIVATE KEY-----\nMIIEvQIBADANBgkq\nhkiG9w0BAQ\n-----END PRIVATE KEY-----"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "-----BEGIN ",
+    "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "\"pem\":\"-----BEGIN ",
+    "EC PRIVATE KEY-----\\nMHcCAQEEIIr\\n-----END EC PRIVATE KEY-----\""
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Schlüssel: Abcd-1234"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Müller sagt: Passwort = Grün-2026"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "http://anna:Sommer2026@192.168.1.4:4096/v1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "https://fanotes.example/share/0123456789abcdef0123456789abcdef#k=Zz9Yy8Xx7Ww6"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "https://fanotes.example/api/v1/share/0123456789abcdef0123456789abcdef/files/1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "fanotes://share/0123456789abcdef0123456789abcdef"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "https://x.example/cb?code=4/0AX4XfWh&state=1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "https://x.example/v1?api_key=abcd1234"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "password: hunter2"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "PASSWORT: hunter2"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Passwort ist hunter2!"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\"apiKey\":\"abcd-1234\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "{\\\"password\\\":\\\"hunter2x\\\"}"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "ownerKey=0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "OPENAI_API_KEY=plainlooking1"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "the key abcDEF123456ghiJKL789 was refused"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Wiederherstellungscode: ABCD-EFGH-1234"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "WIEDERHERSTELLUNGSSCHLÜSSEL: ABCD-EFGH-1234"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Schlüssel abcDEF123456ghiJKL789"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Der Schlüssel zum Erfolg ist Übung."
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "Zürich/Übung.fanote ist da"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "Das Passwort fehlt."
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "token: missing"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "Aufgabe 3: f(x) = 2x + 1"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "Mathe/Analysis.fanote, 48213 Bytes, 2026-12-21"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "https://de.wikipedia.org/wiki/Schl%C3%BCssel"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "key: value"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "maxTokens 4096"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "3f2a91c07be4d5e6"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "Zeile 1\nZeile 2\tTab"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "Zeile\r\nzwei"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "a‮b​c\u0007"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "Text󠁁󠁂"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "Stift 🖊 und \ud800 allein"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "sk-",
+    "proj-A​b3De6Gh9Jk2Mn5Pq8"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "pass­word: hunter2"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    ""
+   ],
+   "out": false
+  }
+ ],
+ "secretKey": [
+  {
+   "in": [
+    "Schlüssel"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "apiKey"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "API_KEY"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "x-api-key"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "ownerKey"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "passwords"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "k"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "clientSecret"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "accessToken"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "Passwort"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "vaultKey"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "key"
+   ],
+   "out": true
+  },
+  {
+   "in": [
+    "keyboard"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "monkey"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "path"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "title"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "author"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "ok"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "kind"
+   ],
+   "out": false
+  },
+  {
+   "in": [
+    "passed"
+   ],
+   "out": false
+  }
+ ],
+ "note": [
+  {
+   "in": [
+    "Mathe/Analysis.fanote"
+   ],
+   "out": "n-d6d2772f4481"
+  },
+  {
+   "in": [
+    "/Mathe/Analysis.fanote"
+   ],
+   "out": "n-d6d2772f4481"
+  },
+  {
+   "in": [
+    "./Mathe\\Analysis.fanote"
+   ],
+   "out": "n-d6d2772f4481"
+  },
+  {
+   "in": [
+    "Zürich.md"
+   ],
+   "out": "n-66dfe1f10c84"
+  },
+  {
+   "in": [
+    "Zürich.md"
+   ],
+   "out": "n-66dfe1f10c84"
+  },
+  {
+   "in": [
+    ""
+   ],
+   "out": "n-7511fa0bd053"
+  },
+  {
+   "in": [
+    ".hidden/x.md"
+   ],
+   "out": "n-3e5bdb5f65c3"
+  }
+ ],
+ "name": [
+  {
+   "in": [
+    "Mathe/Analysis.fanote"
+   ],
+   "out": "x-0bd8d4992aeb"
+  },
+  {
+   "in": [
+    "/Mathe/Analysis.fanote"
+   ],
+   "out": "x-1c3eb5f4018f"
+  },
+  {
+   "in": [
+    "./Mathe\\Analysis.fanote"
+   ],
+   "out": "x-f4793367baf8"
+  },
+  {
+   "in": [
+    "Zürich.md"
+   ],
+   "out": "x-f5584b8820fc"
+  },
+  {
+   "in": [
+    "Zürich.md"
+   ],
+   "out": "x-f5584b8820fc"
+  },
+  {
+   "in": [
+    ""
+   ],
+   "out": "x-fc505eb306e7"
+  },
+  {
+   "in": [
+    ".hidden/x.md"
+   ],
+   "out": "x-1e92b09b2954"
+  }
+ ],
+ "lines": [
+  {
+   "event": {
+    "level": "info",
+    "area": "app",
+    "event": "start",
+    "d": {
+     "version": "2026.12.2",
+     "platform": "android",
+     "first": true
+    }
+   },
+   "out": "{\"t\":1766400000000,\"s\":\"*\",\"q\":1,\"l\":\"info\",\"a\":\"app\",\"e\":\"start\",\"d\":{\"version\":\"2026.12.2\",\"platform\":\"android\",\"first\":true}}"
+  },
+  {
+   "event": {
+    "level": "warn",
+    "area": "sync",
+    "event": "conflict",
+    "note": "Mathe/Analysis.fanote",
+    "d": {
+     "word": "was-empty",
+     "count": 3,
+     "list": [
+      "Ordner/Geheimplan.md",
+      4,
+      true
+     ],
+     "bad key": 1,
+     "none": ""
+    }
+   },
+   "out": "{\"t\":1766400000000,\"s\":\"*\",\"q\":2,\"l\":\"warn\",\"a\":\"sync\",\"e\":\"conflict\",\"n\":\"n-d6d2772f4481\",\"d\":{\"word\":\"was-empty\",\"count\":3,\"list\":[\"n-0de60c3e7052\",4]}}"
+  },
+  {
+   "event": {
+    "level": "info",
+    "area": "save",
+    "event": "done",
+    "note": "Zürich.md",
+    "ms": 12.345,
+    "bytes": 48213
+   },
+   "out": "{\"t\":1766400000000,\"s\":\"*\",\"q\":3,\"l\":\"info\",\"a\":\"save\",\"e\":\"done\",\"n\":\"n-66dfe1f10c84\",\"ms\":12.3,\"b\":48213}"
+  },
+  {
+   "event": {
+    "level": "info",
+    "area": "sync",
+    "event": "round",
+    "ms": 912.6,
+    "code": "http-503"
+   },
+   "out": "{\"t\":1766400000000,\"s\":\"*\",\"q\":4,\"l\":\"info\",\"a\":\"sync\",\"e\":\"round\",\"ms\":913,\"c\":\"http-503\"}"
+  },
+  {
+   "event": {
+    "level": "error",
+    "area": "disk",
+    "event": "full",
+    "code": "not a code"
+   },
+   "out": "{\"t\":1766400000000,\"s\":\"*\",\"q\":5,\"l\":\"error\",\"a\":\"disk\",\"e\":\"full\"}"
+  },
+  {
+   "event": {
+    "level": "info",
+    "area": "nowhere",
+    "event": "done"
+   },
+   "out": null
+  },
+  {
+   "event": {
+    "level": "info",
+    "area": "app",
+    "event": "Not a word"
+   },
+   "out": null
+  },
+  {
+   "event": {
+    "level": "info",
+    "area": "app",
+    "event": "long",
+    "d": {
+     "d0": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d1": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d2": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d3": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d4": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d5": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d6": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d7": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d8": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d9": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d10": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d11": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d12": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d13": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d14": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort ",
+     "d15": "wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort wort "
+    }
+   },
+   "out": "{\"t\":1766400000000,\"s\":\"*\",\"q\":6,\"l\":\"info\",\"a\":\"app\",\"e\":\"long\",\"d\":{\"cut\":true}}"
+  }
+ ]
+}

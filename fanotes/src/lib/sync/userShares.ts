@@ -19,7 +19,8 @@ import {
 } from './crypto'
 import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
-import { replacedByArchive } from './archivePaths'
+import { archivesReplacing, replacedByArchive } from './archivePaths'
+import { isTelling, otherNotes, recognisesNote, sameText, TELLING_BYTES, type OtherNotes, type ProofFile } from './shareProof'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 
@@ -41,7 +42,15 @@ export type UserShareView = {
   problem: string | null
   /** Files of this share that were not taken over because their name is that of one of the person's own notes (a quiet hint, no error). */
   held: number
+  /**
+   * Whether the share belongs to the open vault: 'here'; 'other' (made or received in another vault); 'ask' (not known for
+   * sure). Anything but 'here' rests completely: no pull, push, delete or live joining, whatever lies at the same path here.
+   */
+  vault: 'here' | 'other' | 'ask'
 }
+
+/** Whether a share stands still here that would otherwise be in sync (one that was declined, left or not accepted yet does not). */
+export const isResting = (share: UserShareView) => share.vault !== 'here' && (share.status === 'accepted' || (share.role === 'owner' && share.status === 'pending'))
 
 export type UserSharesState = {
   /** False while the account has no username: nobody can share with it yet. */
@@ -75,6 +84,16 @@ type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?:
   /** The copy made of this device's own version when both sides changed a file: per file id the shared revision, the local hash copied and the copy's path. Not made again while the shared file cannot be written. */
   kept?: Record<string, { revision: number; localSha: string; path: string }>
 }
+/** Which vault each share belongs to on this device. One per account, for all vaults (the sync state above is per vault). */
+type ShareVaults = { v: 1; accountId: string; shares: Record<string, { vault: string; mark: string }>; /** Shares whose resting was said once. */ told?: string[] }
+/** At most this many files are read to find out whether a share belongs to the open vault. */
+const PROOF_FILES = 20
+/** Other notes read to know what a template brought into them, and how big they may be. */
+const OTHER_NOTES = 60
+const OTHER_NOTE_BYTES = 512 * 1024
+const TELL_RESTING_MS = 60_000
+/** What one refresh or one sync of a share works with from start to end, see `UserShareManager.cycle`. */
+type Cycle = { host: SyncHostApi; session: SyncSession; vaultId: string; stateId: string; persisted: PersistedShares; current: () => boolean }
 type PersistedShares = { v: 1; accountId: string; shares: Record<string, ShareLocal> }
 
 export type UserShareHooks = {
@@ -90,6 +109,10 @@ export type UserShareHooks = {
   onGone?: (share: UserShareView, why: 'revoked' | 'left') => void
   /** Somebody declined a share of this account. A block looks the same: the server tells the owner nothing more. */
   onDeclined?: (share: UserShareView) => void
+  /** Older texts of a note from its version history (Markdown, and its ink), newest first. */
+  formerTexts?: (path: string) => Promise<string[]>
+  /** These shares rest until the user says where they belong (told once per share). */
+  onResting?: (shares: UserShareView[]) => void
   now?: () => number
 }
 
@@ -236,19 +259,39 @@ export class UserShareManager {
   // ── Lifecycle ───────────────────────────────────────────────────────────
 
   attach(host: SyncHostApi, hooks: UserShareHooks) {
-    // Every file operation names the vault this manager is bound to; the desktop host refuses it after a vault
-    // switch, so a share cycle that is still running can never push or delete against another vault's files.
-    const id = () => this.vaultId ?? undefined
-    this.host = {
-      ...host,
-      scan: () => host.scan(id()),
-      read: (path) => host.read(path, id()),
-      write: (path, bytes, mtimeMs) => host.write(path, bytes, mtimeMs, id()),
-      remove: (path) => host.remove(path, id()),
-      ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
-      ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
-    }
+    this.host = host
     this.hooks = hooks
+  }
+
+  /**
+   * Everything of one refresh or sync, taken at its start: file calls name the vault it began in, so the desktop host refuses
+   * them after a vault switch, and a cycle that is overtaken ends at its next file call instead of going on with the files or
+   * the state of the vault that is open then. Null while there is no vault or no sign-in.
+   */
+  private cycle(): Cycle | null {
+    const { host, session, vaultId, stateId, persisted, generation } = this
+    if (!host || !session || !vaultId || !stateId || persisted?.accountId !== session.accountId) return null
+    const current = () => generation === this.generation && this.session === session && this.vaultId === vaultId
+    const check = () => { if (!current()) throw new Error('The vault or the account changed.') }
+    const guarded = async <T>(call: () => Promise<T>) => {
+      check()
+      const result = await call()
+      check()
+      return result
+    }
+    return {
+      session, vaultId, stateId, persisted, current,
+      host: {
+        ...host,
+        scan: () => guarded(() => host.scan(vaultId)),
+        read: (path) => guarded(() => host.read(path, vaultId)),
+        write: (path, bytes, mtimeMs) => guarded(() => host.write(path, bytes, mtimeMs, vaultId)),
+        remove: (path) => guarded(() => host.remove(path, vaultId)),
+        ...(host.unavailable ? { unavailable: () => guarded(() => host.unavailable!(vaultId)) } : {}),
+        ...(host.stat ? { stat: (path: string) => guarded(() => host.stat!(path, vaultId)) } : {}),
+        ...(host.vaultMark ? { vaultMark: () => guarded(() => host.vaultMark!(vaultId)) } : {}),
+      },
+    }
   }
 
   /** Follows the sync engine's sign-in state: opens the channel on sign-in, closes it on sign-out. */
@@ -289,7 +332,8 @@ export class UserShareManager {
 
   /** The vault changed: shares are looked up again for the new vault. */
   async switchVault() {
-    if (!this.session) return
+    // Also while a start is still running (it waits for the server and has no session yet): it was for the vault before.
+    if (!this.unsubscribe || !this.engine.getSession()) return
     await this.end(false)
     await this.begin()
   }
@@ -303,6 +347,17 @@ export class UserShareManager {
     const session = this.engine.getSession()
     if (!session) return
     try {
+      // Read first: without a connection the next step fails, and the last known rights are in there.
+      const vaultId = await this.host.vaultId()
+      if (generation !== this.generation) return
+      const stateId = await sha256Hex(new TextEncoder().encode(`shares:${vaultId}`))
+      const persisted = await this.loadPersisted(session.accountId, stateId)
+      if (generation !== this.generation) return
+      // All three at once: the shares of one vault are never saved into the state of another.
+      this.vaultId = vaultId
+      this.stateId = stateId
+      this.persisted = persisted
+      this.set({})
       const identity = await this.engine.sharingIdentity()
       if (generation !== this.generation) return
       this.session = session
@@ -313,11 +368,6 @@ export class UserShareManager {
         this.connect()
         return
       }
-      const vaultId = await this.host.vaultId()
-      if (generation !== this.generation) return
-      this.vaultId = vaultId
-      this.stateId = await sha256Hex(new TextEncoder().encode(`shares:${vaultId}`))
-      this.persisted = await this.loadPersisted(session.accountId)
       this.firstRefresh = true
       this.set({ ready: true, error: null })
       await this.refresh()
@@ -345,6 +395,7 @@ export class UserShareManager {
     this.session = null
     this.identity = null
     this.opened.clear()
+    this.proven.clear()
     this.knownIncoming.clear()
     for (const channels of this.liveChannels.values()) for (const channel of [...channels]) void channel.close()
     this.liveChannels.clear()
@@ -354,23 +405,291 @@ export class UserShareManager {
 
   // ── Persistence ─────────────────────────────────────────────────────────
 
-  private async loadPersisted(accountId: string): Promise<PersistedShares> {
+  private async loadPersisted(accountId: string, stateId: string): Promise<PersistedShares> {
     try {
-      const raw = this.host && this.stateId ? await this.host.readState(this.stateId) : null
+      const raw = this.host ? await this.host.readState(stateId) : null
       const parsed = raw ? JSON.parse(raw) as Partial<PersistedShares> : null
       if (parsed?.v === 1 && parsed.accountId === accountId && parsed.shares && typeof parsed.shares === 'object') return { v: 1, accountId, shares: parsed.shares }
     } catch { /* start fresh */ }
     return { v: 1, accountId, shares: {} }
   }
 
-  private async save() {
-    if (!this.host || !this.stateId || !this.persisted) return
-    await this.host.writeState(this.stateId, JSON.stringify(this.persisted))
+  private async save(cycle: Cycle) {
+    // Into the state of the vault it belongs to. Loaded anew meanwhile (the vault was left and opened again): that one counts.
+    if (cycle.stateId === this.stateId && cycle.persisted !== this.persisted) return
+    await cycle.host.writeState(cycle.stateId, JSON.stringify(cycle.persisted))
   }
 
-  private localFor(id: string): ShareLocal {
-    this.persisted ??= { v: 1, accountId: this.session?.accountId ?? '', shares: {} }
-    return (this.persisted.shares[id] ??= { cursor: 0, files: {} })
+  // ── The vault a share belongs to ────────────────────────────────────────
+
+  private shareVaults: ShareVaults | null = null
+
+  /** Shares found to belong to the open vault since it was opened, with its id and mark: not proven again while a note is being edited. */
+  private readonly proven = new Map<string, string>()
+
+  private async loadShareVaults(accountId: string): Promise<ShareVaults> {
+    if (this.shareVaults?.accountId === accountId) return this.shareVaults
+    const raw = await this.host!.readState(await this.shareVaultsId(accountId))
+    if (this.shareVaults?.accountId === accountId) return this.shareVaults
+    let shares: ShareVaults['shares'] = {}
+    let told: string[] = []
+    try {
+      const parsed = raw ? JSON.parse(raw) as Partial<ShareVaults> : null
+      if (parsed?.v === 1 && parsed.accountId === accountId && parsed.shares && typeof parsed.shares === 'object') {
+        shares = parsed.shares
+        if (Array.isArray(parsed.told)) told = parsed.told
+      }
+    } catch { /* not readable: every share is looked at as if its vault was never noted */ }
+    this.shareVaults = { v: 1, accountId, shares, told }
+    return this.shareVaults
+  }
+
+  private shareVaultsId(accountId: string) {
+    return sha256Hex(new TextEncoder().encode(`share-vaults:${accountId}`))
+  }
+
+  private async bindToVault(accountId: string, id: string, vault: string, mark: string) {
+    const vaults = await this.loadShareVaults(accountId)
+    this.proven.set(id, `${vault}:${mark}`)
+    if (vaults.shares[id]?.vault === vault && vaults.shares[id].mark === mark) return
+    vaults.shares[id] = { vault, mark }
+    await this.host!.writeState(await this.shareVaultsId(accountId), JSON.stringify(vaults))
+  }
+
+  /** The mark of the open vault's folder; empty when the file system gives none. */
+  private markOf(cycle: Cycle) {
+    return cycle.host.vaultMark?.().catch(() => '') ?? Promise.resolve('')
+  }
+
+  /**
+   * Whether a share belongs to the open vault. Noted when it is made or accepted: the vault id (its path) and the mark of its
+   * folder. The path alone never counts: another folder may lie there now, and another mark says so (a restored backup asks
+   * once). Without a note (an older version, another device of the account) or without a mark (some drives give none) the share
+   * is bound only when what lies here is known to be its content.
+   */
+  private async vaultOf(cycle: Cycle, entry: Opened, mark: string): Promise<UserShareView['vault']> {
+    const { host, session, vaultId, persisted } = cycle
+    const { id, role, status } = entry.view
+    const noted = (await this.loadShareVaults(session.accountId)).shares[id]
+    if (noted && noted.vault !== vaultId) {
+      if (!mark || noted.mark !== mark) return 'other'
+      // The vault folder was renamed or moved on the computer: the share goes on where it stopped.
+      const former = await host.readState(await this.stateIdOf(noted.vault))
+      const before = former ? JSON.parse(former) as Partial<PersistedShares> : null
+      if (!cycle.current()) return 'ask'
+      if (before?.accountId === session.accountId && before.shares?.[id]) persisted.shares[id] = before.shares[id]
+      await this.save(cycle)
+      await this.bindToVault(session.accountId, id, vaultId, mark)
+      return 'here'
+    }
+    if (noted && ((mark && noted.mark === mark) || this.proven.get(id) === `${vaultId}:${mark}`)) return 'here'
+    if (noted?.mark && mark) return 'ask'
+    if (status !== 'accepted' && (role === 'recipient' || status !== 'pending')) return noted && !mark ? 'here' : 'ask'
+    // Older versions synced a share in every vault that was opened: with more than one, nobody can tell which was meant.
+    if (!noted && await host.otherStateNames?.(id, cycle.stateId)) return 'ask'
+    const local = persisted.shares[id]
+    // Received here and nothing of it has arrived yet: there is nothing to recognise and nothing to lose.
+    const awaited = role === 'recipient' && noted && !noted.mark && !mark && local && !Object.keys(local.files).length
+    const known = awaited ? true : local
+      ? await this.holdsKnownFiles(cycle, entry, local, !noted)
+      // A received share without any trace on this device is new here (accepted automatically, or on another device).
+      : role === 'recipient' || await this.holdsSharedFiles(cycle, entry, null)
+    if (!known || !cycle.current()) return 'ask'
+    await this.bindToVault(session.accountId, id, vaultId, mark)
+    return 'here'
+  }
+
+  private stateIdOf(vaultId: string) {
+    return sha256Hex(new TextEncoder().encode(`shares:${vaultId}`))
+  }
+
+  /**
+   * This folder is the vault that synced the share: the share's synced files are here as they were, or, for notes that were
+   * edited or converted since, still recognised in themselves or in their history; or most files recorded for the vault itself
+   * are untouched.
+   * `unnoted`: a share from before vaults were noted, and this is the only vault that ever synced it. There most files are
+   * enough, and a note that kept most of its lines is recognised. A noted share is asked about because the drive gives no mark:
+   * the folder may be another vault into which the files were copied, so nothing may be missing (it would be deleted at the
+   * friend's), nothing unknown may lie there (it would be sent), and only exact content counts.
+   */
+  private async holdsKnownFiles(cycle: Cycle, entry: Opened, local: ShareLocal, unnoted: boolean) {
+    const { host, session } = cycle
+    const here = { ...entry, view: { ...entry.view, vault: 'here' as const } }
+    const root = this.rootFor(here)
+    const synced = Object.entries(local.files)
+    if (!root || !synced.length) return false
+    // A single note that was sent consists of the note and its ink: one of them may be edited. Nothing may be missing or unknown there either.
+    const needed = unnoted || root.family ? Math.floor(synced.length / 2) + 1 : synced.length
+    const scan = new Map((await host.scan()).map((file) => [file.path, file]))
+    const paths = new Set(synced.map(([, base]) => this.pathFor(root.dir, base.rel)))
+    const onDisk = new Set(scan.keys())
+    // As in `push`: what would be deleted at the friend's. A file of another note of that name never is.
+    const missing = synced.some(([, base]) => {
+      const path = this.pathFor(root.dir, base.rel)
+      return !onDisk.has(path) && !replacedByArchive(path, onDisk) && !this.isOtherNote(here, base.rel)
+    })
+    const foreign = !unnoted && (missing || (this.canPush(entry) && await this.unknownFiles(here, scan, paths, local)))
+    const changed: typeof synced = []
+    let known = 0
+    let telling = unnoted
+    let others: Promise<OtherNotes> | null = null
+    const othersOnce = () => (others ??= this.readOtherNotes(host, scan, paths))
+    for (const item of foreign ? [] : synced) {
+      const path = this.pathFor(root.dir, item[1].rel)
+      if (scan.get(path)?.size === item[1].size && await this.hashOf(host, path).catch(() => '') === item[1].sha256) {
+        known += 1
+        // Too short to say something: then the time it was last synced with tells the very file from another with the same few words.
+        telling ||= (item[1].size < TELLING_BYTES && item[1].mtimeMs > 0 && scan.get(path)?.mtimeMs === item[1].mtimeMs) || await isTelling({ path, bytes: await host.read(path) }, othersOnce)
+      } else changed.push(item)
+      if (telling && known >= needed) return true
+    }
+    if (await this.isKnownVault(cycle, entry.view.id, scan)) return true
+    if (foreign) return false
+    const notes = changed.filter(([, base]) => /\.(md|markdown|famd|fanote|pdf)$/iu.test(base.rel)).slice(0, PROOF_FILES)
+    for (const [index, [fileId, base]] of notes.entries()) {
+      if (known + notes.length - index < needed) return false
+      const path = this.pathFor(root.dir, base.rel)
+      const present = onDisk.has(path) ? [path] : archivesReplacing(path, onDisk)
+      if (!present.length) continue
+      const download = await this.api.shareDownload(session, entry.view.id, fileId)
+      if ('deleted' in download) continue
+      const shared = { path, bytes: await decryptBytes(entry.keys, fileId, download.blob) }
+      let recognised = false
+      for (const candidate of present) recognised ||= await recognisesNote(shared, { path: candidate, bytes: await host.read(candidate) }, !unnoted, await othersOnce())
+      const sources = await othersOnce()
+      if (!recognised && /\.(md|markdown|famd)$/iu.test(path)) {
+        const text = new TextDecoder().decode(shared.bytes)
+        recognised = (await this.hooks.formerTexts?.(path) ?? []).some((former) => sameText(text, former, !unnoted, sources))
+      }
+      if (recognised) { known += 1; telling = true }
+      if (telling && known >= needed) return cycle.current()
+    }
+    return false
+  }
+
+  /** Whether something lies at the share's place that would be sent and was not in the share at the last sync (an archive in the place of a note was). */
+  private async unknownFiles(here: Opened, scan: Map<string, SyncScanEntry>, paths: ReadonlySet<string>, local: ShareLocal | null) {
+    const onDisk = new Set(scan.keys())
+    const expected = new Set([...paths, ...Object.values(local?.copies ?? {}).map((copy) => copy.path)])
+    for (const path of paths) if (!onDisk.has(path)) for (const archive of archivesReplacing(path, onDisk)) expected.add(archive)
+    const files = this.listLocal(here, [...scan.values()], shareFileLimit(await this.uploadLimits()), [])
+    return [...files.values()].some((file) => !expected.has(file.path))
+  }
+
+  /** Notes of the vault that are not the share's own files or copies of them; templates first, then the nearest folder. */
+  private readOtherNotes(host: SyncHostApi, scan: Map<string, SyncScanEntry>, own: ReadonlySet<string>) {
+    const stems = new Set([...own].map((path) => foldName(stripNoteExtension(path))))
+    const folders = new Set([...own].map(dirname))
+    const rank = (path: string) => (/^(Vorlagen|Templates)\//u.test(path) ? 0 : folders.has(dirname(path)) ? 1 : 2)
+    const files = [...scan.values()]
+      .filter((file) => /\.(md|markdown|famd|fanote)$/iu.test(file.path) && file.size <= OTHER_NOTE_BYTES && !stems.has(foldName(stripNoteExtension(file.path)).replace(/ \(konflikt .*$/u, '')))
+      .sort((a, b) => rank(a.path) - rank(b.path))
+      .slice(0, OTHER_NOTES)
+    return otherNotes((async function* read(): AsyncGenerator<ProofFile> {
+      for (const file of files) {
+        const bytes = await host.read(file.path).catch(() => null)
+        if (bytes) yield { path: file.path, bytes }
+      }
+    })())
+  }
+
+  /** Most files that the account sync or another share recorded for this vault are here, untouched since (name, size, time and content). */
+  private async isKnownVault(cycle: Cycle, shareId: string, scan: Map<string, SyncScanEntry>) {
+    const recorded: Array<{ path: string; size: number; mtimeMs: number; sha256: string }> = []
+    const account = await cycle.host.readState(cycle.vaultId).catch(() => null)
+    try {
+      const files = account ? (JSON.parse(account) as { files?: Record<string, { size: number; mtimeMs: number; sha256: string }> }).files : null
+      for (const [path, file] of Object.entries(files ?? {})) if (!path.startsWith('.fanotes/')) recorded.push({ ...file, path })
+    } catch { /* not readable: no proof */ }
+    for (const [id, other] of Object.entries(cycle.persisted.shares)) {
+      if (id !== shareId && other.localRoot) for (const base of Object.values(other.files)) recorded.push({ ...base, path: this.pathFor(other.localRoot, base.rel) })
+    }
+    const telling = recorded.filter((file) => file.size >= TELLING_BYTES)
+    const untouched = telling.filter((file) => scan.get(file.path)?.size === file.size && scan.get(file.path)?.mtimeMs === file.mtimeMs)
+    if (untouched.length * 2 <= telling.length) return false
+    for (const file of untouched.slice(0, PROOF_FILES)) if (await this.hashOf(cycle.host, file.path).catch(() => '') !== file.sha256) return false
+    return true
+  }
+
+  /** When a share was first found resting for no known vault, by share id (this run). */
+  private readonly askedSince = new Map<string, number>()
+
+  /**
+   * Says once, for good, that shares rest until the user decides. Not at the first look: on a new device the cloud sync
+   * may still be bringing the notes. Nothing is said while nothing lies at the share's place.
+   */
+  private async tellResting(cycle: Cycle, unsure: UserShareView[]) {
+    const { host, session } = cycle
+    const now = Date.now()
+    for (const id of this.askedSince.keys()) if (!unsure.some((share) => share.id === id)) this.askedSince.delete(id)
+    for (const share of unsure) if (!this.askedSince.has(share.id)) this.askedSince.set(share.id, now)
+    if (!this.hooks.onResting || this.engine.getState().status === 'syncing') return
+    const vaults = await this.loadShareVaults(session.accountId)
+    const due = unsure.filter((share) => !vaults.told?.includes(share.id) && now - this.askedSince.get(share.id)! >= TELL_RESTING_MS)
+    if (!due.length) return
+    const paths = (await host.scan()).map((file) => file.path)
+    const shown = due.filter((share) => {
+      const entry = this.opened.get(share.id)
+      const root = entry ? this.rootFor({ ...entry, view: { ...share, vault: 'here' } }) : null
+      if (!root) return false
+      return root.family ? [...root.family].some((path) => paths.includes(path)) : paths.some((path) => path.startsWith(`${root.dir}/`))
+    })
+    if (!shown.length || !cycle.current()) return
+    vaults.told = [...(vaults.told ?? []), ...shown.map((share) => share.id)]
+    await host.writeState(await this.shareVaultsId(session.accountId), JSON.stringify(vaults))
+    this.hooks.onResting(shown)
+  }
+
+  /** The files here are the ones in the share, and no others that would be sent: for a note the note itself and its ink, for a folder every file. */
+  private async holdsSharedFiles(cycle: Cycle, entry: Opened, receivedRoot: string | null) {
+    const { host, session } = cycle
+    const root = receivedRoot === null ? this.rootFor({ ...entry, view: { ...entry.view, vault: 'here' } }) : { dir: receivedRoot, family: null }
+    if (!root) return false
+    const prefix = root.dir ? `${root.dir}/` : ''
+    const here = new Map<string, SyncScanEntry>()
+    const maxBytes = shareFileLimit(await this.uploadLimits())
+    for (const file of await host.scan()) {
+      if (root.family ? !root.family.has(file.path) : !file.path.startsWith(prefix)) continue
+      if (file.size > maxBytes || !relIsSafe(file.path.slice(prefix.length))) continue
+      here.set(await fileIdFor(entry.keys, file.path.slice(prefix.length)), file)
+    }
+    if (!here.size) return false
+    const shared = (await this.api.shareChanges(session, entry.view.id, 0)).entries.filter((file) => !file.deleted)
+    const family = root.family ? new Set(await Promise.all([...root.family].map((path) => fileIdFor(entry.keys, path.slice(prefix.length))))) : null
+    const main = root.family ? await fileIdFor(entry.keys, [...root.family][0].slice(prefix.length)) : null
+    const wanted = family ? shared.filter((file) => family.has(file.id)) : shared
+    if (main && !wanted.some((file) => file.id === main)) return false
+    const wantedIds = new Set(wanted.map((file) => file.id))
+    if (this.canPush(entry) && [...here.keys()].some((id) => !wantedIds.has(id))) return false
+    let bytes = 0
+    for (const file of wanted) {
+      const local = here.get(file.id)
+      if (!local || await this.hashOf(host, local.path) !== file.sha256) return false
+      bytes += local.size
+    }
+    return bytes >= TELLING_BYTES
+  }
+
+  /**
+   * The user says that a resting share goes on in the open vault. It starts afresh: what is missing here comes back from
+   * the share and what differs is kept as a conflict copy, so nothing is deleted on either side.
+   */
+  async continueHere(id: string) {
+    this.requireSession()
+    const cycle = this.cycle()
+    if (!cycle || !this.opened.has(id)) return
+    const { session, vaultId, persisted } = cycle
+    const mark = await this.markOf(cycle)
+    if (!cycle.current()) return
+    const localRoot = persisted.shares[id]?.localRoot
+    persisted.shares[id] = { cursor: 0, files: {}, ...(localRoot ? { localRoot } : {}) }
+    await this.save(cycle)
+    await this.bindToVault(session.accountId, id, vaultId, mark)
+    await this.refresh()
+  }
+
+  private localFor(cycle: Cycle, id: string): ShareLocal {
+    return (cycle.persisted.shares[id] ??= { cursor: 0, files: {} })
   }
 
   // ── Push channel ────────────────────────────────────────────────────────
@@ -452,7 +771,8 @@ export class UserShareManager {
       if (!this.session) return
       if (this.startFailed) { void this.begin(); return }
       // With the channel open nothing needs polling. Without it, this keeps shares from going stale.
-      if (!this.snapshot.live || this.snapshot.shares.some((share) => share.problem)) void this.refresh()
+      // A resting share may become clear: the cloud sync has brought its note meanwhile.
+      if (!this.snapshot.live || this.snapshot.shares.some((share) => share.problem || (share.vault === 'ask' && isResting(share)))) void this.refresh()
       this.armSafetyTimer()
     }, SAFETY_REFRESH_MS)
   }
@@ -530,6 +850,7 @@ export class UserShareManager {
       createdAt: raw.createdAt,
       problem: null,
       held: Object.keys(this.persisted?.shares[raw.id]?.held ?? {}).length,
+      vault: 'ask',
     }
     try {
       const shareKey = await unwrapShareKey(owner ? (raw as UserShareOutgoing).ownerKeyWrap : (raw as UserShareIncoming).keyWrap, identity.privateKey)
@@ -544,17 +865,33 @@ export class UserShareManager {
 
   private async doRefresh() {
     const session = this.session
-    if (!session || !this.identity) return
+    const cycle = this.cycle()
+    if (!session || !cycle || !this.identity) return
     const generation = this.generation
     try {
       const listing = await this.api.listShares(session)
       if (generation !== this.generation) return
+      const mark = await this.markOf(cycle)
       const next = new Map<string, Opened>()
+      const unsure: UserShareView[] = []
       for (const raw of [...listing.outgoing, ...listing.incoming]) {
         const opened = await this.open(raw)
-        if (opened.view.role === 'recipient' && opened.view.status === 'accepted') {
-          const local = this.localFor(opened.view.id)
-          local.localRoot ??= this.chooseLocalRoot(opened)
+        // Not known because something failed (no answer, a file that cannot be read): it rests until the next look.
+        const found = this.openable(opened) ? await this.vaultOf(cycle, opened, mark).catch(() => null) : null
+        const vault = found ?? 'ask'
+        if (generation !== this.generation) return
+        opened.view = { ...opened.view, vault }
+        if (found === 'ask' && isResting(opened.view)) unsure.push(opened.view)
+        if (vault !== 'here') {
+          opened.view.localRoot = null
+          opened.view.held = 0
+        } else if (opened.view.role === 'recipient' && opened.view.status === 'accepted') {
+          const local = this.localFor(cycle, opened.view.id)
+          if (!local.localRoot) {
+            const localRoot = await this.chooseLocalRoot(cycle, opened)
+            if (generation !== this.generation) return
+            local.localRoot = localRoot
+          }
           opened.view.localRoot = local.localRoot
         } else if (opened.view.role === 'recipient') {
           opened.view.localRoot = this.persisted?.shares[opened.view.id]?.localRoot ?? null
@@ -573,13 +910,14 @@ export class UserShareManager {
         if (entry.view.role === 'owner' && entry.view.status === 'pending' && current?.view.status === 'declined') this.hooks.onDeclined?.(current.view)
         const ended = !current || (entry.view.role === 'recipient' && current.view.status !== 'accepted' && entry.view.status === 'accepted')
         if (!ended || entry.view.role !== 'recipient') continue
-        removedFiles.push(...await this.dropLocalCopy(id))
+        // In a vault the share does not belong to, a file at its path is the user's own.
+        if (entry.view.vault === 'here') removedFiles.push(...await this.dropLocalCopy(cycle, id))
+        if (!cycle.current()) return
         if (entry.view.status === 'accepted' && !this.selfInitiated.delete(id)) this.hooks.onGone?.(entry.view, current ? 'left' : 'revoked')
       }
-      if (this.persisted) {
-        for (const id of Object.keys(this.persisted.shares)) if (!next.has(id)) delete this.persisted.shares[id]
-        await this.save()
-      }
+      for (const id of Object.keys(cycle.persisted.shares)) if (!next.has(id)) delete cycle.persisted.shares[id]
+      await this.save(cycle)
+      if (!cycle.current()) return
       if (removedFiles.length) this.hooks.onApplied?.({ written: [], removed: removedFiles })
 
       // New incoming shares: tell the user. The very first listing after start-up does not count as news.
@@ -590,6 +928,7 @@ export class UserShareManager {
         if (!this.firstRefresh) this.hooks.onIncoming?.(view)
       }
       this.firstRefresh = false
+      void this.tellResting(cycle, unsure).catch(() => undefined)
 
       for (const entry of next.values()) {
         const view = entry.view
@@ -604,23 +943,27 @@ export class UserShareManager {
     }
   }
 
-  private chooseLocalRoot(entry: Opened) {
+  private async chooseLocalRoot(cycle: Cycle, entry: Opened) {
     const owner = safeSegment(entry.view.peer, 'Benutzer')
     const wanted = safeSegment(entry.view.kind === 'note' ? stripNoteExtension(entry.view.name) : entry.view.name, 'Freigabe')
-    const taken = new Set(Object.entries(this.persisted?.shares ?? {}).filter(([id]) => id !== entry.view.id).map(([, local]) => local.localRoot))
+    const taken = new Set(Object.entries(cycle.persisted.shares).filter(([id]) => id !== entry.view.id).map(([, local]) => local.localRoot))
+    const scan = await cycle.host.scan()
+    // A folder of that name with other files in it is the user's own; the share's files from an earlier installation are taken up again.
+    const free = async (dir: string) => !taken.has(dir) && (!scan.some((file) => file.path.startsWith(`${dir}/`)) || await this.holdsSharedFiles(cycle, entry, dir))
     let candidate = `${SHARED_INBOX_FOLDER}/${owner}/${wanted}`
-    for (let index = 2; taken.has(candidate); index += 1) candidate = `${SHARED_INBOX_FOLDER}/${owner}/${wanted} (${index})`
+    for (let index = 2; !await free(candidate); index += 1) candidate = `${SHARED_INBOX_FOLDER}/${owner}/${wanted} (${index})`
     return candidate
   }
 
-  private async dropLocalCopy(id: string): Promise<string[]> {
-    const local = this.persisted?.shares[id]
+  private async dropLocalCopy(cycle: Cycle, id: string): Promise<string[]> {
+    const local = cycle.persisted.shares[id]
     const removed: string[] = []
-    if (!local || !this.host || !local.localRoot) return removed
+    if (!local?.localRoot) return removed
     for (const base of Object.values(local.files)) {
+      if (!cycle.current()) return removed
       const path = `${local.localRoot}/${base.rel}`
       try {
-        await this.host.remove(path)
+        await cycle.host.remove(path)
         removed.push(path)
       } catch { /* already gone */ }
     }
@@ -655,6 +998,8 @@ export class UserShareManager {
   }
 
   private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {
+    // Everything that touches files or joins a note live asks here first: a share of another vault has nothing in this one.
+    if (entry.view.vault !== 'here') return null
     if (entry.view.role === 'recipient') {
       const local = this.persisted?.shares[entry.view.id]
       return local?.localRoot ? { dir: local.localRoot, family: null } : null
@@ -710,7 +1055,8 @@ export class UserShareManager {
   private async runShare(id: string) {
     const session = this.session
     const entry = this.opened.get(id)
-    if (!session || !entry || !this.host || !this.openable(entry)) return
+    const cycle = this.cycle()
+    if (!session || !entry || !cycle || !this.openable(entry)) return
     if (entry.view.role === 'recipient' && entry.view.status !== 'accepted') return
     const root = this.rootFor(entry)
     if (!root) return
@@ -718,17 +1064,20 @@ export class UserShareManager {
     try {
       const written: string[] = []
       const removed: string[] = []
-      await this.pull(session, entry, root.dir, written, removed)
+      await this.pull(cycle, entry, root.dir, written, removed)
       if (generation !== this.generation || this.session !== session) return
       if (this.canPush(entry)) {
-        const conflicted = await this.push(session, entry, root.dir, generation)
-        if (conflicted) await this.pull(session, entry, root.dir, written, removed)
+        const conflicted = await this.push(cycle, entry, root.dir, generation)
+        if (conflicted && cycle.current()) await this.pull(cycle, entry, root.dir, written, removed)
       }
-      await this.save()
+      await this.save(cycle)
+      if (!cycle.current()) return
       if (written.length || removed.length) this.hooks.onApplied?.({ written, removed })
       const oversized = this.oversized.get(id) ?? null
       if (entry.view.problem !== oversized) this.patchView(id, { problem: oversized })
     } catch (error) {
+      // Overtaken by a vault switch or a sign-out. What was written until then is remembered for the vault it was written in.
+      if (!cycle.current()) { await this.save(cycle).catch(() => undefined); return }
       if (error instanceof SyncApiError && (error.status === 404 || error.status === 403)) {
         // Revoked or no longer allowed: the next listing settles it.
         void this.refresh()
@@ -746,10 +1095,12 @@ export class UserShareManager {
     this.set({ shares: this.snapshot.shares.map((view) => (view.id === id ? entry.view : view)) })
   }
 
-  private async pull(session: SyncSession, entry: Opened, dir: string, written: string[], removed: string[]) {
-    const host = this.host!
-    const local = this.localFor(entry.view.id)
+  private async pull(cycle: Cycle, entry: Opened, dir: string, written: string[], removed: string[]) {
+    // After every wait the next file call of `host` ends the pull when another vault is open.
+    const { host, session } = cycle
+    const local = this.localFor(cycle, entry.view.id)
     const page = await this.api.shareChanges(session, entry.view.id, local.cursor)
+    if (!cycle.current()) return
     // Files held back earlier are looked at again every time: the path may be free now.
     const heldAgain = Object.entries(local.held ?? {}).filter(([id]) => !page.entries.some((candidate) => candidate.id === id))
     if (!page.entries.length && !heldAgain.length) {
@@ -782,7 +1133,7 @@ export class UserShareManager {
           const current = byPath.get(path)
           // A local edit that the owner's delete never saw is kept as a plain local file.
           // The scan above may be older than a save made while entries were downloaded: the file itself decides.
-          if (current && await this.hashOf(path) !== base.sha256) {
+          if (current && await this.hashOf(host, path) !== base.sha256) {
             delete local.files[remote.id]
             continue
           }
@@ -824,6 +1175,7 @@ export class UserShareManager {
       // (shown quietly in the share list) and tried again on the next pull.
       const tryWrite = async (target: string, bytes: Uint8Array, at: number) => {
         try { return await host.write(target, bytes, at) } catch (error) {
+          if (!cycle.current()) throw error
           console.warn('[shares] a shared file could not be written', error instanceof Error ? error.message : error)
           return null
         }
@@ -834,7 +1186,7 @@ export class UserShareManager {
         // conflict copy like any file both sides changed. One record per file: the same revision is not copied again, a
         // newer one replaces the earlier copy only while that is exactly as written; a copy somebody worked on is left alone.
         let target = ''
-        if (copyRecord && byPath.has(copyRecord.path) && !this.hooks.isPathBusy?.(copyRecord.path) && await this.hashOf(copyRecord.path).catch(() => '') === copyRecord.sha256) target = copyRecord.path
+        if (copyRecord && byPath.has(copyRecord.path) && !this.hooks.isPathBusy?.(copyRecord.path) && await this.hashOf(host, copyRecord.path).catch(() => '') === copyRecord.sha256) target = copyRecord.path
         else target = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
         const result = await tryWrite(target, plain, mtime)
         if (!result) { hold(); continue }
@@ -848,7 +1200,7 @@ export class UserShareManager {
       if (existing) {
         // Never trust the scan's size and mtime here: it was taken before the downloads, and a save since then
         // would be replaced without a conflict copy.
-        const currentHash = await this.hashOf(path)
+        const currentHash = await this.hashOf(host, path)
         if (currentHash === meta.sha256) {
           local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: existing.size, mtimeMs: existing.mtimeMs }
           delete local.held?.[remote.id]
@@ -860,7 +1212,7 @@ export class UserShareManager {
           const made = local.kept?.[remote.id]
           // A copy of exactly this local text was made before (the shared file could not be written then): once is enough, whatever
           // shared revision it was made for. If it is gone or does not hold this text, the local text has no copy: write one again.
-          const copyHolds = made && byPath.has(made.path) && await this.hashOf(made.path).catch(() => '') === currentHash
+          const copyHolds = made && byPath.has(made.path) && await this.hashOf(host, made.path).catch(() => '') === currentHash
           if (!copyHolds) {
             const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
             const kept = await tryWrite(copy, await host.read(path), existing.mtimeMs)
@@ -883,6 +1235,7 @@ export class UserShareManager {
       delete local.copies?.[remote.id]
       delete local.kept?.[remote.id]
     }
+    if (!cycle.current()) return
     if (!deferred) local.cursor = Math.max(local.cursor, page.rev)
     this.showHeld(entry.view.id, Object.keys(local.held ?? {}).length)
   }
@@ -907,15 +1260,15 @@ export class UserShareManager {
     return candidate
   }
 
-  private async hashOf(path: string) {
-    return sha256Hex(await this.host!.read(path))
+  private async hashOf(host: SyncHostApi, path: string) {
+    return sha256Hex(await host.read(path))
   }
 
   /** Returns true when the server held a newer version of something that was uploaded (a pull should follow). */
-  private async push(session: SyncSession, entry: Opened, dir: string, generation: number): Promise<boolean> {
-    const stale = () => generation !== this.generation || this.session !== session
-    const host = this.host!
-    const local = this.localFor(entry.view.id)
+  private async push(cycle: Cycle, entry: Opened, dir: string, generation: number): Promise<boolean> {
+    const { host, session } = cycle
+    const stale = () => generation !== this.generation || !cycle.current()
+    const local = this.localFor(cycle, entry.view.id)
     const scan = await host.scan()
     const maxBytes = shareFileLimit(await this.uploadLimits())
     const oversized: string[] = []
@@ -970,7 +1323,7 @@ export class UserShareManager {
     // A legacy note that a .fanote archive replaced here is not gone for the share: shares stay in the legacy format
     // (docs/FANOTE_FORMAT.md 9), so removing it would delete the note on the other side.
     // A linked folder or drive that is not reachable right now has no files in the scan: that is not a delete.
-    const offline = await (this.host!.unavailable?.() ?? Promise.resolve([] as string[])).catch(() => ['']) 
+    const offline = await (host.unavailable?.() ?? Promise.resolve([] as string[])).catch(() => ['']) 
     const unreachable = (path: string) => offline.some((folder) => folder === '' || path === folder || path.startsWith(`${folder}/`))
     const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk) && !this.isOtherNote(entry, base.rel) && !unreachable(this.pathFor(dir, base.rel)))
     // Only while other files of the share are still found: a share whose whole source is gone looks the same when the
@@ -1056,7 +1409,9 @@ export class UserShareManager {
   async isLocallyModified(path: string, info: LiveNoteInfo) {
     const local = this.persisted?.shares[info.shareId]
     const entry = this.opened.get(info.shareId)
-    if (!local || !entry || !this.host) return true
+    const cycle = this.cycle()
+    if (!local || !entry || !cycle) return true
+    const { host } = cycle
     const archive = this.hooks.archiveOf?.(path) ?? null
     if (archive && !/\.fanote$/iu.test(archive)) return true
     if (archive) {
@@ -1066,7 +1421,7 @@ export class UserShareManager {
         if (this.hooks.prepareFiles) await this.hooks.prepareFiles([archive])
         else if (this.hooks.isPathBusy?.(archive)) return true
         if (this.hooks.isPathBusy?.(archive)) return true
-        return await this.hashOf(archive) !== base.sha256
+        return await this.hashOf(host, archive) !== base.sha256
       } catch {
         return true
       }
@@ -1076,7 +1431,7 @@ export class UserShareManager {
     try {
       // Typed text that is not saved yet is an edit too: the file is brought up to date before it is compared.
       if (this.hooks.prepareFiles) await this.hooks.prepareFiles([path])
-      return base.own === true || await this.hashOf(path) !== base.sha256
+      return base.own === true || await this.hashOf(host, path) !== base.sha256
     } catch {
       return true
     }
@@ -1256,11 +1611,13 @@ export class UserShareManager {
   }
 
   /** A shared copy of the local text that the live state could not take over (kept next to the note). */
-  async keepDivergedCopy(path: string, text: string) {
-    if (!this.host) return null
-    const scan = await this.host.scan()
-    const copy = this.conflictPath(path, new Map(scan.map((file) => [file.path, file])))
-    await this.host.write(copy, new TextEncoder().encode(text), this.hooks.now?.() ?? Date.now())
+  async keepDivergedCopy(path: string, text: string, name?: string) {
+    const host = this.cycle()?.host
+    if (!host) return null
+    const existing = new Map((await host.scan()).map((file) => [file.path, file]))
+    // A copy that failed before was announced under `name` (the close dialog looks for it there).
+    const copy = name && !existing.has(name) ? name : this.conflictPath(path, existing)
+    await host.write(copy, new TextEncoder().encode(text), this.hooks.now?.() ?? Date.now())
     return copy
   }
 
@@ -1281,6 +1638,9 @@ export class UserShareManager {
     const session = this.requireSession()
     const identity = this.identity
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
+    // The path is one of the vault that is open now, also when the user opens another one before the server answers.
+    const cycle = this.cycle()
+    const mark = cycle ? await this.markOf(cycle) : ''
     const recipient = await this.api.lookupUser(session, options.username.trim())
     const shareKey = newShareKey()
     const keys = await deriveShareKeys(shareKey)
@@ -1296,6 +1656,7 @@ export class UserShareManager {
     })
     this.forgetRoots()
     shareKey.fill(0)
+    if (cycle) await this.bindToVault(session.accountId, created.share.id, cycle.vaultId, mark).catch(() => undefined)
     // Left over when this fails: the old entry stays in the list and can be removed there.
     if (options.replaces) await this.api.removeShare(session, options.replaces).catch(() => undefined)
     await this.refresh()
@@ -1304,9 +1665,13 @@ export class UserShareManager {
   }
 
   async respond(id: string, accept: boolean, block = false) {
+    const session = this.requireSession()
+    const cycle = this.cycle()
     if (!accept) this.selfInitiated.add(id)
+    // Accepted here means received here; noted first, so a refresh that comes in between already knows.
+    else if (cycle) await this.bindToVault(session.accountId, id, cycle.vaultId, await this.markOf(cycle))
     try {
-      await this.api.respondShare(this.requireSession(), id, { accept, block })
+      await this.api.respondShare(session, id, { accept, block })
     } catch (error) {
       // Nothing happened on the server: when the owner ends this share later, that is news again.
       this.selfInitiated.delete(id)
@@ -1357,6 +1722,7 @@ export class UserShareManager {
 
   /** First note file of an accepted share that was already downloaded, for opening a shared note from the sidebar. */
   firstNotePath(id: string): string | null {
+    if (this.opened.get(id)?.view.vault !== 'here') return null
     const local = this.persisted?.shares[id]
     if (!local?.localRoot) return null
     const rels = Object.values(local.files).map((base) => base.rel).filter((rel) => /\.(md|markdown|famd|fanote)$/iu.test(rel)).sort((a, b) => Number(/\.famd$/iu.test(a)) - Number(/\.famd$/iu.test(b)) || a.localeCompare(b))
@@ -1422,7 +1788,7 @@ export class UserShareManager {
 
   /** The shares of one vault path, for the share dialog. */
   sharesOf(path: string) {
-    return this.snapshot.shares.filter((share) => share.role === 'owner' && share.sourcePath === path)
+    return this.snapshot.shares.filter((share) => share.role === 'owner' && share.sourcePath === path && share.vault !== 'other')
   }
 
   private requireSession() {
