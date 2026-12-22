@@ -1280,6 +1280,8 @@ export type FaNotesApi = {
   notePopout?: import('./lib/notePopout').NotePopoutApi
   /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
   onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
+  /** The request reached this window (before its render is queued). */
+  fanotePreviewAck?: (requestId: number) => Promise<boolean>
   fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>
   onShareOpen?: (callback: (id: string) => void) => () => void
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */

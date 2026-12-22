@@ -401,6 +401,7 @@ import { readPdfMarks } from './lib/pdfTextMarks'
 import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
+import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
@@ -8474,29 +8475,17 @@ export default function App({ startupBootstrap }: AppProps) {
 
   // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
   useEffect(() => window.fanotes?.onFanoteArchiveWritten?.((change) => syncEngine.notifyArchivePacked(change.reason)), [])
-  useEffect(() => {
-    if (!window.fanotes?.onFanotePreviewRequest) return undefined
-    let dispose: (() => void) | null = null
-    let cancelled = false
-    void import('./lib/fanotePreview').then(({ installFanotePreviewRenderer }) => {
-      if (cancelled) return
-      dispose = installFanotePreviewRenderer({
-        activePath: () => activePathRef.current ?? null,
-        renderActive: async (notePath) => {
-          const current = readExportNote(notePath)
-          if (!current) return null
-          const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
-          const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
-          const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
-          return new Uint8Array(await file.blob.arrayBuffer())
-        },
-      })
-    })
-    return () => {
-      cancelled = true
-      dispose?.()
-    }
-  }, [buildNoteExportFile, readExportNote])
+  useFanotePreviewRenderer({
+    activePath: () => activePathRef.current ?? null,
+    renderActive: async (notePath) => {
+      const current = readExportNote(notePath)
+      if (!current) return null
+      const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
+      const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
+      const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
+      return new Uint8Array(await file.blob.arrayBuffer())
+    },
+  })
 
   /**
    * Folder context menu: every note below the folder in one ZIP. Text notes are Markdown files (with the pictures they
