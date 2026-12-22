@@ -172,6 +172,18 @@ data class WebBundle(
     val pagesRead: Set<String> = emptySet(),
 )
 
+/** What a disconnect asks the server to keep of the grade history. */
+enum class UnlinkHistory(internal val query: String) {
+    /** Everything goes. */
+    NONE(""),
+
+    /** The changed and deleted grades of this school stay: only after a dialog that said so. */
+    KEEP("keep"),
+
+    /** This connection adds nothing; what the account already kept of earlier schools stays. */
+    EARLIER("earlier"),
+}
+
 data class SchulnetzLinkState(
     val linked: Boolean = false,
     val baseUrl: String = AKSA_SCHULNETZ_BASE,
@@ -1158,12 +1170,12 @@ class SchulnetzClient(
     }
 
     /**
-     * Disconnects the school on the server. A FaNotes account keeps the changed and deleted grades, which the server
-     * does only when asked; with [hideGrades] (this phone hides new marks) the hidden ones stay hidden there.
+     * Disconnects the school on the server. The server keeps grade history only when [history] asks, and only for a
+     * FaNotes account; with [hideGrades] (this phone hides new marks) the hidden grades stay hidden there.
      */
-    fun unlink(session: SchoolAuth, hideGrades: Boolean = false) {
-        val keep = if (session.guest) "" else "?history=keep" + if (hideGrades) "&hidden=1" else ""
-        val (code, body) = fanotes("DELETE", "/link$keep", session, null)
+    fun unlink(session: SchoolAuth, history: UnlinkHistory, hideGrades: Boolean = false) {
+        val query = if (session.guest || history == UnlinkHistory.NONE) "" else "?history=${history.query}" + if (hideGrades) "&hidden=1" else ""
+        val (code, body) = fanotes("DELETE", "/link$query", session, null)
         if (code !in 200..299 && code != 404) throw SchulnetzHttpException(code, errorMessage(body, code))
     }
 

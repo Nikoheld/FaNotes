@@ -2,7 +2,8 @@
 // The real sync API and Schulnetz runtime over HTTP; synthetic accounts and grades only.
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import fsp from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -217,7 +218,7 @@ test('a history file of an older server, without a school, keeps working', async
   const { version, tracks } = await historyFile(who)
   await writeFile(file, JSON.stringify({ version, tracks }))
   await link(who, OTHER)
-  assert.equal((await historyFile(who)).baseUrl, SCHOOL)
+  assert.deepEqual((await historyFile(who)).kept.map((item) => item.baseUrl), [SCHOOL])
   await writeFile(file, JSON.stringify({ version, tracks }))
   await link(who)
   await writeFile(file, JSON.stringify({ version, tracks }))
@@ -339,8 +340,214 @@ test('TAM history is never kept, and ending a TAM share leaves the other school�
   assert.equal(linked.status, 200)
   await upload(who, [grade('t', 'Bio', 4)])
   await upload(who, [grade('t', 'Bio', 5)])
-  await disconnect(who)
+  await disconnect(who, '?history=earlier')
   assert.deepEqual((await historyFile(who)).kept.map((item) => item.baseUrl), [SCHOOL])
+})
+
+test('ending a share with earlier keeps nothing of the school being disconnected', async () => {
+  const who = await account()
+  await connected(who)
+  await disconnect(who, '?history=earlier')
+  assert.deepEqual(await filesOf(who), [])
+})
+
+// The same course, date and title at two schools give the same reveal id (no school in gradeTargetId).
+const PROBE = gradeTargetId(grade('p', 'Probe', 5.5))
+const guessing = async (who) => { await school(who, 'PUT', '/settings', { guessGrades: true }) }
+const reveal = async (who, ...hidden) => school(who, 'PUT', '/reveals', { hidden, revealed: hidden })
+/** School A, with Probe changed and still hidden. */
+const hiddenAtA = async () => {
+  const who = await account()
+  await connected(who)
+  await guessing(who)
+  await school(who, 'PUT', '/reveals', { hidden: [PROBE] })
+  return who
+}
+const probeLines = async (who) => summary(await keptGrades(who)).filter((line) => line.startsWith('Probe'))
+
+test('a reveal at another school never shows a kept hidden grade, also after disconnecting again', async () => {
+  const who = await hiddenAtA()
+  await disconnect(who)
+  await link(who, OTHER)
+  await upload(who, FIRST)
+  await reveal(who, PROBE)
+  assert.deepEqual(await probeLines(who), ['Probe >'])
+  await upload(who, CHANGED)
+  await disconnect(who)
+  const stored = await historyFile(who)
+  assert.ok(stored.kept.find((item) => item.baseUrl === SCHOOL).tracks.find((track) => track.title === 'Probe').sealed.length)
+  assert.deepEqual(await probeLines(who), ['Probe 5>5.5', 'Probe >'])
+})
+
+test('switching the school without disconnecting seals the old hidden grades and forgets its reveals', async () => {
+  const who = await hiddenAtA()
+  // Revealed at A: must not count at B. Vortrag changes so it has a history too.
+  const vortrag = gradeTargetId(grade('q', 'Vortrag', 4))
+  await reveal(who, vortrag)
+  await link(who, OTHER)
+  const ledger = (await school(who, 'GET', '/reveals')).body
+  assert.deepEqual(ledger.revealed, [])
+  assert.deepEqual(ledger.hidden, [PROBE])
+  await upload(who, FIRST)
+  await reveal(who, PROBE)
+  assert.deepEqual(await probeLines(who), ['Probe >'])
+  // And the reverse: revealed at B, then back at A.
+  await link(who, SCHOOL)
+  assert.deepEqual((await school(who, 'GET', '/reveals')).body.revealed, [])
+  assert.deepEqual(await probeLines(who), ['Probe >'])
+  await reveal(who, PROBE)
+  assert.deepEqual(await probeLines(who), ['Probe 5>5.5'])
+})
+
+test('the first read after a switch matches nothing of the old school’s list', async () => {
+  const who = await account()
+  await connected(who)
+  await link(who, OTHER)
+  await upload(who, [grade('p', 'Probe', 3)])
+  assert.deepEqual(summary(await liveHistory(who)), ['Probe 3'])
+  assert.equal((await historyFile(who)).switched, undefined)
+})
+
+test('adopting a guest of another school does not take over its reveals, nor lend it the account’s', async () => {
+  const who = await hiddenAtA()
+  await disconnect(who)
+  await connected(who, OTHER)
+  const other = await guest()
+  await connected(other, SCHOOL.replace('aksa', 'aksc'))
+  await guessing(other)
+  await reveal(other, PROBE)
+  await adopt(who, other)
+  assert.deepEqual((await school(who, 'GET', '/reveals')).body.revealed, [])
+  assert.ok((await probeLines(who)).includes('Probe >'))
+})
+
+/** Every file of the school connection is gone, whatever the history code did. */
+const assertSignInGone = async (who) => {
+  const left = await filesOf(who)
+  assert.deepEqual(left.filter((name) => name !== 'grade-history.json'), [])
+  assert.equal((await school(who, 'GET', '/status')).body.linked, false)
+  return left
+}
+const broken = JSON.stringify({ baseUrl: 42, settings: 'no' })
+/** A history that cannot be read or replaced: a folder where the file belongs. */
+const wreck = async (who) => {
+  await rm(join(dirOf(who), 'grade-history.json'), { force: true, recursive: true })
+  await mkdir(join(dirOf(who), 'grade-history.json', 'x'), { recursive: true })
+}
+
+test('a disconnect with a broken link.json still removes the sign-in, and the unsealable history', async () => {
+  const who = await account()
+  await connected(who)
+  await writeFile(join(dirOf(who), 'link.json'), broken)
+  await disconnect(who)
+  assert.deepEqual(await assertSignInGone(who), [])
+})
+
+test('a disconnect with a broken reveal ledger removes the sign-in and seals every mark', async () => {
+  const who = await account()
+  await connected(who)
+  await writeFile(join(dirOf(who), 'reveals.json'), broken)
+  await disconnect(who)
+  assert.deepEqual(await assertSignInGone(who), ['grade-history.json'])
+  assert.deepEqual(summary(await keptGrades(who)), ['Kurztest  deleted', 'Probe >'])
+})
+
+test('a disconnect with an unreadable history file or a failing write removes everything', async (t) => {
+  const unreadable = await account()
+  await connected(unreadable)
+  await wreck(unreadable)
+  await disconnect(unreadable)
+  assert.deepEqual(await filesOf(unreadable), [])
+
+  const unwritable = await account()
+  await connected(unwritable)
+  const rename = fsp.rename
+  let refused = 0
+  t.mock.method(fsp, 'rename', async (from, to) => {
+    if (to !== join(dirOf(unwritable), 'grade-history.json')) return rename(from, to)
+    refused += 1
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+  })
+  await disconnect(unwritable)
+  assert.equal(refused, 1)
+  assert.deepEqual(await filesOf(unwritable), [])
+})
+
+test('a second disconnect finishes one that stopped half way', async () => {
+  const who = await account()
+  await connected(who)
+  await disconnect(who)
+  // As if it had stopped after the history was written and link.json removed.
+  await writeFile(join(dirOf(who), 'snapshot.json'), '{}')
+  await disconnect(who)
+  assert.deepEqual(await filesOf(who), ['grade-history.json'])
+  assert.deepEqual(summary(await keptGrades(who)), ['Kurztest 3 deleted', 'Probe 5>5.5'])
+})
+
+test('a broken history never blocks linking, adopting, detaching or an upload', async () => {
+  const who = await account()
+  await connected(who)
+  await wreck(who)
+  await link(who, OTHER)
+  await upload(who, FIRST)
+
+  const other = await guest()
+  await connected(other, OTHER)
+  await wreck(other)
+  await adopt(who, other)
+
+  await wreck(who)
+  const target = await guest()
+  const detached = await school(who, 'POST', '/detach', { guestAccountId: target.accountId, guestToken: target.token })
+  assert.equal(detached.status, 200)
+
+  const signingIn = await account()
+  await connected(signingIn)
+  await disconnect(signingIn)
+  const holding = await guest()
+  await connected(holding, OTHER)
+  await writeFile(join(dirOf(holding), 'reveals.json'), broken)
+  await adopt(signingIn, holding)
+  assert.deepEqual(summary(await keptGrades(signingIn)).filter((line) => line.includes('deleted')).length >= 1, true)
+})
+
+test('adopting a guest that has no grades keeps what the account kept', async () => {
+  const who = await account()
+  await connected(who)
+  await disconnect(who)
+  const other = await guest()
+  await link(other, OTHER)
+  await writeFile(join(dirOf(other), 'grade-history.json'), JSON.stringify({ version: 1, tracks: [], switched: true }))
+  await adopt(who, other)
+  assert.deepEqual(summary(await keptGrades(who)), ['Kurztest 3 deleted', 'Probe 5>5.5'])
+})
+
+test('the scheduler keeps a disconnected history while the account exists and removes it afterwards', async () => {
+  const who = await account()
+  await connected(who)
+  await disconnect(who)
+  // Its own root, so the rounds read this account only.
+  const root = await mkdtemp(join(tmpdir(), 'grade-kept-tick-'))
+  await cp(dirOf(who), join(root, 'accounts', who.accountId), { recursive: true })
+  let at = Date.parse('2030-01-01T00:00:00.000Z')
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), autostart: false, pruneOrphans: true, spacingMs: 0, now: () => new Date(at), log: () => {}, fetch: async () => { throw new Error('no network in tests') } })
+  const rounds = async () => {
+    for (let round = 0; round < 3; round += 1) {
+      await runtime.scheduler.tick()
+      at += 24 * 3_600_000
+    }
+  }
+  const files = () => readdir(join(root, 'accounts', who.accountId)).catch(() => null)
+  try {
+    await rounds()
+    assert.deepEqual(await files(), ['grade-history.json'])
+    // The deletion hook did not reach the files: the account is gone, the folder is not.
+    await rm(join(syncDir, 'accounts', who.accountId), { recursive: true, force: true })
+    await rounds()
+    assert.equal(await files(), null)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 const adopt = async (who, from) => {

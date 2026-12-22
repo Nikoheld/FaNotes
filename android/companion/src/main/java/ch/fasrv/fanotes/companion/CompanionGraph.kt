@@ -737,6 +737,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     private val pending = java.util.concurrent.ConcurrentHashMap<String, SchoolConnection>()
 
+    /** Tests only: the account's sign-in without AndroidKeyStore, which Robolectric does not have. */
+    @Volatile internal var accountAuthOverride: SchoolAuth? = null
+
     /** Lists a connection after its first successful sign-in, and shows it. */
     internal fun registerConnection(session: SchoolSession) {
         val registry = connections.value
@@ -767,12 +770,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     /**
      * Removes a connection: its server identity and server data, session, cookies, caches,
-     * notifications and settings. Other connections are untouched.
+     * notifications and settings. Other connections are untouched. [history]: what the confirmed dialog said.
      */
-    suspend fun removeConnection(id: String) {
+    suspend fun removeConnection(id: String, history: UnlinkHistory) {
         val connection = connections.value.byId(id) ?: return
         val session = sessionFor(connection.slot)
-        gate.exclusive("remove-connection") { session.forgetEverything() }
+        gate.exclusive("remove-connection") { session.forgetEverything(history) }
         saveRegistry(connections.value.remove(id))
         // The original slot keeps a session; it becomes the unlisted Schulnetz placeholder again.
         if (connection.slot != PRIMARY_SLOT) sessions.remove(connection.slot) else sessions[PRIMARY_SLOT]?.connection = placeholderConnection(PRIMARY_SLOT)
@@ -860,10 +863,14 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun debugHtml(): String = current().debugHtml()
     fun schoolDisconnected(): Boolean = current().schoolDisconnected()
     fun disconnectSchool() = current().disconnectSchool()
-    fun unlinkOnServer(auth: SchoolAuth) = current().unlinkOnServer(auth)
-    /** Whether disconnecting the shown connection, or removing the connection [id], keeps its grade changes. */
-    fun keepsGradeHistory(id: String? = null): Boolean =
-        if (id == null) current().keepsGradeHistory() else connections.value.byId(id)?.let { sessionFor(it.slot).keepsGradeHistory() } == true
+    fun unlinkOnServer(auth: SchoolAuth, history: UnlinkHistory) = current().unlinkOnServer(auth, history)
+    /**
+     * What disconnecting the shown connection, or removing the connection [id], asks the server to keep. A dialog
+     * takes it once, when it opens, and passes it on: a status read in between changes neither the text nor the request.
+     */
+    fun unlinkChoice(signedIn: Boolean, id: String? = null): UnlinkHistory =
+        if (id == null) current().unlinkChoice(signedIn)
+        else connections.value.byId(id)?.let { sessionFor(it.slot).unlinkChoice(signedIn) } ?: UnlinkHistory.NONE
     /** The changed and deleted grades the FaNotes account keeps (the account belongs to the first connection). */
     suspend fun keptGrades(): List<ch.fasrv.fanotes.schulnetz.GradeTrack> = sessionFor(PRIMARY_SLOT).keptGrades()
     suspend fun deleteGradeHistory() = sessionFor(PRIMARY_SLOT).deleteGradeHistory()
@@ -1057,7 +1064,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     /** "Delete my Kanti+ data": every connection's server identity and data, and the device copies. */
     suspend fun deleteKantiData() {
         val listed = connections.value.connections
-        for (connection in listed.filter { it.slot != PRIMARY_SLOT }) removeConnection(connection.id)
+        // Deleting the data keeps nothing (these are guest identities, which never keep any).
+        for (connection in listed.filter { it.slot != PRIMARY_SLOT }) removeConnection(connection.id, UnlinkHistory.NONE)
         sessionFor(PRIMARY_SLOT).deleteKantiData()
         commute.clearLocal()
         CommuteWidget.update(context)
@@ -1703,7 +1711,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 SchoolProvider.SCHULNETZ -> normalizeSchoolBase(value)
             } ?: return
             if (normal != baseUrl()) {
-                prefs.edit().remove("web-session").apply()
+                // A reveal id names no school: one made here and not sent yet must not count at the next school.
+                prefs.edit().remove("web-session").remove(REVEALED_PENDING_PREF).apply()
                 signedOut = true
             }
             prefs.edit().putString("schulnetz-base", normal).apply()
@@ -1762,12 +1771,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
 
         /** Removes this connection: server identity and data first (best effort), then the device copy. */
-        internal suspend fun forgetEverything() {
+        internal suspend fun forgetEverything(history: UnlinkHistory) {
             // A TAM connection has server data only when it was shared with a browser.
             if (connection.provider == SchoolProvider.SCHULNETZ || prefs.getBoolean(TAM_DEVICE_LINK_PREF, false) || readGuestFile() != null) {
-                val auth = runCatching { if (slot == PRIMARY_SLOT && engine.currentSession() != null) schoolAuth() else readGuestFile() }.getOrNull()
+                val auth = runCatching { if (slot == PRIMARY_SLOT && (accountAuthOverride != null || engine.currentSession() != null)) schoolAuth() else readGuestFile() }.getOrNull()
                 if (auth != null) withContext(Dispatchers.IO) {
-                    runCatching { unlinkOnServer(auth) }.onFailure { schulnetzLog.error(it) }
+                    runCatching { unlinkOnServer(auth, history) }.onFailure { schulnetzLog.error(it) }
                     if (auth.guest) runCatching { client.deleteGuest(auth) }.onFailure { schulnetzLog.error(it) }
                 }
             }
@@ -1776,18 +1785,25 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
 
         /** Disconnects this connection on the server, telling it first what this phone hides and has revealed. */
-        internal fun unlinkOnServer(auth: SchoolAuth) {
+        internal fun unlinkOnServer(auth: SchoolAuth, history: UnlinkHistory) {
             val hides = notifySettings().guessGrades
-            if (!auth.guest && hides) {
+            if (!auth.guest && hides && history == UnlinkHistory.KEEP) {
                 val revealed = prefs.getStringSet(REVEALED_PENDING_PREF, emptySet()).orEmpty().toSet()
                 runCatching { client.saveReveals(auth, unrevealedGradeIds(), revealed) }.onFailure { schulnetzLog.error(it) }
             }
-            client.unlink(auth, hideGrades = hides)
+            client.unlink(auth, history, hideGrades = hides)
         }
 
-        /** True when disconnecting this connection leaves its changed and deleted grades in the FaNotes account. */
-        fun keepsGradeHistory(): Boolean = slot == PRIMARY_SLOT && connection.provider == SchoolProvider.SCHULNETZ &&
+        /** True when the server keeps this connection's changed and deleted grades in the FaNotes account if asked. */
+        private fun keepsGradeHistory(): Boolean = slot == PRIMARY_SLOT && connection.provider == SchoolProvider.SCHULNETZ &&
             prefs.getBoolean(KEEPS_HISTORY_PREF, false)
+
+        /** See [CompanionGraph.unlinkChoice]. TAM history stays on the phone, so TAM never adds any. */
+        internal fun unlinkChoice(signedIn: Boolean): UnlinkHistory = when {
+            connection.provider == SchoolProvider.TAM -> UnlinkHistory.EARLIER
+            signedIn && keepsGradeHistory() -> UnlinkHistory.KEEP
+            else -> UnlinkHistory.NONE
+        }
 
         // Only an account keeps grades. Without one there is nothing to ask for, and no guest may be made for it.
         suspend fun keptGrades(): List<ch.fasrv.fanotes.schulnetz.GradeTrack> = withContext(Dispatchers.IO) {
@@ -1917,9 +1933,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (connection.provider == SchoolProvider.TAM && prefs.getBoolean(TAM_DEVICE_LINK_PREF, false)) {
                 val left = runCatching { client.webSessions(auth) }.getOrNull()
                 if (left != null && left.isEmpty()) {
-                    runCatching { client.unlink(auth) }.onFailure { schulnetzLog.error(it) }.onSuccess {
-                        prefs.edit().remove(TAM_DEVICE_LINK_PREF).remove(TAM_DEVICE_LINK_AT_PREF).apply()
-                    }
+                    // Only ever a device link: another device may have connected a Schulnetz school to the account since.
+                    val remote = runCatching { client.status(auth) }.onFailure { schulnetzLog.error(it) }.getOrNull()
+                    if (remote != null && remote.linked && remote.mode == "device") endTamShare(auth)
                 }
             }
         }
@@ -1941,6 +1957,15 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
 
         /**
+         * Removes the server copy of a TAM share, a device link. It runs by itself, so no dialog speaks for it: it adds
+         * no history, and what the account kept of a Schulnetz school before stays.
+         */
+        private fun endTamShare(auth: SchoolAuth): Boolean =
+            runCatching { client.unlink(auth, UnlinkHistory.EARLIER) }.onFailure { schulnetzLog.error(it) }.onSuccess {
+                prefs.edit().remove(TAM_DEVICE_LINK_PREF).remove(TAM_DEVICE_LINK_AT_PREF).apply()
+            }.isSuccess
+
+        /**
          * After a TAM read: a connection shared with a browser uploads what it read. When no browser
          * reads it any more, the server copy is removed and nothing is uploaded again.
          */
@@ -1956,10 +1981,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             }
             val linkedAt = prefs.getLong(TAM_DEVICE_LINK_AT_PREF, 0L)
             if (remote.webSessions <= 0 && System.currentTimeMillis() - linkedAt > TAM_SHARE_GRACE_MS) {
-                runCatching { client.unlink(auth) }.onFailure { schulnetzLog.error(it) }.onSuccess {
-                    prefs.edit().remove(TAM_DEVICE_LINK_PREF).remove(TAM_DEVICE_LINK_AT_PREF).apply()
-                    schulnetzLog.info("tam share ended reason=no-browser")
-                }
+                if (endTamShare(auth)) schulnetzLog.info("tam share ended reason=no-browser")
                 return
             }
             runCatching { client.uploadSnapshot(auth, snapshot.value) }.onFailure { schulnetzLog.error(it) }
@@ -3337,6 +3359,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (demoActive()) throw DemoModeException()
             // Only connection one belongs to the FaNotes account; every further connection has its
             // own anonymous server identity, so its data never mixes with another connection's.
+            if (slot == PRIMARY_SLOT) accountAuthOverride?.let { return it }
             val session = if (slot == PRIMARY_SLOT) engine.currentSession() else null
             if (session != null) {
                 adoptGuest(session)

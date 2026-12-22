@@ -1048,12 +1048,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
 
-    fun removeConnection(id: String) {
+    fun removeConnection(id: String, history: UnlinkHistory) {
         if (busy) return
         busy = true
         viewModelScope.launch {
             try {
-                val removed = reportFailure({ message = t(R.string.could_not_remove_connection) }) { graph.removeConnection(id) }
+                val removed = reportFailure({ message = t(R.string.could_not_remove_connection) }) { graph.removeConnection(id, history) }
                 connections = graph.connections.value
                 reloadShownConnection()
                 if (removed) message = t(R.string.connection_removed)
@@ -1291,7 +1291,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
 
-    fun unlink() {
+    /** [history]: what the confirmed dialog said (CompanionGraph.unlinkChoice). */
+    fun unlink(history: UnlinkHistory) {
         if (demo) { stopDemo(); return }
         if (busy) return
         busy = true
@@ -1299,7 +1300,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             try {
                 graph.gate.exclusive("disconnect") {
                     val auth = runCatching { graph.schoolAuth() }.getOrNull()
-                    if (auth != null) runCatching { withContext(Dispatchers.IO) { graph.unlinkOnServer(auth) } }
+                    if (auth != null) runCatching { withContext(Dispatchers.IO) { graph.unlinkOnServer(auth, history) } }
                     withContext(Dispatchers.IO) { graph.disconnectSchool() }
                 }
                 message = t(R.string.schulnetz_disconnected)

@@ -1177,6 +1177,9 @@ export const sealGradeTracks = (tracks, hidden, revealed) => {
   })
 }
 
+/** Every mark of [tracks] hidden: for a school that no reveal ledger speaks for any more. */
+export const sealAllGradeTracks = (tracks) => sealGradeTracks(tracks, tracks.flatMap(gradeTrackTargetIds))
+
 /** Tracks as they may be sent out: while one sealed id is not revealed, no mark of the track leaves the server. */
 export const unsealedGradeTracks = (tracks, revealed) => {
   const shown = new Set(revealed || [])
@@ -1284,11 +1287,13 @@ export const keepGradeTracks = (kept, school, tracks) => {
  */
 export const recordSchoolGrades = (file, school, previousGrades, nextGrades, { at, trusted = false } = {}) => {
   let { baseUrl, tracks, kept } = file
-  const switched = Boolean(baseUrl && school && baseUrl !== school)
-  if (switched) {
-    // A read that was not taken over still holds the other school's grades.
-    if (!trusted) return { file, returned: [] }
-    kept = keepGradeTracks(kept, baseUrl, tracks)
+  const moved = Boolean(baseUrl && school && baseUrl !== school)
+  // Right after a switch the previous list is still the other school's: nothing is compared with it.
+  const stale = moved || file.switched === true
+  // A read that was not taken over still holds that school's grades.
+  if (stale && !trusted) return { file, returned: [] }
+  if (moved) {
+    kept = keepGradeTracks(kept, baseUrl, sealAllGradeTracks(tracks))
     tracks = []
   }
   const aside = school ? kept.find((item) => item.baseUrl === school) : null
@@ -1299,7 +1304,7 @@ export const recordSchoolGrades = (file, school, previousGrades, nextGrades, { a
     waiting = waiting.filter((track) => !track.removedAt)
   }
   const known = new Set(tracks.map((track) => track.id))
-  let after = updateGradeHistory(tracks, switched ? [] : previousGrades, nextGrades, { at, trusted })
+  let after = updateGradeHistory(tracks, stale ? [] : previousGrades, nextGrades, { at, trusted })
   const returned = [...deleted]
   if (waiting.length) {
     const merged = mergeGradeHistories(after.filter((track) => !known.has(track.id)), waiting)

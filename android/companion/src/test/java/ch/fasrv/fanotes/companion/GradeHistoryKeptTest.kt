@@ -14,9 +14,12 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -60,14 +63,16 @@ class GradeHistoryKeptClientTest {
         return SchulnetzClient(OkHttpClient.Builder().addInterceptor(fake).build()).apply { onMainThread = { false } }
     }
 
-    @Test fun disconnectingAnAccountAsksToKeepTheGradeChanges() {
-        client(200, """{"ok":true}""").unlink(account)
-        client(200, """{"ok":true}""").unlink(account, hideGrades = true)
-        assertEquals(listOf("DELETE /link?history=keep", "DELETE /link?history=keep&hidden=1"), seen)
+    @Test fun anAccountAsksForWhatTheCallerChose() {
+        client(200, """{"ok":true}""").unlink(account, UnlinkHistory.KEEP)
+        client(200, """{"ok":true}""").unlink(account, UnlinkHistory.KEEP, hideGrades = true)
+        client(200, """{"ok":true}""").unlink(account, UnlinkHistory.EARLIER)
+        client(200, """{"ok":true}""").unlink(account, UnlinkHistory.NONE, hideGrades = true)
+        assertEquals(listOf("DELETE /link?history=keep", "DELETE /link?history=keep&hidden=1", "DELETE /link?history=earlier", "DELETE /link"), seen)
     }
 
     @Test fun aGuestAsksToDeleteEverything() {
-        client(200, """{"ok":true}""").unlink(guest, hideGrades = true)
+        client(200, """{"ok":true}""").unlink(guest, UnlinkHistory.KEEP, hideGrades = true)
         assertEquals(listOf("DELETE /link"), seen)
     }
 
@@ -111,10 +116,10 @@ class GradeHistoryKeptShotTest {
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
     /** A phone with a connected school, signed in to FaNotes unless [signedIn] is false. */
-    private fun model(signedIn: Boolean = true, linked: Boolean = true, serverKeeps: Boolean = true): CompanionModel {
+    private fun model(signedIn: Boolean = true, linked: Boolean = true, serverKeeps: Boolean = true, client: SchulnetzClient = SchulnetzClient()): CompanionModel {
         app.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE).edit()
             .putBoolean("school-linked", linked).putBoolean(CompanionGraph.KEEPS_HISTORY_PREF, serverKeeps).commit()
-        val graph = CompanionGraph(app)
+        val graph = CompanionGraph(app, client)
         graph.commuteRequestsAllowed = false
         val start = System.currentTimeMillis()
         while (!graph.snapshotReady.value && System.currentTimeMillis() - start < 20_000) { idle(); Thread.sleep(10) }
@@ -168,6 +173,126 @@ class GradeHistoryKeptShotTest {
         rule.onNodeWithText(t(R.string.disconnect_school)).performClick()
         rule.waitForIdle()
         assertEquals(0, count(t(R.string.grades_stay_in_account)))
+    }
+
+    private val account = SchoolAuth(token = "t", accountId = "a".repeat(24), guest = false)
+    private val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private fun unlinks() = synchronized(requests) { requests.filter { it.startsWith("DELETE /link") } }
+    private fun prefs() = app.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
+
+    /** A current server that records every request; [mode] is how the account's school is linked there. */
+    private fun server(mode: String = "web"): SchulnetzClient {
+        val fake = Interceptor { chain ->
+            val url = chain.request().url
+            val path = url.encodedPath.substringAfterLast("/schulnetz")
+            requests += chain.request().method + " " + path + url.encodedQuery?.let { "?$it" }.orEmpty()
+            val body = when (path) {
+                "/status" -> """{"linked":true,"keepsGradeHistory":true,"mode":"$mode"}"""
+                "/web-sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("x")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }
+        return SchulnetzClient(OkHttpClient.Builder().addInterceptor(fake).build()).apply { onMainThread = { false } }
+    }
+
+    private fun awaitUnlink() {
+        val start = System.currentTimeMillis()
+        while (unlinks().isEmpty() && System.currentTimeMillis() - start < 20_000) { idle(); Thread.sleep(10) }
+    }
+
+    private fun inDialog(text: String) = rule.onNode(hasText(text) and hasClickAction() and hasAnyAncestor(isDialog()))
+
+    /**
+     * Signed in, the server's answer about keeping being [serverKeeps] when the dialog opens. A status read then turns
+     * it round before the dialog is confirmed. Returns whether the dialog showed the note.
+     */
+    private fun disconnect(serverKeeps: Boolean): Boolean {
+        val model = model(serverKeeps = serverKeeps, client = server())
+        model.graph.accountAuthOverride = account
+        show { SettingsScreen(model, Page.Connections) }
+        rule.onNodeWithText(t(R.string.disconnect_school)).performClick()
+        rule.waitForIdle()
+        val noted = count(t(R.string.grades_stay_in_account)) == 1
+        prefs().edit().putBoolean(CompanionGraph.KEEPS_HISTORY_PREF, !serverKeeps).commit()
+        inDialog(t(R.string.disconnect)).performClick()
+        awaitUnlink()
+        return noted
+    }
+
+    @Test fun aDisconnectDialogWithoutTheNoteAsksToKeepNothing() {
+        assertFalse(disconnect(serverKeeps = false))
+        assertEquals(listOf("DELETE /link"), unlinks())
+    }
+
+    @Test fun aDisconnectDialogWithTheNoteAsksToKeepTheChanges() {
+        assertTrue(disconnect(serverKeeps = true))
+        assertEquals(listOf("DELETE /link?history=keep"), unlinks())
+    }
+
+    private fun remove(serverKeeps: Boolean): Boolean {
+        val model = model(serverKeeps = serverKeeps, client = server())
+        model.graph.accountAuthOverride = account
+        show { SettingsScreen(model, Page.Connections) }
+        val label = model.connections.connections.single().label
+        rule.onAllNodes(hasText(label) and hasClickAction()).onFirst().performClick()
+        rule.waitForIdle()
+        inDialog(t(R.string.remove_connection)).performClick()
+        rule.waitForIdle()
+        val noted = count(t(R.string.grades_stay_in_account)) == 1
+        prefs().edit().putBoolean(CompanionGraph.KEEPS_HISTORY_PREF, !serverKeeps).commit()
+        inDialog(t(R.string.remove_connection)).performClick()
+        awaitUnlink()
+        return noted
+    }
+
+    @Test fun removingAConnectionWithoutTheNoteAsksToKeepNothing() {
+        assertFalse(remove(serverKeeps = false))
+        assertEquals(listOf("DELETE /link"), unlinks())
+    }
+
+    @Test fun removingAConnectionWithTheNoteAsksToKeepTheChanges() {
+        assertTrue(remove(serverKeeps = true))
+        assertEquals(listOf("DELETE /link?history=keep"), unlinks())
+    }
+
+    /** A TAM connection in the account's slot, shared with a browser. */
+    private fun tamShare(mode: String): Pair<CompanionModel, String> {
+        val (planned, connection) = ConnectionRegistry().add(SchoolProvider.TAM, "", "https://intranet.tam.ch/bmz", "c".repeat(24), "2026-11-01T08:00:00Z")
+        prefs().edit().putString("school-connections", planned.listed(connection).toJson())
+            .putBoolean("tam-device-linked", true).commit()
+        val model = model(client = server(mode))
+        model.graph.accountAuthOverride = account
+        return model to connection.id
+    }
+
+    @Test fun endingATamShareAsksOnlyForWhatEarlierSchoolsLeft() {
+        val (model, id) = tamShare("device")
+        kotlinx.coroutines.runBlocking { model.graph.revokeWebBrowser(id, "browser-1") }
+        assertEquals(listOf("DELETE /link?history=earlier"), unlinks())
+        assertFalse(prefs().getBoolean("tam-device-linked", false))
+    }
+
+    @Test fun revokingATamBrowserNeverEndsASchulnetzLink() {
+        val (model, id) = tamShare("web")
+        kotlinx.coroutines.runBlocking { model.graph.revokeWebBrowser(id, "browser-1") }
+        assertEquals(emptyList<String>(), unlinks())
+    }
+
+    @Test fun aTamDisconnectAddsNoHistoryAndKeepsWhatIsThere() {
+        val (model, id) = tamShare("device")
+        assertEquals(UnlinkHistory.EARLIER, model.graph.unlinkChoice(signedIn = true))
+        assertEquals(UnlinkHistory.EARLIER, model.graph.unlinkChoice(signedIn = true, id = id))
+    }
+
+    @Test fun aRevealNotSentYetIsForgottenWhenTheSchoolChanges() {
+        val model = model()
+        prefs().edit().putStringSet("revealed-pending", setOf("grade-id")).commit()
+        model.graph.setBaseUrl(model.graph.baseUrl())
+        assertEquals(setOf("grade-id"), prefs().getStringSet("revealed-pending", null))
+        model.graph.setBaseUrl("https://www.schulnetz-ag.ch/other")
+        assertEquals(null, prefs().getStringSet("revealed-pending", null))
     }
 
     @Test fun theGradeHistoryIsReachableWithNoSchoolConnected() {
