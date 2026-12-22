@@ -1396,7 +1396,7 @@ export type FanoteBatchResult = {
 }
 /** Shared roots to leave alone, the sync server's per-file limit, and whether the user started the run. */
 export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean }
-export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; failed: Array<{ path: string; error: string; /** The folder that is not there. Asked again, its notes count as gone. */ folder?: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
+export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; /** Of `gone`: notes whose folder is not there. */ goneFolders?: number; failed: Array<{ path: string; error: string; /** The folder that is not there. Asked again, its notes count as gone. */ folder?: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
 export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
 /** `archives`: new notes may be .fanote (a local vault, or the account is converted); never under `excluded` roots or "Mit mir geteilt/". */
 export type FanoteNewNotePolicy = { archives: boolean; excluded: string[]; /** The server could not be asked: main keeps the policy it has. */ unknown?: boolean }

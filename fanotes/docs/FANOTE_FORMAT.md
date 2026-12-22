@@ -1051,7 +1051,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      there: when the folder is missing too, it can be a share that is away as well as a folder the user deleted. The note
      is listed as failed with that folder (`folder`), nothing is written there, and the undo can be asked for again. Asked
      again while it is still missing, the note is left out like a deleted one. If the folder does come back later, the
-     run can be reverted once more ("Diese Sicherung wiederherstellen" too).
+     run can be reverted once more ("Diese Sicherung wiederherstellen" too). The app names the folders that are missing
+     and, after the undo, how many notes were left out for that (`goneFolders`).
+     A note in a linked folder can be on another drive than the vault, which gets its side pages and pictures: its
+     archive goes only while the vault is the folder it was when the undo began (device and inode, `folderIdOf`).
   5. Notes converted back are not converted again by an automatic run (also with `FANOTES_FANOTE_FORMAT=1`), and an
      undo that did not finish stops automatic runs, the importer's too; turning the flag on again or "Erneut prüfen"
      gives that undo up and converts them. Only a note nothing can bring back (an unreachable linked folder, a damaged
@@ -1126,6 +1129,11 @@ that does not answer only the notes in it; without the vault folder itself the p
 32 s, ... and at each sweep, and names the note after four looks. A record of an earlier run that cannot be read keeps back the notes
 whose handwriting needs it, for four passes: it can belong to a program whose files this one may never read. The
 conversion and "convert back" (11.3) keep to the same rule; there such a note is listed as not converted back.
+
+**Two drives.** The PDF of a linked folder can be on a share, its side pages are in the vault. When some originals are there
+and others are not, none is removed and the next run settles what is left: that takes in what the user deleted meanwhile, too.
+If the folder of the note is another one than it was read from (`folderIdOf`), the share is away and the new archive is on the
+disk underneath: it is taken out again, or a run before the share is back would find it and remove the side pages.
 
 **Names** depend only on the files, never on the device (every client's importer must use the same):
 

@@ -63,7 +63,8 @@ await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine, CHUNKED_UPLOAD_CLIENT } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
-const { FanoteMigrationController, SYNC_HISTORY_MESSAGE, REVERTED_MESSAGE } = await vite.ssrLoadModule('/src/lib/fanote/migrationClient.ts')
+const { FanoteMigrationController, foldersAwayMessage, SYNC_HISTORY_MESSAGE, REVERTED_MESSAGE } = await vite.ssrLoadModule('/src/lib/fanote/migrationClient.ts')
+const { translateTemplatedText: translate } = await vite.ssrLoadModule('/src/lib/uiTemplates.ts')
 const core = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
 const MiB = 1024 * 1024
 
@@ -454,6 +455,27 @@ try {
   await toggled.maybeStart()
   assert.equal(await serverState(B), 'converted', toggled.getState().message)
   assert.ok(has(B.root, 'Mathe.fanote'), 'the user turned it on: converted again')
+
+  // ── An undo with folders that are not there: all are named, and after the second try the notes left out are counted ──
+  const answers = [
+    { restored: 1, rewritten: 0, gone: [], goneFolders: 0, failed: [{ path: 'S/T/Y.md', error: 'x', folder: 'S/T' }, { path: 'S/X.md', error: 'x', folder: 'S' }, { path: 'R/Z.md', error: 'x', folder: 'R' }], total: 4 },
+    { restored: 0, rewritten: 0, gone: ['S/T/Y.md', 'S/X.md'], goneFolders: 2, failed: [{ path: 'R/Z.md', error: 'x' }], total: 3 },
+    { restored: 0, rewritten: 0, gone: ['R/Z.md'], goneFolders: 1, failed: [], total: 1 },
+  ]
+  const alone = new FanoteMigrationController()
+  alone.attach({ status: async () => ({ backups: [] }), revert: async () => answers.shift() }, null, false, {})
+  assert.equal(await alone.revert(), false)
+  assert.match(alone.getState().message, /^Die Ordner „S“ und „R“ sind gerade nicht da\./u)
+  assert.equal(await alone.revert(), false)
+  assert.equal(await alone.revert(), true)
+  assert.deepEqual([alone.getState().leftOut, alone.getState().phase], [3, 'idle'], 'left out in the second and the third try')
+  assert.match(foldersAwayMessage(['S', 'S']), /^Der Ordner „S“ ist gerade nicht da\./u)
+  assert.match(foldersAwayMessage(['A', 'B', 'C']), /^Die Ordner „A“, „B“ und „C“ sind/u)
+  assert.match(foldersAwayMessage(['A', 'B', 'C', 'D']), /^Die Ordner „A“, „B“, „C“ und 1 weiterer sind/u)
+  assert.match(foldersAwayMessage(['A', 'B', 'C', 'D', 'E']), /^Die Ordner „A“, „B“, „C“ und 2 weitere sind/u)
+  for (const [names, english] of [[['A', 'B'], '“A” and “B” are'], [['A', 'B', 'C'], '“A”, “B” and “C” are'], [['A', 'B', 'C', 'D'], '“A”, “B”, “C” and 1 more are'], [['A', 'B', 'C', 'D', 'E'], '“A”, “B”, “C” and 2 more are']]) {
+    assert.ok(translate(foldersAwayMessage(names)).startsWith(`The folders ${english} not there right now.`), translate(foldersAwayMessage(names)))
+  }
 
   A.engine.dispose()
   B.engine.dispose()

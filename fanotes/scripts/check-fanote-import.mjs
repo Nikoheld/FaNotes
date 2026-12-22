@@ -377,6 +377,88 @@ await test('linked folders: imported where they live, also on another drive; an 
   assert.deepEqual(await visible(other), ['A.md'])
 })
 
+/** The folder is on a drive of its own: nothing is renamed or linked into or out of it while `body` runs. */
+const onOwnDrive = async (folder, body) => {
+  const { rename, link } = fsp
+  const inside = (target) => String(target).startsWith(`${folder}${path.sep}`)
+  const other = (call) => async (from, to) => { if (inside(from) !== inside(to)) throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' }); return call(from, to) }
+  fsp.rename = other(rename)
+  fsp.link = other(link)
+  try { return await body() } finally { fsp.rename = rename; fsp.link = link }
+}
+/** The share mounted at `folder` goes away: the empty folder it was mounted on is there instead. Returns how it comes back. */
+const unmount = async (folder) => {
+  await fsp.rename(folder, `${folder}.weg`)
+  await fsp.mkdir(folder)
+  return async () => { await fsp.rm(folder, { recursive: true }); await fsp.rename(`${folder}.weg`, folder) }
+}
+const LINKED_SIDE = '.fanotes/pdf-side/S/A.pdf.famd'
+const linkedPages = famdFor('', { ink: ink(9) })
+const withLinkedPdf = async (side = true) => {
+  const root = await empty({ 'B.md': '# B\n', ...(side ? { [LINKED_SIDE]: linkedPages } : {}) })
+  const share = await empty({ 'A.pdf': fakePdf(900, 5) })
+  await fsp.mkdir(at(root, 'S'))
+  return { root, share, config: { folderLocations: () => ({ S: [share] }) } }
+}
+
+await test('the share of a linked PDF goes away during its import: its side pages in the vault stay, also while it stays away, and go with it once it is back', async () => {
+  for (const side of [true, false]) {
+    const { root, share, config } = await withLinkedPdf(side)
+    await onOwnDrive(share, async () => {
+      let back = null
+      const result = await importAll(root, { ...config, renderPreview: async ({ kind }) => { if (kind === 'pdf') back ??= await unmount(share); return null } })
+      assert.deepEqual([leftOf(result), result.removedPaths], [{ 'S/A.pdf': 'changed' }, ['B.md']], 'nothing that is only away is named as removed')
+      assert.deepEqual(await walkFiles(share), [], 'no archive stays on the disk below, where the next run would take it for the note')
+      for (let run = 0; run < 2; run += 1) assert.deepEqual((await importAll(root, config)).removedPaths, [])
+      assert.equal(await has(root, LINKED_SIDE), side)
+      await back()
+      assert.deepEqual((await importAll(root, config)).left, [])
+      assert.deepEqual(await walkFiles(share), ['A.fanote'])
+      const entries = await (await archiveOf(share, 'A.fanote')).readAll()
+      assert.deepEqual([sha(entries.get('document.pdf')), entries.get('side-pages.famd') && sha(entries.get('side-pages.famd'))], [sha(fakePdf(900, 5)), side ? sha(linkedPages) : undefined])
+      assert.equal(await has(root, LINKED_SIDE), false)
+    })
+  }
+})
+
+await test('an original the user deletes in that moment does not keep its note waiting', async () => {
+  const { root, share, config } = await withLinkedPdf()
+  await write(root, 'T.md', '# T\n', 3)
+  await write(root, 'T.famd', famdFor('# T\n', { ink: ink(2) }), 3)
+  const deleted = { pdf: path.join(share, 'A.pdf'), markdown: at(root, 'T.famd') }
+  const first = await importAll(root, { ...config, renderPreview: async ({ kind, title }) => { if (title !== 'B') await fsp.rm(deleted[kind], { force: true }); return null } })
+  assert.deepEqual(Object.keys(leftOf(first)).sort(), ['S/A.pdf', 'T.md'])
+  const second = await importAll(root, config)
+  assert.deepEqual(second.left, [])
+  assert.deepEqual([await visible(root), await walkFiles(share), await has(root, LINKED_SIDE)], [['B.fanote', 'T.fanote'], ['A.fanote'], false])
+  const third = await importAll(root, config)
+  assert.deepEqual([third.imported, third.duplicates, third.left], [0, 0, []])
+})
+
+await test('the undo, and the share of the vault goes away: the archive in a linked folder stays until its side pages are in the vault', async () => {
+  for (const when of ['before', 'after']) for (const allArchives of [false, true]) {
+    const { root, share, config } = await withLinkedPdf()
+    assert.deepEqual((await importAll(root, config)).left, [])
+    const revert = () => convert.createConverter({ now: () => NOW, ...config }).revertVault(root, null, { allArchives })
+    let back = null
+    const { link } = fsp
+    fsp.link = async (from, to) => {
+      const now = to === path.join(share, 'A.pdf') && !back
+      if (now && when === 'before') back = await unmount(root)
+      await link(from, to)
+      if (now && when === 'after') back = await unmount(root)
+    }
+    let result
+    try { result = await revert() } finally { fsp.link = link }
+    assert.ok(back, 'the vault went away in the middle')
+    assert.ok(result.failed.some((entry) => entry.path === 'S/A.pdf'), when)
+    assert.deepEqual([(await walkFiles(share)).includes('A.fanote'), result.removedPaths], [true, []], when)
+    await back()
+    assert.deepEqual((await revert()).failed, [])
+    assert.deepEqual([await walkFiles(share), await visible(root), sha(await fsp.readFile(at(root, LINKED_SIDE)))], [['A.pdf'], ['B.md'], sha(linkedPages)])
+  }
+})
+
 await test('archives beta.5 wrote into the folder hidden behind a linked one are repaired first, as by the conversion', async () => {
   const root = await empty({ 'Physik/Kraft.md': 'alt\n', 'Physik/Allein.md': 'nur hier\n' })
   await importAll(root)
@@ -1698,6 +1780,7 @@ await test('the undo, and the folder of a note is not there: it is reported and 
     assert.deepEqual([first.failed.map((entry) => [entry.path, entry.folder]), first.gone, first.restored], [[['S/X.md', 'S']], [], 1])
     assert.equal((await listed()).revertible, true)
     const again = await undo(root, id)
+    assert.deepEqual([first.goneFolders, again.goneFolders], [0, 1])
     assert.deepEqual([again.failed, again.gone], [[], ['S/X.md']], 'a folder that was deleted or renamed does not keep the undo open')
     assert.equal(await has(root, 'S'), false, 'nothing is written where the folder was')
     assert.equal((await listed()).revertible, false)
@@ -1797,6 +1880,26 @@ await test('whose handwriting a loose file is, for the app that shows and writes
     const there = await kept(both, { 'A.famd': noSign })
     await withDrive((_fn, target) => (path.basename(String(target)) === file ? 'EIO' : null), () => assert.rejects(foreign(there), { code: 'EIO' }, `${file} cannot be read: no guess`))
   }
+})
+
+await test('that handwriting is the note\'s own takes two looks, and the second one reads it again only when something changed', async () => {
+  const root = await empty({ 'A.md': '# A\n' })
+  await importAll(root)
+  await write(root, 'A.famd', famdFor('# A\n', { ink: ink(3) }), 1)
+  const { readFile, readdir } = fsp
+  let read = 0
+  let listed = 0
+  let change = null
+  fsp.readFile = async (target, ...rest) => { if (target === at(root, 'A.famd')) read += 1; return readFile(target, ...rest) }
+  fsp.readdir = async (target, ...rest) => { if (target === root && (listed += 1) === 2) await change?.(); return readdir(target, ...rest) }
+  const ask = async () => { read = 0; listed = 0; return importerFor().foreignCompanion(root, 'A.famd') }
+  try {
+    assert.deepEqual([await ask(), listed >= 2], [false, true])
+    const once = read
+    assert.ok(once >= 1)
+    change = () => fsp.utimes(at(root, 'A.famd'), new Date(NOW), new Date(NOW))
+    assert.deepEqual([await ask(), read], [false, once * 2])
+  } finally { fsp.readFile = readFile; fsp.readdir = readdir }
 })
 
 await test('the app asks before it shows or writes loose handwriting: a "yes" holds while it saves, a "no" is asked again', async () => {

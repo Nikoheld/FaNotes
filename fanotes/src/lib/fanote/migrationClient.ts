@@ -24,6 +24,8 @@ export type FanoteMigrationUiState = {
   /** Devices that stop the conversion (409 not-ready): "Aktualisieren oder abmelden". */
   blocking: FanoteBlockingDevice[]
   message: string | null
+  /** Notes the finished undo left out because their folder was not there. */
+  leftOut: number
   status: FanoteConvertStatus | null
   server: FanoteFormatView | null
   backups: FanoteBackupInfo[]
@@ -87,8 +89,18 @@ export const REVERTED_MESSAGE = 'Die Umwandlung wurde rückgängig gemacht. Sie 
 /** How often the new-note policy asks the server for the account's state (it also follows every run and undo). */
 const POLICY_MAX_AGE_MS = 60_000
 
+/** What an undo says about folders that are not there: a folder in one of them says nothing more, and three names are enough. */
+export const foldersAwayMessage = (all: string[]) => {
+  const folders = [...new Set(all)].filter((folder, _index, each) => !each.some((other) => folder.startsWith(`${other}/`)))
+  const [first, second, third] = folders
+  if (folders.length === 1) return `Der Ordner „${first}“ ist gerade nicht da. Liegt er auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurde er gelöscht oder umbenannt, es einfach noch einmal versuchen: Seine Notizen werden dann ausgelassen.`
+  const more = folders.length - 3
+  const names = more < 0 ? `„${first}“ und „${second}“` : more === 0 ? `„${first}“, „${second}“ und „${third}“` : `„${first}“, „${second}“, „${third}“ und ${more === 1 ? '1 weiterer' : `${more} weitere`}`
+  return `Die Ordner ${names} sind gerade nicht da. Liegen sie auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurden sie gelöscht oder umbenannt, es einfach noch einmal versuchen: Ihre Notizen werden dann ausgelassen.`
+}
+
 export class FanoteMigrationController {
-  private state: FanoteMigrationUiState = { phase: 'off', local: true, progress: null, blocking: [], message: null, status: null, server: null, backups: [] }
+  private state: FanoteMigrationUiState = { phase: 'off', local: true, progress: null, blocking: [], message: null, leftOut: 0, status: null, server: null, backups: [] }
   private readonly listeners = new Set<() => void>()
   private host: FanoteConvertHostApi | null = null
   private engine: FanoteMigrationEngine | null = null
@@ -141,6 +153,8 @@ export class FanoteMigrationController {
   /** Drops what belongs to the vault/account until now: the user's open request and the arrival hints. */
   private resetIdentity() {
     this.explicit = null
+    this.leftOut = 0
+    if (this.state.leftOut) this.set({ leftOut: 0 })
     this.stragglerPending = false
     this.stragglerGeneration += 1 // an older pass must not recreate the cleared hint
     this.stragglerRetries = 0
@@ -379,6 +393,8 @@ export class FanoteMigrationController {
   }
 
   private policyAt = 0
+  /** Of an undo that needs several tries: a note is left out in one of them, and the last one says how many. */
+  private leftOut = 0
 
   /**
    * Tells main whether new notes may be archives (review 2, H1): only with the flag on, and only in a vault that
@@ -503,7 +519,7 @@ export class FanoteMigrationController {
     this.clearRecheck()
     let retry = false
     try {
-      this.set({ phase: 'checking', message: null, blocking: [], progress: null, local: !this.isSynced() })
+      this.set({ phase: 'checking', message: null, leftOut: 0, blocking: [], progress: null, local: !this.isSynced() })
       const mode = await this.mode()
       if (!this.attachmentCurrent(attachment)) return
       if (mode === 'blocked') throw new StopSilently('idle', SYNC_HISTORY_MESSAGE)
@@ -718,7 +734,7 @@ export class FanoteMigrationController {
     this.explicit = null // the undo replaces an older request, even if it fails
     this.clearRecheck()
     try {
-      this.set({ phase: 'reverting', message: null, progress: null })
+      this.set({ phase: 'reverting', message: null, leftOut: 0, progress: null })
       // Only a run of this device can be restored from its backup. Anything else (a folder that is no run) would undo
       // nothing, and with an account the steps below would still move it back to the old format.
       if (migrationId && host.backups) {
@@ -733,8 +749,9 @@ export class FanoteMigrationController {
           return result
         }
         const result: FanoteRevertResult = this.engine ? await this.engine.whileQuiet(run) : await run()
-        const away = result.failed.find((item) => item.folder)?.folder
-        if (away) throw new Error(`Der Ordner „${away}“ ist gerade nicht da. Liegt er auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurde er gelöscht oder umbenannt, es einfach noch einmal versuchen: Seine Notizen werden dann ausgelassen.`)
+        this.leftOut += result.goneFolders ?? 0
+        const away = result.failed.flatMap((item) => item.folder ?? [])
+        if (away.length) throw new Error(foldersAwayMessage(away))
         if (result.failed.length) throw new Error(result.failed.length === 1 ? `„${result.failed[0].path}“ konnte nicht zurückgewandelt werden.` : `${result.failed.length} Notizen konnten nicht zurückgewandelt werden.`)
         return result
       }
@@ -772,7 +789,8 @@ export class FanoteMigrationController {
         } else await revertFiles()
       } else await revertFiles()
       this.explicit = null // also a request made while the undo ran
-      this.set({ phase: 'idle', message: null })
+      this.set({ phase: 'idle', message: null, leftOut: this.leftOut })
+      this.leftOut = 0
       return true
     } catch (error) {
       this.set({ phase: 'error', message: error instanceof Error ? error.message : String(error) })

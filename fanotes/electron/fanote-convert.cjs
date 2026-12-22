@@ -23,7 +23,7 @@ const layout = require('./fanote-layout.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
-  abs, arrivedFile, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, giveUpUndo, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
+  abs, arrivedFile, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, folderIdOf, giveUpUndo, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
   listDirFiles, markerIds, missingWhat, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
   sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessMissing, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
@@ -250,6 +250,8 @@ const createConverter = (config = {}) => {
   /** The file on disk of a logical vault path (`near`: a sibling that decides the location of a new file). */
   const at = async (root, relative, near = null) => (await locatorFor(root)).physical(relative, near)
   const running = vaultsInUse
+  /** Vault -> the folder it was when its undo began. */
+  const undoFolders = new Map()
   /** Vault paths this converter removed in the current call (legacy files, or archives moved into the backup): the
    * renderer marks them deleted for sync before the next cycle (otherwise sync takes them for vanished). */
   let removedNow = new Set()
@@ -1417,6 +1419,10 @@ const createConverter = (config = {}) => {
   const writePlan = async (root, planned, all, hint, backupOf = () => null) => {
     let whole = true
     const beside = path.dirname(await at(root, hint))
+    // The archive of a linked folder says nothing about the drive of the vault, which gets the side pages.
+    const linked = beside !== root && !beside.startsWith(`${root}${path.sep}`) && planned.some(({ relative }) => relative.startsWith(`${INTERNAL}/`))
+    const vaultIsThere = async () => { if (linked && await folderIdOf(root) !== undoFolders.get(root)) throw errorOf('EAGAIN', `${root} is not there now`) }
+    await vaultIsThere()
     const belowFor = (relative, destination) => (relative.startsWith(`${INTERNAL}/`) ? root : destination.startsWith(`${beside}${path.sep}`) ? beside : null)
     for (const { entry, relative, sharedAsset } of planned) {
       const wanted = sha256(all.get(entry))
@@ -1432,6 +1438,7 @@ const createConverter = (config = {}) => {
     // The archive goes now. A share that was away for some of the files above has only the others. While it is away, its
     // archive is not there either: the files looked at next are those of the vault.
     if (!await exists(await at(root, hint))) throw errorOf('EAGAIN', `${hint} is not there now`)
+    await vaultIsThere()
     for (const { entry, relative, sharedAsset } of planned) {
       const info = await statIfThere(await at(root, relative, hint))
       if (!info || (!isShared({ relative, sharedAsset }) && info.size !== all.get(entry).byteLength)) throw errorOf('verify-failed', `${relative} wurde nicht korrekt geschrieben.`)
@@ -1533,6 +1540,7 @@ const createConverter = (config = {}) => {
     running.add(root)
     locators.delete(root)
     try {
+      undoFolders.set(root, await folderIdOf(root))
       await repairQuietly(root)
       const journal = await loadJournal(root)
       if (!journal && (migrationId || !allArchives)) throw errorOf('no-journal', 'Es gibt keine Umwandlung, die rückgängig gemacht werden kann.')
@@ -1550,7 +1558,7 @@ const createConverter = (config = {}) => {
       const runSet = new Set(runs)
       const settled = new Set(['reverted', 'superseded', 'excluded'])
       const items = journal.items.filter((item) => runSet.has(item.migrationId) && !settled.has(item.state))
-      const result = { migrationId: migrationId || journal.data.id, migrations: runs, restored: 0, rewritten: 0, gone: [], failed: [], total: items.length, removedPaths: [] }
+      const result = { migrationId: migrationId || journal.data.id, migrations: runs, restored: 0, rewritten: 0, gone: [], goneFolders: 0, failed: [], total: items.length, removedPaths: [] }
       for (const id of runs) if (journal.data.migrations[id]) journal.data.migrations[id].revertStartedAt ??= new Date(cfg.now()).toISOString()
       await journal.flush()
       let handled = 0
@@ -1625,7 +1633,7 @@ const createConverter = (config = {}) => {
         }).catch((error) => ({ error: String(error?.message || error) }))
         if (outcome.error) result.failed.push({ path: item.mainPath, error: outcome.error, ...(outcome.folder ? { folder: outcome.folder } : {}) })
         else {
-          if (outcome.gone === 'folder') item.goneFrom = item.state
+          if (outcome.gone === 'folder') { item.goneFrom = item.state; result.goneFolders += 1 }
           item.state = 'reverted'
           if (outcome.gone) { item.revertGone = outcome.gone; result.gone.push(item.mainPath) } else if (outcome.restored) result.restored += 1
           else result.rewritten += 1
@@ -1657,6 +1665,7 @@ const createConverter = (config = {}) => {
       }
       return result
     } finally {
+      undoFolders.delete(root)
       running.delete(root)
     }
   }
