@@ -512,6 +512,9 @@ function payloadIsStatsOnly(payload, body = '') {
 /**
  * The text a companion write stores. `ink === undefined` keeps the ink already
  * in the file. Callers that already hold a large file run this off the UI thread.
+ * `settingsPaperStyle`: the paper a note without one gets with its first edit. `null` when nobody edited it and only the
+ * page statistics move on: then its paper stays as it is, also when it has none. Otherwise a note that was only looked at
+ * is a changed note, on every device with the paper of that device.
  */
 function composeFamdCompanion(existingSource, markdown, ink, settingsPaperStyle) {
   const encoding = v2codec.famdEncodingForSave(existingSource)
@@ -538,7 +541,9 @@ function composeFamdCompanion(existingSource, markdown, ink, settingsPaperStyle)
     updatedAt: textChanged || inkChanged ? new Date().toISOString() : (existingPayload.updatedAt || new Date().toISOString()),
     worksheets: worksheetIdsFromMarkdown(body),
     ink: inkDocument ?? null,
-    paperStyle: existingPayload.paperStyle || incoming.payload?.paperStyle || paperFromInk || (isPaperStyle(settingsPaperStyle) ? settingsPaperStyle : undefined),
+    paperStyle: settingsPaperStyle === null
+      ? existingPayload.paperStyle
+      : existingPayload.paperStyle || incoming.payload?.paperStyle || paperFromInk || (isPaperStyle(settingsPaperStyle) ? settingsPaperStyle : undefined),
     ...(incoming.payload?.pageStats ? { pageStats: incoming.payload.pageStats } : {}),
   }
   return serializeFamd(body, payload, encoding)

@@ -13,6 +13,8 @@ type Props = {
   storageKey: string
   /** Whether a note still exists (the tree knows; the held-back list may not). */
   exists: (path: string) => boolean
+  /** Whether the person moved it to the trash: a row still held back then looks deleted. */
+  trashed: (path: string) => boolean
   onOpen: (path: string) => void
   onUnpin: (path: string) => void
 }
@@ -30,9 +32,10 @@ const keyOf = (notes: QuickAccessNote[]) => notes.map((note) => `${note.path}\n$
  * The lists shown above the tree. Opening or saving a note reorders "Zuletzt geöffnet" and can add or remove a row,
  * which would push the whole tree down or up while the person is working in the sidebar. So a changed "recent"
  * list waits until the person has used the sidebar and left it; pinning and unpinning (their own action) show at once.
+ * A note they trash meanwhile keeps its place, marked as deleted, until then.
  * "Angeheftet" and "Zuletzt geöffnet" each fold; the choice is remembered.
  */
-export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activePath, storageKey, exists, onOpen, onUnpin }: Props) {
+export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activePath, storageKey, exists, trashed, onOpen, onUnpin }: Props) {
   const [shown, setShown] = useState({ pinned: pinnedNow, recent: recentNow })
   const latest = useRef({ pinned: pinnedNow, recent: recentNow })
   latest.current = { pinned: pinnedNow, recent: recentNow }
@@ -60,7 +63,7 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
     }
   }, [pinnedKey, recentKey, shown])
   const pinned = shown.pinned
-  const recent = reconcileHeldList(shown.recent, recentNow, exists)
+  const recent = reconcileHeldList(shown.recent, recentNow, exists, trashed)
   // A held-back row may point at a note that is gone: apply the current list instead of opening a missing path.
   const open = (path: string) => {
     if (exists(path)) { onOpen(path); return }
@@ -86,19 +89,23 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
         </button>
         {!closed && (
           <ul className="quick-access__list">
-            {notes.map((note) => (
-              <li key={note.path} className={note.path === activePath ? 'is-active' : ''}>
-                <button type="button" className="quick-access__note" title={note.path} onClick={() => open(note.path)}>
+            {notes.map((note) => {
+              const deleted = !exists(note.path) && trashed(note.path)
+              return (
+              <li key={note.path} className={deleted ? 'is-deleted' : note.path === activePath ? 'is-active' : ''}>
+                <button type="button" className="quick-access__note" title={note.path} aria-disabled={deleted || undefined} onClick={() => open(note.path)}>
                   {/\.pdf$/iu.test(note.path) ? <File size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
                   <span>{note.title}</span>
+                  {deleted && <span className="sr-only">{`, ${uiText('Diese Notiz wurde gelöscht', 'This note was deleted')}`}</span>}
                 </button>
-                {id === 'pinned' && (
+                {id === 'pinned' && !deleted && (
                   <button type="button" className="quick-access__unpin" aria-label={uiFormat('{p1} lösen', 'Unpin {p1}', { p1: note.title })} title="Von der Leiste lösen" onClick={() => onUnpin(note.path)}>
                     <PinOff size={12} aria-hidden="true" />
                   </button>
                 )}
               </li>
-            ))}
+              )
+            })}
           </ul>
         )}
       </section>

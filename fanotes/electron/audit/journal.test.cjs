@@ -292,6 +292,8 @@ test('files are turned over, packed and thrown away', async (context) => {
   plant('metrics-2025-11.jsonl.gz', 100, 380)
   plant('metrics-2026-11.jsonl', 8000, 25)
   plant('metrics-2026-12.jsonl', 8000, 1)
+  // Found old a week ago as well (past.cjs).
+  fs.writeFileSync(path.join(folder, 'past.json'), JSON.stringify(Object.fromEntries(['2026-11-01-1.jsonl', 'metrics-2025-11.jsonl'].map((name) => [name, clock.wall - 8 * 86_400_000]))))
   journal.open()
   for (let index = 0; index < 100; index += 1) journal.record('info', 'app', 'line', { d: { index } })
   await pass(2000)
@@ -309,6 +311,22 @@ test('files are turned over, packed and thrown away', async (context) => {
   assert.ok(total <= 40_000, `${total}`)
   assert.equal(lines().filter((line) => line.e === 'line').length, 200)
   assert.ok(!names.some((name) => name.endsWith('.tmp')))
+})
+
+test('a wrong clock at one start throws no day away, and deleting the journal leaves nothing', async (context) => {
+  const { folder, journal, clock, files } = setup(context)
+  fs.mkdirSync(folder, { recursive: true })
+  for (const name of ['2026-12-01-1.jsonl.gz', '2026-12-20-1.jsonl.gz', 'metrics-2026-11.jsonl.gz']) fs.writeFileSync(path.join(folder, name), 'x')
+  journal.open()
+  const start = clock.wall
+  const days = () => files().filter((name) => /^(?:2026-12-(?:01|20)|metrics-2026-11)/u.test(name)).length
+  for (const ahead of [400, 401, 1]) { clock.wall = start + ahead * 86_400_000; await journal.tidy(); assert.equal(days(), 3, `${ahead} days ahead`) }
+  clock.wall = start + 5 * 86_400_000; await journal.tidy()
+  clock.wall = start + 13 * 86_400_000; await journal.tidy()
+  assert.equal(days(), 2, 'older than 30 days, and it was nearly so a week before')
+  assert.equal(files().includes('past.json'), true)
+  assert.equal(await journal.clear(), true)
+  assert.equal(files().some((name) => /past|2026-12-20|metrics-2026-11/u.test(name)), false)
 })
 
 test('figures: one line per hour, added up by whoever reads them', async (context) => {

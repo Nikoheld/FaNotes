@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.companion
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.escapeJson
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.schulnetz.LIGHT_READ_LABELS
 import ch.fasrv.fanotes.schulnetz.AKSA_SCHULNETZ_BASE
 import ch.fasrv.fanotes.schulnetz.NotifySettings
 import ch.fasrv.fanotes.schulnetz.RevealLedger
@@ -378,6 +379,11 @@ class SchulnetzClient(
          * leave the type on for good.
          */
         agendaPending: ((Set<String>) -> Boolean)? = null,
+        /**
+         * Loads the plain pages named in LIGHT_READ_LABELS by a same-origin fetch once this read has opened a usable page
+         * (SchulnetzBrowser.loadLight; it falls back to one navigation by itself). Null: every page goes through [loader].
+         */
+        lightLoader: ((String) -> LoadedPage)? = null,
     ): WebBundle {
         val root = baseUrl.trimEnd('/')
         var id = session.id
@@ -422,8 +428,10 @@ class SchulnetzClient(
                 return ""
             }
             trace("request $label page=$pageName mainThread=$mainThread $context")
+            // Never the first page of a read (okPages == 0): it may run the sign-in chain and opens the document.
+            val load = if (lightLoader != null && okPages > 0 && label in LIGHT_READ_LABELS) lightLoader else loader
             val page = try {
-                loader(url)
+                load(url)
             } catch (error: Exception) {
                 trace("exception $label ${error.javaClass.simpleName} durationMs=${duration()} timeout=false cancelled=false mainThread=$mainThread $context")
                 errors += "Laden fehlgeschlagen"

@@ -17,6 +17,10 @@ try {
   assert.equal(reconcileHeldList(held, ['A.md', 'B2.md', 'C.md'].map(note), exists(['A.md', 'B2.md', 'C.md']))[1].title, 'B2')
   // Deleted: the row stays (nothing moves) until it is clicked; the click sees `exists` false and applies the current list.
   assert.deepEqual(reconcileHeldList(held, ['A.md', 'C.md', 'D.md'].map(note), exists(['A.md', 'C.md', 'D.md'])).map((entry) => entry.path), ['A.md', 'B.md', 'C.md'])
+  // Trashed by the person: it keeps its place even when an older note moves up into the current list at that position.
+  const heldPaths = (trashed) => reconcileHeldList(held, ['A.md', 'B.md', 'D.md'].map(note), exists(['A.md', 'B.md', 'D.md']), trashed).map((entry) => entry.path)
+  assert.deepEqual(heldPaths((path) => path === 'C.md'), ['A.md', 'B.md', 'C.md'])
+  assert.deepEqual(heldPaths(), ['A.md', 'B.md', 'D.md'])
   // A note that only fell out of the current list but still exists is kept and still opens.
   assert.deepEqual(reconcileHeldList(held, ['A.md', 'C.md', 'D.md'].map(note), exists(['A.md', 'B.md', 'C.md', 'D.md'])).map((entry) => entry.path), ['A.md', 'B.md', 'C.md'])
   // A new note at the same position is not mistaken for a rename when the old one still exists.
