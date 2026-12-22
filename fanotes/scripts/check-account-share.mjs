@@ -105,9 +105,10 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
     refuseOddNames: false,
     /** A path that cannot be written while set (a file open in another program, read-only). */
     lockedPath: '',
+    lockedTries: 0,
     failWrites: 0,
     async write(path, bytes, mtimeMs) {
-      if (self.lockedPath && path === self.lockedPath) throw new Error(`EBUSY: ${path} is locked`)
+      if (self.lockedPath && path === self.lockedPath) { self.lockedTries += 1; throw new Error(`EBUSY: ${path} is locked`) }
       if (self.refuseOddNames && /[. ]$/u.test(path)) throw new Error(`EINVAL: invalid name ${path}`)
       if (self.failWrites > 0) { self.failWrites -= 1; throw new Error('ENOSPC: no space left on device') }
       files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || (clock += 1000) })
@@ -853,9 +854,11 @@ try {
     const copyTexts = () => mdCopies().map((path) => anna.host.text(path)).sort()
     const pulls = async (times) => { for (let again = 0; again < times; again += 1) { anna.engine.notifyLocalChange(); await sleep(1900) } }
     anna.host.lockedPath = notePath
-    anna.host.put(notePath, 'O1')
     ben.host.put(`${dirB}/${NFC('Prüfung')}.md`, 'F1')
     ben.engine.notifyLocalChange()
+    // F1 is on the server first. Else O1 can win there, and the friend's own version is then the copy, as it should be.
+    await until(() => anna.host.lockedTries > 0, 'the shared version reaches the locked file')
+    anna.host.put(notePath, 'O1')
     anna.engine.notifyLocalChange()
     await until(() => mdCopies().length === 1, 'a copy of the local version is made')
     await pulls(3)
