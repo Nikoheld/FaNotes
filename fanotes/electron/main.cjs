@@ -1367,7 +1367,8 @@ async function loadSecureSettings() {
     // A share published before the stored list was read joins it.
     if (secrets.shareRecent) currentSettings.shareRecent = shareList.mergeShareLists(secrets.shareRecent, currentSettings.shareRecent)
     protectedSettingsLoadPromise = null
-    return secureSettingsSnapshot()
+    // `protectedShares`: the list handed out is only a part, the rest cannot be read yet.
+    return { ...secureSettingsSnapshot(), ...(secretSettings().partial('shareRecent') ? { protectedShares: true } : {}) }
   })).catch((error) => {
     protectedSettingsLoadPromise = null
     throw error

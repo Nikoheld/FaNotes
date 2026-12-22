@@ -168,6 +168,11 @@ export type ShareLinkRecord = {
   source?: ShareSource
   /** Why the last such upload sent nothing; the page keeps the last version. */
   paused?: SharePause
+  /**
+   * Counts the changes of `rootPath`, `source` and `paused`, which belong together: of two copies of a record the one with the
+   * higher count knows the note better (here and in electron/share-list.cjs), so an older copy cannot bring an old note back.
+   */
+  noteRev?: number
 }
 
 export type ShareDirectory = { shares: ShareLinkRecord[] }
@@ -984,6 +989,7 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
         ...(typeof record.ownerKey === 'string' && OWNER_KEY.test(record.ownerKey) ? { ownerKey: record.ownerKey } : {}),
         ...(source ? { source } : {}),
         ...(paused ? { paused } : {}),
+        ...(Number.isSafeInteger(record.noteRev) && record.noteRev! > 0 ? { noteRev: record.noteRev } : {}),
       }]
     })
     return { shares }
@@ -994,6 +1000,17 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
 
 export const serializeShareDirectory = (directory: ShareDirectory) => JSON.stringify(directory)
 
+/** The record with another note, place or state: the only way these three change. */
+const withNote = (share: ShareLinkRecord, note: Pick<ShareLinkRecord, 'rootPath' | 'source' | 'paused'>): ShareLinkRecord => {
+  const { source: _source, paused: _paused, ...rest } = share
+  return { ...rest, rootPath: note.rootPath, ...(note.source ? { source: note.source } : {}), ...(note.paused ? { paused: note.paused } : {}), noteRev: (share.noteRev ?? 0) + 1 }
+}
+
+/** `share`, but with the note as `other` knows it when that copy is newer. */
+const withNewerNote = (share: ShareLinkRecord, other: ShareLinkRecord): ShareLinkRecord => (
+  (other.noteRev ?? 0) > (share.noteRev ?? 0) ? { ...withNote(share, other), noteRev: other.noteRev } : share
+)
+
 /**
  * The stored list as the desktop just handed it out (it is kept like the API keys and loaded after the start), with
  * what this window already holds on top: a share published before the load answered stays.
@@ -1002,8 +1019,12 @@ export const combineLoadedShares = (loaded: string, local: string) => {
   if (!local || local === loaded) return loaded
   if (!loaded) return local
   const mine = parseShareDirectory(local).shares
+  const stored = new Map(parseShareDirectory(loaded).shares.map((share) => [share.id, share]))
   const known = new Set(mine.map((share) => share.id))
-  return serializeShareDirectory({ shares: [...mine, ...parseShareDirectory(loaded).shares.filter((share) => !known.has(share.id))] })
+  return serializeShareDirectory({ shares: [
+    ...mine.map((share) => (stored.has(share.id) ? withNewerNote(share, stored.get(share.id)!) : share)),
+    ...[...stored.values()].filter((share) => !known.has(share.id)),
+  ] })
 }
 
 const SHARE_LIST_CAP = 30
@@ -1033,7 +1054,7 @@ export const rebaseShareDirectory = (latest: ShareDirectory, base: ShareDirector
     if (!before.has(share.id)) return [share]
     const changed = after.get(share.id)
     if (!changed) return []
-    return [JSON.stringify(changed) === before.get(share.id) ? share : changed]
+    return [JSON.stringify(changed) === before.get(share.id) ? share : withNewerNote(changed, share)]
   })
   const known = new Set(latest.shares.map((share) => share.id))
   return { shares: [...kept, ...next.shares.filter((share) => !before.has(share.id) && !known.has(share.id))] }
@@ -1233,8 +1254,7 @@ export const applyShareSources = (directory: ShareDirectory, changes: readonly S
     if (!change || share.stopped || JSON.stringify(share.source) !== JSON.stringify(change.before)) return share
     if (JSON.stringify(share.source) === JSON.stringify(change.source) && share.paused === change.paused) return share
     changed = true
-    const { source: _source, paused: _paused, ...rest } = share
-    return { ...rest, ...(change.source ? { source: change.source } : {}), ...(change.paused ? { paused: change.paused } : {}) }
+    return withNote(share, { rootPath: share.rootPath, source: change.source, paused: change.paused })
   })
   return changed ? { shares } : directory
 }
@@ -1253,8 +1273,7 @@ export const moveShareSources = (directory: ShareDirectory, change: { from: stri
     if (share.paused === 'other' && !share.source?.archive) return share
     changed = true
     const moved = movedSource(share.rootPath, share.source, change)
-    const { paused: _paused, source: _source, ...rest } = share
-    return { ...rest, rootPath: moved.path, ...(moved.source ? { source: moved.source } : {}) }
+    return withNote(share, { rootPath: moved.path, source: moved.source })
   })
   return changed ? { shares } : directory
 }
@@ -1263,7 +1282,7 @@ export const moveShareSources = (directory: ShareDirectory, change: { from: stri
 export const loseShareSources = (directory: ShareDirectory, change: { path: string; file: string; vaultId: string | null }): { directory: ShareDirectory; ids: string[] } => {
   const ids = directory.shares.filter((share) => !share.source?.gone && shareIsAt(share, change.vaultId, change.path, change.file)).map((share) => share.id)
   if (!ids.length) return { directory, ids }
-  return { directory: { shares: directory.shares.map((share) => (ids.includes(share.id) ? { ...share, source: { ...share.source, gone: true }, paused: 'missing' as const } : share)) }, ids }
+  return { directory: { shares: directory.shares.map((share) => (ids.includes(share.id) ? withNote(share, { rootPath: share.rootPath, source: { ...share.source, gone: true }, paused: 'missing' }) : share)) }, ids }
 }
 
 /** The trashed notes came back (undo). */
@@ -1271,8 +1290,7 @@ export const restoreShareSources = (directory: ShareDirectory, ids: readonly str
   shares: directory.shares.map((share) => {
     if (!ids.includes(share.id) || !share.source?.gone) return share
     const { gone: _gone, ...source } = share.source
-    const { paused: _paused, source: _source, ...rest } = share
-    return { ...rest, ...(Object.keys(source).length ? { source } : {}) }
+    return withNote(share, { rootPath: share.rootPath, source: Object.keys(source).length ? source : undefined })
   }),
 })
 

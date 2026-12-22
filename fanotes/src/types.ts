@@ -1203,7 +1203,8 @@ export type FaNotesApi = {
     (request: { action: 'info' | 'regenerate' }): Promise<LocalMcpInfo>
     (request: { action: 'reveal' }): Promise<{ token: string }>
   }
-  loadSecureSettings?: () => Promise<Partial<AppSettings>>
+  /** `protectedShares`: the share list in it is only a part, the rest cannot be read yet (a locked keyring). */
+  loadSecureSettings?: () => Promise<Partial<AppSettings> & { protectedShares?: boolean }>
   saveSettings: (settings: AppSettings, options?: { clearProtectedSecrets?: boolean }) => Promise<AppSettings>
   getServerBackupState?: () => Promise<ServerBackupState>
   enableServerBackup?: (enrollmentCode: string) => Promise<ServerBackupState>

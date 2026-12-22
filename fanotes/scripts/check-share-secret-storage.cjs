@@ -177,6 +177,48 @@ const run = async () => {
     assert.equal(mergeShareLists('garbled', ''), 'garbled')
   })
 
+  // Which note a link means (rootPath, source, paused; share.ts counts its changes in noteRev). Losing or reverting it would
+  // send another note that has the old name now.
+  await test('the note a link means is not lost by a save', () => {
+    const only = (value) => JSON.parse(value).shares[0]
+    const note = (more) => list(share('a', more))
+    const file = { source: { file: true }, noteRev: 1 }
+    const converted = { source: { archive: 'a.fanote', created: '2026-12-01T10:00:00.000Z' }, noteRev: 2 }
+    const renamed = { rootPath: 'New.md', source: { archive: 'New.fanote', created: '2026-12-01T10:00:00.000Z' }, noteRev: 3 }
+    const paused = { ...renamed, paused: 'other', noteRev: 4 }
+    for (const complete of [true, false]) {
+      // A copy without the fields, or with older ones, keeps the stored note; what else it changed counts.
+      for (const older of [{}, file, converted]) {
+        const kept = only(shareListForSave(note(paused), note({ ...older, title: 'Changed' }), complete))
+        assert.deepEqual(kept, share('a', { ...paused, title: 'Changed' }))
+      }
+      // The note was converted, renamed, stands still, goes on: each change passes as it is.
+      const steps = [{}, file, converted, renamed, paused, { ...renamed, noteRev: 5 }].map(note)
+      for (let at = 1; at < steps.length; at += 1) assert.equal(shareListForSave(steps[at - 1], steps[at], complete), steps[at])
+      assert.equal(only(shareListForSave(steps[4], steps[5], complete)).paused, undefined, 'a state that is over goes')
+    }
+    // Two copies with as many changes each: what is stored stays, the link then stands still instead of following a guess.
+    assert.deepEqual(only(shareListForSave(note(converted), note({ source: { file: true }, noteRev: 2 }), true)), share('a', converted))
+    // A later start: the stored part and a part added while the keyring was locked.
+    assert.deepEqual(only(mergeShareLists(note(renamed), note({ title: 'Changed' }))), share('a', { ...renamed, title: 'Changed' }))
+  })
+
+  await test('the app is told that only a part of the list can be read', () => {
+    seed(list(share('a')))
+    startSession()
+    for (const keyring of [{ available: false }, { locked: true }]) {
+      const session = startSession(makeKeyring(keyring))
+      assert.equal(session.secrets.partial('shareRecent'), true)
+      session.save({ shareRecent: list(share('b')) }, { secretsLoaded: false })
+      assert.equal(ids(session.load().shareRecent), 'b')
+      assert.equal(session.secrets.partial('shareRecent'), true)
+    }
+    const back = startSession()
+    assert.equal(back.secrets.partial('shareRecent'), true, 'not read yet')
+    assert.equal(ids(back.load().shareRecent), 'ab')
+    assert.equal(back.secrets.partial('shareRecent'), false)
+  })
+
   await test('damaged copies and interrupted writes keep no readable key', async () => {
     const value = list(share('a'))
     const whole = JSON.stringify({ version: 3, settings: { shareRecent: value, openAiApiKey: 'sk-test-plain-123', theme: 'dark' } }, null, 2)

@@ -333,6 +333,7 @@ import { settingsAfterFullReset } from './lib/settingsReset'
 import { applyShareSources, assignShareVault, chooseShareSource, combineLoadedShares, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, sharedTextMatches, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, INCOMPLETE_NOTES_MESSAGE, loadNewShare, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
+import { applyShareMoves, forgetShareMoves, queueShareMove, unqueueShareMove } from './lib/sync/shareMoves'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
 import { ShareLinkDialog, type ShareLinkDialogState } from './components/ShareLinkDialog'
@@ -551,7 +552,8 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
 ]
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
 /** The live links and the shares with people whose note went to the trash (undo gives them back). */
-type LostShareSources = { links: string[]; people: string[] }
+/** `waiting`: the deletion as the shares that are not loaded yet will hear of it (shareMoves.ts). */
+type LostShareSources = { links: string[]; people: string[]; waiting?: string }
 type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareBindings: PublicShareBinding[]; shareSources: LostShareSources; session: number }
 /** `notice`: a wide box for a sentence or two with a button; `stay`: until it is closed. */
 type ToastNotice = 'notice' | 'stay'
@@ -3336,8 +3338,8 @@ export default function App({ startupBootstrap }: AppProps) {
       })
       if (!options?.quiet && !outside) {
         // Not loaded yet (a locked keyring): this save still reaches its links once the list is there.
-        if (sharesProtectedRef.current && !settingsRef.current.shareRecent) void loadSecureSettings().then(refreshLinks, () => undefined)
-        else refreshLinks()
+        if (sharesProtectedRef.current) void loadSecureSettings().then(refreshLinks, () => undefined)
+        if (settingsRef.current.shareRecent) refreshLinks()
       }
       if (savedSession) {
         // Activity during the write builds on the saved session; only the
@@ -6374,6 +6376,11 @@ export default function App({ startupBootstrap }: AppProps) {
     contentWidth: settingsRef.current.contentWidth,
     readable: settingsRef.current.readableLineLength,
   })))
+  // While the desktop has not handed out the whole share list, only a part of it (or nothing) is in the settings.
+  const sharesProtectedRef = useRef(false)
+  const sharesLoadedRef = useRef(false)
+  sharesProtectedRef.current = Boolean(bootstrap?.protectedShares) && !sharesLoadedRef.current
+  const lateLostSharesRef = useRef(new Map<string, string[]>())
   const changeShares = useCallback((change: (directory: ReturnType<typeof parseShareDirectory>) => ReturnType<typeof parseShareDirectory>) => {
     const before = parseShareDirectory(settingsRef.current.shareRecent)
     const next = change(before)
@@ -6387,32 +6394,48 @@ export default function App({ startupBootstrap }: AppProps) {
   const followSharesToPath = useCallback((from: string, file: string, to: string, vaultId: string | undefined) => {
     void publicShareLive.renamed(from, to, file)
     userShares.loseSources({ path: from, file })
-    if (vaultId) changeShares((directory) => moveShareSources(directory, { from, file, to, vaultId }))
+    if (!vaultId) return
+    if (sharesProtectedRef.current) queueShareMove(parseShareDirectory(settingsRef.current.shareRecent), { path: from, file, to, vaultId })
+    changeShares((directory) => moveShareSources(directory, { from, file, to, vaultId }))
   }, [changeShares])
   /** It went to the trash. */
   const dropShareSources = useCallback((path: string, file: string, vaultId: string | undefined): LostShareSources => {
     const people = userShares.loseSources({ path, file })
+    if (!vaultId) return { links: [], people }
+    const waiting = sharesProtectedRef.current ? queueShareMove(parseShareDirectory(settingsRef.current.shareRecent), { path, file, vaultId }) : undefined
     let links: string[] = []
-    if (vaultId) changeShares((directory) => { const lost = loseShareSources(directory, { path, file, vaultId }); links = lost.ids; return lost.directory })
-    return { links, people }
+    changeShares((directory) => { const lost = loseShareSources(directory, { path, file, vaultId }); links = lost.ids; return lost.directory })
+    return { links, people, waiting }
   }, [changeShares])
   const returnShareSources = useCallback((lost: LostShareSources) => {
     userShares.foundSources(lost.people)
-    if (lost.links.length) changeShares((directory) => restoreShareSources(directory, lost.links))
+    const late = lost.waiting && !unqueueShareMove(lost.waiting) ? lateLostSharesRef.current.get(lost.waiting) ?? [] : []
+    if (lost.links.length || late.length) changeShares((directory) => restoreShareSources(directory, [...lost.links, ...late]))
   }, [changeShares])
   applySettingsRef.current = applySettings
 
   const loadSecureSettings = useCallback(() => {
     if (!window.fanotes.loadSecureSettings) return Promise.resolve()
     secureSettingsLoadRef.current ??= window.fanotes.loadSecureSettings()
-      .then((loaded) => {
-        const shareRecent = combineLoadedShares(loaded.shareRecent ?? '', settingsRef.current.shareRecent)
+      .then(({ protectedShares, ...loaded }) => {
+        let shareRecent = combineLoadedShares(loaded.shareRecent ?? '', settingsRef.current.shareRecent)
+        let waited: string[] = []
         // A list the keyring did not hand out yet is asked for again the next time it is needed.
-        if (sharesProtectedRef.current && !loaded.shareRecent) secureSettingsLoadRef.current = null
+        if (protectedShares) secureSettingsLoadRef.current = null
+        else {
+          sharesLoadedRef.current = true
+          sharesProtectedRef.current = false
+          // Notes renamed or deleted before the list was there.
+          const caughtUp = applyShareMoves(parseShareDirectory(shareRecent))
+          waited = caughtUp.ids
+          if (waited.length) shareRecent = serializeShareDirectory(caughtUp.directory)
+          for (const [id, links] of caughtUp.lost) lateLostSharesRef.current.set(id, links)
+        }
         const secrets = { ...loaded, shareRecent }
         const next = { ...settingsRef.current, ...secrets }
         settingsRef.current = next
         setSettings((current) => ({ ...current, ...secrets }))
+        if (waited.length) void window.fanotes.saveSettings(next).then(() => forgetShareMoves(waited), () => undefined)
         if (
           next.experimentalHomeworkApi
           && homeworkApiSecretReady(next.homeworkApiSecret)
@@ -6430,8 +6453,6 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [syncPublishedHomework])
 
   // The share list (links and owner keys) is stored like the API keys: load it right away when there is one.
-  const sharesProtectedRef = useRef(false)
-  sharesProtectedRef.current = Boolean(bootstrap?.protectedShares)
   useEffect(() => {
     if (bootstrap?.protectedShares) void loadSecureSettings().catch(() => undefined)
   }, [bootstrap?.vaultPath, bootstrap?.protectedShares, loadSecureSettings])

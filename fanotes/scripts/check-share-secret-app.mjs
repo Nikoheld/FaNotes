@@ -128,6 +128,43 @@ try {
     && third.find((entry) => entry.id === gamma.id)?.stopped === true
     && made.every((share) => third.find((entry) => entry.id === share.id)?.ownerKey === share.ownerKey), JSON.stringify(third.map((entry) => [entry.title, entry.stopped])))
   await end()
+
+  // The stored list cannot be read for one start (a locked keyring). A note renamed meanwhile stays the note of its link,
+  // and a new one that takes its old name is not sent.
+  const lockList = (value) => {
+    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+    config.settings.shareRecent = value
+    fs.writeFileSync(configPath, JSON.stringify(config))
+  }
+  const good = sealedValue()
+  lockList(`fanotes-secret-v1:${Buffer.from('v10 not to be opened').toString('base64')}`)
+  page = await start()
+  await sleep(1500)
+  ok('locked: the app has no list', (await listed(page)).length === 0)
+  await openFile(page, 'Alpha')
+  await page.keyboard.press('Escape')
+  await page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Alpha' }).first().focus()
+  await page.keyboard.press('F2')
+  await page.locator('.file-tree__rename-input').fill('Umbenannt')
+  await page.keyboard.press('Enter')
+  await until(() => fs.existsSync(path.join(profile.vault, 'Umbenannt.md')), 'the rename', 15_000)
+  await sleep(1500)
+  fs.writeFileSync(path.join(profile.vault, 'Alpha.md'), '# Alpha\n\nGEHEIM: eine andere Notiz.')
+  await sleep(1500)
+  ok('locked: the stored list is untouched', sealedValue().startsWith('fanotes-secret-v1:'))
+  await end()
+  lockList(good)
+  page = await start()
+  await type(page, 'Beta', ' drei')
+  ok('readable again: the other links follow', await follows(beta, 'drei'))
+  await type(page, 'Umbenannt', ' vier')
+  ok('the link follows the note renamed while the list was locked', await follows(alpha, 'vier'), (await remote(alpha)).text)
+  await type(page, 'Alpha', ' fuenf')
+  await sleep(4000)
+  ok('the new note of the old name is never sent', !(await remote(alpha)).text.includes('GEHEIM'), (await remote(alpha)).text)
+  const last = (await listed(page)).find((entry) => entry.id === alpha.id)
+  ok('the record knows the new place', last?.rootPath === 'Umbenannt.md' && last.source?.file === true && last.ownerKey === alpha.ownerKey, JSON.stringify({ ...last, ownerKey: undefined }))
+  await end()
 } catch (error) {
   ok('flow finished', false, error instanceof Error ? error.stack?.slice(0, 600) : String(error))
 } finally {

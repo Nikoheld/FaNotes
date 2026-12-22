@@ -27,6 +27,7 @@ const { createImporter } = require('../electron/fanote-import.cjs')
 const layout = require('../electron/fanote-layout.cjs')
 const store = require('../electron/fanote-store.cjs')
 const { FanoteVault, mapTreeEntries } = require('../electron/fanote-mount.cjs')
+const shareList = existsSync(path.join(appRoot, 'electron', 'share-list.cjs')) ? require('../electron/share-list.cjs') : null
 const shareSource = existsSync(path.join(appRoot, 'electron', 'share-source.cjs')) ? require('../electron/share-source.cjs') : null
 
 const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'share-wrong-note-'))
@@ -183,6 +184,9 @@ const origin = `http://127.0.0.1:${site.address().port}`
 process.env.FANOTES_PUBLIC_ORIGIN = origin
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const share = await vite.ssrLoadModule('/src/lib/sync/share.ts')
+const storage = new Map()
+globalThis.localStorage ??= { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => { storage.set(key, String(value)) }, removeItem: (key) => { storage.delete(key) } }
+const moves = existsSync(path.join(appRoot, 'src', 'lib', 'sync', 'shareMoves.ts')) ? await vite.ssrLoadModule('/src/lib/sync/shareMoves.ts') : null
 const { PublicShareLive } = await vite.ssrLoadModule('/src/lib/collab/publicShareLive.ts')
 const { readSharedNotePage } = await vite.ssrLoadModule('/src/lib/collab/sharedNotePage.ts')
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
@@ -249,7 +253,7 @@ class App {
   /** A record as a version before this change wrote it. */
   forget(id) {
     const directory = JSON.parse(this.shareRecent)
-    for (const item of directory.shares) if (item.id === id) { delete item.source; delete item.paused }
+    for (const item of directory.shares) if (item.id === id) { delete item.source; delete item.paused; delete item.noteRev }
     this.shareRecent = JSON.stringify(directory)
   }
   /** Rename or move inside the app. */
@@ -305,6 +309,89 @@ const SECRET = '# Tagebuch\n\nGEHEIM: das geht niemanden etwas an\nzweite Zeile\
 const isSafe = (text) => !text.includes('GEHEIM')
 
 try {
+  // The desktop keeps the share list like the API keys: another copy of it is merged on every save (share-list.cjs), and the
+  // window has it only some time after the start.
+  await scene('list, older copy', async () => {
+    const vault = new Vault()
+    const app = new App(vault)
+    await vault.put('S/Plan.md', SHARED)
+    const id = await app.shareLive('S/Plan.md')
+    const before = app.shareRecent
+    await vault.convert()
+    await app.look()
+    await app.rename('S/Plan.md', 'S/Mein Plan.md')
+    await vault.put('S/Plan.md', SECRET)
+    const now = app.shareRecent
+    const without = JSON.stringify({ shares: JSON.parse(now).shares.map(({ source: _source, paused: _paused, noteRev: _rev, ...item }) => ({ ...item, rootPath: 'S/Plan.md' })) })
+    for (const [what, copy] of [['from before the conversion', before], ['without the new fields', without]]) {
+      if (shareList) app.shareRecent = shareList.shareListForSave(now, copy, true)
+      await app.save()
+      ok(`a window saves a copy ${what}: the other note is not sent`, isSafe(await shown(id)), await shown(id))
+      ok(`a window saves a copy ${what}: the link still knows its note`, app.record(id).rootPath === 'S/Mein Plan.md' && app.record(id).source?.archive === 'S/Mein Plan.fanote', JSON.stringify(app.record(id)))
+    }
+    app.shareRecent = shareList ? shareList.shareListForSave(before, now, true) : now
+    await vault.edit('S/Mein Plan.md', `${SHARED}Ribosom\n`)
+    await app.save()
+    ok('and a conversion and rename pass through a save', (await shown(id)).includes('Ribosom'), await shown(id))
+    // The list as it is loaded or stopped with an older copy in the window.
+    app.shareRecent = share.combineLoadedShares(now, before)
+    ok('a loaded list is newer than what the window held', app.record(id).source?.archive === 'S/Mein Plan.fanote', JSON.stringify(app.record(id)))
+    const old = share.parseShareDirectory(before)
+    const rebased = share.rebaseShareDirectory(share.parseShareDirectory(now), old, { shares: old.shares.map((item) => ({ ...item, title: 'Neu' })) }).shares[0]
+    ok('a change made from an older list keeps the note', rebased.title === 'Neu' && rebased.source?.archive === 'S/Mein Plan.fanote', JSON.stringify(rebased))
+  })
+
+  await scene('list, not loaded yet', async () => {
+    if (!moves) { ok('changes before the list is loaded are remembered', false); return }
+    const vault = new Vault()
+    const app = new App(vault)
+    for (const [name, text] of [['Plan', SHARED], ['Weg', `${SHARED}weg\n`], ['Zurück', `${SHARED}zurück\n`]]) await vault.put(`S/${name}.md`, text)
+    const [plan, away, back] = [await app.shareLive('S/Plan.md'), await app.shareLive('S/Weg.md'), await app.shareLive('S/Zurück.md')]
+    await app.look()
+    const stored = app.shareRecent
+    /** The app starts: the window has no list yet. */
+    const queue = (change) => moves.queueShareMove(share.parseShareDirectory(app.shareRecent), { vaultId: vault.id, ...change })
+    app.shareRecent = ''
+    await app.look()
+    await app.save()
+    ok('no list yet: nothing is written', app.shareRecent === '', app.shareRecent)
+    queue({ path: 'S/Plan.md', file: 'S/Plan.md', to: 'S/Mein Plan.md' })
+    await app.rename('S/Plan.md', 'S/Mein Plan.md')
+    queue({ path: 'S/Weg.md', file: 'S/Weg.md' })
+    queue({ path: 'S/Zurück.md', file: 'S/Zurück.md' })
+    await app.trash('S/Weg.md')
+    const undo = await app.trash('S/Zurück.md')
+    await vault.put('S/Plan.md', SECRET)
+    await vault.put('S/Weg.md', SECRET)
+    // Shared meanwhile: a new link on the new note of the old name must stay there.
+    await vault.put('S/Neu.md', `${SHARED}neu\n`)
+    const fresh = await app.shareLive('S/Neu.md')
+    queue({ path: 'S/Neu.md', file: 'S/Neu.md', to: 'S/Neuer.md' })
+    await app.rename('S/Neu.md', 'S/Neuer.md')
+    ok('nothing of the loaded links is in the list the window holds', app.record(plan) === undefined && app.record(fresh)?.rootPath === 'S/Neuer.md')
+    // Only a later start gets the list: what waited was stored.
+    const caughtUp = moves.applyShareMoves(share.parseShareDirectory(share.combineLoadedShares(stored, app.shareRecent)))
+    app.shareRecent = share.serializeShareDirectory(caughtUp.directory)
+    ok('every link is there', [plan, away, back, fresh].every((id) => app.record(id)))
+    ok('the rename arrives', app.record(plan).rootPath === 'S/Mein Plan.md', JSON.stringify(app.record(plan)))
+    ok('the link made meanwhile is moved once', app.record(fresh).rootPath === 'S/Neuer.md', JSON.stringify(app.record(fresh)))
+    await undo()
+    const lost = [...caughtUp.lost].find(([, links]) => links.includes(back))
+    ok('an undo after the list came finds its link', lost && !moves.unqueueShareMove(lost[0]))
+    app.shareRecent = share.serializeShareDirectory(share.restoreShareSources(share.parseShareDirectory(app.shareRecent), lost?.[1] ?? []))
+    ok('changes count once', moves.applyShareMoves(share.parseShareDirectory(app.shareRecent)).ids.length === 0)
+    moves.forgetShareMoves(caughtUp.ids)
+    ok('and are forgotten once the list is saved', !storage.has('fanotes.pendingShareMoves'))
+    await vault.edit('S/Mein Plan.md', `${SHARED}Ribosom\n`)
+    await app.save()
+    ok('the renamed note is sent, the new one of its old name is not', (await shown(plan)).includes('Ribosom') && isSafe(await shown(plan)), await shown(plan))
+    ok('the deleted note: a new one of its name is not sent', isSafe(await shown(away)) && app.record(away).paused, JSON.stringify(app.record(away)))
+    ok('the note that came back goes on', !app.record(back).paused && (await shown(back)).includes('zurück'), JSON.stringify(app.record(back)))
+    // An undo before the list came.
+    const id = queue({ path: 'S/Plan.md', file: 'S/Plan.md' })
+    ok('an undo before the list came takes the deletion back', moves.unqueueShareMove(id) && moves.applyShareMoves(share.parseShareDirectory(app.shareRecent)).ids.length === 0)
+  })
+
   await scene('conflict', async () => {
     // The known case, seen from the first note: X.md is shared live and converted; another X.md arrives.
     const vault = new Vault()

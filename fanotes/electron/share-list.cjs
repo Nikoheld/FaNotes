@@ -16,9 +16,22 @@ const read = (value) => {
   }
 }
 
-/** A newer copy of a record, without losing what only goes one way: the owner key, "stopped" and the vault. */
+const NOTE_FIELDS = ['rootPath', 'source', 'paused', 'noteRev']
+const noteRev = (share) => (Number.isSafeInteger(share.noteRev) ? share.noteRev : 0)
+
+/**
+ * Which note a link means, where it is and why it stands still belong together and are counted (`noteRev`, share.ts). A copy
+ * brings them only when its count is higher: one without them, or an older one, would point the link at another note.
+ */
+const withNoteOf = (old, next) => {
+  if (noteRev(next) > noteRev(old) || NOTE_FIELDS.every((key) => JSON.stringify(old[key]) === JSON.stringify(next[key]))) return next
+  const rest = Object.fromEntries(Object.entries(next).filter(([key]) => !NOTE_FIELDS.includes(key)))
+  return { ...rest, ...Object.fromEntries(NOTE_FIELDS.filter((key) => old[key] !== undefined).map((key) => [key, old[key]])) }
+}
+
+/** A newer copy of a record, without losing what only goes one way: the owner key, "stopped", the vault and its note. */
 const newer = (old, next) => ({
-  ...next,
+  ...withNoteOf(old, next),
   ...(old.ownerKey ? { ownerKey: old.ownerKey } : {}),
   ...(old.stopped ? { stopped: true } : {}),
   ...(old.vaultId && !next.vaultId ? { vaultId: old.vaultId } : {}),
