@@ -440,6 +440,176 @@ await test('text box layout: <u>, <mark>, <sup>, <sub> and $math$ become run for
   assert.ok(sup.size < 20 && sup.rise > 0, JSON.stringify(sup))
 })
 
+await test('text box layout: a table is rows of cells with a frame, tasks have a drawn box; no pipes, dashes or [ ] as text', async () => {
+  const { layoutMarkdown } = await load('/src/lib/noteExport/textLayout.ts')
+  const measure = (text, _face, _mono, size) => text.length * size * 0.5
+  const laid = layoutMarkdown('Vor\n\n| Name | Wert |\n| :--- | ---: |\n| **Alpha** | 1 |\n| a \\| b<br>zweite Zeile | 22 |\n\n- [ ] offen\n- [x] fertig\n- Punkt', 600, 16, measure)
+  const all = laid.lines.flatMap((line) => line.runs)
+  const text = laid.lines.map((line) => line.runs.map((run) => run.text).join('')).join('\n')
+  assert.ok(!/---|\[ \]|\[x\]|\| Name/u.test(text), text)
+  assert.ok(text.includes('a | b') && text.includes('zweite Zeile'), `escaped pipe and line break: ${text}`)
+  const find = (word) => all.find((run) => run.text === word)
+  assert.equal(find('Name').face, 'bold', 'the first row is bold')
+  assert.equal(find('Alpha').face, 'bold')
+  assert.ok(Math.abs((find('1').x + find('1').width) - (find('22').x + find('22').width)) < 0.01 && find('1').x > find('22').x, 'right-aligned column')
+  assert.equal(find('Name').x, find('Alpha').x, 'cells of a column start at the same place')
+  const frames = laid.lines.filter((line) => line.shapes?.[0].points.length === 4 && line.runs.length && !['offen', 'fertig'].includes(line.runs[0].text))
+  assert.equal(frames.length, 3, 'one frame per row')
+  assert.ok(frames[0].shapes[0].fill && !frames[1].shapes[0].fill, 'the first row is tinted')
+  assert.equal(laid.lines.find((line) => line.runs[0]?.text === 'offen').shapes.length, 1, 'an empty tick box')
+  const done = laid.lines.find((line) => line.runs[0]?.text === 'fertig')
+  assert.ok(done.shapes.length === 2 && done.runs[0].strike, 'a ticked box, its text struck through')
+  for (let index = 1; index < laid.lines.length; index += 1) assert.ok(laid.lines[index].top >= laid.lines[index - 1].top, 'from top to bottom')
+  // A table wider than its box keeps inside it.
+  const narrow = layoutMarkdown(`| ${'Wort '.repeat(20)}| x | y |\n| --- | --- | --- |\n| 1 | ${'lang'.repeat(30)} | 3 |`, 240, 16, measure)
+  assert.ok(narrow.lines.flatMap((line) => line.shapes ?? []).flatMap((shape) => shape.points).every(([x]) => x <= 240.5), 'inside the box')
+  assert.ok(narrow.lines.flatMap((line) => line.runs).every((run) => run.x + run.width <= 240.5), 'words too')
+})
+
+await test('docx: a table of a text box is a Word table, tasks have a box sign', async () => {
+  const { exportInkDocx } = await load('/src/lib/noteExport/inkDocx.ts')
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (char) => char.charCodeAt(0))
+  const bytes = await exportInkDocx([{ png, widthPt: 595, heightPt: 842, fields: ['Vor\n| A & B | Wert |\n| --- | ---: |\n| **x** | 1<br>2 |\n- [ ] offen\n- [x] fertig'] }], { margins: 'normal' }, 'T')
+  const { default: JSZip } = await import('jszip')
+  const xml = await (await JSZip.loadAsync(bytes)).file('word/document.xml').async('string')
+  assert.equal(xml.match(/<w:tbl>/gu)?.length, 1)
+  assert.equal(xml.match(/<w:tr>/gu)?.length, 2)
+  assert.ok(xml.includes('A &amp; B') && xml.includes('☐ ') && xml.includes('☑ ') && !xml.includes('| ') && !xml.includes('---'), xml)
+  for (const tag of ['w:tbl', 'w:tr', 'w:tc', 'w:p']) assert.equal(xml.match(new RegExp(`<${tag}[ >/]`, 'gu')).length, xml.match(new RegExp(`</${tag}>|<${tag}/>`, 'gu')).length, tag)
+})
+
+await test('typed note: its text boxes go into the text where they stand, with their tables', async () => {
+  const { placeWorksheetPagesInMarkdown } = await load('/src/lib/noteExport/worksheetExport.ts')
+  const note = '# Titel\n\nErster Absatz\ngeht weiter.\n\nZweiter Absatz.'
+  const boxes = [{ y: 0.5, row: 5, text: '| A | B |\n| --- | --- |\n| 1 | 2 |\n' }, { y: 0.1, row: 2, text: '- [ ] Aufgabe' }, { y: 0.9, row: null, text: 'Ganz unten' }, { y: 1, row: 2, text: '  ' }]
+  assert.equal(placeWorksheetPagesInMarkdown(note, [], () => null, boxes).replace(/\n{3,}/gu, '\n\n').trim(),
+    '# Titel\n\nErster Absatz\ngeht weiter.\n\n- [ ] Aufgabe\n\nZweiter Absatz.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nGanz unten')
+  assert.equal(placeWorksheetPagesInMarkdown(note, [], () => null, []), note, 'without boxes nothing changes')
+  const flat = (markdown, list) => placeWorksheetPagesInMarkdown(markdown, [], () => null, list).replace(/\n{3,}/gu, '\n\n').trim()
+  assert.equal(flat('Eins\n\nZwei', [{ x: 0.6, y: 0.1, row: 0, text: 'rechts' }, { x: 0.1, y: 0.1, row: 0, text: 'links' }]), 'Eins\n\nlinks\n\nrechts\n\nZwei', 'at the same height: from left to right')
+  assert.equal(flat('| A |\n| --- |\n| 1 |\n| 2 |\n\nDanach', [{ x: 0.6, y: 0.1, row: 1, text: 'daneben' }]), '| A |\n| --- |\n| 1 |\n| 2 |\n\ndaneben\n\nDanach', 'beside a table: after it, never inside')
+  assert.equal(flat('Eins\n\nZwei', [{ y: 0.1, row: 0, text: '```js\nconst a = 1' }]), 'Eins\n\n```js\nconst a = 1\n```\n\nZwei', 'a code block left open ends with its box')
+  assert.equal(flat('Eins\n\nZwei', [{ y: 0.1, row: 0, text: '~~~\na\n```\n~~~' }]), 'Eins\n\n~~~\na\n```\n~~~\n\nZwei', 'a closed one stays as it is')
+  const many = Array.from({ length: 200 }, (_, index) => ({ x: 0, y: (200 - index) / 100, row: null, text: `Kasten ${200 - index}.` }))
+  assert.deepEqual(flat('', many).split('\n\n'), Array.from({ length: 200 }, (_, index) => `Kasten ${index + 1}.`), '200 boxes and no text')
+})
+
+await test('typed note: a code block or formula left open in a box ends with the box, also in a list and a quote', async () => {
+  const { placeWorksheetPagesInMarkdown } = await load('/src/lib/noteExport/worksheetExport.ts')
+  const { parseNoteMarkdown } = await load('/src/lib/noteExport/ast.ts')
+  const flat = (text) => placeWorksheetPagesInMarkdown('Eins\n\nZwei', [], () => null, [{ y: 0.1, row: 0, text }]).replace(/\n{3,}/gu, '\n\n').trim()
+  const cases = [
+    ['- Punkt\n\n  ```js\n  const a = 1', '- Punkt\n\n  ```js\n  const a = 1\n  ```'],
+    ['- ```\n  a', '- ```\n  a\n  ```'],
+    ['1. Eins\n   - Tief\n\n     ~~~~\n     ~~~\n     b', '1. Eins\n   - Tief\n\n     ~~~~\n     ~~~\n     b\n     ~~~~'],
+    ['> ```\n> zitiert', '> ```\n> zitiert\n> ```'],
+    ['Formel:\n\n$$\na + b\n\n= c', 'Formel:\n\n$$\na + b\n\n= c\n$$'],
+    ['- Punkt\n\n  $$\n  x', '- Punkt\n\n  $$\n  x\n  $$'],
+  ]
+  for (const [text, closed] of cases) {
+    const out = flat(text)
+    assert.equal(out, `Eins\n\n${closed}\n\nZwei`)
+    const last = parseNoteMarkdown(out).children.at(-1)
+    assert.ok(last.type === 'paragraph' && last.children[0].value === 'Zwei', `the note goes on as text after ${JSON.stringify(text)}`)
+  }
+  for (const text of ['```\na\n```', '$$\nx\n$$', '$$ x + y $$', '- ```\n  a\n  ```', 'Preis 5 $', '    eingerückt']) assert.equal(flat(text), `Eins\n\n${text}\n\nZwei`, 'a closed one stays as it is')
+  const open = placeWorksheetPagesInMarkdown('Eins\n\n```\noffen', [], () => null, [{ y: 1, row: null, text: 'Kasten' }])
+  assert.equal(parseNoteMarkdown(open).children.at(-1).type, 'paragraph', 'a box after an open code block of the note is not code')
+})
+
+await test('typed note: HTML left open in a box takes nothing of the note or the other boxes with it', async () => {
+  const { placeWorksheetPagesInMarkdown, noteWithTextBoxes } = await load('/src/lib/noteExport/worksheetExport.ts')
+  const { renderMarkdownBody } = await load('/src/lib/noteExport/htmlBody.ts')
+  const { noteToDocx } = await load('/src/lib/noteExport/docx.ts')
+  const { noteToLatex } = await load('/src/lib/noteExport/latex.ts')
+  const blocks = ['<script>', '<script>\nlet a = 1', '<SCRIPT src="x"', '<style>\np { }', '<pre>', '<textarea>', '<!--', '<!-- offen\n\nauch hier', '<?php', '<?php\necho 1;', '<!DOCTYPE', '<!DOCTYPE html', '<![CDATA[ x', '<title>', '<iframe>', '<template>', '<select>', '<plaintext>', '<div><!-- x', '<div><script>', '<!-- a --> <!-- b', '<script>\n<style>\n<!--', 'İ\n\n<div>İ<script>', '<script></scriptx>', '<textarea>a</textarea', '<title>a</titles>', '<script><!--<script></script>', '<script>a</script >', '<div><script>a</script ', '<pre>a</pre >']
+  const openers = [...blocks, ...blocks.map((text) => `- ${text.replace(/\n/gu, '\n  ')}`), ...blocks.map((text) => `> ${text.replace(/\n/gu, '\n> ')}`), 'Text <script> innen', 'Text <template> innen', '**a <select> b**', 'Text <template></templatex> innen', 'Text <script><!--<script></script> innen']
+  const word = /<w:rPr>(?:(?!<\/w:rPr>).)*<w:b\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t[^>]*>fett</u
+  for (const text of openers) {
+    const outputs = {
+      'box in the note': placeWorksheetPagesInMarkdown('Anfang\n\nDanach **fett** hier', [], () => null, [{ y: 0.1, row: 0, text }]),
+      'box before a box': noteWithTextBoxes('Anfang', [{ page: 1, x: 0, y: 0, text }, { page: 1, x: 0, y: 1, text: 'Danach **fett** hier' }]),
+      'note before a box': noteWithTextBoxes(`Anfang\n\n${text}`, [{ page: 1, x: 0, y: 1, text: 'Danach **fett** hier' }]),
+      'a marker line after it': noteWithTextBoxes(`Anfang\n\n${text}\n\n<!-- fanotes-worksheet:abc -->`, [{ page: 1, x: 0, y: 1, text: 'Danach **fett** hier' }]),
+    }
+    for (const [where, markdown] of Object.entries(outputs)) {
+      const html = renderMarkdownBody(markdown, new Map())
+      assert.ok(html.includes('Anfang') && /<p>Danach <strong>fett<\/strong> hier<\/p>/u.test(html), `PDF, ${where}, after ${JSON.stringify(text)}: ${html}`)
+      const xml = await (await JSZip.loadAsync(await noteToDocx({ markdown, title: 'T' }, { ...options, format: 'docx' }))).file('word/document.xml').async('string')
+      assert.match(xml, word, `Word, ${where}, after ${JSON.stringify(text)}`)
+      assert.ok((await noteToLatex({ markdown, title: 'T' }, { ...options, format: 'latex' })).tex.includes('Danach \\textbf{fett} hier'), `LaTeX, ${where}, after ${JSON.stringify(text)}`)
+    }
+    assert.ok(renderMarkdownBody(outputs['box in the note'], new Map()).includes('&#x3C;') || renderMarkdownBody(outputs['box in the note'], new Map()).includes('&lt;'), `what was typed is shown: ${JSON.stringify(text)}`)
+  }
+  const flat = (text) => placeWorksheetPagesInMarkdown('Eins\n\nZwei', [], () => null, [{ y: 0.1, row: 0, text }]).replace(/\n{3,}/gu, '\n\n').trim()
+  for (const text of ['<!-- a -->', '<!-->', '<script>1</script>', '<div><script>1</script ></div>', '<script><!-- 1 --></script>', '<script><!--<script></script></script>', '<title>a</title\n>', '<?php echo 1 ?>', '<!DOCTYPE html>', 'Wasser H<sub>2</sub>O und <u>wichtig</u>', 'Text <script>1</script> innen', '<details><summary>Mehr</summary>\n\nInhalt\n\n</details>', '`<script>`', '```html\n<script>\n<!--\n```', '5 < 6 und <3']) assert.equal(flat(text), `Eins\n\n${text}\n\nZwei`, 'closed HTML, code and signs stay as they are')
+  // A box beside a comment or a script with blank lines goes after it, not into it.
+  for (const block of ['<!-- a\n\nb -->', '<script>\na\n\nb\n</script>']) assert.ok(renderMarkdownBody(placeWorksheetPagesInMarkdown(`Eins\n\n${block}\n\nZwei`, [], () => null, [{ y: 0.1, row: 2, text: 'daneben' }]), new Map()).includes('<p>daneben</p>'), block)
+  const started = performance.now()
+  const many = noteWithTextBoxes('Eins', [{ page: 1, x: 0, y: 0, text: '<script>\n\n<!-- \n\n'.repeat(1000) }, { page: 1, x: 0, y: 1, text: 'Danach' }])
+  assert.ok(renderMarkdownBody(many, new Map()).includes('<p>Danach</p>') && performance.now() - started < 10_000, `2000 openers: ${Math.round(performance.now() - started)} ms`)
+})
+
+await test('typed note: a box beside a formula or a code block with blank lines comes after it', async () => {
+  const { placeWorksheetPagesInMarkdown } = await load('/src/lib/noteExport/worksheetExport.ts')
+  const flat = (markdown, row) => placeWorksheetPagesInMarkdown(markdown, [], () => null, [{ y: 0.1, row, text: 'daneben' }]).replace(/\n{3,}/gu, '\n\n').trim()
+  for (const mark of ['$$', '```']) {
+    const block = `${mark}\na = 1\n\nb = 2\n${mark}`
+    for (const row of [2, 3, 4, 5, 6]) assert.equal(flat(`Eins\n\n${block}\n\nZwei`, row), `Eins\n\n${block}\n\ndaneben\n\nZwei`, `${mark}, line ${row}`)
+    assert.equal(flat(`Eins\n${block}\n\nZwei`, 0), `Eins\n${block}\n\ndaneben\n\nZwei`, `${mark} directly below the paragraph`)
+    assert.equal(flat(`Eins\n\n${block}\n\nZwei`, 0), `Eins\n\ndaneben\n\n${block}\n\nZwei`, `${mark}: a box above it stays above`)
+  }
+  assert.equal(flat('Kostet 5 $$ mehr\n\nZwei\n\nDrei', 0), 'Kostet 5 $$ mehr\n\ndaneben\n\nZwei\n\nDrei', 'dollar signs in a sentence open nothing')
+})
+
+await test('text box layout: columns of a very wide table never run into each other', async () => {
+  const { layoutMarkdown } = await load('/src/lib/noteExport/textLayout.ts')
+  const measure = (text, _face, _mono, size) => text.length * size * 0.5
+  const line = (cells) => `| ${cells.join(' | ')} |`
+  for (const [columns, width] of [[12, 300], [30, 300], [6, 200], [12, 1200], [3, 300]]) {
+    for (const word of ['Messwert', 'x', 'Geschwindigkeitsmessung']) {
+      const text = [line(Array.from({ length: columns }, (_, index) => `${word}${index + 1}`)), line(Array(columns).fill('---')), line(Array.from({ length: columns }, (_, index) => (index % 3 ? 'a b' : `${index},25 m/s`)))].join('\n')
+      const laid = layoutMarkdown(text, width, 16, measure)
+      const frame = laid.lines[0].shapes
+      const edges = [0, ...frame.slice(1).map((shape) => shape.points[0][0]), Math.max(...frame[0].points.map(([x]) => x))]
+      const label = `${columns} columns in ${width}, "${word}"`
+      assert.equal(edges.length, columns + 1, label)
+      assert.ok(edges.at(-1) <= width + 0.01, `${label}: inside the box`)
+      for (const run of laid.lines.flatMap((item) => item.runs)) {
+        const column = edges.findLastIndex((edge) => edge <= run.x + 0.01)
+        assert.ok(run.x + run.width <= edges[column + 1] + 0.01, `${label}: "${run.text}" ends at ${run.x + run.width}, its column at ${edges[column + 1]}`)
+      }
+      if (columns === 3 && word === 'x') assert.equal(laid.lines[0].runs[0].size, 16 * 0.95, 'a table that fits keeps its text size')
+    }
+  }
+})
+
+await test('handwriting PDF: a table and tasks in a text box are drawn, not printed as Markdown', async () => {
+  const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
+  const field = { id: 'f', left: 60, top: 80, width: 620, fontSize: 20, text: '| Größe | Wert |\n| --- | ---: |\n| Kraft | 12 N |\n| Weg | 3 m |\n\n- [ ] offen\n- [x] fertig' }
+  const result = await exportInkPdfDetailed(baseSheet([], { fields: [field] }), options, loadFont, null)
+  if (process.env.FANOTES_SHOT_DIR) fs.writeFileSync(path.join(process.env.FANOTES_SHOT_DIR, 'box-table.pdf'), result.bytes)
+  const pdf = await openPdf(result.bytes)
+  const text = await pageText(pdf, 1)
+  assert.ok(text.includes('Größe') && text.includes('12') && text.includes('fertig') && !/\||---|\[ ?x?\]/u.test(text), text)
+  const counts = await opCounts(pdf, 1)
+  assert.ok(counts.stroke + (counts.fillStroke ?? 0) >= 4, JSON.stringify(counts))
+})
+
+await test('handwriting PDF: a table row over the end of a page has its frame on both pages', async () => {
+  const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
+  // One row of about 100 lines, taller than a page.
+  const field = { id: 'f', left: 60, top: 80, width: 620, fontSize: 20, text: `| Lang | Kurz |\n| --- | --- |\n| ${Array.from({ length: 100 }, (_, index) => `Zeile${index + 1}`).join('<br>')} | x |` }
+  const result = await exportInkPdfDetailed(baseSheet([], { height: 4000, fields: [field] }), options, loadFont, null)
+  if (process.env.FANOTES_SHOT_DIR) fs.writeFileSync(path.join(process.env.FANOTES_SHOT_DIR, 'box-table-pages.pdf'), result.bytes)
+  const pdf = await openPdf(result.bytes)
+  assert.ok(pdf.numPages >= 2, `${pdf.numPages} pages`)
+  for (let number = 1; number <= pdf.numPages; number += 1) {
+    assert.ok((await pageText(pdf, number)).includes('Zeile'), `text on page ${number}`)
+    assert.ok((await opCounts(pdf, number)).stroke >= 2, `frame and column line on page ${number}`)
+  }
+})
+
 await test('handwriting PDF: text box formats are drawn (highlight under the text, underline, smaller raised script)', async () => {
   const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
   const field = { id: 'f', left: 100, top: 100, width: 600, fontSize: 20, text: '<u>unter</u> <mark>hell</mark> x<sup>2</sup>' }

@@ -169,6 +169,24 @@ fun parseTranscript(value: JsonValue): List<TranscriptEntry> =
         if (text.isEmpty()) null else TranscriptEntry(y.coerceIn(0.0, 1.0), text, if (line.string("kind") == "math") "math" else "text")
     }
 
+/** A page read for the search: its written lines and, when it is no prose, the formulas on it. [whole] is false over the reader's limit. */
+data class PageReading(val lines: List<ReadLine>, val formulas: List<TranscriptEntry>, val whole: Boolean = true) {
+    /** What the device's store keeps. */
+    fun transcript(): String =
+        (lines.map { it.y to it.text } + formulas.map { it.y to it.text }).joinToString("\n") { (y, text) -> ch.fasrv.fanotes.desk.formatTranscriptLine(y, text) }
+}
+
+fun parsePageReading(value: JsonValue): PageReading = PageReading(
+    value.obj().array("page")?.items.orEmpty().mapNotNull { item ->
+        val line = item as? JsonValue.Obj ?: return@mapNotNull null
+        val text = line.string("text")?.trim().orEmpty()
+        val y = line.double("y")?.takeIf { it.isFinite() } ?: return@mapNotNull null
+        if (text.isEmpty()) null else ReadLine(y.coerceIn(0.0, 1.0), line.double("half")?.takeIf { it.isFinite() } ?: 0.0, text)
+    },
+    parseTranscript(value),
+    value.obj().bool("whole") != false,
+)
+
 fun parseMathReading(value: JsonValue): MathReading {
     val obj = value.obj()
     return MathReading(obj.string("input").orEmpty(), obj.string("latex").orEmpty(), obj.int("confidence").coerceIn(0, 100))
@@ -257,6 +275,8 @@ interface InkRecognitionEngine {
     val neuralInstalled: Boolean
     suspend fun recognize(page: RecognitionPage, mode: RecognitionPreference, lastMode: String, include: ConversionInclude? = null): ConversionResult
     suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry>
+    /** Needs the line model. [formulas]: on a page that is no prose the glyph recognizer reads formulas too. */
+    suspend fun readPage(page: RecognitionPage, formulas: Boolean): PageReading
     suspend fun readMath(page: RecognitionPage): MathReading
     suspend fun solve(input: String, action: String, variable: String?): MathSolverResult
     suspend fun checkSteps(page: RecognitionPage): MathCheckOutcome

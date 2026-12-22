@@ -1,0 +1,233 @@
+{
+ "about": "Twins: fanotes/src/lib/pageReading.ts and android/core PageReading.kt",
+ "merge": [
+  {
+   "name": "nothing corrected: the reading replaces everything",
+   "existing": "0.1000\t\\sum^{-}\n0.2000\talt",
+   "fresh": [
+    {
+     "y": 0.1,
+     "half": 0.02,
+     "text": "Der Fluss ist lang"
+    },
+    {
+     "y": 0.2,
+     "half": 0.02,
+     "text": "Morgen baden wir"
+    }
+   ],
+   "strokeYs": [
+    0.1,
+    0.2
+   ],
+   "expected": "0.1000\tDer Fluss ist lang\n0.2000\tMorgen baden wir"
+  },
+  {
+   "name": "a corrected line wins, the other line is read anew",
+   "existing": "0.10000\tDer Fluss ist lang\n0.2000\tMorgcn",
+   "fresh": [
+    {
+     "y": 0.101,
+     "half": 0.02,
+     "text": "Der Fuss ist lang"
+    },
+    {
+     "y": 0.2,
+     "half": 0.02,
+     "text": "Morgen baden wir"
+    }
+   ],
+   "strokeYs": [
+    0.1,
+    0.2
+   ],
+   "expected": "0.10100\tDer Fluss ist lang\n0.2000\tMorgen baden wir"
+  },
+  {
+   "name": "words written onto a corrected line later are added",
+   "existing": "0.10000\tDer Fluss ist",
+   "fresh": [
+    {
+     "y": 0.1,
+     "half": 0.02,
+     "text": "Der Fuss ist sehr lang"
+    }
+   ],
+   "strokeYs": [
+    0.1
+   ],
+   "expected": "0.10000\tDer Fluss ist sehr lang"
+  },
+  {
+   "name": "a one-word line with more words now",
+   "existing": "0.10000\tMaus",
+   "fresh": [
+    {
+     "y": 0.1,
+     "half": 0.02,
+     "text": "Haus und Hof"
+    }
+   ],
+   "strokeYs": [
+    0.1
+   ],
+   "expected": "0.10000\tMaus und Hof"
+  },
+  {
+   "name": "a word read in two pieces is still the corrected word",
+   "existing": "0.10000\tdas Haus am See",
+   "fresh": [
+    {
+     "y": 0.1,
+     "half": 0.02,
+     "text": "das Ha us am See"
+    }
+   ],
+   "strokeYs": [
+    0.1
+   ],
+   "expected": "0.10000\tdas Haus am See"
+  },
+  {
+   "name": "the corrected line's ink is gone",
+   "existing": "0.10000\tWeg damit\n0.8000\tRest",
+   "fresh": [
+    {
+     "y": 0.8,
+     "half": 0.02,
+     "text": "Rest"
+    }
+   ],
+   "strokeYs": [
+    0.8
+   ],
+   "expected": "0.8000\tRest"
+  },
+  {
+   "name": "ink is there but no line was read: the corrected words stay",
+   "existing": "0.10000\tBleibt hier",
+   "fresh": [],
+   "strokeYs": [
+    0.11
+   ],
+   "expected": "0.10000\tBleibt hier"
+  },
+  {
+   "name": "the page grew to twice its height",
+   "existing": "0.2000\tErste Zeile oben\n0.60000\tMaus",
+   "fresh": [
+    {
+     "y": 0.1,
+     "half": 0.01,
+     "text": "Erste Zeile oben"
+    },
+    {
+     "y": 0.3,
+     "half": 0.01,
+     "text": "Haus"
+    },
+    {
+     "y": 0.9,
+     "half": 0.01,
+     "text": "Neue Zeile unten"
+    }
+   ],
+   "strokeYs": [
+    0.1,
+    0.3,
+    0.9
+   ],
+   "expected": "0.1000\tErste Zeile oben\n0.30000\tMaus\n0.9000\tNeue Zeile unten"
+  },
+  {
+   "name": "paper was added above and below",
+   "existing": "0.2000\tErste Zeile oben\n0.40000\tMaus\n0.8000\tLetzte Zeile unten",
+   "fresh": [
+    {
+     "y": 0.4,
+     "half": 0.01,
+     "text": "Erste Zeile oben"
+    },
+    {
+     "y": 0.5,
+     "half": 0.01,
+     "text": "Haus"
+    },
+    {
+     "y": 0.7,
+     "half": 0.01,
+     "text": "Letzte Zeile unten"
+    }
+   ],
+   "strokeYs": [
+    0.4,
+    0.5,
+    0.7
+   ],
+   "expected": "0.4000\tErste Zeile oben\n0.50000\tMaus\n0.7000\tLetzte Zeile unten"
+  },
+  {
+   "name": "nothing read and nothing corrected",
+   "existing": "0.1000\talt",
+   "fresh": [],
+   "strokeYs": [
+    0.1
+   ],
+   "expected": ""
+  }
+ ],
+ "search": [
+  {
+   "name": "no reading: the note's own lines",
+   "stored": "0.1000\talt",
+   "reading": null,
+   "expected": "0.1000\talt"
+  },
+  {
+   "name": "only lines that say something else are kept",
+   "stored": "0.1000\tder fluss\n0.2000\tMaus",
+   "reading": "0.1000\tDer Fluss ist lang\n0.2000\tHaus",
+   "expected": "0.1000\tDer Fluss ist lang\n0.2000\tHaus\n0.2000\tMaus"
+  }
+ ],
+ "margin": [
+  {
+   "name": "a corrected line is marked and keeps its place",
+   "transcript": "0.1000\tHallo Welt\n0.5000\tHallo Welt",
+   "from": "Welt",
+   "to": "Erde",
+   "line": 1,
+   "expected": "0.1000\tHallo Welt\n0.50000\tHallo Erde"
+  },
+  {
+   "name": "a line without a place gets one",
+   "transcript": "0.2000\tEins\nZwei\n0.4000\tDrei",
+   "from": "Zwei",
+   "to": "Zwo",
+   "line": 1,
+   "expected": "0.2000\tEins\n0.30000\tZwo\n0.4000\tDrei"
+  }
+ ],
+ "key": {
+  "strokes": [
+   [
+    [
+     0.5,
+     0.25
+    ],
+    [
+     1,
+     0
+    ]
+   ],
+   [
+    [
+     0.123456,
+     0.654321
+    ]
+   ]
+  ],
+  "version": 1,
+  "expected": "8efad4eae3c2480eabe61bbe405e9cd25452f26d7af8a45e1d3cb5d8de6207a8"
+ }
+}

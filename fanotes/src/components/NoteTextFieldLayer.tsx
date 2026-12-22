@@ -88,7 +88,7 @@ type NoteTextFieldLayerProps = {
   inkPage?: boolean
   /** The note editor's settings: the box being edited is that editor (spelling, autocorrect, theme). */
   settings: MarkdownEditorSettings
-  /** The boxes are only shown (a note in a window of its own): an open box can be read and copied, not changed. */
+  /** The boxes are only shown (a note in a window of its own, a shared note one may only read): an open box can be read and copied, not changed. */
   readOnly?: boolean
   onPlace: (point: { page: number; x: number; y: number; aspect?: number; side?: boolean; width?: number }) => void
   onText: (id: string, text: string) => void
@@ -140,12 +140,16 @@ const lockTextSelection = (box: Element | null): (() => void) => {
 
 const MIN_BOX_HEIGHT = 1.9 // em
 
-const fitTextArea = (node: HTMLTextAreaElement) => {
+/** All at once: written, read, written. One by one, the page was laid out again for every box of the note. */
+const fitTextAreas = (nodes: Iterable<HTMLTextAreaElement>) => {
   // One character per box, or a tick: the height is the field's.
-  if (node.dataset.formFixed) return
-  node.style.height = '0px'
-  node.style.height = `${Math.max(node.scrollHeight, 0)}px`
+  const areas = [...nodes].filter((node) => !node.dataset.formFixed)
+  for (const node of areas) node.style.height = '0px'
+  const heights = areas.map((node) => node.scrollHeight)
+  areas.forEach((node, index) => { node.style.height = `${Math.max(heights[index], 0)}px` })
 }
+
+const fitTextArea = (node: HTMLTextAreaElement) => fitTextAreas([node])
 
 /**
  * Runs one edit (markdown toolbar action, simple LaTeX button or shortcut) on the textarea of a text box:
@@ -427,7 +431,10 @@ export function NoteTextFieldLayer({
   onRemapRef.current = onRemap
 
   // The rendered Markdown is memoised on its text, so these read the current props.
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
   const toggleTask = useCallback((id: string, line: number) => {
+    if (readOnlyRef.current) return
     const field = fieldsRef.current.find((item) => item.id === id)
     if (!field) return
     const next = toggleNoteTextTask(field.text, line)
@@ -614,7 +621,7 @@ export function NoteTextFieldLayer({
   useLayoutEffect(() => {
     const layer = layerRef.current
     if (!layer) return
-    layer.querySelectorAll<HTMLTextAreaElement>('[data-note-text-field]').forEach(fitTextArea)
+    fitTextAreas(layer.querySelectorAll<HTMLTextAreaElement>('[data-note-text-field]'))
   }, [fields, layout])
 
   // A freshly placed box takes the keyboard at once, without scrolling the sheet.
@@ -661,6 +668,14 @@ export function NoteTextFieldLayer({
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [selectedId, finishEditing])
+
+  // A box that is only shown has no keyboard focus, so its editor never sees Escape.
+  useEffect(() => {
+    if (!selectedId || !readOnly) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) finishEditing() }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [selectedId, readOnly, finishEditing])
 
   useEffect(() => {
     if (selectedId && !fields.some((field) => field.id === selectedId)) setSelectedId(null)
@@ -770,7 +785,7 @@ export function NoteTextFieldLayer({
   }
 
   const beginMove = (field: NoteTextField, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button > 0) return
+    if (readOnly || event.button > 0) return
     // From where it is shown: `y` alone counts from the height the sheet had when the box was written.
     const basis = pdf ? undefined : field.aspect ?? (noteKey ? shownBasisRef.current.get(noteKey) : undefined)
     const shownY = basis === undefined ? field.y : noteTextFieldYOnSheet({ y: field.y, aspect: basis }, sheetRatioNow())
@@ -785,7 +800,7 @@ export function NoteTextFieldLayer({
   }
 
   const beginResize = (field: NoteTextField, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button > 0) return
+    if (readOnly || event.button > 0) return
     const box = layout.find((item) => item.id === field.id)
     event.preventDefault()
     event.stopPropagation()
@@ -967,7 +982,7 @@ export function NoteTextFieldLayer({
   return (
     <div
       ref={layerRef}
-      className={`note-text-layer ${placing ? 'is-placing' : ''}`}
+      className={`note-text-layer ${placing ? 'is-placing' : ''} ${readOnly ? 'is-read-only' : ''}`}
       onPointerDown={placing ? handlePlace : undefined}
       onPointerMove={placing ? movePlace : undefined}
       onPointerUp={placing ? (event) => endPlace(event, true) : undefined}
@@ -1050,7 +1065,7 @@ export function NoteTextFieldLayer({
                 value={field.text}
                 rows={1}
                 wrap={form.kind === 'comb' ? 'off' : undefined}
-                readOnly={form.kind === 'check'}
+                readOnly={readOnly || form.kind === 'check'}
                 maxLength={form.kind === 'comb' ? Math.max(1, form.cells ?? 1) : NOTE_TEXT_FIELD_MAX_CHARS}
                 spellCheck={false}
                 style={{
@@ -1070,7 +1085,7 @@ export function NoteTextFieldLayer({
                     : event.target.value
                   onText(field.id, value)
                 }}
-                onClick={form.kind === 'check' ? (event) => { event.preventDefault(); onRemove(field.id) } : undefined}
+                onClick={form.kind === 'check' && !readOnly ? (event) => { event.preventDefault(); onRemove(field.id) } : undefined}
                 onCompositionStart={() => { composingRef.current = true }}
                 onCompositionEnd={(event) => {
                   composingRef.current = false
@@ -1154,6 +1169,7 @@ export function NoteTextFieldLayer({
               data-snapshot={empty ? undefined : 'hide'}
               value={field.text}
               rows={1}
+              readOnly={readOnly}
               maxLength={NOTE_TEXT_FIELD_MAX_CHARS}
               placeholder="Text eingeben …"
               spellCheck

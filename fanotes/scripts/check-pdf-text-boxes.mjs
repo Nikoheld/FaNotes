@@ -32,6 +32,33 @@ const famd = createRequire(import.meta.url)('../electron/famd.cjs')
 const merge = await import(pathToFileURL(join(root, 'electron/noteTextFieldMerge.mjs')).href)
 
 // ---- Part 1: logic -------------------------------------------------------
+// The copy a closing browser tab keeps of its unsaved boxes.
+{
+  const rescue = await server.ssrLoadModule('/src/lib/noteTextFieldRescue.ts')
+  const items = new Map()
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key) => items.get(key) ?? null, setItem: (key, value) => { items.set(key, value) }, removeItem: (key) => { items.delete(key) } } })
+  const box = (id, text, updatedAt = 100) => ({ id: `tf-${id}`, page: 1, x: 0.1, y: 0.1, width: 0.3, fontSize: 16, text, updatedAt })
+  const words = (list) => list.map((item) => item.text).sort()
+  const stored = [box('a', 'stored'), box('b', 'deleted in the tab')]
+  rescue.writeNoteTextFieldRescue('N.md', [box('a', 'typed in the tab', 200), box('c', 'made in the tab', 200)], stored)
+  // The next tab closes too, before it could read the stored boxes: the first copy stays beside what was made since.
+  rescue.writeNoteTextFieldRescue('N.md', [box('d', 'made in the next tab', 300)], null)
+  rescue.writeNoteTextFieldRescue('N.md', [box('d', 'typed on', 400)], null)
+  const folded = rescue.foldNoteTextFieldRescue('N.md', [...stored, box('e', 'from another device')])
+  assert.deepEqual(words(folded.fields), ['from another device', 'made in the tab', 'typed in the tab', 'typed on'])
+  const ops = merge.diffNoteTextFields(folded.known, folded.fields, 500)
+  assert.deepEqual([ops.upserts.map((item) => item.id).sort(), ops.deletes.map((item) => item.id ?? item)], [['tf-a', 'tf-c', 'tf-d'], ['tf-b']], 'the next save sends what the tabs changed')
+  assert.ok(items.size, 'the copy stays until that save has reached the disk')
+  assert.equal(rescue.foldNoteTextFieldRescue('N.md', folded.fields), null)
+  assert.equal(items.size, 0, 'nothing left to bring back: the copy goes')
+  // The stored boxes are known: the copy is what this tab holds, nothing older comes back.
+  rescue.writeNoteTextFieldRescue('N.md', [box('a', 'one')], [])
+  rescue.writeNoteTextFieldRescue('N.md', [box('a', 'two')], [])
+  assert.deepEqual(words(rescue.foldNoteTextFieldRescue('N.md', []).fields), ['two'])
+  if (before) Object.defineProperty(globalThis, 'localStorage', before)
+  else delete globalThis.localStorage
+}
 const legacy = { id: 'tf-old', page: 2, x: 0.25, y: 0.4, width: 0.3, fontSize: 18, text: 'Alt äöü' }
 const [loaded] = fields.parseNoteTextFields([legacy])
 assert.deepEqual(loaded, legacy, 'a field written by an older build must load unchanged (no new keys)')

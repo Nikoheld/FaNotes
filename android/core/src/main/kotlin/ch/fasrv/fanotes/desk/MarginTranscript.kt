@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.desk
 
+import ch.fasrv.fanotes.recognition.markCorrectedLine
 import java.util.Locale
 
 /**
@@ -39,7 +40,7 @@ fun marginLinesFromTranscript(transcript: String): List<MarginLine> =
 
 /**
  * Replace the first whole-word occurrence, or with [lineIndex] the first one on that line only (the n-th
- * non-empty line, the same numbering [marginLinesFromTranscript] uses). The page position on the line stays.
+ * non-empty line, the same numbering [marginLinesFromTranscript] uses). The line keeps its page position and is marked as corrected.
  * [to] is inserted literally: `$` and `\` are ordinary characters.
  */
 fun replaceTranscriptWord(transcript: String, from: String, to: String, lineIndex: Int? = null): String {
@@ -58,7 +59,8 @@ fun replaceTranscriptWord(transcript: String, from: String, to: String, lineInde
         if (seen > lineIndex) break
         val replaced = pattern.replaceFirst(rows[i], replacement)
         if (replaced == rows[i]) return transcript
-        return rows.mapIndexed { index, row -> if (index == i) replaced else row }.joinToString("\n")
+        val next = rows.mapIndexed { index, row -> if (index == i) replaced else row }
+        return next.mapIndexed { index, row -> if (index == i) markCorrectedLine(next, i) else row }.joinToString("\n")
     }
     return transcript
 }

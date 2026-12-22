@@ -24,7 +24,7 @@ import {
   setInkPersonalWords,
 } from './recogWasm/fanotes_recog_wasm.js'
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
-import { createRecognitionGate, type RecognitionGate } from './recognitionGate'
+import { createRecognitionGate, RecognitionCancelled, type RecognitionGate } from './recognitionGate'
 import { recognitionBands } from './recognitionBands'
 import { crossedOutWords, figureStrokes, repairInkLines, farTallerStrokes, typicalLineHeight, type InkBox, type PenTime } from './inkLineRepair'
 import { lowestConfidence, wordsWithConfidence, wordWith } from './inkLetterEvidence'
@@ -274,6 +274,8 @@ export type InkRecognitionOptions = {
   cooperative?: boolean
   /** Reads crossed-out words or drawings as text too (see `leftOut` of the result). All other lines stay as they are. */
   include?: InkInclude
+  /** A reading nobody waits for: it ends when another window of the app is in use. */
+  background?: boolean
   /** Both of `include`: for readers that cannot say what they left out, such as the search index. */
   readEverything?: boolean
 }
@@ -554,6 +556,9 @@ const usableStrokeIndexes = (strokes: Stroke[]) => {
   return indexes
 }
 
+/** False for a page over the limits above: the rest of its strokes is not read. */
+export const inkReadsWhole = (strokes: Stroke[]) => strokes.length <= MAX_STROKES && strokes.reduce((sum, stroke) => sum + stroke.points.length, 0) <= MAX_POINTS
+
 const packStrokes = (strokes: Stroke[], indexes: readonly number[], sourceWidth: number, sourceHeight: number) => {
   let count = 0
   for (const index of indexes) count += 1 + strokes[index].points.length * 2
@@ -684,7 +689,7 @@ const renderLine = (packed: Float64Array, reference: number, style: InkStyle): L
 const HEIGHT = 64
 
 /** Runs the line model. `gaps` adds word-gap evidence (see inkWordGaps); training losses keep the raw output. */
-const infer = async (image: LineImage, threads: number, personal: boolean, gaps = true, gate?: RecognitionGate) => {
+const infer = async (image: LineImage, threads: number, personal: boolean, gaps = true, gate?: RecognitionGate, background = false) => {
   await gate?.()
   inferCallCount += 1
   const result = await requireNative()({
@@ -693,7 +698,9 @@ const infer = async (image: LineImage, threads: number, personal: boolean, gaps 
     height: HEIGHT,
     threads,
     model: personal ? 'personal' : 'base',
+    ...(background ? { background } : {}),
   })
+  if (!result) throw new RecognitionCancelled()
   await gate?.()
   const logits = result.logits
   const dims = result.dims
@@ -986,7 +993,7 @@ export async function recognizeInk(
     const image = renderLine(packed, reference, style)
     if (!image) continue
     const inferenceStarted = performance.now()
-    const run = await infer(image, threads, usePersonalModel, true, gate)
+    const run = await infer(image, threads, usePersonalModel, true, gate, options.background)
     const lineInference = performance.now() - inferenceStarted
     inferenceMs += lineInference
     if (run.classes !== engine.classes) throw new Error('Das Handschriftmodell passt nicht zu seinem Manifest.')

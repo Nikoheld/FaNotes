@@ -16,6 +16,7 @@
 import type { Stroke } from '../../../src/types'
 import type { AutomaticRecognitionResult, RecognitionToken } from '../../../src/lib/recognition'
 import { assessNeuralTextModeCandidate, hasDecisiveMathLayout, readsAsProse } from '../lib/recognitionModeSelection'
+import { readPageLines } from '../lib/pageReading'
 import { polishRecognizedText } from '../lib/recognitionPolish'
 import { groupMathInkLines } from '../lib/mathInkSelection'
 import type { MathCheckResult } from '../lib/mathChecker'
@@ -436,6 +437,27 @@ const checkSteps = async (page: Page) => {
   return { lines, result: await verifyLines(lines) }
 }
 
+/**
+ * A page for the search (`usePageReading.ts` on the desktop): the whole page read by the line model, one entry per
+ * written line, and on a page that is no prose (with `formulas`) also the formulas the glyph recognizer finds.
+ */
+const readPage = async (page: Page & { formulas?: string }) => {
+  // Nobody waits for it: one core, the others stay with the app.
+  const reading = await recognizeNeural(page, page.strokes, { readEverything: true, threads: 1 })
+  if (!reading) throw new Error('Das Handschriftmodell ist auf diesem Gerät nicht installiert.')
+  const formulas: Array<{ y: number; text: string; kind: Mode }> = []
+  if (page.formulas && !readsAsProse(reading.text, reading)) {
+    const { loaded, recognition } = await loadAll()
+    for (const chunk of backgroundChunks(page.strokes)) {
+      const read = recognition.recognizeAutomaticExpression(chunk.strokes, loaded.model, loaded.labels, loaded.layoutExamples, page.language, 'math')
+      const text = read.mode === 'math' ? read.value.trim() : ''
+      if (text) formulas.push({ y: chunk.top, text, kind: 'math' })
+    }
+  }
+  const { inkReadsWhole } = await ink()
+  return { page: readPageLines(reading), lines: formulas, whole: inkReadsWhole(page.strokes) }
+}
+
 /** What the GlyphenWerk screen shows: the lines to write, the next one that is not taught yet, and what is taught. */
 const teachState = async () => {
   const [{ inkPersonalizationSummary }, { lastInkTeaching }, { listInkLineSamples }, { INK_TEACH_PROMPTS }] = await Promise.all([
@@ -483,6 +505,7 @@ const undoTeach = async () => {
 const methods: Record<string, (payload: never) => Promise<unknown>> = {
   recognize,
   transcribe,
+  readPage,
   readMath,
   solve,
   checkSteps,
