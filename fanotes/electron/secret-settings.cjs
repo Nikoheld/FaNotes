@@ -12,6 +12,8 @@
 //   - a stored value that cannot be decrypted right now (keyring locked, profile moved) stays on disk untouched until
 //     the user types a new one;
 //   - a save made before the secrets were read keeps the stored value.
+// A list setting (`lists`, the share list) is added to rather than typed again, so while a stored value cannot be read
+// a new one does not replace it: both are stored, separated by a space, and merged as soon as the old one can be read.
 // The fallback is upgraded to safeStorage on the next write once a keyring exists.
 
 const { Buffer } = require('node:buffer')
@@ -19,14 +21,19 @@ const { Buffer } = require('node:buffer')
 const ENCRYPTED_PREFIX = 'fanotes-secret-v1:'
 const FILE_PREFIX = 'fanotes-secret-file-v1:'
 
-/** `blocked`: the keyring is known not to answer, so it must not be asked now (the call would freeze the app). */
-function createSecretSettings({ safeStorage, keys, warn = () => {}, blocked = () => false }) {
+/**
+ * `blocked`: the keyring is known not to answer, so it must not be asked now (the call would freeze the app).
+ * `lists`: { key: { merge(stored, incoming), isSecret(value) } } for the list settings among `keys`.
+ */
+function createSecretSettings({ safeStorage, keys, lists = {}, warn = () => {}, blocked = () => false }) {
   /** key -> stored text read from disk this session. */
   const onDisk = new Map()
   /** keys whose stored value was read (or replaced) this session: an empty value now means "cleared". */
   const settled = new Set()
   /** keys whose stored value could not be decrypted: kept as they are, never overwritten with an empty value. */
   const locked = new Set()
+  /** list key -> what was last written while its stored value could not be read (`onDisk` stays as it was read). */
+  const added = new Map()
   let plaintextFound = false
 
   const available = () => { if (blocked()) return false; try { return safeStorage.isEncryptionAvailable() } catch { return false } }
@@ -37,20 +44,48 @@ function createSecretSettings({ safeStorage, keys, warn = () => {}, blocked = ()
     }
     return toFile(value)
   }
+  /** One stored value in clear, or null when it cannot be read now. */
+  const open = (stored) => {
+    if (stored.startsWith(FILE_PREFIX)) return Buffer.from(stored.slice(FILE_PREFIX.length), 'base64').toString('utf8')
+    if (!available()) return null
+    try { return safeStorage.decryptString(Buffer.from(stored.slice(ENCRYPTED_PREFIX.length), 'base64')) } catch { return null }
+  }
+  /** What can be read of a list's stored parts, with `value` merged on top; `unread` keeps the other parts. */
+  const openList = (key, stored, value) => {
+    let merged = ''
+    const unread = []
+    for (const part of stored.split(' ')) {
+      const clear = open(part)
+      if (clear === null) unread.push(part)
+      else merged = lists[key].merge(merged, clear)
+    }
+    return { unread, value: lists[key].merge(merged, value) }
+  }
 
   return {
     ENCRYPTED_PREFIX,
     FILE_PREFIX,
     /** True when values are encrypted by the system; false when the file fallback is used. */
     encrypted: available,
+    /** One value in its stored form. */
+    seal: encode,
+    /** True while a stored value of this key has not been read this session. */
+    sealed: (key) => onDisk.has(key) && !settled.has(key),
 
     /** Settings as written to config.json. `preserve: false` writes exactly what is given. */
     forDisk(settings, { preserve = true } = {}) {
       const encoded = { ...settings }
       for (const key of keys) {
         const value = encoded[key]
-        if (typeof value === 'string' && value) {
-          encoded[key] = encode(value)
+        const list = lists[key]
+        if (list && preserve && onDisk.has(key) && (!settled.has(key) || locked.has(key))) {
+          if (typeof value === 'string' && value) {
+            const { unread, value: merged } = openList(key, onDisk.get(key), value)
+            added.set(key, [...unread, encode(merged)].join(' '))
+          }
+          encoded[key] = added.get(key) ?? onDisk.get(key)
+        } else if (typeof value === 'string' && value) {
+          encoded[key] = list && !list.isSecret(value) ? value : encode(value)
           settled.add(key)
           locked.delete(key)
         } else if (preserve && onDisk.has(key) && (!settled.has(key) || locked.has(key))) {
@@ -72,7 +107,7 @@ function createSecretSettings({ safeStorage, keys, warn = () => {}, blocked = ()
           onDisk.set(key, value)
           settled.delete(key)
           decoded[key] = ''
-        } else {
+        } else if (!lists[key] || lists[key].isSecret(value)) {
           plaintextFound = true
         }
       }
@@ -87,7 +122,7 @@ function createSecretSettings({ safeStorage, keys, warn = () => {}, blocked = ()
     },
 
     /** Whether `load()` would ask the system keyring. */
-    needsKeyring: () => [...onDisk].some(([key, stored]) => !settled.has(key) && stored.startsWith(ENCRYPTED_PREFIX)),
+    needsKeyring: () => [...onDisk].some(([key, stored]) => !settled.has(key) && stored.split(' ').some((part) => part.startsWith(ENCRYPTED_PREFIX))),
 
     /** Decodes the stored secrets. Returns { secrets, pending }: `pending` is true while a keyring is still missing. */
     load() {
@@ -95,6 +130,17 @@ function createSecretSettings({ safeStorage, keys, warn = () => {}, blocked = ()
       let pending = false
       for (const [key, stored] of onDisk) {
         if (settled.has(key)) continue
+        if (lists[key]) {
+          const { unread, value } = openList(key, stored, '')
+          if (value) secrets[key] = value
+          if (unread.length) {
+            if (!available()) { pending = true; continue }
+            locked.add(key)
+            warn(`FaNotes: Die geschützte Liste „${key}“ konnte nicht vollständig entschlüsselt werden. Sie bleibt gespeichert und wird nicht überschrieben.`)
+          }
+          settled.add(key)
+          continue
+        }
         if (stored.startsWith(FILE_PREFIX)) {
           secrets[key] = Buffer.from(stored.slice(FILE_PREFIX.length), 'base64').toString('utf8')
           settled.add(key)

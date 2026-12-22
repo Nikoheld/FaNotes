@@ -72,7 +72,7 @@ export function InkPersonalizationCard() {
           <small>
             {summary.lines} bestätigte Zeilen · {summary.vocabulary} eigene Wörter
             {summary.style ? ' · Schreibstil angepasst' : ''}
-            {summary.errorBefore !== null && summary.errorAfter !== null
+            {summary.errorBefore !== null && summary.errorAfter !== null && summary.errorAfter < summary.errorBefore
               ? ` · ${percent(summary.errorBefore)} → ${percent(summary.errorAfter)} auf zurückgehaltenen Zeilen`
               : ''}
           </small>
