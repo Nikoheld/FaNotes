@@ -342,6 +342,98 @@ class TrashRestoreFaultTest {
         }
     }
 
+    /** Android's storage can answer for a folder it cannot read as for an empty one, without an error. */
+    private fun blind(vault: DirectoryVault, folder: String) = object : VaultIo by vault {
+        override fun list(directory: String) = if (directory.trim('/') == folder) emptyList() else vault.list(directory)
+        override fun list(directory: VaultEntry) = list(directory.path)
+        override fun walkFiles() = vault.walkFiles().filter { !it.path.startsWith("$folder/") }
+    }
+
+    @Test
+    fun aFolderThatAnswersEmptyNeverCostsATrashedNote() {
+        val bundle = ".fanotes/trash/t1"
+        for (kind in listOf(Kind.NOTE, Kind.PDF, Kind.FOLDER)) for (folder in listOf(".fanotes/trash", bundle, "$bundle/Math", "$bundle/Math/Sub")) {
+            val vault = build()
+            val old = files(vault).filter { isNoteFile(it) }.associateWith { sha(vault.read(it)!!) }
+            NoteStore(vault).trashEntry(kind.target, "t1", NOW)
+            val inTrash = files(vault).filter { it.startsWith("$bundle/") }
+            NoteStore(blind(vault, folder)).listTrash()
+            NoteStore(blind(vault, folder)).listTrash()
+            assertTrue(files(vault).containsAll(inTrash), "$kind $folder: listed")
+            assertEquals(listOf("t1"), NoteStore(vault).listTrash().map { it.id }, "$kind $folder")
+            // A restore that saw only a part of it keeps the rest, and that part is back in the list once it can be read.
+            runCatching { NoteStore(blind(vault, folder)).restoreTrash("t1") }
+            for (item in NoteStore(vault).listTrash()) NoteStore(vault).restoreTrash(item.id)
+            val now = files(vault).filter { isNoteFile(it) }.map { sha(vault.read(it)!!) }
+            assertTrue(now.containsAll(old.values), "$kind $folder: ${files(vault)}")
+            assertEquals(emptyList(), NoteStore(vault).listTrash(), "$kind $folder")
+        }
+    }
+
+    /** Moves like the shared storage: a file only under the name it has, through the app's own [moveUnderName]. */
+    private class SharedStorage(private val vault: DirectoryVault, private val killAt: Int) : VaultIo by vault {
+        private var step = 0
+        val fired get() = step >= killAt
+
+        private fun op(from: String, to: String): Boolean {
+            if (++step >= killAt) throw Killed()
+            vault.move(from, to)
+            return true
+        }
+
+        override fun write(path: String, bytes: ByteArray) = if (fired) throw Killed() else vault.write(path, bytes)
+        override fun delete(path: String) = if (fired) throw Killed() else vault.delete(path)
+
+        override fun move(from: String, to: String) {
+            val here = from.substringBeforeLast('/', "")
+            val there = to.substringBeforeLast('/', "")
+            var held = from
+            moveUnderName(
+                from.substringAfterLast('/'), to.substringAfterLast('/'),
+                { vault.exists("$here/$it") }, { vault.exists("$there/$it") },
+                { name -> op(held, "$here/$name").also { held = "$here/$name" } },
+                { op(held, "$there/${held.substringAfterLast('/')}") },
+                { a, b -> op("$there/$a", "$there/$b") },
+            )
+        }
+    }
+
+    /** Two PDFs of the same bytes, two empty texts, and a kill between every rename and move, the last one included. */
+    @Test
+    fun equalFilesKeepTheirOwnHandwritingWhenKilledBetweenRenameAndMove() {
+        val old = linkedMapOf(
+            "M/a.pdf" to "%PDF same", "M/a.famd" to "a <!-- fanotes-ink:a -->\n",
+            "M/b.pdf" to "%PDF same", "M/b.famd" to "b <!-- fanotes-ink:b -->\n",
+            "M/c.md" to "", "M/c.famd" to "c <!-- fanotes-ink:c -->\n",
+            "M/d.md" to "", "M/d.famd" to "d <!-- fanotes-ink:d -->\n",
+        )
+        var at = 1
+        while (at < 60) {
+            val vault = DirectoryVault(Files.createTempDirectory("fanotes-trash-twins"))
+            old.forEach { (path, text) -> vault.write(path, text.encodeToByteArray()) }
+            NoteStore(vault).trashEntry("M", "t1", NOW)
+            // The folder is there again after a first try, with other notes of three of the names.
+            runCatching { NoteStore(SharedStorage(vault, 1)).restoreTrash("t1") }
+            val new = listOf("M/a.famd", "M/b.famd", "M/d.famd").associateWith { "new $it" }
+            new.forEach { (path, text) -> if (!vault.exists(path)) vault.write(path, text.encodeToByteArray()) }
+            val dying = SharedStorage(vault, at)
+            runCatching { NoteStore(dying).restoreTrash("t1") }
+            val store = NoteStore(vault)
+            for (item in store.listTrash()) store.restoreTrash(item.id)
+            fun text(path: String) = vault.read(path)?.decodeToString()
+            for ((path, text) in new) assertEquals(text, text(path), "kill $at")
+            for ((path, ink) in old.filterKeys { it.endsWith(".famd") }) {
+                val back = files(vault).single { text(it) == ink }
+                val main = old.keys.single { it != path && it.startsWith(path.removeSuffix("famd")) }
+                assertEquals(old[main], text(back.removeSuffix("famd") + main.substringAfterLast('.')), "kill $at: $path is $back in ${files(vault)}")
+            }
+            assertEquals(old.size + new.size, files(vault).count { isNoteFile(it) }, "kill $at: ${files(vault)}")
+            if (!dying.fired) break
+            at++
+        }
+        assertTrue(at in 9..59, "kills: $at")
+    }
+
     /** A provider that moves a file only under its own name, and refuses when that name is taken there. */
     @Test
     fun aMoveToAnotherNameNeverRenamesTheFileThatWasThere() {

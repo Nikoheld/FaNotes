@@ -1303,6 +1303,7 @@ class NoteStore(
      * Moves a note or folder into `.fanotes/trash`. The ink asset moves with it.
      * Worksheet files stay, because another note can still point at them.
      */
+    @Synchronized
     fun trashEntry(path: String, id: String, now: String): TrashItem {
         val normalized = normalize(path)
         if (normalized == ".fanotes" || normalized.startsWith(".fanotes/")) {
@@ -1315,9 +1316,13 @@ class NoteStore(
         }
         val folder = isDirectory(normalized)
         val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
+        val all = if (folder) io.walkFiles().map { it.path } else emptyList()
+        val files = if (folder) all.filter { it == normalized || it.startsWith("$normalized/") } else noteFiles(normalized)
+        if (files.isEmpty() && (!folder || !io.exists(normalized))) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
+        val assets = referencedAssets(files)
         io.mkdir(bundle)
         try {
-            writeTrashMeta(io, item, trashProof(normalized, folder))
+            writeTrashMeta(io, item, trashProof(normalized, folder, files, assets, all))
         } catch (failure: Throwable) {
             runCatching { io.delete(bundle) }
             throw failure
@@ -1329,9 +1334,6 @@ class NoteStore(
             val moved = ArrayList<Pair<String, String>>()
             try {
                 if (folder) {
-                    val inside = io.walkFiles().map { it.path }.filter { it == normalized || it.startsWith("$normalized/") }
-                    if (inside.isEmpty() && !io.exists(normalized)) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-                    val assets = referencedAssets(inside)
                     val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
                     if (destParent != bundle) io.mkdir(destParent)
                     // Recorded before the move: a move that took effect and then reported a failure must still be put back.
@@ -1339,16 +1341,15 @@ class NoteStore(
                     io.move(normalized, "$bundle/$normalized")
                     moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle, moved)
                 } else {
-                    val files = noteFiles(normalized)
-                    if (files.isEmpty()) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-                    moveAside(files + referencedAssets(files) + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
+                    moveAside(files + assets + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
                 }
                 addToTrashIndex(io, item)
             } catch (failure: Throwable) {
                 for ((from, to) in moved.asReversed()) runCatching { if (io.exists(to) && !io.exists(from)) io.move(to, from) }
-                // Folders made only for the move go; a moved folder that could not go back stays, even when empty (its name is all there is).
-                runCatching { pruneEmptyBundleFolders(io, bundle, moved.map { it.second }.filter { io.exists(it) }.toSet()) }
-                if (!bundleHolds(io, bundle)) runCatching { io.delete(bundle) } else runCatching { addToTrashIndex(io, item) }
+                // The bundle goes only when all of it is found at home again: that it looks empty proves nothing (see [listTrashItems]).
+                val home = runCatching { moved.all { (from, _) -> io.exists(from) } }.getOrDefault(false)
+                if (home) runCatching { pruneEmptyBundleFolders(io, bundle, moved.map { it.second }.filter { io.exists(it) }.toSet()) }
+                if (home && !bundleHolds(io, bundle)) runCatching { io.delete(bundle) } else runCatching { addToTrashIndex(io, item) }
                 throw failure
             }
         }
@@ -1359,18 +1360,18 @@ class NoteStore(
     fun listTrash(): List<TrashItem> = listTrashItems(io)
 
     /** Read before anything moves: a restore proves by it which files a killed trash left behind are the entry's own. */
-    private fun trashProof(path: String, folder: Boolean): TrashProof {
-        val ink = if (folder) emptyList() else noteFiles(path)
+    private fun trashProof(path: String, folder: Boolean, files: List<String>, assets: List<String>, all: List<String>): TrashProof {
+        val ink = if (folder) emptyList() else files
             .filter { extensionOf(it) in setOf(".md", ".markdown", FAMD_EXTENSION) }
             .mapNotNull { file -> io.read(file)?.decodeToString()?.let(::noteInkId) }
         // Side pages carry no ink id, so their bytes are what proves them.
         val side = pdfSidePath(path, folder)?.takeIf { io.exists(it) }
         val sides = when {
             side == null -> emptyList()
-            folder -> io.walkFiles().map { it.path }.filter { it.startsWith("$side/") }
+            folder -> all.filter { it.startsWith("$side/") }
             else -> listOf(side)
         }
-        return TrashProof(ink.toSet(), sides.mapNotNull { file -> io.openInput(file)?.use { file to streamSha256(it).first } }.toMap())
+        return TrashProof(ink.toSet(), sides.mapNotNull { file -> io.openInput(file)?.use { file to streamSha256(it).first } }.toMap(), (files + assets + sides).toSet())
     }
 
     /**
@@ -1381,23 +1382,29 @@ class NoteStore(
     fun restoreTrash(id: String): String {
         val item = readTrashItems(io).find { it.id == id } ?: throw IllegalArgumentException("Der Eintrag ist nicht mehr im Papierkorb.")
         val outcome = TrashRestore(io, item, readTrashProof(io, id), changes).run()
-        if (outcome.leftBehind) {
-            // The rest keeps its place in the trash and stays listed.
+        if (outcome.leftBehind || !outcome.complete) {
+            // The rest keeps its place in the trash and stays listed (what looks empty is hidden until it can be read).
             addToTrashIndex(io, item)
             return outcome.path
         }
         val bundle = trashBundle(id)
-        if (io.exists(bundle)) io.delete(bundle)
+        if (io.exists(bundle)) {
+            // Should the delete fail, the list may finish it.
+            runCatching { io.write("$bundle/$TRASH_RESTORED", "{}".encodeToByteArray()) }
+            io.delete(bundle)
+        }
         writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
         return outcome.path
     }
 
+    @Synchronized
     fun purgeTrash(id: String) {
         val bundle = trashBundle(id)
         if (io.exists(bundle)) io.delete(bundle)
         writeTrashIndex(io, readTrashItems(io).filter { it.id != id })
     }
 
+    @Synchronized
     fun emptyTrash() {
         for (item in readTrashItems(io)) {
             val bundle = trashBundle(item.id)

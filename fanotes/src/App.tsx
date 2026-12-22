@@ -6266,7 +6266,10 @@ export default function App({ startupBootstrap }: AppProps) {
         toast(error instanceof Error ? error.message : 'Der Eintrag konnte nicht in den Papierkorb verschoben werden.', 'error')
         // The file may be gone although a step failed: the listing is the truth, a row without a file must not stay.
         void (async () => {
-          const listed = await refreshTree().catch(() => null)
+          const listed = await refreshTree().catch(async () => {
+            await new Promise((resolve) => window.setTimeout(resolve, 1500))
+            return session === vaultSessionGenerationRef.current ? refreshTree().catch(() => null) : null
+          })
           if (!listed || session !== vaultSessionGenerationRef.current || treeHasPath(listed, path)) return
           // A folder on a drive that is gone is simply missing from the listing. Only the main process can tell a file that is
           // certainly gone from one that is out of reach; in doubt nothing is deleted on the server and the error stands (the row

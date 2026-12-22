@@ -44,7 +44,8 @@ private data class Place(val unit: String, val name: String, val suffix: String,
 /**
  * Moving a file into another folder under another name, where a provider can only move it under the name it has (the
  * Storage Access Framework). With that name taken over there it refuses, or stores another one, and renaming "the file
- * of that name" would then rename the one that was there before. So the new name is taken first in that case.
+ * of that name" would then rename the one that was there before. So the new name is taken first: a kill in
+ * between leaves the file in its own folder, never under the old name beside the files of another note.
  */
 fun moveUnderName(
     name: String,
@@ -58,12 +59,12 @@ fun moveUnderName(
     if (name == newName) return move()
     val taken = "An diesem Ort existiert bereits ein Eintrag mit diesem Namen."
     require(!targetHas(newName)) { taken }
-    if (!targetHas(name)) {
+    if (sourceHas(newName)) {
+        require(!targetHas(name)) { taken }
         move()
         check(renameInTarget(name, newName)) { "Umbenennen ist fehlgeschlagen." }
         return
     }
-    require(!sourceHas(newName)) { taken }
     check(renameInSource(newName)) { "Umbenennen ist fehlgeschlagen." }
     try {
         move()
@@ -73,7 +74,8 @@ fun moveUnderName(
     }
 }
 
-internal data class RestoreOutcome(val path: String, val leftBehind: Boolean)
+/** [complete]: every file the entry had when it was trashed was seen and is back. Only then may the bundle go. */
+internal data class RestoreOutcome(val path: String, val leftBehind: Boolean, val complete: Boolean)
 
 private fun join(parent: String, leaf: String) = if (parent.isEmpty()) leaf else "$parent/$leaf"
 
@@ -104,11 +106,12 @@ internal class TrashRestore(
         // What the record calls a file and where the bundle holds it (a move cut off half way may have renamed it).
         val source = LinkedHashMap<String, String>()
         for (file in inBundle) if (record.files.any { it.file == file }) source[file] = file
-        for (file in inBundle) {
-            if (file in source.values) continue
-            val twin = record.files.firstOrNull { it.file !in source && it.size > 0 && parentOf(it.file) == parentOf(file) && matches("$bundle/$file", it) }
-            source[twin?.file ?: file] = file
-        }
+        val renamed = inBundle.filter { it !in source }
+        fun twin(file: String, fits: (EntryFile) -> Boolean) =
+            record.files.firstOrNull { it.file !in source && parentOf(it.file) == parentOf(file) && fits(it) && matches("$bundle/$file", it) }
+        // Two notes may hold the same bytes, and an empty file those of any other: the name it was to get says whose it is.
+        for (file in renamed) twin(file) { file in sentAs(record, it.file) }?.let { source[it.file] = file }
+        for (file in renamed) if (file !in source.values) source[twin(file) { it.size > 0 }?.file ?: file] = file
         val files = (record.files + describe(source.keys.filter { key -> record.files.none { it.file == key } })).distinctBy { it.file }
         if (files.isEmpty()) {
             if (!item.folder) throw IllegalArgumentException("Der Papierkorb-Eintrag ist leer.")
@@ -242,7 +245,12 @@ internal class TrashRestore(
             main != null -> destination(main, "", chosen[places.getValue(main.file)!!.unit] ?: record.names[places.getValue(main.file)!!.unit]?.lastOrNull() ?: places.getValue(main.file)!!.name)
             else -> item.path
         }
-        return RestoreOutcome(path, leftBehind)
+        // A folder that cannot be read may answer as an empty one, so the files are counted, not the ones left over. An
+        // empty folder has none to count.
+        val seen = source.keys + standingOf.values.flatMap { found -> found.keys.map { it.file } } +
+            files.filter { places.getValue(it.file) == null && io.exists(it.file) }.map { it.file }
+        val complete = !proof.files.isNullOrEmpty() && seen.containsAll(proof.files) && files.all { it.file in seen }
+        return RestoreOutcome(path, leftBehind, complete)
     }
 
     private enum class Verdict { FREE, NEWER_SELF, TAKEN }
@@ -263,6 +271,12 @@ internal class TrashRestore(
         val directory = io.list(parent).any { it.directory && it.path.trim('/') == current }
         if (directory && record.roots.isNotEmpty() && all.none { it.path.startsWith("$current/") && it.size > 0 }) return current
         return restoredVaultPath(item.path, true) { io.exists(it) }
+    }
+
+    /** The paths in the bundle that [file] has when its move into the vault was cut off after the new name was given. */
+    private fun sentAs(record: RestoreRecord, file: String): List<String> {
+        val place = placeOf(file) ?: return emptyList()
+        return record.names[place.unit].orEmpty().map { join(parentOf(file), (it + place.suffix).substringAfterLast('/')) }
     }
 
     /** Null for an ink asset, which is never renamed. */
