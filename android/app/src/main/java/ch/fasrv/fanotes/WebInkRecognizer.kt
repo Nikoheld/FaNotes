@@ -11,6 +11,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.escapeJson
+import ch.fasrv.fanotes.recognition.ConversionInclude
 import ch.fasrv.fanotes.recognition.ConversionResult
 import ch.fasrv.fanotes.recognition.InkRecognitionEngine
 import ch.fasrv.fanotes.recognition.MathCheckOutcome
@@ -35,6 +36,7 @@ import ch.fasrv.fanotes.recognition.parsePageReading
 import ch.fasrv.fanotes.recognition.parseTranscript
 import ch.fasrv.fanotes.recognition.solvePayload
 import ch.fasrv.fanotes.recognition.verifyPayload
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -62,7 +64,7 @@ class WebInkRecognizer(
     context: Context,
     private val models: InkModelStore,
     private val onnx: OnnxInkModel,
-) : InkRecognitionEngine {
+) : InkRecognitionEngine, HandwritingTeacher {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val mutex = Mutex()
@@ -81,8 +83,8 @@ class WebInkRecognizer(
 
     override val neuralInstalled: Boolean get() = models.installed
 
-    override suspend fun recognize(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): ConversionResult =
-        parseConversion(call("recognize", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode)), RECOGNIZE_TIMEOUT_MS))
+    override suspend fun recognize(page: RecognitionPage, mode: RecognitionPreference, lastMode: String, include: ConversionInclude?): ConversionResult =
+        parseConversion(call("recognize", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode), include), RECOGNIZE_TIMEOUT_MS))
 
     override suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry> =
         parseTranscript(call("transcribe", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode)), TRANSCRIBE_TIMEOUT_MS))
@@ -102,13 +104,28 @@ class WebInkRecognizer(
     override suspend fun verifyLines(lines: List<MathStepReading>): MathCheckResult =
         parseCheckResult(call("verifyLines", verifyPayload(lines), SOLVE_TIMEOUT_MS))
 
+    override suspend fun teachState(): TeachState = parseTeachState(call("teachState", "{}", RECOGNIZE_TIMEOUT_MS))
+
+    override suspend fun teach(page: RecognitionPage, text: String, anyway: Boolean): TeachOutcome =
+        parseTeachOutcome(call("teach", payload(checked(page), mapOf("text" to text, "anyway" to if (anyway) "yes" else "no")), RECOGNIZE_TIMEOUT_MS))
+
+    override suspend fun undoTeach(): TaughtLine? = parseTaughtLine(call("undoTeach", "{}", RECOGNIZE_TIMEOUT_MS))
+
+    override suspend fun useTaught(enabled: Boolean) {
+        call("useTaught", "{\"enabled\":$enabled}", SOLVE_TIMEOUT_MS)
+    }
+
+    override suspend fun learnWords(text: String, language: String) {
+        call("learnWords", "{\"text\":${escapeJson(text)},\"language\":${escapeJson(language)}}", SOLVE_TIMEOUT_MS)
+    }
+
     /** The caller asked for the line model before the store had looked: the first reading after an app start. */
     private suspend fun checked(page: RecognitionPage): RecognitionPage =
         if (page.neural) page else page.copy(neural = models.installedWhenChecked())
 
     /** The JSON of a full page (megabytes): built away from the main thread, the callers run on it. */
-    private suspend fun payload(page: RecognitionPage, extra: Map<String, String> = emptyMap()): String =
-        withContext(Dispatchers.Default) { pagePayload(page, extra) }
+    private suspend fun payload(page: RecognitionPage, extra: Map<String, String> = emptyMap(), include: ConversionInclude? = null): String =
+        withContext(Dispatchers.Default) { pagePayload(page, extra, include) }
 
     /** Loads the page and the glyph model ahead of a conversion (opening the conversion panel). */
     suspend fun warm() {
@@ -182,6 +199,10 @@ class WebInkRecognizer(
         onnx.release()
     }
 
+    private val taughtCopy = TaughtCopy(File(appContext.filesDir, "recognition/taught.json"))
+
+    private val taughtFailures = TaughtDatabaseFailures(appContext)
+
     private inner class Bridge(private val loaded: CompletableDeferred<Unit>) {
         @JavascriptInterface fun ready() {
             loaded.complete(Unit)
@@ -192,6 +213,16 @@ class WebInkRecognizer(
         @JavascriptInterface fun result(id: Int, json: String) {
             answers[id]?.complete(json)
         }
+
+        /** The copy of what the writer taught, for a database Android has cleared (`taughtBackup.ts`). */
+        @JavascriptInterface fun taught(): String = taughtCopy.read()
+
+        @JavascriptInterface fun saveTaught(json: String) = taughtCopy.write(json)
+
+        /** The database of the taught lines did not open. True when that was so in an earlier start of the app too. */
+        @JavascriptInterface fun databaseFailed(): Boolean = taughtFailures.failed()
+
+        @JavascriptInterface fun databaseOpened() = taughtFailures.opened()
 
         /** Runs one line image through the ONNX model; called synchronously by `recognizeInkLine`. */
         @JavascriptInterface fun infer(image: String, width: Int, height: Int, threads: Int, model: String): String = try {

@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.recognition
 
 import ch.fasrv.fanotes.desk.ChromeText
+import ch.fasrv.fanotes.desk.chromeFormat
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.escapeJson
 import ch.fasrv.fanotes.json.jsNumber
@@ -39,13 +40,29 @@ data class RecognitionPage(
     val neural: Boolean,
 )
 
+/**
+ * Reads left-out ink too: crossed-out words, drawings, or both. [shown] is the reading on the card and [edited] what the
+ * user made of it; the host puts the new reading into [edited]. Without them it is a plain reading of everything asked for.
+ */
+data class ConversionInclude(val words: Boolean, val drawing: Boolean, val shown: String? = null, val edited: String? = null) {
+    companion object {
+        /** For a caller that cannot say what was left out. */
+        val EVERYTHING = ConversionInclude(words = true, drawing = true)
+    }
+}
+
 /** Payload JSON for the host methods that take a page (`Page` in `main.ts`). */
-fun pagePayload(page: RecognitionPage, extra: Map<String, String> = emptyMap()): String = buildString {
+fun pagePayload(page: RecognitionPage, extra: Map<String, String> = emptyMap(), include: ConversionInclude? = null): String = buildString {
     append("{\"strokes\":").append(strokesJson(handwritingStrokes(page.strokes)))
     append(",\"width\":").append(jsNumber(page.width))
     append(",\"height\":").append(jsNumber(page.height))
     append(",\"language\":").append(escapeJson(page.language))
     append(",\"neural\":").append(page.neural)
+    if (include != null) {
+        append(",\"include\":{\"words\":").append(include.words).append(",\"drawing\":").append(include.drawing)
+        if (include.shown != null) append(",\"shown\":").append(escapeJson(include.shown)).append(",\"edited\":").append(escapeJson(include.edited ?: include.shown))
+        append('}')
+    }
     extra.forEach { (key, value) -> append(',').append(escapeJson(key)).append(':').append(escapeJson(value)) }
     append('}')
 }
@@ -57,6 +74,26 @@ data class ConversionResult(
     val reason: String,
     val engine: String,
     val neuralError: String,
+    /** Crossed-out words the line model did not read, and the strokes (places in the list it was given) it took for a drawing. */
+    val leftOutWords: Int = 0,
+    val leftOutDrawing: Set<Int> = emptySet(),
+    /** [value] with the user's corrections; differs only after a run with [ConversionInclude]. */
+    val edited: String = value,
+)
+
+/** `ConversionLeftOut.tsx`: one line for crossed-out words or drawings, [read] when the conversion contains them. */
+fun leftOutWordsNote(count: Int, read: Boolean): String =
+    if (count == 1) recognitionUi(if (read) "1 durchgestrichenes Wort mitgelesen" else "1 durchgestrichenes Wort ausgelassen")
+    else chromeFormat(if (read) "{1} durchgestrichene Wörter mitgelesen" else "{1} durchgestrichene Wörter ausgelassen", count.toString()) { recognitionUi(it) }
+
+/** [asked]: the drawing ([strokes]) was to be read too; [unread] are the strokes that gave no text then. They stay on the page. */
+fun leftOutDrawingNote(asked: Boolean, strokes: Set<Int>, unread: Set<Int>): String = recognitionUi(
+    when {
+        !asked -> "Zeichnung ausgelassen"
+        unread.isEmpty() -> "Zeichnung mitgelesen"
+        unread.containsAll(strokes) -> "Die Zeichnung liess sich nicht lesen und bleibt auf der Seite."
+        else -> "Ein Teil der Zeichnung liess sich nicht lesen und bleibt auf der Seite."
+    },
 )
 
 data class TranscriptEntry(val y: Double, val text: String, val kind: String)
@@ -114,10 +151,13 @@ fun parseConversion(value: JsonValue): ConversionResult {
     return ConversionResult(
         mode = if (obj.string("mode") == "math") "math" else "text",
         value = obj.string("value").orEmpty(),
+        edited = obj.string("edited") ?: obj.string("value").orEmpty(),
         confidence = obj.int("confidence").coerceIn(0, 100),
         reason = obj.string("reason").orEmpty(),
         engine = obj.string("engine").orEmpty(),
         neuralError = obj.string("neuralError").orEmpty(),
+        leftOutWords = obj.obj("leftOut")?.int("words")?.coerceAtLeast(0) ?: 0,
+        leftOutDrawing = obj.obj("leftOut")?.array("drawing")?.items.orEmpty().mapNotNullTo(LinkedHashSet()) { (it as? JsonValue.Num)?.value?.toInt()?.takeIf { index -> index >= 0 } },
     )
 }
 
@@ -233,7 +273,7 @@ fun solvePayload(input: String, action: String, variable: String?): String =
  */
 interface InkRecognitionEngine {
     val neuralInstalled: Boolean
-    suspend fun recognize(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): ConversionResult
+    suspend fun recognize(page: RecognitionPage, mode: RecognitionPreference, lastMode: String, include: ConversionInclude? = null): ConversionResult
     suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry>
     /** Needs the line model. [formulas]: on a page that is no prose the glyph recognizer reads formulas too. */
     suspend fun readPage(page: RecognitionPage, formulas: Boolean): PageReading
