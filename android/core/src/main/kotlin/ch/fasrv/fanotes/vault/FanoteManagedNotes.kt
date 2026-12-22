@@ -14,6 +14,8 @@ import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
 import ch.fasrv.fanotes.fanote.writeFanoteTo
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.jsonString
 
 /*
  * App data notes (`Hausaufgaben.md`, `Kalender.md`) become `Hausaufgaben.fanote` / `Kalender.fanote` with the same
@@ -243,6 +245,28 @@ fun shareFileOf(io: VaultIo, path: String, remembered: String = "", otherArchive
 
 /** The `created` of the archive at [path], which tells it from another one that gets its path later; null when unreadable. */
 fun archiveIdentity(io: VaultIo, path: String): String? = openVaultFanote(io, path)?.use { it.manifest.created.takeIf(String::isNotEmpty) }
+
+/**
+ * Manifest key of an archive the app wrote as a conflict copy, or back after its file was gone: 16 random hex digits,
+ * new each time (FANOTE_FORMAT.md, the desktop writes it too). `created` stays the note's, but that such an archive
+ * lies in a folder says nothing about the folder. Only the shared-folder rule reads it.
+ */
+const val FANOTE_WRITTEN_BACK = "writtenBack"
+
+internal fun writtenBackKey(): Pair<String, JsonValue> {
+    val bytes = ByteArray(8).also { java.security.SecureRandom().nextBytes(it) }
+    return FANOTE_WRITTEN_BACK to jsonString(bytes.joinToString("") { "%02x".format(it) })
+}
+
+/** What a shared folder remembers of an archive: `created`, and on a line of its own [FANOTE_WRITTEN_BACK] when it has one. */
+fun folderIdentity(created: String, unknownKeys: Map<String, JsonValue>): String? {
+    if (created.isEmpty()) return null
+    val mark = (unknownKeys[FANOTE_WRITTEN_BACK] as? JsonValue.Str)?.value.orEmpty()
+    return if (mark.isEmpty()) created else "$created\n$mark"
+}
+
+/** [folderIdentity] of the archive at [path]; null when unreadable. */
+fun archiveFolderIdentity(io: VaultIo, path: String): String? = openVaultFanote(io, path)?.use { folderIdentity(it.manifest.created, it.manifest.unknownKeys) }
 
 private fun convertibleEnding(clean: String): String? =
     clean.substringAfterLast('/').substringAfterLast('.', "").lowercase().takeIf { it in setOf("md", "markdown", "famd", "pdf") }
