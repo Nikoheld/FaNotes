@@ -1,0 +1,216 @@
+'use strict'
+
+// The audit only looks: the whole vault and the whole profile are the same before and after every tool, down to the time
+// stamps. It works while the app writes, stays usable on a big vault, and ends in time on files made to hold it up.
+
+const assert = require('node:assert/strict')
+const { spawn } = require('node:child_process')
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const path = require('node:path')
+const { test } = require('node:test')
+const { DAY, archive, buildAll, famdText, inkDoc, pdfBytes, space, syncState, writeJournal } = require('../../scripts/lib/audit-fixture.cjs')
+const { createReader } = require('./reader.cjs')
+const { readText } = require('./readonly.cjs')
+const { createRunner } = require('./runner.cjs')
+const { TOOLS } = require('./tools.cjs')
+const { linksIn } = require('./readers/vault.cjs')
+
+const NOTE = 'Mathe/Algebra.fanote'
+const argsFor = { audit: { depth: 'full' }, note_info: { note: NOTE }, note_content: { note: NOTE }, vault_search: { query: 'a', names: true } }
+
+const walk = (root) => fs.readdirSync(root, { withFileTypes: true }).flatMap((item) => { const target = path.join(root, item.name); return item.isDirectory() ? [target, ...walk(target)] : [target] })
+/** The times first: reading the bytes for the hash would move them. */
+const statsOf = (root) => new Map([root, ...walk(root)].sort().map((file) => { const info = fs.lstatSync(file, { bigint: true }); return [file, info] }))
+const hashesOf = (root) => Object.fromEntries(walk(root).filter((file) => fs.lstatSync(file).isFile()).map((file) => [file, crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')]))
+const FIELDS = ['ino', 'mode', 'nlink', 'uid', 'gid', 'size', 'mtimeNs', 'ctimeNs', 'birthtimeNs']
+
+test('no tool changes a byte, a name or a time stamp of the vault or the profile', { timeout: 60_000 }, async (context) => {
+  const area = await buildAll(context)
+  const hashes = hashesOf(area.base)
+  // Last read long ago: with the usual settings of Linux the next read moves such a time.
+  for (const file of walk(area.base)) { const info = fs.lstatSync(file); fs.utimesSync(file, new Date(Date.now() - 30 * DAY), info.mtime) }
+  const probe = path.join(area.base, 'probe')
+  fs.writeFileSync(probe, 'x')
+  fs.utimesSync(probe, new Date(Date.now() - 30 * DAY), new Date())
+  const untouched = fs.statSync(probe).atimeMs
+  fs.readFileSync(probe)
+  const readsShow = fs.statSync(probe).atimeMs !== untouched
+  fs.rmSync(probe)
+
+  const before = statsOf(area.base)
+  const reader = createReader({ userData: area.profile })
+  for (const { name } of TOOLS) assert.equal((await reader.run(name, argsFor[name] ?? {})).ok, true, name)
+  // Once more through the worker, the way an agent gets it.
+  const runner = createRunner({ userData: area.profile })
+  try { for (const { name } of TOOLS) assert.equal((await runner.call(name, argsFor[name] ?? {})).ok, true, name) } finally { await runner.close() }
+
+  const after = statsOf(area.base)
+  assert.deepEqual([...after.keys()], [...before.keys()])
+  for (const [file, info] of before) for (const field of FIELDS) assert.equal(after.get(file)[field], info[field], `${field} of ${path.relative(area.base, file)}`)
+  if (readsShow && fs.constants.O_NOATIME) for (const [file, info] of before) { if (info.isFile()) assert.equal(after.get(file).atimeNs, info.atimeNs, `last read time of ${path.relative(area.base, file)}`) }
+  else context.diagnostic('Last read times were not compared: this file system or system does not keep them.')
+  assert.deepEqual(hashesOf(area.base), hashes)
+})
+
+test('a file that changes while it is read is read again, and never given out as a mixture', { timeout: 10_000 }, (context) => {
+  const area = space(context)
+  const file = area.put('N.md', 'alt'.repeat(1000))
+  let changes = 1
+  const original = fs.readSync
+  // Written over in place, in the middle of the reading.
+  context.mock.method(fs, 'readSync', (...args) => { const got = original(...args); if (changes > 0) { changes -= 1; fs.writeFileSync(file, `neu${changes}`.repeat(800)) } return got })
+  assert.equal(readText(file, 10_000), 'neu0'.repeat(800))
+  changes = 50
+  assert.throws(() => readText(file, 10_000), { code: 'changing' })
+  changes = 0
+  assert.throws(() => readText(file, 100), { code: 'too-large' })
+})
+
+test('while the app writes every tool answers and nothing is called damaged', { timeout: 60_000 }, async (context) => {
+  const area = space(context)
+  const notes = Array.from({ length: 30 }, (_, index) => `N${index}.fanote`)
+  for (const name of notes) area.put(name, await archive({ text: `# ${name}\n` }))
+  area.put('Skript.fanote', await archive({ kind: 'pdf', pdf: pdfBytes(1, 200_000) }))
+  writeJournal(area, 'N1.md')
+  syncState(area, notes)
+  const writer = spawn(process.execPath, ['-e', `
+    const { archive } = require(${JSON.stringify(require.resolve('../../scripts/lib/audit-fixture.cjs'))})
+    const fs = require('node:fs'), path = require('node:path')
+    const [vault, profile] = process.argv.slice(1)
+    const put = (file, bytes) => { const temporary = path.join(path.dirname(file), '.fanotes-' + process.pid + '.' + require('node:crypto').randomBytes(10).toString('hex') + '.tmp'); fs.writeFileSync(temporary, bytes); try { fs.renameSync(temporary, file) } catch (error) { try { fs.rmSync(temporary, { force: true }) } catch {} if (process.platform !== 'win32') throw error } }
+    const state = path.join(profile, 'sync', fs.readdirSync(path.join(profile, 'sync'))[0])
+    const text = fs.readFileSync(state)
+    let round = 0, end = false
+    process.on('message', () => { end = true })
+    ;(async () => { while (!end) {
+      round += 1
+      put(path.join(vault, 'N' + (round % 30) + '.fanote'), await archive({ text: '# Runde ' + round + '\\n' + 'x'.repeat(round % 5000) }))
+      put(state, text)
+      // Windows does not delete or replace a file somebody has open.
+      try { fs.writeFileSync(path.join(vault, 'Neu.md'), 'Runde ' + round); if (round % 7 === 0) fs.rmSync(path.join(vault, 'Neu.md'), { force: true }) } catch (error) { if (process.platform !== 'win32') throw error }
+      await new Promise((done) => setImmediate(done))
+    } process.send(round); process.disconnect() })()
+  `, area.vault, area.profile], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
+  let trouble = ''
+  writer.stderr.on('data', (part) => { trouble += part })
+  context.after(() => writer.kill())
+  const rounds = new Promise((done) => { writer.once('message', done); writer.once('exit', () => done(0)) })
+  const reader = createReader({ userData: area.profile })
+  const until = Date.now() + 2500
+  let calls = 0
+  while (Date.now() < until) {
+    for (const [name, args] of [['audit', { depth: 'full' }], ['check_integrity', {}], ['vault_list', {}], ['note_info', { note: 'N3.fanote' }], ['sync_files', {}], ['errors', {}]]) {
+      const { ok, data } = await reader.run(name, args)
+      calls += 1
+      assert.equal(ok, true)
+      const damage = [...(data.problems ?? []), ...(data.findings ?? []).filter((item) => ['integrity', 'damaged'].includes(item.id))]
+      assert.deepEqual(damage, [], `${name}: ${JSON.stringify(damage)}`)
+    }
+  }
+  writer.send('end')
+  const done = await rounds
+  assert.ok(done > 50, `${done} rounds; ${trouble.slice(0, 300)}`)
+  context.diagnostic(`${calls} calls during ${done} rounds of writing`)
+})
+
+/** Creating files is slow on the Windows runner; what is tested is the same. */
+const MANY = process.platform === 'win32' ? 1500 : 5000
+test('a vault with 5,000 notes: every tool answers, and a second call is quick', { timeout: 150_000 }, async (context) => {
+  const area = space(context)
+  const files = []
+  for (let index = 0; index < MANY; index += 1) {
+    const text = `# Notiz ${index}\n\n[[Notiz ${(index * 7) % MANY}]] [[Fach ${index % 12}/Notiz ${(index + 1) % MANY}]]\n\n${`Absatz ${index} mit etwas Text darin. `.repeat(40)}\n`
+    const name = `Fach ${index % 12}/Notiz ${index}`
+    if (index % 5 === 4) area.put(`${name}.md`, text)
+    else area.put(`${name}.fanote`, await archive(index % 5 === 3 ? { kind: 'pdf', pdf: pdfBytes(index, 20_000) } : { text, ink: index % 2 ? { ink: inkDoc(`i${index}`) } : null }))
+    files.push(`${name}${index % 5 === 4 ? '.md' : '.fanote'}`)
+  }
+  area.put('Fach 3/kaputt.fanote', 'kein Archiv')
+  syncState(area, files)
+  writeJournal(area, 'Fach 1/Notiz 1.md')
+  const runner = createRunner({ userData: area.profile, budgetMs: 25_000 })
+  const times = {}
+  const ask = async (label, name, args) => { const from = performance.now(); const answer = await runner.call(name, args); times[label] = Math.round(performance.now() - from); assert.equal(answer.ok, true, `${label}: ${JSON.stringify(answer).slice(0, 200)}`); return answer }
+  try {
+    const first = await ask('audit', 'audit', {})
+    assert.equal(first.complete, true)
+    assert.ok(first.data.findings.some((item) => item.id === 'damaged'))
+    await ask('audit again', 'audit', {})
+    const checks = await ask('vault_audit', 'vault_audit', {})
+    assert.deepEqual([checks.complete, checks.data.checked.notes], [true, MANY + 1])
+    await ask('vault_audit again', 'vault_audit', {})
+    assert.equal((await ask('check_integrity', 'check_integrity', {})).data.checked, MANY + 1)
+    await ask('vault_overview', 'vault_overview', {})
+    await ask('vault_list', 'vault_list', {})
+    await ask('vault_search', 'vault_search', { query: `Absatz ${MANY - 1} mit`, names: true })
+    await ask('note_info', 'note_info', { note: 'Fach 1/Notiz 1.md' })
+    await ask('sync_files', 'sync_files', {})
+    await ask('audit, full', 'audit', { depth: 'full' })
+  } finally { await runner.close() }
+  context.diagnostic(`ms: ${JSON.stringify(times)}`)
+  assert.ok(Object.values(times).every((ms) => ms < 25_000))
+
+  // Too little time: it says how far it came, and the next call goes on.
+  const short = createReader({ userData: area.profile })
+  const whole = await short.run('vault_list', { limit: 1 }, { budgetMs: 25_000 })
+  assert.equal(whole.complete, true)
+  let answer = await short.run('check_integrity', { folder: 'Fach 1' }, { budgetMs: 40 })
+  assert.equal(answer.complete, false)
+  const all = answer.data.notes
+  let { checked } = answer.data
+  for (let round = 0; answer.next && round < 400; round += 1) { answer = await short.run('check_integrity', { folder: 'Fach 1', cursor: answer.next }, { budgetMs: 100 }); checked += answer.data.checked }
+  assert.deepEqual([checked, answer.complete], [all, true])
+  assert.ok(all > MANY / 13)
+  // Also when the time was over before the first note.
+  const none = await short.run('check_integrity', { folder: 'Fach 2' }, { budgetMs: 0 }).catch((error) => error)
+  assert.ok(none.code === 'not-found' || none.complete === false)
+  await short.run('vault_list', { limit: 1 }, { budgetMs: 25_000 })
+  const search = await short.run('vault_search', { query: `Absatz ${MANY - 1} mit`, names: true }, { budgetMs: 0 })
+  assert.deepEqual([search.complete, search.data.matches.length, Boolean(search.next)], [false, 0, true])
+  const cut = await createReader({ userData: area.profile }).run('vault_audit', {}, { budgetMs: 1 })
+  assert.equal(cut.complete, false)
+})
+
+test('files made to hold it up end in time', { timeout: 90_000 }, async (context) => {
+  const long = 19_999
+  const lines = {
+    brackets: '['.repeat(long), wiki: '[['.repeat(long / 2), closed: '[]'.repeat(long / 2), link: '[a]('.repeat(long / 4), spaces: `[a](${' '.repeat(long - 10)}`, words: `[a](${'b '.repeat(long / 2 - 10)}`, quotes: `[a](b ${'"'.repeat(long - 10)}`, angle: `[a](<${'<'.repeat(long - 10)}`, paren: `[a](${'()'.repeat(long / 2 - 10)}`, tick: '`'.repeat(long), ticks: '`a'.repeat(long / 2), bars: `[[${'|'.repeat(long - 10)}`, bang: '!['.repeat(long / 2), nested: `[${'[a]'.repeat(6000)}`, mix: '![[a|b](c "d'.repeat(1600),
+    runs: `[a](${`b${' '.repeat(19)}`.repeat(990)}`, blanked: `[a](${'[[b]]'.repeat(3900)}`, open: `[a](b${' '.repeat(18)}`.repeat(850),
+  }
+  const times = {}
+  for (const [name, line] of Object.entries(lines)) { const from = performance.now(); linksIn(`${line}\n`.repeat(3)); times[name] = Math.round(performance.now() - from) }
+  context.diagnostic(`ms for three lines: ${JSON.stringify(times)}`)
+  assert.ok(Object.values(times).every((ms) => ms < 1000), JSON.stringify(times))
+
+  const area = space(context)
+  for (const [name, line] of Object.entries(lines)) area.put(`Zeile ${name}.md`, line)
+  area.put('Riesig.md', 'a'.repeat(5_000_000))
+  area.put('Eine Zeile.md', `[[${'x'.repeat(1_000_000)}`)
+  area.put('Sterne.md', '* '.repeat(500_000))
+  area.put('Geheimes.md', 'sk-'.repeat(330_000)); area.put('Schrägstriche.md', '/a'.repeat(500_000)); area.put('Zitate.md', '„a"'.repeat(250_000)); area.put('Gleich.md', 'token='.repeat(160_000)); area.put('Base.md', 'A'.repeat(1_000_000))
+  area.put('Tief.famd', famdText('', { ink: inkDoc('x') }).replace('{', `${'['.repeat(50_000)}{`))
+  area.put('Voll.fanote', await archive({ extra: Object.fromEntries(Array.from({ length: 3000 }, (_, index) => [`files/${'n'.repeat(60)}${index}.txt`, 'x'])) }))
+  area.put('.fanotes/fanote-aliases.json', JSON.stringify({ v: 1, aliases: Object.fromEntries(Array.from({ length: 30_000 }, (_, index) => [`a${index}.md`, `a${index + 1}.md`])) }))
+  area.own('folder-locations.json', '['.repeat(100_000))
+  const own = path.join(area.profile, '.audit', 'journal')
+  fs.mkdirSync(own, { recursive: true })
+  const day = new Date(Date.now() - DAY).toISOString().slice(0, 10)
+  fs.writeFileSync(path.join(own, `${day}-1.jsonl`), [`{"t":1,"d":"${'x'.repeat(1_000_000)}"}`, JSON.stringify({ t: Date.now() - DAY, s: 'deadbeef', q: 1, l: 'error', a: 'window', e: 'exception', d: { msg: 'k='.repeat(200_000) } }), '{"a":'.repeat(100_000)].join('\n'))
+  fs.writeFileSync(path.join(own, `${day}-2.jsonl.gz`), require('node:zlib').gzipSync(Buffer.alloc(60 * 1024 * 1024)))
+  const runner = createRunner({ userData: area.profile, budgetMs: 25_000 })
+  const calls = {}
+  try {
+    for (const { name } of TOOLS) {
+      const list = name === 'note_content' ? ['Geheimes.md', 'Schrägstriche.md', 'Zitate.md', 'Gleich.md', 'Base.md', 'Eine Zeile.md'].map((note) => ({ note })) : name === 'note_info' ? [{ note: 'Voll.fanote', names: true }, { note: 'Tief.famd' }] : name === 'vault_search' ? [{ query: 'nicht da', names: true }] : ['sync_files'].includes(name) ? [] : [name === 'audit' ? { depth: 'full' } : {}]
+      for (const args of list) {
+        const from = performance.now()
+        const answer = await runner.call(name, args)
+        calls[`${name} ${args.note ?? ''}`.trim()] = Math.round(performance.now() - from)
+        assert.ok(answer.ok, `${name} ${JSON.stringify(args)}: ${JSON.stringify(answer.error)}`)
+        assert.ok(JSON.stringify(answer).length <= 60_000, name)
+      }
+    }
+  } finally { await runner.close() }
+  context.diagnostic(`ms: ${JSON.stringify(calls)}`)
+})

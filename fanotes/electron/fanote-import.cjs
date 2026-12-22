@@ -1669,6 +1669,7 @@ module.exports = {
   moveExclusive,
   newMigrationId,
   normalizePrefixes,
+  pdfProblem,
   pruneEmptyDirs,
   readJson,
   registerFanoteImportIpc,
