@@ -131,6 +131,47 @@ class RecognitionCoreTest {
     }
 
     @Test
+    fun conversionSaysWhatItLeftOut() {
+        fun answer(extra: String) = parseConversion(hostValue("""{"ok":true,"value":{"mode":"text","value":"Hallo","confidence":80,"engine":"fanotes-ink"$extra}}"""))
+        val old = answer("")
+        assertEquals(listOf(0, emptySet<Int>(), "Hallo"), listOf(old.leftOutWords, old.leftOutDrawing, old.edited), "an answer without the fields reads as complete")
+        val found = answer(""","edited":"Hallo!","leftOut":{"words":3,"drawing":[4,7]}""")
+        assertEquals(listOf(3, setOf(4, 7), "Hallo!"), listOf(found.leftOutWords, found.leftOutDrawing, found.edited))
+        assertEquals("1 durchgestrichenes Wort ausgelassen", leftOutWordsNote(1, read = false))
+        assertEquals("3 durchgestrichene Wörter mitgelesen", leftOutWordsNote(3, read = true))
+        val drawn = setOf(4, 7)
+        assertEquals(
+            listOf(
+                "Zeichnung ausgelassen", "Zeichnung mitgelesen",
+                "Ein Teil der Zeichnung liess sich nicht lesen und bleibt auf der Seite.", "Die Zeichnung liess sich nicht lesen und bleibt auf der Seite.",
+            ),
+            listOf(leftOutDrawingNote(false, drawn, drawn), leftOutDrawingNote(true, drawn, emptySet()), leftOutDrawingNote(true, drawn, setOf(7)), leftOutDrawingNote(true, drawn, drawn)),
+        )
+        val page = RecognitionPage(listOf(stroke(0.1 to 0.1, 0.2 to 0.2)), 900.0, 1273.0, "de", true)
+        assertEquals(null, (parseJson(pagePayload(page)) as JsonValue.Obj).obj("include"))
+        val include = (parseJson(pagePayload(page, include = ConversionInclude(words = true, drawing = false, shown = "a\"b", edited = "a\nc"))) as JsonValue.Obj).obj("include")!!
+        assertEquals(listOf(true, false), listOf(include.bool("words"), include.bool("drawing")))
+        assertEquals(listOf("a\"b", "a\nc"), listOf(include.string("shown"), include.string("edited")))
+        val everything = (parseJson(pagePayload(page, include = ConversionInclude.EVERYTHING)) as JsonValue.Obj).obj("include")!!
+        assertEquals(listOf(true, true, null), listOf(everything.bool("words"), everything.bool("drawing"), everything.string("shown")), "nothing to merge with")
+        val language = ch.fasrv.fanotes.desk.ChromeText.language
+        val catalog = ch.fasrv.fanotes.desk.ChromeText.catalog
+        try {
+            for (code in listOf("en", "fr", "it")) {
+                ch.fasrv.fanotes.desk.ChromeText.language = code
+                ch.fasrv.fanotes.desk.ChromeText.catalog = ch.fasrv.fanotes.desk.loadEnglishCatalog(File("../../fanotes/resources/i18n/$code.json").readText())
+                for (read in listOf(true, false)) {
+                    val notes = listOf(leftOutWordsNote(1, read), leftOutWordsNote(3, read), leftOutDrawingNote(read, drawn, emptySet()), leftOutDrawingNote(true, drawn, if (read) drawn else setOf(4)))
+                    assertTrue(notes.none { "durchgestrichen" in it || "Zeichnung" in it } && notes[1].startsWith("3 "), "$code: $notes")
+                }
+            }
+        } finally {
+            ch.fasrv.fanotes.desk.ChromeText.language = language
+            ch.fasrv.fanotes.desk.ChromeText.catalog = catalog
+        }
+    }
+
+    @Test
     fun checkOutcomeAndVerifyPayloadRoundTrip() {
         val line = MathStepReading("2x=4", "2x=4", 88, recognitionRisk = true, confirmed = false, rect = NormalizedRect(0.1, 0.2, 0.3, 0.05))
         val payload = parseJson(verifyPayload(listOf(line))) as JsonValue.Obj
