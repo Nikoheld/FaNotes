@@ -232,7 +232,8 @@ read its contents through the format core.
       (`lost`): the sync may just be emptying the folder. For an hour the missing ones still count, so that nothing takes the folder over step by
       step (`lost.most`: that loss was small enough and does not count again when the app itself deletes others). Then the memory is renewed.
     - Fewer are there: it goes on when more than half of the notes on the server's page are there unchanged; then the memory is renewed. It also goes
-      on when nothing new is in the folder, only remembered archives and notes that are on the page exactly like that, after the same 50 seconds.
+      on when nothing new is in the folder, only remembered archives, each at its remembered place, and notes that are on the page exactly like that,
+      after the same 50 seconds.
       Then nothing becomes public that is not, and the deleted notes leave the page. That page holds only what was left, and one note would prove
       any folder, so from then on (`lost.shrunk`) the page decides nothing. This ends when the memory is renewed: all notes are back, or enough
       of them for an hour. The tablet app has the same rule (`ShareFolder.kt`).

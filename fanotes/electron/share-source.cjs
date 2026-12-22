@@ -90,7 +90,8 @@ const repeated = (values) => {
  * had, or is remembered by its place. While a folder in it cannot be looked into, what was remembered stays (`held` absent).
  * `kept`: how many of the remembered `known` are still there: `archives` by their identity, or converted (back) by this
  * device, `files` by their place alone. The rest is searched for only when that is too little.
- * `own`: then, the archives that are certainly remembered ones, whatever else is in the folder (`path`: the app reads it there).
+ * `own`: then, the archives that are certainly remembered ones, whatever else is in the folder (`path`: the app reads it there): each at the
+ * place it was remembered at, because one date alone can be another note's.
  *
  * Notes converted, copied or unpacked in one go share their `created`. One that is known to be on another note too says nothing about an
  * archive at another place than it was remembered at, or than this device's conversion put it.
@@ -167,7 +168,7 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       }
       kept.archives += missing.filter(isThere).length
       own = [...archives].flatMap(([relative, { note, created, summary, target: file }]) => {
-        const readPath = mine.has(note) && sure.has(note) && !summary.readOnly ? layout.logicalPathFor(relative, summary.kind, summary.legacyExtension) : null
+        const readPath = remembered.get(placeOf(relative)) === note && sure.has(note) && !summary.readOnly ? layout.logicalPathFor(relative, summary.kind, summary.legacyExtension) : null
         // As for a single note: a loose file of the name, or an older note that is still open, would be read in its place.
         const open = readPath ? openIdentity?.(file) : null
         return readPath && !all.has(nameOf(readPath)) && !all.has(nameOf(`${relative.slice(0, -layout.FANOTE_EXTENSION.length)}.famd`)) && (!open || open === created) ? [{ path: `${logical}/${readPath}`, archive: `${logical}/${relative}` }] : []

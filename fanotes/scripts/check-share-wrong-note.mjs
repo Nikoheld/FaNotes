@@ -1888,6 +1888,15 @@ try {
     await settle(moved, [3, 100, 1440])
     ok('one of its notes in another folder of the name: nothing private is sent, also not later', await stands(moved), moved.state())
     Date.now = realNow
+    // One date says too little: the only note of another folder has the `created` of a remembered one, at another place.
+    for (const count of [3, 5]) {
+      const dated = await folderOf('archives', ['A', 'B', 'C', 'D', 'E'].slice(0, count))
+      await fsp.rename(dated.vault.abs('Bio'), path.join(scratch, `away-${Math.random().toString(36).slice(2)}`))
+      await dated.vault.create('Bio/Privat.fanote', SECRET, new Date(Date.UTC(2026, 2, 2, 8)).toISOString())
+      await settle(dated, [3, 100, 1440])
+      ok(`folder of ${count} replaced by one private note with a remembered date: nothing private is sent`, await stands(dated), dated.state())
+      Date.now = realNow
+    }
     // Where the certain archive would not be what is read.
     const beside = await folderOf('archives', ['A', 'B', 'C'])
     await beside.remove('A')
