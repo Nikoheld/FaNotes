@@ -326,6 +326,9 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
+/** Linux: FAT, exFAT and FUSE (USB sticks, cards, some network folders) give a folder another number after a remount. */
+const RENUMBERING_FILE_SYSTEMS = new Set([0x4d44, 0x2011bab0, 0x65735546])
+
 function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeRename = null, beforeScan = async () => undefined, aroundArchiveWrite = (_root, _relativePath, write) => write(), afterWrite = () => undefined, afterRemove = () => undefined, holdWrite = async () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
@@ -433,10 +436,12 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
     /**
      * Tells the vault folder itself from another one, wherever it lies: its file number and creation time stay when it is renamed
      * or moved on its drive; a copy or a new folder at the same path has its own. Empty when the file system knows no
-     * creation time (Node then reports the last change, which every new file moves).
+     * creation time (Node then reports the last change, which every new file moves) or numbers its folders anew at every mount.
      */
     async vaultMark(expectedVaultId) {
-      const info = await fsp.stat(await currentRoot(expectedVaultId), { bigint: true })
+      const root = await currentRoot(expectedVaultId)
+      if (RENUMBERING_FILE_SYSTEMS.has((await fsp.statfs(root).catch(() => null))?.type)) return ''
+      const info = await fsp.stat(root, { bigint: true })
       return info.ino > 0n && info.birthtimeNs > 0n && info.birthtimeNs !== info.ctimeNs ? `${info.ino}:${info.birthtimeNs}` : ''
     },
     /** True when a kept state other than `exceptId` has `name` as a key (shares are kept per vault: was this one in another vault?). */

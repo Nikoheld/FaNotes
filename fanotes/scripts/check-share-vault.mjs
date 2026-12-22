@@ -176,14 +176,14 @@ const boot = async () => {
 }
 
 /** Anna's vault A holds the shared item, vault B something else at the same path. Ben has accepted. */
-const setup = async ({ device }, { kind = 'note', permission = 'edit', a = { [NOTE]: A_TEXT }, b = { [NOTE]: B_TEXT }, path = kind === 'note' ? NOTE : 'Mathe', marks = 'stable' } = {}) => {
+const setup = async ({ device }, { kind = 'note', permission = 'edit', a = { [NOTE]: A_TEXT }, b = { [NOTE]: B_TEXT }, path = kind === 'note' ? NOTE : 'Mathe', marks = 'stable', friend = 'Ben_K' } = {}) => {
   const anna = await device('anna', 'Anna_F')
   const ben = await device('ben', 'Ben_K')
   anna.host.marks = marks
   ben.host.marks = marks
   for (const [file, text] of Object.entries(a)) anna.host.put('/a', file, text)
   for (const [file, text] of Object.entries(b)) anna.host.put('/b', file, text)
-  const id = await anna.shares.share({ path, kind, username: 'Ben_K', permission })
+  const id = await anna.shares.share({ path, kind, username: friend, permission })
   await ben.settle()
   await ben.shares.respond(id, true)
   await ben.settle()
@@ -348,7 +348,8 @@ const scenes = {
       'both bare': [TEMPLATE, TEMPLATE],
       'handwriting with template text': [famdOf(TEMPLATE, 'a'), famdOf(`${TEMPLATE}GEHEIM: ganz privat.\n`, 'b')],
     }
-    const { anna, ben } = await setup(app, { a: { 'Erste.md': 'x' }, path: 'Erste.md', b: {} })
+    // Without marks: with them the other folder is told apart at once.
+    const { anna, ben } = await setup(app, { a: { 'Erste.md': 'x' }, path: 'Erste.md', b: {}, marks: 'none' })
     const ids = {}
     const paths = {}
     for (const [name, [shared]] of Object.entries(cases)) {
@@ -362,6 +363,8 @@ const scenes = {
     anna.host.create('/a')
     anna.host.put('/a', 'Vorlagen/Stunde.md', TEMPLATE)
     for (const [name, [, here]] of Object.entries(cases)) anna.host.put('/a', paths[name], here)
+    // Copied from the template with its time in both vaults.
+    anna.host.vaults.get('/a').set(paths['both bare'], { ...anna.host.vaults.get('/renamed').get(paths['both bare']) })
     anna.host.open('/a')
     await anna.restart()
     for (const name of Object.keys(cases)) assert.equal(anna.share(ids[name]).vault, 'ask', name)
@@ -380,9 +383,9 @@ const scenes = {
     await closedEdit(anna, NOTE, `${own}Ergänzt.\n`)
     assert.equal(anna.share(id).vault, 'here')
   },
-  async 'a drive without folder marks, or with new ones at every start, asks nothing'(app) {
+  async 'a drive without folder marks asks nothing after an edit, and asks for a file nobody knows'(app) {
     const { anna, ben, id } = await setup(app, { ...FOLDER, a: { ...FOLDER.a, 'Mathe/Vektoren.md': LONG }, b: {} })
-    for (const [round, marks] of ['none', 'new', 'new', 'none', 'stable'].entries()) {
+    for (const [round, marks] of ['none', 'none', 'stable', 'none', 'stable'].entries()) {
       anna.host.marks = marks
       const text = `${LONG}Runde ${round}.\n`
       anna.shares.dispose()
@@ -397,6 +400,50 @@ const scenes = {
       await ben.settle()
       assert.equal(ben.host.text('/a', `${INBOX}/Anna_F/Mathe/Vektoren.md`), text)
     }
+    anna.host.marks = 'none'
+    anna.shares.dispose()
+    anna.host.put('/a', 'Mathe/Neu.md', LONG)
+    await anna.restart()
+    assert.equal(anna.share(id).vault, 'ask', 'the accepted cost')
+  },
+  async 'another folder mark always asks, once'(app) {
+    const { anna, id } = await setup(app, { a: { [NOTE]: LONG } })
+    anna.host.marks = 'new'
+    await anna.restart()
+    assert.equal(anna.share(id).vault, 'ask')
+    await anna.shares.continueHere(id)
+    await anna.settle()
+    anna.host.starts -= 1
+    await anna.restart()
+    assert.equal(anna.share(id).vault, 'here')
+    assert.equal(anna.host.all('/a').length, 1)
+  },
+  ...Object.fromEntries(['stable', 'none'].flatMap((marks) => ['owner', 'friend'].map((who) => [`copied into another vault at the old path (${who}, marks: ${marks}): nothing private is sent, nothing is deleted`, async (app) => {
+    const files = { 'Mathe/Vektoren.md': LONG, 'Mathe/Matrizen.md': `${LONG}Matrizen.\n`, 'Mathe/Kurz.md': 'kurz' }
+    for (const change of ['private file', 'missing file']) {
+      const people = await setup({ device: (name, user, ...rest) => app.device(`${name}-${change}`, `${user}_${change.slice(0, 4)}`, ...rest) }, { kind: 'folder', a: files, b: {}, marks, friend: `Ben_K_${change.slice(0, 4)}` })
+      const [self, other] = who === 'owner' ? [people.anna, people.ben] : [people.ben, people.anna]
+      const before = other.host.all('/a')
+      const old = [...self.host.vaults.get('/a')]
+      self.host.moveVault('/a', '/renamed')
+      self.host.create('/a')
+      // Copied with their times, as some file managers do.
+      for (const [path, file] of old) if (change === 'private file' || !path.endsWith('Matrizen.md')) self.host.vaults.get('/a').set(path, { ...file })
+      if (change === 'private file') self.host.put('/a', old[0][0].replace(/[^/]+$/u, 'Tagebuch.md'), 'GEHEIM: Tagebuch')
+      self.host.open('/a')
+      await self.restart()
+      assert.equal(self.share(people.id).vault, 'ask', change)
+      await self.saved()
+      await other.settle()
+      assert.deepEqual(other.host.all('/a'), before, change)
+    }
+  }]))),
+  async 'a second device with a private file in the folder of that name asks'(app) {
+    const { ben, id } = await setup(app, { kind: 'folder', a: { 'Mathe/Vektoren.md': LONG }, b: {} })
+    const second = await app.device('laptop', 'Anna_F', ['/elsewhere'], { login: true, files: { '/elsewhere': { 'Mathe/Vektoren.md': LONG, 'Mathe/Tagebuch.md': 'GEHEIM: Tagebuch' } } })
+    assert.equal(second.share(id).vault, 'ask')
+    await ben.settle()
+    noSecret(ben, 'second device')
   },
   async 'a refresh while the switch begins: nothing of B goes out or changes'(app) {
     const { anna, ben } = await setup(app, FOLDER)

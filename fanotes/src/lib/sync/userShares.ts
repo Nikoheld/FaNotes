@@ -463,9 +463,9 @@ export class UserShareManager {
 
   /**
    * Whether a share belongs to the open vault. Noted when it is made or accepted: the vault id (its path) and the mark of its
-   * folder. The path alone never counts: another folder may lie there now. Without a note (an older version, another device of
-   * the account) or with another mark (a new folder, a restored backup, a drive that numbers its folders anew) the share is
-   * bound only when what lies here is known to be its content.
+   * folder. The path alone never counts: another folder may lie there now, and another mark says so (a restored backup asks
+   * once). Without a note (an older version, another device of the account) or without a mark (some drives give none) the share
+   * is bound only when what lies here is known to be its content.
    */
   private async vaultOf(cycle: Cycle, entry: Opened, mark: string): Promise<UserShareView['vault']> {
     const { host, session, vaultId, persisted } = cycle
@@ -483,6 +483,7 @@ export class UserShareManager {
       return 'here'
     }
     if (noted && ((mark && noted.mark === mark) || this.proven.get(id) === `${vaultId}:${mark}`)) return 'here'
+    if (noted?.mark && mark) return 'ask'
     if (status !== 'accepted' && (role === 'recipient' || status !== 'pending')) return noted && !mark ? 'here' : 'ask'
     // Older versions synced a share in every vault that was opened: with more than one, nobody can tell which was meant.
     if (!noted && await host.otherStateNames?.(id, cycle.stateId)) return 'ask'
@@ -503,40 +504,50 @@ export class UserShareManager {
   }
 
   /**
-   * This folder is the vault that synced the share: most of the share's synced files are here as they were, or, for notes that
-   * were edited or converted since, still recognised in themselves or in their history; or most files recorded for the vault
-   * itself are untouched. Most, not one: a few notes may have been copied into another vault.
-   * `unnoted`: a share from before vaults were noted, and this is the only vault that ever synced it. Only there an empty file
-   * that is still empty counts, and a note that kept most of its lines. A noted share in a folder with another mark is likely in
-   * another vault, where a note of the same name may come from the same template: only exact content counts.
+   * This folder is the vault that synced the share: the share's synced files are here as they were, or, for notes that were
+   * edited or converted since, still recognised in themselves or in their history; or most files recorded for the vault itself
+   * are untouched.
+   * `unnoted`: a share from before vaults were noted, and this is the only vault that ever synced it. There most files are
+   * enough, and a note that kept most of its lines is recognised. A noted share is asked about because the drive gives no mark:
+   * the folder may be another vault into which the files were copied, so nothing may be missing (it would be deleted at the
+   * friend's), nothing unknown may lie there (it would be sent), and only exact content counts.
    */
   private async holdsKnownFiles(cycle: Cycle, entry: Opened, local: ShareLocal, unnoted: boolean) {
     const { host, session } = cycle
-    const root = this.rootFor({ ...entry, view: { ...entry.view, vault: 'here' } })
-    if (!root) return false
-    const synced = Object.entries(local.files).filter(([, base]) => unnoted || base.size > 0)
-    if (!synced.length) return false
+    const here = { ...entry, view: { ...entry.view, vault: 'here' as const } }
+    const root = this.rootFor(here)
+    const synced = Object.entries(local.files)
+    if (!root || !synced.length) return false
+    // A single note that was sent consists of the note and its ink: one of them may be edited. Nothing may be missing or unknown there either.
+    const needed = unnoted || root.family ? Math.floor(synced.length / 2) + 1 : synced.length
     const scan = new Map((await host.scan()).map((file) => [file.path, file]))
+    const paths = new Set(synced.map(([, base]) => this.pathFor(root.dir, base.rel)))
+    const onDisk = new Set(scan.keys())
+    // As in `push`: what would be deleted at the friend's. A file of another note of that name never is.
+    const missing = synced.some(([, base]) => {
+      const path = this.pathFor(root.dir, base.rel)
+      return !onDisk.has(path) && !replacedByArchive(path, onDisk) && !this.isOtherNote(here, base.rel)
+    })
+    const foreign = !unnoted && (missing || (this.canPush(entry) && await this.unknownFiles(here, scan, paths, local)))
     const changed: typeof synced = []
     let known = 0
     let telling = unnoted
     let others: Promise<OtherNotes> | null = null
-    const paths = new Set(synced.map(([, base]) => this.pathFor(root.dir, base.rel)))
     const othersOnce = () => (others ??= this.readOtherNotes(host, scan, paths))
-    for (const item of synced) {
+    for (const item of foreign ? [] : synced) {
       const path = this.pathFor(root.dir, item[1].rel)
       if (scan.get(path)?.size === item[1].size && await this.hashOf(host, path).catch(() => '') === item[1].sha256) {
         known += 1
-        // The time it was last synced with, too: the very file, however short. Another note with the same few words has its own.
-        telling ||= (item[1].mtimeMs > 0 && scan.get(path)?.mtimeMs === item[1].mtimeMs) || await isTelling({ path, bytes: await host.read(path) }, othersOnce)
+        // Too short to say something: then the time it was last synced with tells the very file from another with the same few words.
+        telling ||= (item[1].size < TELLING_BYTES && item[1].mtimeMs > 0 && scan.get(path)?.mtimeMs === item[1].mtimeMs) || await isTelling({ path, bytes: await host.read(path) }, othersOnce)
       } else changed.push(item)
-      if (telling && known * 2 > synced.length) return true
+      if (telling && known >= needed) return true
     }
     if (await this.isKnownVault(cycle, entry.view.id, scan)) return true
-    const onDisk = new Set(scan.keys())
+    if (foreign) return false
     const notes = changed.filter(([, base]) => /\.(md|markdown|famd|fanote|pdf)$/iu.test(base.rel)).slice(0, PROOF_FILES)
     for (const [index, [fileId, base]] of notes.entries()) {
-      if ((known + notes.length - index) * 2 <= synced.length) return false
+      if (known + notes.length - index < needed) return false
       const path = this.pathFor(root.dir, base.rel)
       const present = onDisk.has(path) ? [path] : archivesReplacing(path, onDisk)
       if (!present.length) continue
@@ -551,9 +562,18 @@ export class UserShareManager {
         recognised = (await this.hooks.formerTexts?.(path) ?? []).some((former) => sameText(text, former, !unnoted, sources))
       }
       if (recognised) { known += 1; telling = true }
-      if (telling && known * 2 > synced.length) return cycle.current()
+      if (telling && known >= needed) return cycle.current()
     }
     return false
+  }
+
+  /** Whether something lies at the share's place that would be sent and was not in the share at the last sync (an archive in the place of a note was). */
+  private async unknownFiles(here: Opened, scan: Map<string, SyncScanEntry>, paths: ReadonlySet<string>, local: ShareLocal | null) {
+    const onDisk = new Set(scan.keys())
+    const expected = new Set([...paths, ...Object.values(local?.copies ?? {}).map((copy) => copy.path)])
+    for (const path of paths) if (!onDisk.has(path)) for (const archive of archivesReplacing(path, onDisk)) expected.add(archive)
+    const files = this.listLocal(here, [...scan.values()], shareFileLimit(await this.uploadLimits()), [])
+    return [...files.values()].some((file) => !expected.has(file.path))
   }
 
   /** Notes of the vault that are not the share's own files or copies of them; templates first, then the nearest folder. */
@@ -620,15 +640,17 @@ export class UserShareManager {
     this.hooks.onResting(shown)
   }
 
-  /** The files here are the ones in the share: for a note the note itself (and its ink), for a folder every file of the share. */
+  /** The files here are the ones in the share, and no others that would be sent: for a note the note itself and its ink, for a folder every file. */
   private async holdsSharedFiles(cycle: Cycle, entry: Opened, receivedRoot: string | null) {
     const { host, session } = cycle
     const root = receivedRoot === null ? this.rootFor({ ...entry, view: { ...entry.view, vault: 'here' } }) : { dir: receivedRoot, family: null }
     if (!root) return false
     const prefix = root.dir ? `${root.dir}/` : ''
     const here = new Map<string, SyncScanEntry>()
+    const maxBytes = shareFileLimit(await this.uploadLimits())
     for (const file of await host.scan()) {
       if (root.family ? !root.family.has(file.path) : !file.path.startsWith(prefix)) continue
+      if (file.size > maxBytes || !relIsSafe(file.path.slice(prefix.length))) continue
       here.set(await fileIdFor(entry.keys, file.path.slice(prefix.length)), file)
     }
     if (!here.size) return false
@@ -637,6 +659,8 @@ export class UserShareManager {
     const main = root.family ? await fileIdFor(entry.keys, [...root.family][0].slice(prefix.length)) : null
     const wanted = family ? shared.filter((file) => family.has(file.id)) : shared
     if (main && !wanted.some((file) => file.id === main)) return false
+    const wantedIds = new Set(wanted.map((file) => file.id))
+    if (this.canPush(entry) && [...here.keys()].some((id) => !wantedIds.has(id))) return false
     let bytes = 0
     for (const file of wanted) {
       const local = here.get(file.id)
