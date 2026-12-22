@@ -5,9 +5,11 @@
  * no new drawing code: the handwriting export places the picture at its on-screen box, the text-note export puts
  * it into the reading order next to the text it floats beside.
  */
+import type { Root, RootContent } from 'mdast'
 import { stripFamdPayload } from '../famd'
 import type { WorksheetDocument, WorksheetPlacement } from '../../types'
 import { jpegOrientation } from '../pictureImport'
+import { parseNoteMarkdown } from './ast'
 import { renderPdfPagesToPng } from './pdfRaster'
 
 export type WorksheetExportPage = {
@@ -290,41 +292,54 @@ export { parseSheetAlt } from './sheetAlt'
 
 const WORKSHEET_MARKER_LINE = /^\s*<!--\s*fanotes-worksheet:[a-zA-Z0-9_-]{1,96}\s*-->\s*$/u
 
-/** Index of the line after which a picture may be inserted without cutting a paragraph or a code fence. */
-const safeInsertLine = (lines: readonly string[], after: number) => {
-  let fence: string | null = null
-  let end = Math.min(after, lines.length - 1)
-  for (let index = 0; index <= end; index += 1) {
-    const marker = /^\s*(```+|~~~+)/u.exec(lines[index])?.[1]
-    if (!marker) continue
-    if (!fence) fence = marker
-    else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null
+type LineBlock = { start: number; end: number }
+
+/** The code blocks and formulas (`$$`) of a note, as the exporters read them: first and last line, 0-based. */
+const lineBlocks = (markdown: string): LineBlock[] => {
+  const blocks: LineBlock[] = []
+  const walk = (node: Root | RootContent) => {
+    if ((node.type === 'code' || node.type === 'math') && node.position) blocks.push({ start: node.position.start.line - 1, end: node.position.end.line - 1 })
+    if ('children' in node) for (const child of node.children as RootContent[]) walk(child)
   }
-  if (fence) {
-    // Inside a code fence: continue to its closing line.
-    for (let next = end + 1; next < lines.length; next += 1) {
-      end = next
-      const marker = /^\s*(```+|~~~+)\s*$/u.exec(lines[next])?.[1]
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length) break
-    }
-  }
-  // Inside a paragraph, list or table: after its last line (a blank line is already between two blocks).
-  if (lines[end]?.trim() !== '') while (end + 1 < lines.length && lines[end + 1].trim() !== '') end += 1
-  return end
+  walk(parseNoteMarkdown(markdown))
+  return blocks
 }
 
-/** The Markdown of a box between two parts of the note: a code block left open ends with the box, not with the note. */
-const boxMarkdown = (text: string) => {
-  const lines = text.replace(/\r\n?/gu, '\n').replace(/^(?:[^\S\n]*\n)+|\s+$/gu, '').split('\n')
-  let fence = ''
-  for (const line of lines) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line)
-    if (!marker) continue
-    if (!fence) fence = marker[1]
-    else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = ''
+/** Index of the line after which a picture may be inserted without cutting a paragraph, a code block or a formula. */
+const safeInsertLine = (lines: readonly string[], blocks: readonly LineBlock[], after: number) => {
+  let end = Math.min(after, lines.length - 1)
+  for (;;) {
+    const from = end
+    // Inside a code block or a formula, which may have blank lines: to its last line.
+    end = Math.max(end, ...blocks.filter((block) => block.start <= from && from < block.end).map((block) => block.end))
+    // Inside a paragraph, list or table: after its last line (a blank line is already between two blocks).
+    if (lines[end]?.trim() !== '') while (end + 1 < lines.length && lines[end + 1].trim() !== '') end += 1
+    if (end === from) return end
   }
-  return [...lines, ...(fence ? [fence] : [])].join('\n')
 }
+
+/** A code block or formula still open at the end is closed there, so nothing that follows becomes part of it. */
+const closeOpenBlock = (markdown: string) => {
+  const lines = markdown.split('\n')
+  const last = lines.length - 1
+  let closing = ''
+  const walk = (node: Root | RootContent) => {
+    if ((node.type === 'code' || node.type === 'math') && node.position && node.position.end.line - 1 === last) {
+      const first = node.position.start.line - 1
+      const column = node.position.start.column - 1
+      const fence = /^(`{3,}|~{3,}|\${2,}(?!.*\$))/u.exec(lines[first].slice(column))?.[1]
+      const end = lines[last].replace(/^[\s>]*/u, '').trimEnd()
+      // The closing line stands where the opening one does: below a list item it is indented, in a quote it has its mark.
+      if (fence && !(last > first && end.length >= fence.length && end === fence[0].repeat(end.length))) closing = `${lines[first].slice(0, column).replace(/[^\s>]/gu, ' ')}${fence}`
+    }
+    if ('children' in node) for (const child of node.children as RootContent[]) walk(child)
+  }
+  walk(parseNoteMarkdown(markdown))
+  return closing ? `${markdown}\n${closing}` : markdown
+}
+
+/** The Markdown of a box between two parts of the note: a code block or formula left open ends with the box, not with the note. */
+const boxMarkdown = (text: string) => closeOpenBlock(text.replace(/\r\n?/gu, '\n').replace(/^(?:[^\S\n]*\n)+|\s+$/gu, ''))
 
 /** The Markdown of a note that is not laid out, with the text of its boxes after it, from top to bottom. */
 export const noteWithTextBoxes = (markdown: string, boxes: ReadonlyArray<{ page: number; x: number; y: number; aspect?: number; text: string }>) => (
@@ -345,7 +360,8 @@ export const placeWorksheetPagesInMarkdown = (
   boxes: ReadonlyArray<{ x?: number; y: number; row: number | null; text: string }> = [],
 ): string => {
   if (!items.length && !boxes.length) return markdown
-  const lines = stripFamdPayload(markdown).split('\n')
+  const lines = closeOpenBlock(stripFamdPayload(markdown)).split('\n')
+  const codeAndMath = lineBlocks(lines.join('\n'))
   const inserts = new Map<number, string[]>()
   const tail: string[] = []
   const blocks = [
@@ -358,7 +374,7 @@ export const placeWorksheetPagesInMarkdown = (
     ...boxes.filter((box) => box.text.trim()).map((box) => ({ x: box.x ?? 0, y: box.y, row: box.row, parts: [boxMarkdown(box.text)] })),
   ].sort((a, b) => (a.y === b.y ? a.x - b.x : a.y - b.y))
   for (const { row, parts } of blocks) {
-    const target = row === null || !lines.length ? null : safeInsertLine(lines, Math.max(0, row))
+    const target = row === null || !lines.length ? null : safeInsertLine(lines, codeAndMath, Math.max(0, row))
     if (target === null) tail.push(...parts)
     else inserts.set(target, [...(inserts.get(target) ?? []), ...parts])
   }

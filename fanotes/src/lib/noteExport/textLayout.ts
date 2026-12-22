@@ -139,6 +139,9 @@ const TABLE_LINE = 1.45
 const CELL_PAD_X = 14 / 16
 const CELL_PAD_Y = 8 / 16
 const CELL_MIN = 5.5
+/** Narrow columns: the least space beside the text, and how much of a long word stays on one line (in text sizes). */
+const CELL_PAD_LEAST = 0.2
+const CELL_WORD = 3
 const TABLE_GAP = 0.55
 const GRID: [number, number, number] = [0.78, 0.8, 0.84]
 const HEADER_FILL: [number, number, number] = [0.91, 0.93, 0.96]
@@ -278,19 +281,21 @@ const wrapRuns = (runs: readonly InlineRun[], style: { size: number; mono?: bool
 }
 
 /** Column widths like a browser's: the natural ones when they fit, else shared out between the narrowest and the natural. */
-const columnWidths = (natural: number[], least: number[], room: number): number[] => {
-  const wanted = natural.reduce((sum, value) => sum + value, 0)
-  if (wanted <= room) return natural
-  const needed = least.reduce((sum, value) => sum + value, 0)
-  if (needed >= room) return least.map((value) => value * room / needed)
-  const part = (room - needed) / (wanted - needed)
-  return least.map((value, index) => value + (natural[index] - value) * part)
+const columnWidths = (natural: number[], least: number[], floor: number[], room: number): number[] => {
+  const total = (values: number[]) => values.reduce((sum, value) => sum + value, 0)
+  const between = (small: number[], large: number[]) => {
+    const part = Math.max(0, Math.min(1, (room - total(small)) / Math.max(0.001, total(large) - total(small))))
+    return small.map((value, index) => value + (large[index] - value) * part)
+  }
+  if (total(natural) <= room) return natural
+  // No column gets narrower than `floor` (which fits), or its text would run into the next one.
+  return total(least) >= room ? between(floor, least) : between(least, natural)
 }
 
 /** One line per text line of a row; the first carries the row's frame. */
-const layoutTable = (model: TableModel, size: number, baseBold: boolean, top: number, width: number, measure: TextMeasure): { lines: LaidLine[]; height: number } => {
-  const padX = CELL_PAD_X * size
-  const padY = CELL_PAD_Y * size
+const layoutTable = (model: TableModel, fullSize: number, baseBold: boolean, top: number, width: number, measure: TextMeasure): { lines: LaidLine[]; height: number } => {
+  let size = fullSize
+  let padX = CELL_PAD_X * size
   const cellRuns = [model.header, ...model.rows].map((row, index) => row.map((cell) => (
     cell.trim().split(/\s*<br\s*\/?>\s*/iu).map((part) => inlineRuns(part, { bold: baseBold || index === 0 }))
   )))
@@ -299,9 +304,18 @@ const layoutTable = (model: TableModel, size: number, baseBold: boolean, top: nu
     return words ? Math.max(0, ...widths) : widths.reduce((sum, value) => sum + value, 0)
   }
   const columns = model.header.map((_cell, column) => cellRuns.flatMap((row) => row[column] ?? []))
+  // Too many columns for the box: first the space beside the text shrinks, then the text.
+  const words = () => columns.map((cells) => Math.max(size, Math.min(size * CELL_WORD, Math.max(0, ...cells.map((runs) => widthOf(runs, true))))))
+  const narrow = words().reduce((sum, value) => sum + value, 0)
+  padX = Math.min(padX, Math.max(CELL_PAD_LEAST * size, (width - narrow) / columns.length / 2))
+  const shrink = Math.min(1, width / (narrow + padX * 2 * columns.length))
+  size *= shrink
+  padX *= shrink
+  const padY = CELL_PAD_Y * size
+  const floor = words().map((value) => value + padX * 2)
   const natural = columns.map((cells) => Math.max(CELL_MIN * size, padX * 2 + Math.max(0, ...cells.map((runs) => widthOf(runs, false))) + 0.5))
-  const least = columns.map((cells, index) => Math.min(natural[index], padX * 2 + Math.max(size, ...cells.map((runs) => Math.min(widthOf(runs, true), width / columns.length)))))
-  const widths = columnWidths(natural, least, width)
+  const least = columns.map((cells, index) => Math.max(floor[index], Math.min(natural[index], padX * 2 + Math.max(size, ...cells.map((runs) => Math.min(widthOf(runs, true), width / columns.length))))))
+  const widths = columnWidths(natural, least, floor, width)
   const edges = widths.reduce((sum, value) => [...sum, sum[sum.length - 1] + value], [0])
   const right = edges[edges.length - 1]
   const lineHeight = size * TABLE_LINE
