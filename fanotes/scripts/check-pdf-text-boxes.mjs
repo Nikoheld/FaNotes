@@ -19,6 +19,9 @@ const server = await createServer({
   root,
   appType: 'spa',
   logLevel: 'error',
+  // The dependency scan does not see what a worker imports. Found only when that worker starts (a minute into the run), the
+  // development server bundles again and loads the page again. The built app has no such step.
+  optimizeDeps: { include: ['@huggingface/transformers'] },
   server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 0), fs: { strict: false } },
 })
 
@@ -740,6 +743,8 @@ try {
     await p.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
     await p.locator('.file-tree__entry-button', { hasText: 'Textfelder' }).first().click()
     await p.waitForSelector('[data-note-text-field]', { state: 'attached', timeout: 60_000 })
+    // The boxes are known before the pages of the PDF are drawn; on a busy computer that takes seconds.
+    await p.waitForSelector('[data-pdf-page="1"]', { timeout: 60_000 })
     await p.waitForTimeout(1200)
   }
   const addBoxIn = async (p, fx, fy, text) => {

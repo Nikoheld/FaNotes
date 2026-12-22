@@ -618,14 +618,15 @@ try {
     await sleep(1200)
     ok('Ctrl+Z in a box without steps of its own leaves the insertion', inserted() && boxText() === 'Aus der **Quelle**' && await editor.count() === 1, String(boxText()))
 
-    // Typed a moment ago: neither the box's editor nor the app has saved it yet.
+    // Typed a moment ago: neither the box's editor nor the app has saved it yet. Behind a bold word typing goes on in bold, in a box
+    // like in a note (`canonicalPosition` in lib/wordFormat.ts).
     await page.keyboard.type(' und mehr')
     await undoInNote()
     await until(() => page.getByText('Der eingefügte Teil wurde seither verändert').count(), 'the undo is refused')
-    ok('typed in the open box: undo of the insertion is refused, the text stays', inserted() && boxText() === 'Aus der **Quelle** und mehr' && await editor.count() === 1, String(boxText()))
+    ok('typed in the open box: undo of the insertion is refused, the text stays', inserted() && boxText() === 'Aus der **Quelle und mehr**' && await editor.count() === 1, String(boxText()))
     await page.keyboard.type('!')
-    await until(() => boxText() === 'Aus der **Quelle** und mehr!', 'typing goes on after the refusal')
-    ok('the box still has the keyboard after the refusal', true)
+    await until(() => boxText() === 'Aus der **Quelle und mehr!**', 'typing goes on after the refusal')
+    ok('the box still has the keyboard after the refusal', await page.evaluate(() => Boolean(document.activeElement?.closest('.note-text-field-editor'))))
 
     for (let press = 0; press < 4; press += 1) { await page.keyboard.press('Control+z'); await sleep(150) }
     await until(() => boxText() === 'Aus der **Quelle**', 'typing in the box undone')
@@ -636,7 +637,7 @@ try {
     await page.locator('.cm-line', { hasText: 'Eigene Zeile.' }).first().click()
     await page.keyboard.press('Control+z')
     await sleep(1500)
-    ok('Ctrl+Z in the note is refused as well', inserted() && boxText() === 'Aus der **Quelle** x', String(boxText()))
+    ok('Ctrl+Z in the note is refused as well', inserted() && boxText() === 'Aus der **Quelle x**', String(boxText()))
   })
 
   await section('dark', async () => {

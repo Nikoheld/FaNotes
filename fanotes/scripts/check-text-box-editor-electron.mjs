@@ -321,10 +321,14 @@ try {
     await sleep(500)
     const wide = await page.evaluate(() => [...document.querySelectorAll('.note-text-field.is-selected')].map((node) => Math.round(node.getBoundingClientRect().width)))
     check('a drag of 300 px gives a box of that width', wide.length === 1 && Math.abs(wide[0] - 300) <= 8, JSON.stringify(wide))
-    await waitStored('text', () => true, 'noop')
-    const widths = app.storedFields('Editor').map((item) => item.width)
-    const dragged = app.storedFields('Editor').find((item) => item.text === 'breit')
-    check('the width is saved as a fraction of the page', dragged && dragged.width > 0.2 && dragged.width < 0.6, JSON.stringify(widths))
+    // Saved a moment after the last key (0.65 s, more on a busy computer), so wait for the box itself, then look at every width.
+    const saved = () => app.storedFields('Editor')
+    for (const deadline = Date.now() + 8000; Date.now() < deadline && !saved().some((item) => item.text === 'breit');) await sleep(100)
+    const widths = Object.fromEntries(saved().map((item) => [item.text === 'breit' || item.text === 'Hallo' ? item.text : item.id, item.width]))
+    const sheetWidth = (await page.locator('.note-text-layer').boundingBox()).width
+    check('the dragged width is saved as a fraction of the page', Math.abs(widths.breit * sheetWidth - 300) <= 8, JSON.stringify({ sheetWidth, widths }))
+    check('a clicked box has the usual width', widths.Hallo === 0.32, JSON.stringify(widths))
+    check('the widths of the other boxes stay as they were', boxes.every(({ id, width }) => widths[id] === width) && saved().length === boxes.length + 2, JSON.stringify(widths))
     await page.keyboard.press('Escape')
     await sleep(300)
     await shot('9-after.png')
