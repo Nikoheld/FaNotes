@@ -4195,7 +4195,7 @@ export default function App({ startupBootstrap }: AppProps) {
             }
           } catch { /* notifications are optional */ }
         },
-        onGone: (share, why) => syncDepsRef.current.toast(why === 'revoked' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
+        onGone: (share, why) => syncDepsRef.current.toast(why === 'revoked' && share.vault === 'here' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
         onDeclined: (share) => syncDepsRef.current.toast(uiFormat('{p1} hat deine Freigabe „{p2}“ abgelehnt.', '{p1} declined your share “{p2}”.', { p1: share.peer, p2: share.name }), 'info'),
       })
       userShares.start()

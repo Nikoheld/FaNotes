@@ -1371,6 +1371,10 @@ export type SyncHostApi = {
    * it between chunks, so a file changed meanwhile is not committed in its old form. Optional.
    */
   stat?: (path: string, expectedVaultId?: string) => Promise<{ size: number; mtimeMs: number } | null>
+  /** True when the open vault is the very folder that had the id `formerId` (renamed or moved on the computer, not a copy). Desktop only. */
+  movedFrom?: (formerId: string, expectedVaultId?: string) => Promise<boolean>
+  /** True when a kept state other than `exceptId` has `name` as a key: a share that was synced in another vault as well. Desktop only. */
+  otherStateNames?: (name: string, exceptId: string) => Promise<boolean>
   readState: (vaultId: string) => Promise<string | null>
   writeState: (vaultId: string, json: string | null) => Promise<void>
   /** `slot` names a separate secret file ('device-keys'); the default slot holds the account session. */

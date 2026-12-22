@@ -41,6 +41,11 @@ export type UserShareView = {
   problem: string | null
   /** Files of this share that were not taken over because their name is that of one of the person's own notes (a quiet hint, no error). */
   held: number
+  /**
+   * Whether the share belongs to the open vault: 'here'; 'other' (made or received in another vault); 'ask' (not known for
+   * sure). Anything but 'here' rests completely: no pull, push, delete or live joining, whatever lies at the same path here.
+   */
+  vault: 'here' | 'other' | 'ask'
 }
 
 export type UserSharesState = {
@@ -75,6 +80,10 @@ type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?:
   /** The copy made of this device's own version when both sides changed a file: per file id the shared revision, the local hash copied and the copy's path. Not made again while the shared file cannot be written. */
   kept?: Record<string, { revision: number; localSha: string; path: string }>
 }
+/** Which vault each share belongs to on this device. One per account, for all vaults (the sync state above is per vault). */
+type ShareVaults = { v: 1; accountId: string; shares: Record<string, string> }
+/** Below this many bytes, equal files say nothing: two vaults can both hold an empty note or one with only a title. */
+const TELLING_BYTES = 64
 type PersistedShares = { v: 1; accountId: string; shares: Record<string, ShareLocal> }
 
 export type UserShareHooks = {
@@ -368,6 +377,123 @@ export class UserShareManager {
     await this.host.writeState(this.stateId, JSON.stringify(this.persisted))
   }
 
+  // ── The vault a share belongs to ────────────────────────────────────────
+
+  private shareVaults: ShareVaults | null = null
+
+  private async loadShareVaults(accountId: string): Promise<ShareVaults> {
+    if (this.shareVaults?.accountId === accountId) return this.shareVaults
+    const raw = await this.host!.readState(await this.shareVaultsId(accountId))
+    if (this.shareVaults?.accountId === accountId) return this.shareVaults
+    let shares: Record<string, string> = {}
+    try {
+      const parsed = raw ? JSON.parse(raw) as Partial<ShareVaults> : null
+      if (parsed?.v === 1 && parsed.accountId === accountId && parsed.shares && typeof parsed.shares === 'object') shares = parsed.shares
+    } catch { /* not readable: every share is looked at as if its vault was never noted */ }
+    this.shareVaults = { v: 1, accountId, shares }
+    return this.shareVaults
+  }
+
+  private shareVaultsId(accountId: string) {
+    return sha256Hex(new TextEncoder().encode(`share-vaults:${accountId}`))
+  }
+
+  private async bindToVault(accountId: string, id: string, vaultId: string) {
+    const vaults = await this.loadShareVaults(accountId)
+    if (vaults.shares[id] === vaultId) return
+    vaults.shares[id] = vaultId
+    await this.host!.writeState(await this.shareVaultsId(accountId), JSON.stringify(vaults))
+  }
+
+  /**
+   * Whether a share belongs to the open vault. Noted when it is made or accepted. A share without a note (from an older
+   * version, or from another device of the account) is bound only when what lies here is known to be the shared content;
+   * a path alone never counts.
+   */
+  private async vaultOf(session: SyncSession, entry: Opened): Promise<UserShareView['vault']> {
+    const host = this.host!
+    const { id, role, status } = entry.view
+    const vaultId = this.vaultId
+    const persisted = this.persisted
+    if (!vaultId || !persisted) return 'ask'
+    const noted = (await this.loadShareVaults(session.accountId)).shares[id]
+    if (noted === vaultId) return 'here'
+    if (noted) {
+      if (!await host.movedFrom?.(noted, vaultId)) return 'other'
+      // The vault folder was renamed or moved on the computer: the share goes on where it stopped.
+      const former = await this.stateIdOf(noted).then((state) => host.readState(state))
+      const before = former ? JSON.parse(former) as Partial<PersistedShares> : null
+      if (before?.accountId === session.accountId && before.shares?.[id]) persisted.shares[id] = before.shares[id]
+      await this.bindToVault(session.accountId, id, vaultId)
+      return 'here'
+    }
+    if (status !== 'accepted' && (role === 'recipient' || status !== 'pending')) return 'ask'
+    // Older versions synced a share in every vault that was opened: with more than one, nobody can tell which was meant.
+    if (await host.otherStateNames?.(id, await this.stateIdOf(vaultId))) return 'ask'
+    const local = persisted.shares[id]
+    const known = local
+      ? await this.holdsKnownFiles(entry, local)
+      // A received share without any trace on this device is new here (accepted automatically, or on another device).
+      : role === 'recipient' || await this.holdsSharedFiles(session, entry, null)
+    if (!known) return 'ask'
+    await this.bindToVault(session.accountId, id, vaultId)
+    return 'here'
+  }
+
+  private stateIdOf(vaultId: string) {
+    return sha256Hex(new TextEncoder().encode(`shares:${vaultId}`))
+  }
+
+  /** A file this device synced for the share is still here, as it was. */
+  private async holdsKnownFiles(entry: Opened, local: ShareLocal) {
+    const root = this.rootFor({ ...entry, view: { ...entry.view, vault: 'here' } })
+    if (!root) return false
+    for (const base of Object.values(local.files)) {
+      if (base.size > 0 && await this.hashOf(this.pathFor(root.dir, base.rel)).catch(() => '') === base.sha256) return true
+    }
+    return false
+  }
+
+  /** The files here are the ones in the share: for a note the note itself (and its ink), for a folder every file of the share. */
+  private async holdsSharedFiles(session: SyncSession, entry: Opened, receivedRoot: string | null) {
+    const root = receivedRoot === null ? this.rootFor({ ...entry, view: { ...entry.view, vault: 'here' } }) : { dir: receivedRoot, family: null }
+    if (!root) return false
+    const prefix = root.dir ? `${root.dir}/` : ''
+    const here = new Map<string, SyncScanEntry>()
+    for (const file of await this.host!.scan()) {
+      if (root.family ? !root.family.has(file.path) : !file.path.startsWith(prefix)) continue
+      here.set(await fileIdFor(entry.keys, file.path.slice(prefix.length)), file)
+    }
+    if (!here.size) return false
+    const shared = (await this.api.shareChanges(session, entry.view.id, 0)).entries.filter((file) => !file.deleted)
+    const family = root.family ? new Set(await Promise.all([...root.family].map((path) => fileIdFor(entry.keys, path.slice(prefix.length))))) : null
+    const main = root.family ? await fileIdFor(entry.keys, [...root.family][0].slice(prefix.length)) : null
+    const wanted = family ? shared.filter((file) => family.has(file.id)) : shared
+    if (main && !wanted.some((file) => file.id === main)) return false
+    let bytes = 0
+    for (const file of wanted) {
+      const local = here.get(file.id)
+      if (!local || await this.hashOf(local.path) !== file.sha256) return false
+      bytes += local.size
+    }
+    return bytes >= TELLING_BYTES
+  }
+
+  /**
+   * The user says that a resting share goes on in the open vault. It starts afresh: what is missing here comes back from
+   * the share and what differs is kept as a conflict copy, so nothing is deleted on either side.
+   */
+  async continueHere(id: string) {
+    const session = this.requireSession()
+    const vaultId = this.vaultId
+    const persisted = this.persisted
+    if (!vaultId || !persisted || !this.opened.has(id)) return
+    const localRoot = persisted.shares[id]?.localRoot
+    persisted.shares[id] = { cursor: 0, files: {}, ...(localRoot ? { localRoot } : {}) }
+    await this.bindToVault(session.accountId, id, vaultId)
+    await this.refresh()
+  }
+
   private localFor(id: string): ShareLocal {
     this.persisted ??= { v: 1, accountId: this.session?.accountId ?? '', shares: {} }
     return (this.persisted.shares[id] ??= { cursor: 0, files: {} })
@@ -452,7 +578,8 @@ export class UserShareManager {
       if (!this.session) return
       if (this.startFailed) { void this.begin(); return }
       // With the channel open nothing needs polling. Without it, this keeps shares from going stale.
-      if (!this.snapshot.live || this.snapshot.shares.some((share) => share.problem)) void this.refresh()
+      // A resting share may become clear: the cloud sync has brought its note meanwhile.
+      if (!this.snapshot.live || this.snapshot.shares.some((share) => share.problem || share.vault === 'ask')) void this.refresh()
       this.armSafetyTimer()
     }, SAFETY_REFRESH_MS)
   }
@@ -530,6 +657,7 @@ export class UserShareManager {
       createdAt: raw.createdAt,
       problem: null,
       held: Object.keys(this.persisted?.shares[raw.id]?.held ?? {}).length,
+      vault: 'ask',
     }
     try {
       const shareKey = await unwrapShareKey(owner ? (raw as UserShareOutgoing).ownerKeyWrap : (raw as UserShareIncoming).keyWrap, identity.privateKey)
@@ -552,9 +680,20 @@ export class UserShareManager {
       const next = new Map<string, Opened>()
       for (const raw of [...listing.outgoing, ...listing.incoming]) {
         const opened = await this.open(raw)
-        if (opened.view.role === 'recipient' && opened.view.status === 'accepted') {
+        // Not known because something failed (no answer, a file that cannot be read): it rests until the next look.
+        const vault = this.openable(opened) ? await this.vaultOf(session, opened).catch(() => 'ask' as const) : 'ask'
+        if (generation !== this.generation) return
+        opened.view = { ...opened.view, vault }
+        if (vault !== 'here') {
+          opened.view.localRoot = null
+          opened.view.held = 0
+        } else if (opened.view.role === 'recipient' && opened.view.status === 'accepted') {
           const local = this.localFor(opened.view.id)
-          local.localRoot ??= this.chooseLocalRoot(opened)
+          if (!local.localRoot) {
+            const localRoot = await this.chooseLocalRoot(session, opened)
+            if (generation !== this.generation) return
+            local.localRoot = localRoot
+          }
           opened.view.localRoot = local.localRoot
         } else if (opened.view.role === 'recipient') {
           opened.view.localRoot = this.persisted?.shares[opened.view.id]?.localRoot ?? null
@@ -573,7 +712,8 @@ export class UserShareManager {
         if (entry.view.role === 'owner' && entry.view.status === 'pending' && current?.view.status === 'declined') this.hooks.onDeclined?.(current.view)
         const ended = !current || (entry.view.role === 'recipient' && current.view.status !== 'accepted' && entry.view.status === 'accepted')
         if (!ended || entry.view.role !== 'recipient') continue
-        removedFiles.push(...await this.dropLocalCopy(id))
+        // In a vault the share does not belong to, a file at its path is the user's own.
+        if (entry.view.vault === 'here') removedFiles.push(...await this.dropLocalCopy(id))
         if (entry.view.status === 'accepted' && !this.selfInitiated.delete(id)) this.hooks.onGone?.(entry.view, current ? 'left' : 'revoked')
       }
       if (this.persisted) {
@@ -604,12 +744,15 @@ export class UserShareManager {
     }
   }
 
-  private chooseLocalRoot(entry: Opened) {
+  private async chooseLocalRoot(session: SyncSession, entry: Opened) {
     const owner = safeSegment(entry.view.peer, 'Benutzer')
     const wanted = safeSegment(entry.view.kind === 'note' ? stripNoteExtension(entry.view.name) : entry.view.name, 'Freigabe')
     const taken = new Set(Object.entries(this.persisted?.shares ?? {}).filter(([id]) => id !== entry.view.id).map(([, local]) => local.localRoot))
+    const scan = await this.host!.scan()
+    // A folder of that name with other files in it is the user's own; the share's files from an earlier installation are taken up again.
+    const free = async (dir: string) => !taken.has(dir) && (!scan.some((file) => file.path.startsWith(`${dir}/`)) || await this.holdsSharedFiles(session, entry, dir))
     let candidate = `${SHARED_INBOX_FOLDER}/${owner}/${wanted}`
-    for (let index = 2; taken.has(candidate); index += 1) candidate = `${SHARED_INBOX_FOLDER}/${owner}/${wanted} (${index})`
+    for (let index = 2; !await free(candidate); index += 1) candidate = `${SHARED_INBOX_FOLDER}/${owner}/${wanted} (${index})`
     return candidate
   }
 
@@ -655,6 +798,8 @@ export class UserShareManager {
   }
 
   private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {
+    // Everything that touches files or joins a note live asks here first: a share of another vault has nothing in this one.
+    if (entry.view.vault !== 'here') return null
     if (entry.view.role === 'recipient') {
       const local = this.persisted?.shares[entry.view.id]
       return local?.localRoot ? { dir: local.localRoot, family: null } : null
@@ -1281,6 +1426,8 @@ export class UserShareManager {
     const session = this.requireSession()
     const identity = this.identity
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
+    // The path is one of the vault that is open now, also when the user opens another one before the server answers.
+    const vaultId = this.vaultId
     const recipient = await this.api.lookupUser(session, options.username.trim())
     const shareKey = newShareKey()
     const keys = await deriveShareKeys(shareKey)
@@ -1296,6 +1443,7 @@ export class UserShareManager {
     })
     this.forgetRoots()
     shareKey.fill(0)
+    if (vaultId) await this.bindToVault(session.accountId, created.share.id, vaultId).catch(() => undefined)
     // Left over when this fails: the old entry stays in the list and can be removed there.
     if (options.replaces) await this.api.removeShare(session, options.replaces).catch(() => undefined)
     await this.refresh()
@@ -1304,9 +1452,12 @@ export class UserShareManager {
   }
 
   async respond(id: string, accept: boolean, block = false) {
+    const session = this.requireSession()
     if (!accept) this.selfInitiated.add(id)
+    // Accepted here means received here; noted first, so a refresh that comes in between already knows.
+    else if (this.vaultId) await this.bindToVault(session.accountId, id, this.vaultId)
     try {
-      await this.api.respondShare(this.requireSession(), id, { accept, block })
+      await this.api.respondShare(session, id, { accept, block })
     } catch (error) {
       // Nothing happened on the server: when the owner ends this share later, that is news again.
       this.selfInitiated.delete(id)
@@ -1357,6 +1508,7 @@ export class UserShareManager {
 
   /** First note file of an accepted share that was already downloaded, for opening a shared note from the sidebar. */
   firstNotePath(id: string): string | null {
+    if (this.opened.get(id)?.view.vault !== 'here') return null
     const local = this.persisted?.shares[id]
     if (!local?.localRoot) return null
     const rels = Object.values(local.files).map((base) => base.rel).filter((rel) => /\.(md|markdown|famd|fanote)$/iu.test(rel)).sort((a, b) => Number(/\.famd$/iu.test(a)) - Number(/\.famd$/iu.test(b)) || a.localeCompare(b))
@@ -1422,7 +1574,7 @@ export class UserShareManager {
 
   /** The shares of one vault path, for the share dialog. */
   sharesOf(path: string) {
-    return this.snapshot.shares.filter((share) => share.role === 'owner' && share.sourcePath === path)
+    return this.snapshot.shares.filter((share) => share.role === 'owner' && share.sourcePath === path && share.vault !== 'other')
   }
 
   private requireSession() {

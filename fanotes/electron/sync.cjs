@@ -426,9 +426,57 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
     return root
   }
 
+  // Which folder a vault id stood for, so a vault folder that was renamed or moved on the computer is recognised: the
+  // folder keeps its file number and creation time, a copy or another folder has its own.
+  const foldersPath = path.join(stateDirectory, 'vault-folders.json')
+  let folders = null
+  const folderMark = async (root) => {
+    const info = await fsp.stat(root, { bigint: true })
+    return info.ino > 0n && info.birthtimeNs > 0n ? `${info.ino}:${info.birthtimeNs}` : ''
+  }
+  const readFolders = async () => {
+    if (folders) return folders
+    try {
+      const parsed = JSON.parse(await fsp.readFile(foldersPath, 'utf8'))
+      folders = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+    } catch { folders = {} }
+    return folders
+  }
+  const rememberFolder = async (root) => {
+    const known = await readFolders()
+    const mark = await folderMark(root)
+    const id = vaultIdOf(root)
+    if (!mark || (known[id]?.mark === mark && known[id]?.path === path.resolve(root))) return
+    known[id] = { path: path.resolve(root), mark }
+    await atomicWriteBytes(foldersPath, Buffer.from(JSON.stringify(known), 'utf8'), 0)
+  }
+
   return {
     async vaultId() {
-      return vaultIdOf(await vaultRoot())
+      const root = await vaultRoot()
+      await rememberFolder(root).catch(() => undefined)
+      return vaultIdOf(root)
+    },
+    /** True when the open vault is the very folder that had the id `formerId`: renamed or moved, not a copy. */
+    async movedFrom(formerId, expectedVaultId) {
+      const root = await currentRoot(expectedVaultId)
+      const former = (await readFolders())[formerId]
+      if (!former || typeof former.path !== 'string' || !former.mark || former.mark !== await folderMark(root)) return false
+      // The old place must be empty, or lead to this same folder (another spelling of the path).
+      try { return await folderMark(former.path) === former.mark } catch (error) { return error?.code === 'ENOENT' }
+    },
+    /** True when a kept state other than `exceptId` has `name` as a key (shares are kept per vault: was this one in another vault?). */
+    async otherStateNames(name, exceptId) {
+      if (typeof name !== 'string' || !/^[\w-]{1,128}$/u.test(name)) return false
+      for (const file of await fsp.readdir(stateDirectory).catch(() => [])) {
+        const id = /^state-([a-f0-9]{64})\.json$/u.exec(file)?.[1]
+        if (!id || id === exceptId) continue
+        const target = statePath(id)
+        const info = await fsp.lstat(target).catch(() => null)
+        if (!info?.isFile() || info.size > MAX_STATE_BYTES) continue
+        if ((await fsp.readFile(target, 'utf8').catch(() => '')).includes(`"${name}":{`)) return true
+      }
+      return false
     },
     async scan(expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
@@ -592,6 +640,8 @@ const SYNC_CHANNELS = Object.freeze({
   remove: 'fanotes:sync-remove',
   unavailable: 'fanotes:sync-unavailable',
   stat: 'fanotes:sync-stat',
+  movedFrom: 'fanotes:sync-moved-from',
+  otherStateNames: 'fanotes:sync-other-state-names',
   readState: 'fanotes:sync-read-state',
   writeState: 'fanotes:sync-write-state',
   readSecrets: 'fanotes:sync-read-secrets',
@@ -606,6 +656,8 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId, expect) => host.remove(relativePath, expectedVaultId, expect))
   handle(SYNC_CHANNELS.unavailable, (_event, expectedVaultId) => host.unavailable(expectedVaultId))
   handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))
+  handle(SYNC_CHANNELS.movedFrom, (_event, formerId, expectedVaultId) => host.movedFrom(formerId, expectedVaultId))
+  handle(SYNC_CHANNELS.otherStateNames, (_event, name, exceptId) => host.otherStateNames(name, exceptId))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))
   handle(SYNC_CHANNELS.writeState, (_event, vaultId, json) => host.writeState(vaultId, json))
   handle(SYNC_CHANNELS.readSecrets, (_event, slot) => host.readSecrets(slot))
