@@ -23,7 +23,7 @@ export const answer = async (what: string, wish: Record<string, unknown>, signal
     return found.ok ? { ...found, rows: found.rows.slice(0, ROWS), left: Math.max(0, found.rows.length - ROWS) } : found
   }
   if (what === 'window') return describeWindow({ text: wish.text === true })
-  if (what === 'before-picture') return beforePicture()
+  if (what === 'before-picture') return beforePicture(wish.mark as number[][])
   if (what === 'after-picture') return afterPicture()
   throw new Error('Unknown question.')
 }

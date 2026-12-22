@@ -14,7 +14,7 @@ const { PassThrough } = require('node:stream')
 const test = require('node:test')
 const { promisify } = require('node:util')
 const { space } = require('../../scripts/lib/audit-fixture.cjs')
-const { IMAGE, PNG, WINDOW, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
+const { PLACES, PNG, WINDOW, imageOf, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { captureProfile, recordProfile } = require('../cpu-profile.cjs')
 const { createAccessHost } = require('./access-host.cjs')
 const { accessFolder } = require('./access-log.cjs')
@@ -670,13 +670,16 @@ test('the server is asked at most once a minute; a window that hangs is told as 
 test('a picture of the window: only on request, only of what may be seen, only of the moment that was looked at', { timeout: 30_000 }, async (context) => {
   const area = space(context)
   // What the window says, one after the other; the last answer stays.
-  let before = [{ words: '# Algebra' }]
+  let before = [{ words: '# Algebra', at: PLACES }]
   let after = [{ same: true }]
-  let image = async () => IMAGE
+  let mark
+  const drawn = async () => imageOf(mark)
+  let image = drawn
   let taken = 0
   const next = (list) => (list.length > 1 ? list.shift() : list[0])
   const app = await standIn(area, {
-    window: (what) => (what === 'before-picture' ? next(before) : what === 'after-picture' ? next(after) : WINDOW[what]),
+    markMs: 250,
+    window: (what, wish) => (what === 'before-picture' ? (mark = wish.mark, next(before)) : what === 'after-picture' ? next(after) : WINDOW[what]),
     journal: { clean: require('./redact.cjs').createRedactor({ secrets: () => [] }).value },
     mainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, capturePage: () => { taken += 1; return image() } } }),
   })
@@ -692,20 +695,36 @@ test('a picture of the window: only on request, only of what may be seen, only o
   before = [{}]
   assert.deepEqual(await why('--text'), ['refused', 0], 'no answer that is one')
   // Something in it that the other tools would blank: nobody can blank a picture.
-  before = [{ words: `${'Wort '.repeat(300_000)}\nPasswort: Sommer-2026-Haus` }]
+  before = [{ words: `${'Wort '.repeat(300_000)}\nPasswort: Sommer-2026-Haus`, at: PLACES }]
   assert.equal((await why('--text'))[0], 'refused')
   // It changes all the time, or once.
-  before = [{ words: 'Text' }]; after = [{ same: false }]; taken = 0
+  before = [{ words: 'Text', at: PLACES }]; after = [{ same: false }]; taken = 0
   assert.deepEqual(await why('--text'), ['refused', 4])
-  before = [{ words: 'Text' }, { why: 'other' }]; taken = 0
+  before = [{ words: 'Text', at: PLACES }, { why: 'other' }]; taken = 0
   assert.deepEqual(await why('--text'), ['refused', 1], 'a dialog came in between')
-  image = async () => { throw new Error('no') }; before = [{ words: 'Text' }]; after = [{ same: true }]
+  image = async () => { throw new Error('no') }; before = [{ words: 'Text', at: PLACES }]; after = [{ same: true }]
   assert.equal((await why('--text'))[0], 'timeout')
-  image = async () => ({ ...IMAGE, getSize: () => ({ width: 0, height: 0 }) })
+  image = async () => ({ ...imageOf(mark), getSize: () => ({ width: 0, height: 0 }) })
   assert.equal((await why('--text'))[0], 'failed')
-  image = async () => IMAGE; after = [{ same: false }, { same: true }]; taken = 0
+  // A picture without its mark is from before the look: another one is taken, and none is given when the mark never comes.
+  after = [{ same: true }]
+  const old = imageOf(mark)
+  const marks = () => app.asked.filter((question) => question.what === 'after-picture').length
+  for (const [name, made] of [['the one before', async () => old], ['a field that is another colour', async () => imageOf(mark.with(2, mark[2].map((part) => (part + 60) % 256)))], ['half as large', async () => ({ ...imageOf(mark), getSize: () => ({ width: 2, height: 1 }) })]]) {
+    image = made; taken = 0
+    const ended = marks()
+    const { error } = await say('--text')
+    assert.deepEqual([error.code, error.message, taken >= 2 && taken <= 4, listKept(area.profile).length, marks() - ended], ['refused', 'The window is still drawing.', true, 0, 1], name)
+  }
+  before = [{ words: 'Text' }]
+  assert.equal((await say('--text')).error.message, 'The window is still drawing.', 'a window that does not say where')
+  before = [{ words: 'Text', at: PLACES }]
+  const seen = new Set()
+  image = async () => { seen.add(JSON.stringify(mark)); return taken === 1 ? old : taken === 2 ? imageOf(mark.map((colour) => colour.map((part) => part + 9))) : drawn() }
+  after = [{ same: false }, { same: true }]; taken = 0
   const { ok, data } = await say('--text')
-  assert.deepEqual([ok, taken, data.width, data.height, data.bytes], [true, 2, 1, 1, PNG.length])
+  assert.deepEqual([ok, taken, data.width, data.height, data.bytes], [true, 3, 4, 1, PNG.length])
+  assert.equal(seen.size, 2, 'every turn has its own mark')
   assert.deepEqual(listKept(area.profile).map(({ id, kind, names }) => [id, kind, names]), [[data.file, 'picture', true]])
   assert.deepEqual(fs.readFileSync(path.join(keptFolder(area.profile), `${data.file}.png`)), PNG)
   // One line for one call: the app has written it.
@@ -713,7 +732,7 @@ test('a picture of the window: only on request, only of what may be seen, only o
   // Also when nothing comes of it after the app has answered.
   const failing = { failed: () => { throw new Error('full') }, 'audit-off': (file) => { closeMark(area.profile); return writeKept(area.profile, file) } }
   for (const [code, files] of Object.entries(failing)) {
-    before = [{ words: 'Text' }]; after = [{ same: true }]
+    before = [{ words: 'Text', at: PLACES }]; after = [{ same: true }]
     const [byApp, byTool] = [app.calls.length, lines(area).length]
     const { json } = await cli(area, ['window-snapshot', '--mode=picture', '--text', '--json'], { files })
     assert.deepEqual([json.error.code, app.calls.length - byApp, lines(area).length - byTool, listKept(area.profile).length], [code, 1, 0, 1], code)
@@ -727,6 +746,18 @@ test('a picture of the window: only on request, only of what may be seen, only o
   assert.deepEqual(tree.parts.map((part) => part.role), ['main', 'button', 'treeitem', 'other', 'note-text', 'textbox', 'other'])
   assert.deepEqual([tree.parts[3].withheld, tree.parts[4].characters, tree.parts[5].secret, tree.parts[5].filled], [true, 900, true, undefined])
   assert.deepEqual(app.calls.at(-1).args.mode, 'tree')
+})
+
+test('the access ends while the window still draws: the mark goes, and the call too', { timeout: 20_000 }, async (context) => {
+  const area = space(context)
+  const app = await standIn(area, { mainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, capturePage: async () => imageOf([[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]) } }) })
+  context.after(app.close)
+  const asked = ask(area, 'window_snapshot', { mode: 'picture', text: true }).then(() => 'answered', () => 'ended')
+  await until(() => app.asked.some((question) => question.what === 'before-picture'), 'the window is asked')
+  await sleep(150)
+  app.close()
+  assert.equal(await asked, 'ended')
+  await until(() => app.asked.at(-1).what === 'after-picture', 'the mark is taken away', 3000)
 })
 
 test('pictures and pages go with the access, however it ends; snapshots and reports stay', { timeout: 30_000 }, async (context) => {

@@ -66,4 +66,23 @@ function windowPicture(image) {
   return null
 }
 
-module.exports = { MAX_CAPTURE_BYTES, MAX_CAPTURE_EDGE, PICTURE_BYTES, encodeWindowCapture, windowPicture }
+/** Colour profiles move a colour by 1; a made-up one that turns all colours by 10. */
+const MARK_NEAR = 12
+/**
+ * Whether a picture shows the mark that was drawn for it (src/lib/audit/windowView.ts). `colours`: `[red, green, blue]` of
+ * each field; `places`: its middle, as parts of the width and the height. Looked at in the size the window was drawn in.
+ */
+function showsMark(image, colours, places) {
+  const scaleFactor = Math.max(1, ...image.getScaleFactors())
+  const { width, height } = image.getSize(scaleFactor)
+  const pixels = image.toBitmap({ scaleFactor })
+  if (pixels.length !== width * height * 4 || !Array.isArray(places) || places.length !== colours.length) return false
+  return colours.every(([red, green, blue], index) => {
+    const [x, y] = [Math.floor(places[index][0] * width), Math.floor(places[index][1] * height)]
+    if (!(x >= 0 && x < width && y >= 0 && y < height)) return false
+    const at = (y * width + x) * 4
+    return [blue, green, red].every((value, part) => Math.abs(pixels[at + part] - value) <= MARK_NEAR)
+  })
+}
+
+module.exports = { MAX_CAPTURE_BYTES, MAX_CAPTURE_EDGE, PICTURE_BYTES, encodeWindowCapture, showsMark, windowPicture }

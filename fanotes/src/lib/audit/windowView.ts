@@ -1,6 +1,6 @@
 // What stands in the main window, for `window_snapshot` of the audit access (electron/audit/live-tools.cjs): a list of its
 // parts, and whether a picture of it may be taken. Loaded with the first question. It only looks: nothing here changes
-// the window, also not to hide something.
+// the window, also not to hide something. One exception, for a moment: a small mark in the access bar (`drawMark`).
 //
 // What may be seen is a list, not what may not. Settings, sign-in, shares, every dialog, menu or page that is not in it,
 // and whatever comes later, is closed: a picture is refused while it is open, and the list gives only the app's own words.
@@ -142,7 +142,7 @@ export const describeWindow = async ({ text }: { text: boolean }) => {
 
 const FRAME_MS = 1000
 /** Longer than a picture takes; then nobody asks any more. */
-const WATCH_MS = 10_000
+const WATCH_MS = 15_000
 const HAPPENS = ['input', 'change', 'keydown', 'pointerdown', 'wheel', 'scroll', 'resize', 'focusin']
 /** Says once whether the window is still as it was, and stops looking. */
 let isSame: (() => boolean) | null = null
@@ -154,28 +154,67 @@ const watch = () => {
   observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
   for (const name of HAPPENS) window.addEventListener(name, changed, { capture: true, passive: true })
   const end = () => { clearTimeout(timer); observer.disconnect(); for (const name of HAPPENS) window.removeEventListener(name, changed, { capture: true }) }
-  const timer = setTimeout(() => { changed(); end() }, WATCH_MS)
+  const timer = setTimeout(() => { endPicture() }, WATCH_MS)
   return () => { if (observer.takeRecords().length) changed(); end(); return same && !document.hidden }
 }
-/** What is taken away now can still stand in the picture that was painted last. False when the window does not paint. */
+/** False when the window does not paint. That these are over does not say that they are on the screen: the mark does. */
 const twoFrames = () => new Promise<boolean>((resolve) => {
   const timer = setTimeout(() => resolve(false), FRAME_MS)
   requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(true) }))
 })
 
+/** The side of one field of the mark: also at half the size its middle is one colour. */
+const FIELD = 8
+/** `[red, green, blue]`, new for every picture. */
+type Colour = readonly number[]
+let mark: HTMLElement | null = null
 /**
- * Before a picture: `{ why }` when there may be none, or `{ words }`, all that can be read in the window, for the main
- * process to look for secrets in. From here on every change counts, until `afterPicture`.
+ * On a slow page the last picture can still show what was closed long ago. So a row of small fields in colours the main
+ * process has just made up is drawn with what was looked at: a picture that shows them shows nothing older. It stands at
+ * the edge of the access bar, which is above everything and goes with the access, and moves nothing. Gives the middle of
+ * each field as a part of the width and the height, or null without the bar.
  */
-export const beforePicture = async (): Promise<{ why: Why | 'hidden' } | { words: string }> => {
-  isSame?.()
-  isSame = watch()
-  const why = document.hidden ? 'hidden' : walk()
-  const painted = !why && await twoFrames()
-  if (painted) return { words: [document.body.innerText, ...[...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')].map((field) => field.value || field.placeholder)].join('\n') }
-  isSame?.()
-  isSame = null
-  return { why: why ?? 'hidden' }
+const drawMark = (colours: readonly Colour[]) => {
+  const bar = document.getElementById('audit-bar-root')
+  if (!bar) return null
+  const { top, height } = bar.getBoundingClientRect()
+  const [first, ...others] = colours.map((colour) => `rgb(${colour.map(Number).join(' ')})`)
+  mark = document.createElement('div')
+  mark.setAttribute('aria-hidden', 'true')
+  Object.assign(mark.style, {
+    all: 'initial', position: 'fixed', left: `${FIELD}px`, top: `${Math.round(top + (height - FIELD) / 2)}px`, width: `${FIELD}px`, height: `${FIELD}px`, pointerEvents: 'none', forcedColorAdjust: 'none',
+    background: first, boxShadow: others.map((colour, index) => `${(index + 1) * FIELD}px 0 ${colour}`).join(', '),
+  })
+  bar.append(mark)
+  const box = mark.getBoundingClientRect()
+  return colours.map((_colour, index) => [(box.x + (index + 0.5) * FIELD) / innerWidth, (box.y + FIELD / 2) / innerHeight])
 }
-/** After it: whether the picture shows exactly what `beforePicture` has looked at. */
-export const afterPicture = () => { const same = isSame?.() === true; isSame = null; return { same } }
+const endPicture = () => {
+  const same = isSame?.() === true
+  isSame = null
+  // Also what has grown by a style alone.
+  const why = same && walk()
+  mark?.remove()
+  mark = null
+  return same && !why
+}
+
+/**
+ * Before a picture: `{ why }` when there may be none, or `{ words, at }`: all that can be read in the window, for the main
+ * process to look for secrets in, and where the mark is. From here on every change counts, until `afterPicture`.
+ */
+export const beforePicture = async (colours: readonly Colour[]): Promise<{ why: Why | 'hidden' | 'drawing' } | { words: string; at: number[][] }> => {
+  endPicture()
+  const why = document.hidden ? 'hidden' : walk()
+  if (why) return { why }
+  // All in one go: nothing can happen between the look, the mark and the watch.
+  const at = drawMark(colours)
+  if (!at) return { why: 'drawing' }
+  isSame = watch()
+  const own = isSame
+  if (await twoFrames()) return { words: [document.body.innerText, ...[...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')].map((field) => field.value || field.placeholder)].join('\n'), at }
+  if (own === isSame) endPicture()
+  return { why: 'hidden' }
+}
+/** After it: whether the picture shows exactly what `beforePicture` has looked at. Asked in any case: it takes the mark away. */
+export const afterPicture = () => ({ same: endPicture() })

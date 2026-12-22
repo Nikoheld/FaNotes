@@ -187,6 +187,46 @@ try {
   await again('and one with the pen, and the laser')
   await page.evaluate(() => { for (const layer of document.querySelectorAll('body > .lw-laser-layer, body > .lw-laser-dot')) layer.remove() })
 
+  // Closed in the moment of the look, on a page that takes long to draw: what `capturePage` gives first still shows it. The
+  // layers are glass on glass, a few hundred milliseconds of work without a graphics card.
+  const held = async (work) => { await page.evaluate(() => { window.slowest = 0; window.asking = true; void (async () => { while (window.asking) { const from = performance.now(); await window.fanotes.audit.access.state(); window.slowest = Math.max(window.slowest, performance.now() - from) } })() }); const done = await work(); return [done, await page.evaluate(() => { window.asking = false; return Math.round(window.slowest) })] }
+  const rounds = []
+  for (let turn = 0; turn < 5; turn += 1) {
+    await page.evaluate(() => {
+      const layer = Object.assign(document.createElement('div'), { id: 'probe', textContent: 'Probewort' })
+      layer.setAttribute('role', 'dialog')
+      layer.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#f00'
+      document.body.append(layer)
+      const end = window.fanotes.audit.requests.onAsk(({ what }) => {
+        if (what !== 'before-picture') return
+        end()
+        layer.remove()
+        const load = Object.assign(document.createElement('div'), { id: 'load' })
+        load.innerHTML = Array.from({ length: 16 }, (_, index) => `<b style="position:absolute;left:${(index * 37) % 800}px;top:${(index * 53) % 500}px;width:300px;height:200px;filter:blur(${6 + index % 9}px);backdrop-filter:blur(9px);background:rgba(20,${index * 9},200,.2);mix-blend-mode:multiply"></b>`).join('')
+        document.querySelector('.editor-split').append(load)
+      })
+    })
+    await sleep(300)
+    // Without this the check would pass also when the layer lies behind the app.
+    const front = await page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.id === 'probe')
+    const [asked, slow] = await held(() => say('window-snapshot', '--mode', 'picture', '--text', '--json'))
+    const red = asked.ok ? await page.evaluate(async (base64) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))]))
+      const pen = new OffscreenCanvas(image.width, image.height).getContext('2d')
+      pen.drawImage(image, 0, 0)
+      const { data } = pen.getImageData(0, 0, image.width, image.height)
+      let count = 0
+      for (let at = 0; at < data.length; at += 4) if (data[at] > 200 && data[at + 1] < 60 && data[at + 2] < 60) count += 1
+      return count / (data.length / 4)
+    }, fs.readFileSync(path.join(kept, `${asked.data.file}.png`)).toString('base64')) : 0
+    rounds.push({ front, got: asked.ok ? 'a picture' : asked.error?.message, red: Math.round(red * 100), ms: Math.round(asked.ms), slow })
+    await page.evaluate(() => document.querySelector('#load')?.remove())
+    await sleep(300)
+  }
+  // On a machine that is slower than that there is none, and it says so.
+  ok('what was closed just before is in no picture, also on a slow page', rounds.every(({ front, got, red }) => front && red < 5 && (got === 'a picture' || /still drawing/u.test(got ?? ''))), JSON.stringify(rounds))
+  ok('and the mark is gone from the access bar', await page.evaluate(() => document.querySelector('#audit-bar-root').childElementCount) === 1)
+
   // One click in the middle of a recording.
   const cut = say('performance-trace', '--seconds', '60', '--json')
   const waits = say('log-follow', '--wait', '20', '--level', 'error', '--json')

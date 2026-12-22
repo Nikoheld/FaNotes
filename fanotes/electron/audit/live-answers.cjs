@@ -6,11 +6,12 @@
 //
 // Nothing here runs or is loaded before the access begins, and `close` ends what still runs.
 
+const { randomBytes } = require('node:crypto')
 const path = require('node:path')
 const { fileURLToPath } = require('node:url')
 const { AuditError } = require('./core.cjs')
 const { recordProfile } = require('../cpu-profile.cjs')
-const { windowPicture } = require('../window-capture.cjs')
+const { showsMark, windowPicture } = require('../window-capture.cjs')
 const { hasSecret } = require('./redact.cjs')
 
 const WINDOW_BYTES = 8 * 1024 * 1024
@@ -23,12 +24,17 @@ const HOTTEST = 25
 const LOOK_MS = 5000
 /** A window that changes all the time gets no picture. */
 const TURNS = 4
+/** How long a window may take to draw what it says it shows, and the pause between two looks. */
+const MARK_MS = 5000
+const MARK_PAUSE_MS = 100
+/** Four fields: neither the page nor an earlier mark has these colours there by chance. */
+const newMark = () => { const bytes = randomBytes(12); return [0, 3, 6, 9].map((from) => [0, 1, 2].map((part) => 40 + (bytes[from + part] % 176))) }
 /** Why there is no picture now. */
 const NO_PICTURE = {
   other: 'Something is open that a picture does not show: settings, a dialog, a menu, or a page that is not a note.',
   frame: 'A part of the window shows a page of its own, and nobody can look into it before the picture.',
   secret: 'A password field is open.', people: 'The window shows who a note is shared with.', words: 'Something in the window looks like a password, a key or a share link.',
-  hidden: 'The window is hidden, minimized or covered.', changed: 'The window changes all the time.',
+  hidden: 'The window is hidden, minimized or covered.', changed: 'The window changes all the time.', drawing: 'The window is still drawing.',
 }
 
 /** The functions that took the most time by themselves. A file of the app is said by its name, anything else not at all. */
@@ -101,23 +107,47 @@ function createLiveAnswers(options) {
     try { options.ask(window.webContents, { id, what, wish }) } catch { done(null) }
   })
 
-  const refused = (why) => new AuditError('refused', NO_PICTURE[why] ?? NO_PICTURE.other, 'mode tree says what is open. Only the owner can close it.')
+  const refused = (why) => new AuditError('refused', NO_PICTURE[why] ?? NO_PICTURE.other, why === 'drawing' ? 'Try again in a moment.' : 'mode tree says what is open. Only the owner can close it.')
   const silent = () => new AuditError('timeout', 'The window did not answer.', 'live_state says whether it hangs.')
-  /**
-   * A picture of the main window, only of the page itself: nothing else of the screen can be in it. The window says
-   * before it whether it may be, and after it whether anything has changed since; then the picture is thrown away.
-   */
-  const pictureOf = async (signal) => {
-    for (let turn = 0; turn < TURNS; turn += 1) {
-      const before = await askWindow('before-picture', {}, LOOK_MS, signal)
-      if (!before) throw signal.aborted ? new AuditError('stopped') : silent()
-      if (typeof before.words !== 'string') throw refused(before.why)
+  /** The first picture that shows the mark. What `capturePage` gives can be older than what the window has just said. */
+  const markedPicture = async (colours, places, signal) => {
+    for (const until = performance.now() + (options.markMs ?? MARK_MS); ;) {
+      const began = performance.now()
       let limit
       const image = await Promise.race([options.window().webContents.capturePage(), new Promise((resolve) => { limit = setTimeout(resolve, LOOK_MS, null) })]).catch(() => null)
       clearTimeout(limit)
-      const after = await askWindow('after-picture', {}, LOOK_MS, signal)
       if (signal.aborted) throw new AuditError('stopped')
-      if (!after || !image) throw silent()
+      if (!image) throw silent()
+      if (!image.getSize().width) throw new AuditError('failed', 'The picture could not be taken.')
+      if (showsMark(image, colours, places)) return image
+      if (performance.now() >= until) throw refused('drawing')
+      // As long as it took, so that the app is free in between.
+      await new Promise((resolve) => { setTimeout(resolve, Math.min(1000, Math.max(MARK_PAUSE_MS, performance.now() - began))) })
+      if (signal.aborted) throw new AuditError('stopped')
+    }
+  }
+  /**
+   * A picture of the main window, only of the page itself: nothing else of the screen can be in it. The window says
+   * before it whether it may be, and after it whether anything has changed since; then the picture is thrown away. The mark
+   * in it says that it is not from before.
+   */
+  const pictureOf = async (signal) => {
+    for (let turn = 0; turn < TURNS; turn += 1) {
+      const colours = newMark()
+      const before = await askWindow('before-picture', { mark: colours }, LOOK_MS, signal)
+      if (before && typeof before.words !== 'string') throw refused(before.why)
+      let image
+      let after
+      try {
+        if (!before) throw signal.aborted ? new AuditError('stopped') : silent()
+        image = await markedPicture(colours, before.at, signal)
+      } finally {
+        // Without `signal`: the mark goes also when the access has ended, and then nobody waits for it.
+        const gone = askWindow('after-picture', {}, LOOK_MS)
+        if (image) after = await gone
+      }
+      if (signal.aborted) throw new AuditError('stopped')
+      if (!after) throw silent()
       if (after.same !== true) continue
       if (hasSecret(clean, before.words)) throw refused('words')
       const made = windowPicture(image)
