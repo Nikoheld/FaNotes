@@ -42,7 +42,7 @@ fs.writeFileSync(path.join(folder, 'Tagebuch.famd'), serializeFamd('# Tagebuch\n
   textFields: [],
 }))
 
-const journalDir = path.join(profile.userData, 'logs', 'journal')
+const journalDir = path.join(profile.userData, '.audit', 'journal')
 const names = () => { try { return fs.readdirSync(journalDir).sort() } catch { return [] } }
 const raw = () => names().map((name) => fs.readFileSync(path.join(journalDir, name), 'utf8')).join('')
 const lines = () => names().filter((name) => !name.startsWith('metrics')).flatMap((name) => fs.readFileSync(path.join(journalDir, name), 'utf8').split('\n').flatMap((line) => { try { return line ? [JSON.parse(line)] : [] } catch { return [] } }))
@@ -147,7 +147,7 @@ try {
   const again = await openCard(page)
   await again.locator('button', { hasText: 'Löschen' }).click()
   await until(async () => /Protokoll gelöscht/u.test(await again.innerText()), 'deleted')
-  ok('"Löschen" leaves no file and no key', names().length === 0 && !fs.existsSync(path.join(profile.userData, 'audit', 'key')), names().join())
+  ok('"Löschen" leaves no file and no key', names().length === 0 && !fs.existsSync(path.join(profile.userData, '.audit', 'key')), names().join())
   ok('the card says so', /Noch leer/u.test(await again.innerText()))
   await sleep(3000)
   ok('and nothing comes back while it is off', names().length === 0)

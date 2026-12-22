@@ -7,7 +7,7 @@ const test = require('node:test')
 const { SETTINGS_SCHEMA } = require('../settings-sanitize.cjs')
 const { createPseudonyms } = require('./pseudonyms.cjs')
 const { createRedactor, isSecretKey } = require('./redact.cjs')
-const { SETTINGS_CLASSES, describeSetting, describeSettings, secretsOf } = require('./settings-classes.cjs')
+const { SETTINGS_CLASSES, describeSetting, describeSettings, journalValue, secretsOf } = require('./settings-classes.cjs')
 
 const redactor = createRedactor({ pseudonyms: createPseudonyms(Buffer.alloc(32, 1)) })
 
@@ -30,10 +30,21 @@ test('what the app encrypts, and what sounds like a secret, is one', () => {
   for (const key of Object.keys(SETTINGS_CLASSES).filter(isSecretKey)) assert.notEqual(SETTINGS_CLASSES[key], 'plain', key)
 })
 
-// Free text in a plain setting could hold anything: only these, all written by the program or a font or date pattern.
+// Free text in a plain setting could hold anything: only these, chosen from a list or written by the program. The journal
+// does not take even their values (journalValue).
 test('a plain setting is a switch, a number or a fixed word', () => {
   const free = Object.keys(SETTINGS_CLASSES).filter((key) => SETTINGS_CLASSES[key] === 'plain' && SETTINGS_SCHEMA[key].type === 'string')
-  assert.deepEqual(free.sort(), ['aiCliProviders', 'aiProviderOrder', 'channelAutoStableDoneAt', 'dateFormat', 'editorFont', 'experimentalHandwritingToTextSeenVersion', 'uiFont', 'whatsNewSeenVersion'])
+  assert.deepEqual(free.sort(), ['aiCliProviders', 'aiProviderOrder', 'channelAutoStableDoneAt', 'editorFont', 'experimentalHandwritingToTextSeenVersion', 'uiFont', 'whatsNewSeenVersion'])
+})
+
+test('the journal takes no value a person could have typed', () => {
+  for (const [key, rule] of Object.entries(SETTINGS_SCHEMA)) {
+    assert.equal(journalValue(key, 'Lena'), undefined, key)
+    if (SETTINGS_CLASSES[key] !== 'plain') for (const value of [true, 1, '#112233', rule.values?.[0]]) assert.equal(journalValue(key, value), undefined, key)
+  }
+  assert.equal(journalValue('constructor', true), undefined)
+  assert.equal(SETTINGS_CLASSES.dateFormat, 'name')
+  assert.equal(SETTINGS_CLASSES.profileOwnerId, 'secret')
 })
 
 test('values: secrets never, names on request, share links only as a summary', () => {
@@ -52,5 +63,8 @@ test('values: secrets never, names on request, share links only as a summary', (
   assert.ok(!/Geheimplan/u.test(JSON.stringify(hidden)))
   assert.equal(describeSetting('constructor', 1, { redactor }), null)
   assert.deepEqual(describeSetting('shareRecent', '{', { redactor }).summary, { unreadable: true })
-  assert.deepEqual(secretsOf(settings), ['x-very-secret', 'OwnerKey77OwnerKey77', 'k=GeheimKey99'])
+  assert.deepEqual(secretsOf(settings), ['x-very-secret', 'OwnerKey77OwnerKey77', 'GeheimKey99'])
+  assert.equal(secretsOf({ ...settings }), secretsOf(settings), 'the same list while nothing changed')
+  settings.openAiApiKey = 'another-secret'
+  assert.equal(secretsOf(settings)[0], 'another-secret', 'also when the object itself was changed')
 })

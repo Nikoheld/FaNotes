@@ -13,11 +13,11 @@ const KEY = `sk-${'proj-Ab3De6Gh9Jk2Mn5Pq8'}`
 const NOTE = 'Ordner von Lena/Geheimplan Zürich.fanote'
 const BAD = ['Lena', 'Geheimplan', 'Zürich', 'Ordner von', 'Frage', 'Antwort', 'lena', KEY, 'Sommer2026', 'OwnerKey77', 'share/']
 
-const setup = (context, settings = {}) => {
+const setup = (context, settings = {}, options = {}) => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-audit-'))
   context.after(() => fs.rmSync(profile, { recursive: true, force: true }))
   let end
-  const host = createAuditHost({ userData: () => profile, appRoots: [__dirname], version: '1.0.0', getSettings: () => settings, gauges: () => memoryFigures([{ type: 'Browser', memory: { workingSetSize: 204800 } }]), onExit: (quit) => { end = quit } })
+  const host = createAuditHost({ userData: () => profile, appRoots: [__dirname], version: '1.0.0', getSettings: () => settings, gauges: () => memoryFigures([{ type: 'Browser', memory: { workingSetSize: 204800 } }]), onExit: (quit) => { end = quit }, ...options })
   const read = () => {
     end()
     const folder = journalFolder(profile)
@@ -135,7 +135,8 @@ test('the settings page: switch, delete, folder', async (context) => {
   assert.ok(!fs.readFileSync(path.join(journalFolder(profile), fs.readdirSync(journalFolder(profile))[0]), 'utf8').includes('exception'))
   const cleared = await host.control('clear')
   assert.deepEqual([cleared.bytes, cleared.files, cleared.since], [0, 0, null])
-  assert.deepEqual(fs.readdirSync(path.join(profile, 'audit')), ['journal.json'], 'only the choice is left')
+  assert.deepEqual(fs.readdirSync(path.join(profile, '.audit')), [])
+  assert.ok(fs.existsSync(path.join(profile, 'journal-choice.json')), 'only the choice is left')
   let opened = ''
   await host.control('folder', async (folder) => { opened = folder; return '' })
   assert.equal(opened, journalFolder(profile))
@@ -160,4 +161,75 @@ test('a journal that cannot start or a hostile argument never reaches the app', 
 test('every channel in the table exists', () => {
   const main = `${fs.readFileSync(path.join(__dirname, '../main.cjs'), 'utf8')}${fs.readFileSync(path.join(__dirname, '../sync.cjs'), 'utf8')}`
   assert.deepEqual(Object.keys(EVENTS).filter((name) => !main.includes(`'fanotes:${name}'`)), [])
+})
+
+test('a setting somebody typed is only "changed", even letter by letter', (context) => {
+  const { host, read } = setup(context)
+  host.open()
+  let typed = ''
+  for (const letter of 'Klasse Lena') { host.settingsChanged({ dateFormat: typed }, { dateFormat: typed + letter }); typed += letter }
+  const texts = ['uiFont', 'editorFont', 'aiProviderOrder', 'aiCliProviders', 'whatsNewSeenVersion', 'channelAutoStableDoneAt', 'profileOwnerId', 'customCss', 'defaultFolder']
+  for (const key of texts) host.settingsChanged({}, { [key]: 'Lena' })
+  // Only a value the schema knows: the settings may come from a damaged file.
+  host.settingsChanged({}, { theme: 'Lena', accent: 'Lena', compactMode: 'Lena', editorFontSize: 'Lena' })
+  host.settingsChanged({}, { theme: 'dark', accent: '#112233', compactMode: true, editorFontSize: 17 })
+  host.ipcDone('fanotes:ai-ask', [{ provider: 'Lena' }], 0, 'x')
+  const { lines } = read()
+  const values = lines.filter((line) => line.a === 'settings').map((line) => line.d)
+  assert.equal(values.length, 11 + texts.length + 8)
+  assert.deepEqual(values.filter((item) => 'value' in item), [{ key: 'theme', value: 'dark' }, { key: 'accent', value: '#112233' }, { key: 'compactMode', value: true }, { key: 'editorFontSize', value: 17 }])
+})
+
+test('a freeze is written once it is sure that the computer did not sleep', async (context) => {
+  const switched = []
+  const { host, read } = setup(context, {}, { freezeWaitMs: 40, onSwitch: (on) => switched.push(on) })
+  host.open()
+  host.frozen(900, 'write')
+  host.frozen(700, 'read')
+  host.notFrozen([{ ms: 700, op: 'read' }])
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  host.frozen(1200, 'sync')
+  await host.control('off')
+  await host.control('on')
+  host.frozen(1300, 'tree')
+  const { lines, figures } = read()
+  const freezes = lines.filter((line) => line.e === 'freeze')
+  assert.deepEqual(freezes.map((line) => [line.ms, line.d.during]), [[900, 'write'], [1200, 'sync'], [1300, 'tree']])
+  assert.ok(lines[1].t >= freezes[0].t)
+  assert.deepEqual(switched, [true, false, true])
+  assert.equal(figures.reduce((sum, line) => sum + (line.m?.['main.freeze']?.[0] ?? 0), 0), 3)
+})
+
+test('freezes are measured for the journal without anything to send', (context) => {
+  const { createDiagnosticsService } = require('../diagnostics.cjs')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-lag-'))
+  context.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  let delay = 0
+  let running = 0
+  const clock = { mono: 0, wall: 1e12 }
+  const seen = []
+  const settings = { diagnosticsEnabled: false, diagnosticsPerf: false, diagnosticsSettingsVersion: 1 }
+  const service = createDiagnosticsService({
+    dir, testRun: true, appRoots: [], appInfo: () => ({}), getSettings: () => settings, isVisible: () => true, isOnline: () => false, isIdle: () => false,
+    lagClocks: { mono: () => clock.mono, wall: () => clock.wall },
+    lagHistogram: () => { running += 1; return { get max() { return delay * 1e6 }, count: 1, percentile: () => 0, reset() { delay = 0 }, disable() { running -= 1 } } },
+    onFreeze: (ms, op) => seen.push([ms, op]), onNoFreeze: (events) => seen.push(['slept', events.length]),
+  })
+  const freeze = () => { clock.mono += 1000; clock.wall += 1000; delay = 900; service.enter('fanotes:read-file') }
+  service.applySettings(settings)
+  assert.equal(running, 0)
+  service.watchFreezes(true)
+  service.applySettings(settings)
+  assert.equal(running, 1)
+  freeze()
+  service.resume()
+  assert.deepEqual(seen.map((item) => item[0]), [900, 'slept'])
+  service.flush()
+  assert.deepEqual(fs.readdirSync(dir), [], 'nothing is collected for sending')
+  service.applySettings({ ...settings, diagnosticsEnabled: true })
+  freeze()
+  service.flush()
+  assert.ok(!fs.readdirSync(dir).some((name) => fs.readFileSync(path.join(dir, name), 'utf8').includes('"under-1s":1')), 'nor with only the performance switch off')
+  service.watchFreezes(false)
+  assert.equal(running, 0)
 })

@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict')
 const test = require('node:test')
+const { createHash } = require('node:crypto')
 const { createRedactor, isSecretKey } = require('./redact.cjs')
 const { createPseudonyms } = require('./pseudonyms.cjs')
 
@@ -170,6 +171,7 @@ test('hostile input does not hang the patterns', () => {
     redactor.text(bad)
     redactor.log(bad)
   }
+  redactor.error({ name: 'Error', message: 'x', stack: `at ${' '.repeat(1_000_000)}` })
   assert.ok(performance.now() - started < 5000, `${Math.round(performance.now() - started)} ms`)
 })
 
@@ -182,4 +184,39 @@ test('a very long text is cut without leaving half a secret', () => {
       assert.ok(out.length <= 1_000_000 && !/Schr|Kiste|4711/u.test(out), out.slice(-60))
     }
   }
+})
+
+const shareSecrets = (count) => Array.from({ length: count * 2 }, (_, index) => createHash('sha256').update(`share ${index}`).digest('base64url'))
+
+test('hundreds of shares: every spelling of every key is found, in any case and side by side', () => {
+  const held = shareSecrets(200)
+  const live = createRedactor({ secrets: () => held, pseudonyms })
+  for (const secret of [held[0], held[199], held[399]]) {
+    const bytes = Buffer.from(secret)
+    const spellings = [secret, `#k=${secret}`, secret.toUpperCase(), secret.toLowerCase(), hex(secret), hex(secret).toUpperCase(), ...['', 'a', 'ab'].flatMap((before) => [Buffer.concat([Buffer.from(before), bytes, Buffer.from('zz')]).toString('base64'), Buffer.concat([Buffer.from(before), bytes]).toString('base64url')])]
+    for (const spelling of spellings) {
+      const out = live.text(`Datei ${spelling} hier`)
+      assert.ok(out.startsWith('Datei ') && out.endsWith(' hier') && out.includes('[secret]') && !out.includes(spelling.slice(4, 24)), out)
+    }
+  }
+  assert.equal(live.text(`${held[1]}${held[2]} ${held[3].slice(0, 20)}${held[4]}`).includes(held[4].slice(5, 20)), false)
+  const overlapping = createRedactor({ secrets: () => ['abcdefgh', 'efghijkl', 'cdef'] })
+  assert.equal(overlapping.text('1 abcdefghijkl 2'), '1 [secret] 2')
+  const letters = createRedactor({ secrets: () => ['ΟΔΟΣ ΑΘΗΝΑΣ', 'İstanbul-Straße', 'Kiste 47'] })
+  for (const text of ['İİ οδος αθηνας', 'ΟΔΟΣ ΑΘΗΝΑΣ1', 'x İstanbul-Straße', 'KISTE 47']) assert.ok(letters.text(text).includes('[secret]'), text)
+  assert.equal(letters.text('İİ KISTE 47 ende'), 'İİ [secret] ende', 'letters that grow in lower case shift nothing')
+})
+
+test('200 shares cost no pause: the first text, a later one, and the one after a new share', () => {
+  let held = shareSecrets(200)
+  const live = createRedactor({ secrets: () => held, pseudonyms })
+  createRedactor({ secrets: () => shareSecrets(20), pseudonyms }).text('warm up')
+  // CPU time, so that a busy machine does not fail this.
+  const cpu = (run) => { const from = process.cpuUsage(); run(); const used = process.cpuUsage(from); return (used.user + used.system) / 1000 }
+  const first = cpu(() => live.text('write-file'))
+  const later = cpu(() => { for (let index = 0; index < 200; index += 1) live.text('„{p1}“ wurde nicht hochgeladen: {c1}') }) / 200
+  held = [...held, 'ein ganz neuer Schlüssel']
+  const changed = cpu(() => live.text('write-file'))
+  assert.ok(!live.text('ein ganz neuer Schlüssel').includes('neuer'))
+  assert.ok(first < 60 && later < 1 && changed < 20, `first ${first} ms, later ${later} ms, after a new share ${changed} ms`)
 })

@@ -472,9 +472,12 @@ const createDiagnosticsService = (options) => {
   }
   const saveState = () => writeJson(statePath, state)
   // Main-process event-loop delay (a blocked main process freezes the window too), without sleep: see main-lag.cjs.
-  // Only runs while the performance switch is on.
+  // Runs while the performance switch or the journal on this device (audit/host.cjs) wants it. Only with the switch does
+  // anything reach the queue that is sent.
   let lag = null
-  const lagMonitor = (on) => {
+  let journalWantsLag = false
+  const lagMonitor = () => {
+    const on = policy.perf || journalWantsLag
     if (on && !lag) {
       lag = createLagMonitor({
         histogram: options.lagHistogram ?? (() => { const histogram = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 100 }); histogram.enable(); return histogram }),
@@ -482,13 +485,16 @@ const createDiagnosticsService = (options) => {
         ...options.lagClocks,
         onLag: ({ ms, op }) => {
           options.onFreeze?.(ms, op)
+          if (!policy.perf) return
           const data = loadQueue()
           data.lag = mergeLag(data.lag, { maxMs: ms, p95Ms: 0, lengths: { [lagBucket(ms)]: 1 }, ops: { [op]: 1 }, paused: 0 })
           persistLater()
         },
-        onPaused: () => { const data = loadQueue(); data.lag = mergeLag(data.lag, { ...emptyLag(), paused: 1 }) },
+        onPaused: () => { if (!policy.perf) return; const data = loadQueue(); data.lag = mergeLag(data.lag, { ...emptyLag(), paused: 1 }) },
         // The computer slept after all. The longest freeze seen before is not known any more, so it starts again.
         onRetract: (events) => {
+          options.onNoFreeze?.(events)
+          if (!policy.perf) return
           const data = loadQueue()
           const kept = mergeLag(data.lag, emptyLag())
           for (const { ms, op } of events) {
@@ -686,12 +692,12 @@ const createDiagnosticsService = (options) => {
     applySettings(settings) {
       const before = policy
       policy = policyFromSettings(settings)
-      if (!policy.any) { if (before.any || fs.existsSync(queuePath)) wipe(); return }
+      if (!policy.any) { if (before.any || fs.existsSync(queuePath)) wipe(); lagMonitor(); return }
       if (!policy.crashes && queue) queue.crashes = {}
       if (!policy.usage && queue) { queue.counters = {}; queue.vault = null }
       if (!policy.errors && queue) { queue.errors = {}; queue.logs = []; queue.sync = { days: {}, conflicts: [] }; queue.updates = { days: {} } }
       if (!policy.perf && queue) { queue.pen = []; queue.startups = []; queue.stalls = []; queue.stallCounts = {}; queue.lag = emptyLag(); queue.startPhases = [] }
-      lagMonitor(policy.perf)
+      lagMonitor()
       schedule()
     },
     policy: () => policy,
@@ -797,6 +803,8 @@ const createDiagnosticsService = (options) => {
     },
     /** The system ends the session (logout, shutdown, restart): helpers that go now were ended, not crashed. */
     noteSessionEnd,
+    /** The journal on this device records freezes too; nothing of that is sent. */
+    watchFreezes(on) { journalWantsLag = on === true; lagMonitor() },
     suspend: () => lag?.suspend(),
     resume: () => lag?.resume(),
     /** The main process is about to run this IPC channel (or one of the fixed words). */

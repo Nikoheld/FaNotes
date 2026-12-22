@@ -390,6 +390,7 @@ const audit = createAuditHost({
   getSettings: () => currentSettings,
   gauges: () => memoryFigures(app.getAppMetrics()),
   onExit: (quit) => process.once('exit', quit),
+  onSwitch: (on) => diagnosticsService()?.watchFreezes(on),
 })
 process.on('unhandledRejection', (reason) => {
   console.error('FaNotes: unbehandelte Promise:', reason instanceof Error ? reason.stack ?? reason.message : reason)
@@ -449,6 +450,7 @@ function diagnosticsService() {
       isQuitting: () => appQuitting,
       testRun,
       onFreeze: (ms, op) => audit.frozen(ms, op),
+      onNoFreeze: (events) => audit.notFrozen(events),
       isVisible: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isVisible() && !window.isMinimized()),
       isOnline: () => net.isOnline(),
       isIdle: () => {

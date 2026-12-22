@@ -13,7 +13,23 @@ const TEXT_ID = /^x-[0-9a-f]{12}$/u
 const KEY_HEX = /^[0-9a-f]{64}$/u
 const CACHE = 1000
 
-const keyFile = (userData) => path.join(userData, 'audit', 'key')
+/**
+ * Everything of the journal is in this folder of the profile. The dot matters: a vault can hold the profile (the home
+ * folder on Windows), and tree, sync, shares, search and backups pass by every name that begins with one.
+ */
+const auditFolder = (userData) => path.join(userData, '.audit')
+const keyFile = (userData) => path.join(auditFolder(userData), 'key')
+/** A key whose writing was cut off. */
+const KEY_REST = /^key\.[0-9a-f]{8}\.tmp$/u
+
+/** Removes the key and what is left of unfinished ones. True when none is there any more. */
+function removeKey(userData) {
+  const folder = auditFolder(userData)
+  let names = []
+  try { names = fs.readdirSync(folder).filter((name) => name === 'key' || KEY_REST.test(name)) } catch (error) { return error?.code === 'ENOENT' }
+  for (const name of names) { try { fs.unlinkSync(path.join(folder, name)); names = names.filter((item) => item !== name) } catch { /* counts below */ } }
+  return !names.length
+}
 
 /** One spelling per note: forward slashes, no slash at the start, composed letters. */
 const normalizeNotePath = (value) => String(value ?? '').replace(/\\/gu, '/').replace(/^(?:\.?\/)+/u, '').normalize('NFC')
@@ -69,4 +85,4 @@ function createPseudonyms(key) {
   }
 }
 
-module.exports = { KEY_HEX, NOTE_ID, TEXT_ID, createPseudonyms, keyFile, loadKey, normalizeNotePath }
+module.exports = { KEY_HEX, NOTE_ID, TEXT_ID, auditFolder, createPseudonyms, keyFile, loadKey, normalizeNotePath, removeKey }

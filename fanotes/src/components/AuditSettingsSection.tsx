@@ -59,7 +59,7 @@ export function AuditSettingsSection() {
         <div className="setting-copy">
           <span>Gespeichertes Protokoll</span>
           <small data-i18n-ignore>{status.since ? uiFormat('{p1} seit {p2}', '{p1} since {p2}', { p1: sizeText(status.bytes), p2: dayText(status.since) }) : translateUiText('Noch leer')}</small>
-          <small>Höchstens 18 MB und 30 Tage, Leistungswerte 12 Monate.</small>
+          <small>Höchstens 20 MB und 30 Tage, Leistungswerte 12 Monate.</small>
         </div>
         <div className="setting-control diagnostics-actions">
           <button type="button" className="secondary-button" disabled={busy} onClick={() => void run('folder')}>Ordner öffnen</button>

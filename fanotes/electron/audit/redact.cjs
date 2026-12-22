@@ -77,24 +77,84 @@ const base64url = (value) => value.replace(/\+/gu, '-').replace(/\//gu, '_').rep
 
 /**
  * Every spelling a value can take in an output: as it is, in JSON, in an address, Base64 (all three positions it can
- * have inside a longer Base64 text), Base64url and hex.
+ * have inside a longer Base64 text), Base64url and hex. The case does not matter: the finder folds it.
  */
 const spellingsOf = (secret) => {
   const bytes = Buffer.from(secret, 'utf8')
-  const spellings = new Set([secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), encodeURI(secret), secret.normalize('NFC'), secret.normalize('NFD')])
+  // Keys and tokens look the same in JSON and in an address; only what a person typed has more spellings.
+  const spellings = new Set(/^[\w.~-]+$/u.test(secret) ? [secret] : [secret, JSON.stringify(secret).slice(1, -1), encodeURIComponent(secret), encodeURI(secret), secret.normalize('NFC'), secret.normalize('NFD')])
   if (bytes.length >= 6) {
-    const hex = bytes.toString('hex')
-    spellings.add(hex).add(hex.toUpperCase())
+    spellings.add(bytes.toString('hex'))
     for (const shift of [0, 1, 2]) {
-      const encoded = Buffer.concat([Buffer.alloc(shift), bytes]).toString('base64').replace(/=+$/u, '')
+      const encoded = Buffer.from('\0'.repeat(shift) + secret, 'utf8').toString('base64')
       // The characters at both ends also carry bits of the neighbours.
-      const from = shift === 0 ? 0 : shift + 1
-      const to = (shift + bytes.length) % 3 === 0 ? encoded.length : encoded.length - 1
-      const core = encoded.slice(from, to)
+      const whole = Math.floor(((shift + bytes.length) * 8) / 6)
+      const core = encoded.slice(shift === 0 ? 0 : shift + 1, whole)
       if (core.length >= 6) spellings.add(core).add(base64url(core))
     }
   }
   return [...spellings].filter((spelling) => spelling.length >= MIN_EXACT)
+}
+
+/**
+ * Lower case without changing the length, letter by letter, so a place in the result is the same place in the text and
+ * the same letters always come out the same.
+ */
+const foldCase = (value) => {
+  if (!/[^\x00-\x7f]/u.test(value)) return value.toLowerCase()
+  const lower = value.toLowerCase()
+  return (lower.length === value.length ? lower : Array.from(value, (letter) => { const small = letter.toLowerCase(); return small.length === letter.length ? small : letter }).join('')).replace(/ς/gu, 'σ')
+}
+
+/**
+ * Finds the spellings of many secrets in a text. One look at a table per letter of the text, whatever the number of
+ * secrets: a pattern of all spellings took a second to build with 200 shares and stopped the app for that long.
+ */
+const createFinder = () => {
+  let values = null
+  /** secret -> its folded spellings, so a new share costs one secret, not all. */
+  let spelled = new Map()
+  /** The first MIN_EXACT letters -> spellings that begin with them. */
+  let table = new Map()
+  const build = (list) => {
+    const next = new Map()
+    table = new Map()
+    for (const value of list) {
+      if (typeof value !== 'string' || value.trim().length < MIN_EXACT || next.has(value)) continue
+      const spellings = spelled.get(value) ?? [...new Set(spellingsOf(value).map(foldCase))]
+      next.set(value, spellings)
+      for (const spelling of spellings) {
+        const head = spelling.slice(0, MIN_EXACT)
+        const same = table.get(head)
+        if (same) same.push(spelling)
+        else table.set(head, [spelling])
+      }
+    }
+    spelled = next
+    values = [...list]
+  }
+  return (list, text) => {
+    if (!values || list.length !== values.length || list.some((value, index) => value !== values[index])) build(list)
+    if (!table.size) return text
+    const folded = foldCase(text)
+    let out = ''
+    let copied = 0
+    let from = -1
+    let to = 0
+    for (let at = 0; at + MIN_EXACT <= folded.length; at += 1) {
+      const same = table.get(folded.slice(at, at + MIN_EXACT))
+      if (!same) continue
+      let end = 0
+      for (const spelling of same) if (spelling.length > end && folded.startsWith(spelling, at)) end = spelling.length
+      if (!end) continue
+      // Secrets that overlap go as one piece.
+      if (from >= 0 && at < to) { to = Math.max(to, at + end); continue }
+      if (from >= 0) { out += text.slice(copied, from) + SECRET; copied = to }
+      from = at
+      to = at + end
+    }
+    return from < 0 ? text : `${out}${text.slice(copied, from)}${SECRET}${text.slice(to)}`
+  }
 }
 
 // ---------------------------------------------------------------- names (journal only)
@@ -131,27 +191,14 @@ const PLAIN_WORD = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,39}$/u
  * `pseudonyms`: see pseudonyms.cjs. Without them names become `…`.
  */
 function createRedactor({ secrets = () => [], pseudonyms = null, appRoots = [] } = {}) {
-  let known = ''
-  let exact = null
-  const exactPattern = () => {
-    let values
-    // Failing to list the secrets must not let one through: the caller gets nothing instead.
-    try { values = [...new Set(secrets())].filter((value) => typeof value === 'string' && value.trim().length >= MIN_EXACT) } catch { return false }
-    const id = values.join('\0')
-    if (id !== known || exact === null) {
-      const spellings = [...new Set(values.flatMap(spellingsOf))].sort((left, right) => right.length - left.length)
-      exact = spellings.length ? new RegExp(spellings.map((item) => item.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|'), 'giu') : undefined
-      known = id
-    }
-    return exact
-  }
-
+  const withoutSecrets = createFinder()
   const clean = (input) => {
-    const pattern = exactPattern()
-    if (pattern === false) return SECRET
+    let held
+    // Failing to list the secrets must not let one through: the caller gets nothing instead.
+    try { held = Array.from(secrets()) } catch { return SECRET }
     const cut = input.length > MAX_TEXT + CUT_MARGIN
     let text = cut ? input.slice(0, MAX_TEXT + CUT_MARGIN) : input
-    if (pattern) text = text.replace(pattern, SECRET)
+    text = withoutSecrets(held, text)
     text = applyPatterns(text)
     // The cut can go through a secret, and half of one matches nothing: the end goes too.
     return cut ? text.slice(0, -CUT_MARGIN) : text
@@ -212,6 +259,8 @@ function createRedactor({ secrets = () => [], pseudonyms = null, appRoots = [] }
     try { stack = typeof source.stack === 'string' ? source.stack : ''; message = typeof source.message === 'string' ? source.message : typeof reason === 'string' ? reason : '' } catch { /* a getter that throws */ }
     // The message is part of the stack text and could imitate a frame.
     if (message && stack.includes(message)) stack = stack.slice(stack.indexOf(message) + message.length)
+    // Far more than the few frames that are kept; a huge line would take seconds to look through.
+    stack = stack.slice(0, 40_000).split('\n').slice(0, 60).map((line) => line.slice(0, 500)).join('\n')
     const described = diagnostics.describeMainError({ name: source.name, code: source.code, stack }, { appRoots })
     const syscall = typeof source.syscall === 'string' && /^[a-z][a-z0-9_]{1,23}$/u.test(source.syscall) ? source.syscall : ''
     const fixed = diagnostics.safeErrorMessage(message)

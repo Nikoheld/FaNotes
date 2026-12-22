@@ -1,6 +1,6 @@
 'use strict'
 
-// What happened in the app, on this device only: one JSON line per event in <profile>/logs/journal, plus hourly figures
+// What happened in the app, on this device only: one JSON line per event in <profile>/.audit/journal, plus hourly figures
 // (metrics.cjs). It is never synced or sent, and "Daten senden" neither reads nor controls it. Names, paths and texts
 // never get here: notes are pseudonyms, and every word passes redact.cjs.
 //
@@ -20,7 +20,7 @@ const { randomBytes } = require('node:crypto')
 const { promisify } = require('node:util')
 const { safeErrorMessage } = require('../diagnostics.cjs')
 const { createMetrics } = require('./metrics.cjs')
-const { createPseudonyms, keyFile, loadKey } = require('./pseudonyms.cjs')
+const { auditFolder, createPseudonyms, loadKey, removeKey } = require('./pseudonyms.cjs')
 const { createRedactor } = require('./redact.cjs')
 
 /** Whether the journal runs for somebody who never touched its switch. The only place that decides this. */
@@ -36,6 +36,7 @@ const LIMITS = Object.freeze({
   fileBytes: 2 * 1024 * 1024,
   totalBytes: 16 * 1024 * 1024,
   days: 30,
+  /** For the running month, and once more for all the months before it. */
   metricsBytes: 2 * 1024 * 1024,
   metricsMonths: 12,
   /** Lines of one event: more than this are only counted. */
@@ -51,6 +52,8 @@ const LIMITS = Object.freeze({
   retryMs: 60_000,
   retryMaxMs: 30 * 60_000,
   tidyMs: 30_000,
+  /** "Löschen" waits this long for a write that is under way (a dead network drive never answers). */
+  clearWaitMs: 400,
   /** Another process of the same profile may still write to a file younger than this. */
   settledMs: 60 * 60_000,
 })
@@ -58,8 +61,9 @@ const JOURNAL_FILE = /^(\d{4}-\d{2}-\d{2})-(\d{1,6})\.jsonl(\.gz)?$/u
 const METRICS_FILE = /^metrics-(\d{4}-\d{2})\.jsonl(\.gz)?$/u
 const OWN_FILE = /^(?:\d{4}-\d{2}-\d{2}-\d{1,6}|metrics-\d{4}-\d{2})\.jsonl(?:\.gz)?(?:\.tmp)?$/u
 
-const journalFolder = (userData) => path.join(userData, 'logs', 'journal')
-const choiceFile = (userData) => path.join(userData, 'audit', 'journal.json')
+const journalFolder = (userData) => path.join(auditFolder(userData), 'journal')
+/** Outside that folder: it holds nothing private, and app-data-reset.cjs keeps it so that "off" stays off. */
+const choiceFile = (userData) => path.join(userData, 'journal-choice.json')
 const two = (value) => String(value).padStart(2, '0')
 /** The day on the owner's clock, for file names and "since"; the times inside the lines are UTC. */
 const dayOf = (time) => { const date = new Date(time); return `${String(date.getFullYear()).padStart(4, '0')}-${two(date.getMonth() + 1)}-${two(date.getDate())}` }
@@ -117,7 +121,13 @@ function createJournal(options) {
   let tidyTimer = null
   /** Counts up with every deletion, so work that began before it leaves nothing behind. */
   let generation = 0
+  /** Counts up with "Löschen" only: a write that ends after it takes its file away again. */
+  let clearings = 0
   let file = null
+  /** Files given up by "Löschen", which a late write may still reach: their names are not used again. */
+  const spent = new Set()
+  /** The choice in force could not be saved. */
+  let unsaved = false
   /** Full files of this start: nobody writes to them any more. */
   const finished = new Set()
   let failure = null
@@ -126,15 +136,17 @@ function createJournal(options) {
   let checkedSpaceAt = -Infinity
   const recent = new Map()
 
-  // The key is read (or made) with the first name, not at the start. Without one, a name is left out.
+  // The key is read (or made) with the first name, not at the start. Without one, a name is left out and the rest goes on:
+  // a key that cannot be read says nothing about the disk.
+  let keyRetryAt = 0
   const pseudonyms = {
     note: (value) => keyed()?.note(value) ?? '…',
     text: (value) => keyed()?.text(value) ?? '…',
   }
   const keyed = () => {
     if (names || !folder) return names
-    if (mono() < retryAt) return null
-    try { names = createPseudonyms(loadKey(options.userData(), { create: true })) } catch (error) { failed(error) }
+    if (mono() < keyRetryAt) return null
+    try { names = createPseudonyms(loadKey(options.userData(), { create: true })) } catch { keyRetryAt = mono() + limits.retryMs }
     return names
   }
   const redactor = createRedactor({ secrets: options.secrets, pseudonyms, appRoots: options.appRoots })
@@ -186,7 +198,7 @@ function createJournal(options) {
   }
 
   const compose = (level, area, event, fields) => {
-    const line = { t: now(), s: start, q: ++sequence, l: level, a: area, e: event }
+    const line = { t: Number.isFinite(fields.at) ? fields.at : now(), s: start, q: ++sequence, l: level, a: area, e: event }
     if (fields.note) line.n = pseudonyms.note(fields.note)
     if (Number.isFinite(fields.ms)) line.ms = round(fields.ms)
     if (Number.isFinite(fields.bytes)) line.b = Math.round(fields.bytes)
@@ -208,7 +220,7 @@ function createJournal(options) {
 
   /**
    * One event. fields: note (path), ms, bytes, code, error (anything thrown), engine (a message that is kept only when it
-   * is one of the engine's fixed sentences), d (fixed words and numbers only).
+   * is one of the engine's fixed sentences), d (fixed words and numbers only), at (when it was, if not now).
    * `now: true` writes before it returns, for the moment after which there may be none.
    */
   function record(level, area, event, fields = {}) {
@@ -274,6 +286,7 @@ function createJournal(options) {
     }
     for (let attempt = 1; ; attempt += 1) {
       const candidate = path.join(folder, `${day}-${number + attempt}.jsonl`)
+      if (spent.has(candidate)) continue
       try {
         fs.closeSync(fs.openSync(candidate, 'ax', 0o600))
         if (file) { finished.add(file.path); tidySoon(0) }
@@ -312,6 +325,9 @@ function createJournal(options) {
   }
   const metricsPath = () => path.join(folder, `metrics-${dayOf(now()).slice(0, 7)}.jsonl`)
 
+  /** The figures of the running month stop at their limit; what is there stays. */
+  const roomForFigures = () => { try { return fs.statSync(metricsPath()).size < limits.metricsBytes } catch { return true } }
+
   function flush() {
     if (writing) return writing
     if (on !== true || closed || (!lines.length && !waitingFigures.length) || mono() < retryAt) return Promise.resolve()
@@ -319,7 +335,13 @@ function createJournal(options) {
     const mine = { chunk: take(), figuresText: waitingFigures.splice(0) }
     const { chunk, figuresText } = mine
     held = mine
-    writing = (async () => {
+    const clearing = clearings
+    /** Appends, unless everything was deleted meanwhile: then the file goes that this write may have brought back. */
+    const append = async (target, text) => {
+      await io.appendFile(target, text, { mode: 0o600 })
+      if (clearing !== clearings) await fsp.unlink(target).catch(() => {})
+    }
+    const own = (async () => {
       let began = -1
       try {
         if (mono() - checkedSpaceAt > 60_000) {
@@ -335,35 +357,42 @@ function createJournal(options) {
           let target = currentFile(bytesOf(chunk))
           let text = textFor(target, chunk)
           try {
-            await io.appendFile(target.path, text, { mode: 0o600 })
+            await append(target.path, text)
           } catch (error) {
+            if (clearing !== clearings) return
             // Somebody emptied the folder by hand: start over once.
             if (error?.code !== 'ENOENT') throw error
             file = null
             target = currentFile(bytesOf(chunk))
             text = textFor(target, chunk)
-            await io.appendFile(target.path, text, { mode: 0o600 })
+            await append(target.path, text)
           }
+          if (clearing !== clearings) return
           written(target, text)
           chunk.length = 0
         }
         if (figuresText.length && began === generation) {
           fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
-          await io.appendFile(metricsPath(), figuresText.join(''), { mode: 0o600 })
+          if (roomForFigures()) await append(metricsPath(), figuresText.join(''))
           figuresText.length = 0
         }
         tidySoon(limits.tidyMs)
       } catch (error) {
+        if (clearing !== clearings) return
         checkedSpaceAt = -Infinity
         failed(error)
         if (on === true && (held === mine || began === generation)) { giveBack(chunk); waitingFigures.unshift(...figuresText) }
         if (held === mine) held = null
       } finally {
-        writing = null
-        if (lines.length) arm()
+        // After "Löschen" another write may have begun.
+        if (writing === own) {
+          writing = null
+          if (lines.length) arm()
+        }
       }
     })()
-    return writing
+    writing = own
+    return own
   }
   const bytesOf = (chunk) => chunk.reduce((sum, line) => sum + line.length, 0)
 
@@ -388,7 +417,7 @@ function createJournal(options) {
       }
       if (waitingFigures.length) {
         fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
-        io.appendFileSync(metricsPath(), waitingFigures.join(''), { mode: 0o600 })
+        if (roomForFigures()) io.appendFileSync(metricsPath(), waitingFigures.join(''), { mode: 0o600 })
         waitingFigures.length = 0
       }
     } catch (error) {
@@ -417,6 +446,7 @@ function createJournal(options) {
 
   async function tidy() {
     const mine = generation
+    const clearing = clearings
     const gone = () => mine !== generation || closed
     tidied = dayOf(now())
     const month = tidied.slice(0, 7)
@@ -435,6 +465,7 @@ function createJournal(options) {
         const after = await fsp.stat(item.path)
         if (gone() || after.size !== item.size) { await fsp.unlink(temporary).catch(() => {}); continue }
         await fsp.rename(temporary, packed)
+        if (clearing !== clearings) { await fsp.unlink(packed).catch(() => {}); return }
         await fsp.unlink(item.path)
       } catch {
         await fsp.unlink(temporary).catch(() => {})
@@ -458,7 +489,7 @@ function createJournal(options) {
     }
     const date = new Date(now())
     const oldestMonth = dayOf(new Date(date.getFullYear(), date.getMonth() - limits.metricsMonths, 1)).slice(0, 7)
-    const months = files.flatMap((item) => { const match = METRICS_FILE.exec(item.name); return match ? [{ ...item, month: age(match[1]) }] : [] }).sort((left, right) => (left.month < right.month ? -1 : 1))
+    const months = files.flatMap((item) => { const match = METRICS_FILE.exec(item.name); return match && match[1] !== month ? [{ ...item, month: age(match[1]) }] : [] }).sort((left, right) => (left.month < right.month ? -1 : 1))
     let figuresTotal = months.reduce((sum, item) => sum + item.size, 0)
     for (const item of months) {
       if (gone()) return
@@ -491,18 +522,21 @@ function createJournal(options) {
   /** Off stops at once, even when the choice cannot be saved; the error then tells the caller so. */
   function setOn(value) {
     open()
-    if (value === on) return
+    if (value === on && !unsaved) return
     if (!value) {
-      record('info', 'audit', 'journal-off')
-      figures()
+      if (on) record('info', 'audit', 'journal-off')
+      if (on) figures()
       flushSync()
       on = false
       generation += 1
       forget()
+      unsaved = true
       writeChoice(options.userData(), false)
+      unsaved = false
       return
     }
     writeChoice(options.userData(), true)
+    unsaved = false
     on = true
     retryAt = 0
     record('info', 'audit', 'journal-on')
@@ -512,18 +546,25 @@ function createJournal(options) {
   async function clear() {
     open()
     generation += 1
+    clearings += 1
     forget()
     names = null
+    keyRetryAt = 0
+    if (file && writing) spent.add(file.path)
     file = null
     if (tidyTimer) { clearTimer(tidyTimer); tidyTimer = null }
-    try { fs.unlinkSync(keyFile(options.userData())) } catch { /* there was none, or it counts below */ }
-    await writing?.catch(() => {})
-    await tidying
+    let keyless = removeKey(options.userData())
+    let patience
+    await Promise.race([Promise.allSettled([writing, tidying]), new Promise((resolve) => { patience = setTimeout(resolve, limits.clearWaitMs) })])
+    clearTimeout(patience)
+    // One that is still under way takes its file away itself when it ends (see flush and tidy).
+    writing = null
     file = null
     for (const item of await listed()) if (item.path !== file?.path) await fsp.unlink(item.path).catch(() => {})
     const left = (await listed()).filter((item) => item.path !== file?.path)
     // With `names` set, the key is already a new one.
-    if (!names && fs.existsSync(keyFile(options.userData()))) left.push(null)
+    if (!names) keyless = removeKey(options.userData())
+    if (!keyless) left.push(null)
     if (!left.length) await fsp.rmdir(folder).catch(() => {})
     record('info', 'audit', 'journal-cleared', { d: { complete: !left.length } })
     return !left.length

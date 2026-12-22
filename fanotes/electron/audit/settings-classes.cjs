@@ -6,7 +6,10 @@
 //   secret         never; only whether it is set
 //   secret-inside  holds secrets among other things: only the summary written for it below
 // A setting without a class is not shown, and settings-classes.test.cjs fails until it gets one. When in doubt it is
-// not `plain`.
+// not `plain`. The journal is stricter still: it takes a value only when the settings schema leaves no room for text
+// (journalValue).
+
+const { SETTINGS_SCHEMA } = require('../settings-sanitize.cjs')
 
 const PLAIN = [
   'uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'uiFont', 'editorFont', 'editorFontSize',
@@ -16,7 +19,7 @@ const PLAIN = [
   'mcpEnabled', 'mcpWriteAccess', 'mcpHttpEnabled', 'osSearchEnabled', 'syncHandwritingModel', 'syncNoteHistory',
   'schoolNotify', 'schoolNotifyGrades', 'schoolNotifyTimetable', 'schoolNotifyExams', 'schoolNotifyShowGrade',
   'syncAttachments', 'shareMode', 'profilePublic', 'marginTranscript', 'showWordCount', 'hideMarkdownKeyButtons',
-  'showFormattingMarks', 'pdfFormFields', 'toolbarPosition', 'showOutline', 'dateFormat', 'paperStyle', 'paperSquareMm',
+  'showFormattingMarks', 'pdfFormFields', 'toolbarPosition', 'showOutline', 'paperStyle', 'paperSquareMm',
   'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'tabletButtons', 'penBindings', 'smoothing',
   'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees',
   'recognitionMode', 'lastRecognitionMode', 'recognitionLanguage', 'autoOpenConversion', 'keepDrawingAfterInsert',
@@ -31,13 +34,15 @@ const PLAIN = [
 ]
 
 const NAME = [
-  'addonSource', 'syncDeviceName', 'syncExcludedFolders', 'mcpExcludedFolders', 'deviceUsername', 'profileOwnerId',
-  'profileUsername', 'defaultFolder', 'lastOpenNotePath', 'dashboardLayout', 'lmStudioBaseUrl', 'lmStudioModel',
+  'addonSource', 'syncDeviceName', 'syncExcludedFolders', 'mcpExcludedFolders', 'deviceUsername',
+  'profileUsername', 'defaultFolder', 'dateFormat', 'lastOpenNotePath', 'dashboardLayout', 'lmStudioBaseUrl', 'lmStudioModel',
   'ollamaBaseUrl', 'ollamaModel', 'openAiModel', 'geminiModel', 'anthropicModel', 'grokModel', 'openCodeBaseUrl',
   'openCodeModel', 'openCodeUsername', 'customCss',
 ]
 
+// profileOwnerId works like a password for the public profile.
 const SECRETS = [
+  'profileOwnerId',
   'homeworkApiChannelId', 'homeworkApiSecret', 'lmStudioApiToken', 'ollamaApiToken', 'openAiApiKey', 'geminiApiKey',
   'anthropicApiKey', 'grokApiKey', 'grokBuildAccessToken', 'grokBuildRefreshToken', 'openCodePassword',
 ]
@@ -90,6 +95,17 @@ function describeSetting(key, value, { redactor, names = false } = {}) {
   return { class: type, set: isSet(value), value: type === 'plain' && value && typeof value === 'object' ? structuredClone(value) : redactor.value(value) }
 }
 
+/** Schema types that hold no text of a person. */
+const WORDLESS = new Set(['boolean', 'number', 'enum', 'color'])
+/** The value of a setting for the journal, or undefined when only "changed" may be said. */
+const journalValue = (key, value) => {
+  const rule = Object.hasOwn(SETTINGS_SCHEMA, key) ? SETTINGS_SCHEMA[key] : undefined
+  if (settingClass(key) !== 'plain' || !WORDLESS.has(rule?.type)) return undefined
+  if (rule.type === 'enum') return rule.values.includes(value) ? value : undefined
+  if (rule.type === 'color') return typeof value === 'string' && /^#[0-9a-f]{3,8}$/iu.test(value) ? value : undefined
+  return typeof value === rule.type ? value : undefined
+}
+
 /** All settings that may be shown, and how many could not be because they have no class. */
 function describeSettings(settings, options) {
   const known = {}
@@ -102,13 +118,22 @@ function describeSettings(settings, options) {
   return { settings: known, unclassified }
 }
 
-/** The secret values among these settings, for the exact comparison in redact.cjs. */
+/** The key in a share link: `#k=<key>`. Without the `k=`, so it is also found where it stands alone. */
+const keysOfLink = (link) => String(link ?? '').split('#').slice(1).flatMap((part) => part.split('&')).map((part) => part.replace(/^[a-z]{1,8}=/iu, ''))
+let last = { sources: [], found: [] }
+/**
+ * The secret values among these settings, for the exact comparison in redact.cjs. The same array as long as none of them
+ * changed: it is asked for with every line, and the share list can be long.
+ */
 const secretsOf = (settings) => {
-  const found = SECRETS.map((key) => settings?.[key])
+  const sources = [...SECRETS, 'shareRecent'].map((key) => settings?.[key])
+  if (sources.length === last.sources.length && sources.every((value, index) => value === last.sources[index])) return last.found
+  const found = sources.slice(0, -1)
   try {
-    for (const share of JSON.parse(settings?.shareRecent || '{}').shares ?? []) found.push(share?.ownerKey, String(share?.link ?? '').split('#')[1])
+    for (const share of JSON.parse(settings?.shareRecent || '{}').shares ?? []) found.push(share?.ownerKey, ...keysOfLink(share?.link))
   } catch { /* not a list: nothing to compare with */ }
-  return found.filter((value) => typeof value === 'string' && value)
+  last = { sources, found: found.filter((value) => typeof value === 'string' && value) }
+  return last.found
 }
 
-module.exports = { SETTINGS_CLASSES, describeSetting, describeSettings, secretsOf, settingClass }
+module.exports = { SETTINGS_CLASSES, describeSetting, describeSettings, journalValue, secretsOf, settingClass }

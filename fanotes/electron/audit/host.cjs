@@ -7,7 +7,9 @@ const fsp = require('node:fs/promises')
 const { createJournal } = require('./journal.cjs')
 const { ERROR_CLASSES } = require('../diagnostics.cjs')
 const { NOTE_FILE } = require('./redact.cjs')
-const { describeSetting, secretsOf, settingClass } = require('./settings-classes.cjs')
+const { SETTINGS_SCHEMA } = require('../settings-sanitize.cjs')
+const { RESUME_GRACE_MS } = require('../main-lag.cjs')
+const { journalValue, secretsOf, settingClass } = require('./settings-classes.cjs')
 
 /** [area, event, where the note is]: 'path' = first argument, 'field' = its noteRelativePath, 'none' = no note. */
 const EVENTS = {
@@ -97,7 +99,7 @@ const memoryFigures = (processes) => {
   return Object.fromEntries(Object.entries(total).map(([kind, mb]) => [`memory.${kind}`, Math.round(mb)]))
 }
 
-/** options: see createJournal, plus getSettings() -> the settings in use. */
+/** options: see createJournal, plus getSettings() -> the settings in use, onSwitch(on) when the journal begins or ends. */
 function createAuditHost(options) {
   let journal = null
   try {
@@ -142,7 +144,7 @@ function createAuditHost(options) {
     const details = {}
     if (area === 'ai') {
       const provider = args[0]?.provider ?? args[0]?.connection?.provider ?? (name.startsWith('lm-studio') ? 'lmstudio' : undefined)
-      if (typeof provider === 'string' && settingClass('aiProvider') === 'plain') details.provider = provider
+      if (SETTINGS_SCHEMA.aiProvider.values.includes(provider)) details.provider = provider
     }
     if (name === 'rename-entry' || name === 'move-entry') { const target = pathIn(result); if (target) details.to = journal.pseudonyms.note(target) }
     if (name === 'convert-famd-notes') for (const key of ['converted', 'skipped', 'failed']) if (Number.isFinite(result?.[key])) details[key] = result[key]
@@ -160,9 +162,8 @@ function createAuditHost(options) {
       if (old === next || (typeof next === 'object' && JSON.stringify(old) === JSON.stringify(next))) continue
       // The app remembers the note it shows: this is where one is opened.
       if (key === 'lastOpenNotePath') { if (next) journal.record('info', 'open', 'note', { note: next }); continue }
-      const type = settingClass(key)
-      const value = type === 'plain' && typeof next !== 'object' ? describeSetting(key, next, { redactor: journal.redactor })?.value : undefined
-      journal.record('info', 'settings', 'changed', { d: { ...(type ? { key } : { unclassified: true }), ...(value !== undefined ? { value } : {}) } })
+      const value = journalValue(key, next)
+      journal.record('info', 'settings', 'changed', { d: { ...(settingClass(key) ? { key } : { unclassified: true }), ...(value !== undefined ? { value } : {}) } })
     }
   })
 
@@ -206,11 +207,26 @@ function createAuditHost(options) {
     }
   })
 
+  // Only the resume message that may follow tells whether the computer slept instead: a freeze waits that long.
+  const freezes = new Set()
+  const settle = (freeze) => {
+    if (!freezes.delete(freeze)) return
+    clearTimeout(freeze.timer)
+    journal.time('main.freeze', freeze.ms)
+    journal.record('warn', 'app', 'freeze', { at: freeze.at, ms: freeze.ms, d: { during: freeze.during } })
+  }
+  const settleAll = () => { for (const freeze of [...freezes]) settle(freeze) }
+  const dropFreezes = () => { for (const freeze of freezes) clearTimeout(freeze.timer); freezes.clear() }
+  const switched = () => { try { options.onSwitch?.(journal.active()) } catch { /* the freezes are missing then */ } }
+
   /** The settings page, which has the words for what fails. `openFolder(path)` resolves to a text when it could not. */
   const control = async (action, openFolder) => {
     if (!journal) throw new Error('The journal is not available.')
-    if (action === 'on' || action === 'off') journal.setOn(action === 'on')
-    else if (action === 'clear') {
+    if (action === 'on' || action === 'off') {
+      if (action === 'off') settleAll()
+      try { journal.setOn(action === 'on') } finally { switched() }
+    } else if (action === 'clear') {
+      dropFreezes()
       if (!await journal.clear()) throw new Error('Some files of the journal could not be deleted.')
     } else if (action === 'folder') {
       await fsp.mkdir(journal.folder(), { recursive: true, mode: 0o700 })
@@ -220,7 +236,7 @@ function createAuditHost(options) {
     return journal.status()
   }
 
-  const quit = safely(() => { journal.record('info', 'app', 'quit'); journal.close() })
+  const quit = safely(() => { settleAll(); journal.record('info', 'app', 'quit'); journal.close() })
   // Some ends skip before-quit (an update that installs itself, app.exit).
   options.onExit?.(quit)
 
@@ -230,11 +246,11 @@ function createAuditHost(options) {
     fromWindow,
     control,
     /** The profile folder is final and the settings are known. */
-    open: safely(() => { journal.open() }),
+    open: safely(() => { journal.open(); switched() }),
     started: safely((d) => journal.record('info', 'app', 'start', { d })),
     startPhase: safely((phase, ms) => { journal.time(`start.${phase}`, ms); journal.record('info', 'app', 'start-phase', { ms, d: { phase } }) }),
     /** kind: 'exception' or 'rejection'. Written before it returns: there may be no later. */
-    crashed: safely((kind, reason) => journal.record('error', 'app', kind, { error: reason, now: true })),
+    crashed: safely((kind, reason) => { settleAll(); journal.record('error', 'app', kind, { error: reason, now: true }) }),
     /** A window or helper process that ended. `quitting`: helpers are ended on purpose then. */
     processGone: safely((what, details, quitting = false) => {
       if (!details || details.reason === 'clean-exit') return
@@ -246,7 +262,20 @@ function createAuditHost(options) {
     }),
     window: safely((event, level = 'info') => journal.record(level, 'window', event)),
     /** The main process stood still for `ms`; `during` is a fixed word (main-lag.cjs). */
-    frozen: safely((ms, during) => { journal.time('main.freeze', ms); journal.record('warn', 'app', 'freeze', { ms, d: { during } }) }),
+    frozen: safely((ms, during) => {
+      if (!journal.active()) return
+      const freeze = { ms, during, at: Date.now() }
+      freeze.timer = setTimeout(() => safely(settle)(freeze), options.freezeWaitMs ?? RESUME_GRACE_MS + 1000)
+      freeze.timer.unref?.()
+      freezes.add(freeze)
+    }),
+    /** They were sleep after all (main-lag.cjs, onRetract). */
+    notFrozen: safely((events) => {
+      for (const { ms, op } of events) {
+        const freeze = [...freezes].find((item) => item.ms === ms && item.during === op)
+        if (freeze) { clearTimeout(freeze.timer); freezes.delete(freeze) }
+      }
+    }),
     power: safely((event) => journal.record('info', 'app', event)),
     update: safely((outcome, reason) => journal.record(/fail/u.test(outcome) ? 'warn' : 'info', 'update', outcome, { d: { reason } })),
     /** The end of the app. After it nothing is written. */
