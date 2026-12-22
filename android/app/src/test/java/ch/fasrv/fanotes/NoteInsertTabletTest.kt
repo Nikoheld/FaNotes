@@ -401,6 +401,49 @@ class NoteInsertTabletTest {
         assertEquals(listOf("Feld der anderen"), model.noteTextFields.value.map { it.text })
     }
 
+    /** "Ziel" is opened after "Andere" and its sheet record is still being read; [meanwhile] happens then. */
+    private fun whileTheSheetsAreRead(meanwhile: (FaNotesViewModel) -> Unit): FaNotesViewModel {
+        note("Ziel", "# Ziel\n\n<!-- fanotes-worksheet:eigen-1 -->\n<!-- fanotes-ink:ziel-ink -->\n", 0.5, "Feld der ersten")
+        note("Andere", "# Andere\n\n<!-- fanotes-ink:andere-ink -->\n", 0.3, "Feld der anderen")
+        put(".fanotes/worksheets/eigen-1.json", """{"schemaVersion":1,"id":"eigen-1","kind":"image","sourceRelativePath":".fanotes/worksheets/eigen-1.png"}""")
+        val gate = Gate(ch.fasrv.fanotes.vault.DirectoryVault(graph.defaultRoot.toPath()))
+        graph.useSaf(gate, "content://test/tree/half-open")
+        val model = opened("Andere.md")
+        repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        gate.hold = latch
+        model.openPath("Ziel.md")
+        settle("reading") { model.open.value?.path == "Ziel.md" && gate.waiting }
+        meanwhile(model)
+        gate.hold = null
+        latch.countDown()
+        repeat(40) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        return model
+    }
+
+    private fun boxes(path: String) = parseNoteTextFields(graph.store.readNote(path).payload.array("textFields")).map { it.text }
+    private fun place(model: FaNotesViewModel) = model.storePlacedTextField(ch.fasrv.fanotes.desk.NoteTextField("neu", 1, 0.1, 0.1, 0.3, "Neues Feld", 16))
+
+    @Test
+    fun aBoxPlacedWhileTheSheetsAreReadDoesNotBringTheBoxesOfTheNoteBefore() {
+        val model = whileTheSheetsAreRead(::place)
+        settle("saved") { !model.unsaved.value }
+        assertEquals(listOf("Feld der ersten", "Neues Feld"), boxes("Ziel.md"))
+        assertEquals(listOf("Feld der anderen"), boxes("Andere.md"))
+    }
+
+    @Test
+    fun aRenameWhileTheSheetsAreReadKeepsTheNotesOwnBoxes() {
+        val model = whileTheSheetsAreRead { model ->
+            model.rename("Ziel.md", "Umbenannt")
+            settle("renamed") { model.open.value?.path == "Umbenannt.md" }
+        }
+        assertEquals(listOf("Feld der ersten"), model.noteTextFields.value.map { it.text })
+        place(model)
+        settle("saved") { !model.unsaved.value }
+        assertEquals(listOf("Feld der ersten", "Neues Feld"), boxes("Umbenannt.md"))
+    }
+
     @Test
     fun theStudyUndoNeverTakesPartOfAnInsertionBack() {
         val model = marked()

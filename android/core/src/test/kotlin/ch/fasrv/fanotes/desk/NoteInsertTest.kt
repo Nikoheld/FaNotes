@@ -197,17 +197,27 @@ class NoteInsertTest {
     }
 
     @Test
-    fun placedPicturesKeepTheirPlaceOnlyOnASheetOfNormalWidth() {
+    fun noPictureGoesOntoASheetWhoseWidthChanges() {
         val wide = page(stroke(100.0, 1273.0, width = 1224.0)).copy(sourceWidth = 1224.0)
         val left = page(stroke(100.0, 1273.0, width = 1008.0)).copy(sourceWidth = 1008.0, originX = 108.0)
-        val pictured = note("Bild\n<!-- fanotes-worksheet:p -->", sheets = listOf(picture("p", 0.2)))
+        val placed = note("Bild\n<!-- fanotes-worksheet:p -->", sheets = listOf(picture("p", 0.2)))
+        val flow = note("Bild\n<!-- fanotes-worksheet:pdf -->", sheets = listOf(InsertWorksheet("pdf", payload("""{"id":"pdf","kind":"pdf"}"""))))
         for (sheet in listOf(wide, left)) {
-            assertEquals("pictures-wide", problem { insertNote(pictured, note("B", sheet), ::height) })
-            assertEquals("pictures-wide", problem { insertNote(note("A", sheet), pictured, ::height) })
-            // Without placed pictures the sheet may be as wide as it likes.
+            // The inserted note's pictures would end on a wider sheet than their own.
+            assertEquals("pictures-wide", problem { insertNote(note("A", sheet), placed, ::height) })
+            assertEquals("pictures-wide", problem { insertNote(note("A", sheet), flow, ::height) })
+            // The pictures of the note that takes it would, too: its sheet has to widen.
+            assertEquals("pictures-wide", problem { insertNote(placed, note("B", sheet), ::height) })
+            // Without pictures the sheet may be as wide as it likes.
             insertNote(note("A"), note("B", sheet), ::height)
         }
-        insertNote(pictured, note("B"), ::height)
+        assertEquals("pictures-wide", problem { insertNote(flow, note("", wide), ::height) })
+        // The usual case: both sheets stay as wide as they are.
+        insertNote(placed, note("B"), ::height)
+        insertNote(note("A"), placed, ::height)
+        insertNote(note("A"), flow, ::height)
+        // A sheet that is wide already and stays so keeps its own pictures where they are.
+        insertNote(note("Bild\n<!-- fanotes-worksheet:p -->", wide, sheets = listOf(picture("p", 0.2))), note("B"), ::height)
     }
 
     // ---- files ------------------------------------------------------------------------------------------------------

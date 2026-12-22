@@ -94,6 +94,8 @@ android {
             // The renderer pixel tests draw into real bitmaps under Robolectric (native graphics).
             isIncludeAndroidResources = true
             all { test ->
+                // All test classes share one JVM, and each leaves a whole app behind: 512 MB is not enough for many.
+                test.maxHeapSize = "1536m"
                 // Robolectric runs offline: the android-all jar comes from Gradle (cached by CI), never from Maven at test time.
                 test.dependsOn(syncRobolectricAndroidAll)
                 test.systemProperty("robolectric.offline", "true")

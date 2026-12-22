@@ -17,7 +17,7 @@ class NoteFileChange(val path: String, val before: ByteArray?, val after: ByteAr
  * shows, or ink without its text. So a record goes to [dir] (the app's own storage of one vault, never synced, not
  * part of a note) before the first of these files, and goes after the last one. [repair] runs when the vault is opened,
  * before a note is read, packed or synced:
- *  - nothing of the note was written: it is as before, the new pictures that nothing else uses go
+ *  - nothing of the note was written: it is as before, only halves of the new pictures go
  *  - every file is what it was or what it was to become: the rest is written, the note is complete
  *  - a file is something else: somebody wrote it since (an edit, a sync). Nothing is touched.
  */
@@ -122,10 +122,10 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
 
     /**
      * Settles every insertion a killed app left in [vault]. Never throws: what cannot be settled now waits for the next
-     * start. [kept] says that an edit of the note lies in the app's recovery copies; its pictures then stay.
+     * start.
      */
     @Synchronized
-    fun repair(vault: VaultIo, kept: (String) -> Boolean = { false }): Map<String, Repaired> {
+    fun repair(vault: VaultIo): Map<String, Repaired> {
         val results = LinkedHashMap<String, Repaired>()
         val names = dir.list().orEmpty()
         // A file that was cut off in its own write is completed or put back first.
@@ -137,7 +137,7 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
                 val record = runCatching { parseJson(io.read(name)!!.decodeToString()) as JsonValue.Obj }.getOrNull()
                 note = record?.string("note") ?: key
                 if (note in expected) continue
-                results[note] = if (record == null) Repaired.UNREADABLE else settle(key, note, record, vault, kept)
+                results[note] = if (record == null) Repaired.UNREADABLE else settle(key, note, record, vault)
                 drop(key)
             } catch (_: Exception) {
                 results[note] = Repaired.FAILED
@@ -149,7 +149,7 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
 
     private class State(val path: String, val was: Boolean, val done: Boolean, val soft: Boolean, val copy: String, val after: String)
 
-    private fun settle(key: String, note: String, record: JsonValue.Obj, vault: VaultIo, kept: (String) -> Boolean): Repaired {
+    private fun settle(key: String, note: String, record: JsonValue.Obj, vault: VaultIo): Repaired {
         val tree = record.string("root")?.let(::File)
         // A working copy that is gone was packed and closed, or belongs to somebody else now.
         if (tree != null && !tree.isDirectory) return Repaired.NEWER
@@ -164,9 +164,7 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
         val deciding = files.filter { !it.soft }
         if (deciding.any { !it.was && !it.done }) return Repaired.NEWER
         if (record.string("torn") == null && deciding.none { it.done && !it.was }) {
-            // A note that is not here any more was renamed, and the pictures may be shown under its new name.
-            if (!(vault.exists(note) || vault.exists(ch.fasrv.fanotes.famd.companionPath(note, ".famd"))) || kept(note)) return Repaired.BEFORE
-            deleteUnused(vault, note, record.array("pictures")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value })
+            deleteHalves(vault, record.array("pictures")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value })
             return Repaired.BEFORE
         }
         val missing = files.filter { !it.done && it.was }.map { it to io.read(it.copy) }
@@ -176,46 +174,15 @@ class PendingInserts(private val dir: File, store: VaultIo? = null) {
     }
 
     /**
-     * Of the pictures an insertion stored, those that certainly nobody shows. A sheet picture has a name of its own, so
-     * only a note that names it can use it (a conflict copy does). Linked pictures are named by their content and
-     * shared: a whole one stays, another note here or on another device may show it.
-     *
-     * Nothing of [note] was written, so only what was saved from the app's memory can name a sheet picture: a conflict
-     * copy, which lies beside the note. That one folder is listed, not the whole vault (this runs before the note list
-     * is shown). Whatever cannot be read may name a picture: then every one stays.
+     * Of the pictures an insertion stored, only halves go: a sheet whose data or record is missing, a linked picture cut
+     * off in its write. No note can use those. A whole picture stays, also when nothing of the note was written: a
+     * conflict copy, renamed or moved since, may name it, and a picture without use does no harm.
      */
-    private fun deleteUnused(vault: VaultIo, note: String, pictures: List<String>) {
-        val (linked, sheets) = pictures.filter(vault::exists).partition(::isLinkedPicture)
-        for (path in linked) if (!wholeLinkedPicture(vault, path)) vault.delete(path)
-        if (sheets.isEmpty()) return
-        val byId = sheets.groupBy { it.substringAfterLast('/').substringBefore('.') }
-        val unused = byId.keys.toHashSet()
-        try {
-            val stem = note.substringAfterLast('/').substringBeforeLast('.')
-            val beside = vault.list(note.substringBeforeLast('/', "")).filter { !it.directory }
-                .map { it to it.path.substringAfterLast('/').substringBeforeLast('.') }
-            // The note is here (checked before): a listing without it is not to be trusted.
-            if (beside.none { (_, base) -> base == stem }) return
-            for ((file, base) in beside) {
-                if (unused.isEmpty()) return
-                // `<name> (Konflikt <device> <time>)`, a long name shortened (conflictCopyPath).
-                val cut = base.indexOf(" (Konflikt")
-                if (base != stem && !(cut > 0 && stem.startsWith(base.substring(0, cut)))) continue
-                val name = file.path.lowercase()
-                val texts = if (isFanotePath(name)) {
-                    (openVaultFanote(vault, file.path) ?: return).use { archive ->
-                        archive.names.filter { it.endsWith(".md") || it.endsWith(".famd") }.map(archive::readText) + archive.names.joinToString("\n")
-                    }
-                } else if (name.endsWith(".md") || name.endsWith(".famd")) {
-                    listOf((vault.read(file.path) ?: return).decodeToString())
-                } else continue
-                unused.removeAll { id -> texts.any { id in it } }
-            }
-        } catch (_: Exception) {
-            return
-        } catch (_: OutOfMemoryError) {
-            return
+    private fun deleteHalves(vault: VaultIo, pictures: List<String>) {
+        val (linked, sheets) = pictures.partition(::isLinkedPicture)
+        for (path in linked) if (vault.exists(path) && !wholeLinkedPicture(vault, path)) vault.delete(path)
+        for (files in sheets.groupBy { it.substringAfterLast('/').substringBefore('.') }.values) {
+            if (!files.all(vault::exists)) files.filter(vault::exists).forEach(vault::delete)
         }
-        for (id in unused) byId.getValue(id).forEach(vault::delete)
     }
 }

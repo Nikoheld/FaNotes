@@ -84,7 +84,7 @@ fun noteInsertMessage(code: String): String = when (code) {
     "step-gone" -> "Dieses Einfügen lässt sich nicht mehr zurücknehmen."
     "pdf" -> "PDF-Notizen lassen sich auf dem Tablet nicht einfügen. Das geht in FaNotes auf dem Computer."
     "into-pdf" -> "In eine PDF-Notiz lässt sich nur in FaNotes auf dem Computer eine Notiz einfügen."
-    "pictures-wide" -> "Mit frei platzierten Bildern geht das auf dem Tablet nur, wenn das Blatt nicht breiter als normal ist. Füge die Notiz in FaNotes auf dem Computer ein."
+    "pictures-wide" -> "Mit Bildern geht das auf dem Tablet hier nicht, weil die Blattbreite sie gegen die Schrift verschieben würde. Füge die Notiz in FaNotes auf dem Computer ein."
     "blocks" -> "Unter dem Text dieser Notiz stehen PDF- oder OneNote-Seiten. Hier lässt sich nur auf dem Computer eine Notiz einfügen."
     else -> "Die Notiz konnte nicht eingefügt werden. Es wurde nichts verändert."
 }
@@ -399,9 +399,12 @@ fun insertNote(target: InsertNote, source: InsertNote, textHeight: (String) -> D
     )
     if (to.height > max(WRITE_CAP_HEIGHT, from.height)) throw NoteInsertProblem("sheet-too-long")
     if (to.width > max(WRITE_CAP_WIDTH, from.width)) throw NoteInsertProblem("sheet-too-wide")
-    // The desktop measures a placed picture's place in pages of 900 px, this app in widths of the sheet: the same only
-    // while the sheet is that wide. On a wider one the pictures would move against the ink.
-    if (to.width > PAGE_START_WIDTH && (target.worksheets + sheets).any { !it.flow }) throw NoteInsertProblem("pictures-wide")
+    // Every picture is sized by the width of its sheet: on one that gets wider it moves and grows against the ink. A
+    // placed one of the inserted note also gets its place in pages of 900 px (as the desktop measures), which is the same
+    // only while the sheet is that wide.
+    val pictureWouldMove = (target.worksheets.isNotEmpty() && to.width != from.width) ||
+        (sheets.isNotEmpty() && to.width != sourceSheet.width) || (to.width > PAGE_START_WIDTH && sheets.any { !it.flow })
+    if (pictureWouldMove) throw NoteInsertProblem("pictures-wide")
 
     val worksheetIds = sheets.associate { it.id to UUID.randomUUID().toString() }
     val boxIds = sourceBoxes.associate { it.string("id").orEmpty() to freshId("tf-") }

@@ -3445,8 +3445,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val bookPane = MutableStateFlow<BookPaneState?>(null)
     val bookOpen = MutableStateFlow(false)
 
+    private var overlayRead = 0
+
     fun refreshOverlays() {
         val note = open.value
+        // In this turn: until then the lists are those of the note shown before, and an edit would write them into this one.
+        noteLinks.value = ch.fasrv.fanotes.desk.parseNoteLinkMarks(note?.payload)
+        noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(note?.payload?.array("textFields"))
+        loadStudyAnnotations(note)
+        val read = ++overlayRead
         viewModelScope.launch {
             val overlay = withContext(Dispatchers.IO) {
                 val boxes = mutableListOf<ch.fasrv.fanotes.desk.AnchoredBox>()
@@ -3458,13 +3465,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 boxes to marks
             }
-            // The note as it is now: an edit, an undo or a redo may have come while the sheets were read.
-            // Another note is on the screen by now: its boxes and marks must not be replaced by these.
-            if (open.value?.path != note?.path) return@launch
-            val latest = open.value
-            noteLinks.value = ch.fasrv.fanotes.desk.parseNoteLinkMarks(latest?.payload)
-            noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(latest?.payload?.array("textFields"))
-            loadStudyAnnotations(latest)
+            // A newer read (another note, other sheets) has the say. A rename in between changes nothing here.
+            if (read != overlayRead) return@launch
             worksheetBoxes.value = overlay.first
             worksheetHighlights.value = overlay.second
         }

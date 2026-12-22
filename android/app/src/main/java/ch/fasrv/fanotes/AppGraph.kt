@@ -461,8 +461,7 @@ class AppGraph(context: Context) {
      */
     private fun pendingInsertsFor(io: VaultIo, id: String) =
         ch.fasrv.fanotes.vault.PendingInserts(File(appContext.noBackupFilesDir, "pending-inserts/$id")).also { pending ->
-            val recovery = ch.fasrv.fanotes.vault.NoteRecovery(File(appContext.filesDir, "note-recovery"))
-            pending.repair(io) { note -> recovery.fileFor(note).isFile }
+            pending.repair(io)
         }
 
     /**

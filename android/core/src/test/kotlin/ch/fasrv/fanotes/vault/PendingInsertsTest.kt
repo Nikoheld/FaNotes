@@ -102,7 +102,9 @@ class PendingInsertsTest {
             assertTrue(records.list()!!.none { it.endsWith(".json") }, "the record is gone")
             val now = note(path)
             assertTrue(now == before || now == after, "neither before nor after:\n$now")
-            if (now == before && before != after) assertEquals(picturesBefore, pictures(), "a picture of the insertion stayed")
+            if (now == before && before != after) (pictures() - picturesBefore).let { left ->
+                assertTrue(left.groupBy { it.substringBefore('.') }.values.all { it.size == 2 }, "half a picture stayed: $left")
+            }
             // Killed again while it repairs: the next start finishes it.
             restore(moment)
             watching = true
@@ -227,23 +229,6 @@ class PendingInsertsTest {
     }
 
     @Test
-    fun picturesStayWhenTheNoteWasRenamedOrItsEditIsInARecoveryCopy() {
-        setUp("Alt.md")
-        val picture = File(root, ".fanotes/worksheets/neu.png")
-        fun left() { App().pending.expect("Alt.md", listOf(".fanotes/worksheets/neu.png")); picture.writeText("neu") }
-        left()
-        App().pending.repair(DirectoryVault(root.toPath())) { it == "Alt.md" }
-        assertTrue(picture.exists())
-        left()
-        App().pending.repair(DirectoryVault(root.toPath()))
-        assertFalse(picture.exists())
-        left()
-        File(root, "Alt.md").renameTo(File(root, "Neu.md"))
-        App().pending.repair(DirectoryVault(root.toPath()))
-        assertTrue(picture.exists())
-    }
-
-    @Test
     fun aSaveThatBeganBeforeTheUndoDoesNotEndItsProtection() {
         setUp("Alt.md")
         val pending = App().pending
@@ -348,56 +333,24 @@ class PendingInsertsTest {
     }
 
     @Test
-    fun aPictureThatAnotherNoteShowsIsNeverDeleted() {
+    fun aWholePictureStaysAndOnlyHalvesGo() {
         setUp("Alt.md")
         val linked = ".fanotes/assets/inserted/${ch.fasrv.fanotes.sync.sha256Hex(byteArrayOf(1, 2, 3))}.png"
         val cut = ".fanotes/assets/inserted/${"b".repeat(64)}.png"
-        val named = ".fanotes/worksheets/0f9a1c2e-named.png"
-        val archived = ".fanotes/worksheets/0f9a1c2e-archived.png"
-        val unused = ".fanotes/worksheets/0f9a1c2e-unused.png"
-        val app = App()
-        app.pending.expect("Alt.md", listOf(linked, cut, named, archived, unused))
-        for (path in listOf(linked, cut, named, archived, unused)) File(root, path).apply { parentFile.mkdirs() }.writeBytes(byteArrayOf(1, 2, 3))
-        // Meanwhile: a note from a sync shows the linked picture, a conflict copy and an archive name sheets.
-        File(root, "Vom Desktop.md").writeText("![x](/$linked)\n")
-        File(root, "Alt (Konflikt).md").writeText("<!-- fanotes-worksheet:0f9a1c2e-named -->\n")
-        File(root, "Alt (Konflikt Desktop 2026-12-01 10-00).fanote").writeBytes(newMarkdownFanote("Alt", "<!-- fanotes-worksheet:0f9a1c2e-archived -->\n".toByteArray(), FanoteTestVault.generator, "2026-12-01T10:00:00.000Z"))
+        fun sheet(id: String) = listOf(".fanotes/worksheets/$id.png", ".fanotes/worksheets/$id.json")
+        val whole = sheet("0f9a1c2e-whole")
+        val dataOnly = sheet("0f9a1c2e-data")
+        val recordOnly = sheet("0f9a1c2e-record")
+        App().pending.expect("Alt.md", listOf(linked, cut) + whole + dataOnly + recordOnly)
+        for (path in listOf(linked, cut, dataOnly[0], recordOnly[1]) + whole) File(root, path).apply { parentFile.mkdirs() }.writeBytes(byteArrayOf(1, 2, 3))
+        // A conflict copy that was renamed and moved since names the whole sheet: nothing looks for it.
+        File(root, "Fach").mkdirs()
+        File(root, "Fach/Anders.md").writeText("<!-- fanotes-worksheet:0f9a1c2e-whole -->\n")
         App().pending.repair(DirectoryVault(root.toPath()))
-        assertTrue(File(root, linked).exists() && File(root, named).exists() && File(root, archived).exists())
-        assertFalse(File(root, cut).exists(), "half a picture nobody can use")
-        assertFalse(File(root, unused).exists())
-        // A note that cannot be read may show any of them.
-        App().pending.expect("Alt.md", listOf(unused))
-        File(root, unused).writeBytes(byteArrayOf(1))
-        File(root, "Alt (Konflikt Desktop 2026-12-01 10-01).fanote").writeBytes(byteArrayOf(1))
-        App().pending.repair(DirectoryVault(root.toPath()))
-        assertTrue(File(root, unused).exists())
+        assertTrue((whole + linked).all { File(root, it).exists() })
+        assertTrue(listOf(cut, dataOnly[0], recordOnly[1]).none { File(root, it).exists() }, "half a picture nobody can use")
         // Taking back an insertion that did not happen leaves a shared picture too.
         deleteInserted(DirectoryVault(root.toPath()), listOf(linked))
         assertTrue(File(root, linked).exists())
-    }
-
-    @Test
-    fun theSearchForAUserOfThePicturesStaysInTheNotesFolder() {
-        setUp("Alt.md")
-        File(root, "Fach").mkdirs()
-        repeat(20) { File(root, "Fach/N$it.md").writeText("Text\n") }
-        val long = "Ein sehr langer Name ".repeat(12).trim()
-        File(root, "Fach/$long.md").writeText("Text\n")
-        val named = ".fanotes/worksheets/0f9a1c2e-named.png"
-        val unused = ".fanotes/worksheets/0f9a1c2e-unused.png"
-        App().pending.expect("Fach/$long.md", listOf(named, unused))
-        for (path in listOf(named, unused)) File(root, path).apply { parentFile.mkdirs() }.writeBytes(byteArrayOf(1))
-        val copy = ch.fasrv.fanotes.sync.conflictCopyPath("Fach/$long.md", "Tablet", java.time.Instant.parse("2026-12-01T10:00:00Z"))
-        File(root, copy).writeText("<!-- fanotes-worksheet:0f9a1c2e-named -->\n")
-        val read = ArrayList<String>()
-        val inner = DirectoryVault(root.toPath())
-        App().pending.repair(object : VaultIo by inner {
-            override fun read(path: String): ByteArray? { read += path; return inner.read(path) }
-            override fun walkFiles(): List<VaultEntry> = error("the whole vault is not walked")
-        })
-        assertTrue(File(root, named).exists())
-        assertFalse(File(root, unused).exists())
-        assertTrue(read.none { it.startsWith("Fach/N") }, read.toString())
     }
 }
