@@ -69,11 +69,11 @@ export const lineAnswer = (answer: string): string => {
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ')
     .replace(/\p{Cf}/gu, '')
     .replace(/`+/gu, '')
-    .replace(/<!--.*?-->|<\/?[a-z][a-z\d-]*(?:[\s/][^<>]*)?>/giu, ' ')
+    .replace(/<!--.*?-->|<\/?[a-z][a-z\d-]*(?:[\s/][^<>]*=[^<>]*|[\s/]*)>/giu, ' ')
     .replace(/!?\[([^[\]]*)\]\([^()]*\)/gu, '$1')
     .replace(/!?\[\[([^[\]]*)\]\]/gu, '$1')
     .replace(/\b[a-z][a-z\d+.-]*:\/\/|\b(?:javascript|data|vbscript|file|mailto):(?=\S)/giu, '')
-    .replace(/(\*\*|__|==|~~|\$\$?|%%)(?=\S)(.*?\S)\1/gu, '$2')
+    .replace(/(\*\*|__|==|~~|\$+|%%)(?=\S)(.*?\S)\1/gu, '$2')
     .replace(/(?<![\p{L}\p{N}*_])([*_])(?=[^\s*_])([^*_]*[^\s*_])\1(?![\p{L}\p{N}*_])/gu, '$2')
   // Leftovers of nested or broken markup: a space keeps the sign and takes its effect.
   text = text
@@ -81,10 +81,11 @@ export const lineAnswer = (answer: string): string => {
     .replace(/\](?=[([:])/gu, '] ')
     .replace(/\[(?=[[^!])/gu, '[ ')
     .replace(/\{(?=[{%])/gu, '{ ')
+    .replace(/\$(?=\S[^$]*\$)/gu, '$ ')
     .replace(/^\s*(?:#{1,6}|>|:::+|~~~+)\s+/u, '')
     .replace(/\s+/gu, ' ')
     .trim()
-    .replace(/^["'„“«](.*)["'“”»]$/u, '$1')
+    .replace(/^["'„“«]([^"„“”«»]*)["'“”»]$/u, '$1')
     .trim()
   return text.length > MAX_ANSWER || !/[\p{L}\p{N}\p{S}\p{P}]/u.test(text) ? '' : text
 }

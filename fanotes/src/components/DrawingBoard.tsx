@@ -2370,8 +2370,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [wholeFormulaResult, setWholeFormulaResult] = useState(false)
   /** The ink reading behind the current conversion: its lines and strokes become training lines on insert. */
   const inkConversionRef = useRef<{ result: InkRecognitionResult; strokes: Stroke[] } | null>(null)
-  /** The reading of which a line was sent to the AI provider: the card then no longer says that everything is local. */
-  const [aiAskedFor, setAiAskedFor] = useState<InkRecognitionResult | null>(null)
+  /**
+   * A line of the text on the card was sent to the AI provider: the card no longer says that everything is local, until a new
+   * reading replaces that text. Counts only while the card holds text: a stroke, a selection or another mode empties it before.
+   */
+  const [aiAsked, setAiAsked] = useState(false)
   const [conversionOpen, setConversionOpen] = useState(false)
   const [textToHandwritingOpen, setTextToHandwritingOpen] = useState(false)
   const [mathSolverEnabled, setMathSolverEnabled] = useState(false)
@@ -10375,6 +10378,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         value = merged
       }
       inkConversionRef.current = read
+      if (!include) setAiAsked(false) // Left-out ink is added to the text of the card, which may hold an answer.
       const detection = proseDetection ?? automaticDetection
       setAutomaticResult(detection ? {
         confidence: detection.confidence,
@@ -14241,7 +14245,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         <aside className={`lw-conversion-panel ${inline ? 'is-viewport-chrome' : ''}`} aria-label="Handschrift konvertieren">
           <div className="lw-conversion-head">
             <span className="lw-spark"><Sparkles size={17} /></span>
-            <div><strong>Intelligente Konvertierung</strong><small>{recognitionScope === 'selection' ? `${recognitionStrokesRef.current?.length ?? 0} Striche im ausgewählten Bereich` : 'Ganze Seite'} {aiAskedFor && aiAskedFor === inkConversionRef.current?.result ? '· eine Zeile mit AI' : '· vollständig lokal'}</small></div>
+            <div><strong>Intelligente Konvertierung</strong><small>{recognitionScope === 'selection' ? `${recognitionStrokesRef.current?.length ?? 0} Striche im ausgewählten Bereich` : 'Ganze Seite'} {aiAsked && (tokens.length > 0 || correction.trim()) ? '· eine Zeile mit AI' : '· vollständig lokal'}</small></div>
             <button type="button" className="lw-draw-icon" aria-label="Konvertierung schließen" onClick={() => { closeConversion(); clearRecognitionScope() }}><X size={17} /></button>
           </div>
 
@@ -14296,7 +14300,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 text={correction}
                 onText={setCorrection}
                 onSettingsChange={(changes) => onSettingsChange?.(changes)}
-                onSent={() => setAiAskedFor(inkConversionRef.current?.result ?? null)}
+                onSent={() => setAiAsked(true)}
               />
             )}
 

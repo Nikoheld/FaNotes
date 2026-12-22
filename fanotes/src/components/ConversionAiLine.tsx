@@ -36,8 +36,10 @@ const readingKey = (result: InkRecognitionResult) => {
  * who gets it, and presses Send; the answer is a suggestion that changes the text only when it is accepted.
  */
 export function ConversionAiLine(props: Props) {
-  if (window.fanotes?.platform === 'web' || !aiRunSupported() || !activeAiConnection(props.settings)) return null
-  return <AskLine key={readingKey(props.conversion.result)} {...props} />
+  const connection = window.fanotes?.platform === 'web' || !aiRunSupported() ? null : activeAiConnection(props.settings)
+  if (!connection) return null
+  // The same for another provider: its name must never stand beside a picture or an answer of the one before.
+  return <AskLine key={`${readingKey(props.conversion.result)}:${connection.provider}`} {...props} />
 }
 
 function AskLine({ conversion, settings, sourceWidth, sourceHeight, text, onText, onSettingsChange, onSent }: Props) {
@@ -102,10 +104,14 @@ function AskLine({ conversion, settings, sourceWidth, sourceHeight, text, onText
       // Only the provider that is named here: no other one is tried when it fails.
       const run = startAiRun({ connection: ready, system: LINE_SYSTEM, prompt: linePrompt(line.language), imageDataUrl: picture, maxTokens: 400, temperature: 0 }, () => undefined)
       runRef.current = run
-      const read = lineAnswer((await run.done).text)
+      const answer = await run.done
+      // Cut off at the token limit: the end of the line would be missing without a word about it.
+      const read = answer.truncated ? '' : lineAnswer(answer.text)
       const profile = read ? await getInkPersonalProfile().catch(() => null) : null
       if (!current()) return
-      if (read) setSuggestion({ ...keepTaughtWords(line.text, read, new Set(profile?.vocabulary[line.language] ?? [])), full: read })
+      // Of both languages: words are stored under the language of the page, and a single line may have been read as the other one.
+      const taught = new Set(Object.values(profile?.vocabulary ?? {}).flat())
+      if (read) setSuggestion({ ...keepTaughtWords(line.text, read, taught), full: read })
       else setError(uiText('Auch die AI konnte diese Zeile nicht lesen.', 'The AI could not read this line either.'))
     } catch (problem) {
       if (current()) setError(readableError(problem))

@@ -31,9 +31,14 @@ try {
     '<https://evil.example>': '< evil.example>',
     'javascript:alert(1)': 'alert(1)',
     '$x^2$ und $$y$$': 'x^2 und y',
+    '$$$x$$$': 'x',
     'Mor\u202egen\u200b regnet': 'Morgen regnet',
     // What a line of handwriting really holds stays.
     '- 2 * 3 = 6, a < b > c': '- 2 * 3 = 6, a < b > c',
+    'a <b und c> d': 'a < b und c> d',
+    'x<y und z>3': 'x< y und z>3',
+    '"Ja" sagte er, "nein"': '"Ja" sagte er, "nein"',
+    '5$ und 6$ mehr': '5$ und 6$ mehr',
     'snake_case_name [a, b] (c) {d}': 'snake_case_name [a, b] (c) {d}',
     'Termin: 12:30 Uhr, 50 % & mehr!': 'Termin: 12:30 Uhr, 50 % & mehr!',
     'x² + ½ = √2 · π': 'x² + ½ = √2 · π',
@@ -49,7 +54,7 @@ try {
   for (let round = 0; round < 20_000; round += 1) {
     const answer = Array.from({ length: 1 + upTo(14) }, () => pieces[upTo(pieces.length)]).join('')
     const text = lineAnswer(answer)
-    assert.doesNotMatch(text, /\]\(|\]\[|\[\[|<[a-z/!?]|`|:\/\/|\n|\{\{/iu, JSON.stringify({ answer, text }))
+    assert.doesNotMatch(text, /\]\(|\]\[|\[\[|<[a-z/!?]|`|:\/\/|\n|\{\{|\$[^\s$][^$]*\$/iu, JSON.stringify({ answer, text }))
   }
 
   // ---- taught words

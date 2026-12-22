@@ -103,6 +103,20 @@ try {
   }, shown)
   assert.ok(ink.dark > 500 && ink.corner === 255 && ink.edge === 0, `the line as dark ink on white with room around it: ${JSON.stringify(ink)}`)
   assert.ok(ink.width > ink.height * 3, 'one line, not the page')
+  // The other lines written right across this one give the same picture: no stroke of another line is in it.
+  const crowded = await newPage({ viewport: { width: 460, height: 760 } })
+  await crowded.addInitScript(() => {
+    const { __page: value } = window
+    value.strokes = value.strokes.map((stroke, index) => {
+      const down = [70, 0, -70][value.lines.findIndex((line) => line.strokeIndexes.includes(index))] / value.height
+      return { ...stroke, points: stroke.points.map((point) => ({ ...point, y: point.y + down })) }
+    })
+  })
+  await open('theme=dark', crowded)
+  await crowded.getByTestId('conversion-ai-open').click()
+  await crowded.getByTestId('conversion-ai').locator('li button').nth(1).click()
+  assert.equal(await crowded.locator('.ai-picture img').getAttribute('src'), shown, 'no ink of the lines around it')
+  await crowded.close()
 
   // ---- a suggestion: nothing changes before it is accepted, and it can be taken back
   await send('„Morgen regnet es“')
@@ -115,7 +129,8 @@ try {
   assert.deepEqual([(await sent()).length, await page.evaluate(() => window.__told)], [1, 1])
   assert.deepEqual(request.messages[1].images, [shown], 'exactly the picture that was shown')
   assert.ok(!/Vogel|Margen|Abend/u.test(JSON.stringify(request.messages.map(({ content }) => content))), 'no text of the note goes along')
-  assert.equal(request.fallbacks, undefined, 'no other provider is tried')
+  assert.equal(request.fallbacks, undefined, 'no other provider is tried, although one is set up')
+  assert.equal(request.connection.provider, 'openai')
   await page.getByTestId('conversion-ai-accept').click()
   assert.equal(await text(), all(READ[0], 'Morgen regnet es', READ[2]), 'only that line changed')
   await button('Zurücknehmen').click()
@@ -142,6 +157,9 @@ try {
   await open('theme=light&taught=margen'); await pick(1); await send('Morgen regnet es'); await suggestion.waitFor()
   assert.equal(await suggestion.innerText(), 'Margen regnet es', 'a learned word stays')
   await box.getByText('Schon gelernt, bleibt:').waitFor()
+  await open('theme=light&taught=margen&language=en'); await pick(1); await send('Morgen regnet es'); await suggestion.waitFor()
+  assert.equal(await suggestion.innerText(), 'Margen regnet es', 'also when the line was read as the other language')
+  await open('theme=light&taught=margen'); await pick(1); await send('Morgen regnet es'); await suggestion.waitFor()
   // The word list also holds misreadings that were inserted once: the answer in full is shown and can be taken too.
   const full = page.getByTestId('conversion-ai-accept-full')
   assert.equal(await page.getByTestId('conversion-ai-full').innerText(), 'Morgen regnet es')
@@ -175,11 +193,28 @@ try {
     assert.equal(await box.locator('.ai-picture').count() + await suggestion.count(), 0, `${name}: nothing of the old request is left`)
     await pick(1)
   }
+  // Cancelled while the login is still being renewed: the picture never goes out.
+  await page.evaluate(() => window.__provider('grok')); await pick(1); await hold()
+  const count = (await sent()).length
+  await page.getByTestId('conversion-ai-send').click(); await button('Abbrechen').click(); await release()
+  assert.equal((await sent()).length, count, 'nothing is sent after Cancel')
+  await page.evaluate(() => { window.__hold = undefined; window.__provider('openai') }); await pick(1)
+  // Another provider is chosen while the answer is under way: the card must not say that the new one got the picture.
+  const ended = await page.evaluate(() => window.__cancelled)
+  await hold(); await send('Morgen regnet es'); await page.evaluate(() => window.__provider('anthropic')); await release()
+  assert.equal(await page.evaluate(() => window.__cancelled), ended + 1, 'another provider ends the request')
+  assert.equal(await suggestion.count(), 0, 'the answer of one provider is not shown as that of another')
+  await page.evaluate(() => window.__provider('openai')); await pick(1)
   await send('error')
   await box.getByText('Das gewählte Modell kann keine Bilder lesen.').waitFor()
   assert.equal(await box.locator('.ai-picture img').count(), 1, 'the picture stays for another try')
   await shot('ai-error-light')
   await send(' '); await box.getByText('Auch die AI konnte diese Zeile nicht lesen.').waitFor()
+  await page.evaluate(() => { window.__truncated = true })
+  await send('Morgen reg'); await box.getByText('Auch die AI konnte diese Zeile nicht lesen.').waitFor()
+  await page.waitForTimeout(100)
+  assert.equal(await suggestion.count(), 0, 'an answer that was cut off is not a suggestion')
+  await page.evaluate(() => { window.__truncated = false })
   assert.equal(await text(), all(...READ))
 
   // ---- keyboard only
