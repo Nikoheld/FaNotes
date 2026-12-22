@@ -956,6 +956,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      archive is made from the backup when the files are gone and no archive is there. When the vault itself went away, the run
      ends (`vault-away`), and its journal is not written anew. An archive goes into the backup only once all files of
      its note are back in the vault.
+   - **Old files that cannot be deleted** (locked, or their share went away) after the archive was verified stay with their
+     note. Every later run tries to delete them again first; they never get an archive of their own while they are unchanged.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.
