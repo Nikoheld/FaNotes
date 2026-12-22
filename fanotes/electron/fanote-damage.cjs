@@ -69,8 +69,11 @@ const judgeEntry = async ({ name, data, current, unpacked, original }) => {
   return isBlank(data) || (source && remainsOf(data, source)) ? 'lost' : 'unclear'
 }
 
-/** The same write as the stamp says: same inode and time, also when the file system stores whole milliseconds or seconds. */
-const sameWrite = (stamp, file) => file.ino === stamp.ino && (Math.abs(file.mtimeMs - stamp.mtimeMs) < 1
+/**
+ * The same write as the stamp says: same inode and time, also when the file system stores whole milliseconds or seconds. A
+ * whole millisecond set from a floating-point number can land a few nanoseconds below it: 981.999 ms is then 980.999.
+ */
+const sameWrite = (stamp, file) => file.ino === stamp.ino && (Math.abs(file.mtimeMs - stamp.mtimeMs) < 1.001
   || [1_000, 2_000].some((step) => file.mtimeMs === Math.floor(stamp.mtimeMs / step) * step))
 
 /**

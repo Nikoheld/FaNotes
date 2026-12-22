@@ -101,6 +101,8 @@ export const NOTE_TEXT_FIELD_MAX_CHARS = 8000
 /** Largest epoch millisecond a JS Date can hold; a stamp beyond it is junk. */
 const TEXT_FIELD_STAMP_MAX = 8.64e15
 const DEFAULT_WIDTH = 0.32
+/** Width of a box placed by a click, as a fraction of the page. */
+export const NOTE_TEXT_FIELD_DEFAULT_WIDTH = DEFAULT_WIDTH
 const DEFAULT_FONT_SIZE = 16
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
@@ -268,9 +270,10 @@ export const rememberNoteTextFieldFontSize = (size: number): void => {
   try { fontSizeStorage()?.setItem(LAST_FONT_SIZE_KEY, String(size)) } catch { /* storage unavailable */ }
 }
 
-/** Click point becomes the top-left of a new empty field, kept on the page. */
-export const placeNoteTextField = (point: { page: number; x: number; y: number; aspect?: number; side?: boolean }): NoteTextField => {
-  const width = DEFAULT_WIDTH
+/** Click point (or the start of a drag) becomes the top-left of a new empty field, kept on the page. */
+export const placeNoteTextField = (point: { page: number; x: number; y: number; aspect?: number; side?: boolean; width?: number }): NoteTextField => {
+  // A box dragged out on the page gets the width of the drag; a click gets the usual one.
+  const width = point.width === undefined ? DEFAULT_WIDTH : clampWidth(point.width)
   const field = sanitizeNoteTextField({
     id: newNoteTextFieldId(),
     page: point.page,

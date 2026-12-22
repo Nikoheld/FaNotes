@@ -68,6 +68,7 @@ import { keepRowsInPlace, markNoteOpenOrigin, revealRowInList, takeNoteOpenOrigi
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 import { canPopOut } from '../lib/notePopout'
+import { windowTop } from '../lib/windowTop'
 
 type MaybePromise<T = void> = T | Promise<T>
 
@@ -703,12 +704,13 @@ export const FileTree = memo(function FileTree({
       const menu = contextMenuRef.current
       if (!menu) return
       const margin = 8
-      const maxHeight = Math.max(120, window.innerHeight - margin * 2)
+      const edge = margin + windowTop()
+      const maxHeight = Math.max(120, window.innerHeight - edge - margin)
       const frame = menu.offsetHeight - menu.clientHeight
       const height = Math.min(menu.scrollHeight + frame, maxHeight)
       const width = menu.offsetWidth
       const left = Math.max(margin, Math.min(contextMenu.x, window.innerWidth - width - margin))
-      const top = Math.max(margin, Math.min(contextMenu.y, window.innerHeight - height - margin))
+      const top = Math.max(edge, Math.min(contextMenu.y, window.innerHeight - height - margin))
       setMenuPlacement({ menu: contextMenu, left, top, maxHeight })
     }
     place()

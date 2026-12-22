@@ -4,6 +4,7 @@ import { Trash2 } from 'lucide-react'
 import { selectionIsMarkedIn, type PdfNoteMarkEdit } from '../lib/pdfMarkEdit'
 import { pageSelections } from '../lib/pdfSelectionMarks'
 import { PDF_MARK_COLORS, PDF_MARK_DEFAULT_COLOR, effectiveMarkColor, pdfMarksHaveRoom, type PdfTextMark } from '../lib/pdfTextMarks'
+import { windowTop } from '../lib/windowTop'
 
 const COLOR_NAMES: Record<string, string> = {
   '#facc15': 'Gelb', '#f97316': 'Orange', '#22c55e': 'Hellgrün', '#38bdf8': 'Hellblau', '#e879f9': 'Pink',
@@ -157,7 +158,7 @@ export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled }: {
     const active = palette.kind === 'mark' ? palette.color : color
     const removable = palette.kind === 'mark' || palette.marked
     const left = Math.max(8, Math.min(palette.x, window.innerWidth - 8) - 120)
-    const top = Math.max(8, Math.min(palette.y, window.innerHeight - 48))
+    const top = Math.max(8 + windowTop(), Math.min(palette.y, window.innerHeight - 48))
     element = createPortal(
       <div
         className="pdf-mark-palette"

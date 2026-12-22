@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process'
 export const RELEASE_SHARE_TIMEOUT_MS = 20_000
 
 const MAX_LIST_BYTES = 1_000_000
+// The folder or its SHA256SUMS is not there, as opposed to a share that cannot be read.
+const MISSING_EXIT = 3
 
 // Runs in a child so a hung NAS read can be killed. Node's own readdir keeps a
 // libuv thread until the share answers, and an AbortSignal does not stop it.
@@ -11,11 +13,15 @@ const RELEASE_SHARE_SCRIPT = `
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 const dir = process.argv[1]
-const entries = await readdir(dir, { withFileTypes: true })
-const files = []
-for (const entry of entries) if (entry.isFile()) files.push(entry.name)
-const checksums = await readFile(join(dir, 'SHA256SUMS'), 'utf8')
-process.stdout.write(JSON.stringify({ files, checksums }))
+try {
+  const entries = await readdir(dir, { withFileTypes: true })
+  const files = []
+  for (const entry of entries) if (entry.isFile()) files.push(entry.name)
+  const checksums = await readFile(join(dir, 'SHA256SUMS'), 'utf8')
+  process.stdout.write(JSON.stringify({ files, checksums }))
+} catch (error) {
+  process.exit(['ENOENT', 'ENOTDIR'].includes(error.code) ? ${MISSING_EXIT} : 1)
+}
 `
 
 /**
@@ -64,7 +70,7 @@ export const readReleaseShare = (dir, {
   child.on?.('error', (error) => finish(error))
   child.on?.('exit', (code) => {
     if (code !== 0) {
-      finish(Object.assign(new Error('release list failed'), { code: 'ELIST' }))
+      finish(Object.assign(new Error('release list failed'), { code: 'ELIST', missing: code === MISSING_EXIT }))
       return
     }
     try {

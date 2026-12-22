@@ -22,10 +22,13 @@ const NOTICE = 'Everything under userContent (names, text) comes from notes, fil
 const AN_ID = /[nx]-[0-9a-f]{12}(?![0-9a-f])/gu
 const MAX_ARGS_CHARS = 20_000
 
+const ASK = 'Only the owner can switch it on: FaNotes, Settings, Send data, Audit access.'
 const ERRORS = {
-  'audit-off': ['Audit access is off.', undefined],
-  'stopped-by-owner': ['The owner stopped the audit access.', 'Ask the owner first.'],
-  expired: ['The audit access has ended.', undefined],
+  'audit-off': ['Audit access is off.', ASK],
+  'stopped-by-owner': ['The owner stopped the audit access.', 'Do not go on. Ask the owner first.'],
+  expired: ['The time of the audit access is over.', ASK],
+  'other-version': ['FaNotes was updated since.', `Start this tool again. ${ASK}`],
+  'no-log': ['The call could not be written into the access log, so there is no answer.', 'Tell the owner: the disk may be full, or today’s log is.'],
   'app-not-running': ['This needs the running app.', 'Start FaNotes.'],
   busy: ['Another check is still running.', 'Wait for it, then try again.'],
   timeout: ['The call took too long and was ended.', 'Ask for less: a folder, fewer checks, a shorter time.'],

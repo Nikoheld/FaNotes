@@ -85,14 +85,45 @@ const NOTE_TEXT_FIELD_PARTS = [
  */
 const sameNoteTextFieldWords = (left, right) => NOTE_TEXT_FIELD_PARTS.every((part, index) => index === 0 || part.same(left, right))
 
+/** The most characters a box holds; the readers (`famd.cjs`, `src/lib/noteTextField.ts`) cut a longer text. */
+const NOTE_TEXT_FIELD_MAX_CHARS = 8000
+
+const isHighSurrogate = (text, at) => at >= 0 && (text.charCodeAt(at) & 0xfc00) === 0xd800
+const isLowSurrogate = (text, at) => at < text.length && (text.charCodeAt(at) & 0xfc00) === 0xdc00
+
+/** The one span of `base` that `next` replaced, and what stands there now. Never cuts through an emoji. */
+const changedSpan = (base, next) => {
+  const most = Math.min(base.length, next.length)
+  let from = 0
+  while (from < most && base[from] === next[from]) from += 1
+  if (isHighSurrogate(base, from - 1)) from -= 1
+  let end = 0
+  while (end < most - from && base[base.length - 1 - end] === next[next.length - 1 - end]) end += 1
+  if (end && isLowSurrogate(base, base.length - end)) end -= 1
+  return { from, to: base.length - end, insert: next.slice(from, next.length - end) }
+}
+
+/**
+ * The text with both edits when they touch different places of `base`, the text both were made from (typing at the start
+ * here, a line added at the end there). Null when they touch or overlap: then nothing is guessed and the newer edit wins.
+ * The answer does not depend on which side is `local`, so every device comes to the same text.
+ */
+export const mergeNoteTextFieldTexts = (base, local, remote) => {
+  const [first, second] = [changedSpan(base, local), changedSpan(base, remote)].sort((left, right) => left.from - right.from || left.to - right.to)
+  if (first.to >= second.from) return null
+  const text = base.slice(0, first.from) + first.insert + base.slice(first.to, second.from) + second.insert + base.slice(second.to)
+  return text.length > NOTE_TEXT_FIELD_MAX_CHARS ? null : text
+}
+
 /**
  * Three-way merge of one box both sides changed since `base`, part by part (see NOTE_TEXT_FIELD_PARTS). A part only
- * one side changed comes from that side; a part both changed comes from the newer edit (a tie keeps `local`). The
- * result carries the newer stamp. `stamp` reads an edit time (the main process clamps stamps from a clock far ahead).
+ * one side changed comes from that side; a part both changed comes from the newer edit (a tie keeps `local`), except a
+ * text changed in different places: it keeps both edits (mergeNoteTextFieldTexts). The result carries the newer stamp. `stamp` reads an edit time (the main process clamps stamps from a clock far ahead).
  */
 export const combineNoteTextFields = (base, local, remote, stamp = stampOf) => {
   const localNewer = stamp(local) >= stamp(remote)
   const out = { ...(localNewer ? local : remote) }
+  let joined = 0
   for (const part of NOTE_TEXT_FIELD_PARTS) {
     const localChanged = !part.same(local, base)
     const remoteChanged = !part.same(remote, base)
@@ -101,8 +132,13 @@ export const combineNoteTextFields = (base, local, remote, stamp = stampOf) => {
       if (source[key] === undefined) delete out[key]
       else out[key] = source[key]
     }
+    if (localChanged && remoteChanged && part.keys[0] === 'text' && local.text !== remote.text) {
+      const both = mergeNoteTextFieldTexts(base.text, local.text, remote.text)
+      if (both !== null) { out.text = both; joined = 1 }
+    }
   }
-  const updatedAt = Math.max(stamp(local), stamp(remote))
+  // A text that holds both edits is newer than each of them, for a device that can only compare the stamps.
+  const updatedAt = Math.max(stamp(local), stamp(remote)) + joined
   if (updatedAt > 0) out.updatedAt = updatedAt
   return out
 }
@@ -207,6 +243,12 @@ export const applyNoteTextFieldOps = (current, tombstones, ops, now) => {
       dead.delete(raw.id)
       continue
     }
+    if (existing && before) {
+      // On disk is still what this window edited, at most with a later stamp (a device whose clock is ahead).
+      fields.set(raw.id, { ...raw, updatedAt: Math.max(updatedAt, seen(stampOf(existing)) + 1) })
+      dead.delete(raw.id)
+      continue
+    }
     // Deleted on disk (tombstone, or one that expired) while this window only moved the box: the delete stands.
     if (!existing && before && sameNoteTextFieldWords(before, raw)) continue
     if (existing && seen(stampOf(existing)) > updatedAt) continue
@@ -282,4 +324,15 @@ export const mergeNoteTextFields = (base, local, remote) => {
     merged.push(stored)
   }
   return merged.slice(0, NOTE_TEXT_FIELD_LIMIT)
+}
+
+/**
+ * What this window compares its boxes with after `mergeNoteTextFields(base, local, remote)`: the boxes on disk, and the
+ * known copy of a box that was deleted there but stays here because its text was edited. Without that copy the next save
+ * would send the box like a new one, and the newer delete would take the typed text along.
+ */
+export const noteTextFieldsKnown = (base, merged, remote) => {
+  const stored = byId(remote)
+  const kept = byId(merged)
+  return [...remote, ...(base ?? []).filter((box) => kept.has(box.id) && !stored.has(box.id))]
 }

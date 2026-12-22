@@ -252,6 +252,21 @@ await test('a text box deleted on one side stays deleted, also when the other si
   }
 })
 
+await test('the paper chosen last stays, also when the other side has more strokes; no copy for it', async () => {
+  const more = (style, inInk) => handwriting(['a', 'b'], EARLY, style ? (inInk ? { ink: { id: 'ink-bio', updatedAt: EARLY, paperStyle: style, sourceWidth: 900, strokes: ['a', 'b'].map(stroke) } } : { paperStyle: style }) : {})
+  const less = (style, inInk) => handwriting(['a'], LATE, inInk ? { ink: { id: 'ink-bio', updatedAt: LATE, paperStyle: style, sourceWidth: 700, strokes: [stroke('a')] } } : { paperStyle: style })
+  for (const [what, older, newer] of [['the note', more(null), less('grid')], ['the note, changed', more('lines'), less('grid')], ['the drawing', more('lines', true), less('grid', true)], ['note, then drawing', more('lines'), less('grid', true)]]) {
+    for (const [held, loose] of [[older, newer], [newer, older]]) {
+      const root = await typed(held, loose)
+      await importAll(root)
+      const note = await opened(root, 'Fach/Bio.fanote')
+      const payload = famd.parseFamd(Buffer.from(await (await store.readFanoteFile(at(root, 'Fach/Bio.fanote'))).archive.read('note.famd')).toString('utf8')).payload
+      assert.deepEqual([note.strokes, payload.paperStyle || payload.ink.paperStyle, await conflictsOf(root)], [['a', 'b'], 'grid', []], what)
+      if (what === 'the drawing') assert.equal(payload.ink.sourceWidth, 900, 'the size the strokes were drawn at goes with the strokes')
+    }
+  }
+})
+
 await test('a link moved since stays where the newer side has it', async () => {
   const link = (x) => ({ id: 'link-one', sourcePath: 'Fach/Bio.md', targetPath: 'A.md', page: 1, x, y: 0.2, style: 'symbol', label: 'A', aspect: 1, appearance: 'symbol' })
   const root = await typed(handwriting(['a'], EARLY, { textFields: [box('one', 'Kasten')], noteLinks: [link(0.2)] }), handwriting(['a'], LATE, { noteLinks: [link(0.6)] }))

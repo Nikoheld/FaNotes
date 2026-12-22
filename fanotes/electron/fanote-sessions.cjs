@@ -672,8 +672,12 @@ class FanoteSessions {
   /**
    * Saves the entry `name` through `operation`, which syncs what it writes. Its stamp goes right after that, not by what
    * the clock or the inode say later, and not before: until the file is synced a power cut can still damage it.
+   * `statisticsOnly`: the save moves page statistics on, nobody edited the note. A copy that holds edits keeps the time of
+   * the last one: they are packed for the next sync as if this save had not been (a stroke waited 12 s longer).
    */
-  async saveEntry(archivePath, name, operation) {
+  async saveEntry(archivePath, name, operation, { statisticsOnly = false } = {}) {
+    const held = statisticsOnly ? this.get(archivePath) : null
+    const edits = held?.dirty ? { first: held.firstDirtyAt, last: held.lastEditAt } : null
     const result = await this.withLock(archivePath, async () => {
       const written = await operation()
       const session = this.get(archivePath)
@@ -684,6 +688,8 @@ class FanoteSessions {
       return written
     })
     await this.markEdited(archivePath).catch(() => {})
+    // Not when the copy was packed or opened anew meanwhile: `edits` are in the archive then.
+    if (edits && this.get(archivePath) === held && held.dirty && held.firstDirtyAt === edits.first) held.lastEditAt = edits.last
     return result
   }
 
