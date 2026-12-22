@@ -1143,8 +1143,7 @@ export type FaNotesApi = {
   /** The verified, policy-guarded OneNote page of a worksheet, for a sandboxed srcdoc frame. */
   readWorksheetHtml: (id: string) => Promise<string>
   saveWorksheet: (document: WorksheetDocument) => Promise<WorksheetDocument>
-  /** `notePath`: the note that lets go of it; the files stay when another note names them. `retry`: not decided now. */
-  deleteWorksheet: (id: string, notePath?: string) => Promise<{ id: string; retry?: boolean }>
+  deleteWorksheet: (id: string) => Promise<{ id: string }>
   /** Desktop only: journal of pictures removed with an undo toast (add / remove an id, sweep leftovers at start). */
   worksheetJournal?: (request: { op: 'add' | 'remove'; id: string; notePath: string } | { op: 'sweep' }) => Promise<{ count: number; deleted?: string[] }>
   listNoteHistory?: (relativePath: string) => Promise<NoteHistorySnapshot[]>

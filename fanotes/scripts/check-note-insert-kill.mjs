@@ -1,6 +1,6 @@
 // "Insert a note into this note" when the app dies in the middle: killed before and after every single write of an
 // insertion, its undo, its redo and its correction, for a typed note and a PDF note, loose and in a .fanote archive.
-// After the next start the note is exactly as before the step or exactly as after it, with no picture left over; a file
+// After the next start the note is exactly as before the step or exactly as after it, with no half picture left over; a file
 // that somebody changed between the kill and the start is never touched. (electron/note-insert/pending.cjs)
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
@@ -77,6 +77,8 @@ const prepare = async (base, kind, stored) => {
 /** Everything that syncs, by content; an archive by its entries. The history and an archive's own header are not the note. */
 /** Linked pictures are shared by their content and never deleted: a step taken back leaves them. */
 const notLinked = (files) => Object.fromEntries(Object.entries(files).filter(([name]) => !name.startsWith('.fanotes/assets/inserted/')))
+/** The files without the new sheet pictures, which may stay after a kill. */
+const withoutNew = (now, before) => Object.fromEntries(Object.entries(notLinked(now)).filter(([name]) => name in before || !name.startsWith('.fanotes/worksheets/')))
 const contents = async (base, folder = 'vault') => {
   const found = {}
   const vault = path.join(base, folder)
@@ -170,8 +172,13 @@ const killEverywhere = async (step, kind, stored, how = {}) => {
       assert.deepEqual(pendingFiles(base), [], `${where}: the record is gone`)
       // Pictures: after an insertion that did not happen none is new; a note that shows one has it.
       for (const id of shown) assert.ok(there.has(id), `${where}: picture ${id} is missing`)
-      if (back && step !== 'adjust') for (const id of there) assert.ok(shown.has(id), `${where}: picture ${id} is left over`)
-      if (back && step === 'insert') assert.deepEqual(Object.keys(notLinked(now)).sort(), Object.keys(notLinked(before)).sort(), `${where}: files left over`)
+      // A whole sheet picture may stay after a kill (a copy may name it); a half one, or one in the note's archive, not.
+      const left = Object.keys(notLinked(now)).filter((name) => !(name in before))
+      if (back && step === 'insert') for (const name of left) {
+        assert.ok(name.startsWith('.fanotes/worksheets/'), `${where}: ${name} is left over`)
+        assert.ok(left.includes(name.replace(/\.[^.]+$/u, name.endsWith('.json') ? '.png' : '.json')), `${where}: half a picture ${name}`)
+      }
+      if (back && step === 'insert') assert.deepEqual(Object.keys(notLinked(now)).filter((name) => !left.includes(name)).sort(), Object.keys(notLinked(before)).sort(), `${where}: files missing`)
       seen[back ? 'back' : 'forward'] += 1
       fs.rmSync(base, { recursive: true, force: true })
     }
@@ -322,7 +329,7 @@ try {
         assert.deepEqual(problems, [], where)
         const now = await contents(base, home)
         const complete = record.files.filter((file) => !file.soft).every((file) => now[inVault(base, stored, 'note', file.target)] === file.after)
-        if (!complete) assert.deepEqual(notLinked(now), notLinked(before), `${where}: as before, in ${home}`)
+        if (!complete) assert.deepEqual(withoutNew(now, before), notLinked(before), `${where}: as before, in ${home}`)
         seenMoved[complete ? 'complete' : 'before'] += 1
         assert.deepEqual(pendingFiles(base), [], where)
       }
@@ -351,7 +358,7 @@ try {
     const again = startApp(base)
     await again.start()
     again.stop()
-    assert.deepEqual(notLinked(await contents(base)), notLinked(before), `repair killed after write ${nth}`)
+    assert.deepEqual(withoutNew(await contents(base), before), notLinked(before), `repair killed after write ${nth}`)
     assert.deepEqual(pendingFiles(base), [])
     fs.rmSync(base, { recursive: true, force: true })
     if (!reached) break

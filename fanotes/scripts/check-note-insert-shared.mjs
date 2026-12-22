@@ -1,6 +1,6 @@
-// "Insert a note" never deletes a picture that another note shows: after a kill in the middle of an insertion, after an
-// undo whose step is dropped, and after a failed insertion, a conflict copy or a second note that names a sheet picture
-// keeps it, and a linked picture (named by its content, shared) always stays. (electron/note-insert/picture-use.cjs)
+// "Insert a note" deletes no picture that another note may name. Only an insertion that fails before any file of the note
+// names its pictures takes them away, at once and by their own paths. After a kill in the middle, after an undo whose step
+// is dropped and after a later failure they stay (a picture nothing uses does no harm), and no save ever waits for them.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -23,7 +23,23 @@ const source = await writeArchive(path.join(root, 'Quelle.fanote'), 'markdown', 
 
 let serial = 0
 let count = 0
-const ok = (what) => { count += 1; console.log(`ok - ${what}`) }
+const failures = []
+const check = async (what, run) => {
+  try { await run(); count += 1; console.log(`ok - ${what}`) } catch (error) { failures.push(what); console.log(`not ok - ${what}: ${error.message.split('\n')[0]}`) }
+}
+/** `promise`, or 'held' when it has not ended in time. */
+const soon = (promise) => new Promise((resolve) => { const timer = setTimeout(() => resolve('held'), 10_000); void promise.then(() => 'done', () => 'refused').then((how) => { clearTimeout(timer); resolve(how) }) })
+/** A vault whose insertion cannot write the file `name`. */
+const failingAt = (name, during = () => {}) => {
+  const base = vault()
+  const app = start(base)
+  const { atomicWrite } = app.host
+  app.host.atomicWrite = async (target, ...rest) => {
+    if (path.basename(target) === name) { app.host.atomicWrite = atomicWrite; during(base, app); throw new Error('No space left on device') }
+    return atomicWrite(target, ...rest)
+  }
+  return { base, app }
+}
 
 /** A vault with the note `Ziel.md`. `kill`: the app dies right after it has written that file. */
 const vault = () => {
@@ -62,7 +78,7 @@ const others = {
 }
 
 try {
-  for (const [what, write] of Object.entries(others)) {
+  await check('killed in the middle, then a conflict copy names the pictures: they stay', async () => {
     const base = vault()
     const app = start(base, { kill: 'Ziel.md' })
     await assert.rejects(insert(app))
@@ -70,109 +86,72 @@ try {
     const half = text(base)
     const made = { sheets: sheets(base), linked: linked(base) }
     assert.ok(made.sheets.length === 2 && made.linked.length === 1 && half.includes('fanotes-worksheet:'), 'the kill left half an insertion')
-    await write(base, half)
+    fs.writeFileSync(path.join(base, 'vault', 'Ziel (Konflikt).md'), half)
     const next = start(base)
     await next.start()
     next.stop()
     assert.equal(text(base), TARGET, 'the note is as before')
-    assert.deepEqual(sheets(base), made.sheets, `${what}: the sheet picture it names stays`)
-    assert.deepEqual(linked(base), made.linked, `${what}: the linked picture stays`)
-    ok(`killed in the middle, then ${what} names the pictures: they stay`)
-  }
+    assert.deepEqual({ sheets: sheets(base), linked: linked(base) }, made)
+  })
 
-  {
-    const base = vault()
-    const app = start(base, { kill: 'Ziel.md' })
-    await assert.rejects(insert(app))
-    app.stop()
-    const made = linked(base)
-    const next = start(base)
-    await next.start()
-    next.stop()
-    assert.deepEqual(sheets(base), [], 'a sheet picture nothing names goes')
-    assert.deepEqual(linked(base), made, 'a whole linked picture is never deleted')
-    ok('killed in the middle and nothing else names it: the sheet picture goes, the linked one stays')
-  }
-
-  {
+  await check('an undone insertion whose step is dropped keeps its pictures: a deleted note in the undo trash has no ending', async () => {
     const base = vault()
     const app = start(base)
     const { stepId } = await insert(app)
-    const inserted = text(base)
+    const trashed = path.join(base, 'profile', 'undo-trash', 'token', 'files')
+    fs.mkdirSync(trashed, { recursive: true })
+    fs.writeFileSync(path.join(trashed, '0'), text(base))
     await app.inserts.change(stepId, 'undo')
     const made = sheets(base)
-    fs.writeFileSync(path.join(base, 'vault', 'Abschrift.md'), inserted)
     await app.inserts.forget([stepId])
     app.stop()
     const next = start(base)
     await next.start()
     next.stop()
     assert.deepEqual(sheets(base), made)
-    ok('an undone insertion whose step is dropped: a note that names the picture keeps it')
-  }
+  })
 
-  {
-    const base = vault()
-    const app = start(base)
-    const { stepId } = await insert(app)
-    await app.inserts.change(stepId, 'undo')
-    await app.inserts.forget([stepId])
+  await check('an insertion that fails ends at once: nothing of it waits for a search through the vault', async () => {
+    const { base, app } = failingAt('Ziel.famd')
+    app.host.clearPictures = () => new Promise(() => {})
+    assert.equal(await soon(insert(app)), 'refused')
+    assert.equal(await soon(app.host.queueLogicalFileWrite('Ziel.md', async () => {})), 'done', 'the note can be saved')
     app.stop()
-    assert.deepEqual(sheets(base), [], 'nothing names it: it goes at once')
-    ok('an undone insertion whose step is dropped and that nothing else shows: the sheet picture goes')
-  }
+    assert.equal(text(base), TARGET)
+  })
 
-  {
-    const base = vault()
-    let copy = null
-    // The text is written, its ink cannot be: a sync reads the half note before it is taken back.
-    const app = start(base)
-    const { atomicWrite } = app.host
-    app.host.atomicWrite = async (target, ...rest) => {
-      if (path.basename(target) === 'Ziel.famd' && !copy) { copy = text(base); fs.writeFileSync(path.join(base, 'vault', 'Ziel (Konflikt).md'), copy); throw new Error('No space left on device') }
-      return atomicWrite(target, ...rest)
-    }
+  await check('it fails after the text was written: the pictures stay, a copy may name them by now', async () => {
+    const { base, app } = failingAt('Ziel.famd', (at) => fs.writeFileSync(path.join(at, 'vault', 'Ziel (Konflikt).md'), text(at)))
     await assert.rejects(insert(app))
     app.stop()
     assert.equal(text(base), TARGET)
-    assert.equal(sheets(base).length, 2, 'the copy made meanwhile names the picture')
-    ok('a failed insertion keeps what a copy made meanwhile names')
-  }
+    assert.equal(sheets(base).length, 2)
+    assert.equal(linked(base).length, 1)
+  })
 
-  // ---- the reading of the vault itself ----
-  const { scanForUnused } = require('../electron/note-insert/picture-use.cjs')
-  const id = '0f9a1c2e-1111-4222-8333-944455556666'
-  const marker = `<!-- fanotes-worksheet:${id} -->\n`
-  const scan = async (prepare, extra = {}) => {
-    const base = path.join(root, `scan-${serial += 1}`)
-    const at = (...parts) => path.join(base, 'vault', ...parts)
-    fs.mkdirSync(at('.fanotes', 'history', 'alt'), { recursive: true })
-    fs.writeFileSync(at('.fanotes', 'history', 'alt', 'Ziel.md'), marker)
-    fs.writeFileSync(at('Ziel.md'), marker)
-    fs.writeFileSync(at('Ziel.famd'), companion(marker, { worksheets: [id] }))
-    await prepare(at, base)
-    return scanForUnused({ root: at(), wanted: [{ id, except: 'Ziel.md' }], ...extra(base) }).then((unused) => (unused.length ? 'unused' : 'named'), () => 'unsure')
-  }
-  const none = () => ({})
-  assert.equal(await scan(() => {}, none), 'unused', 'the note itself, its ink and its history do not count')
-  assert.equal(await scan((at) => fs.writeFileSync(at('Andere.famd'), companion('x\n', { worksheets: [id] })), none), 'named')
-  assert.equal(await scan((at) => fs.writeFileSync(at('Kaputt.fanote'), 'kein Archiv'), none), 'unsure')
-  assert.equal(await scan((at) => { fs.writeFileSync(at('Gesperrt.md'), 'x'); fs.chmodSync(at('Gesperrt.md'), 0) }, none), process.getuid?.() === 0 ? 'unused' : 'unsure')
-  const links = (base) => ({ linked: { Extern: [path.join(base, 'extern')] } })
-  assert.equal(await scan(() => {}, links), 'unsure', 'a linked folder that is away')
-  assert.equal(await scan((_at, base) => { fs.mkdirSync(path.join(base, 'extern')); fs.writeFileSync(path.join(base, 'extern', 'Dort.md'), marker) }, links), 'named', 'a note in a linked folder')
-  assert.equal(await scan((_at, base) => fs.mkdirSync(path.join(base, 'extern')), links), 'unused')
-  const copies = (base) => ({ workRoot: path.join(base, 'work') })
-  assert.equal(await scan((at, base) => {
-    const session = path.join(base, 'work', 'v', 's')
-    fs.mkdirSync(path.join(session, 'entries'), { recursive: true })
-    fs.writeFileSync(path.join(session, 'session.json'), JSON.stringify({ archivePath: at('Buch.fanote') }))
-    fs.writeFileSync(path.join(session, 'entries', 'note.md'), marker)
-  }, copies), 'named', 'an unpacked archive note that is ahead of its archive')
-  ok('the reading of the vault: history does not count; linked folders, stories, archives and working copies do; what cannot be read keeps all')
+  await check('it fails before any file of the note names them: its sheet pictures go at once, the linked one stays', async () => {
+    const { base, app } = failingAt('Ziel.md')
+    await assert.rejects(insert(app))
+    assert.deepEqual(sheets(base), [])
+    assert.equal(linked(base).length, 1)
+    app.stop()
+  })
 
-  console.log(`note insert shared pictures ok: ${count} checks`)
+  await check('the vault is switched meanwhile: only the files this insertion wrote go, nothing of the other vault', async () => {
+    let other = null
+    const { base, app } = failingAt('Ziel.md', (at, running) => {
+      other = path.join(at, 'other')
+      fs.cpSync(path.join(at, 'vault'), other, { recursive: true })
+      running.host.worksheetsDirectoryFor = async () => ({ worksheetsDirectory: path.join(other, '.fanotes', 'worksheets') })
+    })
+    await assert.rejects(insert(app))
+    app.stop()
+    assert.deepEqual(sheets(base), [])
+    assert.equal(filesIn(path.join(other, '.fanotes', 'worksheets')).length, 2)
+  })
+
+  console.log(failures.length ? `note insert shared pictures FAILED: ${failures.length}` : `note insert shared pictures ok: ${count} checks`)
 } finally {
   fs.rmSync(root, { recursive: true, force: true })
 }
-process.exit(0)
+process.exit(failures.length ? 1 : 0)

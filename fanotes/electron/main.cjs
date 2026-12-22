@@ -2394,7 +2394,6 @@ const pendingInserts = require('./note-insert/pending.cjs').createPendingInserts
   directory: () => path.join(app.getPath('userData'), 'pending-note-inserts'),
   write: (target, bytes) => atomicWrite(target, bytes, { mode: 0o600, keepAttributes: true }),
   remove: (target) => (fanoteVaultInstance?.isWorkPath(target) ? fanoteVaultInstance.guardRemove(target, () => fsp.rm(target, { force: true })) : fsp.rm(target, { force: true })),
-  forgetPicture: (id, vault, notePath) => mutateWorksheetJournal((entries) => [...entries.filter((entry) => !(entry.vault === vault && entry.id === id)), { vault, id, notePath, at: Date.now() }]),
   log: (message, error) => console.warn(`FaNotes: ${message}:`, error?.code ?? error?.message ?? error),
 })
 let insertRepair = { generation: -1, done: null }
@@ -4775,22 +4774,23 @@ async function noteStillReferencesWorksheet(notePath, id) {
   return readAny ? found : null
 }
 
-/** Deletes a sheet picture's files only when no note of the vault names it (note-insert/picture-use.cjs). */
-const pictureCleanup = require('./note-insert/picture-use.cjs').createPictureCleanup({
-  places: async () => {
-    if (!currentVaultPath || folderLocations.isUnreadableStore(folderLocationStoreNow())) throw new Error('linked folders unknown')
-    return { root: currentVaultPath, linked: folderLocationMap(currentVaultPath) ?? {}, workRoot: path.join(app.getPath('userData'), 'fanote-work'), trash: trashUndoDir() }
-  },
-  noteShows: noteStillReferencesWorksheet,
-  deleteFiles: deleteWorksheetFiles,
-  log: (message, error) => console.warn(`FaNotes: ${message}:`, error?.code ?? error?.message ?? error),
-})
-
 async function sweepWorksheetJournal() {
   const entries = await readWorksheetJournal()
   const mine = entries.filter((entry) => entry.vault === currentVaultPath)
-  // A note that is gone or was moved cannot vouch for the files: keep them, forget the entry.
-  const { deleted, retry: kept } = await pictureCleanup.clear(mine)
+  const deleted = []
+  const kept = []
+  for (const entry of mine) {
+    // A note that is gone or was moved cannot vouch for the files: keep them, forget the entry.
+    const referenced = await noteStillReferencesWorksheet(entry.notePath, entry.id)
+    if (referenced === false) {
+      try {
+        await deleteWorksheetFiles(entry.id)
+        deleted.push(entry.id)
+      } catch {
+        kept.push(entry.id)
+      }
+    }
+  }
   if (mine.length) {
     // Only what this sweep looked at: a picture removed while it ran has its entry added meanwhile.
     const handled = new Set(mine.map((entry) => entry.id).filter((id) => !kept.includes(id)))
@@ -8455,13 +8455,9 @@ function registerIpcHandlers() {
     return document
   })
 
-  /** `notePath`: the note that let go of the picture. It stays when another note names it; `retry`: not decided now. */
-  handle(IPC.deleteWorksheet, async (_event, rawId, notePath) => {
+  handle(IPC.deleteWorksheet, async (_event, rawId) => {
     await ensureBootstrap()
-    const id = assertWorksheetId(rawId)
-    const { retry, error } = await pictureCleanup.clear([{ id, notePath: typeof notePath === 'string' ? notePath : '' }], { askNote: false })
-    if (error) throw error
-    return { id, retry: retry.includes(id) }
+    return deleteWorksheetFiles(rawId)
   })
 
   /**
@@ -9157,7 +9153,6 @@ function registerIpcHandlers() {
       readRegularFile: (target, maxBytes = MAX_FAMD_BYTES) => readRegularFileNoFollow(target, maxBytes),
       snapshotNoteHistory: (notePath, options) => snapshotNoteHistory(notePath, options),
       pending: pendingInserts,
-      clearPictures: (entries) => pictureCleanup.clear(entries),
       composeMarkdownSave: require('./markdown-save.cjs').composeMarkdownSave,
       writeNewWorksheet: async ({ document, extension, source, htmlSha256 }) => {
         const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
@@ -9172,10 +9167,6 @@ function registerIpcHandlers() {
         await queueFileWrite(file, () => atomicWrite(file, source, { mode: 0o600 }))
         await queueFileWrite(data, () => atomicWrite(data, `${JSON.stringify(checked, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 }))
       },
-      journalWorksheet: (op, id, notePath) => mutateWorksheetJournal((entries) => {
-        const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
-        return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest
-      }),
       atomicWrite, companionNotePath, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
       noteInkFile, queueFileWrite, rememberNoteWrite, resolveVaultPath, writableNoteInkFile, stripBom, stripFamdPayload, toLf, validateWorksheetBytes, validateWorksheetDocument,
       worksheetIdsFromMarkdown, worksheetsDirectoryFor,

@@ -29,9 +29,8 @@ const isText = (value) => typeof value === 'string' && value.length > 0
  * @param {() => string} options.directory        the records' folder in the app's profile
  * @param {(target: string, bytes: Uint8Array) => Promise<void>} options.write   replaces a file whole and syncs it
  * @param {(target: string) => Promise<void>} options.remove
- * @param {(id: string, vault: string, notePath: string) => Promise<void>} options.forgetPicture   hands a picture that may be unused to the journal, which deletes it only when no note names it (picture-use.cjs)
  */
-function createPendingInserts({ directory, write, remove, forgetPicture, log = () => {} }) {
+function createPendingInserts({ directory, write, remove, log = () => {} }) {
   /** Records of steps this process is still writing: a vault that is chosen again meanwhile must not repair them. */
   const running = new Set()
   let waiting = []
@@ -145,23 +144,21 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
   }
 
   /**
-   * Sheet pictures the step created. Another note (a conflict copy, a duplicate) may name one by now, so whole ones only
-   * go to the journal, which looks first. Removed here: halves, which no text can name yet, and the copy (`packed`) an
-   * archive's working copy took when it was packed in the middle of the step, as long as the vault holds the original.
-   * Linked pictures are named by their content and shared: they always stay.
+   * What an interrupted insertion leaves of its sheet pictures. A whole one stays: the half written note may have been
+   * copied by a sync, and a picture without use does no harm. Removed: halves, which no note can name yet (both files are
+   * written before the first file of the note), and the copy (`packed`) an archive's working copy took when it was packed
+   * in the middle of the step, as long as the vault holds the original.
    */
   const clearPictures = async (record, result) => {
+    if (result !== 'back') return
     for (const picture of Array.isArray(record.pictures) ? record.pictures : []) {
       if (!WORKSHEET_ID.test(picture?.id ?? '')) continue
-      await forgetPicture(picture.id, record.vault, record.notePath)
-      if (result !== 'back') continue
       const own = (list) => (Array.isArray(list) ? list : []).filter((file) => isText(file) && path.isAbsolute(file) && path.basename(file).startsWith(`${picture.id}.`))
       const files = own(picture.files)
       for (const copy of own(picture.packed)) {
         const original = files.find((file) => path.basename(file) === path.basename(copy))
         if (original && await exists(original)) await remove(copy)
       }
-      // The journal finds a picture by its data file. Killed between the two, only the picture is there.
       const data = files.find((file) => file.endsWith('.json'))
       if (data && await readOr(data, null) === null) for (const file of files) await remove(file)
     }
