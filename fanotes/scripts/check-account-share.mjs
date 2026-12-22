@@ -481,7 +481,9 @@ try {
       await manager.switchVault()
       answer()
       await sleep(50)
-      await manager.save()
+      const cycle = manager.cycle()
+      assert.ok(cycle, 'the start for the other vault went through')
+      await manager.save(cycle)
       assert.deepEqual([[...written.values()].map((json) => Object.keys(JSON.parse(json).shares).length), manager.canWriteAt(pdfPath)], [[0], null], 'the state of the other vault holds no share of the first')
       manager.dispose()
     }
@@ -505,7 +507,7 @@ try {
       answer()
       await switching
       await until(() => manager.getState().ready, 'the shares start for the new vault')
-      await manager.host.scan()
+      await manager.cycle().host.scan()
       assert.deepEqual([manager.canWriteAt(pdfPath), used.at(-1)], [null, 'vault-other'], 'no right and no file call of the vault before')
       manager.dispose()
     }
