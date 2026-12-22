@@ -20,9 +20,11 @@ const { CHOICES, closeMark, createProfileInside, endOf, endSession, isOpen, mark
 const { copyTool } = require('./tool-copy.cjs')
 
 const SETTLE_MS = 60
-/** Without reports of the system, the file is looked at this often while the access is on. */
+/** An end that could not be written is tried again after this time. */
 const LOOK_MS = 5000
-/** And this often whether the folder is still the one that is watched, or whether it can be watched again. */
+/** While the folder is missing or cannot be watched there are no reports: then the app looks this often itself. */
+const BLIND_MS = 1000
+/** And this often whether the folder is still the one that is watched. */
 const FOLDER_MS = 60_000
 
 /**
@@ -39,8 +41,8 @@ function createAccessHost(options) {
   let closings = 0
   let watcher = null
   let watched = false
-  /** Which folder is watched: '' for none. */
-  let watchedId = ''
+  /** Which folder is watched; null when that is not known, which is no answer of idOf. */
+  let watchedId = null
   let opened = false
   let timer = null
   let soon = null
@@ -81,7 +83,7 @@ function createAccessHost(options) {
     timer = null
     if (closed || !opened) return
     const left = current ? Math.max(atLeast, current.session.until - now()) : Infinity
-    timer = setTimeout(look, Math.min(left, current && !watched ? Math.min(LOOK_MS, folderMs) : folderMs))
+    timer = setTimeout(look, Math.min(left, watched ? folderMs : Math.min(BLIND_MS, folderMs)))
     timer.unref?.()
   }
 
@@ -129,10 +131,19 @@ function createAccessHost(options) {
     wait()
   }
 
+  /** The first report counts: many of them must not put the look off. */
+  const lookSoon = () => {
+    if (soon || closed) return
+    soon = setTimeout(() => { soon = null; look() }, SETTLE_MS)
+    soon.unref?.()
+  }
+
   const watch = () => {
     quiet(() => watcher?.close())
     watcher = null
     watched = false
+    watchedId = null
+    const began = performance.now()
     quiet(() => {
       const folder = auditFolder(userData())
       // Only this folder: the profile itself may be on its way back from a backup.
@@ -140,18 +151,26 @@ function createAccessHost(options) {
       const id = idOf(folder)
       const name = path.basename(sessionFile(userData()))
       const mine = (options.watch ?? fs.watch)(folder, { persistent: false }, (_event, changed) => {
-        if (closed || (changed && ![name, path.basename(markFile(userData())), path.basename(folder)].includes(String(changed)))) return
-        // Its own name: the folder was moved or deleted, and what stands there now is another one, also with the same number.
-        if (String(changed) === path.basename(folder)) watchedId = ''
-        // The first report counts: many of them must not put the look off.
-        if (soon) return
-        soon = setTimeout(() => { soon = null; look() }, SETTLE_MS)
-        soon.unref?.()
+        // Its own name, on Windows its whole path: the folder was moved or deleted, and what stands there now is another
+        // one, also with the same number.
+        const what = changed ? path.basename(String(changed)) : name
+        if (closed || ![name, path.basename(markFile(userData())), path.basename(folder)].includes(what)) return
+        if (what === path.basename(folder)) watchedId = null
+        lookSoon()
       })
       watcher = mine
       watched = true
       watchedId = id
-      mine.on('error', () => { quiet(() => mine.close()); if (watcher === mine) { watched = false; watcher = null; wait() } })
+      mine.on('error', () => {
+        quiet(() => mine.close())
+        if (watcher !== mine) return
+        watched = false
+        watchedId = null
+        watcher = null
+        // Windows can say this way that the folder was deleted. One that fails again and again waits its second.
+        if (performance.now() - began >= BLIND_MS) lookSoon()
+        else wait()
+      })
     })
   }
 
@@ -163,7 +182,7 @@ function createAccessHost(options) {
     if (!place) return 'no-vault'
     if (await profileInside(userData(), [place.vaultPath, ...place.folders])) return 'in-vault'
     // An access that nobody would see begin or change: this folder must be the one that is watched.
-    if (opened && !closed && (!watched || idOf(auditFolder(userData())) !== watchedId)) { watch(); wait() }
+    if (opened && !closed && (!watched || idOf(auditFolder(userData())) !== watchedId)) look()
     return watched ? null : 'no-watch'
   }
   const refuse = (code) => { throw Object.assign(new Error('The access is not possible here.'), { code }) }
