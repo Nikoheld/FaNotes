@@ -314,10 +314,10 @@ try {
 
   // Closed by the owner: over, and nothing brings it back.
   await switchOn()
-  const kept = fs.readFileSync(sessionFile)
+  const wasOn = fs.readFileSync(sessionFile)
   await end()
   ok('closing FaNotes ends it', session().on === false && session().reason === 'closed' && ask('overview').error?.code === 'audit-off', JSON.stringify(session()))
-  fs.writeFileSync(sessionFile, kept, { mode: 0o600 })
+  fs.writeFileSync(sessionFile, wasOn, { mode: 0o600 })
   ok('a session put back while the app is closed gets no answer', ask('overview').error?.code === 'audit-off')
   await start([])
   ok('and the next start ends it', session().reason === 'not-from-here' && await bar(page) === null)
