@@ -1663,6 +1663,11 @@ try {
     const looseSource = (await gate.chosenShareSource('Bio')).source
     const looseLook = await timed(() => gate.lookAtShareSource({ path: 'Bio', known: looseSource, vaultId: loose.id }))
     current = vault
+    const { peekFanote } = store
+    let opened = 0
+    store.peekFanote = (...args) => { opened += 1; return peekFanote(...args) }
+    await gate.lookAtShareSource({ path: 'Bio', known: source.source, vaultId: vault.id })
+    store.peekFanote = peekFanote
     const look = await timed(() => gate.lookAtShareSource({ path: 'Bio', known: source.source, vaultId: vault.id }))
     const list = await timed(async () => { for (let index = 0; index < 7; index += 1) await fsp.readdir(vault.abs(`Bio/${index}`), { withFileTypes: true }) })
     // The slowest look: none of the notes is where it was, so all are looked at.
@@ -1676,7 +1681,8 @@ try {
     const found = await gate.lookAtShareSource({ path: 'Bio', known: source.source, vaultId: vault.id })
     ok('2,000 notes: a folder in it renamed elsewhere, all folders renamed elsewhere: still the shared one', moved.go !== 'ask' && found.go === 'send', `${moved.go} ${found.go}`)
     console.log(`info - 2,000 notes: ${held.length} characters stored; a look ${look.toFixed(1)} ms (listing alone ${list.toFixed(1)} ms), of loose files ${looseLook.toFixed(1)} ms; a look that has to search all: first ${first.toFixed(1)} ms, then ${search.toFixed(1)} ms`)
-    ok('2,000 notes: a look is quick', look < 250 && search < 2_500, `${look} ${search}`)
+    // Not by the clock: a busy computer is no fault of the look.
+    ok('2,000 notes: a look opens 64 of them at most', opened > 0 && opened <= 64, opened)
   })
 
   await scene('list of old names arrives', async () => {
