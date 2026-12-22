@@ -119,7 +119,8 @@ try {
 
   writeFileSync(fixturePath, JSON.stringify({ releases: [], latest: null }))
   const fallback = await fetchPath('/download/appimage')
-  assert.equal(fallback.status, 503)
+  // GitHub has nothing and the release folder is empty: not there.
+  assert.equal(fallback.status, 404)
   assert.equal(fallback.location, '')
   console.log('GitHub-Downloadprüfung erfolgreich: Beta folgt der neueren Stable-Datei, neuere Beta gewinnt, Weiterleitung zeigt nur auf GitHub.')
 } finally {

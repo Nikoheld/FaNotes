@@ -1,0 +1,107 @@
+# The audit access
+
+Settings › "Daten senden" › "Prüfzugriff" lets a program on this computer, such as an AI agent, look into the app to find faults: the journal, figures, settings, the sync record and all notes, with names and text. It reads only. What it reads it can send to its maker; the card and the question say so.
+
+It is off until the owner switches it on, for 15 minutes, 1, 4 or 8 hours. The [journal](AUDIT_JOURNAL.md) is something else: it is on by default, stays on this device and says no names. The tools are described in [AUDIT_TOOLS.md](AUDIT_TOOLS.md).
+
+Neither is in the release notes or on the What's new card. This was decided by the owner.
+
+## On
+
+1. The button in Settings asks the main process (`fanotes:audit-access`, `ask`; only from the main window).
+2. The main process asks the owner in a dialog of the system. It says what the program sees, that it may send this on, and until when. "No" is the default.
+3. After "yes" it writes the session: `<profile>/.audit/session.json`, only for the own user (`electron/audit/session.cjs`), and beside it `open.json`, the mark that the app began exactly this session. The end time is the one the question named. If the vault changed while the question was open, nothing begins.
+
+It cannot be switched on where nobody would notice a change (the folder `.audit` cannot be watched), where the profile lies in the vault or a linked folder, on a disk without rights for files, and in the portable version for Windows: that one is unpacked anew at every start and deleted when it is closed, so no program could be set up with it.
+
+`begin` in `access-host.cjs` is the only code that writes a session, and it always asks. A test holds that. So these cannot switch it on: a file in the vault, sync, a setting (there is none), an add-on, a page or a command in the app, a start with arguments, a `fanotes://` link, `fanotes-audit on` (it says that the owner has to).
+
+## While it is on
+
+Every window has a bar on top with the end time and "Zugriff beenden"; one click ends the access. It lies over dialogs and stays in full screen. The title of every window begins with "Prüfzugriff". A notice of the system appears when it begins.
+
+Rules for the look: whatever fills the window by itself has to begin below the bar (`auditBar.css`; a test finds new ones), and a menu that is placed by a script takes `windowTop()` as the top of the window.
+
+## The connection to the running app
+
+Most tools read files. Five ask the app that runs (`live_state`, `log_follow`, `log_level`, `check_sync`, `performance_trace`), and for them the app listens while the access is on (`electron/audit/live-host.cjs`). Never on a port of the network, on no system.
+
+- **While the access is off** nothing listens, nothing of it is loaded, and no timer runs for it (`live.cjs`).
+- **Where:** a socket in `<profile>/.audit/live/`, a folder only this user can enter (0700; the socket 0600). If that path is too long for a socket or the disk has none, a new folder of that kind in the temporary folder. On Windows a named pipe with a name from 16 random bytes. The place and a random key are in `<profile>/.audit/live.json` (0600), new each time the app begins to listen.
+- **Both sides prove that they know the key** (HMAC-SHA-256 over two random numbers, the place and the side) before anything is asked or answered; the key itself is never sent (`live-wire.cjs`). Who connects without it hears one random number and is cut off, at the latest after three seconds. Who takes the place of the app learns nothing: the tool sends its request only after the proof. At most eight connections at once.
+- **Nothing waits without an end** (`LIMITS` in `live-wire.cjs`): 3 s to begin to listen and for the proof, 90 s for an answer, 10 s to take it. The app never calls `end()` on the connection, the tool hangs up: on Windows `end()` waits until the other side has read everything, and neither `destroy()` nor quitting the app gets past that.
+- **It ends with the access, in the same moment,** also in the middle of a call: the connections are cut first, then the session file is written. Before a call begins and before its answer goes out, the app also looks at the session, its mark and the clock again (`holds` in `access-host.cjs`).
+- **The log:** the app writes the line itself before it answers. If it cannot, there is no answer (`no-log`), and `log_level` changes nothing.
+- **What it cannot keep off:** another program of the same user, or on Windows of any user, can connect again and again without the key. It learns nothing and does not slow the app down noticeably, but for as long as it goes on it can keep the tool out, without a break. The tool then says `app-not-running`, as it does when the app hangs.
+- **After a crash** nobody listens; the next start goes on with the access and listens at a new place with a new key.
+
+None of the five changes a note, a setting or the sync. `log_level` changes one thing for at most 30 minutes, and never beyond the access or the journal being switched off: the journal also gets a line for every call between window and app.
+
+## When FaNotes is closed
+
+- **Closed normally:** the access ends (`closed`). That goes for the window, "Beenden", an update, a reset of the app data, for `SIGTERM`, `SIGINT` and `SIGHUP`, and for logging off and shutting down as far as the system tells FaNotes (Linux: see below). A question that is still open then begins nothing, also after a yes. FaNotes has no icon in the notification area, so closing the window closes the app. On macOS, where the app stays without a window, the access ends with the window, because nothing would show it.
+- **After a crash, a kill or a start that failed:** it goes on until its time is over, so that a program can look into it. Nothing shows it in that time; the next start does.
+- **Logging off on Linux** ends it only when FaNotes gets a signal before its display goes away. If the display goes first, Electron ends the app in the same moment ("Failed to shutdown"; tried with X11, not with Wayland), and no code of FaNotes runs any more. Then it is like a crash: the access goes on until its time is over or the computer starts again, and programs of the same user that still run get answers. The next start shows it.
+- **At a start:** a session counts only with its mark. Every end takes the mark away, also the one when FaNotes is closed. A session without it, or with an unclear one, is ended as `not-from-here` and stands in the list. The tools ask for the mark too, so a session that was put back does not open anything while the app is closed.
+
+## Its end
+
+| | |
+|---|---|
+| `stopped-by-owner` | The click |
+| `closed` | FaNotes was closed |
+| `expired` | The time is over |
+| `off` | The program ended it itself |
+| `updated`, `other-vault` | Another version, another vault |
+| `restarted`, `clock` | The computer was started again, the clock was changed |
+| `in-vault` | The profile now lies in the vault or a linked folder, so sync could carry the file |
+| `not-from-here` | The app did not write the file: it appeared or changed while the app runs, or it lay there without its mark at a start |
+| `removed` | The file is gone, or its mark is gone or damaged while the app runs |
+
+The tools look at the file themselves, before a call, twice a second during it and before the answer goes out. The end does not depend on the app.
+
+The app hears of changes in `.audit` from the system. Once a minute it also looks whether the folder is still the same one, because not every system reports that a folder was moved or put back. A deleted folder can leave its number to the next one, so its time of birth counts too, and a report about the folder itself is always taken as another folder. While the folder is missing or cannot be watched, the app looks every second. What nobody reports waits for the minute: on Windows a folder `.audit` that was moved, elsewhere a whole profile that was moved.
+
+"Fast Startup" of Windows is no restart for this: the system keeps its running time. Shutting down ends the access anyway, because FaNotes is closed then.
+
+## The log
+
+`<profile>/.audit/access/<day>.jsonl`: when it began and ended, and every call with tool, options, size, time taken and what the program calls itself (at most 40 letters, digits and a few signs). Words that were typed (what was searched, names) stand there as `…`. The line is written before the answer goes out; if it cannot be written, there is no answer (`no-log`). 90 days, 2 MB a day, 6 MB in all; a full day gives no more answers. Beside it the tools leave only the files of the next section.
+
+Settings show all of it: equal calls that follow each other as one line with their number, and after 60 lines the older ones put together within each access. Every start, every end and every read of note text stays.
+
+## Files the tools leave
+
+`snapshot_save` and `report_export` leave one file each in `<profile>/.audit/kept` (`electron/audit/kept.cjs`); no tool takes a path.
+
+- **Written by the door only** (`gated` in `fanotes-audit.cjs`), after it has asked for the permission a last time, under a name nobody lists yet. Then comes the line in the log, then the file gets its name, and only then the oldest go. No permission, no file; no line, and the file goes, after a crash at the next start or the next file. The tools themselves never write.
+- **Only for the own user** (0700, 0600). 10 snapshots and 10 reports, 10 MB each, 20 MB together; the oldest go, at every new one and at a start of the app. After 90 days they go as well, once FaNotes is started; because a clock can be wrong, only when a second look at least a week later says the same (`past.json` beside them holds since when).
+- **They stay after the access:** a snapshot from before an update is of use only after it. Settings list them under "Gespeicherte Dateien", also while the access is off, with "Ordner öffnen" and "Löschen".
+- **What is in them:** a snapshot holds pseudonyms, sizes, times and keyed checksums of notes, and the settings: plain ones with their value, of typed ones only a keyed checksum, of secrets only whether there is one. A report holds the answers of other tools. Never the text of notes. Names only when the call asked for them; then the file name ends in `-names`, the first line says it, and Settings show "mit Namen".
+- **Read back,** a snapshot is a file anybody could have changed: only numbers, pseudonyms and the app's own words come out of it. Its last line is a checksum of all the others, made with the key of the journal: `compare` says nothing at all of one that was cut or changed.
+
+## What it does not protect from
+
+A program that runs as the same user can do what the user can. It can read notes and profile without any of this, write a session file and its mark while the app is closed, change the log, or change the app. Nothing in the app can prevent that. The switch is an agreement with programs that keep to it, and it shows and records what they do; it is no wall against others. In Settings this stands in one sentence.
+
+What still holds against careless programs and old copies: a session written while the app runs is ended within a minute, nearly always within moments, and logged as `not-from-here`. One without its mark opens nothing. A copy of both files, made while the access was on and put back while the app is closed, counts until its end time, on the same computer and only until that is started again. That can also be a backup of the profile, made during an access and put back after FaNotes was closed; the next start shows the bar.
+
+The name of the program in the log is what it says about itself; Settings write "nennt sich …". It is free text, so a program could write words of a note there.
+
+Passwords and keys that FaNotes stores are never given out. What the owner has written into a note is part of the note, a password too: the tools hide only what looks like one.
+
+## Windows
+
+- No switch on the command line and no link, on any system. There are also no link command lines that lead from Settings into a client: only text to copy.
+- The command that is copied starts `FaNotes.exe` with `ELECTRON_RUN_AS_NODE=1` and the tool inside the app. That is proven from inside an app archive on Linux, not with the installed app on Windows; that has to be tried by hand before a beta.
+- `session.json` has no rights of its own there. It has those of the profile folder, which belongs to the user. The same goes for `live.json` with the key.
+- The pipe has the usual rights of Windows: other users of the computer can list its name, and open it to read. Node offers no way to forbid that, nor to refuse other computers. So the name protects nothing, the proof does: a stranger can read one random number, and can hold up the eight connections, three seconds at a time and again and again. A name that somebody took before is not used, the app takes another one.
+- The Windows checks in CI run `live.test.cjs`: the handshake, the taken name, the pipe opened only to read, the end in the middle of a call. Not tried: a second user of the computer, and another computer on the network.
+
+## AppImage
+
+An AppImage is mounted at another place every time, so the tool is copied to `<profile>/.audit/tool/` (`tool-copy.cjs`) and started with the AppImage as Node. The copy of an older version answers `other-version`; a damaged one is made again when Settings or the switch look at it.
+
+## Checks
+
+`npm run check:audit` (`access.test.cjs`, `live.test.cjs`; no build needed), `node scripts/check-audit-sync.mjs` (the comparison with a real sync server), `npm run check:audit-access-app` and `npm run check:audit-live-app` (real app). The test with a second user of the computer needs `sudo` without a password: it runs in CI, elsewhere with `FANOTES_AUDIT_OTHER_USER=1`.

@@ -2,7 +2,7 @@
 
 // What an agent can ask. One entry per tool: the command line, MCP and the help are made from this table. `run` gets
 // `{ args, names, late, … }` (see reader.cjs) and returns `{ data, … }` for core.cjs `envelope`. Tools only read; one that
-// would change a file, a setting or the vault does not belong here.
+// would change a file, a setting or the vault does not belong here. Those that ask the running app: live-tools.cjs.
 //
 // Whatever a file says stands outside `userContent` only as one of the app's own words (own-words.cjs), a number, a time,
 // a version, a checksum or a pseudonym. Everything else is somebody's text, also in the journal.
@@ -108,7 +108,7 @@ const errorGroups = (ctx, events) => {
   const versions = new Map(ctx.starts().map((item) => [item.s, item.version]))
   const groups = new Map()
   for (const item of events) {
-    if (item.l === 'info' || item.a === 'audit') continue
+    if (item.l === 'info' || item.l === 'debug' || item.a === 'audit') continue
     const id = item.d?.hash ? `${item.a}.${item.e}.${item.d.hash}` : [item.a, item.e, item.c, item.d?.call ?? item.d?.during ?? item.d?.msg ?? item.d?.reason].filter(Boolean).join('.')
     let group = groups.get(id)
     if (!group) groups.set(id, group = { level: item.l, area: item.a, event: own(item.e), count: 0, first: iso(item.t), last: '', versions: new Set(), notes: new Set(), item })
@@ -296,7 +296,7 @@ const TOOLS = [
         ...(ctx.config.error ? [{ what: 'settings', why: ctx.config.error }] : ctx.config.missing ? [{ what: 'settings', why: 'missing' }] : []),
         ...(picture ? [] : [{ what: 'vault', why: ctx.config.chosen ? 'cannot-be-reached' : 'none-chosen' }]),
         ...(picture && !picture.sync?.found ? [{ what: 'sync', why: 'never-synced-here' }] : []),
-        { what: 'live-state', why: 'read-from-files-only' },
+        ...(ctx.appListens() ? [] : [{ what: 'live-state', why: 'app-not-running' }]),
       ]
       return { data: {
         app: ctx.starts().at(-1) ? { version: ctx.starts().at(-1).version, lastStart: iso(ctx.starts().at(-1).t), starts: ctx.starts().length } : null,
@@ -701,6 +701,8 @@ const TOOLS = [
     },
   },
 ]
+const shared = { NAMES, LIMIT, CURSOR, SINCE, FILTERS, count, iso, filterOf, rowOf, placeOf, page, isPlain, kindWord, unseen, whole, cutShort }
+TOOLS.push(...require('./live-tools.cjs')(shared), ...require('./old-files-tools.cjs')(shared), ...require('./report-tools.cjs')(shared, (name) => byName.get(name)))
 const byName = new Map(TOOLS.map((tool) => [tool.name, tool]))
 
 module.exports = { TOOLS, toolOf: (name) => byName.get(name) }

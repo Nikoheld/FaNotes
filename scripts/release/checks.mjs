@@ -48,7 +48,7 @@ export const CHECKS = Object.freeze({
   core: { workflow: 'android-app.yml', jobs: ['Core and sync tests (both apps)'], paths: [...desktop, ...core] },
   app: {
     workflow: 'android-app.yml',
-    jobs: ['versionCode and release asset checks', 'Test and build both flavors'],
+    jobs: ['versionCode and release asset checks', 'Test and build both flavors', 'App tests (1)', 'App tests (2)', 'App tests (3)', 'App tests (4)', 'Every app test class ran'],
     paths: ['android/app/**', ...core, 'fanotes/scripts/android-version-code.mjs', 'fanotes/scripts/check-android-play-bundle.mjs'],
   },
   kanti: { workflow: 'android-companion.yml', jobs: ['Test and build'], paths: ['android/companion/**', ...core] },

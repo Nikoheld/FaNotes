@@ -23,6 +23,7 @@ import {
 import { insideDisplayMath } from './displayMath'
 import type { SpellingEngine } from './spellingEngine'
 import { capitalisationFix, previousWordOf } from './spellingQuality'
+import { windowTop } from './windowTop'
 
 /**
  * Corrections for the spellchecker: an autocorrect that fires when a word is
@@ -586,7 +587,11 @@ export const closeSpellingMenu = (view: EditorView) => {
 
 export function spellingCorrections(options: SpellingCorrectionsOptions): Extension {
   return [
-    tooltips({ parent: spellingTooltipParent(), position: 'fixed' }),
+    tooltips({
+      parent: spellingTooltipParent(),
+      position: 'fixed',
+      tooltipSpace: () => ({ left: 0, top: windowTop(), right: document.documentElement.clientWidth, bottom: document.documentElement.clientHeight }),
+    }),
     languageProfileField,
     lastAutocorrect,
     spellingMenu,

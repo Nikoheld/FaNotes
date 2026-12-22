@@ -17,7 +17,7 @@ const { AREAS } = require('./journal.cjs')
 /** Where the words of the journal, the records and the logs come from (beside the folder `audit`). */
 const SOURCES = [
   'main.cjs', 'preload.cjs', 'main-lag.cjs', 'diagnostics.cjs', 'settings-sanitize.cjs', 'pen-bindings.cjs', 'tablet-buttons.cjs', 'updater.cjs', 'background-update.cjs', 'fanote-convert.cjs', 'fanote-import.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs',
-  'audit/host.cjs', 'audit/journal.cjs', 'audit/redact.cjs', 'audit/settings-classes.cjs',
+  'audit/access-host.cjs', 'audit/host.cjs', 'audit/journal.cjs', 'audit/redact.cjs', 'audit/session.cjs', 'audit/settings-classes.cjs',
 ]
 /** Copies of the tools outside the app (an AppImage) carry the list instead of the sources. */
 const LIST = 'own-words.json'

@@ -14,6 +14,8 @@ const { NOTE_ID, keyFile } = require('./pseudonyms.cjs')
 const posix = process.platform !== 'win32'
 const root = posix && process.getuid?.() === 0
 
+/** The disk of Windows answers when it likes: a test waits for the state, not for a time. */
+const until = async (check, what, ms = 5000) => { const from = Date.now(); while (!check()) { if (Date.now() - from > ms) throw new Error(`It did not happen: ${what}`); await new Promise((resolve) => setTimeout(resolve, 5)) } }
 /** A journal in a fresh profile with a clock and timers the test moves itself. */
 const setup = (context, options = {}) => {
   const profile = options.profile ?? fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-journal-'))
@@ -392,10 +394,11 @@ test('off that could not be saved is tried again by the next off', { skip: !posi
   assert.equal(readChoice(profile), false)
 })
 
-test('deleting does not wait for a write that never ends, and a late one brings nothing back', async (context) => {
+test('deleting does not wait for a write that never ends, and a late one brings nothing back', { timeout: 20_000 }, async (context) => {
   const waiting = []
   let stuck = true
-  const { profile, journal, pass, files, lines } = setup(context, { io: { appendFile: async (...args) => { if (stuck) await new Promise((resolve) => waiting.push(resolve)); return fs.promises.appendFile(...args) } } })
+  let landed = 0
+  const { profile, journal, pass, files, lines } = setup(context, { io: { appendFile: async (...args) => { const late = stuck; if (late) await new Promise((resolve) => waiting.push(resolve)); await fs.promises.appendFile(...args); if (late) landed += 1 } } })
   fs.mkdirSync(path.dirname(keyFile(profile)), { recursive: true })
   fs.writeFileSync(`${keyFile(profile)}.deadbeef.tmp`, 'ab'.repeat(32))
   journal.open()
@@ -409,10 +412,47 @@ test('deleting does not wait for a write that never ends, and a late one brings 
   stuck = false
   await pass(2000)
   assert.deepEqual(lines().map((line) => line.e), ['journal-cleared'])
+  const [kept] = files()
   waiting.forEach((go) => go())
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  assert.deepEqual(lines().map((line) => line.e), ['journal-cleared'])
+  await until(() => landed === waiting.length && files().length === 1, 'the late write is gone')
+  assert.deepEqual([files(), lines().map((line) => line.e)], [[kept], ['journal-cleared']])
+})
+
+test('Windows: a file somebody reads just now is deleted a moment later, also the one a late or broken write brought back', { timeout: 10_000 }, async (context) => {
+  const tries = new Map()
+  const waiting = []
+  let stuck = false
+  let broken = false
+  const { journal, pass, files, lines } = setup(context, {
+    platform: 'win32', limits: { clearWaitMs: 5 },
+    io: {
+      appendFile: async (...args) => { const late = stuck; if (late) await new Promise((resolve) => waiting.push(resolve)); await fs.promises.appendFile(...args); if (late && broken) throw Object.assign(new Error('gone'), { code: 'EIO' }) },
+      unlink: async (target) => { const count = (tries.get(target) ?? 0) + 1; tries.set(target, count); if (count % 3) throw Object.assign(new Error('busy'), { code: count % 3 === 1 ? 'EBUSY' : 'EPERM' }); return fs.promises.unlink(target) },
+    },
+  })
+  journal.open()
+  journal.record('info', 'open', 'note')
+  await pass(2000)
   assert.equal(files().length, 1)
+  assert.equal(await journal.clear(), true, 'nothing is left')
+  assert.equal(Math.max(...tries.values()), 3)
+  await pass(2000)
+  assert.deepEqual(lines().map((line) => line.e), ['journal-cleared'])
+  for (const fails of [false, true]) {
+    stuck = true
+    journal.record('info', 'open', 'note')
+    void journal.flush()
+    await until(() => waiting.length === 1, 'the write is under way')
+    await journal.clear()
+    stuck = false
+    await pass(2000)
+    const kept = files()
+    tries.clear()
+    broken = fails
+    waiting.pop()()
+    await until(() => [...tries.values()].includes(3) && files().length === kept.length, `the late write is gone: ${fails}`)
+    assert.deepEqual([files(), lines().map((line) => line.e)], [kept, ['journal-cleared']])
+  }
 })
 
 test('a write that ends at once, whatever ends it, leaves a journal that goes on, and no promise rejects', async (context) => {
@@ -500,7 +540,6 @@ test('a late write of figures takes only its own away', async (context) => {
   await journal.settled()
   assert.deepEqual(figures(), [], 'they wait')
   waiting.forEach((go) => go())
-  await new Promise((resolve) => setTimeout(resolve, 100))
-  await journal.settled()
+  await until(() => figures().some((line) => line.m['ipc.new']), 'the new ones')
   assert.deepEqual(figures().map((line) => Object.keys(line.m)), [['ipc.new']])
 })

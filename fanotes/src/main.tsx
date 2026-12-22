@@ -17,6 +17,7 @@ import { initializeUiLocalization, translateUiText } from './i18n'
 import type { BootstrapData } from './types'
 import { installTouchInput } from './lib/touchInput'
 import { installExitMotion } from './lib/motion'
+import { installAccessBar } from './lib/audit/accessBar'
 import { installAuditClient } from './lib/audit/client'
 
 // Its own chunk: the main window never needs it.
@@ -91,6 +92,7 @@ void desktopBootstrap?.then((data) => {
 }).catch(() => undefined)
 
 void initializeUiLocalization().then(() => {
+  installAccessBar()
   if (window.fanotes) {
     renderApp(desktopBootstrap)
   } else if (import.meta.env.DEV && !new URLSearchParams(location.search).has('web')) {
