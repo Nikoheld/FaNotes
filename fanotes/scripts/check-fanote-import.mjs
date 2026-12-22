@@ -7,17 +7,19 @@
 // Child modes (internal): node scripts/check-fanote-import.mjs --child <vault> <faultJson>, --undo <vault> <faultJson>
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import nodeFs, { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { armFault, BOOKKEEPING, buildVault, fakePdf, FAMD_OWNERS, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, ownerOfNote, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
 const { createImporter, registerFanoteImportIpc, IMPORT_CHANNELS, vaultsInUse } = require('../electron/fanote-import.cjs')
 const convert = require('../electron/fanote-convert.cjs')
+const { createForeignInk } = require('../electron/fanote-foreign-ink.cjs')
 const store = require('../electron/fanote-store.cjs')
 const famd = require('../electron/famd.cjs')
 const { core } = store
@@ -1258,6 +1260,8 @@ await test('late handwriting beside a text and a PDF of one name: without a sign
         assert.deepEqual([result.imported, result.duplicates, leftOf(result)], [0, 0, { 'A.famd': 'unclear' }], `${what}, ${where}, run ${turn}`)
         assert.deepEqual(await snapshot(root, () => false), before, `${what}, ${where}: nothing is written`)
       }
+      assert.equal(await importerFor().foreignCompanion(root, 'A.famd'), true, `${what}: the app does not show it with the text`)
+      assert.deepEqual(await snapshot(root, () => false), before)
       // The way out Settings names.
       await fsp.rename(at(root, 'A.famd'), at(root, 'Neu.famd'))
       const renamed = await drive(root, () => importAll(root))
@@ -1280,6 +1284,7 @@ await test('late handwriting beside a text and a PDF of one name: with a sign it
     const root = await empty(files)
     await importAll(root)
     await write(root, 'A.famd', loose, 1)
+    assert.equal(await importerFor().foreignCompanion(root, 'A.famd'), owner !== 'A.fanote', `${what}: the app shows it with the text`)
     const result = await importAll(root)
     assert.deepEqual([result.left, result.imported, await has(root, 'A.famd')], [[], 0, false], what)
     const { strokes } = famd.parseFamd(await textIn(root, owner)).payload.ink
@@ -1478,6 +1483,224 @@ await test('temporary files in the folder of the side pages: only our own go, an
   } finally { Date.now = now }
   assert.deepEqual(await walkFiles(root), [...kept].sort())
   assert.ok(await has(root, `.fanotes/pdf-side/.fanotes-2.${hex}.tmp`), 'a folder is no file of ours')
+})
+
+// A drive that fails now and then ---------------------------------------------------------------------------------------
+// Only "not there" (ENOENT, ENOTDIR) means that a file is not there. Any other error says nothing: nothing is decided with it.
+const DRIVE_CALLS = ['lstat', 'stat', 'readFile', 'readdir', 'open', 'createReadStream']
+const DRIVE_ERRORS = ['EIO', 'EBUSY', 'EACCES', 'ESTALE', 'EHOSTDOWN']
+const driveError = (code) => Object.assign(new Error(code), { code, syscall: 'synthetic' })
+/** `fails(fn, path)`: an error code, or something false. Counts the calls. */
+const withDrive = async (fails, body) => {
+  const originals = {}
+  for (const fn of DRIVE_CALLS) {
+    const on = fn === 'createReadStream' ? nodeFs : fsp
+    originals[fn] = on[fn]
+    on[fn] = (target, ...rest) => {
+      const code = fails(fn, String(target))
+      if (!code) return originals[fn].call(on, target, ...rest)
+      if (fn !== 'createReadStream') return Promise.reject(driveError(code))
+      const stream = new Readable({ read() {} })
+      process.nextTick(() => stream.destroy(driveError(code)))
+      return stream
+    }
+  }
+  try { return await body() } finally { for (const fn of DRIVE_CALLS) (fn === 'createReadStream' ? nodeFs : fsp)[fn] = originals[fn] }
+}
+/** Every decision about what belongs together: records, names, texts, handwriting on a PDF, conflict copies. */
+const mixed = async () => {
+  const root = await empty({ 'A.md': '# A\n', 'A.pdf': PDF_A, 'T.md': '# T\n', 'V.md': '# V\n' })
+  await importAll(root)
+  const late = {
+    'A.famd': onPdf, [SIDE]: sideText, 'T.famd': famdFor('# T\n', { ink: ink(7) }), 'V.md': '# V alt\n',
+    'D.md': '# D\n', 'D.pdf': fakePdf(900, 4), 'D.famd': onPdf, 'E.famd': noSign, 'F.md': `# F\n\n<!-- fanotes-worksheet:${WS} -->\n`, [PICTURE]: noise(300, 1),
+    'S.story/story.json': '{"title":"S"}', 'S.story/scenes/a.md': 'Szene\n', 'U.md': '# U\n', 'U.famd': onPdf,
+  }
+  for (const [file, data] of Object.entries(late)) await write(root, file, typeof data === 'string' ? utf8(data) : data, 2)
+  return root
+}
+/** Without the loose picture: it is removed by the run that imports the last note with it, or stays as a copy too many. */
+const withoutPicture = async (root) => { const { [PICTURE]: _picture, ...rest } = await contentSnapshot(root); return rest }
+const copyOf = async (first) => {
+  const root = await empty()
+  await fsp.cp(first, root, { recursive: true, preserveTimestamps: true })
+  return root
+}
+/** Every 7th call, or every one with --every-kill-point. */
+const callsToFail = (calls) => Array.from({ length: calls }, (_, index) => index + 1).filter((n) => process.argv.includes('--every-kill-point') || n % 7 === 1)
+const countCalls = async (body) => { let calls = 0; await withDrive(() => { calls += 1; return null }, body); return calls }
+
+await test('one call to the drive fails, any one of them: the next pass ends like one without it, and no handwriting is in the wrong note', async () => {
+  const first = await mixed()
+  const whole = await copyOf(first)
+  const calls = await countCalls(async () => assert.deepEqual(leftOf(await importAll(whole)), { 'U.famd': 'unclear' }))
+  const expected = await withoutPicture(whole)
+  assert.deepEqual((await archiveOf(whole, 'A (PDF).fanote')).names.sort(), ['document.pdf', 'note.famd', 'preview.pdf', 'side-pages.famd'])
+  const before = await snapshot(first, (file) => /\.(?:fanote|jsonl?)$/u.test(file) && !file.startsWith('S.story/'))
+  for (const n of callsToFail(calls)) {
+    const root = await copyOf(first)
+    let call = 0
+    let at = ''
+    await withDrive((fn, target) => { call += 1; if (call !== n) return null; at = `${fn} ${path.relative(root, target)}`; return DRIVE_ERRORS[n % DRIVE_ERRORS.length] }, () => importAll(root).catch((error) => { if (!DRIVE_ERRORS.includes(error.code)) throw error }))
+    const label = `call ${n} of ${calls}, ${at}, ${DRIVE_ERRORS[n % DRIVE_ERRORS.length]}`
+    await assertNothingLost(root, before, label)
+    await importAll(root)
+    assert.deepEqual(leftOf(await importAll(root)), { 'U.famd': 'unclear' }, label)
+    assert.deepEqual(await withoutPicture(root), expected, label)
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('one call to the drive fails while everything goes back: what could not be done is reported, and asked again it is complete', async () => {
+  const first = await mixed()
+  await importAll(first)
+  await withEntries(first, 'D.fanote', { 'note.md': '# D neu\n' })
+  await write(first, 'T.md', '# fremd\n', 1)
+  const whole = await copyOf(first)
+  const calls = await countCalls(async () => assert.deepEqual((await undo(whole)).failed, []))
+  const expected = await notesOf(whole)
+  for (const n of callsToFail(calls)) {
+    const root = await copyOf(first)
+    let call = 0
+    let at = ''
+    const undone = await withDrive((fn, target) => { call += 1; if (call !== n) return null; at = `${fn} ${path.relative(root, target)}`; return DRIVE_ERRORS[n % DRIVE_ERRORS.length] }, () => undo(root).catch((error) => { if (!DRIVE_ERRORS.includes(error.code)) throw error; return null }))
+    const label = `call ${n} of ${calls}, ${at}, ${DRIVE_ERRORS[n % DRIVE_ERRORS.length]}`
+    if (!undone || undone.failed.length) assert.deepEqual((await undo(root)).failed, [], label)
+    // Which of two notes gets the old name depends on which one had to wait.
+    assert.deepEqual(Object.values(await notesOf(root)).sort(), Object.values(expected).sort(), label)
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+await test('a file or a folder that can never be read holds up its own note only, now and in every later pass', async () => {
+  const first = await mixed()
+  await write(first, 'Zu/W.md', '# W\n', 2)
+  const free = ['A (PDF).fanote', 'D.fanote', 'D (PDF).fanote', 'E.fanote', 'F.fanote', 'S.fanote', 'T.fanote', 'U.fanote', 'Zu/W.fanote']
+  const { backup } = await importAll(await copyOf(first))
+  assert.ok(backup)
+  const earlier = (await fsp.readdir(at(first, '.fanotes/legacy-backup')))[0]
+  for (const [blocked, waits] of [
+    ['D.md', ['D.fanote', 'D (PDF).fanote']], ['D.famd', ['D.fanote', 'D (PDF).fanote']], ['E.famd', ['E.fanote']], ['U.famd', ['U.fanote']], ['F.md', ['F.fanote']],
+    ['S.story', ['S.fanote']], ['S.story/scenes', ['S.fanote']], ['Zu', ['Zu/W.fanote']], [PICTURE, ['F.fanote']], ['.fanotes/worksheets', ['F.fanote']],
+    ['A (PDF).fanote', []], ['T.fanote', []], [SIDE, []], [`.fanotes/legacy-backup/${earlier}/.backup-info.json`, []], [`.fanotes/legacy-backup/${earlier}/.import-log.jsonl`, []],
+  ]) {
+    const root = await copyOf(first)
+    const importer = importerFor()
+    const file = at(root, blocked)
+    await withDrive((_fn, target) => (target === file || target.startsWith(`${file}/`) ? 'EACCES' : null), async () => {
+      for (let pass = 0; pass < (blocked.includes('legacy-backup') ? 5 : 2); pass += 1) await importer.run(root, { exclude: [] })
+    })
+    const names = await visible(root)
+    assert.deepEqual(free.filter((name) => !names.includes(name)), waits, blocked)
+    // Of what waited, nothing was guessed: once it can be read again, everything is as if it had been readable all the time.
+    await importAll(root)
+    assert.deepEqual(leftOf(await importAll(root)), { 'U.famd': 'unclear' }, blocked)
+    if (!blocked.includes('legacy-backup')) {
+      const whole = await copyOf(first)
+      await importAll(whole)
+      assert.deepEqual(await withoutPicture(root), await withoutPicture(whole), blocked)
+    } else assert.deepEqual((await archiveOf(root, 'T.fanote')).has('note.famd'), true, blocked)
+  }
+})
+
+await test('the vault itself does not answer: the pass ends at once, with an error, and nothing changes', async () => {
+  const root = await mixed()
+  const before = await snapshot(root, () => false)
+  for (const code of DRIVE_ERRORS) await withDrive((_fn, target) => (target === root ? code : null), () => assert.rejects(importAll(root), { code }))
+  assert.deepEqual(await snapshot(root, () => false), before)
+})
+
+await test('a name that is too long for a neighbour (X.famd of a note with the longest possible name) is no neighbour', async () => {
+  const stem = 'x'.repeat(252)
+  const root = await empty({ [`${stem}.md`]: '# lang\n' })
+  assert.deepEqual([(await importAll(root)).imported, (await visible(root)).length], [1, 1])
+  assert.deepEqual((await undo(root)).failed, [])
+  assert.deepEqual(await visible(root), [`${stem}.md`])
+})
+
+await test('a note that is read-only goes back as it was: content, rights, with and without hard links', async () => {
+  await onBothDrives(async (share, what) => {
+    const root = await empty({ 'X.pdf': PDF_A, 'Y.md': '# Y\n', 'Y.famd': famdFor('# Y\n', { ink: ink(2) }) })
+    const rights = { 'X.pdf': 0o444, 'Y.md': 0o444, 'Y.famd': 0o644 }
+    for (const [file, mode] of Object.entries(rights)) await fsp.chmod(at(root, file), mode)
+    const before = await notesOf(root)
+    assert.equal((await share(root, () => importAll(root))).imported, 2, what)
+    assert.deepEqual((await share(root, () => undo(root))).failed, [], what)
+    assert.deepEqual(await notesOf(root), before, what)
+    if (process.platform !== 'win32') for (const [file, mode] of Object.entries(rights)) assert.equal((await fsp.stat(at(root, file))).mode & 0o777, mode, `${file} on ${what}`)
+  })
+})
+
+await test('whose handwriting a loose file is, for the app that shows and writes it: only a clear "no" keeps it from the note', async () => {
+  const both = { 'A.md': '# A\n', 'A.pdf': PDF_A }
+  const foreign = (root) => importerFor().foreignCompanion(root, 'A.famd')
+  const kept = async (files, loose) => { const root = await empty(files); await importAll(root); for (const [file, data] of Object.entries(loose)) await write(root, file, data, 1); return root }
+  assert.equal(await foreign(await kept({ 'A.pdf': PDF_A }, { 'A.famd': noSign })), false, 'beside a PDF alone: shown with it as ever')
+  assert.equal(await foreign(await kept({ 'A.md': '# A\n' }, { 'A.famd': noSign, 'A.pdf': PDF_A })), true, 'a loose PDF came with its handwriting')
+  assert.equal(await foreign(await empty({ 'A.md': '# A\n', 'A.famd': noSign })), false, 'a loose note')
+  assert.equal(await foreign(await empty({ 'A.md': '# A\n', 'A.famd': onPdf })), true, 'a loose note, handwriting on a PDF that is not here')
+  assert.equal(await foreign(await empty({ ...both, 'A.famd': onPdf })), false, 'both loose: as ever, until the import')
+  assert.equal(await foreign(await empty({ 'A.famd': noSign })), false, 'alone')
+  assert.equal(await foreign(await kept(both, {})), false, 'gone meanwhile')
+  const root = await kept(both, { 'A.famd': noSign })
+  await fsp.truncate(at(root, 'A.fanote'), 40)
+  assert.equal(await foreign(root), false, 'a damaged archive: the app still shows it from here')
+  for (const file of ['A.famd', 'A (PDF).fanote']) {
+    const there = await kept(both, { 'A.famd': noSign })
+    await withDrive((_fn, target) => (path.basename(String(target)) === file ? 'EIO' : null), () => assert.rejects(foreign(there), { code: 'EIO' }, `${file} cannot be read: no guess`))
+  }
+})
+
+await test('the app asks before it shows or writes loose handwriting: a "yes" holds while it saves, a "no" is asked again', async () => {
+  const root = await empty({ 'A.md': '# A\n', 'A.pdf': PDF_A })
+  await importAll(root)
+  let clock = 0
+  let asked = 0
+  const app = createForeignInk({
+    find: async (relative) => (await has(root, relative) ? { root, target: at(root, relative) } : null),
+    statOf: (target) => fsp.stat(target), readText: (target) => fsp.readFile(target, 'utf8'), looseMayWait: () => true, now: () => clock,
+    decide: (vault, file) => { asked += 1; return importerFor().foreignCompanion(vault, file) },
+  })
+  assert.deepEqual([await app.isForeign('A.md'), asked], [false, 0], 'nothing loose: nothing to ask')
+  await write(root, 'A.famd', noSign, 1)
+  assert.deepEqual(await Promise.all([app.isForeign('A.md'), app.isForeign('A.md'), app.isForeign('A.pdf')]), [true, true, false])
+  assert.deepEqual([await app.isForeign('A.md'), asked], [true, 1])
+  // The file itself did not change, but its PDF is gone by now.
+  await fsp.rm(at(root, 'A (PDF).fanote'))
+  await forget(root)
+  clock += 60_000
+  assert.deepEqual([await app.isForeign('A.md'), asked], [false, 2])
+  // What the note's own save writes stays the note's: the text is in one file and not in the other for a moment.
+  await write(root, 'A (PDF).fanote', await fsp.readFile(at(await (async () => { const other = await empty({ 'A.pdf': PDF_A }); await importAll(other); return other })(), 'A.fanote')), 1)
+  await write(root, 'A.famd', famdFor('# Alter Text\n', { ink: ink(8) }), 2)
+  await app.wrote('A.md')
+  clock += 60_000
+  assert.deepEqual([await app.isForeign('A.md'), asked], [false, 2])
+  await write(root, 'A.famd', noSign, 3)
+  assert.deepEqual([await app.isForeign('A.md'), asked], [true, 3], 'another program wrote it')
+  // Loose notes: read, and the importer is only asked about handwriting on a PDF.
+  const old = await empty({ 'A.md': '# A\n', 'A.famd': noSign })
+  const loose = (value) => createForeignInk({ find: async (relative) => (await has(old, relative) ? { root: old, target: at(old, relative) } : null), statOf: (target) => fsp.stat(target), readText: (target) => fsp.readFile(target, 'utf8'), looseMayWait: () => value, decide: (vault, file) => { asked += 1; return importerFor().foreignCompanion(vault, file) } })
+  assert.deepEqual([await loose(true).isForeign('A.md'), asked], [false, 3])
+  await write(old, 'A.famd', onPdf, 1)
+  assert.deepEqual([await loose(true).isForeign('A.md'), await loose(false).isForeign('A.md'), asked], [true, false, 4])
+})
+
+await test('page statistics the app just saved do not make a note look edited; anything else written since does', async () => {
+  const saves = new Map()
+  const now = Date.now()
+  const app = { now: () => now, quietMs: 15_000, isStatisticsSave: (file, mtimeMs) => saves.get(file) === mtimeMs }
+  const files = { 'A.md': '# A\n', 'A.famd': famdFor('# A\n', { ink: ink(1) }), 'B.md': '# B\n', 'B.famd': famdFor('# B\n', { ink: ink(2) }) }
+  const root = await empty(files)
+  for (const file of Object.keys(files)) await fsp.utimes(at(root, file), new Date(now - 60_000), new Date(now - 60_000))
+  for (const file of ['A.famd', 'B.famd']) {
+    await fsp.utimes(at(root, file), new Date(now - 2000), new Date(now - 2000))
+    saves.set(file, Math.floor((await fsp.stat(at(root, file))).mtimeMs))
+  }
+  await fsp.utimes(at(root, 'B.famd'), new Date(now - 1000), new Date(now - 1000)) // another program, after that save
+  const result = await importAll(root, app)
+  assert.deepEqual([result.imported, leftOf(result)], [1, { 'B.md': 'busy' }])
+  assert.deepEqual(leftOf(await importAll(await (async () => { const other = await empty({ 'C.md': '# C\n' }); await fsp.utimes(at(other, 'C.md'), new Date(now), new Date(now)); return other })(), app)), { 'C.md': 'busy' })
 })
 
 // Killed between any two file operations (after one is before the next), with an empty file and half a copy too, on

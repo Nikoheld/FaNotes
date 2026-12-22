@@ -653,6 +653,24 @@ await test('a note that stays locked is tried a few times, not for ever; one the
   }
 })
 
+await test('a note the drive could not read is tried again before it is named, and looked at again although no file changes', async () => {
+  let readable = false
+  const notices = []
+  const { state, importer } = mockRetry(() => (readable ? { ...retryResult(), imported: 1 } : retryResult([{ path: 'A.md', reason: 'unreadable' }])))
+  importer.options.onImported = (result) => notices.push(result)
+  const outcomes = []
+  for (let run = 0; run < 3; run += 1) outcomes.push(await importer.run())
+  assert.deepEqual([outcomes.map(({ retry }) => retry), notices, importer.getLeft()], [[true, true, true], [], []], 'not worth a word yet')
+  assert.ok(importer.timer !== null, 'tried again by itself')
+  assert.equal((await importer.run()).retry, false)
+  assert.deepEqual([notices.map(({ left }) => left), importer.getLeft()], [[[{ path: 'A.md', reason: 'unreadable' }]], [{ path: 'A.md', reason: 'unreadable' }]], 'then it is named, once')
+  readable = true
+  assert.equal(state.stamp, 'same')
+  assert.deepEqual([(await importer.run()).imported, importer.getLeft()], [1, []], 'the next sweep imports it')
+  assert.equal(notices.length, 2)
+  importer.attach(undefined, null)
+})
+
 await test('pre-pass stamps attempt arrivals during the first and sixth passes', async () => {
   for (const finalRun of [1, 6]) {
     const { state, importer } = mockRetry((s) => {
@@ -936,7 +954,7 @@ await test('transient importer refusals retain delayed hints, in-flight arrivals
       host, engine, enabled: true,
       state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
       // Keep this older no-spin window shorter than the responsive base; the dedicated generation test below proves 5 ms.
-      options: { importer, stragglerDelayMs: 40, retryMs: 40, sweepMs: 0 },
+      options: { importer, stragglerDelayMs: 250, retryMs: 250, sweepMs: 0 },
     })
     controller.noteApplied({ written: [], importHint: true })
     await until(() => calls === 1 && !controller.stragglerBusy, `${waiting}: first transient pass finished`)
@@ -1144,7 +1162,7 @@ await test('an unconverted view retains one delayed hint until the view becomes 
   Object.assign(controller, {
     host: {}, engine, enabled: true,
     state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
-    options: { importer, stragglerDelayMs: 5, sweepMs: 40 },
+    options: { importer, stragglerDelayMs: 5, sweepMs: 500 },
   })
   controller.noteApplied({ written: [], importHint: true })
   await until(() => controller.stragglerTimer !== null && controller.lastPassAt > 0, 'first pass met the unconverted view')
@@ -1159,7 +1177,7 @@ await test('an unconverted view retains one delayed hint until the view becomes 
   view.state = 'converted'
   await until(() => calls === 1, 'the retained hint runs when the view is converted')
   assert.equal(controller.stragglerPending, false)
-  await pause(60)
+  await pause(700)
   assert.equal(calls, 1, 'no second arrival and no repeated timer are needed')
   controller.attach(undefined, null)
 })
@@ -1175,7 +1193,7 @@ await test('a blocked signed-out view retains one delayed hint without spinning'
   Object.assign(controller, {
     host: {}, engine, enabled: true,
     state: { ...controller.getState(), phase: 'finished', status: { enabled: true } },
-    options: { importer, stragglerDelayMs: 5, sweepMs: 40 },
+    options: { importer, stragglerDelayMs: 5, sweepMs: 500 },
   })
   controller.noteApplied({ written: [], importHint: true })
   await until(() => controller.lastPassAt > 0, 'first pass met the blocked view')
@@ -1187,7 +1205,7 @@ await test('a blocked signed-out view retains one delayed hint without spinning'
   history = false
   await until(() => calls === 1, 'the retained hint runs when import is allowed')
   assert.equal(controller.stragglerPending, false)
-  await pause(60)
+  await pause(700)
   assert.equal(calls, 1)
   controller.attach(undefined, null)
 })

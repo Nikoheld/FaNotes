@@ -42,7 +42,27 @@ const sleepTick = () => new Promise((resolve) => { setImmediate(resolve) })
 const abs = (root, relative) => path.join(root, ...relative.split('/'))
 const fold = (value) => value.normalize('NFC').toLowerCase()
 const errorOf = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra)
-const exists = (target) => fsp.lstat(target).then(() => true, () => false)
+/**
+ * Only this says that a file is not there (a name too long for the drive cannot be one either). Any other error is one of
+ * the drive (a share that does not answer, a file another computer holds, no permission) and says nothing about the
+ * file: whoever decides something with it throws, the note stays as it is and is looked at again later.
+ */
+const MISSING = new Set(['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'])
+const unlessMissing = (value) => (error) => { if (MISSING.has(error?.code)) return value; throw error }
+/** An error of the drive, as opposed to one about the content of a file (FanoteError, a syntax error). */
+const isDriveError = (error) => /^E[A-Z0-9]+$/u.test(error?.code ?? '') && !MISSING.has(error.code)
+/** For content that may be damaged: `value` then, but the drive's own errors are thrown. */
+const unlessDrive = (value) => (error) => { if (isDriveError(error)) throw error; return value }
+const exists = (target) => fsp.lstat(target).then(() => true, unlessMissing(false))
+const statIfThere = (target) => fsp.lstat(target).catch(unlessMissing(null))
+/** '' for a file that is not there. */
+const textOf = (file) => fsp.readFile(file, 'utf8').catch(unlessMissing(''))
+/** The summary of an archive (`error`: damaged or not there). */
+const peekSure = async (file) => {
+  const summary = await store.peekFanote(file)
+  if (isDriveError({ code: summary.error })) throw errorOf(summary.error, `${summary.error}: ${file}`, { syscall: 'read' })
+  return summary
+}
 
 // ── Linked folders ("Ordnerpfad", folder-locations.cjs) ─────────────────────────────────────────────────────────
 // A vault folder can live elsewhere on disk. Every note path here is logical (`Physik/Kraft.md`), as in the tree and
@@ -185,19 +205,19 @@ const giveUpUndo = (data, now) => {
   return open.length > 0
 }
 
-/** Every file of the `.story` folder `relative` at `absolute`, in a stable order. */
+/** Every file of the `.story` folder `relative` at `absolute`, in a stable order. Throws when the drive does not say. */
 const storyFiles = async (absolute, relative) => {
   const list = []
   const walk = async (absDir, relDir, prefix) => {
     let entries
-    try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch { return }
+    try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch (error) { return unlessMissing(undefined)(error) }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
       if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
       const child = `${relDir}/${entry.name}`
       if (entry.isDirectory()) await walk(path.join(absDir, entry.name), child, `${prefix}${entry.name}/`)
       else if (entry.isFile()) {
-        const info = await fsp.lstat(path.join(absDir, entry.name)).catch(() => null)
+        const info = await statIfThere(path.join(absDir, entry.name))
         if (info?.isFile()) list.push({ path: child, entry: `${prefix}${entry.name}`, ...statOf(info) })
       }
     }
@@ -209,6 +229,8 @@ const storyFiles = async (absolute, relative) => {
 /**
  * Walks the vault as the tree and sync see it. The optional folder list prunes only the import watcher's targeted
  * pass; `pdfSide` additionally admits that internal subtree. Default calls retain the original full walk.
+ * `unreadable`: what the drive did not tell, path -> error code. A folder: what is in it is not known. A file or a
+ * project: it is listed (`files` with size 0, `stories` without files), so nothing is decided as if it were not there.
  */
 const scanVault = async (root, locator = null, options = {}) => {
   const loc = locator || await createLocator(root, {})
@@ -225,6 +247,7 @@ const scanVault = async (root, locator = null, options = {}) => {
   const stories = new Map()
   const archives = new Set()
   const directories = new Set()
+  const unreadable = new Map()
   /** Notes found in two locations of one linked folder: the first location wins, as in the tree. */
   const duplicates = []
   const walkDir = async (relDir, parentDirectories) => {
@@ -233,8 +256,12 @@ const scanVault = async (root, locator = null, options = {}) => {
     const subdirs = new Map()
     for (const directory of sources) {
       let entries
-      try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch {
+      try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch (error) {
         if (limited) throw new Error(`Cannot list ${relDir || '/'}`)
+        if (isDriveError(error)) {
+          if (!relDir) throw error // the vault itself: nothing is known
+          unreadable.set(relDir, error.code)
+        }
         continue
       }
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -251,7 +278,7 @@ const scanVault = async (root, locator = null, options = {}) => {
             if (!listsFiles(relative)) continue
             // The first location that has it, as in the tree.
             if (stories.has(relative) || files.has(relative)) { duplicates.push(relative); continue }
-            stories.set(relative, await storyFiles(absolute, relative))
+            stories.set(relative, await storyFiles(absolute, relative).catch((error) => { unreadable.set(relative, error.code); return [] }))
           } else {
             if (!subdirs.has(entry.name)) subdirs.set(entry.name, [])
             subdirs.get(entry.name).push(absolute)
@@ -261,7 +288,12 @@ const scanVault = async (root, locator = null, options = {}) => {
           if (layout.isFanotePath(relative)) { archives.add(relative); continue }
           const lower = entry.name.toLowerCase()
           if (!/\.(?:md|markdown|famd|pdf)$/u.test(lower)) continue
-          const info = await fsp.lstat(absolute).catch(() => null)
+          let info
+          try { info = await statIfThere(absolute) } catch (error) {
+            unreadable.set(relative, error.code)
+            files.set(relative, { size: 0, mtimeMs: 0, birthtimeMs: 0 })
+            continue
+          }
           if (info?.isFile()) files.set(relative, statOf(info))
         }
       }
@@ -272,7 +304,7 @@ const scanVault = async (root, locator = null, options = {}) => {
     }
   }
   await walkDir('', [root])
-  return { files, stories, archives, duplicates, directories }
+  return { files, stories, archives, duplicates, directories, unreadable }
 }
 
 /** Physical import candidates, including companions the UI tree hides and PDF side pages, but never other internals. */
@@ -309,12 +341,11 @@ const importCandidateFolders = (entries, folders) => {
 }
 
 const listDirFiles = async (root, relDir) => {
-  let entries
-  try { entries = await fsp.readdir(abs(root, relDir), { withFileTypes: true }) } catch { return [] }
+  const entries = await fsp.readdir(abs(root, relDir), { withFileTypes: true }).catch(unlessMissing([]))
   const result = []
   for (const entry of entries) {
     if (!entry.isFile() || entry.name.startsWith('.') || /\.tmp$/iu.test(entry.name)) continue
-    const info = await fsp.lstat(abs(root, `${relDir}/${entry.name}`)).catch(() => null)
+    const info = await statIfThere(abs(root, `${relDir}/${entry.name}`))
     if (info?.isFile()) result.push({ name: entry.name, path: `${relDir}/${entry.name}`, ...statOf(info) })
   }
   return result.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -327,7 +358,7 @@ const newFileOfIds = async (root, folder, ids, known) => {
   for (const id of ids) {
     for (const extension of ID_FILES[folder]) {
       const relative = `${INTERNAL}/${folder}/${id}${extension}`
-      if (!known.has(relative) && await fsp.lstat(abs(root, relative)).then((info) => info.isFile(), () => false)) return relative
+      if (!known.has(relative) && (await statIfThere(abs(root, relative)))?.isFile()) return relative
     }
   }
   return null
@@ -368,29 +399,29 @@ const famdMirrorsMarkdown = (famdText, markdownText) => {
 const ofTextArchive = async (loc, famdPath, famdText) => {
   const { dir, stem } = splitStem(famdPath)
   const file = await loc.physical(layout.archivePathForStem(dir, stem))
-  if (!await exists(file) || (await store.peekFanote(file).catch(() => null))?.kind !== 'markdown') return false
+  if (!await exists(file) || (await peekSure(file)).kind !== 'markdown') return false
   try {
     const text = Buffer.from(await (await store.readFanoteFile(file)).archive.read(layout.ENTRY.noteMd)).toString('utf8')
     if (famdMirrorsMarkdown(famdText, text)) return true
     const id = require('./famd.cjs').parseFamd(famdText, { unpack: false }).payload?.ink?.id
     return typeof id === 'string' && layout.inkIdsIn(text).includes(id)
-  } catch { return false }
+  } catch (error) { return unlessDrive(false)(error) }
 }
 
 /** Whether handwriting says that it was written on a PDF. */
-const famdOnPdf = (text) => { try { return Boolean(require('./famd.cjs').parseFamd(text, { unpack: false }).payload?.pdfFrame) } catch { return false } }
+const famdOnPdf = (text) => { try { return text.includes('"pdfFrame"') && Boolean(require('./famd.cjs').parseFamd(text, { unpack: false }).payload?.pdfFrame) } catch { return false } }
 
 /**
  * Which of the loose notes of one name (`mains`: their paths, `.md` first) the `.famd` belongs to: the text it mirrors, else
  * the PDF, else the first text; -1 without any, or when it is that of the typed note X.fanote. The rule of FANOTE_FORMAT.md 11.3 for the conversion and the importer, and the
- * same as `famdOwner` on Android.
+ * same as `famdOwner` on Android. Throws when one of the files cannot be read: a guess would put ink into the wrong note.
  */
 const companionOwnerOf = async (loc, mains, famdPath) => {
   const isPdf = (main) => /\.pdf$/iu.test(main)
   if (!mains.length || (mains.length === 1 && !isPdf(mains[0]))) return mains.length - 1
-  const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8').catch(() => '')
+  const famdText = await textOf(await loc.physical(famdPath))
   for (const [index, main] of mains.entries()) {
-    if (!isPdf(main) && famdMirrorsMarkdown(famdText, await fsp.readFile(await loc.physical(main), 'utf8').catch(() => ''))) return index
+    if (!isPdf(main) && famdMirrorsMarkdown(famdText, await textOf(await loc.physical(main)))) return index
   }
   const pdf = mains.findIndex(isPdf)
   if (pdf >= 0 && await ofTextArchive(loc, famdPath, famdText)) return -1
@@ -456,8 +487,12 @@ const moveExclusive = async (source, destination, { forceCopy = false, copy = (f
   const temporary = temporaryBeside(destination)
   try {
     await copy(source, temporary)
+    // The copy has the rights of its source, and a read-only file cannot be opened for the flush.
+    const rights = info.mode & 0o777
+    if (!(rights & 0o200)) await fsp.chmod(temporary, rights | 0o200)
     const handle = await fsp.open(temporary, 'r+')
     try { await handle.sync() } finally { await handle.close() }
+    if (!(rights & 0o200)) await fsp.chmod(temporary, rights).catch(() => {})
     if (await hashFileStreaming(temporary) !== await hashFileStreaming(source)) throw errorOf('verify-failed', `${destination} was not copied correctly`)
     await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
     try {
@@ -483,7 +518,7 @@ const pruneEmptyDirs = async (directory) => {
   await fsp.rmdir(directory).catch(() => {})
 }
 
-/** True when a file can be created in `directory` (a probe file, created and removed; Windows ignores folder modes). */
+/** True when a file can be created in `directory` (a probe file, created and removed; Windows ignores folder modes). Throws when the drive does not say. */
 const writableDir = async (directory) => {
   const probe = temporaryBeside(path.join(directory, 'x'))
   try {
@@ -491,8 +526,9 @@ const writableDir = async (directory) => {
     await handle.close()
     await fsp.rm(probe, { force: true })
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if (!isDriveError(error) || ['EROFS', 'EACCES', 'EPERM'].includes(error.code)) return false
+    throw error
   }
 }
 
@@ -550,7 +586,7 @@ const arrivedFile = async ({ root, loc, kind, mainPath, entries, known, has: fou
   const listed = []
   for (const entry of [layout.ENTRY.noteMd, layout.ENTRY.noteFamd]) {
     if (!entries[entry]) continue
-    const body = await fsp.readFile(await loc.physical(entries[entry], mainPath), 'utf8').catch(() => '')
+    const body = await textOf(await loc.physical(entries[entry], mainPath))
     text += `\n${body}`
     if (entry === layout.ENTRY.noteFamd) listed.push(...worksheetsOfFamd(body))
   }
@@ -568,6 +604,8 @@ const WORKSHEETS_PREFIX = layout.WORKSHEETS_PREFIX
 const QUIET_MS = 15_000
 /** Between two looks at a file nobody vouches for. Above the coarsest clock and attribute cache of a network share. */
 const SETTLE_MS = 3_000
+/** Passes that wait for a record of an earlier run that cannot be read (`worthWaiting`). */
+const RECORD_TRIES = 4
 const PREVIEW_MS = 30_000
 const SPACE_RESERVE = 1.2
 /** The second note of one stem (`X.md` beside `X.pdf`): `X (PDF).fanote`, `X (PDF 2).fanote`, ... Part of the format. */
@@ -587,10 +625,20 @@ const conflictName = (dir, base, digest, created, copy) => {
   return archiveName(dir, base, ` (Konflikt alte Datei ${digest} ${at ? `${at[1]} ${at[2]}-${at[3]}` : '2000-01-01 00-00'}${copy === 1 ? '' : ` ${copy}`})`)
 }
 
+/** Why a note stays when one of its files could not be read. Anything that has nothing to do with files is thrown on. */
+const problemOf = (error) => {
+  if (MISSING.has(error?.code)) return 'changed'
+  if (['EBUSY', 'ETXTBSY'].includes(error?.code)) return 'busy'
+  if (isDriveError(error)) return 'unreadable'
+  throw error
+}
+
 /**
  * The notes of a scan. Names that differ only in case or Unicode form count as one stem: Windows and macOS keep one
  * file for both. Of one stem, the plain name `X.fanote` goes to .md, then .markdown, else a .famd alone, else the PDF,
  * else the writing project; every other note of it gets a labelled name. Order: that list, then the file name.
+ * `problem`: a file of this name could not be read, so it is not known what belongs together. All of them stay as they
+ * are in this pass; other notes are not held up.
  */
 const familiesOf = async (scan, loc) => {
   const groups = new Map()
@@ -622,15 +670,22 @@ const familiesOf = async (scan, loc) => {
       ...group.pdf.map((main) => ({ kind: 'pdf', main, famd: null })),
     ]
     const alone = []
-    for (const famd of group.famd) {
-      // A companion belongs to a note with exactly its stem.
-      const same = mains.filter((item) => item.main.stem === famd.stem && !item.famd)
-      const owner = same[await companionOwnerOf(loc, same.map((item) => item.main.path), famd.path)]
-      // Copied before its PDF: not a drawing of the text that is here already.
-      const text = owner?.kind === 'markdown' ? await fsp.readFile(await loc.physical(famd.path), 'utf8').catch(() => '') : ''
-      if (famdOnPdf(text) && !famdMirrorsMarkdown(text, await fsp.readFile(await loc.physical(owner.main.path), 'utf8').catch(() => ''))) alone.push({ kind: 'famd', main: famd, famd: null, waits: true })
-      else if (owner) owner.famd = famd
-      else alone.push({ kind: 'famd', main: famd, famd: null })
+    let problem = [...group.markdown, ...group.pdf, ...group.famd, ...group.story].some((file) => scan.unreadable.has(file.path)) ? 'unreadable' : null
+    if (!problem) try {
+      for (const famd of group.famd) {
+        // A companion belongs to a note with exactly its stem.
+        const same = mains.filter((item) => item.main.stem === famd.stem && !item.famd)
+        const owner = same[await companionOwnerOf(loc, same.map((item) => item.main.path), famd.path)]
+        // Copied before its PDF: not a drawing of the text that is here already.
+        const text = owner?.kind === 'markdown' ? await textOf(await loc.physical(famd.path)) : ''
+        if (famdOnPdf(text) && !famdMirrorsMarkdown(text, await textOf(await loc.physical(owner.main.path)))) alone.push({ kind: 'famd', main: famd, famd: null, waits: true })
+        else if (owner) owner.famd = famd
+        else alone.push({ kind: 'famd', main: famd, famd: null })
+      }
+    } catch (error) { problem = problemOf(error) }
+    if (problem) {
+      for (const item of mains) item.famd = null
+      alone.splice(0, alone.length, ...group.famd.map((main) => ({ kind: 'famd', main, famd: null })))
     }
     const ordered = [
       ...mains.filter((item) => item.kind === 'markdown'), ...alone, ...mains.filter((item) => item.kind === 'pdf'),
@@ -639,7 +694,7 @@ const familiesOf = async (scan, loc) => {
     const identity = (item) => `${item.kind}${item.kind === 'markdown' ? item.main.extension.toLowerCase() : ''}`
     ordered.forEach((item, index) => families.push({
       // `waits`: handwriting on a PDF that is not here, beside a text: neither the text's nor a page of its own.
-      ...item, dir: item.main.dir, stem: item.main.stem, plain: index === 0,
+      ...item, ...(problem ? { problem } : {}), dir: item.main.dir, stem: item.main.stem, plain: index === 0,
       // `X.pdf` beside `X.PDF`: an X.fanote of this kind is the other one's, not an older version of this note.
       twin: ordered.slice(0, index).some((other) => identity(other) === identity(item)),
     }))
@@ -727,7 +782,7 @@ const syncDirectory = async (directory) => {
 /** Files of a story folder that an archive could not take along (links, devices, an unreadable folder): keep it loose. */
 const storyIsComplete = async (directory) => {
   let entries
-  try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch { return false }
+  try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch { return false } // it stays then, whatever the reason
   for (const entry of entries) {
     if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
     if (entry.isDirectory() ? !await storyIsComplete(path.join(directory, entry.name)) : !entry.isFile()) return false
@@ -765,6 +820,7 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *   renderPreview(family)         -> PDF bytes or null (a placeholder the app replaces when the note is opened)
  *   freeBytes(root), log(message, data), now()
  *   quietMs (15 s)                a file modified more recently than that waits
+ *   isStatisticsSave(path, mtimeMs)  ... unless the app itself gave it that time and only moved page statistics on
  *   settleMs (3 s)                time between the two looks at a file: size and modification time must stay the same.
  *                                 The first run over new files waits that long; later runs compare with the last look
  *   previewBudgetMs (30 s)
@@ -777,6 +833,7 @@ const createImporter = (config = {}) => {
     renderPreview: config.renderPreview || null,
     withNoteLock: config.withNoteLock || (async (_paths, operation) => operation()),
     isBusy: config.isBusy || (async () => false),
+    isStatisticsSave: config.isStatisticsSave || (() => false),
     freeBytes: config.freeBytes || (async (root) => {
       const info = await fsp.statfs(root)
       // Some network shares report no size at all: not knowing is not full.
@@ -797,6 +854,8 @@ const createImporter = (config = {}) => {
     quietMs: config.quietMs ?? QUIET_MS,
     previewBudgetMs: config.previewBudgetMs ?? PREVIEW_MS,
   }
+  /** Whether somebody may still be at work on this file. A note that is only looked at gets a new time for its statistics. */
+  const isFresh = (relative, mtimeMs, ahead = 0) => Math.abs(cfg.now() - mtimeMs) + ahead < cfg.quietMs && !cfg.isStatisticsSave(relative, Math.floor(mtimeMs))
   const backupDir = (root, id) => path.join(cfg.backupFolder(root), id)
   const ownBackups = (root) => path.resolve(cfg.backupFolder(root)) === path.resolve(abs(root, BACKUP_ROOT))
   /** Always inside the vault: leaving is a rename, which a backup folder on another drive would not allow. */
@@ -805,8 +864,23 @@ const createImporter = (config = {}) => {
 
   // The log of an import -----------------------------------------------------------------------------------------------
 
+  /**
+   * A record of an earlier run that cannot be read. True: worth waiting for, whoever needs it stays as it is. After a few
+   * passes it counts as not there: on a share it can belong to a program whose files this one may not read, and no note
+   * waits for that for ever.
+   */
+  const unreadRecords = new Map()
+  let passes = 0
+  const worthWaiting = (record, error) => {
+    if (MISSING.has(error?.code)) return false
+    if (!isDriveError(error)) throw error
+    const last = unreadRecords.get(record) ?? { count: 0, pass: -1 }
+    if (last.pass !== passes) unreadRecords.set(record, { count: last.count + 1, pass: passes })
+    return unreadRecords.get(record).count < RECORD_TRIES
+  }
+
   const readLog = async (root, id) => {
-    const text = await fsp.readFile(path.join(backupDir(root, id), IMPORT_LOG), 'utf8').catch(() => '')
+    const text = await textOf(path.join(backupDir(root, id), IMPORT_LOG))
     const items = new Map()
     for (const line of text.split('\n')) {
       let item
@@ -824,15 +898,22 @@ const createImporter = (config = {}) => {
       await handle.sync()
     } finally { await handle.close() }
   }
+  /** The folders of the imports, newest first. `unknown`: the error of one that cannot be read, what it knows is missing here. */
   const importFolders = async (root) => {
-    const names = await fsp.readdir(cfg.backupFolder(root)).catch(() => [])
     const folders = []
+    let unknown = null
+    const missingNow = (record) => (error) => { if (worthWaiting(record, error)) unknown = error }
+    const read = async (record, operation) => { const value = await operation(); unreadRecords.delete(record); return value }
+    const all = cfg.backupFolder(root)
+    const names = await read(all, () => fsp.readdir(all).catch(unlessMissing([]))).catch(missingNow(all)) ?? []
     for (const id of names) {
       if (!/^[a-z0-9-]{8,64}$/u.test(id)) continue
-      const info = await fsp.readFile(path.join(backupDir(root, id), BACKUP_INFO), 'utf8').then(JSON.parse).catch(() => null)
+      const file = path.join(backupDir(root, id), BACKUP_INFO)
+      const info = await read(file, () => fsp.readFile(file, 'utf8').then(JSON.parse).catch(unlessDrive(null))).catch(missingNow(file))
       if (info?.kind === 'import') folders.push({ id, info })
     }
-    return folders.sort((a, b) => (String(a.info.createdAt) < String(b.info.createdAt) ? 1 : -1))
+    folders.sort((a, b) => (String(a.info.createdAt) < String(b.info.createdAt) ? 1 : -1))
+    return { folders, unknown }
   }
 
   // The conversion's journal ------------------------------------------------------------------------------------------
@@ -869,13 +950,21 @@ const createImporter = (config = {}) => {
 
   // Files an import left behind --------------------------------------------------------------------------------------
 
-  /** Which loose PDF or Markdown went into which archive, from every import and conversion this device still knows. */
+  /**
+   * Which loose PDF or Markdown went into which archive, from every import and conversion this device still knows. Throws
+   * when a part of that cannot be read: handwriting that needs a record to find its note waits then.
+   */
   const historyOf = async (root) => {
+    const { folders, unknown } = await importFolders(root)
+    if (unknown) throw unknown
     const found = []
     const add = (item, startedAt, finishedAt) => {
       if (['pdf', 'markdown'].includes(item?.kind) && typeof item.mainPath === 'string' && typeof item.target === 'string' && item.legacy) found.push({ item, startedAt: Date.parse(startedAt), finishedAt: finishedAt ? Date.parse(finishedAt) : Infinity })
     }
-    for (const { id, info } of await importFolders(root)) for (const item of await readLog(root, id)) add(item, info.createdAt, info.finishedAt)
+    for (const { id, info } of folders) {
+      const items = await readLog(root, id).catch((error) => { if (worthWaiting(`${id} log`, error)) throw error; return [] })
+      for (const item of items) add(item, info.createdAt, info.finishedAt)
+    }
     const journal = await loadOldJournal(root)
     for (const item of journal?.items ?? []) {
       const migration = journal.migrations[item.migrationId]
@@ -888,7 +977,7 @@ const createImporter = (config = {}) => {
   const physicalSidePagePaths = async (root) => {
     const found = []
     const walk = async (relDir) => {
-      for (const entry of await fsp.readdir(abs(root, relDir), { withFileTypes: true }).catch(() => [])) {
+      for (const entry of await fsp.readdir(abs(root, relDir), { withFileTypes: true }).catch(() => [])) { // seen by a later pass
         const relative = `${relDir}/${entry.name}`
         if (entry.isFile() && STALE_TEMP.test(entry.name)) await sweepStaleTemp(abs(root, relative))
         if (skippedName(entry.name)) continue
@@ -908,7 +997,9 @@ const createImporter = (config = {}) => {
     found ??= await physicalSidePagePaths(root)
     if (!found.length) return []
     const taken = new Set([...scan.files.keys()].filter((relative) => /\.pdf$/iu.test(relative)).flatMap(sidePagesOf))
-    const free = found.filter((relative) => !taken.has(relative) && !underPrefix(relative, prefixes))
+    // In a folder that cannot be listed the PDF may be loose all the same.
+    const listed = (relative) => ![...scan.unreadable.keys()].some((folder) => relative.startsWith(`${layout.PDF_SIDE_PREFIX}${folder}/`))
+    const free = found.filter((relative) => !taken.has(relative) && listed(relative) && !underPrefix(relative, prefixes))
     if (!free.length) return []
     const known = new Set((await historyOf(root)).filter(({ item }) => item.kind === 'pdf').flatMap(({ item }) => sidePagesOf(item.mainPath)))
     const families = []
@@ -1087,9 +1178,9 @@ const createImporter = (config = {}) => {
         info = await fsp.lstat(absolute)
         if (!info.isFile()) return 'unreadable'
         bytes = await fsp.readFile(absolute)
-      } catch (error) { return error?.code === 'ENOENT' ? 'changed' : ['EBUSY', 'ETXTBSY'].includes(error?.code) ? 'busy' : 'unreadable' }
+      } catch (error) { return problemOf(error) }
       if (bytes.length !== info.size) return 'changed'
-      if (role === 'note' && (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs || !ctx.settled(relative, statOf(info)))) return 'busy'
+      if (role === 'note' && (isFresh(relative, info.mtimeMs) || !ctx.settled(relative, statOf(info)))) return 'busy'
       files.push({ path: relative, entry, role, bytes, sha: sha256(bytes), ...statOf(info) })
       return null
     }
@@ -1129,6 +1220,7 @@ const createImporter = (config = {}) => {
     // An empty .md says nothing by itself; beside a .famd with text it lost its own. Beside handwriting without text it is right.
     if (kind === 'markdown' && !files[0].bytes.length && !(files[1] && famdBodyIsEmpty(files[1].bytes))) return { problem: files[1] ? 'damaged' : 'empty' }
     const ids = markerIds(text, payloadWorksheets)
+    if (ctx.picturesUnknown && (ids.worksheets.length || ids.ink.length)) return { problem: 'unreadable' }
     // A part of this note is excluded by itself (the sync could not bring it yet): the note waits for it.
     const parts = new Set([...ids.worksheets, ...ids.ink])
     if (ctx.missing.some((file) => parts.has(idOfFile(path.posix.basename(file))) || (kind === 'pdf' && fold(file) === fold(`${layout.PDF_SIDE_PREFIX}${main.path}.famd`)))) return { problem: 'busy' }
@@ -1142,7 +1234,7 @@ const createImporter = (config = {}) => {
     }
     // The files are read one after the other: a family that was written meanwhile is not one version of the note.
     for (const file of files) {
-      const now = await fsp.lstat(await loc.physical(file.path, main.path)).catch(() => null)
+      const now = await statIfThere(await loc.physical(file.path, main.path))
       if (!now || now.size !== file.size || Math.floor(now.mtimeMs) !== file.mtimeMs) return { problem: 'changed' }
     }
     return { files, worksheetIds: ids.worksheets }
@@ -1153,13 +1245,14 @@ const createImporter = (config = {}) => {
     if (ctx.archives.get(fold(name)) === name) ctx.archives.delete(fold(name))
   }
 
+  /** Null: not there, damaged or of a newer version. */
   const openArchive = async (file) => {
     try {
       const { archive } = await store.readFanoteFile(file)
       if (archive.readOnly || !archive.kind) return null
       const entries = await archive.readAll()
       return archive.warnings.length ? null : { archive, entries }
-    } catch { return null }
+    } catch (error) { return unlessDrive(null)(error) }
   }
 
   /** The archive the app shows under the note's old path, once its loose files are gone; null when there is none. */
@@ -1201,7 +1294,8 @@ const createImporter = (config = {}) => {
     // Written since the scan, by another program on the same share or by the sync: an archive to look into like the others.
     for (const suffix of ['', ` (${KIND_LABEL[kind]})`]) {
       const name = archiveName(dir, stem, suffix)
-      if (listed(name) || !await fsp.lstat(await physical(name)).then((info) => info.isFile() && info.size > 0, () => false)) continue
+      const info = listed(name) ? null : await statIfThere(await physical(name))
+      if (!info?.isFile() || !info.size) continue
       archives.set(fold(name), name)
       ctx.names.add(name)
     }
@@ -1225,6 +1319,8 @@ const createImporter = (config = {}) => {
     const own = [archiveName(dir, stem)]
     for (let number = 1; number === 1 || listed(labelled(number - 1)); number += 1) own.push(labelled(number))
     const alias = ctx.aliases[main.path]
+    // A conversion gave some notes a number (`X (2).fanote`), and the list that says which one cannot be read.
+    if (ctx.aliasesUnknown && [...ctx.names].some((name) => fold(name).startsWith(fold(`${dir}${stem} (`)) && /^\d+\)\.fanote$/iu.test(name.slice(`${dir}${stem} (`.length)))) return { problem: 'unreadable' }
     if (typeof alias === 'string' && layout.isFanotePath(alias) && layout.splitPath(alias).dir === dir) own.push(alias)
     for (const name of own.flatMap((item) => [...(listed(item) ? [listed(item)] : []), ...isConflictOf(item)])) {
       const opened = await open(name)
@@ -1241,7 +1337,7 @@ const createImporter = (config = {}) => {
       const taken = first && sameKind(first) ? listed(own[0]) : listed(name)
       if (!taken) {
         const file = await physical(name)
-        const info = await fsp.lstat(file).catch(() => null)
+        const info = await statIfThere(file)
         if (!info) return { name }
         // An empty file a killed writer reserved on a drive without hard links: it holds nothing, the name is free.
         if (info.isFile() && info.size === 0 && Math.abs(cfg.now() - info.mtimeMs) >= cfg.quietMs) { await fsp.unlink(file); return { name } }
@@ -1251,7 +1347,7 @@ const createImporter = (config = {}) => {
       }
       const opened = await open(taken)
       if (!opened) {
-        const info = await fsp.lstat(await physical(taken)).catch(() => null)
+        const info = await statIfThere(await physical(taken))
         if (info?.size === 0 && taken === name) {
           if (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs) return { problem: 'busy' }
           await fsp.unlink(await physical(taken))
@@ -1296,6 +1392,8 @@ const createImporter = (config = {}) => {
           try { await handle.writeFile(file.bytes); await handle.sync() } finally { await handle.close() }
           if (await hashFileStreaming(temporary) !== file.sha) throw errorOf('backup-mismatch', `Backup of ${file.path} does not match`)
           await fsp.utimes(temporary, new Date(file.mtimeMs), new Date(file.mtimeMs)).catch(() => {})
+          // As with a link: "convert back" gives the note the rights its backup has.
+          await fsp.stat(source).then((info) => fsp.chmod(temporary, info.mode & 0o777)).catch(() => {})
           await fsp.rename(temporary, target)
         } finally { await fsp.rm(temporary, { force: true }).catch(() => {}) }
       }
@@ -1389,7 +1487,7 @@ const createImporter = (config = {}) => {
     const start = fold(`${family.dir}${family.stem} (`)
     for (const name of ctx.names) {
       if (!fold(name).startsWith(start) || !/^(?:pdf(?: \d+)?|\d+)\)\.fanote$/u.test(fold(name).slice(start.length))) continue
-      if ((await store.peekFanote(await ctx.loc.physical(name)).catch(() => null))?.kind === 'pdf') return true
+      if ((await peekSure(await ctx.loc.physical(name))).kind === 'pdf') return true
     }
     return false
   }
@@ -1402,15 +1500,15 @@ const createImporter = (config = {}) => {
   const noteOfCompanion = async (ctx, family) => {
     if (family.kind !== 'famd' || family.side) return null
     const file = await ctx.loc.physical(family.main.path)
-    const text = await fsp.readFile(file, 'utf8').catch(() => '')
+    const text = await textOf(file)
     if (family.waits) {
       const pdf = await joinFor(ctx, family, [{ bytes: Buffer.from(text), size: family.main.size }])
       return pdf && pdf.problem !== 'unclear' ? null : { problem: 'unclear' }
     }
     const noteAt = async (name) => {
       const archiveFile = await ctx.loc.physical(name, family.main.path)
-      const info = await fsp.lstat(archiveFile).catch(() => null)
-      return info?.isFile() && info.size ? { archiveFile, summary: await store.peekFanote(archiveFile) } : null
+      const info = await statIfThere(archiveFile)
+      return info?.isFile() && info.size ? { archiveFile, summary: await peekSure(archiveFile) } : null
     }
     const found = (name, { kind, legacyExtension }) => ({ name, path: layout.logicalPathFor(name, kind, legacyExtension) })
     // The text went into an archive of another name because X.fanote was taken: this device has a record, and the text is the same.
@@ -1451,7 +1549,7 @@ const createImporter = (config = {}) => {
     const left = (reason) => ({ outcome: 'left', reason })
     const info = await fsp.lstat(archiveFile)
     if (Math.abs(cfg.now() - info.mtimeMs) < cfg.quietMs) return left('busy')
-    const before = await store.readFanoteFile(archiveFile).catch(() => null)
+    const before = await store.readFanoteFile(archiveFile).catch(unlessDrive(null))
     if (!before || before.archive.readOnly || before.archive.warnings.length || before.archive.kind !== 'markdown') return left('unreadable')
     const { archive } = before
     const { manifest } = archive
@@ -1527,6 +1625,18 @@ const createImporter = (config = {}) => {
     return stays ?? { outcome: item.conflict ? 'imported' : 'duplicate', conflict: Boolean(item.conflict), renamed: null, reread: name }
   }
 
+  /**
+   * What a killed run left of a note cannot be settled now, because the drive fails: every note of that name waits, and
+   * the folder of that run stays open for the next one.
+   */
+  const waitWith = (ctx, relative, error) => {
+    if (MISSING.has(error?.code)) return // somebody else took it: there is nothing left to finish
+    if (!isDriveError(error)) throw error
+    cfg.log('fanote import: a note of an interrupted run waits', { path: relative, error: String(error.message || error) })
+    const { dir, stem } = splitStem(relative.replace(/(\.story)\/.*$/iu, '$1'))
+    ctx.waiting.add(fold(`${dir}${stem}`))
+  }
+
   /** Files a killed run had set aside: gone when the backup holds them, else (edited at that moment) back in the vault. */
   const settleLeaving = async (ctx, id) => {
     const base = leavingDir(ctx.root, id)
@@ -1538,9 +1648,11 @@ const createImporter = (config = {}) => {
         const relative = `${prefix}${entry.name}`
         if (entry.isDirectory()) { await walk(file, `${relative}/`); continue }
         const known = backups.get(relative)
-        const sha = await hashFileStreaming(file)
-        if (known?.sha === sha && await hashFileStreaming(path.join(backupDir(ctx.root, id), ...known.name.split('/'))).catch(() => null) === sha) await fsp.unlink(file).catch(() => {}) // still locked: with the next run
-        else if (!ctx.loc.offlineUnder(relative)) await putBack(file, await ctx.loc.physical(relative))
+        try {
+          const sha = await hashFileStreaming(file)
+          if (known?.sha === sha && await hashFileStreaming(path.join(backupDir(ctx.root, id), ...known.name.split('/'))).catch(() => null) === sha) await fsp.unlink(file).catch(() => {}) // still locked: with the next run
+          else if (!ctx.loc.offlineUnder(relative)) await putBack(file, await ctx.loc.physical(relative))
+        } catch (error) { waitWith(ctx, relative, error) } // it stays set aside
       }
     }
     for (const turn of await fsp.readdir(base).catch(() => [])) await walk(path.join(base, turn), '')
@@ -1556,13 +1668,15 @@ const createImporter = (config = {}) => {
       const files = Object.entries(item.legacy).filter(([relative]) => !item.keep.includes(relative) && !relative.startsWith(WORKSHEETS_PREFIX))
         .map(([relative, sha]) => ({ path: relative, sha, backup: path.join(backupDir(ctx.root, id), ...(item.backupNames?.[relative] ?? relative).split('/')) }))
       if (ctx.loc.offlineUnder(item.mainPath) || files.some((file) => underPrefix(file.path, prefixes))) continue
-      const there = []
-      for (const file of files) if (await exists(await ctx.loc.physical(file.path, item.mainPath))) there.push(file)
-      if (!there.length || there.length === files.length) continue
-      const opened = await openArchive(await ctx.loc.physical(item.target, item.mainPath))
-      if (opened?.archive.manifest.contentHash !== item.contentHash) continue
-      for (const file of there) if (!await cfg.isBusy(file.path)) await cfg.withNoteLock([file.path], () => removeOriginals(ctx, item, [file]))
-      if (item.kind === 'story') await pruneEmptyDirs(await ctx.loc.physical(item.mainPath))
+      try {
+        const there = []
+        for (const file of files) if (await exists(await ctx.loc.physical(file.path, item.mainPath))) there.push(file)
+        if (!there.length || there.length === files.length) continue
+        const opened = await openArchive(await ctx.loc.physical(item.target, item.mainPath))
+        if (opened?.archive.manifest.contentHash !== item.contentHash) continue
+        for (const file of there) if (!await cfg.isBusy(file.path)) await cfg.withNoteLock([file.path], () => removeOriginals(ctx, item, [file]))
+        if (item.kind === 'story') await pruneEmptyDirs(await ctx.loc.physical(item.mainPath))
+      } catch (error) { waitWith(ctx, item.mainPath, error) }
     }
   }
 
@@ -1656,7 +1770,7 @@ const createImporter = (config = {}) => {
     const arrived = async () => {
       const file = family.side ? null : await arrivedFile({
         root: ctx.root, loc: ctx.loc, kind: family.kind, mainPath: family.main.path, entries: item.entries, known, readAs: (relative) => ctx.scannedFolded.has(fold(relative)),
-        has: async (relative) => (await fsp.lstat(await ctx.loc.physical(relative, family.main.path)).catch(() => null))?.isFile() === true,
+        has: async (relative) => (await statIfThere(await ctx.loc.physical(relative, family.main.path)))?.isFile() === true,
       })
       if (file) cfg.log('fanote import: a file of the note came meanwhile, the next run imports both', { path: family.main.path, file })
       return file !== null
@@ -1720,8 +1834,9 @@ const createImporter = (config = {}) => {
   /** The note stays loose: its archive goes out of the vault again and backups nobody needs are dropped. */
   const leaveLoose = async (ctx, item, { made, written, logged }) => {
     // Some of its files are gone (another program on the same share imported or moved them): the archive may be the only
-    // whole version in the vault now. It stays, and the next run settles what is left beside it.
-    for (const relative of Object.keys(item.legacy)) if (written && !relative.startsWith(WORKSHEETS_PREFIX) && !await exists(await ctx.loc.physical(relative, item.mainPath))) return
+    // whole version in the vault now. It stays, and the next run settles what is left beside it. Also when nobody knows.
+    const stillThere = async (relative) => exists(await ctx.loc.physical(relative, item.mainPath)).catch(() => false)
+    for (const relative of Object.keys(item.legacy)) if (written && !relative.startsWith(WORKSHEETS_PREFIX) && !await stillThere(relative)) return
     if (logged) await appendLog(ctx.root, ctx.id, { cancelled: item.mainPath }).catch(() => {})
     if (written) {
       // Kept, not deleted: when the original was edited in place, only this archive still has the version before.
@@ -1731,13 +1846,13 @@ const createImporter = (config = {}) => {
         store.forgetPeek(written.file)
         forgetArchive(ctx, item.target)
         let unchanged = true
-        for (const [relative, sha] of Object.entries(item.legacy)) if (await hashFileStreaming(await ctx.loc.physical(relative, item.mainPath)).catch(() => null) !== sha) unchanged = false
+        for (const [relative, sha] of Object.entries(item.legacy)) if (await ctx.loc.physical(relative, item.mainPath).then(hashFileStreaming).catch(() => null) !== sha) unchanged = false
         if (unchanged) await fsp.unlink(aside).catch(() => {})
       }
     }
     for (const { target, file } of made) {
-      const source = await ctx.loc.physical(file.path, item.mainPath)
-      if (await hashFileStreaming(source).catch(() => null) === file.sha) await fsp.unlink(target).catch(() => {})
+      const source = ctx.loc.physical(file.path, item.mainPath)
+      if (await source.then(hashFileStreaming).catch(() => null) === file.sha) await fsp.unlink(target).catch(() => {})
     }
   }
 
@@ -1760,14 +1875,14 @@ const createImporter = (config = {}) => {
     const texts = [...scan.files.keys()].filter((relative) => !/\.pdf$/iu.test(relative))
     for (const files of scan.stories.values()) texts.push(...files.filter((file) => /\.(?:md|json)$/iu.test(file.path)).map((file) => file.path))
     for (const relative of texts) {
-      const text = await fsp.readFile(await ctx.loc.physical(relative), 'utf8').catch(() => null)
+      const text = await ctx.loc.physical(relative).then((file) => fsp.readFile(file, 'utf8')).catch(() => null)
       if (text === null) return // unreadable counts as showing everything
       for (const id of markerIds(text, worksheetsOfFamd(text)).worksheets) shown.add(id)
       // A damaged .famd cannot say which pictures it shows: nothing goes.
       if (/\.famd$/iu.test(relative) && famdProblem(Buffer.from(text))) return
     }
-    // A linked folder that is not reachable may hold notes with these pictures too.
-    if (ctx.loc.offline.length || scan.duplicates.length) return
+    // A folder that is not reachable may hold notes with these pictures too.
+    if (ctx.loc.offline.length || scan.duplicates.length || scan.unreadable.size) return
     for (const file of wanted.values()) {
       if (shown.has(idOfFile(path.posix.basename(file.path)))) continue
       if (await hashFileStreaming(file.backup).catch(() => null) !== file.sha) continue
@@ -1793,7 +1908,7 @@ const createImporter = (config = {}) => {
       seen.set(relative, last && last.size === info.size && last.mtimeMs === info.mtimeMs ? last : { size: info.size, mtimeMs: info.mtimeMs, at: now })
     }
     looks.set(path.resolve(root), seen)
-    const tooNew = new Set([...seen].filter(([, look]) => Math.abs(cfg.now() - look.mtimeMs) + cfg.settleMs < cfg.quietMs).map(([relative]) => relative))
+    const tooNew = new Set([...seen].filter(([relative, look]) => isFresh(relative, look.mtimeMs, cfg.settleMs)).map(([relative]) => relative))
     const youngest = Math.max(-Infinity, ...[...seen].filter(([relative]) => !tooNew.has(relative)).map(([, look]) => look.at))
     const wait = youngest + cfg.settleMs - performance.now()
     if (wait > 0) await new Promise((resolve) => { setTimeout(resolve, wait) })
@@ -1811,14 +1926,21 @@ const createImporter = (config = {}) => {
   }
   const isExcluded = (family, prefixes) => underPrefix(family.main.path, prefixes) || (family.famd !== null && underPrefix(family.famd.path, prefixes))
 
+  /** Side pages without their PDF are nothing the user sees: they wait, and no note waits for them. */
+  const notNow = (what) => (error) => {
+    if (!isDriveError(error)) throw error
+    cfg.log(`fanote import: ${what} cannot be read now`, { error: String(error.message || error) })
+    return []
+  }
+
   /** How many loose notes an import would look at (a walk over the names, nothing is read or written). */
   const pending = async (root, options) => {
     const prefixes = prefixesOf(options)
     const loc = await locatorOf(root)
     const scan = await scanVault(root, loc)
-    const families = (await familiesOf(scan, loc)).filter((family) => !isExcluded(family, prefixes) && (family.kind !== 'story' || family.main.files.length > 0))
+    const families = (await familiesOf(scan, loc)).filter((family) => !isExcluded(family, prefixes) && (family.kind !== 'story' || family.main.files.length > 0 || family.problem))
     const sidePages = await physicalSidePagePaths(root)
-    families.push(...await leftSidePages(root, scan, prefixes, sidePages))
+    families.push(...await leftSidePages(root, scan, prefixes, sidePages).catch(notNow('side pages')))
     const familyStamp = families.flatMap((family) => (family.kind === 'story' ? family.main.files : [family.main, ...(family.famd ? [family.famd] : [])]).map((file) => `${file.path}\0${file.size}\0${file.mtimeMs}`))
     // A page beside an included loose PDF is actionable before history knows it. Unknown internal pages with no such
     // owner stay untouched and must not reset retry identity; known leftSidePages already contribute to familyStamp.
@@ -1835,7 +1957,7 @@ const createImporter = (config = {}) => {
     return { notes: families.length, stamp: sha256(stamp.join('\n')), unfinished: await hasUnfinished(root) }
   }
   const hasUnfinished = async (root) => {
-    for (const { id, info } of await importFolders(root)) if (info.finishedAt ? await exists(leavingDir(root, id)) : !belongsToOther(info)) return true
+    for (const { id, info } of (await importFolders(root)).folders) if (info.finishedAt ? await exists(leavingDir(root, id)).catch(() => false) : !belongsToOther(info)) return true
     return false
   }
 
@@ -1857,6 +1979,7 @@ const createImporter = (config = {}) => {
     if (!options.synced && !cfg.accountReady && cfg.knownSyncPaths && await cfg.knownSyncPaths(root) !== null) throw errorOf('sync-history', 'This vault has synced with an account.')
     if (vaultsInUse.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     vaultsInUse.add(root)
+    passes += 1
     const result = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], more: false, removedPaths: [], backup: null }
     try {
       const journal = await loadOldJournal(root)
@@ -1866,29 +1989,49 @@ const createImporter = (config = {}) => {
       const limit = options.limit > 0 ? options.limit : Infinity
       const ctx = {
         root, journal, explicit: options.explicit === true, maxArchiveBytes: options.maxArchiveBytes || 0, loc: await locatorOf(root),
-        prefixes, id: null, info: null, removed: result.removedPaths, archives: new Map(), names: new Set(), worksheets: new Map(), assets: new Map(), aliases: {}, settled: () => true,
+        prefixes, id: null, info: null, removed: result.removedPaths, archives: new Map(), names: new Set(), worksheets: new Map(), assets: new Map(), aliases: {}, settled: () => true, picturesUnknown: false, aliasesUnknown: false,
+        // Stems of notes an interrupted run left half done and that cannot be finished now (`waitWith`).
+        waiting: new Set(),
         missing: prefixes.filter((value) => value.startsWith(`${INTERNAL}/`)),
       }
-      const folders = await importFolders(root)
-      // An original whose last delete failed (locked) is still set aside in a finished folder.
-      for (const { id, info } of folders) if (info.finishedAt && await exists(leavingDir(root, id))) await settleLeaving(ctx, id)
-      const unfinished = folders.filter(({ info }) => !info.finishedAt && !belongsToOther(info))
-      for (const { id } of unfinished) {
-        await settleLeaving(ctx, id)
-        await finishRemovals(ctx, id, prefixes)
+      const { folders, unknown } = await importFolders(root)
+      // A folder of an earlier run that cannot be read may be one that was killed half way: a `.famd` it left may have lost
+      // its note there. Notes without handwriting do not wait for it.
+      let unsure = unknown !== null
+      const settle = async (id, step) => {
+        try { await step(); return true } catch (error) {
+          if (!isDriveError(error)) throw error
+          cfg.log('fanote import: the folder of an earlier run cannot be read now', { id, error: String(error.message || error) })
+          unsure ||= worthWaiting(`${id} folder`, error)
+          return false
+        }
       }
-      if (unfinished.length) { ctx.id = unfinished[0].id; ctx.info = unfinished[0].info }
+      // An original whose last delete failed (locked) is still set aside in a finished folder.
+      for (const { id, info } of folders) if (info.finishedAt) await settle(id, async () => { if (await exists(leavingDir(root, id))) await settleLeaving(ctx, id) })
+      const unfinished = folders.filter(({ info }) => !info.finishedAt && !belongsToOther(info))
+      const usable = []
+      const waitedBefore = ctx.waiting.size
+      for (const folder of unfinished) {
+        if (await settle(folder.id, async () => { await settleLeaving(ctx, folder.id); await finishRemovals(ctx, folder.id, prefixes) })) usable.push(folder)
+      }
+      const halfDone = ctx.waiting.size > waitedBefore
+      if (usable.length) { ctx.id = usable[0].id; ctx.info = usable[0].info }
       const scan = await scanVault(root, ctx.loc)
       const families = (await familiesOf(scan, ctx.loc)).filter((family) => !isExcluded(family, prefixes))
-      const sidePages = await leftSidePages(root, scan, prefixes)
+      const sidePages = await leftSidePages(root, scan, prefixes).catch(notNow('side pages'))
       families.push(...sidePages)
       ctx.scanned = new Set([...scan.files.keys(), ...[...scan.stories.values()].flat().map((file) => file.path)])
       ctx.scannedFolded = new Set([...ctx.scanned].map(fold))
       for (const relative of scan.archives) { ctx.archives.set(fold(relative), relative); ctx.names.add(relative) }
       if (families.length) {
-        ctx.worksheets = indexById(await listDirFiles(root, `${INTERNAL}/worksheets`))
-        ctx.assets = indexById(await listDirFiles(root, `${INTERNAL}/assets`))
-        const aliases = await fsp.readFile(abs(root, ALIASES_PATH), 'utf8').then(JSON.parse).catch(() => null)
+        try {
+          ctx.worksheets = indexById(await listDirFiles(root, `${INTERNAL}/worksheets`))
+          ctx.assets = indexById(await listDirFiles(root, `${INTERNAL}/assets`))
+        } catch (error) {
+          if (!isDriveError(error)) throw error
+          ctx.picturesUnknown = true // only the notes that show pictures wait
+        }
+        const aliases = await fsp.readFile(abs(root, ALIASES_PATH), 'utf8').then(JSON.parse).catch(unlessDrive(null)).catch(() => { ctx.aliasesUnknown = true; return null })
         if (aliases?.aliases && typeof aliases.aliases === 'object') ctx.aliases = aliases.aliases
       }
       ctx.settled = await secondLook(root, scan, sidePages)
@@ -1901,27 +2044,47 @@ const createImporter = (config = {}) => {
       }
       const sizeOf = (family) => (family.kind === 'story' ? family.main.files.reduce((sum, file) => sum + file.size, 0) : family.main.size + (family.famd?.size ?? 0))
       const leave = (family, reason) => { if (reason !== 'nothing') result.left.push({ path: family.main.path, reason }) }
-      let handled = 0
-      for (const family of families) {
-        if (handled >= limit || !await cfg.isCurrentVault(root)) { result.more = true; break }
-        if (ctx.loc.offlineUnder(family.main.path)) { leave(family, 'offline'); continue }
-        if (!await canWrite(family)) { leave(family, 'read-only'); continue }
+      /** Folders that stopped answering: their other notes are not tried one by one. */
+      const down = new Set()
+      const inUnreadable = (family) => down.has(family.dir) || [...scan.unreadable.keys()].some((folder) => family.main.path.startsWith(`${folder}/`))
+      /** Returns what `importLocked` returns; null for a note only the app writes. */
+      const importOne = async (family) => {
+        const left = (reason) => ({ outcome: 'left', reason })
+        if (ctx.loc.offlineUnder(family.main.path)) return left('offline')
+        if (family.problem) return left(family.problem)
+        if (ctx.waiting.has(fold(`${family.dir}${family.stem}`)) || (unsure && (family.famd || family.kind === 'famd')) || inUnreadable(family)) return left('unreadable')
+        // The drive takes nothing now: like a write that fails further on, and not a folder that is read-only.
+        const can = await canWrite(family).catch((error) => { if (!isDriveError(error) || NO_SPACE.has(error.code)) throw error; return null })
+        if (!can) return left(can === null ? 'failed' : 'read-only')
         const size = sizeOf(family)
-        if (size > Math.min(ctx.maxArchiveBytes || Infinity, store.MAX_ARCHIVE_BYTES)) { leave(family, 'too-large'); continue }
+        if (size > Math.min(ctx.maxArchiveBytes || Infinity, store.MAX_ARCHIVE_BYTES)) return left('too-large')
         // The archive, its temporary file never beside another one, and a copy of the originals where links do not work.
         const needed = Math.ceil(size * (1 + SPACE_RESERVE)) + 1024 * 1024
         const free = await cfg.freeBytes(root)
         if (free < needed) throw Object.assign(errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.'), { needed, free })
         const note = await noteOfCompanion(ctx, family)
         // A shared note is written by the app only.
-        if (note?.name && (underPrefix(note.name, prefixes) || underPrefix(note.path, prefixes))) continue
+        if (note?.name && (underPrefix(note.name, prefixes) || underPrefix(note.path, prefixes))) return null
         const locks = [family.main.path, ...(family.famd ? [family.famd.path] : []), ...(note?.path ? [note.path] : [])]
-        let busy = false
-        for (const lock of locks) busy = busy || Boolean(await cfg.isBusy(lock, lock === note?.path ? note.name : undefined))
-        if (busy) { leave(family, 'busy'); continue }
+        for (const lock of locks) if (await cfg.isBusy(lock, lock === note?.path ? note.name : undefined)) return left('busy')
         // Also the handwriting that is not there yet: the first stroke on this note waits then, as for the conversion.
         if (['markdown', 'pdf'].includes(family.kind) && !family.famd) locks.push(`${family.dir}${family.stem}.famd`)
-        const outcome = await cfg.withNoteLock(locks, () => importLocked(ctx, family, note))
+        return cfg.withNoteLock(locks, () => importLocked(ctx, family, note))
+      }
+      /** The drive failed at a file of this note. It waits, the others go on; without the vault itself the pass ends. */
+      const failedAt = async (family, error) => {
+        if (NO_SPACE.has(error?.code)) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
+        const reason = problemOf(error)
+        cfg.log('fanote import: a file cannot be read, the note waits', { path: family.main.path, error: String(error.message || error) })
+        await fsp.readdir(root)
+        await ctx.loc.physical(family.main.path).then((file) => fsp.readdir(path.dirname(file))).catch(() => down.add(family.dir))
+        return { outcome: 'left', reason }
+      }
+      let handled = 0
+      for (const family of families) {
+        if (handled >= limit || !await cfg.isCurrentVault(root)) { result.more = true; break }
+        const outcome = await importOne(family).catch((error) => failedAt(family, error))
+        if (!outcome) continue
         if (outcome.outcome === 'left') leave(family, outcome.reason)
         else {
           handled += 1
@@ -1934,7 +2097,8 @@ const createImporter = (config = {}) => {
         await sleepTick()
       }
       if (ctx.id) {
-        if (!result.more) {
+        // With a note that is still half done, the folder stays open: the next run finishes what this one could not.
+        if (!result.more && !halfDone) {
           await removeWorksheets(ctx)
           const items = await readLog(root, ctx.id)
           const folder = backupDir(root, ctx.id)
@@ -1966,17 +2130,46 @@ const createImporter = (config = {}) => {
     if (!asked.size) return []
     const loc = await locatorOf(root)
     const found = new Set()
-    for (const { id } of await importFolders(root)) {
-      for (const item of await readLog(root, id)) {
+    // Not known is not removed: the sync keeps what this does not name.
+    const isGone = async (relative, near) => !await exists(await loc.physical(relative, near))
+    for (const { id } of (await importFolders(root)).folders) {
+      for (const item of await readLog(root, id).catch(() => [])) {
         for (const relative of Object.keys(item.legacy)) {
-          if (asked.has(relative) && !item.keep.includes(relative) && !loc.offlineUnder(relative) && !await exists(await loc.physical(relative, item.target))) found.add(relative)
+          if (asked.has(relative) && !item.keep.includes(relative) && !loc.offlineUnder(relative) && await isGone(relative, item.target).catch(() => false)) found.add(relative)
         }
       }
     }
     return [...found]
   }
 
-  return { pending, removedByImport, run }
+  /**
+   * Whether the loose handwriting `famdPath` is not that of the typed note of this name, by the rule a run has for it: it
+   * is unclear, or goes to a PDF or a note of another name. The app then neither shows nor writes it with the typed note
+   * (fanote-foreign-ink.cjs). Reads only. Throws when a file it depends on cannot be read.
+   */
+  const foreignCompanion = async (root, famdPath) => {
+    const loc = await locatorOf(root)
+    const { dir, stem } = splitStem(famdPath)
+    const scan = await scanVault(root, loc, { folders: [dir.replace(/\/$/u, '')] })
+    const ofName = (relative) => fold(splitStem(relative).stem) === fold(stem)
+    for (const list of [scan.files, scan.stories]) for (const relative of [...list.keys()]) if (!ofName(relative)) list.delete(relative)
+    const families = await familiesOf(scan, loc)
+    const family = families.find((item) => item.main.path === famdPath || item.famd?.path === famdPath)
+    if (!family) return false
+    if (family.problem) throw errorOf(scan.unreadable.get(famdPath) ?? 'EIO', `Cannot read what belongs to ${famdPath}`)
+    if (family.waits) return true
+    const plain = archiveName(dir, stem)
+    const ctx = { root, loc, names: scan.archives, archives: new Map([...scan.archives].map((name) => [fold(name), name])), prefixes: [] }
+    // A PDF's archive is no typed note, and beside a loose one the rule of 11.3 has decided.
+    if (!ctx.archives.has(fold(plain)) || family.kind === 'markdown') return false
+    const file = await loc.physical(ctx.names.has(plain) ? plain : ctx.archives.get(fold(plain)), famdPath)
+    if ((await peekSure(file)).kind !== 'markdown') return false
+    if (family.kind === 'pdf') return !families.some((item) => item.kind === 'markdown')
+    const note = await noteOfCompanion(ctx, family)
+    return note?.problem !== 'unreadable' && !(note?.name && fold(note.name) === fold(plain))
+  }
+
+  return { foreignCompanion, pending, removedByImport, run }
 }
 
 // ── IPC ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2043,6 +2236,7 @@ module.exports = {
   importCandidateFolders,
   indexById,
   insideDir,
+  isDriveError,
   listDirFiles,
   newFileOfIds,
   markerIds,
@@ -2059,9 +2253,12 @@ module.exports = {
   sleepTick,
   splitStem,
   statOf,
+  statIfThere,
   storyFiles,
   temporaryBeside,
   underPrefix,
+  unlessDrive,
+  unlessMissing,
   vaultsInUse,
   worksheetsOfFamd,
   writableDir,

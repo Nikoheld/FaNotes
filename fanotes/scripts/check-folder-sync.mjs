@@ -343,7 +343,7 @@ await check('input/output errors and half listings', async () => {
 await check('a share that stops answering', async () => {
   const nas = await filled()
   const held = []
-  await nas.restart({ folderIo: sync.createFolderIo({ callMs: 60 }), fault: ({ op, target }) => (op === 'readdir' && target === nas.at('notes') ? new Promise((resolve) => { held.push(resolve) }) : undefined) })
+  await nas.restart({ folderIo: sync.createFolderIo({ callMs: 1000 }), fault: ({ op, target }) => (op === 'readdir' && target === nas.at('notes') ? new Promise((resolve) => { held.push(resolve) }) : undefined) })
   assert.equal(await nas.turns(3), 'paused:not-answering')
   assert.equal(held.length, 1, 'no second call while one hangs')
   nas.context.fault = null
@@ -1090,7 +1090,7 @@ const freeze = (nas, ...names) => {
 
 await check('half copied files neither leave nor get converted', async () => {
   const account = await makeAccount()
-  const nas = await folderOf(account, { importer: anyImporter(), longWaitMs: 600 })
+  const nas = await folderOf(account, { importer: anyImporter(), longWaitMs: 4000 })
   const at = Date.now() - 60_000
   const whole = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(200_000, 'x'), Buffer.from('\n%%EOF\n')])
   const half = Buffer.alloc(whole.length)

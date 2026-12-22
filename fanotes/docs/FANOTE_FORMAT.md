@@ -1040,6 +1040,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
        handwriting it did not have before, since `X.famd` would be shown with `X.md`. Links to `X.pdf` in other notes do
        not follow, as in the import (11.6).
      - Pictures are stored by id: one that is there in another version stays, and the archive is kept in the backup.
+     - A file that was read-only is so again: its content is written first, then it gets the rights of its backup.
+     - A name the drive does not answer for is neither free nor gone (11.6, "When the drive does not answer"): that note stays
+       an archive and is listed as failed, the others go back, and the undo can be asked for again.
   3. Only the alias map is removed; path-keyed metadata never changed (2.7).
   4. Every run that is not converted back yet is reverted (the first conversion and every straggler run), newest
      first. The feature flag stays on until the revert and `done` succeeded (the steps need the capability), then it
@@ -1109,6 +1112,15 @@ certain, the file stays as it is: `X.famd` beside a note without handwriting is 
 a notice; under another name it is imported), side pages stay silently. Beside a note that has other handwriting, `X.famd` is a
 page of its own, `X (Handschrift).fanote`.
 
+**When the drive does not answer.** Only "no such file" (`ENOENT`, `ENOTDIR`, a name too long to exist) means that a file is
+not there. Any other error (`EIO`, `EBUSY`, `EACCES`, `ESTALE`, ...) means that nothing is known, and no decision is made from it:
+not whose handwriting this is, not that a note was deleted, not that a name is free, and nothing is written or removed.
+It holds up that note only (all notes of its name, as they are decided together), with the reason unreadable, and a folder
+that does not answer only the notes in it; without the vault folder itself the pass ends. The app looks again after 16 s,
+32 s, ... and at each sweep, and names the note after four looks. A record of an earlier run that cannot be read keeps back the notes
+whose handwriting needs it, for four passes: it can belong to a program whose files this one may never read. The
+conversion and "convert back" (11.3) keep to the same rule; there such a note is listed as not converted back.
+
 **Names** depend only on the files, never on the device (every client's importer must use the same):
 
 - `X.fanote` goes to `X.md`, else `.markdown`, else a lone `.famd`, else the PDF, else the project. Stems that differ
@@ -1146,7 +1158,16 @@ would take the whole note back, or bring back an old state of it. Beside a damag
 one, the file stays; until it is in the archive the app shows and writes the loose file, and rename, move and delete
 take it along.
 
-**Left as they are:** shares and `Mit mir geteilt` (never listed); notes that are open, written in the last 15 s,
+**Not the typed note's.** That holds only for handwriting the importer takes for this note (`foreignCompanion`, the same
+rule). What it calls unclear, or a PDF's, the app neither shows nor writes with the typed note, and leaves it where it is
+on rename, move and delete (`electron/fanote-foreign-ink.cjs`): any save, the page statistics alone, would put the note's
+text into it, and the next import would take it for this note's. The note has the `note.famd` of its archive then; a loose
+note (handwriting with `pdfFrame` whose PDF is not here) shows none, keeps its statistics on the device, and refuses
+ink until the file has another name. Settings lists the file. Beside the archive of a PDF nothing changes: the app
+shows such a file with the PDF.
+
+**Left as they are:** shares and `Mit mir geteilt` (never listed); notes that are open, written in the last 15 s (not
+for page statistics: the app leaves a text file alone when only they moved on, and knows the time it gave a `.famd` for them),
 changing or locked, or that miss a part the sync could not bring (tried again after 16 s, 32 s, ..., then with the next
 trigger); notes in an unreachable linked folder; notes the user converted back (until asked); and,
 named once and listed in Settings: damaged files (also an empty `.md` whose `.famd` has text: it lost its own), incomplete PDFs (no end mark), unreadable files, projects with links or unreadable folders, read-only folders,

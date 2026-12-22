@@ -90,8 +90,9 @@ type RetrySequence = { key: string; stamp: string | null; tries: number; exhaust
 const keyOf = (target: OldNotesTarget) => JSON.stringify([target.vault, target.account])
 /** Never shown either: the drive is away, or the user wants it so. Trying again changes nothing. */
 const SILENT = new Set([...PASSING, 'offline', 'converted-back'])
-/** A PDF without its end may still be copied: looked at this many times before it is shown as a note that stays. */
-const INCOMPLETE_TRIES = 4
+/** A PDF without its end may still be copied, and a share answers again: tried a few times before it is shown as a note that stays. */
+const LATER = new Set(['incomplete', 'unreadable', 'failed'])
+const LATER_TRIES = 4
 const BATCH = 50
 const BUSY_AGAIN_MS = 16_000
 
@@ -123,7 +124,8 @@ export class OldNotesImporter {
   private physicalArrivalKey: string | null = null
   /** Independent budgets per vault and account: switching accounts cannot inherit or reset another account's bound. */
   private readonly sequences = new Map<string, RetrySequence>()
-  private incomplete = new Map<string, number>()
+  /** How often each of the `LATER` notes was looked at in a row. */
+  private looks = new Map<string, number>()
   private readonly announced = new Set<string>()
   private left: FanoteImportLeft[] = []
   /** Vault and account that `left`, `settled`, and `sequence` belong to. */
@@ -363,14 +365,16 @@ export class OldNotesImporter {
     }
     let retryable = false
     if (!outcome.waiting && isTarget(engine, target)) {
-      this.incomplete = new Map(outcome.left.filter((note) => note.reason === 'incomplete').map((note) => [note.path, (this.incomplete.get(note.path) ?? 0) + 1]))
-      const passes = (note: FanoteImportLeft) => PASSING.has(note.reason) || (note.reason === 'incomplete' && this.incomplete.get(note.path)! < INCOMPLETE_TRIES)
+      const lookOf = ({ path, reason }: FanoteImportLeft) => `${path}\0${reason}`
+      this.looks = new Map(outcome.left.filter((note) => LATER.has(note.reason)).map((note) => [lookOf(note), (this.looks.get(lookOf(note)) ?? 0) + 1]))
+      const passes = (note: FanoteImportLeft) => PASSING.has(note.reason) || (LATER.has(note.reason) && this.looks.get(lookOf(note))! < LATER_TRIES)
       const passing = outcome.left.some(passes)
       retryable = passing || found.unfinished
       outcome.left = outcome.left.filter((note) => !passes(note) && !SILENT.has(note.reason))
       this.setLeft(outcome.left)
       // Only the pre-pass stamp is used here: a file arriving during this pass must differ on the next pass.
-      this.settled = retryable ? null : found.stamp
+      // A file does not change when its drive answers again: the sweep tries once more.
+      this.settled = retryable || outcome.left.some((note) => note.reason === 'unreadable' || note.reason === 'failed') ? null : found.stamp
       if (retryable) this.runAgain()
     } else if (outcome.waiting === 'shares') this.runAgain()
     outcome.retry = outcome.waiting ? outcome.waiting !== 'other-vault' : retryable
