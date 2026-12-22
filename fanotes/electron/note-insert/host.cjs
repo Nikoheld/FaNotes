@@ -6,8 +6,14 @@
 //
 // A write happens while the note's own save queues are held: the text and ink on disk are read there, so what a sync or
 // another window saved a moment ago is in the result. If one file cannot be written, the others get their old content
-// back and the new pictures are deleted: the note is as before or complete. If the app itself dies in between, the record
-// kept by pending.cjs does the same at the next start.
+// back: the note is as before or complete. If the app itself dies in between, the record kept by pending.cjs does the same
+// at the next start.
+//
+// A sheet picture of the vault is deleted only when nothing can have used it: the insertion failed before any file that
+// names it was written. Otherwise it stays, also after an undo: a conflict copy, a duplicate or a deleted note may name
+// it by then, and a picture without use does no harm. Linked pictures are named by their content and always stay.
+// A `.fanote` also holds a copy of its pictures once it was packed. An undo takes that copy out, so the picture is not
+// shared with the note; the vault keeps it, and a redo writes the copy back.
 
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
@@ -123,8 +129,8 @@ function createNoteInsert(host) {
     return found
   }
 
-  const worksheetDocument = async (id) => {
-    const { worksheetsDirectory } = await host.worksheetsDirectoryFor(id)
+  const worksheetDocument = async (id, directory = null) => {
+    const worksheetsDirectory = directory ?? (await host.worksheetsDirectoryFor(id)).worksheetsDirectory
     const raw = await fsp.readFile(path.join(worksheetsDirectory, `${id}.json`), 'utf8').catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
     if (raw === null) return null
     const document = host.validateWorksheetDocument(JSON.parse(raw), id)
@@ -213,18 +219,26 @@ function createNoteInsert(host) {
   /**
    * Writes the files of one step: `{ target, before, after, write, soft, kept }` in order. On a failure everything written
    * goes back, in reverse. The record of pending.cjs is on the disk from before the first byte until after the last.
-   * `pictures` and `created` are the new files `prepare` writes first; `undo` takes the pictures away again.
+   * `pictures` are the new files `prepare` writes first.
    */
-  const writeAll = async ({ target, op, files, pictures = [], created = [], prepare = async () => {}, undo = async () => {} }) => {
-    const pending = await host.pending.begin({ vault: await host.vaultRoot(), notePath: target.notePath, op, files, still: [inkInsideArchive(target.main, target.companionFile)].filter(Boolean), pictures, created })
+  const writeAll = async ({ target, op, files, pictures = [], prepare = async () => {} }) => {
+    const pending = await host.pending.begin({ vault: await host.vaultRoot(), notePath: target.notePath, op, files, still: [inkInsideArchive(target.main, target.companionFile)].filter(Boolean), pictures })
     const done = []
     let restored = true
+    // Whether a file that names one of the new pictures has been on the disk.
+    let named = false
+    const names = (bytes) => pictures.some((picture) => bytes.includes(picture.id))
+    const unchanged = (file) => optionalFile(file.target).then((now) => (file.before === null ? now === null : now !== null && now.equals(file.before)), () => false)
     try {
       await prepare()
       for (const file of files) {
         done.push(file)
-        try { await file.write(file.after) } catch (error) {
-          if (!file.soft) throw error
+        try {
+          await file.write(file.after)
+          if (!file.soft) named ||= names(file.after)
+        } catch (error) {
+          // A write that reports a failure may have gone through anyway.
+          if (!file.soft) { named ||= names(file.after) && !await unchanged(file); throw error }
           done.pop()
           console.warn('FaNotes: drawing record after note insert:', error?.code ?? error?.message)
         }
@@ -236,7 +250,8 @@ function createNoteInsert(host) {
           console.warn('FaNotes: note insert restore failed:', restoreError?.code ?? restoreError?.message)
         })
       }
-      if (restored) await undo()
+      // By the paths this insertion wrote, never looked up again: the vault may have been switched meanwhile.
+      if (restored && !named) for (const file of pictures.flatMap((picture) => [...picture.files, ...picture.packed])) await host.pending.remove(file).catch(() => {})
       throw error
     } finally {
       if (restored) await pending.done()
@@ -342,7 +357,7 @@ function createNoteInsert(host) {
       host.validateWorksheetBytes(bytes, file.extension)
       const target = path.join(directory, `${file.sha256}${file.extension}`)
       const there = await optionalFile(target, MAX_PICTURE_BYTES)
-      if (there === null || sha256(there) !== file.sha256) missing.push({ target, bytes, sha256: file.sha256, isNew: there === null })
+      if (there === null || sha256(there) !== file.sha256) missing.push({ target, bytes })
     }
     return missing
   }
@@ -388,6 +403,8 @@ function createNoteInsert(host) {
         await host.snapshotNoteHistory(notePath === host.companionNotePath(notePath, '.famd') || target.pdf ? host.companionNotePath(notePath, '.famd') : notePath, { force: true })
         const copy = previousPdf ? await pdfCopyOf(notePath, null, previousPdf) : null
         const planned = []
+        /** The record of each picture as this step last wrote it to the vault. */
+        const records = new Map()
         for (const { document, extension } of pictures) {
           const { worksheetsDirectory } = await host.worksheetsDirectoryFor(document.id)
           const names = [`${document.id}${extension}`, `${document.id}.json`]
@@ -398,15 +415,14 @@ function createNoteInsert(host) {
           op: 'insert',
           files: await filesToWrite(target, files, { pdf: pdfBytes ? { next: pdfBytes, previous: previousPdf, kept: copy.file } : null }),
           pictures: planned,
-          created: linked.filter((file) => file.isNew).map((file) => ({ target: file.target, sha256: file.sha256 })),
           prepare: async () => {
             for (const file of linked) await host.queueFileWrite(file.target, () => host.atomicWrite(file.target, file.bytes, { mode: 0o600 }))
             for (const entry of pictures) await host.writeNewWorksheet(entry)
+            for (const { id, files: [, record] } of planned) records.set(id, await fsp.readFile(record).catch(() => null))
           },
-          undo: async () => { for (const entry of pictures) await host.deleteWorksheetFiles(entry.document.id).catch(() => {}) },
         })
         written(target)
-        remember(info.id, { notePath, step, worksheetIds: info.worksheetIds, linked: session.about.embedded.map((file) => `${file.sha256}${file.extension}`), state: 'in', pdf: copy ? { before: copy.name, after: null, beforeSha: sha256(previousPdf), afterSha: sha256(pdfBytes) } : null })
+        remember(info.id, { records, notePath, step, worksheetIds: info.worksheetIds, linked: session.about.embedded.map((file) => `${file.sha256}${file.extension}`), state: 'in', pdf: copy ? { before: copy.name, after: null, beforeSha: sha256(previousPdf), afterSha: sha256(pdfBytes) } : null })
         progress(1)
         return { stepId: info.id, text: files.text, info }
       } finally { session.writing = false }
@@ -415,10 +431,9 @@ function createNoteInsert(host) {
 
   const remember = (id, step) => {
     steps.set(id, step)
-    for (const [old, entry] of steps) {
+    for (const old of steps.keys()) {
       if (steps.size <= MAX_STEPS) break
       steps.delete(old)
-      void dropFiles(entry)
     }
   }
   const stepOf = (id, state) => {
@@ -427,19 +442,58 @@ function createNoteInsert(host) {
     return step
   }
 
-  /** The pictures of an insertion that was taken back stay for the redo; gone for good once that is no longer possible. */
-  const dropFiles = async (step) => {
-    if (step.state !== 'out') return
+  // ---- the pictures inside a `.fanote` ----
+
+  const vaultWorksheets = async () => path.join(await host.vaultRoot(), host.internalDirectory, 'worksheets')
+  /** Record last when written, first when removed: with it in place a picture's data counts as there. */
+  const pictureFiles = async (directory, id) => (await fsp.readdir(directory).catch(() => [])).filter((name) => name.startsWith(`${id}.`)).sort((a, b) => Number(a === `${id}.json`) - Number(b === `${id}.json`))
+
+  /** Takes the copies of an undone step's pictures out of the note, where the vault holds them whole. */
+  const unpackPictures = async (target, step, files) => {
+    step.unpacked = []
+    if (path.basename(path.dirname(target.main)) !== 'entries') return
+    const inside = path.join(path.dirname(target.main), 'pictures')
+    const vault = await vaultWorksheets()
     for (const id of step.worksheetIds) {
-      await host.deleteWorksheetFiles(id).catch(() => {})
-      await host.journalWorksheet('remove', id, '').catch(() => {})
+      const names = await pictureFiles(inside, id)
+      // With neither known, the note may still name the picture: the copy stays.
+      if ((files.text ?? files.companion) == null || files.text?.includes(id) || files.companion?.includes(id)) continue
+      const data = names.filter((name) => name !== `${id}.json`)
+      const whole = await Promise.all(data.map(async (name) => (await fsp.readFile(path.join(vault, name))).equals(await fsp.readFile(path.join(inside, name))))).then((same) => same.length > 0 && same.every(Boolean), () => false)
+      if (!whole) continue
+      // Marks and boxes made on the picture since it was packed are in the copy only. Those another note or device made
+      // since then are in the vault only: where both could differ, both stay.
+      const [there, copy] = await Promise.all([vault, inside].map((directory) => fsp.readFile(path.join(directory, `${id}.json`)).catch(() => null)))
+      if (!there || !copy) continue
+      if (!there.equals(copy)) {
+        if (!step.records.get(id)?.equals(there)) continue
+        await host.atomicWrite(path.join(vault, `${id}.json`), copy, { mode: 0o600 })
+        step.records.set(id, copy)
+      }
+      for (const name of names.reverse()) await host.pending.remove(path.join(inside, name))
+      step.unpacked.push(id)
     }
+  }
+
+  /** At once, not only at the next packing: until then the app looks for them where they were. */
+  const packPictures = async (target, step) => {
+    const inside = path.join(path.dirname(target.main), 'pictures')
+    const vault = await vaultWorksheets()
+    for (const id of step.unpacked ?? []) {
+      await fsp.mkdir(inside, { recursive: true, mode: 0o700 })
+      for (const name of await pictureFiles(vault, id)) {
+        const bytes = await fsp.readFile(path.join(vault, name))
+        await host.atomicWrite(path.join(inside, name), bytes, { mode: 0o600 })
+        if (name === `${id}.json`) step.records.set(id, bytes)
+      }
+    }
+    step.unpacked = []
   }
 
   /** A redo brings back markers and links: every picture behind them must still be there. */
   const picturesThere = async (step) => {
     for (const id of step.worksheetIds) {
-      const found = await worksheetDocument(id).catch(() => null)
+      const found = await worksheetDocument(id, step.unpacked?.includes(id) ? await vaultWorksheets() : null).catch(() => null)
       if (!found?.size) return false
     }
     if (!step.linked.length) return true
@@ -477,10 +531,9 @@ function createNoteInsert(host) {
           pdf.kept = copy.file
         }
         await host.snapshotNoteHistory(target.pdf ? host.companionNotePath(step.notePath, '.famd') : step.notePath, { force: true })
-        // Before the note lets go of them / after it has them again, so a crash in between never deletes a used picture.
-        if (op === 'undo') for (const id of step.worksheetIds) await host.journalWorksheet('add', id, step.notePath)
         await writeAll({ target, op, files: await filesToWrite(target, result.files, { pdf }) })
-        if (op === 'redo') for (const id of step.worksheetIds) await host.journalWorksheet('remove', id, '')
+        await (op === 'undo' ? unpackPictures(target, step, result.files) : packPictures(target, step))
+          .catch((error) => console.warn('FaNotes: pictures inside the note:', error?.code ?? error?.message))
         written(target)
         step.state = op === 'undo' ? 'out' : 'in'
         if (result.step) step.step = result.step
@@ -511,12 +564,7 @@ function createNoteInsert(host) {
   }
 
   const forget = async (ids) => {
-    for (const id of Array.isArray(ids) ? ids.slice(0, 200) : []) {
-      const step = steps.get(id)
-      if (!step) continue
-      steps.delete(id)
-      await dropFiles(step)
-    }
+    for (const id of Array.isArray(ids) ? ids.slice(0, 200) : []) steps.delete(id)
     return true
   }
 

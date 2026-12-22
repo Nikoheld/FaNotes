@@ -43,9 +43,8 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
   const atomicWrite = (target, data) => archives.guardWrite(target, () => gate(target, async () => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, data) }))
   const remove = (target) => archives.guardRemove(target, () => gate(target, async () => { fs.rmSync(target, { force: true }) }))
   const journal = createWorksheetJournal({ filePath: () => path.join(profile, 'pending-worksheet-deletes.json'), atomicWrite })
-  const journalAdd = (id, notePath) => journal.mutate((entries) => [...entries.filter((entry) => entry.id !== id), { vault, id, notePath }])
   const problems = []
-  const pending = createPendingInserts({ directory: () => path.join(profile, 'pending-note-inserts'), write: atomicWrite, remove, forgetPicture: (id, _vault, notePath) => journalAdd(id, notePath), log: (message, error) => problems.push(`${message}: ${error?.message}`) })
+  const pending = createPendingInserts({ directory: () => path.join(profile, 'pending-note-inserts'), write: atomicWrite, remove, log: (message, error) => problems.push(`${message}: ${error?.message}`) })
 
   const archiveFile = async (relative) => { const target = at(relative); if (!fs.lstatSync(target).isFile()) throw new Error('no file'); return { root: vault, target, relativePath: relative } }
   const mounted = async (logical) => {
@@ -72,7 +71,7 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
     ready: async () => {}, internalDirectory: '.fanotes', worksheetFormats: formats, pickFile: async () => null, vaultNoteFor: async () => null,
     vaultRoot: async () => vault, pending,
     assertNotePath: (value) => { if (typeof value !== 'string' || value.split('/').includes('..') || path.isAbsolute(value)) throw new Error('bad path'); return value },
-    resolveVaultPath, noteInkFile, writableNoteInkFile: noteInkFile, worksheetsDirectoryFor, deleteWorksheetFiles,
+    resolveVaultPath, noteInkFile, writableNoteInkFile: noteInkFile, worksheetsDirectoryFor,
     companionNotePath: famd.companionNotePath, worksheetIdsFromMarkdown: famd.worksheetIdsFromMarkdown, stripFamdPayload: famd.stripFamdPayload,
     pdfSideFileFor: async (_root, notePath) => {
       const inArchive = fs.existsSync(at(notePath)) ? null : await mounted(`.fanotes/pdf-side/${notePath}.famd`)
@@ -91,7 +90,6 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
       await atomicWrite(path.join(worksheetsDirectory, `${document.id}${extension}`), source)
       await atomicWrite(path.join(worksheetsDirectory, `${document.id}.json`), JSON.stringify(checked))
     },
-    journalWorksheet: (op, id, notePath) => (op === 'add' ? journalAdd(id, notePath) : journal.mutate((entries) => entries.filter((entry) => entry.id !== id))),
   }
 
   /** What the app does at its start, in its order: repair, then the working copies, then the journal of pictures. */
