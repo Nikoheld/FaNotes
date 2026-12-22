@@ -2021,6 +2021,7 @@
   "Der Name dieses Geräts wird vorgeschlagen. Ist er vergeben, wähle einen anderen. Danach gehört der Name zum Konto und kann nicht geändert werden.": "Viene proposto il nome di questo dispositivo. Se è già in uso, scegline un altro. In seguito il nome appartiene all’account e non può essere modificato.",
   "Der Name fehlt.": "Manca il nome.",
   "Der Name gehört ab jetzt zu deinem Konto, ist auf allen deinen Geräten gleich und kann nicht geändert werden. 3 bis 32 Zeichen: Buchstaben, Ziffern, Punkt, Unterstrich und Bindestrich.": "D’ora in poi il nome appartiene al tuo account, è uguale su tutti i tuoi dispositivi e non può essere modificato. Da 3 a 32 caratteri: lettere, cifre, punto, trattino basso e trattino.",
+  "Der Name ist unter Windows nicht erlaubt; die Datei bleibt auf den anderen Geräten und wird hier nicht synchronisiert.": "Windows non consente questo nome; il file resta sugli altri dispositivi e qui non viene sincronizzato.",
   "Der Name oder Pfad ist zu lang.": "Il nome o il percorso è troppo lungo.",
   "Der Name wurde nicht gespeichert.": "Il nome non è stato salvato.",
   "Der native OCR-Auftrag ist zu groß.": "Il processo OCR nativo è troppo grande.",
