@@ -519,6 +519,39 @@ test('one damaged account does not stop the others', { skip }, async () => {
   assert.deepEqual((await dataOf(ctx(), 'audit')).notChecked.filter((item) => item.area === 'accounts'), [])
 })
 
+test('windows of the log an hour apart do not differ: faults have no floor', { skip }, async () => {
+  const { base, ctx } = world('hours')
+  const account = randomBytes(16).toString('hex')
+  const conflict = (hoursAgo) => JSON.stringify({ time: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), level: 'info', msg: 'sync', route: '/files/:id', method: 'PUT', status: 409, reason: 'stale', durationMs: 5, account })
+  write(join(base, 'log'), [3, 8, 30].map(conflict).join('\n'))
+  const context = ctx({ log: join(base, 'log') })
+  const windows = new Map()
+  for (const hours of [1, 2, 5, 10, 24, 25, 60, 168, 169, 720, 721, 2160]) {
+    const found = await dataOf(context, 'log', { hours })
+    windows.set(hours, [found.hours, found.conflicts.total])
+  }
+  assert.deepEqual([...windows.values()], [...Array(5).fill([24, 2]), ...Array(3).fill([168, 3]), ...Array(2).fill([720, 3]), ...Array(2).fill([2160, 3])])
+})
+
+test('a check of a backup cut short by the time limit gives rounded counts', { skip }, async (t) => {
+  const { base, add } = world('cut')
+  for (const files of [3, 3, 3]) add({ files })
+  cpSync(join(base, 'fanotes-sync'), join(base, 'fanotes-sync-backups', '20261222T010000Z'), { recursive: true })
+  const { backups, storeFolders } = await import('./site-audit/stores.mjs')
+  // A clock that moves one step per look at it: every place where the limit can fall.
+  let clock = 0
+  t.mock.method(Date, 'now', () => (clock += 1))
+  const seen = new Set()
+  for (let deadline = 1; deadline <= 60; deadline += 1) {
+    clock = 0
+    const { data } = await backups({ folders: storeFolders({ copy: base }), now: 0, args: { hash: true }, deadline, hashed: 0 })
+    if (data.check) seen.add(`${data.check.accountsChecked}:${data.check.filesChecked}`)
+  }
+  // Whole: 9 files of 3 accounts. Cut: a power of two or nothing, never 3 or 6.
+  assert.ok(seen.has('3:9') && [...seen].some((item) => /^[12]:/u.test(item)), String([...seen]))
+  for (const item of seen) { const [accounts, files] = item.split(':').map(Number); assert.ok(accounts === 3 || Number.isInteger(Math.log2(files || 1)), item) }
+})
+
 test('programs come from fixed paths, and words of the round log from a fixed list', { skip }, async () => {
   const context = audit.createContext({ env: { PATH: join(scratch, 'bin') } })
   assert.deepEqual([context.systemctl, context.journalctl], ['/usr/bin/systemctl', '/usr/bin/journalctl'])

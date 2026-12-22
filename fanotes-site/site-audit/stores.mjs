@@ -439,6 +439,7 @@ export const backups = async (ctx) => {
       check.filesChecked += one.checked
       if (!one.stopped) check.accountsChecked += 1
     }
+    if (check.accountsChecked !== check.accounts) check.filesChecked = about(check.filesChecked)
   }
   const device = walk(root(folders.deviceBackups))
   return {

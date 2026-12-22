@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process'
 import { createReadStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 
-import { FLOOR, about, bump, count, oneOf, percentileOf, readonly, rows, say, within } from './frame.mjs'
+import { FLOOR, about, bump, count, hoursOf, oneOf, percentileOf, readonly, rows, say, within } from './frame.mjs'
 import { parse } from './read.mjs'
 
 const MAX_LINES = 2_000_000
@@ -206,7 +206,7 @@ const readLog = async (ctx, tally) => {
 
 /** The whole log once; every section of it comes from here. */
 export const readServiceLog = async (ctx) => {
-  const hours = ctx.args.hours ?? 24
+  const hours = hoursOf(ctx.args.hours ?? 24)
   // Whole clock hours, so that two answers never differ by a part of one.
   const running = Math.floor(ctx.now / HOUR_MS) * HOUR_MS
   const since = running - hours * HOUR_MS

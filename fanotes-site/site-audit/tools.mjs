@@ -12,7 +12,7 @@ const seconds = { type: 'integer', min: 1, max: 3600, default: 120, about: 'Time
 const limit = { type: 'integer', min: 1, max: 500, default: 50, about: 'Rows in one answer.' }
 const cursor = { type: 'integer', min: 0, max: 10_000_000, about: 'Where to go on: "next" of the answer before.' }
 const days = { type: 'integer', min: 1, max: 400, default: 30, about: 'How far back; rounded up to 7, 30, 90 or 400.' }
-const hours = { type: 'integer', min: 1, max: 2160, default: 24, about: 'How far back.' }
+const hours = { type: 'integer', min: 1, max: 2160, default: 24, about: 'How far back; rounded up to 24, 168, 720 or 2160.' }
 
 // ---------------------------------------------------------------- findings
 

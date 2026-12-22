@@ -123,6 +123,8 @@ export const peopleRows = (map, limit = 30) => {
 export const bounded = (value, max) => (Number.isFinite(value) && value > 0 ? Math.min(max, Number(value.toPrecision(2))) : 0)
 /** A window of days out of a few fixed ones: windows a day apart would show one day by subtraction. */
 export const windowOf = (days) => [7, 30, 90, 400].find((size) => days <= size) ?? 400
+/** The same for hours: faults are counted without a floor, so windows an hour apart would show whose hour it was. */
+export const hoursOf = (hours) => [24, 168, 720, 2160].find((size) => hours <= size) ?? 2160
 /** A map of counts as rows, largest first. Its keys must be declared words or of a fixed shape. */
 export const rows = (map, limit = 40) => [...map].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).slice(0, limit).map(([what, times]) => ({ what, count: times }))
 
