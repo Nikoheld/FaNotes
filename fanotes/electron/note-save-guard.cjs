@@ -30,4 +30,25 @@ const assertHeldVersion = (source, expect, target) => {
   return source
 }
 
-module.exports = { assertHeldVersion, expectedVersions, heldVersion, sameFileIdentity, staleNoteError }
+/** How often a rewrite starts again because the file was replaced meanwhile; after that the save fails and is repeated. */
+const REWRITE_ATTEMPTS = 5
+
+/**
+ * Reads a file, changes a part of it and writes it back (statistics, text or text boxes beside the handwriting). The sync, or
+ * a working copy that is reloaded, can replace the file between the two: written back all the same, the older handwriting
+ * would count as "strokes deleted here" and be deleted on every device. So the write only happens on the file that was read
+ * (`since`, for atomicWriteFile `unchangedSince`), and starts again from the new one otherwise.
+ * `rewrite(since, attempt)` reads, composes and writes; it runs again from the start.
+ */
+async function rewriteAsRead(stat, rewrite) {
+  for (let attempt = 1; ; attempt += 1) {
+    const since = await stat()
+    try {
+      return await rewrite(since, attempt)
+    } catch (error) {
+      if (error?.code !== 'NOTE_STALE' || attempt >= REWRITE_ATTEMPTS || sameFileIdentity(since, await stat())) throw error
+    }
+  }
+}
+
+module.exports = { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError }

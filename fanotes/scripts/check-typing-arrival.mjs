@@ -287,7 +287,8 @@ await test('main checks a guarded save on the very text it rewrites (in the famd
   // A file identity remembered after the write (outside the session lock) let a reload pass as "ours" (review 2026-12-15).
   const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
   assert.ok(!/textWriteIdentity/u.test(main), 'no remembered identity lets a save skip the check')
-  assert.equal(main.match(/assertHeldVersion\(/gu)?.length, 2, 'both in-thread rewrites (.famd, .md) check the text they read')
+  assert.equal(main.match(/assertHeldVersion\(/gu)?.length, 3, 'both in-thread rewrites (.famd, .md) and a companion write that starts again check the text they read')
+  assert.equal(main.match(/rewriteAsRead\(\(\) => famdFileState\(target\), /gu)?.length, 3, 'every rewrite that keeps the stored handwriting only replaces the file it read')
   assert.match(main, /rewriteFamdTextOffThread\(target, markdownBody, MAX_FAMD_BYTES, guardOf\)/u)
   assert.match(main, /composeMarkdownOffThread\(existingMd, content, guardOf, target\)/u)
 })
@@ -295,7 +296,7 @@ await test('main checks a guarded save on the very text it rewrites (in the famd
 // ── 3. A .fanote note: the sync writes the archive while the editor saves into the open working copy ──
 const { createSyncHost } = require('../electron/sync.cjs')
 const { FanoteVault } = require('../electron/fanote-mount.cjs')
-const { sameFileIdentity, staleNoteError } = require('../electron/note-save-guard.cjs')
+const { rewriteAsRead, sameFileIdentity, staleNoteError } = require('../electron/note-save-guard.cjs')
 const store = require('../electron/fanote-store.cjs')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
 const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-typing-arrival-'))
@@ -356,6 +357,48 @@ try {
     assert.equal(textOf(packed), note((list) => tablet(4)(typed('rt6')(list))), 'the archive holds both edits')
     assert.deepEqual(fs.readdirSync(vault).filter((name) => name.includes('(Konflikt')), [], 'no conflict copy')
     mount.stop()
+  })
+
+  await test('.fanote: page statistics saved while the sync brings a stroke never put the older handwriting back', async () => {
+    const vault = path.join(temporary, 'vault-ink')
+    fs.mkdirSync(vault, { recursive: true })
+    const mount = new FanoteVault({ userDataDir: path.join(temporary, 'user-ink'), appVersion: 'test', deviceName: () => 'Laptop', timings: { tickMs: 1_000_000 } })
+    const archive = path.join(vault, 'Tinte.fanote')
+    const inkOf = (ids, opens = 0) => famd.serializeFamd('# Tinte', { schema: 'fanotes-famd-v1', updatedAt: STAMP, ink: { strokes: ids.map((id) => ({ id })), updatedAt: STAMP }, worksheets: [], ...(opens ? { noteLinks: [], textFields: [{ id: `box-${opens}`, text: 'Feld', x: 0.1, y: 0.1, width: 0.2 }] } : {}) }, 'v2')
+    const archiveWith = async (ids) => new Uint8Array((await store.core.writeFanote({ kind: 'famd', title: 'Tinte', created: STAMP, modified: STAMP, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' }, entries: { 'note.famd': new TextEncoder().encode(inkOf(ids)), 'preview.pdf': store.placeholderPreviewPdf() }, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })).bytes)
+    const idsOf = (raw) => famd.parseFamd(raw).payload.ink.strokes.map((stroke) => stroke.id)
+    fs.writeFileSync(archive, await archiveWith(['a', 'b']))
+    const { target: work } = await mount.resolve('Tinte.famd', async (relative) => ({ root: vault, target: path.join(vault, relative), relativePath: relative }))
+    // The read-modify-write of main.cjs (writeFamdCompanionNow, mutateFamdCompanionNow): everything but the ink is new.
+    let attempts = 0
+    await rewriteAsRead(async () => fs.lstatSync(work), async (since) => {
+      attempts += 1
+      const next = inkOf(idsOf(fs.readFileSync(work, 'utf8')), attempts)
+      // The sync replaces the note while the new text is composed (a big page: in the worker, for up to a second).
+      if (attempts === 1) await mount.replaceArchive(vault, archive, async () => { fs.writeFileSync(`${archive}.part`, await archiveWith(['a', 'b', 'tablet'])); fs.renameSync(`${archive}.part`, archive) })
+      await mount.guardWrite(work, async () => {
+        if (!sameFileIdentity(fs.lstatSync(work), since)) throw staleNoteError(work)
+        fs.writeFileSync(`${work}.tmp`, next)
+        fs.renameSync(`${work}.tmp`, work)
+      })
+    })
+    assert.equal(attempts, 2, 'the rewrite started again from the new version')
+    await mount.flush(vault, archive, 'check')
+    assert.deepEqual(idsOf(new TextDecoder().decode(await store.core.openFanote(new Uint8Array(fs.readFileSync(archive))).read('note.famd'))), ['a', 'b', 'tablet'])
+    mount.stop()
+  })
+  await test('a rewrite: a refusal that is not about a replaced file goes to the caller at once; endless changes end', async () => {
+    let calls = 0
+    const same = { ino: 1, size: 1, mtimeMs: 1 }
+    await assert.rejects(rewriteAsRead(async () => same, async () => { calls += 1; throw staleNoteError('X') }), { code: 'NOTE_STALE' })
+    assert.equal(calls, 1)
+    let stamp = 0
+    calls = 0
+    await assert.rejects(rewriteAsRead(async () => ({ ino: 1, size: 1, mtimeMs: (stamp += 1) }), async () => { calls += 1; throw staleNoteError('X') }), { code: 'NOTE_STALE' })
+    assert.equal(calls, 5)
+    calls = 0
+    await assert.rejects(rewriteAsRead(async () => ({ ino: 1, size: 1, mtimeMs: (stamp += 1) }), async () => { calls += 1; throw new Error('disk full') }), /disk full/u)
+    assert.equal(calls, 1)
   })
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true })

@@ -2,7 +2,8 @@
 // for the lift and are then taken in place; undo and redo only ever touch my own strokes (the arrived ones stay, never
 // come back, never doubled); the board after all that equals a fresh load of the file point by point; a stroke removed
 // or recolored by the other device loads the page again and ends equal to the file. A program outside the app that replaces
-// the file at the very moment the app writes it is not overwritten: its version stays, mine is kept in a conflict copy.
+// the file at the very moment the app writes it is not overwritten: its version stays, mine is kept in a conflict copy. A
+// stroke that arrives while the app saves the page statistics is not written away with the older page.
 // The other device is injected below the sync layer: the file is written into the vault (what sync does on arrival).
 //   INK_HISTORY_POINTS=20000  size of the note   INK_HISTORY_HOLD=4000  ms the pen stays down while the change arrives
 // Real Electron under Xvfb, temp profile. Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
@@ -64,7 +65,8 @@ const OTHER = 'Handschrift/Andere Notiz.fanote'
 const problems = []
 const check = (label, pass, detail = '') => { console.log(`${pass ? 'PASS' : 'FAIL'}: ${label}${detail ? ` (${detail})` : ''}`); if (!pass) problems.push(`${label} ${detail}`) }
 
-const profile = createProfile('ink-history-', { experimentalFanoteFormat: true })
+// The pen's tidying of a stroke is an undo step of its own; on a busy machine a gap between two moves counted as holding still.
+const profile = createProfile('ink-history-', { experimentalFanoteFormat: true, shapeSnapSensitivity: 0 })
 const onDisk = (file) => path.join(profile.vault, file)
 const model = { title: 'Heft', text: '# Heft\n\nZeile eins', strokes: strokes(Math.round(POINTS / POINTS_PER_STROKE), 'basis') }
 /** The other device writes the file: whole archive into a temporary name, then renamed over (what the sync layer does). */
@@ -280,6 +282,27 @@ try {
   check('the board shows the file', sameSet(await boardIds(), afterMoment))
   const copies = await Promise.all(conflictCopies().map((file) => savedIds(file)))
   check('my stroke is not lost: in the note or in a conflict copy', [afterMoment, ...copies].some((ids) => ids.includes(last)), `${copies.length} conflict copies`)
+
+  // ── 8. a stroke arrives while the app saves the page statistics: read before it, written after it ──
+  const T3 = makeStroke('tablet')
+  await sleep(14_000) // what is still unsaved is saved by now (10 s of rest), so the arriving file replaces the open copy
+  const copiesBefore = conflictCopies().length
+  const taken = () => app.output().split('\n').filter((line) => /fanote (?:reloaded|packed) Heft gross\.fanote/u.test(line)).length
+  const hold = `${profile.dialogs}.hold-compose`
+  const heldCompose = `${profile.dialogs}.held-compose`
+  fs.writeFileSync(hold, '1')
+  const saving = page.evaluate(async (file) => { await window.fanotes.writeFile(file, await window.fanotes.readFile(file), { statisticsOnly: true }); return 'saved' }, 'Handschrift/Heft gross.famd').catch((error) => String(error))
+  await until(() => fs.existsSync(heldCompose), 'the statistics are being saved', 30_000, 50)
+  const takenBefore = taken()
+  await writeNote([...(await diskRaw()), T3], false)
+  await until(() => taken() > takenBefore, 'the open copy took the file', 30_000, 100)
+  fs.rmSync(heldCompose)
+  check('the statistics are saved all the same', await saving === 'saved', await saving)
+  await arrive((ids) => ids.includes(T3.id), 'the stroke that came during the statistics')
+  await sleep(16_000) // the next save of the note
+  const afterStatistics = await savedIds()
+  check('the stroke that came meanwhile is still in the file and on the board', afterStatistics.includes(T3.id) && sameSet(await boardIds(), afterStatistics), `${afterStatistics.length} strokes`)
+  check('and there is no new conflict copy', conflictCopies().length === copiesBefore, `${conflictCopies().length} against ${copiesBefore}`)
   console.log(`trace: ${JSON.stringify((await trace()).slice(-12))}`)
 } finally {
   await stop(app, browser)
