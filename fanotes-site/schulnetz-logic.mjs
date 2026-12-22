@@ -1210,7 +1210,10 @@ const SAME_GRADE_PASSES = [
 const joinGradeVersions = (left, right) => {
   const order = (a, b) => (String(a.seenAt) < String(b.seenAt) ? -1 : String(a.seenAt) > String(b.seenAt) ? 1 : 0)
   const [first, second] = order(left[0], right[0]) > 0 ? [right, left] : [left, right]
-  for (let shared = Math.min(first.length, second.length); shared > 0; shared -= 1) {
+  // Both begin with one and the same sighting (a sign-out copied the history): each later state has its own time,
+  // and an overlap would repeat states, for example a mark that was set back.
+  const copied = first[0].seenAt === second[0].seenAt && sameGradeVersion(first[0], second[0])
+  for (let shared = copied ? 0 : Math.min(first.length, second.length); shared > 0; shared -= 1) {
     if (first.slice(-shared).every((version, at) => sameGradeVersion(version, second[at]))) return [...first, ...second.slice(shared)]
   }
   const versions = []
@@ -1274,45 +1277,39 @@ export const combineGradeHistories = (base, incoming) => {
 export const keepGradeTracks = (kept, school, tracks) => {
   const changed = changedGradeTracks(tracks)
   if (!changed.length || tamSchoolRoot(school)) return kept
-  const section = kept.find((item) => item.baseUrl === school)
+  const section = kept.find((item) => sameSchool(item.baseUrl, school))
   const next = { baseUrl: school, tracks: section ? combineGradeHistories(changed, section.tracks) : changed.map(cloneTrack) }
   return section ? kept.map((item) => (item === section ? next : item)) : [...kept, next]
 }
 
 /**
  * One grade read of [school] recorded in a history file ({ baseUrl, tracks, kept }), with what was
- * set aside for that school: deleted grades come straight back; changed ones wait until the school
- * lists them again, so a list that is gone or a new semester never marks them deleted. `returned`
- * are the tracks that came back.
+ * set aside for that school. It is matched after the read, so only within a course: a deleted grade
+ * that is listed again is one track again, the others are deleted ones again; changed ones wait until
+ * the school lists them, so a list that is gone or a new semester never marks them deleted.
+ * `returned` are the tracks that came back.
  */
 export const recordSchoolGrades = (file, school, previousGrades, nextGrades, { at, trusted = false } = {}) => {
   let { baseUrl, tracks, kept } = file
-  const moved = Boolean(baseUrl && school && baseUrl !== school)
-  // Right after a switch the previous list is still the other school's: nothing is compared with it.
-  const stale = moved || file.switched === true
-  // A read that was not taken over still holds that school's grades.
-  if (stale && !trusted) return { file, returned: [] }
+  const moved = Boolean(baseUrl && school && !sameSchool(baseUrl, school))
+  // A read that was not taken over still holds the other school's grades.
+  if (moved && !trusted) return { file, returned: [] }
   if (moved) {
     kept = keepGradeTracks(kept, baseUrl, sealAllGradeTracks(tracks))
     tracks = []
   }
-  const aside = school ? kept.find((item) => item.baseUrl === school) : null
-  let waiting = aside?.tracks || []
-  const deleted = waiting.filter((track) => track.removedAt)
-  if (deleted.length) {
-    tracks = appendGradeTracks(tracks, deleted)
-    waiting = waiting.filter((track) => !track.removedAt)
-  }
+  const aside = school ? kept.find((item) => sameSchool(item.baseUrl, school)) : null
   const known = new Set(tracks.map((track) => track.id))
-  let after = updateGradeHistory(tracks, stale ? [] : previousGrades, nextGrades, { at, trusted })
-  const returned = [...deleted]
-  if (waiting.length) {
-    const merged = mergeGradeHistories(after.filter((track) => !known.has(track.id)), waiting)
-    after = [...after.filter((track) => known.has(track.id)), ...merged.tracks]
-    returned.push(...waiting.filter((track) => !merged.unmatched.includes(track)))
-    waiting = merged.unmatched
+  let after = updateGradeHistory(tracks, moved ? [] : previousGrades, nextGrades, { at, trusted })
+  let returned = []
+  if (aside) {
+    const merged = mergeGradeHistories(after.filter((track) => !known.has(track.id)), aside.tracks)
+    const deleted = merged.unmatched.filter((track) => track.removedAt)
+    const waiting = merged.unmatched.filter((track) => !track.removedAt)
+    after = appendGradeTracks([...after.filter((track) => known.has(track.id)), ...merged.tracks], deleted)
+    returned = aside.tracks.filter((track) => !waiting.includes(track))
+    kept = kept.flatMap((item) => (item !== aside ? [item] : waiting.length ? [{ baseUrl: school, tracks: waiting }] : []))
   }
-  if (aside) kept = kept.flatMap((item) => (item !== aside ? [item] : waiting.length ? [{ baseUrl: school, tracks: waiting }] : []))
   return { file: { baseUrl: school || baseUrl, tracks: after, kept }, returned }
 }
 
@@ -3638,6 +3635,11 @@ export const legacyAbsenceView = (snapshot) => {
 /** Apps that want the grade version history send `X-Kanti-Grades: history`; older apps never see it. */
 export const GRADES_HEADER = 'x-kanti-grades'
 export const TIMETABLE_WEEKS_HEADER = 'x-kanti-timetable'
+/** The school a snapshot upload was read from. Newer apps send it; the server refuses another school than the linked one. */
+export const SCHOOL_HEADER = 'x-kanti-school'
+/** Stored school addresses, compared only: double and trailing slashes, index.php and letter case do not count. */
+const schoolKey = (address) => String(address || '').toLowerCase().replace(/(?<!:)\/{2,}/gu, '/').replace(/\/index\.php(?=\/|$)/u, '').replace(/\/+$/u, '')
+export const sameSchool = (a, b) => schoolKey(a) === schoolKey(b)
 
 /**
  * What an older app gets: this week's lessons, without the per-week "fetched" stamps of weeks with

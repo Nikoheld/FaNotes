@@ -1382,7 +1382,10 @@ test('a link that is not the known shape is left in place', async () => {
       refreshToken: 'synthetic-refresh-token-long-enough',
     })
     assert.equal(JSON.parse(await readFile(linkFile, 'utf8')).baseUrl, 'https://www.schulnetz-ag.ch/aksa')
-    assert.equal(await readFile(snapshot, 'utf8'), keptSnapshot)
+    // Without a link the school of the old read is unknown: the new link starts without it. The ledger of
+    // announced grades stays.
+    await assert.rejects(() => readFile(snapshot, 'utf8'), { code: 'ENOENT' })
+    assert.equal(await readFile(ledger, 'utf8'), keptLedger)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

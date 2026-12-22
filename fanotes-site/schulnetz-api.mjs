@@ -14,7 +14,7 @@ import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
 import { createCommute } from './commute.mjs'
 import { localizeSchulnetzPayload, schulnetzLanguage } from './i18n.mjs'
-import { GRADE_PARSER_VERSION, keepServerTermine, unreleasedOf, cleanUnreleasedList, isUnreleasedChange, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, changedGradeTracks, gradeTrackTargetIds, sealGradeTracks, sealAllGradeTracks, unsealedGradeTracks, keepGradeTracks, combineGradeHistories, mergeGradeHistories, recordSchoolGrades, appendGradeTracks, unrevealedGradeIds, webGradeHistoryView, signInRetryDue, healAskDue, READ_NOW_FRESH_MS, READ_NOW_CONCURRENCY, READ_NOW_WAIT_MS, createReadGate } from './schulnetz-logic.mjs'
+import { GRADE_PARSER_VERSION, keepServerTermine, unreleasedOf, cleanUnreleasedList, isUnreleasedChange, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, changedGradeTracks, gradeTrackTargetIds, sealGradeTracks, sealAllGradeTracks, unsealedGradeTracks, keepGradeTracks, combineGradeHistories, mergeGradeHistories, recordSchoolGrades, appendGradeTracks, sameSchool, SCHOOL_HEADER, unrevealedGradeIds, webGradeHistoryView, signInRetryDue, healAskDue, READ_NOW_FRESH_MS, READ_NOW_CONCURRENCY, READ_NOW_WAIT_MS, createReadGate } from './schulnetz-logic.mjs'
 import {
   alertAllowed,
   applyEventWindow,
@@ -449,6 +449,16 @@ export const createSchulnetzRuntime = (options = {}) => {
     return material
   }
 
+  /**
+   * The notification settings of a link. An app that hides new marks says so when it links, and that holds from the
+   * first moment for a new school, or while no settings were synced yet; afterwards the settings sync decides.
+   */
+  const linkSettings = (existing, school, body) => ({
+    ...DEFAULT_SETTINGS,
+    ...(existing?.settings || {}),
+    ...(body?.guessGrades === true && (!sameSchool(existing?.baseUrl, school) || !existing?.settingsUpdatedAt) ? { guessGrades: true } : {}),
+  })
+
   const linkAccount = (accountId, body) => withAccount(accountId, async () => {
     if (body?.mode === 'device') return linkDeviceAccount(accountId, body)
     const material = await requireKey()
@@ -474,11 +484,13 @@ export const createSchulnetzRuntime = (options = {}) => {
       lastError: '',
       lastPollAt: existing?.lastPollAt || '',
       fcmTokens: storedFcmTokens(existing),
-      settings: { ...DEFAULT_SETTINGS, ...(existing?.settings || {}) },
+      settings: linkSettings(existing, baseUrl, body),
       revision: existing?.revision || 0,
     }
-    await settleSchool(accountId, existing, baseUrl)
-    await saveLink(accountId, record)
+    await withFiles(accountId, async () => {
+      await settleSchool(accountId, existing, baseUrl, body?.guessGrades === true)
+      await saveLink(accountId, record)
+    })
     return publicStatus(record)
   })
 
@@ -523,11 +535,13 @@ export const createSchulnetzRuntime = (options = {}) => {
       ...(existing?.baseUrl === baseUrl && plainObject(existing?.agendaPending) ? { agendaPending: existing.agendaPending } : {}),
       // Same for the silent asks: cookies that fail on the server too do not restart them at the shortest gap.
       ...(existing?.needsReauth === true && existing?.healAskedAt ? { healAskedAt: existing.healAskedAt, healAsks: Math.floor(Number(existing.healAsks) || 0) } : {}),
-      settings: { ...DEFAULT_SETTINGS, ...(existing?.settings || {}) },
+      settings: linkSettings(existing, baseUrl, body),
       revision: existing?.revision || 0,
     }
-    await settleSchool(accountId, existing, baseUrl)
-    await saveLink(accountId, record)
+    await withFiles(accountId, async () => {
+      await settleSchool(accountId, existing, baseUrl, body?.guessGrades === true)
+      await saveLink(accountId, record)
+    })
     return publicStatus(record)
   }
 
@@ -554,12 +568,14 @@ export const createSchulnetzRuntime = (options = {}) => {
       lastError: '',
       lastPollAt: existing?.lastPollAt || '',
       fcmTokens: storedFcmTokens(existing),
-      settings: { ...DEFAULT_SETTINGS, ...(existing?.settings || {}) },
+      settings: linkSettings(existing, baseUrl, body),
       settingsUpdatedAt: existing?.settingsUpdatedAt || '',
       revision: existing?.revision || 0,
     }
-    await settleSchool(accountId, existing, baseUrl)
-    await saveLink(accountId, record)
+    await withFiles(accountId, async () => {
+      await settleSchool(accountId, existing, baseUrl, body?.guessGrades === true)
+      await saveLink(accountId, record)
+    })
     return publicStatus(record)
   }
 
@@ -583,12 +599,10 @@ export const createSchulnetzRuntime = (options = {}) => {
       baseUrl: typeof stored?.baseUrl === 'string' ? stored.baseUrl : '',
       tracks: Array.isArray(stored?.tracks) ? stored.tracks : [],
       kept: (Array.isArray(stored?.kept) ? stored.kept : []).filter((item) => typeof item?.baseUrl === 'string' && Array.isArray(item.tracks)),
-      // The school changed and nothing of the new one has been read yet (recordSchoolGrades).
-      ...(stored?.switched === true ? { switched: true } : {}),
     }
   }
-  const writeHistoryFile = (accountId, { baseUrl, tracks, kept, switched }) =>
-    writeJson(historyPath(accountId), { version: 1, ...(baseUrl ? { baseUrl } : {}), tracks, ...(kept.length ? { kept } : {}), ...(switched ? { switched: true } : {}) })
+  const writeHistoryFile = (accountId, { baseUrl, tracks, kept }) =>
+    writeJson(historyPath(accountId), { version: 1, ...(baseUrl ? { baseUrl } : {}), tracks, ...(kept.length ? { kept } : {}) })
   const hasHistory = (file) => file.tracks.length > 0 || file.kept.length > 0
 
   /**
@@ -601,20 +615,20 @@ export const createSchulnetzRuntime = (options = {}) => {
     if (sections.some((section) => section.tracks.some((track) => track.sealed))) {
       try { revealed = (await readReveals(accountId)).revealed } catch { /* stays sealed */ }
     }
-    return sections.flatMap((section) => unsealedGradeTracks(section.tracks, school && section.baseUrl === school ? revealed : []))
+    return sections.flatMap((section) => unsealedGradeTracks(section.tracks, school && sameSchool(section.baseUrl, school) ? revealed : []))
   }
 
   /** The history of the linked school, as it may be sent out. */
-  const readGradeHistory = async (accountId) => {
+  const readGradeHistory = (accountId) => withFiles(accountId, async () => {
     const file = await readHistoryFile(accountId)
     let school = ''
     try { school = (await readLink(accountId))?.baseUrl || '' } catch { /* unknown school: sealed marks stay hidden */ }
-    if (file.baseUrl && school && file.baseUrl !== school) return []
+    if (file.baseUrl && school && !sameSchool(file.baseUrl, school)) return []
     return unsealed(accountId, [{ baseUrl: file.baseUrl || school, tracks: file.tracks }], school)
-  }
+  })
 
   /** The changed and deleted grades of an account, of the linked school and of disconnected ones. */
-  const changedGrades = async (accountId) => {
+  const changedGrades = (accountId) => withFiles(accountId, async () => {
     const file = await readHistoryFile(accountId)
     let link = null
     let linkUnknown = false
@@ -631,14 +645,10 @@ export const createSchulnetzRuntime = (options = {}) => {
       try { hidden = unrevealedGradeIds(await readReveals(accountId)) } catch { hidden = sections.flatMap((section) => section.tracks.flatMap(gradeTrackTargetIds)) }
     }
     return appendGradeTracks([], webGradeHistoryView(await unsealed(accountId, sections, school), hidden, hides))
-  }
+  })
 
   const deleteGradeHistory = (accountId) => withAccount(accountId, async () => {
-    let switched = false
-    try { switched = (await readHistoryFile(accountId)).switched === true } catch { /* deleted all the same */ }
     await fs.rm(historyPath(accountId), { recursive: true, force: true })
-    // No grades, only the note that the next read is a new school's first.
-    if (switched) await writeHistoryFile(accountId, { tracks: [], kept: [], switched })
     // A disconnected account that kept nothing else leaves no empty folder.
     await fs.rmdir(accountDir(accountId)).catch((error) => { if (error?.code !== 'ENOENT' && error?.code !== 'ENOTEMPTY') throw error })
     return { deleted: true }
@@ -672,18 +682,33 @@ export const createSchulnetzRuntime = (options = {}) => {
   }
 
   /**
-   * Before a link to [school] is saved over [existing]. Another school than before: what the old one
-   * changed or deleted is set aside, its hidden grades sealed while its ledger and settings still
-   * apply, and the ledger forgets what was revealed (the ids carry no school, so a reveal there says
-   * nothing about a grade here). Never stops a sign-in.
+   * The last read of another school: nothing of it may be compared with, or shown for, the school linked next.
+   * Never stops a sign-in.
    */
-  const settleSchool = async (accountId, existing, school) => {
+  const forgetOldRead = async (accountId) => {
+    for (const name of ['snapshot.json', 'changes.jsonl', 'notification-baseline.json']) {
+      try { await fs.rm(resolve(accountDir(accountId), name), { recursive: true, force: true }) } catch (error) { log('warn', `Alter Schulstand nicht gelöscht (${error?.name || 'error'})`) }
+    }
+  }
+
+  /**
+   * Before a link to [school] is saved over [existing]. A first link, or another school than before, starts
+   * without the old snapshot and change feed. What the old school changed or deleted is set aside, its hidden
+   * grades sealed while its ledger and settings still apply ([hides]: the app says it hides), and the ledger
+   * forgets what was revealed (the ids carry no school, so a reveal there says nothing about a grade here).
+   * Never stops a sign-in.
+   */
+  const settleSchool = async (accountId, existing, school, hides) => {
     const before = existing?.baseUrl || ''
-    if (before === school) return nameHistorySchool(accountId, school)
+    if (existing && (!before || sameSchool(before, school))) return nameHistorySchool(accountId, school)
+    await forgetOldRead(accountId)
     if (before) {
       let kept = []
-      try { kept = await historyToKeep(accountId, false, { current: true }) } catch (error) { log('warn', `Notenverlauf nicht beiseitegelegt (${error?.name || 'error'})`) }
-      try { await writeHistoryFile(accountId, { baseUrl: '', tracks: [], kept, switched: true }) } catch {
+      try { kept = await historyToKeep(accountId, hides, { current: true }) } catch (error) { log('warn', `Notenverlauf nicht beiseitegelegt (${error?.name || 'error'})`) }
+      try {
+        if (kept.length) await writeHistoryFile(accountId, { baseUrl: '', tracks: [], kept })
+        else await fs.rm(historyPath(accountId), { recursive: true, force: true })
+      } catch {
         // The old school's file must not stay to be matched against the new school.
         await fs.rm(historyPath(accountId), { recursive: true, force: true }).catch(() => undefined)
       }
@@ -706,9 +731,11 @@ export const createSchulnetzRuntime = (options = {}) => {
     return list ? { unreleasedGrades: list } : {}
   }
 
-  const acceptSnapshot = async (accountId, body) => {
+  const acceptSnapshot = async (accountId, body, school = '') => {
     const link = await readLink(accountId)
     if (!link) fail(404, 'Schulnetz ist noch nicht verbunden.')
+    // A phone still on another school must not write its grades into this one.
+    if (school && link.baseUrl && !sameSchool(school, link.baseUrl)) fail(409, 'Der Schnappschuss gehört zu einer anderen Schule.')
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, 'Der Schnappschuss ist ungültig.')
     // Refuse a body the reader would refuse once stored, before any merge works on it.
     if (!snapshotShapeKnown(body)) fail(400, 'Der Schnappschuss ist ungültig.')
@@ -838,29 +865,56 @@ export const createSchulnetzRuntime = (options = {}) => {
     // Without a link there are no settings to seal by: nothing that is not set aside yet is added.
     if (!link) return file.kept
     const school = file.baseUrl || link.baseUrl
-    const kept = current || school !== link.baseUrl
-      ? keepGradeTracks(file.kept, school, school === link.baseUrl ? file.tracks : sealAllGradeTracks(file.tracks))
+    const linked = (address) => sameSchool(address, link.baseUrl)
+    const kept = current || !linked(school)
+      ? keepGradeTracks(file.kept, school, linked(school) ? file.tracks : sealAllGradeTracks(file.tracks))
       : file.kept
-    if (!kept.some((section) => section.baseUrl === link.baseUrl)) return kept
+    if (!kept.some((section) => linked(section.baseUrl))) return kept
     let ledger = null
     try { ledger = await readReveals(accountId) } catch { /* a ledger that cannot be read: every mark counts as hidden */ }
     const hides = hideGrades || link.settings?.guessGrades === true
     return kept.map((section) => {
-      if (section.baseUrl !== link.baseUrl) return section
+      if (!linked(section.baseUrl)) return section
       if (!ledger) return { ...section, tracks: sealAllGradeTracks(section.tracks) }
       return { ...section, tracks: sealGradeTracks(section.tracks, hides ? unrevealedGradeIds(ledger) : [], ledger.revealed) }
     })
   }
 
   /**
-   * Disconnects the school. [history] for a FaNotes account: 'keep' (the app told the user) keeps the
-   * changed and deleted grades of this school too; 'earlier' (a TAM share ends) keeps only what earlier
-   * schools left; anything else deletes everything. A guest never keeps anything.
+   * Removes [names] of an account in an order that leaves no hidden mark readable if it stops: the school data
+   * first, then link.json with the sign-in, the reveal ledger only once the snapshot is gone. One that cannot be
+   * removed stops no other; the first error is thrown at the end.
    */
-  const unlink = (accountId, { history = '', hideGrades = false } = {}) => withAccount(accountId, async () => {
+  const removeSchoolFiles = async (accountId, names) => {
+    let failed = null
+    const remove = async (name) => {
+      try {
+        await fs.rm(resolve(accountDir(accountId), name), { recursive: true, force: true })
+        return true
+      } catch (error) {
+        failed ||= error
+        return false
+      }
+    }
+    let snapshotGone = true
+    for (const name of names.filter((item) => item !== 'link.json' && item !== 'reveals.json')) {
+      if (!await remove(name) && name === 'snapshot.json') snapshotGone = false
+    }
+    if (names.includes('link.json')) await remove('link.json')
+    if (names.includes('reveals.json') && snapshotGone) await remove('reveals.json')
+    if (failed) throw failed
+  }
+
+  /**
+   * Disconnects the school. [history] for a FaNotes account: 'keep' (the app told the user) keeps the
+   * changed and deleted grades of this school too; 'earlier' keeps only what earlier schools left
+   * (the dialog did not say so, or a TAM share ends); anything else deletes everything. A guest never
+   * keeps anything.
+   */
+  const unlink = (accountId, { history = '', hideGrades = false } = {}) => withAccount(accountId, () => withFiles(accountId, async () => {
     const guest = await readGuestRecord(accountId)
     if (guest) {
-      for (const name of SCHOOL_FILES) await fs.rm(resolve(accountDir(accountId), name), { force: true })
+      await removeSchoolFiles(accountId, SCHOOL_FILES)
       return
     }
     // A broken guest file reads like "not a guest". The directory still belongs to that account.
@@ -877,17 +931,13 @@ export const createSchulnetzRuntime = (options = {}) => {
         log('warn', `Notenverlauf nicht behalten (${error?.name || 'error'})`)
       }
     }
-    if (!kept.length) {
-      await fs.rm(accountDir(accountId), { recursive: true, force: true })
-      return
-    }
-    // The sign-in first; whatever a stop in between leaves, the next disconnect removes.
-    const names = (await fs.readdir(accountDir(accountId))).filter((name) => name !== 'grade-history.json' && name !== 'link.json')
-    for (const name of ['link.json', ...names]) await fs.rm(resolve(accountDir(accountId), name), { recursive: true, force: true })
-  })
+    const names = await fs.readdir(accountDir(accountId)).catch((error) => { if (error?.code === 'ENOENT') return []; throw error })
+    await removeSchoolFiles(accountId, names.filter((name) => !(kept.length && name === 'grade-history.json')))
+    if (!kept.length) await fs.rm(accountDir(accountId), { recursive: true, force: true })
+  }))
 
   /** The FaNotes account was deleted: everything stored for it goes, a kept grade history too. */
-  const forgetAccount = (accountId) => withAccount(accountId, () => fs.rm(accountDir(accountId), { recursive: true, force: true }))
+  const forgetAccount = (accountId) => withAccount(accountId, () => withFiles(accountId, () => fs.rm(accountDir(accountId), { recursive: true, force: true })))
 
   const guestHits = new Map()
   const guestAllowed = (address) => {
@@ -1011,7 +1061,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       const theirs = await readRevealFile(guestId)
       if (!mine && !theirs) return null
       const school = (targetLink || guestLink)?.baseUrl
-      const counted = (ledger, link) => (!ledger ? {} : school && link?.baseUrl !== school ? forgetReveals(ledger) : ledger)
+      const counted = (ledger, link) => (!ledger ? {} : school && !sameSchool(link?.baseUrl, school) ? forgetReveals(ledger) : ledger)
       return mergeRevealLedger(counted(mine, targetLink), counted(theirs, guestLink))
     } catch {
       return null
@@ -1023,45 +1073,43 @@ export const createSchulnetzRuntime = (options = {}) => {
    * the account is linked to afterwards: both histories become one. Another school: its changed and
    * deleted grades are set aside under it, sealed. Nothing is matched across schools.
    */
-  const adoptedHistory = async (faAccountId, guestId, targetLink, guestLink) => {
+  const adoptedHistory = async (faAccountId, guestId, targetLink, guestLink, hides) => {
     const theirs = await readHistoryFile(guestId)
     const school = (targetLink || guestLink)?.baseUrl
-    if (!school) return null
-    if (!hasHistory(theirs)) {
-      return !targetLink && theirs.switched ? { ...(await readHistoryFile(faAccountId)), switched: true } : null
-    }
+    if (!school || !hasHistory(theirs)) return null
     const mine = await readHistoryFile(faAccountId)
     let { tracks, kept } = mine
     const mineSchool = mine.baseUrl || targetLink?.baseUrl || ''
-    if (mineSchool && mineSchool !== school) {
+    if (mineSchool && !sameSchool(mineSchool, school)) {
       kept = keepGradeTracks(kept, mineSchool, sealAllGradeTracks(tracks))
       tracks = []
     }
     let ledger = null
     try { ledger = await readReveals(guestId) } catch { /* every mark of another school counts as hidden */ }
     for (const section of [{ baseUrl: theirs.baseUrl || guestLink?.baseUrl || '', tracks: theirs.tracks }, ...theirs.kept]) {
-      if (section.baseUrl === school) {
+      if (sameSchool(section.baseUrl, school)) {
         tracks = combineGradeHistories(tracks, section.tracks)
         continue
       }
       // The guest's ledger speaks for the guest's school only; earlier ones were sealed when set aside.
       let aside = section.tracks
-      if (guestLink && section.baseUrl === guestLink.baseUrl) {
+      if (guestLink && sameSchool(section.baseUrl, guestLink.baseUrl)) {
+        const hidden = hides || guestLink.settings?.guessGrades === true || targetLink?.settings?.guessGrades === true
         aside = ledger
-          ? sealGradeTracks(aside, guestLink.settings?.guessGrades === true ? unrevealedGradeIds(ledger) : [], ledger.revealed)
+          ? sealGradeTracks(aside, hidden ? unrevealedGradeIds(ledger) : [], ledger.revealed)
           : sealAllGradeTracks(aside)
       }
       kept = keepGradeTracks(kept, section.baseUrl, aside)
     }
     // What was set aside for this school joins again; a changed grade that is not listed yet keeps waiting.
-    const aside = kept.find((item) => item.baseUrl === school)
+    const aside = kept.find((item) => sameSchool(item.baseUrl, school))
     if (aside) {
       const merged = mergeGradeHistories(tracks, aside.tracks)
       tracks = appendGradeTracks(merged.tracks, merged.unmatched.filter((track) => track.removedAt))
       const waiting = merged.unmatched.filter((track) => !track.removedAt)
       kept = kept.flatMap((item) => (item !== aside ? [item] : waiting.length ? [{ baseUrl: school, tracks: waiting }] : []))
     }
-    return { baseUrl: school, tracks, kept, ...(mine.switched ? { switched: true } : {}) }
+    return { baseUrl: school, tracks, kept }
   }
 
   /** Move a guest's school files onto a FaNotes account. Never publishes. */
@@ -1070,23 +1118,36 @@ export const createSchulnetzRuntime = (options = {}) => {
     const guestToken = String(body?.guestToken || '')
     await assertGuest(guestId, guestToken)
     if (guestId === faAccountId) return { adopted: false, revision: 0 }
-    const targetLink = await readLink(faAccountId)
-    const guestLink = await readLink(guestId)
-    // Both read before the guest's files are copied over the account's.
-    const reveals = await adoptedReveals(faAccountId, guestId, targetLink, guestLink)
-    let history = null
-    try { history = await adoptedHistory(faAccountId, guestId, targetLink, guestLink) } catch (error) { log('warn', `Notenverlauf nicht übernommen (${error?.name || 'error'})`) }
-    // The history is merged above and never copied: a copy would replace what the account kept.
-    if (!targetLink && guestLink) await copySchoolFiles(guestId, faAccountId, { except: 'grade-history.json' })
-    else if (targetLink && guestLink) {
-      await unionLedger(faAccountId, guestId)
-      targetLink.fcmTokens = unionFcmTokens(targetLink, guestLink)
-      // The guest's reads stop here: a type they left switched on is this link's to switch off.
-      if (plainObject(guestLink.agendaPending) && guestLink.baseUrl === targetLink.baseUrl) targetLink.agendaPending = { ...guestLink.agendaPending, ...(targetLink.agendaPending || {}) }
-      await saveLink(faAccountId, targetLink)
-    }
-    if (reveals) await writeJson(revealsPath(faAccountId), reveals).catch((error) => log('warn', `Aufgedeckte Noten nicht übernommen (${error?.name || 'error'})`))
-    if (history) await writeHistoryFile(faAccountId, history).catch((error) => log('warn', `Notenverlauf nicht übernommen (${error?.name || 'error'})`))
+    await withFiles(faAccountId, async () => {
+      const hides = body?.guessGrades === true
+      const targetLink = await readLink(faAccountId)
+      const guestLink = await readLink(guestId)
+      // Both read before the guest's files are copied over the account's.
+      const reveals = await adoptedReveals(faAccountId, guestId, targetLink, guestLink)
+      let history = null
+      try { history = await adoptedHistory(faAccountId, guestId, targetLink, guestLink, hides) } catch (error) { log('warn', `Notenverlauf nicht übernommen (${error?.name || 'error'})`) }
+      if (!targetLink && guestLink) {
+        // A first link: nothing an earlier disconnect may have left is compared with the guest's school.
+        await forgetOldRead(faAccountId)
+        // The history is merged above and never copied: a copy would replace what the account kept.
+        await copySchoolFiles(guestId, faAccountId, { except: 'grade-history.json' })
+        if (hides) await saveLink(faAccountId, { ...guestLink, settings: { ...DEFAULT_SETTINGS, ...(guestLink.settings || {}), guessGrades: true } })
+      } else if (targetLink && guestLink) {
+        await unionLedger(faAccountId, guestId)
+        targetLink.fcmTokens = unionFcmTokens(targetLink, guestLink)
+        // The guest's reads stop here: a type they left switched on is this link's to switch off.
+        if (plainObject(guestLink.agendaPending) && guestLink.baseUrl === targetLink.baseUrl) targetLink.agendaPending = { ...guestLink.agendaPending, ...(targetLink.agendaPending || {}) }
+        await saveLink(faAccountId, targetLink)
+      }
+      if (reveals) await writeJson(revealsPath(faAccountId), reveals).catch((error) => log('warn', `Aufgedeckte Noten nicht übernommen (${error?.name || 'error'})`))
+      if (history) {
+        try {
+          // A grade that came over still sealed goes into the ledger, so it can be revealed again.
+          await addHiddenGrades(faAccountId, history.tracks.flatMap((track) => track.sealed || [])).catch(() => undefined)
+          await writeHistoryFile(faAccountId, history)
+        } catch (error) { log('warn', `Notenverlauf nicht übernommen (${error?.name || 'error'})`) }
+      }
+    })
     await copyCommuteFiles(guestId, faAccountId)
     await fs.rm(accountDir(guestId), { recursive: true, force: true })
     const revision = (await readLink(faAccountId))?.revision || 0
@@ -1106,7 +1167,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     if (guestId === faAccountId) fail(400, 'Ungültiges Konto.')
     const faLink = await readLink(faAccountId)
     await copyCommuteFiles(faAccountId, guestId)
-    if (faLink) {
+    if (faLink) await withFiles(guestId, async () => {
+      const before = await readLink(guestId)
+      if (!before || !sameSchool(before.baseUrl, faLink.baseUrl)) await forgetOldRead(guestId)
       await copySchoolFiles(faAccountId, guestId)
       // A guest never holds a kept history: what the account set aside stays with the account.
       try {
@@ -1139,7 +1202,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         faLink.fcmTokens = storedFcmTokens(faLink).filter((item) => item !== fcmToken)
         await saveLink(faAccountId, faLink)
       }
-    }
+    })
     const revision = (await readLink(guestId))?.revision || 0
     return { detached: true, revision }
   })
@@ -1161,30 +1224,43 @@ export const createSchulnetzRuntime = (options = {}) => {
   // The same key every other API limits by: an IPv6 client is its /64, a forwarded address counts only from the local proxy.
   const clientAddress = (request) => rateClientKey(request)
 
-  const tails = new Map()
-  const accountScope = new AsyncLocalStorage()
   // One mutation at a time per account. A poll holds the turn for the whole read, so a push
   // token, a setting or a probe that arrives during that read is applied to the saved link
   // afterwards instead of being overwritten. The same account may re-enter (the poller drops
   // an orphan with unlink); a second account queues independently.
-  const withAccount = (accountId, task) => {
-    if (accountScope.getStore()?.has(accountId)) return Promise.resolve().then(task)
-    const previous = tails.get(accountId) || Promise.resolve()
-    const run = previous.then(() => {
-      const held = new Set(accountScope.getStore())
-      held.add(accountId)
-      return accountScope.run(held, task)
-    }, () => {
-      const held = new Set(accountScope.getStore())
-      held.add(accountId)
-      return accountScope.run(held, task)
-    })
-    const tail = run.then(() => undefined, () => undefined)
-    tails.set(accountId, tail)
-    // An idle account must not stay in the map: every guest is a new id, so it grew with each one until restart.
-    tail.then(() => { if (tails.get(accountId) === tail) tails.delete(accountId) })
-    return run
+  /** A queue per account that a task already holding it passes straight through. */
+  const accountLock = () => {
+    const tails = new Map()
+    const scope = new AsyncLocalStorage()
+    const lock = (accountId, task) => {
+      if (scope.getStore()?.has(accountId)) return Promise.resolve().then(task)
+      const previous = tails.get(accountId) || Promise.resolve()
+      const run = previous.then(() => {
+        const held = new Set(scope.getStore())
+        held.add(accountId)
+        return scope.run(held, task)
+      }, () => {
+        const held = new Set(scope.getStore())
+        held.add(accountId)
+        return scope.run(held, task)
+      })
+      const tail = run.then(() => undefined, () => undefined)
+      tails.set(accountId, tail)
+      // An idle account must not stay in the map: every guest is a new id, so it grew with each one until restart.
+      tail.then(() => { if (tails.get(accountId) === tail) tails.delete(accountId) })
+      return run
+    }
+    lock.queued = () => tails.size
+    return lock
   }
+  const withAccount = accountLock()
+  /**
+   * The school files of an account, held only while they are changed or read together, never during a school
+   * request: a read cannot pair an old history or snapshot with a link or reveal ledger that no longer hides it.
+   * Taken after [withAccount], never before it.
+   */
+  const withFiles = accountLock()
+
   const withAccounts = (ids, task) => {
     const ordered = [...new Set(ids.map((id) => String(id || '')).filter(Boolean))].sort()
     const run = ordered.reduceRight((next, id) => () => withAccount(id, next), () => task())
@@ -2578,7 +2654,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       if (route === '/snapshot' && method === 'PUT') {
         accountRate(accountId, 'snapshot', SNAPSHOT_LIMIT)
         const body = await readBody(request, { limit: SNAPSHOT_BODY_LIMIT, inflate: true })
-        send(response, 200, await withAccount(accountId, () => acceptSnapshot(accountId, body)))
+        send(response, 200, await withAccount(accountId, () => acceptSnapshot(accountId, body, String(request.headers?.[SCHOOL_HEADER] || ''))))
         return true
       }
       if (route === '/snapshot' && method === 'GET') {
@@ -2702,6 +2778,8 @@ export const createSchulnetzRuntime = (options = {}) => {
     readStatus: async (accountId) => publicStatus(await readLink(accountId)),
     readSnapshot: async (accountId) => readJson(resolve(accountDir(accountId), 'snapshot.json')),
     readGradeHistory,
+    // Snapshot, ledger, settings and history of one consistent state (see withFiles).
+    consistent: (accountId, task) => withFiles(accountId, task),
     updateSettings: (accountId, body) => updateSettings(accountId, body),
     changesSince: (accountId, since) => changesSince(accountId, since, ''),
     readReveals,
@@ -2730,7 +2808,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     unlink,
     forgetAccount,
     claimPoller: acquireLock,
-    queuedAccounts: () => tails.size,
+    queuedAccounts: () => withAccount.queued() + withFiles.queued(),
     publicStatusOf: async (accountId) => publicStatus(await readLink(accountId)),
     readNow,
     commute,

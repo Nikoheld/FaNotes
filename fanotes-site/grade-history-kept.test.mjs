@@ -15,6 +15,7 @@ process.env.FANOTES_SYNC_DIR = syncDir
 const { handleSyncRequest, setAccountDeletedHook } = await import('./sync-api.mjs')
 const { accountDeletionHook, createSchulnetzRuntime } = await import('./schulnetz-api.mjs')
 const { gradeTargetId, mergeGradeHistories, recordSchoolGrades } = await import('./schulnetz-logic.mjs')
+const { createKantiWebApi, createKantiWebAppRoutes, createKantiWebStore } = await import('./kanti-web-api.mjs')
 
 const SCHOOL = 'https://www.schulnetz-ag.ch/aksa'
 const OTHER = 'https://www.schulnetz-ag.ch/aksb'
@@ -534,6 +535,271 @@ test('adopting a guest that has no grades keeps what the account kept', async ()
   await writeFile(join(dirOf(other), 'grade-history.json'), JSON.stringify({ version: 1, tracks: [], switched: true }))
   await adopt(who, other)
   assert.deepEqual(summary(await keptGrades(who)), ['Kurztest 3 deleted', 'Probe 5>5.5'])
+})
+
+/** Runs [action] while the server is about to read [file] of [who], and lets it finish first when nothing holds it back. */
+const duringRead = (t, who, file, action) => {
+  const read = fsp.readFile
+  const state = { running: null }
+  t.mock.method(fsp, 'readFile', async (path, ...rest) => {
+    if (!state.running && path === join(dirOf(who), file)) {
+      state.running = action()
+      await Promise.race([state.running, new Promise((done) => setTimeout(done, 400))])
+    }
+    return read(path, ...rest)
+  })
+  return state
+}
+
+test('a read of the kept grades that overlaps a disconnect never sends a hidden mark', async (t) => {
+  const who = await hiddenAtA()
+  const state = duringRead(t, who, 'link.json', () => disconnect(who, '?history=keep&hidden=1'))
+  const read = await keptGrades(who)
+  await state.running
+  assert.deepEqual(summary(read).filter((line) => line.startsWith('Probe')), ['Probe >'])
+  assert.deepEqual(await probeLines(who), ['Probe >'])
+})
+
+/** Kanti+ im Browser on its own runtime: a guest with a hidden mark, paired. */
+const browserOfHiddenGrade = async () => {
+  const root = await mkdtemp(join(tmpdir(), 'grade-kept-web-'))
+  const host = 'schulnetz.fasrv.ch'
+  const store = createKantiWebStore({ root })
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), autostart: false, log: () => {}, fetch: async () => { throw new Error('no network in tests') }, web: createKantiWebAppRoutes(store) })
+  const web = createKantiWebApi({ store, access: runtime.webAccess, hosts: [host], log: () => {} })
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://localhost')
+    if (await runtime.handle(request, response, url)) return
+    if (await web.handle(request, response, url)) return
+    response.writeHead(404).end('{}')
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const created = await (await fetch(`${base}/api/v1/schulnetz/guest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json()
+  const app = async (method, path, body) => {
+    const response = await fetch(`${base}/api/v1/schulnetz${path}`, { method, headers: { 'X-Kanti-Guest': created.accountId, Authorization: `Bearer ${created.token}`, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+    return { status: response.status, body: await response.json() }
+  }
+  const jar = new Map()
+  let csrf = ''
+  const browse = async (method, path, body) => {
+    const headers = { 'X-Forwarded-Host': host, Cookie: [...jar].map(([name, value]) => `${name}=${value}`).join('; ') }
+    if (method !== 'GET') Object.assign(headers, { Origin: `https://${host}`, 'Content-Type': 'application/json', 'X-Kanti-CSRF': csrf })
+    const response = await fetch(`${base}/api/v1/kanti-web${path}`, { method, headers, body: method === 'GET' ? undefined : JSON.stringify(body || {}) })
+    for (const line of response.headers.getSetCookie()) {
+      const pair = line.split(';')[0]
+      jar.set(pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1))
+    }
+    return { status: response.status, body: await response.json() }
+  }
+  assert.equal((await app('PUT', '/link', { mode: 'web', baseUrl: SCHOOL, deviceId: DEVICE, userAgent: 'Test', ssoCookies: { 'login.microsoftonline.com': 'ESTSAUTHPERSISTENT=synthetic-cookie-value' }, guessGrades: true })).status, 200)
+  const uploaded = { fetchedAt: '2026-11-10T08:00:00.000Z', gradesReadComplete: true, grades: [grade('p', 'Probe', 5.5)], events: [], exams: [], absences: [], homework: [], messages: [], vacations: [], konto: [], startMessages: [] }
+  assert.equal((await app('PUT', '/snapshot', uploaded)).status, 200)
+  assert.equal((await app('PUT', '/settings', { guessGrades: true })).status, 200)
+  assert.equal((await app('PUT', '/reveals', { hidden: [PROBE] })).status, 200)
+  const started = await browse('POST', '/pair')
+  assert.equal((await app('POST', '/web-pair', { code: started.body.code, connectionId: 'c0', label: 'Schule', provider: 'schulnetz', finish: true })).status, 200)
+  await browse('GET', '/pair')
+  const session = await browse('GET', '/session')
+  csrf = session.body.csrf
+  const close = async () => { await new Promise((done) => server.close(done)); await rm(root, { recursive: true, force: true }) }
+  return { browse, app, dir: join(root, 'accounts', created.accountId), accountId: created.accountId, connection: session.body.connections[0].id, close }
+}
+
+test('a browser read that overlaps a disconnect never gets a hidden mark', async (t) => {
+  const env = await browserOfHiddenGrade()
+  try {
+    const marks = async () => (await env.browse('GET', `/connections/${env.connection}/snapshot`)).body.grades.map((item) => item.mark)
+    assert.deepEqual(await marks(), [null])
+    const read = fsp.readFile
+    let running = null
+    t.mock.method(fsp, 'readFile', async (path, ...rest) => {
+      // The link is read for the hide setting; the disconnect gets in before that.
+      if (!running && path === join(env.dir, 'link.json')) {
+        running = env.app('DELETE', '/link')
+        await Promise.race([running, new Promise((done) => setTimeout(done, 400))])
+      }
+      return read(path, ...rest)
+    })
+    const seen = await marks()
+    assert.ok(running)
+    assert.equal((await running).status, 200)
+    assert.equal(seen.includes(5.5), false)
+  } finally { await env.close() }
+})
+
+test('linking says that this phone hides marks, from the first moment', async () => {
+  const who = await account()
+  const linked = await school(who, 'PUT', '/link', { baseUrl: SCHOOL, deviceId: DEVICE, refreshToken: TOKEN, guessGrades: true })
+  assert.equal(linked.body.settings.guessGrades, true)
+  // Without the flag, as before.
+  await disconnect(who, '')
+  assert.equal((await school(who, 'PUT', '/link', { baseUrl: SCHOOL, deviceId: DEVICE, refreshToken: TOKEN })).body.settings.guessGrades === true, false)
+  // Synced settings are not overruled by a later sign-in hand-over of the same school.
+  await school(who, 'PUT', '/settings', { guessGrades: false })
+  const again = await school(who, 'PUT', '/link', { baseUrl: SCHOOL, deviceId: DEVICE, refreshToken: TOKEN, guessGrades: true })
+  assert.equal(again.body.settings.guessGrades, false)
+})
+
+test('a school change seals what the phone reports hidden, also when the server setting is off', async () => {
+  const who = await account()
+  await connected(who)
+  await school(who, 'PUT', '/reveals', { hidden: [PROBE] })
+  assert.equal((await school(who, 'PUT', '/link', { baseUrl: OTHER, deviceId: DEVICE, refreshToken: TOKEN, guessGrades: true })).status, 200)
+  assert.ok((await historyFile(who)).kept[0].tracks.find((track) => track.title === 'Probe').sealed.length)
+  assert.deepEqual(await probeLines(who), ['Probe >'])
+})
+
+test('adoption seals by the flag too, and a sealed grade it brings can be revealed', async () => {
+  const who = await account()
+  const other = await guest()
+  await connected(other, OTHER)
+  await school(other, 'PUT', '/reveals', { hidden: [PROBE] })
+  await connected(who)
+  const adopted = await school(who, 'POST', '/adopt', { guestAccountId: other.accountId, guestToken: other.token, guessGrades: true })
+  assert.equal(adopted.status, 200)
+  assert.ok((await historyFile(who)).kept[0].tracks.find((track) => track.title === 'Probe').sealed.length)
+
+  const sealedSame = await account()
+  const holding = await guest()
+  await connected(holding)
+  await guessing(holding)
+  await school(holding, 'PUT', '/reveals', { hidden: [PROBE] })
+  await disconnect(holding, '')
+  await link(holding)
+  await upload(holding, FIRST)
+  await upload(holding, CHANGED)
+  const file = await historyFile(holding)
+  file.tracks.find((track) => track.title === 'Probe').sealed = [PROBE]
+  await writeFile(join(dirOf(holding), 'grade-history.json'), JSON.stringify(file))
+  await adopt(sealedSame, holding)
+  assert.ok((await school(sealedSame, 'GET', '/reveals')).body.hidden.includes(PROBE))
+})
+
+test('a kept deleted grade is not taken over by another course’s grade of the same name', async () => {
+  const who = await account()
+  await link(who)
+  await upload(who, [grade('m', 'Probe', 5), grade('q', 'Vortrag', 4)])
+  await upload(who, [grade('q', 'Vortrag', 4)])
+  await disconnect(who)
+  assert.deepEqual(summary(await keptGrades(who)), ['Probe 5 deleted'])
+  await link(who)
+  await upload(who, [grade('q', 'Vortrag', 4), { ...grade('x', 'Probe', 5), course: 'Physik', courseId: 'PH-2a', subject: 'Physik' }])
+  const live = await liveHistory(who)
+  assert.deepEqual(live.filter((track) => track.title === 'Probe').map((track) => `${track.course} ${track.removedAt ? 'deleted' : 'listed'}`).sort(), ['Mathematik deleted', 'Physik listed'])
+})
+
+test('an upload read from another school is refused and changes nothing', async () => {
+  const who = await account()
+  await connected(who, OTHER)
+  const before = [await historyFile(who), await readFile(join(dirOf(who), 'snapshot.json'), 'utf8')]
+  const send = (named) => fetch(`${env.base}/api/v1/schulnetz/snapshot`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${who.token}`, 'X-FaNotes-Account': who.accountId, ...(named ? { 'X-Kanti-School': named } : {}) },
+    body: JSON.stringify({ fetchedAt: new Date(clock += 60_000).toISOString(), gradesReadComplete: true, grades: CHANGED, events: [], exams: [], absences: [], homework: [], messages: [], vacations: [], konto: [], startMessages: [] }),
+  })
+  assert.equal((await send(SCHOOL)).status, 409)
+  assert.deepEqual([await historyFile(who), await readFile(join(dirOf(who), 'snapshot.json'), 'utf8')], before)
+  assert.equal((await send(`${OTHER.toUpperCase().replace('HTTPS://WWW.SCHULNETZ-AG.CH', 'https://www.schulnetz-ag.ch')}/index.php`)).status, 200)
+  assert.equal((await send('')).status, 200)
+})
+
+test('a new school starts without the old read, and says nothing about it', async () => {
+  const who = await account()
+  await link(who)
+  assert.equal((await school(who, 'PUT', '/push-token', { token: `synthetic-push-token-${'x'.repeat(40)}` })).status, 200)
+  await upload(who, FIRST)
+  await upload(who, CHANGED)
+  await link(who, OTHER)
+  assert.deepEqual((await filesOf(who)).filter((name) => name === 'snapshot.json' || name === 'changes.jsonl'), [])
+  const sent = env.pushes.length
+  await upload(who, [grade('n', 'Neu', 4.5)])
+  assert.equal(env.pushes.length, sent)
+  assert.deepEqual((await school(who, 'GET', '/changes?since=0')).body.changes, [])
+  assert.deepEqual(summary(await liveHistory(who)), ['Neu 4.5'])
+})
+
+test('a snapshot left by a stopped disconnect is not compared with the next school', async () => {
+  const who = await account()
+  await connected(who)
+  const left = await readFile(join(dirOf(who), 'snapshot.json'), 'utf8')
+  await disconnect(who)
+  await writeFile(join(dirOf(who), 'snapshot.json'), left)
+  await link(who, OTHER)
+  await upload(who, [], { gradesReadComplete: false })
+  await upload(who, [grade('n', 'Neu', 4.5)])
+  assert.deepEqual(summary(await liveHistory(who)), ['Neu 4.5'])
+})
+
+test('a guest that switched school before signing in does not mix the two', async () => {
+  const who = await account()
+  const other = await guest()
+  await connected(other)
+  await link(other, OTHER)
+  await adopt(who, other)
+  await upload(who, [], { gradesReadComplete: false })
+  await upload(who, [grade('n', 'Neu', 4.5)])
+  assert.deepEqual(summary(await liveHistory(who)), ['Neu 4.5'])
+})
+
+test('a disconnect removes the school data first, then the sign-in, then the reveal ledger', async (t) => {
+  const who = await hiddenAtA()
+  const rm = fsp.rm
+  const gone = []
+  let refuse = 'snapshot.json'
+  t.mock.method(fsp, 'rm', async (path, ...rest) => {
+    const name = path.startsWith(`${dirOf(who)}/`) ? path.slice(dirOf(who).length + 1) : ''
+    if (name && name === refuse) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    if (name) gone.push(name)
+    return rm(path, ...rest)
+  })
+  // One file that stays keeps neither the sign-in nor the others, and the request says it failed.
+  assert.equal((await school(who, 'DELETE', '/link?history=keep')).status, 500)
+  assert.deepEqual((await filesOf(who)).sort(), ['grade-history.json', 'reveals.json', 'snapshot.json'])
+  refuse = ''
+  gone.length = 0
+  await disconnect(who)
+  assert.deepEqual(await filesOf(who), ['grade-history.json'])
+
+  const next = await hiddenAtA()
+  const order = []
+  t.mock.method(fsp, 'rm', async (path, ...rest) => {
+    if (path.startsWith(`${dirOf(next)}/`)) order.push(path.slice(dirOf(next).length + 1))
+    return rm(path, ...rest)
+  })
+  await disconnect(next, '')
+  assert.ok(order.indexOf('snapshot.json') < order.indexOf('link.json'))
+  assert.ok(order.indexOf('changes.jsonl') < order.indexOf('link.json'))
+  assert.ok(order.indexOf('link.json') < order.indexOf('reveals.json'))
+  assert.deepEqual(await filesOf(next), [])
+})
+
+test('a mark set back while signed out stays one change and one change back', () => {
+  const version = (mark, seenAt) => ({ mark, weight: 1, title: 'Test', date: '2026-10-01', seenAt })
+  const track = (...versions) => [{ id: 'g1', courseId: 'c', course: 'C', title: 'Test', date: '2026-10-01', firstSeenAt: versions[0].seenAt, versions }]
+  const short = track(version(5, '2026-10-02'), version(6, '2026-10-03'))
+  const long = track(version(5, '2026-10-02'), version(6, '2026-10-03'), version(5, '2026-10-04'))
+  for (const [base, incoming] of [[short, long], [long, short]]) {
+    assert.deepEqual(mergeGradeHistories(base, incoming).tracks[0].versions.map((item) => item.mark), [5, 6, 5])
+  }
+})
+
+test('a guest’s disconnect with a folder in place of its history still removes everything', async () => {
+  const who = await guest()
+  await connected(who)
+  await school(who, 'PUT', '/reveals', { hidden: [PROBE] })
+  await wreck(who)
+  await disconnect(who, '')
+  assert.deepEqual((await filesOf(who)).filter((name) => name !== 'guest.json'), [])
+})
+
+test('the same school written another way is the same school', async () => {
+  const who = await account()
+  await connected(who)
+  await disconnect(who)
+  await link(who, 'https://www.schulnetz-ag.ch//AKSA')
+  await upload(who, CHANGED)
+  assert.deepEqual(summary(await liveHistory(who)), ['Kurztest 3 deleted', 'Probe 5>5.5', 'Vortrag 4'])
 })
 
 test('the scheduler keeps a disconnected history while the account exists and removes it afterwards', async () => {
