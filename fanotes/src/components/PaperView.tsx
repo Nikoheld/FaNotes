@@ -102,6 +102,7 @@ import {
 } from '../lib/paperCaretScroll'
 import { buildTextMotionDiagnosticEvent, recordTextMotionDiagnostic } from '../lib/bugReport'
 import { uiText } from '../i18n'
+import { NOTE_EDITOR_SELECTOR, NOTE_TEXT_SELECTOR } from '../lib/noteTextFieldEditors'
 
 export type PaperViewApi = PaperViewSnapshot & {
   zoomBy: (delta: number, originClient?: { x: number; y: number }) => void
@@ -325,9 +326,9 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       const cached = noteTextRef.current
       if (cached?.isConnected) return cached
       if (noteTextMissRef.current) return null
-      const found = scroller.querySelector<HTMLElement>('.cm-content')
+      const found = scroller.querySelector<HTMLElement>(NOTE_TEXT_SELECTOR)
       if (found) noteTextRef.current = found
-      else if (!scroller.querySelector('.markdown-editor')) noteTextMissRef.current = true
+      else if (!scroller.querySelector(NOTE_EDITOR_SELECTOR)) noteTextMissRef.current = true
       return found
     }
     // Set for one turn by a wheel, key, click, or scrollbar. A later layout
@@ -1110,9 +1111,9 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     const cachedText = noteTextRef.current
     const noteText = cachedText?.isConnected
       ? cachedText
-      : (noteTextMissRef.current ? null : scroller.querySelector<HTMLElement>('.cm-content'))
+      : (noteTextMissRef.current ? null : scroller.querySelector<HTMLElement>(NOTE_TEXT_SELECTOR))
     if (noteText) noteTextRef.current = noteText
-    else if (!cachedText && !scroller.querySelector('.markdown-editor')) noteTextMissRef.current = true
+    else if (!cachedText && !scroller.querySelector(NOTE_EDITOR_SELECTOR)) noteTextMissRef.current = true
     if (!applyPaperZoomGestureFrame(plane, gesture, noteText)) {
       zoomContentGuardRef.current?.release(0)
       zoomContentGuardRef.current = null

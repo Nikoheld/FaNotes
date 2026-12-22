@@ -294,6 +294,46 @@ await test('an archive that is not there for a moment (its share is away) is ask
   assert.deepEqual(aliasesOf(root), { 'S/A.md': 'S/A.fanote' })
 })
 
+await test('old files an earlier run could not delete go only once the entry is on disk, and an edited one keeps its name to itself', async () => {
+  for (const later of ['same', 'damaged list', 'edited']) {
+    const root = await vault({ 'X.md': '# X\n', 'X.famd': '# X\n', 'Y.md': '# Y\n' })
+    await patched('unlink', (original) => async (file) => {
+      if (String(file) === path.join(root, 'X.famd')) throw drive('EBUSY')
+      return original(file)
+    }, () => convertAll(root))
+    assert.ok(exists(root, 'X.famd') && exists(root, 'X.fanote'), later)
+    // As the earlier version left it: no entry, and the journal says nothing.
+    const journalFile = path.join(root, '.fanotes/fanote-migration.json')
+    const journal = JSON.parse(fs.readFileSync(journalFile, 'utf8'))
+    assert.equal(journal.items.find((item) => item.mainPath === 'X.md').failedAt, 'verified')
+    if (later !== 'edited') {
+      for (const item of journal.items) delete item.alias
+      fs.writeFileSync(journalFile, JSON.stringify(journal))
+      fs.rmSync(listFile(root))
+    }
+    if (later === 'damaged list') {
+      fs.writeFileSync(listFile(root), '{"v":1,"ali')
+      await convertAll(root, {}, { stragglers: true }).catch((error) => { if (error.code !== 'aliases-unreadable') throw error })
+      assert.ok(exists(root, 'X.famd') && exists(root, 'X.fanote'), 'it stays, and gets no second archive')
+      assert.equal(fs.readFileSync(listFile(root), 'utf8'), '{"v":1,"ali')
+      fs.rmSync(listFile(root))
+    }
+    // An old version of the note, put back and edited.
+    if (later === 'edited') await add(root, { 'X.md': '# X\n\nEdited\n' })
+    let seen
+    await patched('unlink', (original) => async (file) => {
+      if (String(file) === path.join(root, 'X.famd')) seen = aliasesOf(root)['X.md']
+      return original(file)
+    }, () => convertAll(root, {}, { stragglers: true }))
+    assert.ok(!exists(root, 'X.md') && !exists(root, 'X.famd'), later)
+    if (later === 'edited') assert.notEqual(aliasesOf(root)['X.md'], 'X.fanote', 'the archive has the text before the edit')
+    else {
+      assert.equal(seen, 'X.fanote', `${later}: before the delete`)
+      assert.deepEqual(aliasesOf(root), { 'X.md': 'X.fanote', 'Y.md': 'Y.fanote' })
+    }
+  }
+})
+
 await test('converting back takes the entries out, those of other notes stay', async () => {
   const root = await vault({ 'A.md': '# A\n', 'B.md': '# B\n', [ALIASES_PATH]: '{"v":1,"aliases":{"Tablet.md":"Tablet.fanote"}}' })
   const { migrationId } = await convertAll(root)

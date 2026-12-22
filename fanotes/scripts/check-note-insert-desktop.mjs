@@ -4,6 +4,8 @@
 //   - Ctrl+Z takes it back in one step, Ctrl+Shift+Z brings it back, with the text editor and with the pen open; older typing
 //     is undone only after it; saved, closed and reopened it is the same
 //   - the same note twice, a note into itself, a .fanote from the disk dropped on the page (insert or open), damaged files
+//   - an inserted text box open in its editor: undo of the insertion takes it along, or is refused once it was typed in;
+//     Ctrl+Z in the box never reaches the insertion
 //   - a PDF note into a typed note, a typed note and a PDF note into a PDF note (after a page, at the end), undo and redo
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). FANOTES_SHOTS=<folder> keeps screenshots.
 import { spawnSync } from 'node:child_process'
@@ -143,7 +145,8 @@ const openDialog = async (page) => {
   await page.locator('.insert-note-dialog').waitFor({ state: 'visible' })
 }
 const dialogGone = (page) => until(async () => {
-  const error = await page.locator('.insert-note-status.is-error').innerText().catch(() => '')
+  // Read at once: `innerText()` would wait 30 s for a line that went with its dialog, longer than the message stands.
+  const [error] = await page.locator('.insert-note-status.is-error').allInnerTexts()
   if (error) throw new Error(`insertion refused: ${error}`)
   return await page.locator('.insert-note-dialog').count() === 0
 }, 'insert dialog closed', 60_000)
@@ -572,6 +575,70 @@ try {
     await openFile(page, 'Leer')
     await insertNamed(page, 'fach/quelle')
     ok('after that the same insertion works', text('Leer.md').includes('rot unterstrichen') && payload('Leer.famd').ink?.strokes.length === strokes + 2, String(payload('Leer.famd').ink?.strokes?.length))
+  })
+
+  await section('an inserted text box open in its editor', async () => {
+    // Names that hold no other note's name: a note is opened by a part of its name.
+    writeNote('Feldnotiz.md', '# Feldnotiz\n\nZeile zum Kasten.\n', { textFields: [box('tf-offen', 'Aus der **Quelle**', 250)] })
+    writeNote('Feldseite.md', '# Feldseite\n\nEigene Zeile.\n')
+    const boxText = () => payload('Feldseite.famd').textFields?.[0]?.text ?? null
+    const inserted = () => text('Feldseite.md').includes('Zeile zum Kasten.')
+    const editor = page.locator('.note-text-field-editor .cm-content')
+    const openBox = async () => {
+      await page.locator('.note-text-field-render').first().click()
+      await until(() => page.evaluate(() => Boolean(document.activeElement?.closest('.note-text-field-editor'))), 'the box has the keyboard')
+      await page.keyboard.press('Control+End')
+    }
+    /** The step of the note without taking the keyboard out of the box: the button of the message, or the key next to it. */
+    const undoFromMessage = () => page.evaluate(() => { document.querySelector('.toast-action')?.click() })
+    const undoInNote = () => page.evaluate(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true })) })
+    const insertBox = async () => {
+      // The message of an earlier insertion has the same button.
+      await until(() => page.locator('.toast-action').count().then((n) => n === 0), 'older messages are gone', 20_000)
+      await insertNamed(page, 'feldnotiz')
+      await until(() => page.locator('.note-text-field').count().then((n) => n === 1), 'inserted text box')
+      const began = Date.now()
+      await until(() => page.locator('.toast-action', { hasText: 'Rückgängig' }).count(), 'message with undo', 60_000)
+      console.log(`     the insertion was finished ${((Date.now() - began) / 1000).toFixed(1)} s after its box was shown`)
+    }
+    await openFile(page, 'Feldseite')
+    await until(() => lineTop(page, 'Eigene Zeile.'), 'target of the box')
+
+    await insertBox()
+    await openBox()
+    await undoFromMessage()
+    await until(() => !inserted(), 'insertion taken back while its box is open')
+    await until(() => page.locator('.note-text-field').count().then((n) => n === 0), 'the open box is gone')
+    // Longer than the delay of the box's own save: a late save must not bring it back.
+    await sleep(2500)
+    ok('undo with the untouched box open: the box goes and does not come back', boxText() === null && await page.locator('.note-text-field').count() === 0, JSON.stringify(payload('Feldseite.famd').textFields))
+
+    await insertBox()
+    await openBox()
+    await page.keyboard.press('Control+z')
+    await sleep(1200)
+    ok('Ctrl+Z in a box without steps of its own leaves the insertion', inserted() && boxText() === 'Aus der **Quelle**' && await editor.count() === 1, String(boxText()))
+
+    // Typed a moment ago: neither the box's editor nor the app has saved it yet. Behind a bold word typing goes on in bold, in a box
+    // like in a note (`canonicalPosition` in lib/wordFormat.ts).
+    await page.keyboard.type(' und mehr')
+    await undoInNote()
+    await until(() => page.getByText('Der eingefügte Teil wurde seither verändert').count(), 'the undo is refused')
+    ok('typed in the open box: undo of the insertion is refused, the text stays', inserted() && boxText() === 'Aus der **Quelle und mehr**' && await editor.count() === 1, String(boxText()))
+    await page.keyboard.type('!')
+    await until(() => boxText() === 'Aus der **Quelle und mehr!**', 'typing goes on after the refusal')
+    ok('the box still has the keyboard after the refusal', await page.evaluate(() => Boolean(document.activeElement?.closest('.note-text-field-editor'))))
+
+    for (let press = 0; press < 4; press += 1) { await page.keyboard.press('Control+z'); await sleep(150) }
+    await until(() => boxText() === 'Aus der **Quelle**', 'typing in the box undone')
+    await sleep(800)
+    ok('Ctrl+Z in the box takes back what was typed in it, nothing of the note', inserted() && await editor.count() === 1, String(boxText()))
+    await page.keyboard.type(' x')
+    await page.keyboard.press('Escape')
+    await page.locator('.cm-line', { hasText: 'Eigene Zeile.' }).first().click()
+    await page.keyboard.press('Control+z')
+    await sleep(1500)
+    ok('Ctrl+Z in the note is refused as well', inserted() && boxText() === 'Aus der **Quelle x**', String(boxText()))
   })
 
   await section('dark', async () => {

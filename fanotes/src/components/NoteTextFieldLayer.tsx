@@ -3,7 +3,8 @@ import { flushSync } from 'react-dom'
 import { Baseline, Trash2 } from 'lucide-react'
 import { ToolbarMenu } from './ToolbarMenu'
 import { FormattingToolbar } from './FormattingToolbar'
-import type { MarkdownFormatAction } from './MarkdownEditor'
+import type { MarkdownEditorSettings, MarkdownFormatAction } from './MarkdownEditor'
+import { flushNoteTextFieldEditors, loadNoteTextFieldEditor, loadedNoteTextFieldEditor, noteTextFieldEditor } from '../lib/noteTextFieldEditors'
 import { applySimpleLatexButton, type SimpleLatexButton, type SimpleLatexOperands } from '../lib/simpleLatex'
 import { formatTextFieldText, type TextFieldEdit } from '../lib/noteTextFieldFormat'
 import { backspaceInTextField, enterInTextField, indentInTextField } from '../lib/noteTextFieldKeys'
@@ -14,6 +15,8 @@ import {
   clampAspect,
   NOTE_TEXT_FIELD_COLORS,
   NOTE_TEXT_FIELD_MAX_CHARS,
+  NOTE_TEXT_FIELD_DEFAULT_WIDTH,
+  readLastNoteTextFieldFontSize,
   NOTE_TEXT_FIELD_REFERENCE_PAGE_WIDTH,
   noteTextFieldPointFromRects,
   noteTextFieldGrab,
@@ -27,9 +30,12 @@ import { readUsedSheetZoom } from '../lib/paperView'
 import { paperPagesSized, watchNoteEdits, watchPaperPages } from '../lib/watchPaperPages'
 import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
 import { SHEET_SECTION_TEXT_FIELDS_EVENT, sectionHiddenTextFields } from '../lib/sheetImage'
+import { boxHeadingFoldKey } from '../lib/headingFolds'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
+import { uiText } from '../i18n'
+import './noteTextFieldTool.css'
 import { keyOf } from '../lib/shortcutGuards'
 import { formBoxPx, formIsSingleLine, layoutFormBox } from '../lib/pdfForm/fit'
 import { screenBaselineShift, screenFormMeasure } from '../lib/pdfForm/screen'
@@ -76,9 +82,15 @@ type NoteTextFieldLayerProps = {
   layoutReady?: boolean
   /** Identifies the open note; the settled basis of one open never carries over to another note. */
   noteKey?: string
+  /** Key of the note's folded headings (lib/headingFolds.ts); each box keeps its own under it. */
+  foldKey?: string
   /** The note has a handwriting page: the sheet is final once the ink board gave it that page. */
   inkPage?: boolean
-  onPlace: (point: { page: number; x: number; y: number; aspect?: number; side?: boolean }) => void
+  /** The note editor's settings: the box being edited is that editor (spelling, autocorrect, theme). */
+  settings: MarkdownEditorSettings
+  /** The boxes are only shown (a note in a window of its own): an open box can be read and copied, not changed. */
+  readOnly?: boolean
+  onPlace: (point: { page: number; x: number; y: number; aspect?: number; side?: boolean; width?: number }) => void
   onText: (id: string, text: string) => void
   onGeometry: (id: string, patch: GeometryPatch, commit: boolean) => void
   onStyle: (id: string, patch: StylePatch) => void
@@ -98,7 +110,7 @@ type NoteTextFieldLayerProps = {
 }
 
 type Gesture =
-  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; moved: boolean; origin: GeometryPatch }
+  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; startX: number; startY: number; moved: boolean; origin: GeometryPatch }
   | { kind: 'resize'; id: string; startX: number; startWidth: number; pageWidth: number; origin: GeometryPatch }
 
 /**
@@ -107,14 +119,18 @@ type Gesture =
  * also suppresses the mousedown whose preventDefault used to stop the browser
  * from starting a selection - so dragging over typed text selected it. This
  * stops the selection from starting at all, drops one that already exists and
- * ends with the gesture.
+ * ends with the gesture. The caret in the box being moved stays: without it the editor takes the start of the
+ * text for its place, and the next key lands there.
  */
-const lockTextSelection = (): (() => void) => {
+const lockTextSelection = (box: Element | null): (() => void) => {
   const stop = (event: Event) => event.preventDefault()
   document.addEventListener('selectstart', stop, true)
   document.addEventListener('dragstart', stop, true)
   document.documentElement.classList.add('is-text-field-gesture')
-  try { window.getSelection()?.removeAllRanges() } catch { /* no selection API */ }
+  try {
+    const selection = window.getSelection()
+    if (!box?.querySelector('.note-text-field-editor')?.contains(selection?.anchorNode ?? null)) selection?.removeAllRanges()
+  } catch { /* no selection API */ }
   return () => {
     document.removeEventListener('selectstart', stop, true)
     document.removeEventListener('dragstart', stop, true)
@@ -181,8 +197,22 @@ export function NoteTextFieldToolbar({ field, hideTypeable = false, onStyle, onT
   onRemove: (id: string) => void
   onLatexError?: (message: string) => void
 }) {
-  const format = (action: MarkdownFormatAction) => runTextFieldFormat(field, (area) => (start, end) => formatTextFieldText(area?.value ?? field.text, start, end, action), onText)
+  // The box being edited is the note editor: its own commands run the action. Without one (the plain field of the
+  // first edit before the editor has loaded) the same actions are applied to the text.
+  const format = (action: MarkdownFormatAction) => {
+    const editor = noteTextFieldEditor(field.id)
+    if (editor) { editor.format(action); return }
+    runTextFieldFormat(field, (area) => (start, end) => formatTextFieldText(area?.value ?? field.text, start, end, action), onText)
+  }
   const insertLatex = (button: SimpleLatexButton, operands: SimpleLatexOperands) => {
+    const editor = noteTextFieldEditor(field.id)
+    if (editor) {
+      const text = editor.getText() ?? field.text
+      const cursor = editor.getSelection()?.to ?? text.length
+      const result = applySimpleLatexButton(text, button, operands, cursor)
+      editor.insertText(result.note.slice(cursor, cursor + (result.note.length - text.length)), 'cursor')
+      return
+    }
     runTextFieldFormat(field, (area) => (_start, end) => {
       const text = area?.value ?? field.text
       const result = applySimpleLatexButton(text, button, operands, end)
@@ -249,6 +279,7 @@ export function NoteTextFieldToolbar({ field, hideTypeable = false, onStyle, onT
           onFormat={format}
           onInsertLatex={insertLatex}
           onLatexError={onLatexError}
+          trackActive
           trailingSlots={2}
           trailing={trailing}
         />
@@ -264,8 +295,11 @@ export function NoteTextFieldLayer({
   sidePages,
   layoutReady = true,
   noteKey,
+  foldKey,
+  readOnly = false,
   inkPage = false,
   focusId,
+  settings,
   onPlace,
   onText,
   onGeometry,
@@ -281,9 +315,9 @@ export function NoteTextFieldLayer({
   const layerRef = useRef<HTMLDivElement>(null)
   const gestureRef = useRef<Gesture | null>(null)
   const unlockSelectionRef = useRef<(() => void) | null>(null)
-  const beginSelectionLock = () => {
+  const beginSelectionLock = (grip: Element) => {
     unlockSelectionRef.current?.()
-    unlockSelectionRef.current = lockTextSelection()
+    unlockSelectionRef.current = lockTextSelection(grip.closest('.note-text-field'))
   }
   const endSelectionLock = () => {
     unlockSelectionRef.current?.()
@@ -336,6 +370,57 @@ export function NoteTextFieldLayer({
   const composingRef = useRef(false)
   const onTextRef = useRef(onText)
   onTextRef.current = onText
+  const selectedIdRef = useRef<string | null>(null)
+  selectedIdRef.current = selectedId
+  /** The text the box editor handed over last, per box: the app's copy may be a render behind it. */
+  const reportedTextRef = useRef(new Map<string, string>())
+  const reportText = useCallback((id: string, text: string) => {
+    reportedTextRef.current.set(id, text)
+    onTextRef.current(id, text)
+  }, [])
+  /**
+   * What edits a box: the note editor ('cm', built for the one box being edited) or, when that editor has not loaded yet or the
+   * box is a PDF form field, a plain field. Decided when the box takes the keyboard and kept until it lets go.
+   */
+  const engineRef = useRef(new Map<string, 'cm' | 'plain'>())
+  const engineOf = useCallback((id: string): 'cm' | 'plain' => {
+    let engine = engineRef.current.get(id)
+    if (!engine) {
+      const field = fieldsRef.current.find((item) => item.id === id)
+      engine = !field?.form && loadedNoteTextFieldEditor() ? 'cm' : 'plain'
+      engineRef.current.set(id, engine)
+    }
+    return engine
+  }, [])
+  /** Where the caret goes when the editor of a box opens (a click, Tab, a new box). */
+  const entryRef = useRef<{ id: string; caret: number | 'all' | 'end'; table?: { offset: number; row: number; column: number; x: number; y: number } } | null>(null)
+  const hasFields = allFields.length > 0
+  useEffect(() => {
+    if (placing || hasFields) void loadNoteTextFieldEditor().catch(() => undefined)
+  }, [placing, hasFields])
+  /** The keyboard goes to box `id`: its editor opens with the caret there, or the open editor / plain field takes the focus. */
+  const focusField = useCallback((id: string, caret: number | 'all' | 'end' = 'end') => {
+    if (engineOf(id) === 'cm') {
+      const open = noteTextFieldEditor(id)
+      if (selectedIdRef.current === id && open) {
+        open.focus()
+        return
+      }
+      entryRef.current = { id, caret }
+      setSelectedId(id)
+      return
+    }
+    const node = layerRef.current?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(id)}"]`)
+    if (!node) return
+    node.focus()
+    if (caret === 'all') node.select()
+  }, [engineOf])
+  const finishEditing = useCallback(() => {
+    flushNoteTextFieldEditors()
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active.closest('.note-text-field')) active.blur()
+    setSelectedId(null)
+  }, [])
   const onFinishRef = useRef(onFinish)
   onFinishRef.current = onFinish
   const onRemapRef = useRef(onRemap)
@@ -359,7 +444,25 @@ export function NoteTextFieldLayer({
   }, [])
 
   // A click on the rendered text opens the box for typing, caret where it was clicked.
-  const startEditing = useCallback((id: string, view: HTMLElement, x: number, y: number) => {
+  const startEditing = useCallback((id: string, view: HTMLElement, x: number, y: number, target?: EventTarget | null) => {
+    if (engineOf(id) === 'cm') {
+      const text = fieldsRef.current.find((item) => item.id === id)?.text ?? ''
+      // Inside a collapsible block the offsets are those of its own text: the caret goes to the block.
+      const fold = target instanceof Element ? target.closest('[data-md-block]') : null
+      const caret = fold ? Number(fold.getAttribute('data-md-block')) + 1 : noteTextCaretFromPoint(view, text, x, y) ?? text.length
+      // A click on a table cell: the cell takes the keyboard in the editor, like in a note.
+      const cell = target instanceof Element && !fold ? target.closest('td, th') : null
+      const table = cell?.closest('table')
+      const offset = Number(table?.querySelector('[data-md-from]')?.getAttribute('data-md-from'))
+      const row = cell ? Array.from(table?.rows ?? []).indexOf(cell.parentElement as HTMLTableRowElement) : -1
+      entryRef.current = {
+        id,
+        caret,
+        ...(cell && Number.isFinite(offset) && row >= 0 ? { table: { offset, row, column: (cell as HTMLTableCellElement).cellIndex, x, y } } : {}),
+      }
+      setSelectedId(id)
+      return
+    }
     const node = layerRef.current?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(id)}"]`)
     setSelectedId(id)
     if (!node) return
@@ -367,7 +470,7 @@ export function NoteTextFieldLayer({
     // Measured now: the rendering is still on screen until React shows the textarea.
     const caret = noteTextCaretFromPoint(view, node.value, x, y) ?? node.value.length
     node.setSelectionRange(caret, caret)
-  }, [])
+  }, [engineOf])
 
   const measure = useCallback(() => {
     const layer = layerRef.current
@@ -519,18 +622,28 @@ export function NoteTextFieldLayer({
     if (!focusId) return
     const node = layerRef.current?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(focusId)}"]`)
     if (!node) return
-    node.focus({ preventScroll: true })
+    if (engineOf(focusId) === 'cm') {
+      // The editor opens in this commit and takes the keyboard in its layout effect: the first key goes into it.
+      entryRef.current = { id: focusId, caret: 'end' }
+    } else {
+      node.focus({ preventScroll: true })
+    }
     setSelectedId(focusId)
     onFocusHandled?.()
-  }, [focusId, fields, onFocusHandled])
+  }, [focusId, fields, onFocusHandled, engineOf])
 
   // Leaving a box that stayed empty removes it again.
   useEffect(() => {
     const previous = previousSelectedRef.current
     previousSelectedRef.current = selectedId
+    for (const key of [...engineRef.current.keys()]) if (key !== selectedId) engineRef.current.delete(key)
+    if (!selectedId) entryRef.current = null
     if (!previous || previous === selectedId) return
+    // The editor handed over its last keys while it closed; the list the layer renders from may not show them yet.
+    const reported = reportedTextRef.current.get(previous)
+    reportedTextRef.current.delete(previous)
     const field = fieldsRef.current.find((item) => item.id === previous)
-    if (field && field.text.trim() === '') onRemove(previous)
+    if (field && (reported ?? field.text).trim() === '') onRemove(previous)
     else if (field) onFinish?.()
   }, [selectedId, onRemove, onFinish])
 
@@ -543,13 +656,11 @@ export function NoteTextFieldLayer({
       // .note-text-field-toolbar in the DOM; a press on its slider or swatches must not deselect the box.
       if (target instanceof Element && target.closest('.note-text-field, .note-text-field-toolbar, .ftb-popover, .ftb-grid')) return
       // A press that a tool swallows (pen, touch) never moves focus, so the box would keep typing unseen.
-      const active = document.activeElement
-      if (active instanceof HTMLElement && active.closest('.note-text-field')) active.blur()
-      setSelectedId(null)
+      finishEditing()
     }
     document.addEventListener('pointerdown', onPointerDown, true)
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
-  }, [selectedId])
+  }, [selectedId, finishEditing])
 
   useEffect(() => {
     if (selectedId && !fields.some((field) => field.id === selectedId)) setSelectedId(null)
@@ -581,32 +692,95 @@ export function NoteTextFieldLayer({
     return rects
   }
 
+  /**
+   * Placing a box: a click puts one there, a drag across the page sets its width (the dashed outline shows where it will be).
+   * The box is placed when the pointer is released; the editor then opens with the caret in it.
+   */
+  const placeRef = useRef<{ pointerId: number; x0: number; y0: number; x1: number; y1: number } | null>(null)
+  const [ghost, setGhost] = useState<{ left: number; top: number; width: number; dragging: boolean } | null>(null)
+  useEffect(() => {
+    if (!placing) { placeRef.current = null; setGhost(null) }
+  }, [placing])
+  const PLACE_DRAG_PX = 6
+  /** Outline of the box a release now would place, in layer px; null outside every page. */
+  const ghostAt = (x0: number, y0: number, x1: number, y1: number, pressed: boolean) => {
+    const layer = layerRef.current
+    if (!layer) return null
+    const rects = pageRects()
+    const point = noteTextFieldPointFromRects(rects, Math.min(x0, x1), y0)
+    const page = point ? rects.find((rect) => rect.page === point.page && Boolean(rect.side) === Boolean(point.side)) : undefined
+    if (!point || !page) return null
+    const dragging = pressed && Math.abs(x1 - x0) >= PLACE_DRAG_PX
+    const fraction = dragging ? Math.min(0.92, Math.max(0.12, Math.abs(x1 - x0) / page.width)) : NOTE_TEXT_FIELD_DEFAULT_WIDTH
+    const bounds = layer.getBoundingClientRect()
+    const k = layer.offsetWidth > 0 ? bounds.width / layer.offsetWidth : 1
+    const left = Math.min(x0, x1)
+    return {
+      point: { ...point, width: dragging ? fraction : undefined },
+      ghost: { left: (left - bounds.left) / k, top: (y0 - bounds.top) / k, width: (fraction * page.width) / k, dragging },
+    }
+  }
+
   const handlePlace = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!placing || event.button > 0) return
     const target = event.target as HTMLElement | null
     if (target?.closest('.note-text-field')) return
     event.preventDefault()
     event.stopPropagation()
-    const point = noteTextFieldPointFromRects(pageRects(), event.clientX, event.clientY)
-    if (point) onPlace({ ...point, aspect: sheetAspectNow() })
+    placeRef.current = { pointerId: event.pointerId, x0: event.clientX, y0: event.clientY, x1: event.clientX, y1: event.clientY }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    setGhost(ghostAt(event.clientX, event.clientY, event.clientX, event.clientY, true)?.ghost ?? null)
+  }
+
+  const movePlace = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!placing) return
+    const gesture = placeRef.current
+    if (!gesture) {
+      // Hovering (mouse, pen): the outline follows the pointer so it is clear what a click does.
+      if (event.pointerType === 'touch') return
+      setGhost(ghostAt(event.clientX, event.clientY, event.clientX, event.clientY, false)?.ghost ?? null)
+      return
+    }
+    if (event.pointerId !== gesture.pointerId) return
+    gesture.x1 = event.clientX
+    gesture.y1 = event.clientY
+    setGhost(ghostAt(gesture.x0, gesture.y0, gesture.x1, gesture.y1, true)?.ghost ?? null)
+  }
+
+  const endPlace = (event: ReactPointerEvent<HTMLDivElement>, commit: boolean) => {
+    const gesture = placeRef.current
+    if (!gesture || event.pointerId !== gesture.pointerId) return
+    placeRef.current = null
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    if (!commit) { setGhost(null); return }
+    const placed = ghostAt(gesture.x0, gesture.y0, event.clientX, event.clientY, true)
+    setGhost(null)
+    if (placed) onPlace({ ...placed.point, aspect: sheetAspectNow() })
+  }
+
+  const sheetRatioNow = () => {
+    const sheet = layerRef.current?.closest('.unified-paper') as HTMLElement | null
+    return sheet && sheet.offsetWidth > 1 ? sheet.offsetHeight / sheet.offsetWidth : 0
   }
 
   /** Height/width of the sheet as laid out now; undefined on a PDF, whose boxes sit on pages. */
   const sheetAspectNow = () => {
-    if (pdf) return undefined
-    const sheet = layerRef.current?.closest('.unified-paper') as HTMLElement | null
-    return sheet && sheet.offsetWidth > 1 ? clampAspect(sheet.offsetHeight / sheet.offsetWidth) : undefined
+    const ratio = pdf ? 0 : sheetRatioNow()
+    return ratio > 0 ? clampAspect(ratio) : undefined
   }
 
   const beginMove = (field: NoteTextField, event: ReactPointerEvent<HTMLElement>) => {
     if (event.button > 0) return
-    const grab = noteTextFieldGrab(pageRects(), field, event.clientX, event.clientY)
+    // From where it is shown: `y` alone counts from the height the sheet had when the box was written.
+    const basis = pdf ? undefined : field.aspect ?? (noteKey ? shownBasisRef.current.get(noteKey) : undefined)
+    const shownY = basis === undefined ? field.y : noteTextFieldYOnSheet({ y: field.y, aspect: basis }, sheetRatioNow())
+    const grab = noteTextFieldGrab(pageRects(), { ...field, y: shownY }, event.clientX, event.clientY)
     if (!grab) return
     event.preventDefault()
     event.stopPropagation()
     setSelectedId(field.id)
-    beginSelectionLock()
-    gestureRef.current = { kind: 'move', id: field.id, grab, moved: false, origin: { page: field.page, side: Boolean(field.side), x: field.x, y: field.y, aspect: field.aspect } }
+    beginSelectionLock(event.currentTarget)
+    gestureRef.current = { kind: 'move', id: field.id, grab, startX: event.clientX, startY: event.clientY, moved: false, origin: { page: field.page, side: Boolean(field.side), x: field.x, y: field.y, aspect: field.aspect } }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
@@ -616,7 +790,7 @@ export function NoteTextFieldLayer({
     event.preventDefault()
     event.stopPropagation()
     setSelectedId(field.id)
-    beginSelectionLock()
+    beginSelectionLock(event.currentTarget)
     gestureRef.current = {
       kind: 'resize',
       id: field.id,
@@ -634,6 +808,8 @@ export function NoteTextFieldLayer({
     const field = fieldsRef.current.find((item) => item.id === gesture.id)
     if (!field) return
     if (gesture.kind === 'move') {
+      // Pressed and let go: the stored place stays as it is, also its basis.
+      if (!gesture.moved && event.clientX === gesture.startX && event.clientY === gesture.startY) return
       const target = noteTextFieldMoveTarget(pageRects(), gesture.grab, event.clientX, event.clientY)
       if (!target) return
       const next = { ...target, aspect: sheetAspectNow() }
@@ -658,9 +834,15 @@ export function NoteTextFieldLayer({
     endSelectionLock()
     if (!gesture) return
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
-    layerRef.current
-      ?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(gesture.id)}"]`)
-      ?.focus({ preventScroll: true })
+    const open = noteTextFieldEditor(gesture.id)
+    // A table cell that has the keyboard keeps it.
+    if (event.currentTarget.closest('.note-text-field')?.querySelector('.note-text-field-editor')?.contains(document.activeElement)) return
+    if (open) open.focus()
+    else {
+      layerRef.current
+        ?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(gesture.id)}"]`)
+        ?.focus({ preventScroll: true })
+    }
   }
 
   /** The system took the pointer away (palm rejection, a touch gesture): the box goes back to where it was. */
@@ -712,8 +894,8 @@ export function NoteTextFieldLayer({
         if (event.key === 'Enter') { finish(event.currentTarget); return }
         // No further field: on to the next text box of the note, like Tab between ordinary boxes.
         const next = adjacentNoteTextField(fields, field.id, step)
-        const area = next ? layerRef.current?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(next.id)}"]`) : null
-        if (area) { area.focus(); area.select() } else finish(event.currentTarget)
+        if (next) focusField(next.id, 'all')
+        else finish(event.currentTarget)
         return
       }
       // Plain text: no list or Markdown keys in a form field.
@@ -742,12 +924,10 @@ export function NoteTextFieldLayer({
     // and after the last box Tab keeps its normal meaning.
     if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const next = adjacentNoteTextField(fields, field.id, event.shiftKey ? -1 : 1)
-      const area = next ? layerRef.current?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(next.id)}"]`) : null
-      if (area) {
+      if (next) {
         event.preventDefault()
         event.stopPropagation()
-        area.focus()
-        area.select()
+        focusField(next.id, 'all')
         return
       }
     }
@@ -763,12 +943,42 @@ export function NoteTextFieldLayer({
     if (!mod || ['z', 'y', 'a', 'c', 'v', 'x'].includes(keyOf(event).toLowerCase())) event.stopPropagation()
   }
 
+  /** Keys typed in the editor of a box: the editor ran its own commands first; what is left must not reach the sheet. */
+  const onEditorKeyDown = (field: NoteTextField, event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      event.stopPropagation()
+      return
+    }
+    const mod = (event.ctrlKey || event.metaKey) && !event.altKey
+    // Worksheets: Tab / Shift+Tab walks through the answer boxes in reading order (a list item indents instead, in the editor).
+    if (event.key === 'Tab' && !event.defaultPrevented && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const next = adjacentNoteTextField(fields, field.id, event.shiftKey ? -1 : 1)
+      if (next) {
+        event.preventDefault()
+        event.stopPropagation()
+        focusField(next.id, 'all')
+        return
+      }
+    }
+    // Typing must never reach tool keys, delete or undo handlers of the sheet.
+    if (!mod || ['z', 'y', 'a', 'c', 'v', 'x'].includes(keyOf(event).toLowerCase())) event.stopPropagation()
+  }
+
   return (
     <div
       ref={layerRef}
       className={`note-text-layer ${placing ? 'is-placing' : ''}`}
       onPointerDown={placing ? handlePlace : undefined}
+      onPointerMove={placing ? movePlace : undefined}
+      onPointerUp={placing ? (event) => endPlace(event, true) : undefined}
+      onPointerCancel={placing ? (event) => endPlace(event, false) : undefined}
+      onPointerLeave={placing ? () => { if (!placeRef.current) setGhost(null) } : undefined}
     >
+      {placing && ghost && (
+        <div className={`note-text-field-ghost ${ghost.dragging ? 'is-dragging' : ''}`} style={{ left: ghost.left, top: ghost.top, width: ghost.width, fontSize: `${readLastNoteTextFieldFontSize() * (layout[0]?.scale ?? 1)}px`, '--tf-inv': layout[0]?.inverse ?? 1 } as CSSProperties} aria-hidden="true">
+          <span className="note-text-field-ghost-caption">{uiText('Klicken zum Setzen, Ziehen für die Breite, Esc zum Beenden', 'Click to place, drag for the width, Esc to cancel')}</span>
+        </div>
+      )}
       {fields.map((field) => {
         const position = layout.find((item) => item.id === field.id)
         const selected = selectedId === field.id
@@ -776,6 +986,9 @@ export function NoteTextFieldLayer({
         const inverse = position?.inverse ?? 1
         const empty = field.text.trim() === ''
         const rendered = !selected && !empty
+        const Editor = selected && !field.form ? loadedNoteTextFieldEditor() : null
+        const editing = Boolean(Editor) && engineOf(field.id) === 'cm'
+        const entry = entryRef.current
         const style = {
           left: position?.left ?? 0,
           top: position?.top ?? 0,
@@ -829,6 +1042,7 @@ export function NoteTextFieldLayer({
                 </button>
               )}
               <textarea
+                key="text"
                 data-note-text-field={field.id}
                 data-form-field={form.kind}
                 data-form-fixed={fixed ? 'true' : undefined}
@@ -873,6 +1087,7 @@ export function NoteTextFieldLayer({
           <div
             key={field.id}
             data-side={position?.side || undefined}
+            data-fold-key={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
             className={`note-text-field ${selected ? 'is-selected' : ''} ${empty ? 'is-empty' : ''} ${rendered ? 'is-rendered' : ''}`}
             style={style}
             onFocus={(event) => {
@@ -901,7 +1116,40 @@ export function NoteTextFieldLayer({
             >
               <span aria-hidden="true" />
             </button>
+            {editing && Editor && (
+              <div
+                className={`note-text-field-editor ${empty ? 'is-empty' : ''}`}
+                data-note-text-field-editor={field.id}
+                data-snapshot={empty ? undefined : 'hide'}
+                style={{ fontSize: `${field.fontSize * scale}px`, minHeight: `${MIN_BOX_HEIGHT}em`, fontWeight: field.bold ? 700 : 400 }}
+                onKeyDown={(event) => onEditorKeyDown(field, event)}
+                onCompositionStart={() => { composingRef.current = true }}
+                onCompositionEnd={(event) => {
+                  composingRef.current = false
+                  const wrap = event.currentTarget.closest('.note-text-field')
+                  if (wrap && !wrap.contains(document.activeElement)) setSelectedId((current) => current === field.id ? null : current)
+                }}
+                onPointerDown={(event) => event.stopPropagation()}
+              >
+                <Editor
+                  id={field.id}
+                  text={field.text}
+                  settings={settings}
+                  notePath={noteKey ?? ''}
+                  historyKey={`${noteKey ?? ''}#${field.id}`}
+                  foldKey={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
+                  caret={entry?.id === field.id ? entry.caret : 'end'}
+                  table={entry?.id === field.id ? entry.table : undefined}
+                  onChange={reportText}
+                  onEscape={finishEditing}
+                  onOpenLink={openLink}
+                  readOnly={readOnly}
+                />
+              </div>
+            )}
+            {/* The same key as in a form field: a new one is drawn as a plain box until it is measured, and keeps its input and the keyboard. */}
             <textarea
+              key="text"
               data-note-text-field={field.id}
               data-snapshot={empty ? undefined : 'hide'}
               value={field.text}
@@ -909,10 +1157,13 @@ export function NoteTextFieldLayer({
               maxLength={NOTE_TEXT_FIELD_MAX_CHARS}
               placeholder="Text eingeben …"
               spellCheck
+              hidden={editing}
+              tabIndex={editing ? -1 : undefined}
               style={{
                 fontSize: `${field.fontSize * scale}px`,
                 minHeight: `${MIN_BOX_HEIGHT}em`,
                 fontWeight: field.bold ? 700 : 400,
+                ...(editing ? { display: 'none' } : {}),
               }}
               onChange={(event) => {
                 fitTextArea(event.currentTarget)
@@ -939,12 +1190,15 @@ export function NoteTextFieldLayer({
                   fontWeight: field.bold ? 700 : 400,
                 }}
                 onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => startEditing(field.id, event.currentTarget, event.clientX, event.clientY)}
+                onClick={(event) => startEditing(field.id, event.currentTarget, event.clientX, event.clientY, event.target)}
               >
                 <NoteTextFieldMarkdown
                   text={field.text}
                   onToggleTask={(line) => toggleTask(field.id, line)}
                   onOpenLink={openLink}
+                  notePath={noteKey}
+                  foldKey={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
+                  editing={editing}
                   vaultLinks={Boolean(onOpenLink)}
                 />
               </div>

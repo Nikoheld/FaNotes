@@ -462,6 +462,12 @@ const companionOwnerOf = async (loc, mains, famdPath, archives = null) => {
   return Math.max(0, pdf)
 }
 
+/** Handwriting on a PDF that is not here, beside a text it is no drawing of (copied before its PDF): it is not the text's. */
+const waitsForPdf = async (loc, famdPath, textPath, read = (file) => fsp.readFile(file, 'utf8')) => {
+  const text = await fsp.readFile(await loc.physical(famdPath), 'utf8')
+  return famdOnPdf(text) && !famdMirrorsMarkdown(text, await read(await loc.physical(textPath)))
+}
+
 /**
  * Whether a folder still lists the same notes of one name as `scan` did: `(dir, stem) -> boolean`. One listing can lack a
  * file (a share that answers half, a file that "is not there" for a moment), and without the PDF beside it handwriting
@@ -654,7 +660,9 @@ const arrivedFile = async ({ root, loc, kind, mainPath, entries, known, has: fou
   }
   if (kind === 'famd') return mains.find((main) => !known.has(main)) ?? null
   const famd = `${dir}${stem}.famd`
-  if (!known.has(famd) && mayTake(famd) && await has(famd) && mains[await companionOwnerOf(loc, mains, famd)] === mainPath) return famd
+  if (!known.has(famd) && mayTake(famd) && await has(famd) && mains[await companionOwnerOf(loc, mains, famd)] === mainPath
+    // Also asked when the text is in its archive already. Then the importer settles it there (11.6).
+    && !(kind === 'markdown' && await waitsForPdf(loc, famd, mainPath, textOf))) return famd
   if (kind === 'pdf' && !entries[layout.ENTRY.sidePages]) for (const side of sidePagesOf(mainPath)) if (await has(side)) return side
   let text = ''
   const listed = []
@@ -750,9 +758,7 @@ const familiesOf = async (scan, loc) => {
         // A companion belongs to a note with exactly its stem.
         const same = mains.filter((item) => item.main.stem === famd.stem && !item.famd)
         const owner = same[await companionOwnerOf(loc, same.map((item) => item.main.path), famd.path, scan.archives)]
-        // Copied before its PDF: not a drawing of the text that is here already.
-        const text = owner?.kind === 'markdown' ? await fsp.readFile(await loc.physical(famd.path), 'utf8') : ''
-        if (famdOnPdf(text) && !famdMirrorsMarkdown(text, await fsp.readFile(await loc.physical(owner.main.path), 'utf8'))) alone.push({ kind: 'famd', main: famd, famd: null, waits: true })
+        if (owner?.kind === 'markdown' && await waitsForPdf(loc, famd.path, owner.main.path)) alone.push({ kind: 'famd', main: famd, famd: null, waits: true })
         else if (owner) owner.famd = famd
         else alone.push({ kind: 'famd', main: famd, famd: null })
       }
@@ -2478,6 +2484,7 @@ module.exports = {
   isDriveError,
   isFileError,
   folderIdOf,
+  waitsForPdf,
   missingWhat,
   listDirFiles,
   newFileOfIds,
