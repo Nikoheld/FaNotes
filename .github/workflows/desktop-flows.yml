@@ -104,6 +104,7 @@ on:
       - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-tree-sidecars.mjs'
+      - 'fanotes/scripts/check-trash-sidebar-electron.mjs'
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
       - 'fanotes/scripts/check-hyperlinks.mjs'
       - 'fanotes/scripts/check-pdf-reading-spot-find.mjs'
