@@ -24,7 +24,7 @@ sudo journalctl -u fanotes-site -o cat --since -24h | sudo -u www-data node /opt
 | `integrity [--verify]` | does every JSON file and line parse, does every row of a file table have its blob of the right size; `--verify` also compares SHA-256 |
 | `sync` | totals, client versions, and a row (pseudonym) for each account that needs a look: damaged, quarantine, held bodies, unfinished uploads |
 | `shares` | share links and shares between accounts as counts |
-| `log` | the service log: errors, warnings, refused uploads and why, conflicts by reason; requests, sync rounds, accepted uploads and durations from hours with three or more accounts |
+| `log` | the service log: errors, warnings, refused uploads and why, conflicts by reason; requests, sync rounds, accepted uploads and durations from hours with three or more accounts; server faults of the website, counted by kind of route (also a finding of `audit`) |
 | `errors` | errors, crashes, failed syncs and updates the apps reported; numbers of bug reports |
 | `performance` | start time, pen delay, freezes, memory from the diagnostics data |
 | `usage` | visits, opens, downloads as the site counts them |

@@ -49,6 +49,29 @@ const PLAIN = [
 ]
 say(...PLAIN.map(([, word]) => word))
 
+// A server fault of the website (public-error.mjs) is a plain line "[<method> <path>] server fault: …" followed by
+// the stack. Only the kind of the route is counted; the path and the text stay where they are.
+const FAULT = /\[([^\]]{0,300})\] server fault:/u
+const FAULT_ROUTES = [
+  [/^\/download\/(?:(?:beta|nightly)\/)?(?:install|windows)-guide$/u, 'install-guide'],
+  [/^\/download\/(?:(?:beta|nightly)\/)?checksums$/u, 'checksums'],
+  [/^\/download\//u, 'package-download'],
+  [/^\/api\/release$/u, 'release-info'],
+  [/^\/api\/v1\/updates\//u, 'update-check'],
+  [/^\/api\/v1\/sync(?:\/|$)/u, 'sync'],
+  [/^\/api\//u, 'api'],
+  [/^\//u, 'page'],
+]
+const FAULT_MODULES = ['analytics', 'bug-report', 'diagnostics', 'send-data', 'work-requests']
+say(...FAULT_ROUTES.map(([, word]) => word), ...FAULT_MODULES, 'server-faults')
+const faultRoute = (label) => {
+  if (FAULT_MODULES.includes(label)) return label
+  const path = label.slice(label.indexOf(' ') + 1)
+  return FAULT_ROUTES.find(([pattern]) => pattern.test(path))?.[1] ?? 'other'
+}
+/** The time the journal puts in front of a line ("-o short-unix"); a saved "-o cat" log has none. */
+const STAMP = /^(\d{10})\.\d{1,6} /u
+
 const refusal = (status, why) => {
   if (why !== 'other') return why
   if (status >= 500 && status !== 507) return 'server-error'
@@ -62,7 +85,7 @@ const WRITES = new Set(['PUT', 'POST', 'PATCH'])
 const createTally = ({ since, accountsSince, aliases }) => {
   const out = {
     lines: 0, notJson: 0, unknownJson: 0, tooLong: 0, lastMs: 0, cut: false, durations: 0,
-    status: new Map(), routes: new Map(), hours: new Map(), accounts: new Map(), refused: new Map(), codes: new Map(), plain: new Map(), warnings: new Map(), conflicts: new Map(),
+    faults: new Map(), status: new Map(), routes: new Map(), hours: new Map(), accounts: new Map(), refused: new Map(), codes: new Map(), plain: new Map(), warnings: new Map(), conflicts: new Map(),
     repeats: 0, repeatedFiles: new Set(), conflictFiles: new Set(), moreAccounts: false,
   }
   const hourOf = (ms) => {
@@ -93,6 +116,9 @@ const createTally = ({ since, accountsSince, aliases }) => {
     const entry = start < 0 ? undefined : parse(line.slice(start))
     if (!readonly.isObject(entry)) {
       out.notJson += 1
+      const fault = FAULT.exec(line)
+      const stamped = fault && STAMP.exec(line)
+      if (fault && !(stamped && Number(stamped[1]) * 1000 < since)) bump(out.faults, faultRoute(fault[1]))
       const known = PLAIN.find(([beginning]) => line.includes(beginning))
       if (known) bump(out.plain, known[1])
       return
@@ -190,7 +216,7 @@ const readLog = async (ctx, tally) => {
       await new Promise((resolve, reject) => { stream.once('open', resolve); stream.once('error', reject) })
       await feed(stream, tally)
     } else {
-      const child = spawn(ctx.journalctl, ['-u', 'fanotes-site.service', '-o', 'cat', '-q', '--no-pager', '--since', `@${Math.floor(earliest / 1000)}`], { stdio: ['ignore', 'pipe', 'ignore'], env: { LC_ALL: 'C' } })
+      const child = spawn(ctx.journalctl, ['-u', 'fanotes-site.service', '-o', 'short-unix', '-q', '--no-pager', '--since', `@${Math.floor(earliest / 1000)}`], { stdio: ['ignore', 'pipe', 'ignore'], env: { LC_ALL: 'C' } })
       const done = new Promise((resolve) => { child.once('error', () => resolve('no-journal')); child.once('close', (code) => resolve(code === 0 ? 'ok' : 'not-allowed')) })
       await feed(child.stdout, tally)
       child.kill()
@@ -268,7 +294,7 @@ export const logReport = async (ctx) => {
       ...(wants('requests') ? { byStatus: rows(used.status), routes, rounds: duration(used.rounds), series, accounts: troubled, accountsCoverDays: ACCOUNT_DAYS, accountsSeen: out.accounts.size < FLOOR ? null : out.accounts.size, moreAccounts: out.moreAccounts } : {}),
       ...(wants('conflicts') ? { conflicts: { total: sum(out.conflicts), byReason: pair(out.conflicts, [['why', text], ['deleted', number]]), files: out.conflictFiles.size, repeatWarnings: out.repeats, filesRepeated: out.repeatedFiles.size } } : {}),
       ...(wants('uploads') ? { uploads: { accepted: used.uploads, refused: pair(out.refused, [['status', number], ['why', text]]), note: say('A reason finer than the status is logged from the server version that came with this tool.') } } : {}),
-      ...(wants('errors') ? { errors: { byCode: rows(out.codes), warnings: rows(out.plain), events: pair(used.events, [['service', text], ['level', text]]) } } : {}),
+      ...(wants('errors') ? { errors: { serverFaults: rows(out.faults), byCode: rows(out.codes), warnings: rows(out.plain), events: pair(used.events, [['service', text], ['level', text]]) } } : {}),
     },
   }
 }
