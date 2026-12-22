@@ -23,6 +23,7 @@ import ch.fasrv.fanotes.vault.FanoteWorkspaceOptions
 import ch.fasrv.fanotes.vault.MigrationSyncHooks
 import ch.fasrv.fanotes.vault.NoteStore
 import ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE
+import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import ch.fasrv.fanotes.vault.placeholderPreviewPdf
 import org.junit.Assert.assertEquals
@@ -394,6 +395,53 @@ class ShareFolderTest {
         writtenBack("Bio/Eins.fanote", day(1), "# Bio/Eins.fanote\nText Bio/Eins.fanote\n")
         nothingGoesOut()
         settle { record.unrecognised }
+    }
+
+    /** The desktop wrote the shared note back where it was; a rename here is still that note's. */
+    @Test
+    fun aNoteTheDesktopWroteBackIsStillFollowedWhenRenamed() {
+        server.pages = true
+        sharedArchives("Eins")
+        writtenBack("Bio/Eins.fanote", day(1), "# Bio/Eins.fanote\nText Bio/Eins.fanote\n")
+        store.rename("Bio/Eins.fanote", "Neu")
+        assertEquals(0, sends("Bio/Neu.fanote"))
+        later = 60_000
+        assertEquals(1, sends("Bio/Neu.fanote"))
+    }
+
+    @Test
+    fun renamingAWrittenBackNoteInAnotherFolderLetsNothingOfItOut() {
+        server.pages = true
+        sharedArchives("Eins")
+        anotherFolderWithOnlyAPrivateNote()
+        writtenBack("Bio/Eins.fanote", day(1), "# Bio/Eins.fanote\nText Bio/Eins.fanote\n")
+        store.rename("Bio/Eins.fanote", "Neu")
+        nothingGoesOut()
+        store.delete("Bio/Neu.fanote")
+        nothingGoesOut()
+    }
+
+    @Test
+    fun convertingANoteTheLinkDoesNotRememberReadsNothingOfTheFolder() {
+        sharedFolder("Eins", "Zwei")
+        var reads = 0
+        val vault = graph.vault
+        val counted = object : VaultIo by vault {
+            override fun list(directory: String) = vault.list(directory).also { reads++ }
+            override fun openSource(path: String) = vault.openSource(path).also { reads++ }
+        }
+        val hooks = service.rememberingConversion(graph.vaultId, counted, object : MigrationSyncHooks {})
+        fun convert(name: String) {
+            assertTrue(file("Bio/$name.md").delete())
+            archive("Bio/$name.fanote", day(1))
+            hooks.legacyGone("Bio/$name.md", "Bio/$name.fanote")
+        }
+        file("Bio/Neu.md").writeText("neu\n")
+        convert("Neu")
+        assertEquals(0, reads)
+        convert("Eins")
+        assertTrue(reads > 0)
+        assertTrue(record.folder.held.any { '.' in it })
     }
 
     private fun aFolderThatStandsStill(vararg names: String) {

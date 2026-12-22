@@ -383,10 +383,23 @@ class FanoteWorkspace(
         }
     }
 
+    /**
+     * True only when the note's file is really gone: the folder's listing lacks it too and no write of it is unfinished.
+     * One "not there" of a storage can be wrong, and believing it would put the edits into a conflict copy and drop the
+     * working copy. Throws then, for another try.
+     */
+    private fun isGone(path: String): Boolean {
+        if (io.exists(path)) return false
+        if (io.hasUnfinishedWrite(path) || io.list(folderOf(path)).any { !it.directory && it.path.trim('/') == path }) {
+            throw java.io.IOException("$path did not answer")
+        }
+        return true
+    }
+
     /** True when the note's file is not the archive the session was opened from (size, time, then content). */
     private fun archiveChanged(session: FanoteSession): Boolean {
         val meta = session.meta
-        if (!io.exists(session.path)) return meta.archiveSha256 != null
+        if (isGone(session.path)) return meta.archiveSha256 != null
         val size = io.size(session.path)
         val mtime = io.mtime(session.path)
         if (size == meta.archiveSize && mtime == meta.archiveMtime) return false
@@ -623,7 +636,7 @@ class FanoteWorkspace(
         if (!mayWrite) return FanotePackResult.ReadOnly
         checkTreeIntegrity(session)
         val files = treeEntries(session)
-        val result = if (!io.exists(session.path)) {
+        val result = if (isGone(session.path)) {
             // The note was removed or renamed elsewhere while this device still had edits: keep them beside it. Never
             // under its own name again: the folder there can be another one by now.
             val copy = freeConflictCopy(session.path)
@@ -1005,7 +1018,7 @@ class FanoteWorkspace(
             val files = treeEntries(session)
             val suspects = (meta.baseHashes.keys + files.keys).filter { files[it]?.let(::fileSha256) != meta.baseHashes[it] }
             if (suspects.isEmpty()) return null
-            val gone = !io.exists(session.path)
+            val gone = isGone(session.path)
             fun opened() = archive ?: if (gone) null else openArchive(session.path).also { archive = it }
             val verdicts = suspects.associateWith { name ->
                 judgeLeftover(name, files[name], meta.stamps[name]) {

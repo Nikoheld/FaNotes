@@ -161,6 +161,42 @@ class FanoteWorkspaceTest {
         assertContentEquals(FanoteTestVault.pdfBytes, merged.read(ENTRY_DOCUMENT_PDF))
     }
 
+    /** A storage that says "not there" of a file its folder still lists, or one with an unfinished write. */
+    @Test
+    fun oneWrongNotThereLeavesNoCopyAndTheEditsLandInTheNote() {
+        var lies = 0
+        var unfinished = false
+        val f = fixture(wrapIo = { inner ->
+            object : VaultIo by inner {
+                override fun exists(path: String) = if (path == "Bio/Zelle.fanote" && lies > 0) { lies--; false } else inner.exists(path)
+                override fun hasUnfinishedWrite(path: String) = unfinished
+            }
+        })
+        fun copies() = f.io.walkFiles().map { it.path }.filter { "(Konflikt " in it }
+        val note = f.store.readNote("Bio/Zelle.fanote")
+        f.store.save(note, note.document, note.markdown + "\nNachtrag", guardDisk = true)
+        lies = 1
+        assertFailsWith<java.io.IOException> { f.workspace.pack("Bio/Zelle.fanote") }
+        assertEquals(emptyList(), copies())
+        assertIs<FanotePackResult.Written>(f.workspace.pack("Bio/Zelle.fanote"))
+        assertTrue(openFanote(bytes(f, "Bio/Zelle.fanote")).readText(ENTRY_NOTE_MD).contains("Nachtrag"))
+        assertEquals(emptyList(), copies())
+        // Gone, but a write of it is not finished: still no answer.
+        val again = f.store.readNote("Bio/Zelle.fanote")
+        f.store.save(again, again.document, again.markdown + "\nnoch einer", guardDisk = true)
+        f.io.delete("Bio/Zelle.fanote")
+        unfinished = true
+        assertFailsWith<java.io.IOException> { f.workspace.pack("Bio/Zelle.fanote") }
+        assertEquals(emptyList(), copies())
+        // Really gone: one copy, with everything.
+        unfinished = false
+        val copy = assertIs<FanotePackResult.Conflict>(f.workspace.pack("Bio/Zelle.fanote")).conflictPath
+        assertEquals(listOf(copy), copies())
+        assertTrue(openFanote(bytes(f, copy)).readText(ENTRY_NOTE_MD).contains("noch einer"))
+        f.workspace.packAll()
+        assertEquals(listOf(copy), copies())
+    }
+
     /** A conflict copy says so in itself, a new value each time; the note's own file never does. */
     @Test
     fun aConflictCopyCarriesWrittenBack() {

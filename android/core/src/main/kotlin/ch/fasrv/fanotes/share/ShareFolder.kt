@@ -187,7 +187,9 @@ fun ShareFolderMemory.converted(root: String, from: String, to: String, created:
  * What a folder link remembers after this device itself renamed, moved, deleted or converted notes below [root], so
  * that this is not taken for another folder. [moved]: path of the note before, to its path after or null when it left.
  * [identity]: what was at a path before (`folderIdentity`). An entry is taken along only when that is the note it
- * remembers: another one at its place says nothing about it. Not to be called while the link stands still.
+ * remembers: another one at its place says nothing about it. A rename in the folder takes the note's date alone, so
+ * that an archive the app wrote back is still that note; deleting it or moving it out empties the memory, and only the
+ * very archive that is remembered counts there. Not to be called while the link stands still.
  */
 fun ShareFolderMemory.follow(root: String, moved: Map<String, String?>, identity: (String) -> String? = { null }): ShareFolderMemory {
     val prefix = root.trim('/') + "/"
@@ -198,7 +200,11 @@ fun ShareFolderMemory.follow(root: String, moved: Map<String, String?>, identity
         val place = entry.substringBefore('.')
         val (from, to) = places[place] ?: return@mapNotNull entry
         val note = entry.substringAfter('.', "")
-        if (note.isNotEmpty() && identity(from)?.let(::shareShortHash) != note) return@mapNotNull entry
+        if (note.isNotEmpty()) {
+            val there = identity(from)
+            val renamed = to != null && there?.substringBefore('\n')?.let(::shareShortHash) == note
+            if (!renamed && there?.let(::shareShortHash) != note) return@mapNotNull entry
+        }
         to?.let { it + entry.substring(place.length) }
     }
     return if (next == held) this else copy(held = next)

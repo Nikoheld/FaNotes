@@ -777,9 +777,13 @@ class ShareService(
 
     /** A folder link's note is known by the identity of its archive once this device has converted it. */
     private fun keepInFolder(vault: String, io: ch.fasrv.fanotes.vault.VaultIo, legacy: String, archive: String) {
-        if (!remembersIn(vault, legacy)) return
+        // Only a loose note the link remembers changes anything ([converted]): nothing of the folder is read for another.
+        val shared = shares.value.filter {
+            below(it, vault, legacy) && !standsStill(it) && sharePlace(legacy.trim('/').removePrefix(it.rootPath.trim('/') + "/")) in it.folder.held &&
+                wasSharedFolder(io, it, legacy)
+        }.map { it.id }.toSet()
+        if (shared.isEmpty()) return
         val identity = runCatching { ch.fasrv.fanotes.vault.archiveFolderIdentity(io, archive) }.getOrNull() ?: return
-        val shared = shares.value.filter { below(it, vault, legacy) && !standsStill(it) && wasSharedFolder(io, it, legacy) }.map { it.id }.toSet()
         changeShares(durably = true) { list ->
             list.map { share -> if (share.id !in shared || standsStill(share)) share else share.copy(folder = share.folder.converted(share.rootPath, legacy, archive, identity)) }
         }

@@ -168,11 +168,17 @@ class ShareFolderRuleTest {
         created["b.fanote"] = "b"
         val known = remembered("a.fanote", "b.fanote", "c.md")
         // Other notes at the places of the shared ones: deleting or renaming them leaves the memory.
-        val other = mapOf("Bio/a.fanote" to "x", "Bio/b.fanote" to "b\nfedcba9876543210")
+        val other = mapOf("Bio/a.fanote" to "x", "Bio/b.fanote" to "y\nfedcba9876543210")
         assertEquals(known.held, known.follow("Bio", mapOf("Bio/a.fanote" to null, "Bio/b.fanote" to "Bio/z.fanote"), other::get).held)
+        // One the app wrote back is renamed like the note it is; deleting it or moving it out empties nothing.
+        val back = mapOf("Bio/b.fanote" to "b\nfedcba9876543210")
+        assertEquals(known.held, known.follow("Bio", mapOf("Bio/b.fanote" to null), back::get).held)
+        assertEquals(known.held, known.follow("Bio", mapOf("Bio/b.fanote" to "Anderswo/b.fanote"), back::get).held)
+        created["z.fanote"] = "b"
+        val renamed = known.follow("Bio", mapOf("Bio/b.fanote" to "Bio/z.fanote"), back::get)
+        assertEquals(remembered("a.fanote", "z.fanote", "c.md").held.toSet(), renamed.held.toSet())
         val own = mapOf("Bio/a.fanote" to "a", "Bio/b.fanote" to "b")
         val followed = known.follow("Bio", mapOf("Bio/a.fanote" to null, "Bio/b.fanote" to "Bio/z.fanote", "Bio/c.md" to null), own::get)
-        created["z.fanote"] = "b"
         assertEquals(remembered("z.fanote").held, followed.held)
     }
 
