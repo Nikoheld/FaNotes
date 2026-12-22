@@ -305,4 +305,19 @@ class DiagnosticsTest {
         assertNotNull(parseJson(text))
         assertTrue(text.contains("\"report\": {"))
     }
+
+    /** Note names have spaces, commas and apostrophes: no part of one leaves the device with a typed comment. */
+    @Test
+    fun aTypedCommentLosesNoteNamesWholeBeforeItIsCleanedAndCut() {
+        fun sent(comment: String) = buildDiagnosticsPayload(DiagnosticsConsent(), newInstallId(), app, logs = emptyList(), manual = true, comment = comment)!!.string("comment")!!
+        for (name in listOf("Brief an Anna Meier.md", "Anna, Meier und ich.fanote", "Anna's Tag mit Meier.fanote", "Anna Meier - Mai.pdf", "Foto Anna Meier.jpg", "Schule/Brief an Anna Meier.md", "[[Brief an Anna Meier]]")) {
+            val comment = sent("Das geht nicht:\n$name stürzt ab")
+            assertTrue("Anna" !in comment && "Meier" !in comment, "$name gave $comment")
+            assertTrue(comment.startsWith("Das geht nicht:") && comment.endsWith("stürzt ab"), comment)
+        }
+        // The cut to 1000 characters comes after the names are gone, so it never leaves the start of one behind.
+        val long = sent("wort ".repeat(197) + "\nBrief an Anna Meier.md")
+        assertTrue("Anna" !in long && "Brief" !in long, long.takeLast(60))
+    }
+
 }
