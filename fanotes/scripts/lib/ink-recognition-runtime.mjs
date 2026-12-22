@@ -9,14 +9,26 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const require = createRequire(import.meta.url)
 
+/** The shipped ink model in its native sidecar. Call `stop()` at the end. */
+export const startInkModel = (source) => {
+  const { createNativeOcrHost } = require(path.join(source, 'electron', 'native-ocr.cjs'))
+  const inkDir = path.join(source, 'public', 'ocr', 'fanotes-ink')
+  const descriptor = JSON.parse(fs.readFileSync(path.join(inkDir, 'manifest.json'), 'utf8')).models.desktop
+  const windows = process.platform === 'win32'
+  return createNativeOcrHost({
+    executable: path.join(source, 'native-ocr', `${process.platform}-${process.arch}`, windows ? 'fanotes-ocr.exe' : 'fanotes-ocr'),
+    runtime: path.join(source, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v3', process.platform, process.arch, windows ? 'onnxruntime.dll' : 'libonnxruntime.so.1'),
+    model: { path: path.join(inkDir, descriptor.file), size: descriptor.size, sha256: descriptor.sha256 },
+    modelHeight: 64, inputName: 'image', outputName: 'logits', minWidth: 16,
+  })
+}
+
 /**
  * `source` is the app folder whose modules, wasm and sidecar are used (another checkout for a before/after run). With
  * `cacheDir` the model's answers are kept on disk, for trying decoder and rerun rules without the model; times mean nothing then.
  */
 export const startInkRecognition = async ({ source, entry, cacheDir = null }) => {
-  const { createNativeOcrHost } = require(path.join(source, 'electron', 'native-ocr.cjs'))
   const publicRoot = path.join(source, 'public')
-  const inkDir = path.join(publicRoot, 'ocr', 'fanotes-ink')
   const workDir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ink-run-'))
   const bundle = path.join(workDir, 'harness.mjs')
   const esbuild = await import('esbuild')
@@ -31,14 +43,7 @@ export const startInkRecognition = async ({ source, entry, cacheDir = null }) =>
     if (!file || !fs.existsSync(file)) return new Response(null, { status: 404 })
     return new Response(fs.readFileSync(file), { status: 200, headers: { 'content-type': file.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream' } })
   }
-  const descriptor = JSON.parse(fs.readFileSync(path.join(inkDir, 'manifest.json'), 'utf8')).models.desktop
-  const windows = process.platform === 'win32'
-  const host = createNativeOcrHost({
-    executable: path.join(source, 'native-ocr', `${process.platform}-${process.arch}`, windows ? 'fanotes-ocr.exe' : 'fanotes-ocr'),
-    runtime: path.join(source, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v3', process.platform, process.arch, windows ? 'onnxruntime.dll' : 'libonnxruntime.so.1'),
-    model: { path: path.join(inkDir, descriptor.file), size: descriptor.size, sha256: descriptor.sha256 },
-    modelHeight: 64, inputName: 'image', outputName: 'logits', minWidth: 16,
-  })
+  const host = startInkModel(source)
   const stats = { runs: 0, columns: 0, inferenceMs: 0 }
   globalThis.document = { baseURI: pathToFileURL(publicRoot + path.sep).href, documentElement: { dataset: { fanotesOcrThreads: '4' } } }
   globalThis.window = globalThis

@@ -170,13 +170,15 @@ import { inspectMathInputSyntax } from '../lib/mathSolverInput'
 import {
   assessNeuralTextModeCandidate,
   hasDecisiveMathLayout,
+  readsAsProse,
 } from '../lib/recognitionModeSelection'
 import type { MathSolverAction, MathSolverResult } from '../lib/mathSolver'
 import { polishRecognizedText } from '../lib/recognitionPolish'
 import type { InkInclude, InkRecognitionResult } from '../lib/inkRecognition'
 import { ConversionTokenStrip } from './ConversionTokenStrip'
 import { createRecognitionGate, RecognitionCancelled } from '../lib/recognitionGate'
-import { correctInkToken, inkRecognitionTokens, isInkLabelId, isInkToken } from '../lib/inkTokens'
+import { correctInkToken, inkRecognitionTokens, inkTokensText, isInkLabelId, isInkToken } from '../lib/inkTokens'
+import { pickedCardTexts, placePickedCharacter } from '../lib/pickedCharacter'
 
 /** Recognition test mode: set `localStorage.fanotesInkDebug = '1'` to log per-line diagnostics. */
 const inkRecognitionDebugEnabled = () => {
@@ -2954,6 +2956,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const updateHistoryState = useCallback(() => {
     // Undo, redo, and clear stay on the keyboard. The bar no longer shows them.
   }, [])
+
+  // Ends a running conversion at once: the run counter changes, so the gates stop the work and nothing it still produces is
+  // shown. The ink of the page is never touched by a conversion.
+  const endRecognition = useCallback(() => {
+    recognitionRunRef.current += 1
+    setIsRecognizing(false)
+    setRecognitionProgress(null)
+  }, [])
+
+  /** Closes the card. A conversion that is still running ends with it: its result would open the card again. */
+  const closeConversion = useCallback(() => {
+    endRecognition()
+    setConversionOpen(false)
+  }, [endRecognition])
 
   const clearRecognitionScope = useCallback(() => {
     selectionStartRef.current = null
@@ -6505,7 +6521,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const runId = ++mathCorrectionRunRef.current
     const groups = groupMathInkLines(selectedStrokes, { width: sourceWidth, height: sourceHeight })
     setMathCorrectionSession({ rect, lines: [], status: 'recognizing' })
-    setConversionOpen(false)
+    closeConversion()
     setNotice(null)
     try {
       if (groups.length < 2) {
@@ -6565,7 +6581,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setMathCorrectionSession({ rect, lines: [], status: 'error', error: message })
       setNotice({ kind: 'error', text: message })
     }
-  }, [recognitionLanguage, sourceHeight, sourceWidth, verifyMathCorrectionLines])
+  }, [closeConversion, recognitionLanguage, sourceHeight, sourceWidth, verifyMathCorrectionLines])
 
   const openMathSolverAtPoint = useCallback(async (point: Pick<StrokePoint, 'x' | 'y'>) => {
     const selection = selectMathInkAtPoint(handwritingStrokes(strokesRef.current), point, {
@@ -6575,7 +6591,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!selection) return
     const runId = ++mathSolverRunRef.current
     clearRecognitionScope()
-    setConversionOpen(false)
+    closeConversion()
     setMathSolverInput('')
     setMathSolverVariable('')
     setMathSolverSelection({
@@ -6643,7 +6659,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         error: message,
       })
     }
-  }, [clearRecognitionScope, recognitionLanguage, sourceHeight, sourceWidth])
+  }, [clearRecognitionScope, closeConversion, recognitionLanguage, sourceHeight, sourceWidth])
 
   // ── Collapsible sections ──────────────────────────────────────────────────
   // A section is a title band (typed or handwritten) with a body below it. Collapsing lifts
@@ -7755,7 +7771,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         gestureToolRef.current = 'pen'
         activeStrokeRef.current = null
         clearRecognitionScope()
-        setConversionOpen(false)
+        closeConversion()
         return
       }
       commitPendingSolverTap()
@@ -7899,7 +7915,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // inputActive is a dependency: a board mounted inert (keyboard mode showing
   // saved ink) kept a handler that still saw inputActive=false after the pen
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
-  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
+  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // Only the buffered pen or mouse is held back: a finger (pan, palm) or another pointer keeps working.
@@ -10142,13 +10158,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         setRecognitionProgress({ done, total })
       }
       const qwenVisionPlanned = Boolean(settings.qwenVisionRecognition && settings.qwenVisionLicenseAccepted && window.fanotes.recognizeQwenVision)
-      // In text mode the line model's reading wins whenever it has text, so the glyph recognizer (the part whose cost grows
-      // faster than the page) only runs when the line model is missing or reads nothing.
-      const inkFirst = requestedMode === 'text' && !qwenVisionPlanned && typeof window.fanotes.recognizeInkLine === 'function'
+      // The line model reads first. In text mode its reading wins whenever it has text, in automatic mode when it is clearly
+      // prose, so the glyph recognizer (the part whose cost grows faster than the page) only runs for the rest.
+      const inkFirst = requestedMode !== 'math' && !qwenVisionPlanned && typeof window.fanotes.recognizeInkLine === 'function'
       let resolvedMode: RecognitionMode = requestedMode === 'math' ? 'math' : 'text'
       let recognized: RecognitionToken[] = []
       let value = ''
       let automaticDetection = null as AutomaticRecognitionResult | null
+      let proseDetection = null as Pick<AutomaticRecognitionResult, 'confidence' | 'reason' | 'textScore' | 'mathScore'> | null
       const runClassic = async () => {
         if (!await ensureClassic()) return false
         const { recognizeClassicPage } = await import('../lib/pageRecognition')
@@ -10242,13 +10259,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // Stored only together with the text on the card: a run that fails or is cancelled leaves both as they were.
       let read = shown
       if (requestedMode !== 'math' && !qwenVisionUsed) {
+        let ink: InkRecognitionResult | null = null
         try {
           const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([
             import('../lib/inkRecognition'),
             import('../lib/inkPersonalization'),
           ])
           await activateInkPersonalization(recognitionLanguage).catch(() => null)
-          const ink = await recognizeInk(
+          ink = await recognizeInk(
             engineStrokes,
             recognitionLanguage,
             sourceWidth,
@@ -10263,7 +10281,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
             },
           )
-          if (runId !== recognitionRunRef.current) return
+        } catch (error) {
+          if (error instanceof RecognitionCancelled) throw error
+          // The classic glyph result stays; the diagnostics panel shows why.
+          console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
+        }
+        if (runId !== recognitionRunRef.current) return
+        // Automatic mode and not clearly prose: the glyph recognizer reads too, and both readings are compared below.
+        if (inkFirst && requestedMode === 'auto' && !(ink && readsAsProse(ink.text, ink)) && !await runClassic()) return
+        if (ink) {
           logInkRecognitionDiagnostics(ink)
           const compact = ink.text.replace(/\s/gu, '')
           const inkModeAssessment = assessNeuralTextModeCandidate(
@@ -10279,29 +10305,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             resolvedMode = 'text'
             value = ink.text
             read = { result: ink, strokes: engineStrokes }
-            if (automaticDetection) {
+            if (requestedMode === 'auto') {
               const inkTextScore = 1.1 + ink.confidence / 45 + Math.min(1.4, letters * 0.08)
-              automaticDetection = {
-                ...automaticDetection,
-                mode: 'text',
-                tokens: recognized,
-                value,
+              proseDetection = {
                 confidence: ink.confidence,
                 reason: ink.personalized
                   ? 'lokale Stifterkennung mit persönlicher Anpassung'
                   : 'lokale Stifterkennung (Zeilenmodell mit Sprachmodell)',
-                textScore: Math.max(automaticDetection.textScore, inkTextScore),
+                textScore: Math.max(automaticDetection?.textScore ?? 0, inkTextScore),
+                mathScore: automaticDetection?.mathScore ?? 0,
               }
             }
           }
-        } catch (error) {
-          if (error instanceof RecognitionCancelled) throw error
-          // The classic glyph result stays; the diagnostics panel shows why.
-          console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
         }
       }
       // The line model gave nothing for a text conversion: the glyph recognizer reads the page after all.
-      if (inkFirst && !read && !await runClassic()) return
+      if (inkFirst && requestedMode === 'text' && !read && !await runClassic()) return
 
       if (
         resolvedMode === 'math'
@@ -10340,7 +10359,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!shown || !read || read === shown) { setNotice({ kind: 'error', text: 'Das Ausgelassene konnte nicht gelesen werden.' }); return }
         const { mergeReading } = await import('../lib/readingMerge')
         // A pen stroke meanwhile emptied the card: this reading belongs to the page before it.
-        if (runId !== recognitionRunRef.current || !correctionRef.current.trim()) return
+        if (runId !== recognitionRunRef.current) return
+        if (!correctionRef.current.trim()) { setNotice({ kind: 'info', text: 'Die Seite oder der Text hat sich geändert. Konvertiere noch einmal.' }); return }
         const merged = mergeReading(shown.result.text, read.result.text, correctionRef.current)
         if (merged === null) {
           setNotice({ kind: 'info', text: 'Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.' })
@@ -10349,11 +10369,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         value = merged
       }
       inkConversionRef.current = read
-      setAutomaticResult(automaticDetection ? {
-        confidence: automaticDetection.confidence,
-        reason: automaticDetection.reason,
-        textScore: automaticDetection.textScore,
-        mathScore: automaticDetection.mathScore,
+      const detection = proseDetection ?? automaticDetection
+      setAutomaticResult(detection ? {
+        confidence: detection.confidence,
+        reason: detection.reason,
+        textScore: detection.textScore,
+        mathScore: detection.mathScore,
       } : null)
       onSettingsChange?.({
         recognitionMode: requestedMode,
@@ -10386,14 +10407,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     recognizeLatestRef.current = recognize
   }, [recognize])
 
-  // Pressing Cancel ends the run at once: the run counter changes, so the gates stop the work and nothing it still
-  // produces is shown. The ink of the page is never touched by a conversion.
   const cancelRecognition = useCallback(() => {
-    recognitionRunRef.current += 1
-    setIsRecognizing(false)
-    setRecognitionProgress(null)
+    endRecognition()
     setNotice({ kind: 'info', text: 'Konvertierung abgebrochen.' })
-  }, [])
+  }, [endRecognition])
 
   // Closing the board (note switch, app close) ends a running conversion: its result belongs to this note only.
   useEffect(() => () => { recognitionRunRef.current += 1 }, [])
@@ -10755,7 +10772,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathSolverSelection()
     closeMathCorrectionSession()
     setMathCorrectorEnabled(false)
-    setConversionOpen(false)
+    closeConversion()
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
     setTapTool(null)
@@ -10766,7 +10783,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionMode(true)
     setSelectionPurpose('edit')
     setSelectionRect(null)
-  }, [closeMathCorrectionSession, closeMathSolverSelection, restoreUnmovedSelection])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, restoreUnmovedSelection])
 
   const aiAskOn = useSyncExternalStore(subscribeAiAskAvailable, aiAskAvailable, aiAskAvailable)
   /** "Mit AI beantworten": the selected strokes go to the AI provider as one picture. */
@@ -11218,18 +11235,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathSolverSelection()
     closeMathCorrectionSession()
     setMathCorrectorEnabled(false)
-    recognitionRunRef.current += 1
     recognitionStrokesRef.current = null
     setRecognitionScope('selection')
     setSelectionMode(true)
     setSelectionPurpose('conversion')
     setSelectionRect(null)
-    setConversionOpen(false)
+    closeConversion()
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
     requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [closeMathCorrectionSession, closeMathSolverSelection, settings.experimentalHandwritingToText])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, settings.experimentalHandwritingToText])
 
   const updateHiddenTranscript = useCallback(async () => {
     if (exportingCanvasRef.current) return
@@ -11477,22 +11493,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ? { recognitionMode: 'auto' }
       : { recognitionMode: nextMode, lastRecognitionMode: nextMode })
     const scopedStrokes = handwritingStrokes(recognitionStrokesRef.current ?? strokesRef.current)
-    if (scopedStrokes.length && resourcesRef.current?.model.length) {
-      void recognize(nextMode, scopedStrokes)
-    }
+    // The glyph model may not be loaded yet (the line model read the page alone): `recognize` loads it when it needs it.
+    if (scopedStrokes.length) void recognize(nextMode, scopedStrokes)
   }, [mode, onSettingsChange, recognize])
 
   const updateToken = useCallback((tokenId: string, labelId: string) => {
     const activeResources = resourcesRef.current
     const recognitionEngine = loadedRecognitionModule
+    const sentence = (list: RecognitionToken[]) => recognitionEngine?.recognizedSentence(list)
+      ?? list.filter((token) => !token.isLayout).map((token) => token.char).join('')
+    /** Changes the picked character in the text on the card; what the user typed or read too stays. */
+    const place = (before: string, after: string) => {
+      const text = placePickedCharacter(before, after, correctionRef.current)
+      if (text === null) setNotice({ kind: 'info', text: 'Diese Stelle ist in deinem Text nicht mehr eindeutig. Dein Text bleibt, wie er ist.' })
+      else setCorrection(text)
+      return text !== null
+    }
     if (isInkLabelId(labelId)) {
       // Ink readings learn on insert, from whole corrected lines, not from single glyphs.
-      setTokens((current) => {
-        const next = current.map((token) => token.id === tokenId ? correctInkToken(token, labelId) ?? token : token)
-        setCorrection(recognitionEngine?.recognizedSentence(next)
-          ?? next.filter((token) => !token.isLayout).map((token) => token.char).join(''))
-        return next
-      })
+      const next = tokens.map((token) => token.id === tokenId ? correctInkToken(token, labelId) ?? token : token)
+      if (place(inkTokensText(tokens), inkTokensText(next))) setTokens(next)
       return
     }
     const label = activeResources?.labels.find((entry) => entry.id === labelId) ?? BASE_CATALOG.find((entry) => entry.id === labelId)
@@ -11505,40 +11525,33 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       label.category === 'german'
     )
     const learningMode: RecognitionMode = correctedToText ? 'text' : activeMode
-    setTokens((current) => {
-      const next = current.map((token) => token.id === tokenId ? {
-        ...token,
-        labelId: label.id,
-        char: label.char,
-        name: label.name,
-        latex: label.latex,
-        confidence: token.alternatives.find((alternative) => alternative.labelId === label.id)?.confidence ?? token.confidence,
-        context: undefined,
-      } : token)
-      const visible = next.filter((token) => !token.isLayout)
-      const correctedToSingleTextLetter = (
-        mode === 'auto' &&
-        visible.length === 1 &&
-        (label.category === 'uppercase' || label.category === 'lowercase' || label.category === 'german')
-      )
-      const correctedMode = correctedToSingleTextLetter ? 'text' : activeMode
-      if (correctedToSingleTextLetter) {
-        setRecognizedMode('text')
-        setAutomaticResult((currentResult) => currentResult ? {
-          ...currentResult,
-          confidence: 100,
-          reason: 'bestätigte manuelle Korrektur',
-          textScore: Math.max(currentResult.textScore, currentResult.mathScore + 1),
-        } : currentResult)
-        onSettingsChange?.({ recognitionMode: 'auto', lastRecognitionMode: 'text' })
-      }
-      setCorrection(correctedMode === 'math'
-        ? recognitionEngine?.recognizedLatex(next, activeResources?.layoutExamples ?? [])
-          ?? next.filter((token) => !token.isLayout).map((token) => token.latex || token.char).join('')
-        : recognitionEngine?.recognizedSentence(next)
-          ?? next.filter((token) => !token.isLayout).map((token) => token.char).join(''))
-      return next
-    })
+    const next = tokens.map((token) => token.id === tokenId ? {
+      ...token,
+      labelId: label.id,
+      char: label.char,
+      name: label.name,
+      latex: label.latex,
+      confidence: token.alternatives.find((alternative) => alternative.labelId === label.id)?.confidence ?? token.confidence,
+      context: undefined,
+    } : token)
+    const correctedToSingleTextLetter = mode === 'auto' && correctedToText && next.filter((token) => !token.isLayout).length === 1
+    const latex = (list: RecognitionToken[]) => (
+      recognitionEngine?.recognizedLatex(list, activeResources?.layoutExamples ?? [])
+        ?? list.filter((token) => !token.isLayout).map((token) => token.latex || token.char).join('')
+    )
+    const card = pickedCardTexts(tokens, next, { math: activeMode === 'math', becomesText: correctedToSingleTextLetter }, { latex, sentence })
+    if (!place(card.before, card.after)) return
+    setTokens(next)
+    if (correctedToSingleTextLetter) {
+      setRecognizedMode('text')
+      setAutomaticResult((currentResult) => currentResult ? {
+        ...currentResult,
+        confidence: 100,
+        reason: 'bestätigte manuelle Korrektur',
+        textScore: Math.max(currentResult.textScore, currentResult.mathScore + 1),
+      } : currentResult)
+      onSettingsChange?.({ recognitionMode: 'auto', lastRecognitionMode: 'text' })
+    }
     if (activeResources) {
       void learnFromRecognitionCorrection(
         [sourceToken],
@@ -11662,8 +11675,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const loaded = await loadRecognitionResources(true)
       resourcesRef.current = loaded
       setResources(loaded)
-      setTokens([])
-      setCorrection('')
       onTrainingChanged?.(loaded.sampleCount)
       setNotice({ kind: 'success', text: 'Lokales Handschrift-Training wurde vollständig zurückgesetzt.' })
     } catch (error) {
@@ -11848,19 +11859,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       bumpRevision()
       setDirty(true)
     }
-    recognitionRunRef.current += 1
     recognitionStrokesRef.current = null
     setMathCorrectorEnabled(true)
     setSelectionPurpose('math-correction')
     setSelectionMode(true)
     setSelectionRect(null)
     setRecognitionScope('selection')
-    setConversionOpen(false)
+    closeConversion()
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
     requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [bumpRevision, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, mathSolverEnabled, setDirty])
+  }, [bumpRevision, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, mathSolverEnabled, setDirty])
 
   const toggleMathCorrector = useCallback(() => {
     if (!settings.experimentalHandwritingToText) {
@@ -11878,13 +11888,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (settings.experimentalHandwritingToText) return
-    setConversionOpen(false)
+    closeConversion()
     setMathSolverEnabled(false)
     setMathCorrectorEnabled(false)
     setSelectionMode((current) => current && selectionPurpose === 'edit' ? current : false)
     closeMathSolverSelection()
     closeMathCorrectionSession()
-  }, [closeMathCorrectionSession, closeMathSolverSelection, selectionPurpose, settings.experimentalHandwritingToText])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, selectionPurpose, settings.experimentalHandwritingToText])
 
   const updateMathCorrectionLine = useCallback((lineId: string, input: string) => {
     setMathCorrectionSession((current) => current ? {
@@ -11943,7 +11953,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     clearRecognitionScope()
     closeMathSolverSelection()
     closeMathCorrectionSession()
-    setConversionOpen(false)
+    closeConversion()
     setNotice(null)
   }
 
@@ -12531,7 +12541,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.clearTimeout(timer)
       if (idle && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle)
     }
-  }, [inline])
+  }, [closeConversion, inline])
 
   const graphPreview = useMemo(() => {
     try {
@@ -14226,13 +14236,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           <div className="lw-conversion-head">
             <span className="lw-spark"><Sparkles size={17} /></span>
             <div><strong>Intelligente Konvertierung</strong><small>{recognitionScope === 'selection' ? `${recognitionStrokesRef.current?.length ?? 0} Striche im ausgewählten Bereich` : 'Ganze Seite'} · vollständig lokal</small></div>
-            <button type="button" className="lw-draw-icon" aria-label="Konvertierung schließen" onClick={() => { setConversionOpen(false); clearRecognitionScope() }}><X size={17} /></button>
+            <button type="button" className="lw-draw-icon" aria-label="Konvertierung schließen" onClick={() => { closeConversion(); clearRecognitionScope() }}><X size={17} /></button>
           </div>
 
           <div className="lw-mode-switch">
-            <button type="button" className={mode === 'auto' ? 'is-active' : ''} onClick={() => changeRecognitionMode('auto')}><ScanSearch size={14} /> Automatisch</button>
-            <button type="button" className={mode === 'text' ? 'is-active' : ''} onClick={() => changeRecognitionMode('text')}>Text</button>
-            <button type="button" className={mode === 'math' ? 'is-active' : ''} onClick={() => changeRecognitionMode('math')}>Mathematik</button>
+            <button type="button" aria-pressed={mode === 'auto'} className={mode === 'auto' ? 'is-active' : ''} onClick={() => changeRecognitionMode('auto')}><ScanSearch size={14} /> Automatisch</button>
+            <button type="button" aria-pressed={mode === 'text'} className={mode === 'text' ? 'is-active' : ''} onClick={() => changeRecognitionMode('text')}>Text</button>
+            <button type="button" aria-pressed={mode === 'math'} className={mode === 'math' ? 'is-active' : ''} onClick={() => changeRecognitionMode('math')}>Mathematik</button>
           </div>
 
           {isRecognizing && <div className="lw-conversion-progress" role="status" data-testid="conversion-progress">
@@ -14293,41 +14303,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             </button>
           </div>}
 
-          <div className="lw-model-card">
-            <span className={resources?.model.length ? 'is-ready' : ''} />
-            <div className="lw-model-copy">
-              <strong>{resources?.sampleCount
-                ? `Standardmodell + ${resources.sampleCount} persönliche Beispiele`
-                : resources?.model.length
-                  ? 'Standardmodell aktiv'
-                  : knownTrainingSampleCount
-                    ? `${knownTrainingSampleCount} persönliche Beispiele · Modell bei Bedarf`
-                    : knownTrainingSampleCount === 0
-                      ? 'Erkennung bei Bedarf bereit'
-                      : 'Lokales Training wird geprüft …'}</strong>
-              <small>{resources?.sampleCount
-                ? `${resources.modelClassCount} erkennbare Klassen · ${resources.classCount} davon personalisiert${resources.model.estimatedAccuracy !== null ? ` · intern ${Math.round(resources.model.estimatedAccuracy)}%` : ''}`
-                : resources?.model.length
-                  ? `${resources.modelClassCount} Text- und Mathematikklassen · GlyphenWerk-Training ist optional`
-                  : 'Das rechenintensive Modell wird erst beim Konvertieren geladen.'}</small>
-            </div>
-            <div className="lw-model-actions">
-              <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isImporting || isResettingTraining}>
-                {isImporting ? <LoaderCircle className="lw-spin" size={14} /> : <FileInput size={14} />}
-                Import
-              </button>
-              <button
-                type="button"
-                className="is-danger"
-                onClick={() => void resetTraining()}
-                disabled={isImporting || isResettingTraining || !knownTrainingSampleCount}
-                title="Lokales Training vollständig zurücksetzen"
-              >
-                {isResettingTraining ? <LoaderCircle className="lw-spin" size={14} /> : <Trash2 size={14} />}
-                Löschen
-              </button>
-            </div>
-          </div>
+          {/* About the learned single characters only: never about the ink or the text above, so it stays folded. */}
+          <details className="lw-model-card">
+            <summary><span className={`lw-model-dot ${resources?.model.length ? 'is-ready' : ''}`} />{knownTrainingSampleCount ? `Gelernte Zeichen: ${knownTrainingSampleCount}` : 'Gelernte Zeichen'}</summary>
+            <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isImporting || isResettingTraining}>
+              {isImporting ? <LoaderCircle className="lw-spin" size={14} /> : <FileInput size={14} />} Zeichen aus ZIP importieren
+            </button>
+            <button type="button" onClick={() => void resetTraining()} disabled={isImporting || isResettingTraining || !knownTrainingSampleCount}>
+              {isResettingTraining ? <LoaderCircle className="lw-spin" size={14} /> : <Trash2 size={14} />} Alle gelernten Zeichen löschen …
+            </button>
+            <small>Deine Handschrift auf dem Blatt und der Text bleiben.</small>
+          </details>
         </aside>)}
       </div>
 
@@ -14484,7 +14470,7 @@ const drawingBoardStyles = `
 .lw-drawing-board.is-inline:not(.is-input-active) .lw-ink-section-toggle,.lw-drawing-board.is-inline:not(.is-input-active) .lw-ink-section-remove,.lw-drawing-board.is-inline:not(.is-input-active) .lw-ink-section-width,.lw-drawing-board.is-inline:not(.is-input-active) .lw-ink-section-move{opacity:.5;box-shadow:none}
 .lw-drawing-board{--draw-accent:var(--accent,#2a6f97);--draw-border:var(--border-strong,color-mix(in srgb,var(--text,#e9e9ef) 20%,transparent));display:flex;flex-direction:column;min-width:0;height:100%;overflow:hidden;color:var(--text,#e9e9ef);background:linear-gradient(145deg,color-mix(in srgb,var(--background-secondary) 96%,var(--draw-accent) 4%),var(--background));font:500 13px/1.4 var(--ui-font,Inter,system-ui,sans-serif)}
 .lw-drawing-board *{box-sizing:border-box}.lw-drawing-board button,.lw-drawing-board select,.lw-drawing-board textarea,.lw-drawing-board input{font:inherit}.lw-drawing-board button{color:inherit}.lw-draw-header{height:58px;flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid var(--draw-border);background:color-mix(in srgb,var(--background-secondary) 88%,transparent)}
-.lw-draw-title,.lw-draw-header-actions,.lw-draw-toolgroup,.lw-draw-footer,.lw-footer-actions,.lw-conversion-head,.lw-confidence-row,.lw-model-card{display:flex;align-items:center}.lw-draw-title{gap:10px;min-width:0}.lw-draw-title-icon,.lw-spark{display:grid;place-items:center;color:var(--on-accent,#11131a);background:var(--draw-accent);box-shadow:0 6px 20px color-mix(in srgb,var(--draw-accent) 28%,transparent)}.lw-draw-title-icon{width:32px;height:32px;border-radius:10px}.lw-draw-title>span:last-child{display:flex;min-width:0;flex-direction:column}.lw-draw-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.lw-draw-title small,.lw-conversion-head small,.lw-model-card small{font-size: 12px;color:var(--text-muted,#9292a0)}.lw-draw-header-actions{gap:7px}
+.lw-draw-title,.lw-draw-header-actions,.lw-draw-toolgroup,.lw-draw-footer,.lw-footer-actions,.lw-conversion-head,.lw-confidence-row{display:flex;align-items:center}.lw-draw-title{gap:10px;min-width:0}.lw-draw-title-icon,.lw-spark{display:grid;place-items:center;color:var(--on-accent,#11131a);background:var(--draw-accent);box-shadow:0 6px 20px color-mix(in srgb,var(--draw-accent) 28%,transparent)}.lw-draw-title-icon{width:32px;height:32px;border-radius:10px}.lw-draw-title>span:last-child{display:flex;min-width:0;flex-direction:column}.lw-draw-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.lw-draw-title small,.lw-conversion-head small,.lw-model-card small{font-size: 12px;color:var(--text-muted,#9292a0)}.lw-draw-header-actions{gap:7px}
 .lw-draw-toolbar{min-height:58px;flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--draw-border);overflow-x:auto;background:color-mix(in srgb,var(--background) 74%,transparent)}.lw-draw-toolgroup{gap:4px}.lw-segmented{padding:3px;border:1px solid var(--draw-border);border-radius:11px;background:color-mix(in srgb,var(--background-secondary) 82%,transparent)}.lw-segmented button,.lw-mode-switch button{display:flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:8px;background:transparent;color:var(--text-muted,#9999a7);cursor:pointer}.lw-segmented button{height:30px;padding:0 10px}.lw-segmented button.is-active,.lw-mode-switch button.is-active{color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 22%,var(--background-secondary));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--draw-accent) 36%,transparent)}
 .lw-colors{display:flex;align-items:center;gap:3px;padding:0 2px}.lw-colors>button,.lw-color-custom{position:relative;width:18px;height:18px;flex:none;border-radius:50%;border:2px solid transparent;background:var(--ink-color);cursor:pointer}.lw-colors>button.is-active{border-color:var(--text,#fff);box-shadow:0 0 0 2px color-mix(in srgb,var(--ink-color) 50%,transparent)}.lw-color-custom{display:block;overflow:hidden;border:0;background:conic-gradient(from 0deg in hsl longer hue,#ff2d2d 0deg,#ff2d2d 360deg);box-shadow:inset 0 0 0 1px rgba(15,18,28,.28)}.lw-color-custom input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.lw-color-custom span{position:absolute;inset:4px;border-radius:50%}
 .lw-draw-range{display:grid;grid-template-columns:auto minmax(64px,105px) 42px;align-items:center;gap:7px;color:var(--text-muted,#9999a7);white-space:nowrap}.lw-draw-range input{accent-color:var(--draw-accent);width:100%}.lw-draw-range output{text-align:right;font-size: 12px;font-variant-numeric:tabular-nums}.lw-paper-select{position:relative;display:flex;align-items:center}.lw-paper-select select{height:34px;appearance:none;padding:0 30px 0 10px;border:1px solid var(--draw-border);border-radius:9px;color:var(--text,#fff);background:var(--background-secondary);outline:none}.lw-paper-select svg{position:absolute;right:9px;pointer-events:none;color:var(--text-muted,#999)}.lw-view-controls{gap:2px;padding:2px;border:1px solid var(--draw-border);border-radius:10px;background:color-mix(in srgb,var(--background-secondary) 82%,transparent)}.lw-view-reset{min-width:64px;height:30px;padding:0 8px;font-size: 12px;font-variant-numeric:tabular-nums}.lw-history{margin-left:auto}.lw-selection-actions{position:absolute;left:0;top:calc(100% + 8px);display:flex;gap:2px;padding:3px;border:1px solid var(--draw-border);border-radius:10px;background:var(--panel-strong,var(--background-secondary));box-shadow:var(--shadow,0 4px 14px rgba(0,0,0,.25));pointer-events:auto;z-index:3}.lw-selection-actions button{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:7px;background:transparent;color:var(--text,#fff);cursor:pointer}.lw-selection-actions button:hover{background:color-mix(in srgb,var(--draw-accent) 18%,transparent)}.lw-selection-actions .lw-danger{color:#d74769}.lw-selection-swatch{width:16px;height:16px;border-radius:50%;border:1px solid var(--border-strong,#888)}.lw-drawing-board:focus{outline:none}.lw-drawing-board:focus-visible{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--draw-accent) 55%,transparent)}
@@ -14727,7 +14713,7 @@ const drawingBoardStyles = `
 .lw-conversion-panel{display:flex;min-width:0;min-height:0;flex-direction:column;gap:12px;overflow:auto;padding:14px;border:1px solid color-mix(in srgb,var(--draw-accent) 22%,var(--draw-border));border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--background-secondary) 94%,var(--draw-accent) 6%),var(--background-secondary));box-shadow:0 20px 55px rgba(0,0,0,.18)}.lw-conversion-head{gap:9px}.lw-conversion-head>div:nth-child(2){display:flex;min-width:0;flex:1;flex-direction:column}.lw-spark{width:30px;height:30px;flex:0 0 auto;border-radius:9px}.lw-mode-switch{display:grid;grid-template-columns:1.25fr .8fr 1fr;padding:3px;border-radius:10px;background:color-mix(in srgb,var(--background) 65%,transparent)}.lw-mode-switch button{height:31px;padding:0 6px;font-size: 12px}.lw-auto-detection{display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px dashed color-mix(in srgb,var(--draw-accent) 32%,var(--draw-border));border-radius:10px;color:var(--text-muted,#999);background:color-mix(in srgb,var(--draw-accent) 6%,transparent)}.lw-auto-detection.has-result{border-style:solid;color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 11%,transparent)}.lw-auto-detection>svg{flex:0 0 auto;color:var(--draw-accent)}.lw-auto-detection span,.lw-auto-detection strong,.lw-auto-detection small{display:block}.lw-auto-detection strong{font-size: 12px}.lw-auto-detection small{margin-top:2px;color:var(--text-muted,#999);font-size: 12px;line-height:1.35}.lw-confidence-row{gap:8px;font-size: 12px;color:var(--text-muted,#999)}.lw-confidence-row>div{height:5px;flex:1;overflow:hidden;border-radius:9px;background:color-mix(in srgb,var(--text,#fff) 8%,transparent)}.lw-confidence-row i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#ffb453,#60d7a9);transition:width .3s ease}.lw-confidence-row strong{width:34px;text-align:right;color:var(--text,#fff);font-variant-numeric:tabular-nums}
 .lw-token-strip{display:flex;gap:7px;padding:2px 1px 8px;overflow-x:auto}.lw-token{position:relative;display:grid;min-width:47px;place-items:center;padding:7px 5px 5px;border:1px solid var(--draw-border);border-radius:10px;background:color-mix(in srgb,var(--background) 62%,transparent)}.lw-token.is-context{border-color:color-mix(in srgb,var(--draw-accent) 58%,var(--draw-border));background:color-mix(in srgb,var(--draw-accent) 10%,var(--background))}.lw-token-value{font:600 19px/1.2 var(--editor-font,serif)}.lw-token-score{font-size: 12px;color:var(--success,#3a8f6d)}.lw-token-score.is-low{color:var(--warning,#9b6414)}.lw-token-context{margin-top:2px;color:var(--accent-readable,var(--draw-accent));font-size: 12px;font-weight:800;letter-spacing:.05em;text-transform:uppercase}.lw-token-alternatives{position:absolute;z-index:3;top:calc(100% + 4px);left:50%;display:none;gap:3px;padding:4px;transform:translateX(-50%);border:1px solid var(--draw-border);border-radius:8px;background:var(--background-secondary);box-shadow:0 8px 20px rgba(0,0,0,.28)}.lw-token:hover .lw-token-alternatives,.lw-token:focus-within .lw-token-alternatives{display:flex}.lw-token-alternatives button{width:27px;height:27px;border:0;border-radius:6px;background:transparent;cursor:pointer}.lw-token-alternatives button:hover,.lw-token-alternatives button.is-active{background:color-mix(in srgb,var(--draw-accent) 24%,transparent)}
 .lw-correction-field{display:flex;flex-direction:column;gap:6px;color:var(--text-muted,#aaa);font-size: 12px}.lw-correction-field textarea{width:100%;resize:vertical;min-height:53px;padding:9px 10px;border:1px solid var(--draw-border);border-radius:10px;outline:none;color:var(--text,#fff);background:color-mix(in srgb,var(--background) 72%,transparent);font:500 13px/1.45 var(--editor-font,ui-monospace,monospace)}.lw-correction-field textarea:focus{border-color:color-mix(in srgb,var(--draw-accent) 65%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--draw-accent) 12%,transparent)}.lw-beautiful-preview{position:relative;display:grid;min-height:100px;place-items:center;overflow:auto;padding:27px 16px 14px;border:1px solid rgba(74,82,110,.12);border-radius:13px;color:#20222c;background:radial-gradient(circle at 20% 10%,rgba(118,84,214,.08),transparent 38%),linear-gradient(145deg,#fff,#f5f6fb);box-shadow:inset 0 1px rgba(255,255,255,.9),0 8px 25px rgba(0,0,0,.12)}.lw-preview-label{position:absolute;top:8px;left:10px;padding:2px 6px;border-radius:5px;color:#737788;background:rgba(100,105,130,.08);font:700 12px/1.4 var(--ui-font,system-ui);letter-spacing:.08em;text-transform:uppercase}.lw-beautiful-preview p{width:100%;margin:0;white-space:pre-wrap;font:500 16px/1.65 var(--editor-font,Georgia,serif)}.lw-math-render{max-width:100%;font-size:18px}.lw-math-render .katex-display{margin:.3em 0}.lw-preview-empty{color:#767988;font-style:italic}.lw-primary-action,.lw-convert-action{display:flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:0 14px;border-radius:10px;color:var(--on-accent,#11131a);background:var(--draw-accent);box-shadow:0 8px 22px color-mix(in srgb,var(--draw-accent) 24%,transparent)}.lw-primary-action:hover:not(:disabled),.lw-convert-action:hover:not(:disabled){transform:translateY(-1px);filter:brightness(1.07)}
-.lw-empty-conversion{display:flex;flex:1;min-height:230px;align-items:center;justify-content:center;flex-direction:column;text-align:center;color:var(--text-muted,#999)}.lw-empty-conversion>svg{margin-bottom:10px;color:var(--accent-readable,var(--draw-accent))}.lw-empty-conversion strong{color:var(--text,#fff)}.lw-empty-conversion p{max-width:290px;margin:7px 0 15px;font-size:12px;line-height:1.6}.lw-model-card{gap:9px;margin-top:auto;padding:9px;border:1px solid var(--draw-border);border-radius:11px;background:color-mix(in srgb,var(--background) 42%,transparent)}.lw-model-card>span{width:7px;height:7px;flex:0 0 auto;border-radius:50%;background:var(--warning,#b36b2d)}.lw-model-card>span.is-ready{background:var(--success,#3a8f6d);box-shadow:0 0 7px color-mix(in srgb,var(--success,#3a8f6d) 65%,transparent)}.lw-model-copy{display:flex;min-width:0;flex:1;flex-direction:column}.lw-model-card strong{font-size: 12px}.lw-model-card small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size: 12px}.lw-model-actions{display:flex;align-items:center;gap:4px}.lw-model-card button{display:flex;align-items:center;gap:4px;padding:5px 7px;border:0;border-radius:7px;background:color-mix(in srgb,var(--text,#fff) 7%,transparent)}.lw-model-card button.is-danger{color:var(--danger,#d94b63);background:color-mix(in srgb,var(--danger,#d94b63) 9%,transparent)}
+.lw-empty-conversion{display:flex;flex:1;min-height:230px;align-items:center;justify-content:center;flex-direction:column;text-align:center;color:var(--text-muted,#999)}.lw-empty-conversion>svg{margin-bottom:10px;color:var(--accent-readable,var(--draw-accent))}.lw-empty-conversion strong{color:var(--text,#fff)}.lw-empty-conversion p{max-width:290px;margin:7px 0 15px;font-size:12px;line-height:1.6}
 .lw-draw-notice{display:flex;align-items:center;gap:7px;margin:0 14px 10px;padding:8px 10px;border:1px solid var(--draw-border);border-radius:9px;background:var(--background-secondary);font-size: 12px}.lw-draw-notice.is-success{color:var(--success,#3a8f6d);border-color:color-mix(in srgb,var(--success,#3a8f6d) 28%,transparent)}.lw-draw-notice.is-error{color:var(--danger,#d94b63);border-color:color-mix(in srgb,var(--danger,#d94b63) 28%,transparent)}.lw-draw-notice.is-info{color:var(--accent-readable,var(--draw-accent));border-color:color-mix(in srgb,var(--draw-accent) 32%,transparent)}.lw-draw-notice span{flex:1}.lw-draw-notice button{display:grid;place-items:center;border:0;background:transparent;color:inherit;cursor:pointer}.lw-draw-footer{min-height:55px;flex:0 0 auto;justify-content:space-between;gap:10px;padding:9px 14px;border-top:1px solid var(--draw-border);background:color-mix(in srgb,var(--background-secondary) 92%,transparent)}.lw-footer-actions{gap:8px}.lw-convert-action{min-height:34px}.lw-spin{animation:lw-spin .8s linear infinite}.sr-only{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}@keyframes lw-spin{to{transform:rotate(360deg)}}
 
 .lw-drawing-board.is-inline{position:absolute;z-index:4;inset:calc(-1 * var(--paper-scroll-room, 0px));height:auto;min-height:100%;overflow:visible;background:transparent;pointer-events:none} /* extra paper around the write page */
