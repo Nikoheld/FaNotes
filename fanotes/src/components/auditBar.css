@@ -1,0 +1,28 @@
+/* The bar takes its own line at the top; the app below gets the rest of the window. */
+:root { --audit-bar: 0px; }
+.has-audit-bar { --audit-bar: 32px; }
+#audit-bar-root { position: relative; z-index: 2147483000; height: var(--audit-bar); }
+.has-audit-bar #root { height: calc(100% - var(--audit-bar)); }
+/* As wide as the window, also where the app is wider than that and scrolls sideways. */
+.audit-bar { position: fixed; inset: 0 0 auto; box-sizing: border-box; height: var(--audit-bar); display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; overflow: hidden; border-bottom: 1px solid var(--border-strong); color: var(--text); background: color-mix(in srgb, var(--warning) 22%, var(--panel-strong)); font-family: var(--ui-font); font-size: 12.5px; }
+.audit-bar svg { flex: none; }
+.audit-bar-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; font-variant-numeric: tabular-nums; }
+.audit-bar button { flex: none; height: 24px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--panel-strong); font: inherit; font-weight: 600; cursor: pointer; }
+.audit-bar button:hover { background: var(--panel); }
+.audit-bar button:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
+@media (pointer: coarse) { .has-audit-bar { --audit-bar: 44px; } .audit-bar button { height: 36px; padding: 0 16px; } }
+
+/* What fills the window by itself begins below the bar. access.test.cjs finds every such rule of the app and asks for it here. */
+.has-audit-bar :is(.modal-backdrop, .cal-editor-backdrop, .settings-reset-dialog-backdrop, .wn-backdrop, .wm-root, .wm-quick-backdrop) { top: var(--audit-bar); }
+/* What is as high as the window is as high as what is left of it. */
+.has-audit-bar :is(.settings-modal, .lm-studio-panel) { max-height: calc(100dvh - var(--audit-bar)); }
+.has-audit-bar :is(.confirm-dialog, .worksheet-import-dialog) { max-height: calc(100dvh - 48px - var(--audit-bar)); }
+.has-audit-bar .dialog-frame { max-height: min(calc(100dvh - 48px - var(--audit-bar)), 760px); }
+.has-audit-bar .dialog-frame--xl { height: min(820px, calc(100dvh - 48px - var(--audit-bar))); max-height: none; }
+.has-audit-bar .tth-dialog { max-height: min(780px, calc(100dvh - 48px - var(--audit-bar))); }
+.has-audit-bar .wn-card { max-height: calc(100dvh - 32px - var(--audit-bar)); }
+.has-audit-bar .subject-book-popout-root { min-height: 0; }
+/* Panels and menus with a fixed place at the top move down with the app. */
+.has-audit-bar :is(.study-panel, .study-compare) { top: calc(96px + var(--audit-bar)); max-height: calc(100vh - 130px - var(--audit-bar)); }
+.has-audit-bar :is(.office-notice, .lw-layers-panel, .lw-figure-library.is-viewport-chrome, .lw-drafting-panel.is-viewport-chrome, .lw-conversion-panel.is-viewport-chrome, .lw-draw-notice.is-viewport-chrome, .lw-art-studio.is-viewport-chrome, .lw-drawing-board.is-inline :is(.lw-conversion-panel, .lw-draw-notice, .lw-art-studio)) { translate: 0 var(--audit-bar); }
+.has-audit-bar .editor-toolbar.is-vertical :is(.paper-picker__menu, .note-tags-popover, .editor-more-menu, .note-backup-menu) { margin-top: calc(8px + var(--audit-bar)); max-height: calc(100dvh - 16px - var(--audit-bar)); }

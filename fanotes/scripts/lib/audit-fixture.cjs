@@ -142,6 +142,15 @@ function writeJournal({ profile }, note = 'Mathe/Analysis.md') {
   })
 }
 
+/** Leaves what a tool wants to keep where the door would put it. Returns its id. */
+async function keep(area, name = 'snapshot_save', args = {}) {
+  const { createReader } = require('../../electron/audit/reader.cjs')
+  const { saveKept } = require('../../electron/audit/kept.cjs')
+  let id = null
+  const answer = await createReader({ userData: area.profile }).run(name, args, { onFile: (file) => { id = saveKept(area.profile, file) } })
+  return { id, answer }
+}
+
 /** One of everything, sound and damaged, with every secret planted. */
 async function buildAll(context) {
   const area = space(context)
@@ -153,7 +162,7 @@ async function buildAll(context) {
   put(`Mathe/${ORDER}.md`, 'Text\n')
   put(`Mathe/Blatt ${s.fileName}.md`, 'Text\n')
   put(`${s.folderName}/Notiz.md`, 'Text\n')
-  put(`Mathe/Algebra (Konflikt ${s.deviceName} 2026-12-01 10-00).fanote`, await archive({ text: '# Algebra alt\n' }))
+  put(`Mathe/Algebra (Konflikt ${s.deviceName} 2026-12-01 10-00).fanote`, await archive({ text: '# Algebra alt\n', preview: 'current' }))
   put('Bio/Skript.fanote', await archive({ kind: 'pdf', title: ORDER, side: { ink: inkDoc('side') }, ink: { textFields: [{ id: 'b1', x: 1, y: 1, width: 10, height: 10, text: `Passwort: ${s.boxPassword} ${HOSTILE}`, updatedAt: 1 }] } }))
   put(`.fanotes/page-text/${sha('Bio/Skript.pdf').slice(0, 32)}.json`, JSON.stringify({ format: 'fanotes-page-text-v1', path: 'Bio/Skript.pdf', pages: [{ page: 1, status: 'ok', text: `${HOSTILE} ${s.pageToken}` }] }))
   put('Roman.story/story.json', '{"title":"Roman"}')
@@ -206,7 +215,13 @@ async function buildAll(context) {
     state.files['Gone/Weg.md'] = { id: 'remote-gone01', revision: 2, sha256: sha('g'), size: 3, mtimeMs: 1 }
     state.signedOutFrom = undefined
   })
+  // How it was a moment before: one note more, one less, one other.
+  const early = { gone: put(`Alt/${ORDER}.md`, 'weg\n'), text: fs.readFileSync(path.join(vault, 'Mathe/Befehl.md')) }
+  put('Mathe/Befehl.md', 'vorher\n')
+  await keep(area, 'snapshot_save', { names: true })
+  fs.rmSync(path.dirname(early.gone), { recursive: true })
+  put('Mathe/Befehl.md', early.text)
   return area
 }
 
-module.exports = { DAY, HOSTILE, MIN, ORDER, RUNS, SECRETS, archive, buildAll, core, famdText, fixtures, inkDoc, pdfBytes, sha, space, syncState, utf8, withManifest, writeJournal }
+module.exports = { DAY, HOSTILE, MIN, ORDER, RUNS, SECRETS, archive, buildAll, core, famdText, fixtures, inkDoc, keep, pdfBytes, sha, space, syncState, utf8, withManifest, writeJournal }

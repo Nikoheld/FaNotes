@@ -140,16 +140,6 @@ fun restoredVaultPath(original: String, folder: Boolean, occupied: (String) -> B
     throw IllegalArgumentException("Es konnte kein eindeutiger Name erzeugt werden.")
 }
 
-/** A file under the trashed entry follows the restored name. An ink asset keeps its path. */
-fun remapRestoredFile(originalRoot: String, restoredRoot: String, file: String): String {
-    val originalStem = restoredStem(originalRoot)
-    val restored = restoredStem(restoredRoot)
-    if (file == originalStem || file.startsWith("$originalStem/") || file.startsWith("$originalStem.")) {
-        return restored + file.removePrefix(originalStem)
-    }
-    return file
-}
-
 private fun restoredStem(path: String): String {
     val name = path.substringAfterLast('/')
     val extension = listOf(".markdown", ".famd", ".pdf", ".md").firstOrNull { name.endsWith(it, ignoreCase = true) }
@@ -220,15 +210,165 @@ fun trashVaultFile(io: VaultIo, path: String, id: String, now: String): TrashIte
     val bundle = trashBundle(id)
     if (io.exists(bundle)) throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
     val parent = normalized.substringBeforeLast('/', "")
+    val item = TrashItem(id, normalized, false, now, titleOf(normalized))
+    io.mkdir(bundle)
+    try {
+        writeTrashMeta(io, item, TrashProof(files = setOf(normalized)))
+    } catch (failure: Throwable) {
+        runCatching { io.delete(bundle) }
+        throw failure
+    }
     io.mkdir(if (parent.isEmpty()) bundle else "$bundle/$parent")
     io.move(normalized, "$bundle/$normalized")
-    val item = TrashItem(id, normalized, false, now, titleOf(normalized))
-    writeTrashIndex(io, readTrashIndex(io) + item)
+    addToTrashIndex(io, item)
     return item
 }
 
-/** Newest first. */
-fun listTrashItems(io: VaultIo): List<TrashItem> = readTrashIndex(io).asReversed()
+/** Written into a bundle before anything moves in, so a bundle can always be listed again, whatever happened to the index. */
+const val TRASH_META = ".trash-item.json"
+
+fun writeTrashMeta(io: VaultIo, item: TrashItem, proof: TrashProof = TrashProof()) {
+    val obj = JsonValue.Obj().apply {
+        if (proof.ink.isNotEmpty()) put("ink", JsonValue.Arr(proof.ink.map { jsonString(it) as JsonValue }.toMutableList()))
+        proof.files?.let { files -> put("files", JsonValue.Arr(files.map { jsonString(it) as JsonValue }.toMutableList())) }
+        if (proof.side.isNotEmpty()) put("side", JsonValue.Obj().also { side -> proof.side.forEach { (file, hash) -> side.put(file, jsonString(hash)) } })
+        put("id", jsonString(item.id))
+        put("path", jsonString(item.path))
+        put("folder", jsonBool(item.folder))
+        put("deletedAt", jsonString(item.deletedAt))
+        put("name", jsonString(item.name))
+    }
+    io.write("${trashBundle(item.id)}/$TRASH_META", obj.stringify().encodeToByteArray())
+}
+
+/**
+ * What was true of the entry when it was trashed: its ink ids, the bytes of its side pages (vault path to hash), and the
+ * vault paths of all its files (null: not known), by which a restore can tell that it has seen every one.
+ */
+data class TrashProof(val ink: Set<String> = emptySet(), val side: Map<String, String> = emptyMap(), val files: Set<String>? = null)
+
+internal fun readTrashProof(io: VaultIo, id: String): TrashProof {
+    val raw = runCatching { io.read("${trashBundle(id)}/$TRASH_META")?.decodeToString() }.getOrNull() ?: return TrashProof()
+    val obj = runCatching { parseJson(raw) as? JsonValue.Obj }.getOrNull() ?: return TrashProof()
+    val ink = obj.array("ink")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value }.toSet()
+    val side = obj.obj("side")?.fields.orEmpty().mapNotNull { (file, hash) -> (hash as? JsonValue.Str)?.let { file to it.value } }.toMap()
+    val files = obj.array("files")?.items?.mapNotNull { (it as? JsonValue.Str)?.value }?.toSet()
+    return TrashProof(ink, side, files)
+}
+
+/** True when the bundle holds anything but its record: a file or a (also empty) folder. Unknown counts as holding. */
+internal fun bundleHolds(io: VaultIo, bundle: String): Boolean =
+    runCatching { io.list(bundle).any { !isTrashRecord(it.path.substringAfterLast('/')) } }.getOrDefault(true)
+
+/** Written into a bundle when every file of the entry is known to be back, right before the bundle is deleted. */
+const val TRASH_RESTORED = ".trash-restore-done.json"
+
+private fun isTrashRecord(name: String) = name == TRASH_META || isRestoreRecord(name)
+
+/** Deletes folders of the bundle that hold nothing, except those in [keep] (a moved, perhaps empty, folder). */
+internal fun pruneEmptyBundleFolders(io: VaultIo, dir: String, keep: Set<String>) {
+    for (child in runCatching { io.list(dir) }.getOrDefault(emptyList())) {
+        if (!child.directory || child.path in keep) continue
+        pruneEmptyBundleFolders(io, child.path, keep)
+        if (runCatching { io.list(child.path).isEmpty() }.getOrDefault(false)) runCatching { io.delete(child.path) }
+    }
+}
+
+private fun readTrashMeta(io: VaultIo, id: String): TrashItem? {
+    val raw = runCatching { io.read("${trashBundle(id)}/$TRASH_META")?.decodeToString() }.getOrNull() ?: return null
+    val obj = runCatching { parseJson(raw) as? JsonValue.Obj }.getOrNull() ?: return null
+    val path = obj.string("path")?.replace('\\', '/')?.trim('/') ?: return null
+    if (obj.string("id") != id || path.isEmpty()) return null
+    return TrashItem(id, path, obj.bool("folder") == true, obj.string("deletedAt").orEmpty(), obj.string("name").orEmpty().ifBlank { titleOf(path) })
+}
+
+/**
+ * The index, plus every bundle that holds files but has no index entry: a trash that was killed (or whose index write
+ * failed) between the moves and the index. Such a note is listed again, so it can be restored, and put into the index.
+ */
+fun readTrashItems(io: VaultIo): List<TrashItem> {
+    val indexed = readTrashIndex(io)
+    val known = indexed.map { it.id }.toSet()
+    val bundles = runCatching { io.list(TRASH_ROOT) }.getOrDefault(emptyList())
+        .filter { it.directory }
+        .map { it.path.substringAfterLast('/') }
+        // `sync` is not a bundle: the sync keeps replaced files there.
+        .filter { it !in known && it != "sync" && TRASH_ID.matches(it) }
+    if (bundles.isEmpty()) return indexed
+    val found = bundles.mapNotNull { id ->
+        if (!bundleHolds(io, trashBundle(id))) return@mapNotNull null
+        readTrashMeta(io, id) ?: unrecordedTrashItem(io, id)
+    }
+    if (found.isEmpty()) return indexed
+    val all = indexed + found
+    runCatching { writeTrashIndex(io, all) }
+    return all
+}
+
+/**
+ * A bundle of an earlier version has no record. The paths inside it are the original ones: one note's files make that
+ * note, anything more the folder they share.
+ */
+private fun unrecordedTrashItem(io: VaultIo, id: String): TrashItem? {
+    val bundle = trashBundle(id)
+    val files = runCatching { filesUnder(io, bundle) }.getOrNull().orEmpty()
+        .map { it.removePrefix("$bundle/") }.filter { !it.startsWith(".") && !isTrashRecord(it) }.sorted()
+    if (files.isEmpty()) return null
+    val stems = files.map { it.substringBeforeLast('.') }.distinct()
+    if (stems.size == 1) {
+        val main = files.firstOrNull { extensionOf(it) == ".md" } ?: files.firstOrNull { extensionOf(it) == ".pdf" } ?: files.first()
+        return TrashItem(id, main, false, "", titleOf(main))
+    }
+    val folder = files.map { it.substringBeforeLast('/', "").split('/') }
+        .reduce { left, right -> left.zip(right).takeWhile { (a, b) -> a == b }.map { it.first } }.joinToString("/")
+    return if (folder.isEmpty()) null else TrashItem(id, folder, true, "", titleOf(folder))
+}
+
+private fun filesUnder(io: VaultIo, directory: String): List<String> =
+    io.list(directory).flatMap { if (it.directory) filesUnder(io, it.path) else listOf(it.path) }
+
+/** Whether there is a file beside the records; stops at the first one. */
+private fun holdsFile(io: VaultIo, entries: List<VaultEntry>): Boolean =
+    entries.any { !it.directory && !isTrashRecord(it.path.substringAfterLast('/')) } ||
+        entries.any { it.directory && holdsFile(io, io.list(it)) }
+
+/**
+ * True when the entry shows nothing to put back: the trash lists fine and its bundle is not there, or shows no file
+ * beside its records. A folder entry that never was restored from may be just an empty folder. That is enough to hide
+ * it, never to delete it: Android's storage can answer for a folder it cannot read as for an empty one.
+ */
+private fun looksEmpty(io: VaultIo, trash: List<VaultEntry>, item: TrashItem): Boolean = runCatching {
+    val dir = trash.firstOrNull { it.path.substringAfterLast('/') == item.id } ?: return true
+    if (!dir.directory) return false
+    val inside = io.list(dir)
+    if (inside.all { isTrashRecord(it.path.substringAfterLast('/')) }) return true
+    if (holdsFile(io, inside)) return false
+    !item.folder || inside.any { isRestoreRecord(it.path.substringAfterLast('/')) }
+}.getOrDefault(false)
+
+/** Adds one entry to the index; an entry of the same id (a recovered bundle) is replaced, not doubled. */
+fun addToTrashIndex(io: VaultIo, item: TrashItem) {
+    writeTrashIndex(io, readTrashIndex(io).filter { it.id != item.id } + item)
+}
+
+/**
+ * Newest first. An entry that shows nothing is not listed, but its bundle and its place in the index stay, so it is back
+ * as soon as it can be read. Only after a restore that put everything back ([TRASH_RESTORED]) is the rest deleted here.
+ */
+fun listTrashItems(io: VaultIo): List<TrashItem> {
+    val all = readTrashItems(io)
+    // The listing must show the index we know is there, or it proves nothing about the bundles.
+    val trash = runCatching { io.list(TRASH_ROOT) }.getOrNull()
+        ?.takeIf { entries -> entries.any { it.path.substringAfterLast('/') == TRASH_INDEX.substringAfterLast('/') } }
+        ?: return all.asReversed()
+    val (empty, kept) = all.partition { looksEmpty(io, trash, it) }
+    val gone = empty.filter { runCatching { io.exists("${trashBundle(it.id)}/$TRASH_RESTORED") }.getOrDefault(false) }
+    if (gone.isNotEmpty()) runCatching {
+        for (item in gone) io.delete(trashBundle(item.id))
+        writeTrashIndex(io, readTrashIndex(io).filter { entry -> gone.none { it.id == entry.id } })
+    }
+    return kept.asReversed()
+}
 
 /**
  * The configured date, optionally plus `HH:mm`.

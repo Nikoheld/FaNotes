@@ -19,7 +19,9 @@ const zlib = require('node:zlib')
 const { randomBytes } = require('node:crypto')
 const { promisify } = require('node:util')
 const { safeErrorMessage } = require('../diagnostics.cjs')
+const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('../fs-retry.cjs')
 const { createMetrics } = require('./metrics.cjs')
+const { forgetPast, longPast } = require('./past.cjs')
 const { auditFolder, createPseudonyms, loadKey, removeKey } = require('./pseudonyms.cjs')
 const { createRedactor } = require('./redact.cjs')
 
@@ -32,6 +34,9 @@ const EVENT = /^[a-z][a-z0-9-]{0,39}(?:\.[a-z0-9-]{1,40})?$/u
 const CODE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/u
 const DETAIL = /^[a-zA-Z][a-zA-Z0-9]{0,31}$/u
 const DAY_MS = 86_400_000
+/** Of this many lines the journal remembers level and area, once somebody waits for news (`news`). */
+const MARKS = 128
+const ORDER = ['error', 'warn', 'info', 'debug']
 const LIMITS = Object.freeze({
   fileBytes: 2 * 1024 * 1024,
   totalBytes: 16 * 1024 * 1024,
@@ -94,9 +99,12 @@ function writeChoice(userData, on) {
   }
 }
 
+/** What a late write brought back after "Löschen" must not stay: tried for some minutes more. */
+const LATE_DELAYS_MS = Object.freeze([...DEFAULT_DELAYS_MS, 5000, 15_000, 60_000, 180_000])
+
 /**
  * options: userData() -> profile folder, secrets() -> strings held in memory that must never appear, appRoots,
- * version, and for tests: now, mono, setTimer, clearTimer, limits, io (appendFile, appendFileSync, statfs).
+ * version, and for tests: now, mono, setTimer, clearTimer, limits, io (appendFile, appendFileSync, statfs, unlink), platform.
  */
 function createJournal(options) {
   const limits = { ...LIMITS, ...options.limits }
@@ -104,7 +112,9 @@ function createJournal(options) {
   const mono = options.mono ?? (() => performance.now())
   const setTimer = options.setTimer ?? ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer })
   const clearTimer = options.clearTimer ?? clearTimeout
-  const io = { appendFile: fsp.appendFile, appendFileSync: fs.appendFileSync, statfs: fsp.statfs, ...options.io }
+  const io = { appendFile: fsp.appendFile, appendFileSync: fs.appendFileSync, statfs: fsp.statfs, unlink: fsp.unlink, ...options.io }
+  /** Never rejects. On Windows a file that a virus scanner or a backup reads just now cannot be deleted: tried again. */
+  const remove = (target, delays = DEFAULT_DELAYS_MS) => retryWhileBusy(() => io.unlink(target), { delays, platform: options.platform }).catch(() => {})
   const start = randomBytes(4).toString('hex')
   const metrics = createMetrics()
 
@@ -140,6 +150,10 @@ function createJournal(options) {
   let retryAt = 0
   let checkedSpaceAt = -Infinity
   const recent = new Map()
+  /** More detail (`debug`) until this moment of `mono`: 0 for not. Nothing runs for it, each line asks. */
+  let detailUntil = 0
+  let marks = null
+  const waiting = new Set()
 
   // The key is read (or made) with the first name, not at the start. Without one, a name is left out and the rest goes on:
   // a key that cannot be read says nothing about the disk.
@@ -231,15 +245,60 @@ function createJournal(options) {
   function record(level, area, event, fields = {}) {
     if (on === false || closed) return
     try {
-      if (!LEVELS.has(level) || !AREAS.has(area) || !EVENT.test(event) || level === 'debug') return
+      if (!LEVELS.has(level) || !AREAS.has(area) || !EVENT.test(event) || (level === 'debug' && !detailed())) return
       if (metrics.hourPassed(now())) figures()
       metrics.count(`event.${area}.${event}`)
       if (!allowed(`${area}.${event}`)) return
       push(compose(level, area, event, fields))
+      if (marks) marks[sequence % MARKS] = { q: sequence, level, area }
+      if (waiting.size) for (const tell of [...waiting]) tell()
       if (fields.now) flushSync()
       else if (level === 'error' || bytes >= limits.flushBytes) void flush()
       else arm()
     } catch { /* the journal never disturbs what it describes */ }
+  }
+
+  // ---- for the audit access (live-answers.cjs)
+
+  const detailed = () => detailUntil > 0 && mono() < detailUntil
+
+  /** More detail for `ms`; 0 ends it. */
+  function detail(ms) {
+    const was = detailed()
+    detailUntil = 0
+    if (on !== true || closed) return
+    if (ms > 0) { detailUntil = mono() + ms; record('info', 'audit', 'detail-on', { d: { minutes: Math.round(ms / 60_000) } }) } else if (was) record('info', 'audit', 'detail-off')
+  }
+
+  /**
+   * Resolves when a line after number `after` of this start is on the disk that has this level or a worse one and one of
+   * these areas, or after `ms`. The lines themselves are for the readers of the files. Waits for a line, looks at no clock.
+   */
+  async function news({ after = 0, level = 'debug', areas = [], ms, signal, settleMs = 150 }) {
+    if (on !== true || closed) return false
+    const fits = (mark) => ORDER.indexOf(mark.level) <= ORDER.indexOf(level) && (!areas.length || areas.includes(mark.area))
+    marks ??= new Array(MARKS)
+    // Of one it does not remember it cannot say no.
+    const there = () => {
+      if (sequence - after > MARKS) return true
+      for (let q = Math.max(1, after + 1); q <= sequence; q += 1) if (marks[q % MARKS]?.q !== q || fits(marks[q % MARKS])) return true
+      return false
+    }
+    const pause = (time, woken) => new Promise((resolve) => {
+      const done = () => { clearTimeout(limit); waiting.delete(tell); signal?.removeEventListener('abort', done); resolve() }
+      const tell = () => { if (woken()) done() }
+      const limit = setTimeout(done, time)
+      if (signal?.aborted) { done(); return }
+      signal?.addEventListener('abort', done, { once: true })
+      waiting.add(tell)
+    })
+    if (!there()) await pause(ms, there)
+    if (signal?.aborted || !there()) return false
+    // What belongs together comes together, and every line is one write less.
+    await pause(settleMs, () => false)
+    await flush()
+    if (lines.length) await flush()
+    return true
   }
 
   // ---- figures
@@ -356,8 +415,8 @@ function createJournal(options) {
     const clearing = clearings
     /** Appends, unless everything was deleted meanwhile: then the file goes that this write may have brought back. */
     const append = async (target, text) => {
-      await io.appendFile(target, text, { mode: 0o600 })
-      if (clearing !== clearings) await fsp.unlink(target).catch(() => {})
+      // Also after a write that failed half way.
+      try { await io.appendFile(target, text, { mode: 0o600 }) } finally { if (clearing !== clearings) await remove(target, LATE_DELAYS_MS) }
     }
     let began = -1
     try {
@@ -471,12 +530,12 @@ function createJournal(options) {
       try {
         await fsp.writeFile(temporary, await promisify(zlib.gzip)(await fsp.readFile(item.path)), { mode: 0o600 })
         const after = await fsp.stat(item.path)
-        if (gone() || after.size !== item.size) { await fsp.unlink(temporary).catch(() => {}); continue }
+        if (gone() || after.size !== item.size) { await remove(temporary); continue }
         await fsp.rename(temporary, packed)
-        if (clearing !== clearings) { await fsp.unlink(packed).catch(() => {}); return }
+        if (clearing !== clearings) { await remove(packed, LATE_DELAYS_MS); return }
         await fsp.unlink(item.path)
       } catch {
-        await fsp.unlink(temporary).catch(() => {})
+        await remove(temporary)
       }
     }
     if (gone()) return
@@ -487,21 +546,25 @@ function createJournal(options) {
     const age = (day) => (day > tomorrow ? '' : day)
     const journals = files.flatMap((item) => { const match = JOURNAL_FILE.exec(item.name); return match && item.path !== file?.path ? [{ ...item, day: age(match[1]), number: Number(match[2]) }] : [] })
       .sort((left, right) => (left.day === right.day ? left.number - right.number : left.day < right.day ? -1 : 1))
-    const oldest = dayOf(now() - limits.days * DAY_MS)
+    const date = new Date(now())
+    const months = files.flatMap((item) => { const match = METRICS_FILE.exec(item.name); return match && match[1] !== month ? [{ ...item, month: age(match[1]) }] : [] }).sort((left, right) => (left.month < right.month ? -1 : 1))
+    // Packed or not, it is the same file.
+    const idOf = ({ name }) => name.replace(/\.gz$/u, '')
+    const past = longPast(folder, [
+      ...journals.filter((item) => item.day).map((item) => { const [year, number, day] = item.day.split('-').map(Number); return { id: idOf(item), over: date - new Date(year, number - 1, day + 1 + limits.days) } }),
+      ...months.filter((item) => item.month).map((item) => { const [year, number] = item.month.split('-').map(Number); return { id: idOf(item), over: date - new Date(year, number - 1 + limits.metricsMonths, 1) } }),
+    ], now())
     let total = journals.reduce((sum, item) => sum + item.size, limits.fileBytes)
     for (const item of journals) {
       if (gone()) return
-      if (total <= limits.totalBytes && !(item.day && item.day < oldest)) continue
+      if (total <= limits.totalBytes && !past.has(idOf(item))) continue
       await fsp.unlink(item.path).catch(() => {})
       total -= item.size
     }
-    const date = new Date(now())
-    const oldestMonth = dayOf(new Date(date.getFullYear(), date.getMonth() - limits.metricsMonths, 1)).slice(0, 7)
-    const months = files.flatMap((item) => { const match = METRICS_FILE.exec(item.name); return match && match[1] !== month ? [{ ...item, month: age(match[1]) }] : [] }).sort((left, right) => (left.month < right.month ? -1 : 1))
     let figuresTotal = months.reduce((sum, item) => sum + item.size, 0)
     for (const item of months) {
       if (gone()) return
-      if (figuresTotal <= limits.metricsBytes && !(item.month && item.month <= oldestMonth)) continue
+      if (figuresTotal <= limits.metricsBytes && !past.has(idOf(item))) continue
       await fsp.unlink(item.path).catch(() => {})
       figuresTotal -= item.size
     }
@@ -536,6 +599,7 @@ function createJournal(options) {
       if (on) figures()
       flushSync()
       on = false
+      detailUntil = 0
       generation += 1
       forget()
       unsaved = true
@@ -572,11 +636,12 @@ function createJournal(options) {
     }
     writing = null
     file = null
-    for (const item of await listed()) if (item.path !== file?.path) await fsp.unlink(item.path).catch(() => {})
+    await Promise.all((await listed()).filter((item) => item.path !== file?.path).map((item) => remove(item.path)))
     const left = (await listed()).filter((item) => item.path !== file?.path)
     // With `names` set, the key is already a new one.
     if (!names) keyless = removeKey(options.userData())
     if (!keyless) left.push(null)
+    if (!forgetPast(folder)) left.push(null)
     if (!left.length) await fsp.rmdir(folder).catch(() => {})
     record('info', 'audit', 'journal-cleared', { d: { complete: !left.length } })
     return !left.length
@@ -600,7 +665,7 @@ function createJournal(options) {
   }
 
   return {
-    start, record, time, merge, open, setOn, clear, status, close, flush, flushSync, tidy, pseudonyms, redactor,
+    start, record, time, merge, detail, detailed, news, open, setOn, clear, status, close, flush, flushSync, tidy, pseudonyms, redactor,
     /** Closes the hour's figures now, for a moment after which there may be none. */
     figures() { if (on && !closed) { figures(); void flush() } },
     /** The write that is running, if any. */

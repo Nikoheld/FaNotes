@@ -7,6 +7,7 @@ const assert = require('node:assert/strict')
 const { PassThrough } = require('node:stream')
 const { test } = require('node:test')
 const { HOSTILE, ORDER, RUNS, SECRETS, buildAll } = require('../../scripts/lib/audit-fixture.cjs')
+const { LIVE_CASES, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { NOTICE } = require('./core.cjs')
 const { createMcpServer, runCli } = require('./fanotes-audit.cjs')
 const { createReader } = require('./reader.cjs')
@@ -14,6 +15,8 @@ const { createRunner } = require('./runner.cjs')
 const { TOOLS, toolOf } = require('./tools.cjs')
 
 const NOTE = 'Mathe/Algebra.fanote'
+/** Its pages were drawn, and nothing secret is in its text. */
+const DRAWN = `Mathe/Algebra (Konflikt ${SECRETS.deviceName} 2026-12-01 10-00).fanote`
 const RANGE = { since: '3w', until: new Date(Date.now() + 86_400_000).toISOString() }
 const CASES = {
   overview: [{}],
@@ -37,6 +40,13 @@ const CASES = {
   updates: [{}, { since: '90d' }],
   settings: [{}, { names: true }],
   environment: [{}, { names: true }],
+  snapshot_save: [{}, { names: true }],
+  compare: [{}, { names: true, limit: 500 }, { from: 'SNAPSHOT', to: 'SNAPSHOT', limit: 1, cursor: 'o0' }],
+  report_export: [{}, { names: true, since: '2w' }],
+  render_note: [{ note: DRAWN, text: true }],
+  backups: [{}, { names: true, limit: 500, cursor: 'o0' }, { verify: true, names: true }],
+  check_import: [{}, { names: true, limit: 1 }, { cursor: 'OLD', names: true }],
+  ...LIVE_CASES,
 }
 
 const slices = (secret) => {
@@ -69,6 +79,8 @@ const check = (label, answer, text = JSON.stringify(answer)) => {
   assert.deepEqual(NAMES.filter((name) => frame.includes(name)), [], label)
 }
 const withFirst = async (run, args) => {
+  if (args.from === 'SNAPSHOT') { const [id] = (await run('compare', {})).data.snapshots; return { ...args, from: id, to: id } }
+  if (args.cursor === 'OLD') return { ...args, cursor: (await run('check_import', { limit: 1 })).data.notes[0].note }
   if (args.cursor !== 'FIRST') return args
   const { data } = await run('vault_list', { sort: 'path', limit: 1 })
   return { ...args, cursor: data.notes[0].note }
@@ -88,6 +100,8 @@ test('no planted secret comes out of any tool, and names and hostile text stand 
   const area = await buildAll(context)
   process.env.FANOTES_PLANTED = SECRETS.environment
   context.after(() => { delete process.env.FANOTES_PLANTED })
+  const app = await standIn(area)
+  context.after(app.close)
   const reader = createReader({ userData: area.profile })
   const run = (name, args) => reader.run(name, args)
   await context.test('called directly', async () => {
@@ -142,13 +156,14 @@ test('asking for a secret does not find it', { timeout: 30_000 }, async (context
 const JOURNAL = ['audit', 'errors', 'log_search', 'note_info', 'performance', 'sync_status', 'timeline']
 test('names come only when the call asks for them, and then as one list', { timeout: 30_000 }, async (context) => {
   const area = await buildAll(context)
+  context.after((await standIn(area)).close)
   const reader = createReader({ userData: area.profile })
   for (const [name, list] of Object.entries(CASES)) for (const args of list) {
-    if (args.names === true || ['note_content', 'vault_search'].includes(name)) continue
+    if (args.names === true || args.text === true || ['note_content', 'vault_search'].includes(name)) continue
     const { data } = await reader.run(name, await withFirst((tool, options) => reader.run(tool, options), args))
     assert.equal(data.userContent, undefined, `${name} ${JSON.stringify(args)}`)
-    // What a line of the journal says is content too, but no line holds a name.
-    if (!JOURNAL.includes(name)) assert.equal(JSON.stringify(data).includes('"userContent":'), false, `${name} ${JSON.stringify(args)}`)
+    // What a line of the journal or a button of the window says is content too, but holds no name.
+    if (![...JOURNAL, 'window_snapshot'].includes(name)) assert.equal(JSON.stringify(data).includes('"userContent":'), false, `${name} ${JSON.stringify(args)}`)
   }
   const { data } = await reader.run('vault_list', { names: true, limit: 500 })
   const names = data.userContent.names

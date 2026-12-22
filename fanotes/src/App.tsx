@@ -410,6 +410,8 @@ import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHan
 import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
+import { pruneTreePath, treeHasPath } from './lib/treePrune'
+import { certainlyGone, trashLeftover } from './lib/goneEntry'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSearchQuery } from './lib/noteTags'
@@ -486,6 +488,7 @@ import { usePdfSidePages } from './components/usePdfSidePages'
 import { useNoteInsert } from './components/useNoteInsert'
 import { briefHintMs, isBriefHint } from './lib/briefHint'
 import { markNoteOpenOrigin } from './lib/sidebarCalm'
+import { windowTop } from './lib/windowTop'
 const HtmlFileView = lazy(() => import('./components/HtmlFileView').then((module) => ({ default: module.HtmlFileView })))
 const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
 const PdfNoteView = lazy(() => loadPdfNoteViewModule().then((module) => ({ default: module.PdfNoteView })))
@@ -701,7 +704,7 @@ function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, c
       onKeyDown={onMenuKeyDown}
       aria-label={`${uiText('Aktionen für', 'Actions for')} ${title}`}
       onPointerDown={(event) => event.stopPropagation()}
-      style={{ left: Math.min(Math.max(8, menu.x), window.innerWidth - 240), top: Math.min(Math.max(8, menu.y), window.innerHeight - 420) }}
+      style={{ left: Math.min(Math.max(8, menu.x), window.innerWidth - 240), top: Math.max(8 + windowTop(), Math.min(menu.y, window.innerHeight - 420)) }}
     >
       <div className="file-tree__menu-head"><span>{isPdfNotePath(menu.path) ? <File size={16} /> : <FileText size={16} />}</span><div><small>Tab</small><strong>{title}</strong></div></div>
       <button type="button" role="menuitem" disabled={inSplit} onClick={run(onOpenInSplit)}><Columns2 aria-hidden="true" size={15} /> Rechts öffnen</button>
@@ -1458,12 +1461,15 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Handwriting that was not written because its note is gone from disk: a close keeps it. */
   const heldInkRef = useRef(new Map<string, Record<string, unknown>>())
   const mutatingEntryPathsRef = useRef(new Set<string>())
+  // What the person moved to the trash. A path the tree lists again (undo, a failed trash, a new note) is taken out.
+  const trashedPathsRef = useRef(new Set<string>())
   const vaultSessionGenerationRef = useRef(0)
   const vaultStructureRevisionRef = useRef(0)
   // Every tree result goes through this: a request issued earlier never overwrites a later one.
   const treeSyncRef = useRef<TreeSync<VaultEntry[]> | null>(null)
   if (!treeSyncRef.current) treeSyncRef.current = createTreeSync<VaultEntry[]>((next) => {
     treeRef.current = next; setTree(next)
+    for (const path of trashedPathsRef.current) if (treeHasPath(next, path)) trashedPathsRef.current.delete(path)
     // Folded-heading memory of notes that no longer exist goes away.
     if (next.length) pruneHeadingFolds(headingFoldScopeRef.current, new Set(collectNotePaths(next)))
   }, (tree, touch: { path: string; modifiedAt: string }) => touchTreeEntry(tree, touch.path, touch.modifiedAt))
@@ -2840,6 +2846,19 @@ export default function App({ startupBootstrap }: AppProps) {
         session === vaultSessionGenerationRef.current &&
         structureRevision === vaultStructureRevisionRef.current
       ) {
+        // A listed file that is not there: the row is a ghost (a sync, another program or a failed clean-up took the file).
+        // It goes, with a short notice, but only when the main process is certain: an unreachable drive keeps its rows.
+        if (await window.fanotes.entryMissing(path).catch(() => false)) {
+          const sync = treeSyncRef.current!
+          const ticket = sync.begin()
+          const fresh = await window.fanotes.getTree({ shown: true, fresh: true }).catch(() => null)
+          if (fresh) sync.accept(ticket, fresh)
+          if (session === vaultSessionGenerationRef.current && !(fresh && treeHasPath(fresh, path))) {
+            setTabs((current) => current.filter((tab) => tab.path !== path))
+            toast('Diese Notiz gibt es nicht mehr.', 'info')
+            return false
+          }
+        }
         toast(error instanceof Error ? error.message : 'Notiz konnte nicht geöffnet werden.', 'error')
         // Typing must not continue in the note that is still shown behind the failed click.
         const focused = document.activeElement
@@ -4711,8 +4730,9 @@ export default function App({ startupBootstrap }: AppProps) {
         await window.fanotes.deleteWorksheet(worksheetId).catch(() => undefined)
       }
       if (createdPath) {
-        await window.fanotes.trashEntry(createdPath).catch(() => undefined)
-        syncEngine.markDeleted(createdPath)
+        const leftover = createdPath
+        // The delete goes to the server only when the entry is certainly gone (an unreachable drive may still hold it).
+        if (await trashLeftover(leftover, window.fanotes, () => session === vaultSessionGenerationRef.current)) syncEngine.markDeleted(leftover)
       }
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Notiz konnte nicht dupliziert werden.', 'error')
@@ -6173,6 +6193,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const pins = pinnedNotesRef.current.filter((pin) => pin === path || pin.startsWith(`${path}/`))
     vaultStructureRevisionRef.current += 1
     let mutationMarked = false
+    let syncPath = path
     try {
       const active = activePathRef.current
       if (active && (active === path || active.startsWith(`${path}/`)) && !await flushDocumentLayers()) {
@@ -6189,12 +6210,18 @@ export default function App({ startupBootstrap }: AppProps) {
       setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path])
       mutationMarked = true
       // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
+      syncPath = syncPathOfEntry(treeRef.current, path)
+      // The row goes at once: listing a large vault again takes a second or more. It comes back when the call fails.
+      const shown = treeRef.current
+      const without = pruneTreePath(shown, path)
+      treeSyncRef.current!.patch(without)
+      trashedPathsRef.current.add(path)
       const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
-      const syncPath = syncPathOfEntry(treeRef.current, path)
       try {
         undoToken = await window.fanotes.trashEntry(path)
       } catch (error) {
+        if (session === vaultSessionGenerationRef.current && treeRef.current === without) treeSyncRef.current!.patch(shown)
         if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
         throw error
       }
@@ -6222,13 +6249,36 @@ export default function App({ startupBootstrap }: AppProps) {
         const previousIndex = shown.findIndex((tab) => tab.path === current)
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
-      await refreshTree()
+      // The file is in the trash for good now. A scan from before may have listed the row again, and a tree that cannot
+      // be read right now must neither keep it nor lose the undo.
+      treeSyncRef.current!.patch(pruneTreePath(treeRef.current, path))
+      trashedPathsRef.current.add(path)
+      try {
+        await refreshTree()
+      } catch {
+        window.setTimeout(() => { void refreshTree().catch(() => undefined) }, 1500)
+      }
       const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, shareBindings, session }
       if (batch) batch.push(item)
       else showTrashUndo([item])
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Der Eintrag konnte nicht in den Papierkorb verschoben werden.', 'error')
+        // The file may be gone although a step failed: the listing is the truth, a row without a file must not stay.
+        void (async () => {
+          const listed = await refreshTree().catch(async () => {
+            await new Promise((resolve) => window.setTimeout(resolve, 1500))
+            return session === vaultSessionGenerationRef.current ? refreshTree().catch(() => null) : null
+          })
+          if (!listed || session !== vaultSessionGenerationRef.current || treeHasPath(listed, path)) return
+          // A folder on a drive that is gone is simply missing from the listing. Only the main process can tell a file that is
+          // certainly gone from one that is out of reach; in doubt nothing is deleted on the server and the error stands (the row
+          // follows the listing: it is back with the drive).
+          if (!(await certainlyGone(path, window.fanotes.entryMissing, () => session === vaultSessionGenerationRef.current))) return
+          syncEngine.markDeleted(syncPath)
+          setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
+          setActivePath((current) => (current && (current === path || current.startsWith(`${path}/`)) ? null : current))
+        })()
       }
     } finally {
       if (mutationMarked) {
@@ -9963,6 +10013,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 recent={quickAccess.recent}
                 activePath={activePath}
                 exists={(path) => quickAccess.existing.has(path)}
+                trashed={(path) => [...trashedPathsRef.current].some((gone) => path === gone || path.startsWith(`${gone}/`))}
                 storageKey={`fanotes.quickAccessFolded.v1:${bootstrap?.vaultPath || 'default'}`}
                 onOpen={(path) => { markNoteOpenOrigin('sidebar', path); void openNote(path) }}
                 onUnpin={togglePinnedNote}
@@ -10600,6 +10651,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         ref={drawingBoardRef}
                         key={inkBoard.key}
                         settings={settings}
+                        aiSettings={settings}
                         drawingId={inkBoard.document?.id}
                         initialDrawingJson={inkBoard.document?.drawingJson}
                         packedInk={inkBoard.document?.packedInk}

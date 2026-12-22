@@ -886,6 +886,17 @@ export type UnsavedRestoreResult = {
 /** `since`: the oldest day kept (YYYY-MM-DD). `failure`: why nothing can be written at the moment. */
 export type AuditJournalStatus = { on: boolean; bytes: number; files: number; since: string | null; failure: string | null }
 
+/** Whether an agent may look (electron/audit/session.cjs), in ms since 1970. */
+export type AuditAccessState = { on: false } | { on: true; from: number; until: number }
+/** One line of the list (electron/audit/access-log.cjs): `n` equal calls together, `more`: older ones without note text. */
+export type AuditAccessEntry = { t: number; s: string; k: 'start' | 'end' | 'call' | 'more'; reason?: string; tool?: string; names?: boolean; text?: boolean; ok?: boolean; b?: number; n?: number; who?: string }
+/** A file a tool left on this device (electron/audit/kept.cjs). `names`: names of notes are in it. */
+export type AuditKeptFile = { id: string; kind: 'snapshot' | 'report' | 'picture' | 'preview'; at: number; names: boolean; bytes: number }
+/** `blocked`: why it cannot be switched on here. `failed`: why it was not switched on just now. `tool`: how an agent starts it, null when that is not possible. */
+export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked: 'in-vault' | 'no-vault' | 'no-watch' | 'portable' | null; failed?: string; tool: McpLaunchInfo | null; entries: AuditAccessEntry[]; files: AuditKeptFile[] }
+/** How a program starts one of the tools of the app over stdin and stdout. */
+export type McpLaunchInfo = { packaged: boolean; appImage: string; execPath: string; entryPath: string; platform: string }
+
 export type FaNotesApi = {
   bootstrap: () => Promise<BootstrapData>
   reportRendererReady: () => void
@@ -900,6 +911,22 @@ export type FaNotesApi = {
   audit?: {
     record: (event: Record<string, unknown>) => void
     journal: (action: 'status' | 'on' | 'off' | 'clear' | 'folder') => Promise<AuditJournalStatus>
+    /** Questions of the main process while the access is on (src/lib/audit/bridge.ts). `cancel` ends the one with this id. */
+    requests: {
+      onAsk: (callback: (question: { id: number; what: 'state' | 'compare' | 'cancel'; wish?: Record<string, unknown> }) => void) => () => void
+      answer: (id: number, text: string) => void
+    }
+    access: {
+      state: () => Promise<AuditAccessState>
+      status: () => Promise<AuditAccessStatus>
+      /** Asks the owner in a dialog of the system; the answer is how it stands afterwards. */
+      ask: (minutes: number) => Promise<AuditAccessStatus>
+      stop: () => Promise<AuditAccessState>
+      /** The folder with the files the tools left, and all of them deleted. */
+      openFiles: () => Promise<void>
+      clearFiles: () => Promise<AuditAccessStatus>
+      onChange: (callback: (state: AuditAccessState) => void) => () => void
+    }
   }
   completeOnboarding: (subjects: string[]) => Promise<BootstrapData>
   selectVault: () => Promise<BootstrapData | null>
@@ -909,7 +936,9 @@ export type FaNotesApi = {
    * `fromWatcher`: reuse the vault walk the file watcher just did (desktop). `shown`: the caller puts this tree in the
    * sidebar. Without it a file that is new in the answer is still reported to the sidebar by the watcher.
    */
-  getTree: (options?: { fromWatcher?: boolean; shown?: boolean }) => Promise<VaultEntry[]>
+  getTree: (options?: { fromWatcher?: boolean; shown?: boolean; fresh?: boolean }) => Promise<VaultEntry[]>
+  /** True only when the file is certainly gone: its folder (and every linked location above it) answers and does not list it. An unreachable drive or share is never "missing". */
+  entryMissing: (relativePath: string) => Promise<boolean>
   readFile: (relativePath: string) => Promise<string>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>

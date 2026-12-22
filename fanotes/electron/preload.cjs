@@ -10,6 +10,10 @@ const CHANNELS = Object.freeze({
   diagnosticsDeleteRemote: 'fanotes:diagnostics-delete-remote',
   auditRecord: 'fanotes:audit-record',
   auditJournal: 'fanotes:audit-journal',
+  auditAccess: 'fanotes:audit-access',
+  auditAccessChanged: 'fanotes:audit-access-changed',
+  auditAsk: 'fanotes:audit-ask',
+  auditAnswer: 'fanotes:audit-answer',
   handwritingLearning: 'fanotes:handwriting-learning',
   bootstrap: 'fanotes:bootstrap',
   rendererReady: 'fanotes:renderer-ready',
@@ -18,6 +22,7 @@ const CHANNELS = Object.freeze({
   getFastTree: 'fanotes:get-fast-tree',
   selectVault: 'fanotes:select-vault',
   getTree: 'fanotes:get-tree',
+  entryMissing: 'fanotes:entry-missing',
   vaultChanged: 'fanotes:vault-changed',
   readFile: 'fanotes:read-file',
   writeFile: 'fanotes:write-file',
@@ -266,12 +271,38 @@ const api = Object.freeze({
   audit: Object.freeze({
     record: (event) => ipcRenderer.send(CHANNELS.auditRecord, event),
     journal: (action) => invoke(CHANNELS.auditJournal, action),
+    // The main process asks, the window answers. Nothing here begins an access or reaches a tool by itself.
+    requests: Object.freeze({
+      onAsk: (callback) => {
+        if (typeof callback !== 'function') return () => {}
+        const listener = (_event, question) => callback(question)
+        ipcRenderer.on(CHANNELS.auditAsk, listener)
+        return () => ipcRenderer.removeListener(CHANNELS.auditAsk, listener)
+      },
+      answer: (id, text) => ipcRenderer.send(CHANNELS.auditAnswer, id, text),
+    }),
+    // `ask` only asks: the answer is the owner's, in a dialog of the system.
+    access: Object.freeze({
+      state: () => invoke(CHANNELS.auditAccess, 'state'),
+      status: () => invoke(CHANNELS.auditAccess, 'status'),
+      ask: (minutes) => invoke(CHANNELS.auditAccess, 'ask', minutes),
+      stop: () => invoke(CHANNELS.auditAccess, 'stop'),
+      openFiles: () => invoke(CHANNELS.auditAccess, 'open-files'),
+      clearFiles: () => invoke(CHANNELS.auditAccess, 'clear-files'),
+      onChange: (callback) => {
+        if (typeof callback !== 'function') return () => {}
+        const listener = (_event, state) => callback(state)
+        ipcRenderer.on(CHANNELS.auditAccessChanged, listener)
+        return () => ipcRenderer.removeListener(CHANNELS.auditAccessChanged, listener)
+      },
+    }),
   }),
   completeOnboarding: (subjects) => invoke(CHANNELS.completeOnboarding, subjects),
   selectVault: () => invoke(CHANNELS.selectVault),
   getCachedTree: () => invoke(CHANNELS.getCachedTree),
   getFastTree: () => invoke(CHANNELS.getFastTree),
-  getTree: (options) => invoke(CHANNELS.getTree, options?.fromWatcher === true ? { fromWatcher: true } : options?.shown === true ? { shown: true } : undefined),
+  entryMissing: (relativePath) => invoke(CHANNELS.entryMissing, relativePath),
+  getTree: (options) => invoke(CHANNELS.getTree, options?.fromWatcher === true ? { fromWatcher: true } : options?.fresh === true ? { shown: true, fresh: true } : options?.shown === true ? { shown: true } : undefined),
   readFile: (relativePath) => invoke(CHANNELS.readFile, relativePath),
   writeFile: (relativePath, content, guard) => (guard ? invoke(CHANNELS.writeFile, relativePath, content, guard) : invoke(CHANNELS.writeFile, relativePath, content)),
   handwritingLearning: (op, value) => invoke(CHANNELS.handwritingLearning, op, value),
