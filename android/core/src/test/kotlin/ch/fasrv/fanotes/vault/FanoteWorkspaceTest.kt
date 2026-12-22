@@ -190,7 +190,7 @@ class FanoteWorkspaceTest {
         assertEquals(emptyList(), copies())
         // Really gone: one copy, with everything.
         unfinished = false
-        val copy = assertIs<FanotePackResult.Conflict>(f.workspace.pack("Bio/Zelle.fanote")).conflictPath
+        val copy = assertIs<FanotePackResult.Conflict>(f.workspace.pack("Bio/Zelle.fanote")).copyPath
         assertEquals(listOf(copy), copies())
         assertTrue(openFanote(bytes(f, copy)).readText(ENTRY_NOTE_MD).contains("noch einer"))
         f.workspace.packAll()
@@ -206,7 +206,7 @@ class FanoteWorkspaceTest {
             val note = f.store.readNote(path)
             f.store.save(note, note.document, note.markdown + "\nNachtrag", guardDisk = true)
             f.io.delete(path)
-            return assertIs<FanotePackResult.Conflict>(f.workspace.pack(path)).conflictPath
+            return assertIs<FanotePackResult.Conflict>(f.workspace.pack(path)).copyPath
         }
         val first = copyOf("Bio/Zelle.fanote")
         val second = copyOf("Chemie/Säuren.fanote")

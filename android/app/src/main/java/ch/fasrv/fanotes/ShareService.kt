@@ -770,7 +770,7 @@ class ShareService(
         return runCatching {
             val notes = shareFolderNotes(under(root).map { it.path.trim('/').removePrefix("$root/") to false })
             share.folder.standsAtItsPlaces(notes, { path ->
-                "$root/$path".takeIf(ch.fasrv.fanotes.vault::isFanotePath)?.let { ch.fasrv.fanotes.vault.archiveFolderIdentity(io, it) }
+                "$root/$path".takeIf { ch.fasrv.fanotes.vault.isFanotePath(it) }?.let { ch.fasrv.fanotes.vault.archiveFolderIdentity(io, it) }
             }, legacy.trim('/').removePrefix("$root/"))
         }.getOrDefault(false)
     }
