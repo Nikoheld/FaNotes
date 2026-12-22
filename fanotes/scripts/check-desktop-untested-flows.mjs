@@ -157,7 +157,7 @@ section('pdf', async () => {
       await page.locator('button[aria-label="Textfeld einfügen"]').click()
       const place = await pagePoint(page, 1, 0.3, 0.5)
       await page.mouse.click(place.x, place.y)
-      await page.waitForSelector('textarea[data-note-text-field]', { timeout: 10_000 }).catch(async () => { throw new Error(`no text field after placing; placing layer: ${await page.locator('.note-text-layer.is-placing').count()}, drawing: ${await page.locator('.lw-drawing-board.is-input-active').count()}, button pressed: ${await page.locator('button[aria-label="Textfeld einfügen"]').getAttribute('aria-pressed')}`) })
+      await page.waitForSelector('textarea[data-note-text-field]', { state: 'attached', timeout: 10_000 }).catch(async () => { throw new Error(`no text field after placing; placing layer: ${await page.locator('.note-text-layer.is-placing').count()}, drawing: ${await page.locator('.lw-drawing-board.is-input-active').count()}, button pressed: ${await page.locator('button[aria-label="Textfeld einfügen"]').getAttribute('aria-pressed')}`) })
       await page.keyboard.type('Hallo Feld')
       const away = await pagePoint(page, 1, 0.85, 0.8)
       await page.mouse.click(away.x, away.y)

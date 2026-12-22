@@ -253,11 +253,14 @@ class FanoteVault {
     return false
   }
 
-  /** Runs a write into a working copy under the session lock, so a pack never reads half of an edit. */
-  async guardWrite(absolutePath, operation) {
+  /**
+   * Runs a write into a working copy under the session lock, so a pack never reads half of an edit. `statisticsOnly`:
+   * it is no edit of the note (FanoteSessions.saveEntry).
+   */
+  async guardWrite(absolutePath, operation, options = {}) {
     const owner = this.sessionForWorkPath(absolutePath)
     if (!owner) return operation()
-    return owner.sessions.saveEntry(owner.session.archivePath, entryNameOf(owner.session, absolutePath), operation)
+    return owner.sessions.saveEntry(owner.session.archivePath, entryNameOf(owner.session, absolutePath), operation, options)
   }
 
   /** Runs the delete of a working-copy file, which is written down before the file goes (FanoteSessions.removeEntry). */

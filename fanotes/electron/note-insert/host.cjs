@@ -93,14 +93,14 @@ function createNoteInsert(host) {
 
   /** The files of a vault note. In an archive they are its working copy, which holds what was saved last. */
   const filesOf = async (notePath) => {
-    const exists = async (relative) => {
-      const { target } = await host.resolveVaultPath(relative, { allowMissing: true, expected: 'file' })
-      return fsp.lstat(target).then((info) => (info.isFile() ? target : null), (error) => { if (error?.code === 'ENOENT') return null; throw error })
+    const inkOf = async () => {
+      const { target } = await host.noteInkFile(notePath)
+      return target && fsp.lstat(target).then((info) => (info.isFile() ? target : null), (error) => { if (error?.code === 'ENOENT') return null; throw error })
     }
     const pdf = isPdf(notePath)
     const main = (await host.resolveVaultPath(notePath, { expected: 'file', asContent: true })).target
     const companionPath = host.companionNotePath(notePath, '.famd')
-    let companion = companionPath === notePath ? main : await exists(companionPath)
+    let companion = companionPath === notePath ? main : await inkOf()
     if (!companion) {
       const inside = inkInsideArchive(main, companion)
       if (inside && await fsp.lstat(inside).then((info) => info.isFile(), () => false)) companion = inside
@@ -183,7 +183,7 @@ function createNoteInsert(host) {
     const companionPath = host.companionNotePath(notePath, '.famd')
     const same = companionPath === notePath
     const main = (await host.resolveVaultPath(notePath, { expected: 'file', asContent: true })).target
-    const companionFile = (await host.resolveVaultPath(companionPath, { allowMissing: true, expected: 'file' })).target
+    const companionFile = same ? main : (await host.writableNoteInkFile(notePath)).target
     const held = async () => {
       const info = await fsp.lstat(main)
       if ((info.mode & 0o222) === 0) throw problem('read-only')

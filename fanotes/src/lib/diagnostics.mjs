@@ -49,13 +49,26 @@ export const scrubText = (input, context = {}, max = 300) => {
     .replace(/<dir>(?:[\\/][^\n,;<>|?*"]*)?/gu, '<path>')
     .replace(/(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|\/(?:home|Users|mnt|media|srv|var|tmp|root|opt|run|Volumes)\/)[^\n,;<>|?*"]*/gu, '<path>')
     .replace(/(?<![^\s/\\<>])[^\s/\\<>]+(?:[\\/][^\s/\\<>]+)+[\\/]?|[\\/][^\s/\\<>]+[\\/]/gu, '<path>')
-    .replace(/(?<![^\s<>])[^\s<>]+\.(?:md|markdown|famd|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/giu, '<file>')
+    .replace(/(?<![^\s<>])[^\s<>]+\.(?:md|markdown|famd|fanote|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/giu, '<file>')
     .replace(/\b[A-Fa-f0-9]{24,}\b/gu, '<hash>')
     .replace(/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}\b|\b[A-Za-z0-9_-]{40,}\b/gu, '<token>')
   for (const word of words) text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(word)}(?![\\p{L}\\p{N}])`, 'giu'), '<name>')
   return text.replace(/\s+/gu, ' ').trim().slice(0, max)
 }
 // scrub:end
+
+/** Longest comment the report field takes. It is cleaned as a whole and only then cut to DIAGNOSTICS_MAX_COMMENT. */
+export const DIAGNOSTICS_MAX_COMMENT_INPUT = 8000
+
+/**
+ * A typed comment names notes with spaces ("Mein Tagebuch.fanote"): nobody can tell where such a name starts, so all
+ * before the ending goes, back to a line break or a character no name can hold (a comma, a dash or an apostrophe it
+ * can), and everything inside [[ ]]. Runs before the cleaning and before the comment is cut: that would only replace
+ * the last word, or cut the ending off.
+ */
+export const withoutNoteNames = (comment) => String(comment)
+  .replace(/\[\[[^\n]*?(?:\]\]|$)/gmu, '<name>')
+  .replace(/(?<=^|[\n"?*|<>:])[^\n"?*|<>:]*\.(?:md|markdown|famd|fanote|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/gimu, ' <file>')
 
 /** Name, home directory and vault words, derived from the vault path (the renderer has no other source). */
 export const identityFromPath = (vaultPath) => {
@@ -221,7 +234,7 @@ export const buildDiagnosticsPayload = (input) => {
       }]
     })
   }
-  if (manual && typeof comment === 'string' && comment.trim()) payload.comment = scrubText(comment, context, DIAGNOSTICS_MAX_COMMENT)
+  if (manual && typeof comment === 'string' && comment.trim()) payload.comment = scrubText(withoutNoteNames(comment), context, DIAGNOSTICS_MAX_COMMENT)
   if (!payload.usage && !payload.logs) return null
   return payload
 }

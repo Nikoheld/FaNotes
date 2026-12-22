@@ -1,0 +1,50 @@
+/* "Textfeld einfügen": while the tool is on, the sheet shows a dashed outline of the box a click would place (and of the width a
+   drag would give it), with one short line of what the pointer can do. No bar, no dialog. */
+.note-text-layer.is-placing { touch-action: none; cursor: crosshair; }
+.note-text-field-ghost {
+  position: absolute;
+  z-index: 8;
+  box-sizing: border-box;
+  height: 2.2em;
+  min-width: 48px;
+  border: 1.5px dashed var(--paper-accent-readable, var(--accent));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 7%, transparent);
+  font-family: var(--ui-font);
+  pointer-events: none;
+}
+.note-text-field-ghost::before {
+  content: '';
+  position: absolute;
+  left: 7px;
+  top: 22%;
+  bottom: 22%;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--paper-accent-readable, var(--accent));
+  animation: note-text-ghost-caret 1.1s steps(1) infinite;
+}
+.note-text-field-ghost.is-dragging { border-style: solid; background: color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 12%, transparent); }
+.note-text-field-ghost-caption {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 5px);
+  padding: 2px 7px;
+  border-radius: 5px;
+  color: var(--on-accent, var(--bg));
+  background: color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 92%, #000);
+  font-size: calc(11px * var(--tf-inv, 1));
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.note-text-field-ghost.is-dragging .note-text-field-ghost-caption { display: none; }
+@keyframes note-text-ghost-caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .note-text-field-ghost::before { animation: none; } }
+
+/* The toolbar button: obvious while the tool is on (filled, ringed), calm otherwise. */
+.toolbar-button.tool-text-field.active {
+  color: var(--on-accent, var(--bg));
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.toolbar-button.tool-text-field.active:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }

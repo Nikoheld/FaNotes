@@ -47,6 +47,8 @@ export type VaultEntry = {
   /** Desktop: an old-format file with the name of a note that is an archive already; the other mark is on that archive. */
   oldFile?: boolean
   besideOldFile?: boolean
+  /** Desktop: old paths of a note that got a numbered name in the conversion (electron/note-aliases.cjs); a link may still name them. */
+  formerPaths?: string[]
 }
 
 export type DesktopThemeState = {
@@ -884,6 +886,15 @@ export type UnsavedRestoreResult = {
 /** `since`: the oldest day kept (YYYY-MM-DD). `failure`: why nothing can be written at the moment. */
 export type AuditJournalStatus = { on: boolean; bytes: number; files: number; since: string | null; failure: string | null }
 
+/** Whether an agent may look (electron/audit/session.cjs), in ms since 1970. */
+export type AuditAccessState = { on: false } | { on: true; from: number; until: number }
+/** One line of the list (electron/audit/access-log.cjs): `n` equal calls together, `more`: older ones without note text. */
+export type AuditAccessEntry = { t: number; s: string; k: 'start' | 'end' | 'call' | 'more'; reason?: string; tool?: string; names?: boolean; ok?: boolean; b?: number; n?: number; who?: string }
+/** `blocked`: why it cannot be switched on here. `failed`: why it was not switched on just now. `tool`: how an agent starts it, null when that is not possible. */
+export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked: 'in-vault' | 'no-vault' | 'no-watch' | 'portable' | null; failed?: string; tool: McpLaunchInfo | null; entries: AuditAccessEntry[] }
+/** How a program starts one of the tools of the app over stdin and stdout. */
+export type McpLaunchInfo = { packaged: boolean; appImage: string; execPath: string; entryPath: string; platform: string }
+
 export type FaNotesApi = {
   bootstrap: () => Promise<BootstrapData>
   reportRendererReady: () => void
@@ -898,6 +909,14 @@ export type FaNotesApi = {
   audit?: {
     record: (event: Record<string, unknown>) => void
     journal: (action: 'status' | 'on' | 'off' | 'clear' | 'folder') => Promise<AuditJournalStatus>
+    access: {
+      state: () => Promise<AuditAccessState>
+      status: () => Promise<AuditAccessStatus>
+      /** Asks the owner in a dialog of the system; the answer is how it stands afterwards. */
+      ask: (minutes: number) => Promise<AuditAccessStatus>
+      stop: () => Promise<AuditAccessState>
+      onChange: (callback: (state: AuditAccessState) => void) => () => void
+    }
   }
   completeOnboarding: (subjects: string[]) => Promise<BootstrapData>
   selectVault: () => Promise<BootstrapData | null>
@@ -981,8 +1000,9 @@ export type FaNotesApi = {
     modelId: 'qwen3-vl-2b-int4-npu'
     confidence: number
   }>
-  /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE). */
-  writeFile: (relativePath: string, content: string, guard?: { expect: string[] }) => Promise<{ modifiedAt: string }>
+  /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE).
+   * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it). */
+  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean }) => Promise<{ modifiedAt: string }>
   handwritingLearning?: (op?: 'snapshot' | 'scan' | 'enabled' | 'templates' | 'retrieve', value?: unknown) => Promise<import('./lib/personalHandwritingClient').LearningSnapshot | null>
   readRecognitionModel?: () => Promise<string | null>
   writeRecognitionModel?: (content: string) => Promise<{ modifiedAt: string }>
@@ -1268,8 +1288,10 @@ export type FaNotesApi = {
   /** The importer for old-format notes (electron/fanote-import.cjs). */
   fanoteImport?: FanoteImportHostApi
   /** An editable share opened from fanotes://share/<id>. Missing until the desktop build that registers the protocol. */
-  /** Files added, changed or removed outside FaNotes. Desktop only. `imported`: written by the import of old notes. */
-  onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean; imported?: string[] }) => void) => () => void
+  /** Files added, changed or removed outside FaNotes. Desktop only. `imported`: written by the import of old notes.
+   * `importHint`: a physical import candidate was added; internal paths are deliberately not sent. Existing-file
+   * changes/autosaves do not set it; a first creation can set it once. */
+  onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean; imported?: string[]; importHint?: boolean }) => void) => () => void
   /** Desktop: a .fanote archive was written (packed, `reason` says why); sync should look at the vault. */
   onFanoteArchiveWritten?: (callback: (change: { archivePath: string; reason?: string }) => void) => () => void
   /** Desktop: handwriting, text boxes, highlights, pages beside a PDF or a worksheet were saved, in whichever window. */
@@ -1278,6 +1300,8 @@ export type FaNotesApi = {
   notePopout?: import('./lib/notePopout').NotePopoutApi
   /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
   onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
+  /** The request reached this window (before its render is queued). */
+  fanotePreviewAck?: (requestId: number) => Promise<boolean>
   fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>
   onShareOpen?: (callback: (id: string) => void) => () => void
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */
@@ -1394,7 +1418,7 @@ export type FanoteBatchResult = {
 }
 /** Shared roots to leave alone, the sync server's per-file limit, and whether the user started the run. */
 export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean }
-export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; failed: Array<{ path: string; error: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
+export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; /** Of `gone`: notes whose folder is not there. */ goneFolders?: number; failed: Array<{ path: string; error: string; /** The folder that is not there. Asked again, its notes count as gone. */ folder?: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
 export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
 /** `archives`: new notes may be .fanote (a local vault, or the account is converted); never under `excluded` roots or "Mit mir geteilt/". */
 export type FanoteNewNotePolicy = { archives: boolean; excluded: string[]; /** The server could not be asked: main keeps the policy it has. */ unknown?: boolean }
@@ -1419,7 +1443,7 @@ export type FanoteConvertHostApi = {
 }
 
 /** An old-format note that stays as it is, and why. */
-export type FanoteImportLeft = { path: string; reason: 'damaged' | 'empty' | 'incomplete' | 'unreadable' | 'too-large' | 'read-only' | 'unsupported-name' | 'no-name' | 'failed' | 'busy' | 'changed' | 'locked' | 'offline' | 'converted-back' }
+export type FanoteImportLeft = { path: string; reason: 'damaged' | 'empty' | 'incomplete' | 'unreadable' | 'too-large' | 'read-only' | 'unsupported-name' | 'no-name' | 'failed' | 'busy' | 'changed' | 'locked' | 'offline' | 'converted-back' | 'unclear' }
 export type FanoteImportResult = {
   imported: number
   /** Of `imported`, those that stand beside their note as a "Konflikt" archive. */
