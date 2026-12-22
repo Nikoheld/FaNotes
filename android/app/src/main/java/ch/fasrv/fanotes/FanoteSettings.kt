@@ -13,7 +13,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ch.fasrv.fanotes.sync.FANOTE_ALIAS_LIST_UNREADABLE
 import ch.fasrv.fanotes.sync.FanoteRolloutStatus
+import ch.fasrv.fanotes.sync.FanoteRunOutcome
+import ch.fasrv.fanotes.sync.fanoteRunOutcome
 
 /**
  * The `.fanote` feature flag (default off) and what the conversion did last. Off: `.fanote` notes open read-only and
@@ -39,6 +42,9 @@ internal fun FanoteFormatCard(model: FaNotesViewModel, settings: Map<String, Str
     }
 }
 
+private const val FANOTE_LIST_UNREADABLE_TEXT =
+    "Die Umwandlung kann nicht beginnen: Die Liste der alten Notiznamen (.fanotes/fanote-aliases.json) lässt sich nicht lesen. Die Notizen bleiben im alten Format."
+
 private fun fanoteStatusText(status: FanoteRolloutStatus): String = when (status) {
     FanoteRolloutStatus.FlagOff -> ui("Aus: .fanote-Notizen lassen sich ansehen, aber nicht bearbeiten.")
     is FanoteRolloutStatus.Waiting -> when (status.state) {
@@ -49,10 +55,12 @@ private fun fanoteStatusText(status: FanoteRolloutStatus): String = when (status
     is FanoteRolloutStatus.Blocked -> ui("Warten auf Geräte, die noch aktualisiert oder abgemeldet werden müssen:") + " " +
         status.devices.joinToString(", ") { it.name.ifBlank { it.platform } }
     is FanoteRolloutStatus.OtherLeader -> ui("Ein anderes Gerät wandelt die Notizen gerade um.")
-    is FanoteRolloutStatus.Ran -> if (status.report.failed.isEmpty()) {
-        ui("Alle Notizen verwenden das neue Format.")
-    } else {
-        ui("Einige Notizen konnten nicht umgewandelt werden; sie bleiben im alten Format:") + " " + status.report.failed.size
+    is FanoteRolloutStatus.Ran -> when (fanoteRunOutcome(status.report)) {
+        FanoteRunOutcome.DONE -> ui("Alle Notizen verwenden das neue Format.")
+        FanoteRunOutcome.FAILED_NOTES -> ui("Einige Notizen konnten nicht umgewandelt werden; sie bleiben im alten Format:") + " " + status.report.failed.size
+        FanoteRunOutcome.UNFINISHED -> ui("Noch nicht alle Notizen verwenden das neue Format. Die Umwandlung wird später fortgesetzt.")
+        FanoteRunOutcome.LIST_UNREADABLE -> ui(FANOTE_LIST_UNREADABLE_TEXT)
     }
-    is FanoteRolloutStatus.Stopped -> ui("Die Umwandlung wurde unterbrochen und läuft beim nächsten Start weiter.")
+    is FanoteRolloutStatus.Stopped -> if (status.reason == FANOTE_ALIAS_LIST_UNREADABLE) ui(FANOTE_LIST_UNREADABLE_TEXT)
+        else ui("Die Umwandlung wurde unterbrochen und läuft beim nächsten Start weiter.")
 }

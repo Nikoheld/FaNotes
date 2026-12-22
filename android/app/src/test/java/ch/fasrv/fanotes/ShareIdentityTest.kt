@@ -39,9 +39,11 @@ class ShareIdentityTest {
     private class Server : ShareTransport {
         val uploads: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
         @Volatile var down = false
+        val bodies: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
         override fun exchange(request: ShareHttpRequest): ShareHttpResponse {
             if (request.method != "PUT") return ShareHttpResponse(200, "{}")
             if (down) return ShareHttpResponse(503, "")
+            bodies += request.body
             val notes = JSONObject(request.body).getJSONArray("notes")
             uploads += (0 until notes.length()).joinToString("; ") { at ->
                 notes.getJSONObject(at).let { it.getString("path") + "=" + it.optString("content").trim() }
@@ -58,6 +60,8 @@ class ShareIdentityTest {
     fun archives() {
         graph.writeDesk(graph.readDesk() + ("fanote-format" to "on"))
         graph.newNotesAsArchives = { true }
+        // The app's own share service (real transport) is made while there is no link: saves here never reach it.
+        check(graph.shares.shares.value.isEmpty())
     }
 
     private fun file(path: String) = File(graph.defaultRoot, path).also { it.parentFile?.mkdirs() }
@@ -304,5 +308,204 @@ class ShareIdentityTest {
         assertNotNull(service.dialog.value?.error)
         file("S/Ink.famd").writeBytes(famd)
         assertEquals(listOf("S/Ink.md=# Ink"), saved("S/Ink.md"))
+    }
+
+    /** What another device does and sync brings: converted, with the alias, and no link of this device hears of it. */
+    private fun convertElsewhere() = assertTrue(FanoteMigration(graph.vault, Files.createTempDirectory("elsewhere").toFile(), generator).run().finished)
+
+    private fun alias(old: String, to: String) = file(FANOTE_ALIASES_PATH).writeText("""{"v":1,"aliases":{"$old":"$to"}}""")
+
+    /** The record as the version before wrote it. */
+    private fun fromBefore() {
+        service.shares.value = listOf(record.copy(identity = "", source = "", sourceStamp = ""))
+    }
+
+    /** `S/Plan.md` shared live; another device converts it, renames it and makes a new "Plan" before one sync. */
+    private fun sharedThenRenamedElsewhere(text: String = "SHARED") {
+        file("S/Plan.md").writeText("$text\n")
+        shareLive("S/Plan.md")
+        file("S/Plan.md").delete()
+        converted("S/Mein Plan.fanote", text)
+    }
+
+    private fun takeTheName(text: String) {
+        newNote("S", "Plan", text)
+        alias("S/Plan.md", "S/Plan.fanote")
+    }
+
+    @Test
+    fun aNewNoteThatArrivesUnderTheAliasNeverGoesOut() {
+        sharedThenRenamedElsewhere()
+        takeTheName("PRIVATE NEW NOTE")
+        nothingFrom("S/Plan.fanote")
+        assertEquals("", record.archive)
+    }
+
+    @Test
+    fun aLinkFromBeforeAdoptsNothingByItsName() {
+        sharedThenRenamedElsewhere()
+        takeTheName("PRIVATE NEW NOTE")
+        fromBefore()
+        nothingFrom("S/Plan.fanote")
+        assertEquals("", record.archive)
+    }
+
+    @Test
+    fun anOlderNoteRenamedToTheNameNeverGoesOut() {
+        sharedThenRenamedElsewhere()
+        converted("S/Tagebuch.fanote", "PRIVATE OLDER NOTE", created = "2024-01-01T08:00:00.000Z")
+        graph.store.rename("S/Tagebuch.fanote", "Plan")
+        alias("S/Plan.md", "S/Plan.fanote")
+        nothingFrom("S/Plan.fanote")
+    }
+
+    @Test
+    fun theFirstOfTwoNotesWithOneNameNeverGoesOut() {
+        converted("S/Plan (2).fanote", "FIRST NOTE")
+        alias("S/Plan.md", "S/Plan (2).fanote")
+        file("S/Plan.md").writeText("SECOND, SHARED\n")
+        shareLive("S/Plan.md")
+        // From before: no archive of the old name was noted, and the app looks while the file is there.
+        service.shares.value = listOf(record.copy(otherArchive = "", source = "", sourceStamp = ""))
+        service.checkLinks()
+        Thread.sleep(700)
+        file("S/Plan.md").delete()
+        nothingFrom("S/Plan (2).fanote")
+    }
+
+    /** The case a date cannot decide: the archive is as old as the last edit, long after the link was made. */
+    @Test
+    fun aNoteEditedLaterAndConvertedElsewhereKeepsItsLink() {
+        file("S/Plan.md").writeText("SHARED\n")
+        shareLive("S/Plan.md")
+        file("S/Plan.md").writeText("EDITED AN HOUR LATER\n")
+        file("S/Plan.md").setLastModified(System.currentTimeMillis() + 3_600_000)
+        assertEquals(listOf("S/Plan.md=EDITED AN HOUR LATER"), saved("S/Plan.md"))
+        assertTrue(record.source.isNotEmpty())
+        convertElsewhere()
+        assertEquals(listOf("S/Plan.md=EDITED AN HOUR LATER"), saved("S/Plan.fanote"))
+        assertEquals("S/Plan.fanote", record.archive)
+        // From then on it is the identity: the note may change.
+        write("S/Plan.fanote", "AND ONCE MORE")
+        assertEquals(listOf("S/Plan.md=AND ONCE MORE"), saved("S/Plan.fanote"))
+        assertTrue(server.bodies.none { record.source in it || "sourceStamp" in it })
+    }
+
+    @Test
+    fun convertedWhileTheAppWasClosed() {
+        file("S/Plan.md").writeText("SHARED\n")
+        shareLive("S/Plan.md")
+        file("T/Zettel.md").writeText("SHARED TOO\n")
+        shareLive("T/Zettel.md")
+        // Closed: nothing of this service looks. The second file changes on the way, so its bytes prove nothing.
+        file("T/Zettel.md").writeText("CHANGED ELSEWHERE, NEVER SEEN HERE\n")
+        convertElsewhere()
+        val restarted = ShareService(app, graph, server, liveDelayMs = 20)
+        fun of(root: String) = restarted.shares.value.single { it.rootPath == root }
+        settle { of("S/Plan.md").identity.isNotEmpty() && of("T/Zettel.md").notUpdated }
+        assertEquals("S/Plan.fanote", of("S/Plan.md").archive)
+        assertEquals("", of("T/Zettel.md").archive)
+    }
+
+    @Test
+    fun aBlankOrTitleOnlyNoteProvesNothing() {
+        sharedThenRenamedElsewhere("# Plan")
+        assertEquals("", record.source)
+        // The new "Plan" begins with the very same bytes.
+        converted("S/Plan.fanote", "# Plan")
+        alias("S/Plan.md", "S/Plan.fanote")
+        nothingFrom("S/Plan.fanote")
+    }
+
+    /** Stopped after the old file is gone, before the links hear of it. */
+    private fun killedAfterTheDelete() {
+        val base = graph.vault
+        val killing = object : ch.fasrv.fanotes.vault.VaultIo by base {
+            override fun delete(path: String) {
+                base.delete(path)
+                if (path == "S/Plan.md") throw MigrationKilled()
+            }
+        }
+        val run = FanoteMigration(
+            killing, Files.createTempDirectory("identity-work").toFile(), generator,
+            hooks = service.rememberingConversion(graph.vaultId, graph.vault, object : MigrationSyncHooks {}),
+        )
+        assertTrue(runCatching { run.run() }.exceptionOrNull() is MigrationKilled)
+        assertEquals("", record.archive)
+    }
+
+    @Test
+    fun aKillAfterTheRemovalStillFindsTheNote() {
+        file("S/Plan.md").writeText("SHARED\n")
+        shareLive("S/Plan.md")
+        killedAfterTheDelete()
+        assertEquals(listOf("S/Plan.md=SHARED"), saved("S/Plan.fanote"))
+        assertEquals("S/Plan.fanote", record.archive)
+    }
+
+    @Test
+    fun aKillAfterTheRemovalAndThenANewNoteOfTheNameSendsNothing() {
+        file("S/Plan.md").writeText("SHARED\n")
+        shareLive("S/Plan.md")
+        killedAfterTheDelete()
+        convert()
+        graph.store.rename("S/Plan.fanote", "Mein Plan")
+        newNote("S", "Plan", "PRIVATE NEW NOTE")
+        nothingFrom("S/Plan.fanote")
+    }
+
+    @Test
+    fun theLabelGoesAwayWhenTheNoteIsFoundAgain() {
+        file("S/Plan.md").writeText("SHARED\n")
+        shareLive("S/Plan.md")
+        converted("S/Eins.fanote", "EINS")
+        shareLive("S/Eins.fanote")
+        val here = File(graph.defaultRoot, "S")
+        val away = File(graph.defaultRoot, "weg")
+        assertTrue(here.renameTo(away))
+        service.checkLinks()
+        settle { service.shares.value.all { it.notUpdated } }
+        assertTrue(away.renameTo(here))
+        service.checkLinks()
+        settle { service.shares.value.none { it.notUpdated } }
+        // An upload that failed is another matter: finding the note does not make the link current.
+        server.down = true
+        service.noteSaved("S/Plan.md")
+        settle { service.shares.value.single { it.rootPath == "S/Plan.md" }.notUpdated }
+        service.checkLinks()
+        Thread.sleep(700)
+        assertTrue(service.shares.value.single { it.rootPath == "S/Plan.md" }.notUpdated)
+    }
+
+    @Test
+    fun filesThatArriveBySyncRenewWhatTheLinkKnows() {
+        file("S/Plan.md").writeText("SHARED\n")
+        shareLive("S/Plan.md")
+        // The app's service gets the record; only its look at files runs here, which sends nothing.
+        graph.shares.shares.value = service.shares.value
+        fun known() = graph.shares.shares.value.single().source
+        val first = known()
+        assertTrue(first.isNotEmpty())
+        file("S/Plan.md").writeText("EDITED ON ANOTHER DEVICE\n")
+        graph.remoteApplied(listOf("S/Plan.md"), emptyList())
+        settle { known() != first && known().isNotEmpty() }
+    }
+
+    @Test
+    fun aLinkThatShowsOnlyAPartSaysSo() {
+        graph.newNotesAsArchives = { false }
+        file("S/Ink.md").writeText("# Ink\n")
+        fun draw(strokes: Int) {
+            val opened = graph.store.readNote("S/Ink.md")
+            val all = (0 until strokes).map { n -> InkStroke((0 until 500).map { StrokePoint(it / 600.0, n / 100.0, it * 8.0, 0.5, 0.0, 0.0, "pen") }, 2.0, true, "#111111") }
+            graph.store.save(opened, opened.document.copy(strokes = all), "# Ink\n")
+        }
+        draw(81)
+        publish("S/Ink.md")
+        assertTrue(service.dialog.value?.created?.inkCut == true)
+        assertTrue(record.inkCut && !record.textCut)
+        draw(2)
+        assertEquals(listOf("S/Ink.md=# Ink"), saved("S/Ink.md"))
+        assertTrue(!record.inkCut)
     }
 }

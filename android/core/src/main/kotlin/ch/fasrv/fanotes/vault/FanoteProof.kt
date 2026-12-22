@@ -1,0 +1,74 @@
+package ch.fasrv.fanotes.vault
+
+import ch.fasrv.fanotes.famd.FAMD_EXTENSION
+import ch.fasrv.fanotes.famd.stripFamdPayload
+import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+import ch.fasrv.fanotes.fanote.ENTRY_SIDE_PAGES
+import ch.fasrv.fanotes.fanote.FanoteEntryRecord
+import ch.fasrv.fanotes.fanote.fanoteContentHash
+
+/*
+ * Proof that an archive was made from the very files a note had before its conversion: the conversion copies their
+ * bytes into the entries, so the hashes are equal as long as nobody edited either side. Dates, names and the alias
+ * list cannot tell this, another note can have all of them. The pictures and ink records a note names by id are left
+ * out: the files compared here already name them.
+ */
+
+private val CONTENT_ENTRIES = listOf(ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_DOCUMENT_PDF, ENTRY_SIDE_PAGES)
+
+/** The `.famd` mirrors this text, so it belongs to that note (11.3, `X.md` beside `X.pdf`). */
+internal fun famdMirrors(io: VaultIo, prosePath: String, famdPath: String): Boolean {
+    val prose = io.readHead(prosePath, 8 * 1024 * 1024)?.bytes?.decodeToString()?.replace("\r\n", "\n")?.trim() ?: return false
+    val famd = io.readHead(famdPath, 32 * 1024 * 1024)?.bytes?.decodeToString() ?: return false
+    return stripFamdPayload(famd).replace("\r\n", "\n").trim() == prose
+}
+
+/** The files of the unconverted note at [main] that hold what a link sends: archive entry -> vault path. */
+fun looseContentFiles(io: VaultIo, main: String): Map<String, String> {
+    val lower = main.lowercase()
+    val stem = main.substringBeforeLast('.')
+    val famd = "$stem$FAMD_EXTENSION"
+    val files = LinkedHashMap<String, String>()
+    when {
+        lower.endsWith(FAMD_EXTENSION) -> files[ENTRY_NOTE_FAMD] = main
+        lower.endsWith(".pdf") -> {
+            files[ENTRY_DOCUMENT_PDF] = main
+            val texts = listOf("$stem.md", "$stem.markdown").filter(io::exists)
+            if (io.exists(famd) && texts.none { famdMirrors(io, it, famd) }) files[ENTRY_NOTE_FAMD] = famd
+            pdfSidePagesPath(main).takeIf(io::exists)?.let { files[ENTRY_SIDE_PAGES] = it }
+        }
+        else -> {
+            files[ENTRY_NOTE_MD] = main
+            if (io.exists(famd) && !(io.exists("$stem.pdf") && !famdMirrors(io, main, famd))) files[ENTRY_NOTE_FAMD] = famd
+        }
+    }
+    return files
+}
+
+/** Size and time of [files], so they are hashed again only after a change; empty when the vault cannot say. */
+fun contentStamp(io: VaultIo, files: Map<String, String>): String {
+    val parts = files.values.map { path ->
+        val time = io.mtime(path)
+        if (time <= 0) return ""
+        "$path:${io.size(path)}:$time"
+    }
+    return parts.joinToString("|")
+}
+
+/** SHA-256 of one file's bytes; null when it cannot be read. */
+fun fileSha256(io: VaultIo, path: String): String? =
+    runCatching { io.openInput(path)?.use { streamSha256(it).first } }.getOrNull()
+
+/** One value for the bytes of [files]; null when one of them cannot be read. */
+fun looseContentProof(io: VaultIo, files: Map<String, String>, hashOf: (String) -> String? = { fileSha256(io, it) }): String? =
+    fanoteContentHash(files.mapValues { FanoteEntryRecord(hashOf(it.value) ?: return null, 0) })
+
+/** The same value for the entries the archive at [path] holds now; null when it cannot be read or holds none. */
+fun archiveContentProof(io: VaultIo, path: String): String? = runCatching {
+    openVaultFanote(io, path)?.use { archive ->
+        val records = CONTENT_ENTRIES.filter { it in archive.names }.associateWith { FanoteEntryRecord(archive.sha256Of(it), 0) }
+        if (records.isEmpty()) null else fanoteContentHash(records)
+    }
+}.getOrNull()

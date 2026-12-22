@@ -10,6 +10,11 @@ class ShareWordsTest {
         val words = listOf(
             "Notiz", "Ordner", "Kopie", "live", "beendet", "live, wird nicht aktualisiert",
             "„{1}“ konnte nicht gelesen werden. Es wurde nichts gesendet.", "Es gibt nichts zu teilen.",
+            ch.fasrv.fanotes.share.SHARE_INK_CUT, ch.fasrv.fanotes.share.SHARE_TEXT_CUT,
+            ch.fasrv.fanotes.share.SHARE_FOLDER_INK_CUT, ch.fasrv.fanotes.share.SHARE_FOLDER_TEXT_CUT,
+            ch.fasrv.fanotes.vault.FANOTE_DAMAGED_COPY_MESSAGE,
+            "Noch nicht alle Notizen verwenden das neue Format. Die Umwandlung wird später fortgesetzt.",
+            "Die Umwandlung kann nicht beginnen: Die Liste der alten Notiznamen (.fanotes/fanote-aliases.json) lässt sich nicht lesen. Die Notizen bleiben im alten Format.",
         )
         for (language in listOf("en", "fr", "it")) {
             val catalog = loadCatalogResource(language)

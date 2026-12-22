@@ -37,6 +37,7 @@ import ch.fasrv.fanotes.share.rememberShare
 import ch.fasrv.fanotes.share.serializeShareDirectory
 import ch.fasrv.fanotes.share.shareNoteFrom
 import ch.fasrv.fanotes.share.shareStillActive
+import ch.fasrv.fanotes.share.tellsNoteApart
 import ch.fasrv.fanotes.share.stopShare
 import ch.fasrv.fanotes.share.withOwnerKeys
 import ch.fasrv.fanotes.share.unpublishProfile
@@ -121,9 +122,49 @@ internal fun keepTypedUsername(result: ProfileState, current: ProfileState): Pro
 /**
  * What an upload of a note or folder sends. [file] is the note's file (empty for a folder or when nothing is sent),
  * [identity] the archive's, if it is one, [otherArchive] an archive that has the note's old name although the note is
- * still a file of its own.
+ * still a file of its own; [source] and [sourceStamp] are that file's proof ([ShareLinkRecord.source]).
  */
-internal data class ShareContent(val notes: List<ShareNote>, val file: String = "", val otherArchive: String = "", val identity: String = "")
+internal data class ShareContent(
+    val notes: List<ShareNote>,
+    val file: String = "",
+    val otherArchive: String = "",
+    val identity: String = "",
+    val source: String = "",
+    val sourceStamp: String = "",
+)
+
+/**
+ * SHA-256 of vault files by size and time: a big PDF is not read again because the handwriting beside it changed.
+ * Kept for the process only.
+ */
+private val fileHashes = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+
+private fun cachedSha256(vault: ch.fasrv.fanotes.vault.VaultIo, path: String): String? {
+    val stamp = ch.fasrv.fanotes.vault.contentStamp(vault, mapOf("" to path))
+    val key = "${System.identityHashCode(vault)}:$path"
+    if (stamp.isNotEmpty()) fileHashes[key]?.takeIf { it.first == stamp }?.let { return it.second }
+    val hash = ch.fasrv.fanotes.vault.fileSha256(vault, path) ?: return null
+    if (stamp.isNotEmpty()) fileHashes[key] = stamp to hash
+    return hash
+}
+
+/**
+ * The proof and stamp of the loose note at [file], to be taken before [note] is read: a change in between is then seen
+ * next time. A stamp [record] already has is not hashed again.
+ */
+private fun looseSource(
+    vault: ch.fasrv.fanotes.vault.VaultIo,
+    file: String,
+    record: ShareLinkRecord?,
+    note: () -> ShareNote,
+): Pair<ShareNote?, Pair<String, String>> {
+    val files = ch.fasrv.fanotes.vault.looseContentFiles(vault, file)
+    val stamp = ch.fasrv.fanotes.vault.contentStamp(vault, files)
+    if (stamp.isNotEmpty() && stamp == record?.sourceStamp) return null to (record.source to stamp)
+    val proof = ch.fasrv.fanotes.vault.looseContentProof(vault, files) { cachedSha256(vault, it) }
+    val read = note()
+    return read to ((proof?.takeIf { tellsNoteApart(read) } ?: "") to stamp)
+}
 
 /**
  * The notes below [rootPath]: the note itself, or every Markdown note of the folder, converted ones too. What is
@@ -145,13 +186,16 @@ internal fun shareContentOf(
         val root = rootPath.trim('/')
         val file = ch.fasrv.fanotes.vault.shareFileOf(vault, root, record?.archive.orEmpty(), record?.otherArchive.orEmpty()) ?: return ShareContent(emptyList())
         val other = if (file != root) "" else ch.fasrv.fanotes.vault.noteAliases(vault)[root]?.takeIf { vault.exists(it) }.orEmpty()
-        val note = shareNoteOf(store, file, ch.fasrv.fanotes.vault.notePathOutside(vault, root))
+        val path = ch.fasrv.fanotes.vault.notePathOutside(vault, root)
+        val read = { shareNoteOf(store, file, path) }
+        val (first, source) = if (ch.fasrv.fanotes.vault.isFanotePath(file)) null to ("" to "") else looseSource(vault, file, record, read)
+        val note = first ?: read()
         // Asked after the text is read: had another note taken the path in between, its identity would not match.
         val identity = if (!ch.fasrv.fanotes.vault.isFanotePath(file)) "" else {
             ch.fasrv.fanotes.vault.archiveIdentity(vault, file) ?: throw unreadable(file)
         }
-        if (identity.isNotEmpty() && record?.isNoteOf(identity) == false) return ShareContent(emptyList())
-        return ShareContent(listOf(note), file, other, identity)
+        if (identity.isNotEmpty() && record?.isNoteOf(identity) { ch.fasrv.fanotes.vault.archiveContentProof(vault, file) } == false) return ShareContent(emptyList())
+        return ShareContent(listOf(note), file, other, identity, source.first, source.second)
     }
     val prefix = rootPath.trim('/') + "/"
     val below = vault.walkFiles().filter { it.path.startsWith(prefix) }
@@ -217,9 +261,22 @@ class ShareService(
 
     private val liveJobs = HashMap<String, Job>()
 
+    private val checkLock = Any()
+    private val checkQueued = java.util.concurrent.atomic.AtomicBoolean()
+
     init {
         // Links from before learn which note they mean as early as possible, before another one can take its path.
-        if (shares.value.any { it.mode == ShareMode.LIVE && !it.stopped }) scope.launch { checkTargets() }
+        synced()
+    }
+
+    /** Files changed: each live link looks at its note again, so what it knows of it stays current. */
+    fun synced() {
+        if (shares.value.none { it.mode == ShareMode.LIVE && !it.stopped }) return
+        if (!checkQueued.compareAndSet(false, true)) return
+        scope.launch {
+            checkQueued.set(false)
+            runCatching { checkTargets() }
+        }
     }
 
     /** Every change of the list: uploads, the conversion and the screen all change it, each from its own thread. */
@@ -252,14 +309,18 @@ class ShareService(
      */
     private fun ShareLinkRecord.sent(before: ShareLinkRecord, content: ShareContent): ShareLinkRecord {
         val root = rootPath.trim('/')
-        val next = copy(notUpdated = false)
+        val next = copy(notUpdated = false, targetUnknown = false, inkCut = content.notes.any { it.inkCut }, textCut = content.notes.any { it.textCut })
         return when {
             content.file.isEmpty() || archive != before.archive -> next
             content.file != root -> next.copy(archive = content.file, identity = content.identity)
             ch.fasrv.fanotes.vault.isFanotePath(root) -> next.copy(identity = content.identity)
-            else -> next.copy(archive = "", otherArchive = content.otherArchive)
+            else -> next.copy(archive = "", otherArchive = content.otherArchive, source = content.source, sourceStamp = content.sourceStamp)
         }
     }
+
+    /** The automatic upload sent nothing; [unknown]: only because the note was not found. */
+    private fun ShareLinkRecord.missed(unknown: Boolean) =
+        copy(notUpdated = true, targetUnknown = unknown && (!notUpdated || targetUnknown))
 
     /** A shared note is its own root, under the path it was sent with. */
     private fun sentRoot(rootPath: String, isFolder: Boolean, notes: List<ShareNote>) = if (isFolder) rootPath else notes.firstOrNull()?.path ?: rootPath
@@ -316,27 +377,47 @@ class ShareService(
     }
 
     /**
-     * What each live link means now. One whose note was found through the alias list remembers that archive at once:
-     * the list can change later. One whose note or folder cannot be told apart any more gets nothing from any save, so
-     * no upload would say so: its state does.
+     * What each live link means now. One whose note is still a file of its own remembers its bytes; one whose note was
+     * found through the alias list remembers that archive at once, if those bytes prove it: the list can change later.
+     * One whose note or folder cannot be told apart gets nothing from any save, so no upload would say so: its state
+     * does, until it is found again.
      */
-    private fun checkTargets() {
+    private fun checkTargets(): Unit = synchronized(checkLock) {
         val open = graph.boundVault()
         for (share in shares.value.filter { it.mode == ShareMode.LIVE && !it.stopped }) {
             val known = runCatching {
                 if (share.kind == "folder") return@runCatching share.vault == open.id && open.io.exists(share.rootPath.trim('/'))
                 val file = fileOf(open, share) ?: return@runCatching false
-                if (!ch.fasrv.fanotes.vault.isFanotePath(file)) return@runCatching true
+                if (!ch.fasrv.fanotes.vault.isFanotePath(file)) {
+                    if (file == share.rootPath.trim('/')) rememberSource(open, share, file)
+                    return@runCatching true
+                }
                 val identity = ch.fasrv.fanotes.vault.archiveIdentity(open.io, file)
-                if (identity == null || !share.isNoteOf(identity)) return@runCatching false
+                if (identity == null || !share.isNoteOf(identity) { ch.fasrv.fanotes.vault.archiveContentProof(open.io, file) }) return@runCatching false
                 if (share.identity.isEmpty()) changeShare(share.id) { now ->
                     if (now.identity.isNotEmpty() || now.archive != share.archive) now
                     else now.copy(archive = if (file == now.rootPath.trim('/')) now.archive else file, identity = identity)
                 }
                 true
             }.getOrDefault(false)
-            if (!known) changeShare(share.id) { it.copy(notUpdated = true) }
+            changeShare(share.id) { now ->
+                when {
+                    known -> if (now.targetUnknown) now.copy(notUpdated = false, targetUnknown = false) else now
+                    // The conversion changed the record while it was looked at: the next look decides.
+                    now.archive != share.archive -> now
+                    else -> now.missed(unknown = true)
+                }
+            }
         }
+    }
+
+    private fun rememberSource(open: AppGraph.BoundVault, share: ShareLinkRecord, file: String) {
+        val source = runCatching {
+            looseSource(open.io, file, share) { shareNoteOf(open.store, file, file) }.second
+        }
+        // A note that cannot be read now proves nothing, and neither does what it held before.
+        val (proof, stamp) = source.getOrDefault("" to "")
+        changeShare(share.id) { if (it.archive.isEmpty()) it.copy(source = proof, sourceStamp = stamp) else it }
     }
 
     /** The file [share] means in the open vault, or null: unknown, or the link belongs to another vault. */
@@ -374,13 +455,13 @@ class ShareService(
             // The vault may have changed while the upload waited.
             val open = graph.boundVault()
             if (share.vault != open.id) {
-                changeShare(id) { it.copy(notUpdated = true) }
+                changeShare(id) { it.missed(unknown = true) }
                 return
             }
             val content = contentOf(open, share.rootPath, share.kind == "folder", share)
             val notes = content.notes
             if (notes.isEmpty()) {
-                changeShare(id) { it.copy(notUpdated = true) }
+                changeShare(id) { it.missed(unknown = true) }
                 return
             }
             publishShare(transport, id, ShareMode.LIVE, share.rootPath, notes, isoNow(), ownerKey = share.ownerKey, sentRoot = sentRoot(share.rootPath, share.kind == "folder", notes))
@@ -388,7 +469,7 @@ class ShareService(
         }.onFailure { error ->
             // 410: the link was stopped on another device. Remember it so the list is honest.
             if (error is ShareException && error.status == 410) changeShares { markShareStopped(it, id) }
-            else changeShare(id) { it.copy(notUpdated = true) }
+            else changeShare(id) { it.missed(unknown = false) }
         }
     }
 
@@ -408,6 +489,7 @@ class ShareService(
         override fun legacyGone(legacy: String, archive: String) {
             val linked = shares.value.any { !it.stopped && it.vault == vault && it.rootPath.trim('/') == legacy.trim('/') }
             if (linked) {
+                // This conversion made the archive from the file the link meant: no further proof is needed.
                 val identity = runCatching { ch.fasrv.fanotes.vault.archiveIdentity(io, archive) }.getOrNull().orEmpty()
                 changeShares(durably = true) { rememberConverted(it, vault, legacy, archive, identity) }
             }

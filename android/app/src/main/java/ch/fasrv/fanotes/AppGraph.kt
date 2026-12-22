@@ -226,8 +226,9 @@ class AppGraph(context: Context) {
     }
 
     /** Files arrived or went away through sync. */
-    private fun remoteApplied(written: List<String>, removed: List<String>) {
+    internal fun remoteApplied(written: List<String>, removed: List<String>) {
         docIndex.changed()
+        shares.synced()
         if (touchesReminderFiles(written + removed) && reminders.settings.value.enabled) reminders.requestReplan()
     }
     var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator)

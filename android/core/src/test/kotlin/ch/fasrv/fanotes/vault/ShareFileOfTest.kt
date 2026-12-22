@@ -13,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /** The lookup of an upload ([shareFileOf]) never guesses; the lookup of a tapped link ([noteFileOf]) may. */
 class ShareFileOfTest {
@@ -51,15 +52,20 @@ class ShareFileOfTest {
         assertNull(archiveIdentity(io, "damaged.txt"))
         assertNull(archiveIdentity(io, "Fehlt.fanote"))
         val link = ShareLinkRecord("id", "l", "T", "X.fanote", ShareMode.LIVE, "note", "2026-12-05T10:00:00.000Z")
-        assertTrue(link.copy(identity = "a").isNoteOf("a"))
-        assertFalse(link.copy(identity = "a").isNoteOf("b"))
+        val none = { fail("no proof is asked for") }
+        assertTrue(link.copy(identity = "a").isNoteOf("a", none))
+        assertFalse(link.copy(identity = "a").isNoteOf("b", none))
         // From before identities: a link on the archive itself takes only a note that was there when it was made.
-        assertTrue(link.isNoteOf("2026-12-01T08:00:00.000Z"))
-        assertTrue(link.isNoteOf("2026-12-05T10:00:30.000Z"), "a clock a little ahead")
-        assertFalse(link.isNoteOf("2026-12-05T10:02:00.000Z"))
-        assertFalse(link.isNoteOf("not a time"))
-        // A link of the old file found its archive through the conversion's own list: it adopts that one.
-        assertTrue(link.copy(rootPath = "X.md").isNoteOf("2026-12-09T10:00:00.000Z"))
+        assertTrue(link.isNoteOf("2026-12-01T08:00:00.000Z", none))
+        assertTrue(link.isNoteOf("2026-12-05T10:00:30.000Z", none), "a clock a little ahead")
+        assertFalse(link.isNoteOf("2026-12-05T10:02:00.000Z", none))
+        assertFalse(link.isNoteOf("not a time", none))
+        // A link of a file of its own takes an archive only with the same bytes, whatever its date says.
+        val loose = link.copy(rootPath = "X.md")
+        assertFalse(loose.isNoteOf("2026-12-01T08:00:00.000Z") { "p" }, "nothing known of the file")
+        assertFalse(loose.copy(source = "p").isNoteOf("2026-12-01T08:00:00.000Z") { "q" })
+        assertFalse(loose.copy(source = "p").isNoteOf("2026-12-01T08:00:00.000Z") { null })
+        assertTrue(loose.copy(source = "p").isNoteOf("2026-12-09T10:00:00.000Z") { "p" })
     }
 
     @Test

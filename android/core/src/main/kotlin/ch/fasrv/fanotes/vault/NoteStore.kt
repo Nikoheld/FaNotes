@@ -1446,8 +1446,17 @@ class NoteStore(
         return target
     }
 
-    /** [source] written to [target] through a temporary file as a note of its own; false when it cannot be rewritten. */
+    /**
+     * [source] written to [target] through a temporary file as a note of its own; false when it cannot be rewritten.
+     * A damaged entry throws: a rewrite would give the damaged bytes a checksum that fits, and the copy would pass.
+     */
     private fun writeNewCopy(source: ch.fasrv.fanotes.fanote.FanoteArchive, target: String, now: String): Boolean {
+        if (source.readOnly) return false
+        try {
+            source.verifyAll()
+        } catch (error: Exception) {
+            throw IllegalStateException(FANOTE_DAMAGED_COPY_MESSAGE, error)
+        }
         val temp = java.io.File.createTempFile("fanote-copy", ".tmp")
         try {
             val written = runCatching { temp.outputStream().buffered().use { writeAsNewNote(source, now, it) } }.getOrNull() ?: return false

@@ -80,6 +80,9 @@ data class ShareNote(
     val ink: ShareInk? = null,
     val textFields: List<ShareTextField> = emptyList(),
     val textColumn: ShareTextColumn? = null,
+    /** The note has more handwriting or text boxes than a link takes ([shareInkFrom], [shareTextFieldsFrom]). Not sent. */
+    val inkCut: Boolean = false,
+    val textCut: Boolean = false,
 )
 
 private const val SHARE_COLUMN = 820
@@ -91,6 +94,8 @@ private const val SHARE_TEXT_SLACK = 144
 private const val SHEET_MAX_HEIGHT = 80_000
 
 private val HEX_COLOR = Regex("^#[0-9a-fA-F]{6}$")
+private val HTML_COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
+private const val SHARE_TEXT_FIELD_CHARS = 8000
 
 fun createShareId(random: java.util.Random = SecureRandom()): String {
     val bytes = ByteArray(16)
@@ -147,7 +152,7 @@ private fun thin(points: List<Pair<Double, Double>>, budget: Int): List<Pair<Dou
  * on this device keeps its ink hidden in the note; it is not part of the link (the desktop opens such bands first).
  */
 fun shareInkFrom(document: InkDocument, heightPx: Double = document.sourceHeight): ShareInk? {
-    val drawn = document.strokes.filter { it.symbolId == null && it.figurePaths.isEmpty() && it.points.isNotEmpty() }
+    val drawn = sharedStrokes(document)
     val strokes = mutableListOf<ShareInkStroke>()
     var used = 0
     val scale = if (heightPx > document.sourceHeight) document.sourceHeight / heightPx else 1.0
@@ -173,13 +178,16 @@ fun shareInkFrom(document: InkDocument, heightPx: Double = document.sourceHeight
     return ShareInk(width, height, strokes, sections)
 }
 
+private fun sharedStrokes(document: InkDocument) =
+    document.strokes.filter { it.symbolId == null && it.figurePaths.isEmpty() && it.points.isNotEmpty() }
+
 /** Typed text boxes of the `textFields` array of a famd payload, the way the server accepts them. */
 fun shareTextFieldsFrom(payload: JsonValue.Obj?): List<ShareTextField> {
     val items = payload?.array("textFields")?.items ?: return emptyList()
     val out = mutableListOf<ShareTextField>()
     for (item in items) {
         val obj = item as? JsonValue.Obj ?: continue
-        val text = obj.string("text")?.take(8000) ?: continue
+        val text = obj.string("text")?.take(SHARE_TEXT_FIELD_CHARS) ?: continue
         if (text.isBlank()) continue
         val page = obj.double("page")?.takeIf { it % 1.0 == 0.0 && it in 1.0..10000.0 }?.toInt() ?: 1
         val fontSize = obj.double("fontSize")?.takeIf { it % 1.0 == 0.0 && it in 10.0..48.0 }?.toInt() ?: 16
@@ -220,7 +228,22 @@ fun shareNoteFrom(path: String, content: String, document: InkDocument?, payload
     } else if (fields.isNotEmpty()) {
         column = ShareTextColumn(0, 0)
     }
-    return ShareNote(path.trim('/'), shareNoteTitle(path, content), content, ink, fields, column)
+    val inkCut = document != null && sharedStrokes(document).size > (ink?.strokes?.size ?: 0)
+    val typed = payload?.array("textFields")?.items.orEmpty().mapNotNull { (it as? JsonValue.Obj)?.string("text")?.takeIf(String::isNotBlank) }
+    val textCut = typed.size > fields.size || typed.any { it.length > SHARE_TEXT_FIELD_CHARS }
+    return ShareNote(path.trim('/'), shareNoteTitle(path, content), content, ink, fields, column, inkCut, textCut)
+}
+
+/**
+ * Whether [note] says enough to tell it from another one. A new note of the same name starts blank or with its title
+ * only, so equal bytes of that kind prove nothing; handwriting, a text box or a line of its own does.
+ */
+fun tellsNoteApart(note: ShareNote): Boolean {
+    if (note.ink?.strokes?.isNotEmpty() == true || note.textFields.isNotEmpty()) return true
+    val name = ch.fasrv.fanotes.vault.withoutNoteEnding(note.path.substringAfterLast('/'))
+    val lines = note.content.replace(HTML_COMMENT, "").lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val title = lines.firstOrNull()?.let { it.startsWith("#") || it.equals(name, ignoreCase = true) } == true
+    return lines.size > if (title) 1 else 0
 }
 
 fun shareNoteJson(note: ShareNote): JsonValue.Obj {
@@ -368,9 +391,36 @@ data class ShareLinkRecord(
      * about that, another note can have it later. Empty for a loose file and in a record from before.
      */
     val identity: String = "",
+    /**
+     * The bytes of the root while it is a file of its own ([ch.fasrv.fanotes.vault.looseContentProof]): the only proof
+     * that an archive found under its old name came from it. Empty when they tell nothing ([tellsNoteApart]). Like
+     * every field here it stays on this device.
+     */
+    val source: String = "",
+    /** Size and time of the files [source] was read from. */
+    val sourceStamp: String = "",
     /** The last automatic upload sent nothing because the note is unknown or unreadable; the server keeps its last version. */
     val notUpdated: Boolean = false,
+    /** [notUpdated] only because the note could not be found: finding it again takes the label off. */
+    val targetUnknown: Boolean = false,
+    /** The link shows only a part of the handwriting or of the text boxes. */
+    val inkCut: Boolean = false,
+    val textCut: Boolean = false,
 )
+
+/** What a link leaves out, as the lines the share screens show (German catalog keys). */
+fun shareCutMessages(record: ShareLinkRecord): List<String> {
+    val folder = record.kind == "folder"
+    return listOfNotNull(
+        if (!record.inkCut) null else if (folder) SHARE_FOLDER_INK_CUT else SHARE_INK_CUT,
+        if (!record.textCut) null else if (folder) SHARE_FOLDER_TEXT_CUT else SHARE_TEXT_CUT,
+    )
+}
+
+const val SHARE_INK_CUT = "Diese Notiz hat mehr Handschrift, als ein Link zeigen kann. Im Link fehlt ein Teil."
+const val SHARE_TEXT_CUT = "Diese Notiz hat mehr Text in Textfeldern, als ein Link zeigen kann. Im Link fehlt ein Teil."
+const val SHARE_FOLDER_INK_CUT = "Eine Notiz in diesem Ordner hat mehr Handschrift, als ein Link zeigen kann. Im Link fehlt ein Teil."
+const val SHARE_FOLDER_TEXT_CUT = "Eine Notiz in diesem Ordner hat mehr Text in Textfeldern, als ein Link zeigen kann. Im Link fehlt ein Teil."
 
 fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
     if (raw.isNullOrBlank()) return emptyList()
@@ -393,7 +443,12 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             otherArchive = obj.string("otherArchive").orEmpty(),
             vault = obj.string("vault").orEmpty(),
             identity = obj.string("identity").orEmpty(),
+            source = obj.string("source").orEmpty(),
+            sourceStamp = obj.string("sourceStamp").orEmpty(),
             notUpdated = obj.bool("notUpdated") == true,
+            targetUnknown = obj.bool("targetUnknown") == true,
+            inkCut = obj.bool("inkCut") == true,
+            textCut = obj.bool("textCut") == true,
         )
     }.take(200)
 }
@@ -422,7 +477,12 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "otherArchive" to jsonString(it.otherArchive),
                 "vault" to jsonString(it.vault),
                 "identity" to jsonString(it.identity),
+                "source" to jsonString(it.source),
+                "sourceStamp" to jsonString(it.sourceStamp),
                 "notUpdated" to JsonValue.Bool(it.notUpdated),
+                "targetUnknown" to JsonValue.Bool(it.targetUnknown),
+                "inkCut" to JsonValue.Bool(it.inkCut),
+                "textCut" to JsonValue.Bool(it.textCut),
             ) as JsonValue
         }.toMutableList(),
     ),
@@ -447,20 +507,21 @@ fun rememberConverted(shares: List<ShareLinkRecord>, vault: String, legacy: Stri
 /** The conversion was taken back and [legacy] is that note's file again. */
 fun forgetArchive(shares: List<ShareLinkRecord>, vault: String, legacy: String): List<ShareLinkRecord> = shares.map {
     if (it.kind == "folder" || it.vault != vault || it.rootPath.trim('/') != legacy.trim('/')) it
-    else it.copy(archive = "", identity = "")
+    else it.copy(archive = "", identity = "", sourceStamp = "")
 }
 
-/** A record from before identities: a clock of another device may be this far ahead. */
+/** A link made on an archive itself, from before identities: a clock of another device may be this far ahead. */
 private const val SHARE_CLOCK_SKEW_SECONDS = 60L
 
 /**
  * Whether the archive with [found] as its `created`, now at the place the link means, is the note the link was made
- * for. A link without an identity adopts what it finds, except that a link made on an archive itself never takes one
- * that was created after the link.
+ * for. A link that has no identity yet and was made on a file of its own takes it only with [proof]
+ * ([ch.fasrv.fanotes.vault.archiveContentProof]) equal to [ShareLinkRecord.source]; without that it is unknown. A link
+ * made on an archive itself, from before identities, never takes one that was created after the link.
  */
-fun ShareLinkRecord.isNoteOf(found: String): Boolean = when {
+fun ShareLinkRecord.isNoteOf(found: String, proof: () -> String?): Boolean = when {
     identity.isNotEmpty() -> found == identity
-    !ch.fasrv.fanotes.vault.isFanotePath(rootPath.trim('/')) -> true
+    !ch.fasrv.fanotes.vault.isFanotePath(rootPath.trim('/')) -> source.isNotEmpty() && proof() == source
     else -> runCatching { !java.time.Instant.parse(found).isAfter(java.time.Instant.parse(createdAt).plusSeconds(SHARE_CLOCK_SKEW_SECONDS)) }.getOrDefault(false)
 }
 

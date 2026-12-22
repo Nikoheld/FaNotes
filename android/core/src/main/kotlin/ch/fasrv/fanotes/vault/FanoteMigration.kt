@@ -1,7 +1,6 @@
 package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
-import ch.fasrv.fanotes.famd.stripFamdPayload
 import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
 import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
@@ -132,6 +131,8 @@ data class MigrationReport(
     val failed: List<Pair<String, String>>,
     val finished: Boolean,
     val aliases: Map<String, String>,
+    /** Nothing was converted because the list of old note names cannot be read; no later run gets further by itself. */
+    val aliasListUnreadable: Boolean = false,
 )
 
 data class RevertReport(val restored: Int, val rewritten: Int, val failed: List<Pair<String, String>>)
@@ -265,7 +266,7 @@ class FanoteMigration(
             val famdOwner: String? = when {
                 famd == null -> null
                 prose.isEmpty() && pdf == null -> famd
-                pdf != null && prose.isNotEmpty() -> prose.firstOrNull { mirrors(it, famd) } ?: pdf
+                pdf != null && prose.isNotEmpty() -> prose.firstOrNull { famdMirrors(io, it, famd) } ?: pdf
                 else -> prose.firstOrNull() ?: pdf
             }
             // The note that owns the .famd keeps the plain name; the other one is numbered.
@@ -324,12 +325,6 @@ class FanoteMigration(
     private fun shownOutside(readers: Map<String, Set<String>>?, file: String, own: Collection<String>): Boolean =
         readers != null && (readers[file]?.any { it !in own } ?: false)
 
-    private fun mirrors(prosePath: String, famdPath: String): Boolean {
-        val prose = io.readHead(prosePath, 8 * 1024 * 1024)?.bytes?.decodeToString()?.replace("\r\n", "\n")?.trim() ?: return false
-        val famd = io.readHead(famdPath, 32 * 1024 * 1024)?.bytes?.decodeToString() ?: return false
-        return stripFamdPayload(famd).replace("\r\n", "\n").trim() == prose
-    }
-
     /**
      * Runs (or resumes) the conversion. Returns when every item is done, the lease was lost, or [shouldContinue] said
      * stop; the journal then says where to resume.
@@ -339,7 +334,7 @@ class FanoteMigration(
         io.settleInterruptedWrites()
         // Without the list of old names no note is converted: a later run could not tell which archive is whose.
         if (!aliasListReadable() && (readJournal()?.takeIf { !it.reverted && it.finishedAt == null }?.items ?: plan()).isNotEmpty()) {
-            return MigrationReport(0, 0, emptyList(), finished = false, aliases = emptyMap())
+            return MigrationReport(0, 0, emptyList(), finished = false, aliases = emptyMap(), aliasListUnreadable = true)
         }
         var journal = prepare()
         if (journal.items.isEmpty()) return MigrationReport(0, 0, emptyList(), finished = true, aliases = emptyMap())
