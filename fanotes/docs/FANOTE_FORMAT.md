@@ -238,9 +238,11 @@ read its contents through the format core.
       Then nothing becomes public that is not, and the deleted notes leave the page. That page holds only what was left, and one note would prove
       any folder, so from then on (`lost.shrunk`) the page decides nothing. This ends when the memory is renewed: all notes are back, or enough
       of them for an hour. The tablet app has the same rule (`ShareFolder.kt`).
-    - Otherwise it stands still. "Wieder aktualisieren" in the list of links (`offerShareRenewal`, `renewShare`) names the path and how many notes
-      would go out; after a yes the link means what is there now. Only for a live link of the open vault that stands still because of a doubt
-      (`other`), of a folder or of one note. Not for an editable link: its shared document would be mixed with another note.
+    - Otherwise it stands still. "Wieder aktualisieren" in the list of links (`offerShareRenewal`, `acceptShareRenewal`) names the note that would really
+      be read (the archive the link remembers or the one its old name stands for, else what is at its path) and its first line, or the folder and
+      how many notes would go out. A yes sends exactly that content: when it is another one by then, nothing is sent and the question comes again.
+      Only for a live link of the open vault that stands still because of a doubt (`other`), of a folder or of one note. Not for an editable link:
+      its shared document would be mixed with another note.
     - Nothing is remembered (a share made by an older version, or a folder that was empty): the folder at the path is sent, as a loose
       file is, and remembered from then on. Asking would stop every old folder link with one edited note, and the version before sent it anyway.
   - A single loose file that something outside the app replaced under the same name is still sent, and so is a folder of loose files whose

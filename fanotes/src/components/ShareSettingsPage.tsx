@@ -211,7 +211,7 @@ export function ShareSettingsPage({
                 {pausedOf(item) && <small data-share-paused={pausedOf(item)}>{sharePauseLabel(pausedOf(item)!)}</small>}
                 {offer?.id === item.id && pausedOf(item) === 'other' && (
                   <span className="share-renewal" role="group" aria-label="Wieder aktualisieren" data-share-renewal={item.id}>
-                    <small><span>Dort liegt jetzt</span>: <b data-i18n-ignore>{offer.path}</b>{item.kind === 'folder' && <> (<span data-i18n-ignore>{offer.notes}</span> <span>{offer.notes === 1 ? 'Notiz' : 'Notizen'}</span>)</>}</small>
+                    <small><span>Dort liegt jetzt</span>: <b data-i18n-ignore>{offer.path}</b>{item.kind === 'folder' && <> (<span data-i18n-ignore>{offer.notes}</span> <span>{offer.notes === 1 ? 'Notiz' : 'Notizen'}</span>)</>}{offer.title && <span data-share-renewal-title data-i18n-ignore> · {offer.title}</span>}</small>
                     <small>Soll der Link ab jetzt das zeigen? Wer ihn hat, kann es dann lesen.</small>
                     <span className="share-recent-actions">
                       <button type="button" className="primary-button" data-share-renew-yes={item.id} disabled={looking === item.id} onClick={() => { void renew(item.id, offer) }}>Ja, zeigen</button>

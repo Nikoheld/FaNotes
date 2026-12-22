@@ -268,10 +268,17 @@ class App {
     if (await this.look()) await this.save(undefined, this.behind)
   }
   /** "Wieder aktualisieren" in the settings, and yes: what is there now is what the link means. Returns the offer. */
-  async renew(id, answer = true) {
-    const offer = await share.offerShareRenewal?.(this.record(id), (nodes, onFail) => this.load(nodes, onFail))
-    if (offer && answer) { this.shareRecent = share.serializeShareDirectory(share.renewShare(share.parseShareDirectory(this.shareRecent), offer)); await this.save() }
-    return offer ?? null
+  /** "Wieder aktualisieren": the question, and the yes to it (`between`: what happens before the person presses it). */
+  async renew(id, answer = true, between) {
+    const loadEntries = (nodes, onFail) => this.load(nodes, onFail)
+    const offer = await share.offerShareRenewal?.(this.record(id), loadEntries)
+    if (!offer || !answer) return offer ?? null
+    await between?.()
+    this.answered = await share.acceptShareRenewal({
+      offer, loadEntries, port, origin, readDirectory: () => share.parseShareDirectory(this.shareRecent),
+      onDirectory: (directory) => { this.shareRecent = share.serializeShareDirectory(directory) }, onSources: (changes) => this.apply(changes),
+    })
+    return offer
   }
   record(id) { return share.parseShareDirectory(this.shareRecent).shares.find((item) => item.id === id) }
   /** A record as a version before this change wrote it. */
@@ -1982,6 +1989,65 @@ try {
       await vault.edit('S/X.md', `${SHARED}Ribosom\n`)
       await app.save()
       ok(`one note, ${way} in its place: later edits arrive`, (await shown(id)).includes('Ribosom'))
+    }
+    // The question names the note that is really sent, and only what it showed goes out.
+    for (const held of ['an old name', 'the archive it remembers']) {
+      const vault = new Vault()
+      const app = new App(vault)
+      const real = 'P/Plan (2).fanote'
+      if (held === 'an old name') await vault.put('P/Plan.md', SHARED)
+      else await vault.create('P/Plan.fanote', SHARED, NATIVE)
+      const id = await app.shareLive('P/Plan.md')
+      await app.look()
+      if (held === 'an old name') {
+        await fsp.rm(vault.abs('P/Plan.md'))
+        await vault.create(real, '# Wochenplan\n\nMontag\n', '2026-04-02T08:00:00.000Z')
+        await fsp.mkdir(vault.abs('.fanotes'), { recursive: true })
+        await fsp.writeFile(vault.abs('.fanotes/fanote-aliases.json'), JSON.stringify({ v: 1, aliases: { 'P/Plan.md': real } }))
+      } else {
+        // The link follows its note to the numbered name, and there another one takes its place.
+        const directory = JSON.parse(app.shareRecent)
+        directory.shares[0].source = { archive: real, created: NATIVE }
+        app.shareRecent = JSON.stringify(directory)
+        await fsp.rm(vault.abs('P/Plan.fanote'))
+        await vault.create('P/Plan.fanote', SECRET, '2026-04-03T08:00:00.000Z')
+        await vault.create(real, '# Wochenplan\n\nMontag\n', '2026-04-02T08:00:00.000Z')
+      }
+      await app.look()
+      await app.save()
+      const stood = app.record(id).paused
+      const offer = await app.renew(id)
+      ok(`${held} gives a numbered note: the question names that one and its first line`, stood === 'other' && offer?.path === 'P/Plan (2).md' && offer.title === 'Wochenplan' && offer.notes === 1, JSON.stringify([stood, offer]))
+      ok(`${held} gives a numbered note: that one is sent`, app.answered === 'ok' && (await shown(id)).includes('Montag') && isSafe(await shown(id)) && !app.record(id).paused, app.answered)
+      await vault.edit('P/Plan (2).md', '# Wochenplan\n\nDienstag\n')
+      await app.save()
+      ok(`${held} gives a numbered note: later edits arrive`, (await shown(id)).includes('Dienstag'))
+    }
+    for (const kind of ['a loose file', 'an archive', 'a folder of loose files', 'a folder of archives']) {
+      const archive = kind.includes('archive')
+      const inFolder = kind.includes('folder')
+      const vault = new Vault()
+      const app = new App(vault)
+      const file = (name) => `S/${name}.${archive ? 'fanote' : 'md'}`
+      const put = (name, text, created) => (archive ? vault.create(file(name), text, created) : vault.put(file(name), text))
+      await put('X', SHARED, NATIVE)
+      const id = await app.shareLive(inFolder ? 'S' : 'S/X.md')
+      await app.look()
+      const standing = JSON.parse(app.shareRecent)
+      Object.assign(standing.shares[0], { paused: 'other', source: { ...standing.shares[0].source, gone: true } })
+      app.shareRecent = JSON.stringify(standing)
+      await put('X', `${SHARED}gezeigt\n`, '2026-04-01T08:00:00.000Z')
+      if (archive) await vault.mount.archiveChanged(vault.root, vault.abs(file('X')))
+      const before = app.shareRecent
+      await app.renew(id, true, async () => {
+        await put('X', SECRET, '2026-04-01T08:00:00.000Z')
+        if (archive) await vault.mount.archiveChanged(vault.root, vault.abs(file('X')))
+      })
+      ok(`${kind} is another one between the question and the yes: nothing is sent, the question comes again`, app.answered === 'changed' && isSafe(await shown(id)) && app.shareRecent === before, app.answered)
+      await put('X', `${SHARED}gezeigt\n`, '2026-04-01T08:00:00.000Z')
+      if (archive) await vault.mount.archiveChanged(vault.root, vault.abs(file('X')))
+      await app.renew(id)
+      ok(`${kind}, unchanged since the question: it is sent`, app.answered === 'ok' && (await shown(id)).includes('gezeigt') && !app.record(id).paused, app.answered)
     }
     // Never for another vault, a link that has ended, or a place where nothing is.
     const vault = new Vault()

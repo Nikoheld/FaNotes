@@ -6,7 +6,7 @@ import '../../src/styles.css'
 import { ShareSettingsPage } from '../../src/components/ShareSettingsPage'
 import { parseShareDirectory, serializeShareDirectory, type SharePort, type ShareRenewal } from '../../src/lib/sync/share'
 
-const w = window as unknown as { fanotes?: Record<string, unknown>; __requests: number; __directory: string; __renewal: { found: number | null; answer: 'ok' | 'changed' | 'later'; accepted: string[] } }
+const w = window as unknown as { fanotes?: Record<string, unknown>; __requests: number; __directory: string; __renewal: { found: number | null; path?: string; title?: string; answer: 'ok' | 'changed' | 'later'; accepted: string[] } }
 const OPEN = 'a'.repeat(32)
 w.fanotes = { platform: 'web', sync: { vaultId: async () => OPEN } }
 w.__requests = 0
@@ -32,7 +32,7 @@ function Host() {
   const [tick, setTick] = useState(0)
   w.__directory = stored
   const renewal = {
-    look: async (id: string): Promise<ShareRenewal | null> => (w.__renewal.found === null ? null : { id, path: pathOf(id), notes: w.__renewal.found, source: { file: true }, seen: String(w.__renewal.found) }),
+    look: async (id: string): Promise<ShareRenewal | null> => (w.__renewal.found === null ? null : { id, root: pathOf(id), path: w.__renewal.path ?? pathOf(id), title: w.__renewal.title ?? '', notes: w.__renewal.found, source: { file: true }, seen: String(w.__renewal.found) }),
     accept: async (offer: ShareRenewal) => {
       if (w.__renewal.answer !== 'changed') {
         w.__renewal.accepted.push(offer.id)

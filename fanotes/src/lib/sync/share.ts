@@ -1379,23 +1379,41 @@ export const restoreShareSources = (directory: ShareDirectory, ids: readonly str
 /** The same for a path of the tree, before it is read. */
 export const chooseShareSource = async (path: string, tree: readonly ShareVaultNode[]) => chosenShareSource(path, pickedShareSource(tree, path).archive)
 
-const judgeChosen = async (path: string, chosen: ChosenShareSource) => {
+const askChosen = async (path: string, chosen: ChosenShareSource) => {
   const answer = await shareSourceLookup()?.(path, chosen.source.archive, chosen.source.held).catch(() => null)
-  if (!answer || answer.vaultId !== chosen.vaultId) return null
-  return answer.stale ? 'stale' : judgeShareSource(chosen.source, answer).go
+  return answer?.vaultId === chosen.vaultId ? answer : null
 }
-const stillChosen = async (path: string, chosen: ChosenShareSource) => await judgeChosen(path, chosen) === 'send'
+const stillChosen = async (path: string, chosen: ChosenShareSource) => {
+  const answer = await askChosen(path, chosen)
+  return Boolean(answer) && judgeShareSource(chosen.source, answer!).go === 'send'
+}
 
 /** How often, and after how long, a note is looked at again whose open copy is still the one from before the replacement. */
 const RENEWAL_TRIES = 8
 const RENEWAL_PAUSE_MS = 500
 
-/** What lies at the place of a link that stands still, as the person sees it before it goes out (`notes`: how many would). */
-export type ShareRenewal = { id: string; path: string; notes: number; source: ShareSource; seen: string }
+/**
+ * What a link that stands still would show, as the person sees it before it goes out. `path`: the note that is really read, which can have
+ * another name than the link's `root` (a conversion gave it a number); `title`: its first line; `notes`: how many would go out; `seen`:
+ * the exact content, because a loose file has nothing else to know it by.
+ */
+export type ShareRenewal = { id: string; root: string; path: string; title: string; notes: number; source: ShareSource; seen: string }
+
+/** The notes of one share as its page gets them. A note keeps its path on the page, whatever its archive is called. */
+const readSharedNotes = async (share: ShareLinkRecord, readPath: string, loadEntries: LiveShareLoader | undefined, onFail: (path: string, error: unknown) => void) => {
+  const nodes = share.kind === 'folder'
+    ? shareScopeNodes(await window.fanotes.getTree(), readPath).filter((node) => normalizePath(node.relativePath) === normalizePath(readPath))
+    : [{ relativePath: readPath, kind: 'file' as const, extension: /\.([^./]+)$/u.exec(readPath)?.[1]?.toLowerCase() }]
+  const entries = await loadEntries?.(nodes, onFail) ?? []
+  return collectShareNotes(share.kind === 'folder' ? entries : entries.map((entry) => ({ ...entry, path: share.rootPath })), share.rootPath)
+}
+
+const firstLine = (note: ShareNote) => (meaningfulLines(noteText(note).replace(/<!--[\s\S]*?-->/gu, ''))[0] ?? '').replace(/^#{1,6}\s+/u, '').slice(0, 80)
 
 /**
  * What a link that stands still would show if the person said so. Null when there is nothing to say yes to: another vault is open,
- * nothing (readable) is there, or a folder where the note was.
+ * nothing (readable) is there, or a folder where the note was. First the note the link itself comes to (the archive it remembers, or the
+ * one the list of old names gives), then what lies at its path.
  */
 export const offerShareRenewal = async (share: ShareLinkRecord, loadEntries: LiveShareLoader): Promise<ShareRenewal | null> => {
   const vaultId = await currentShareVaultId()
@@ -1403,25 +1421,73 @@ export const offerShareRenewal = async (share: ShareLinkRecord, loadEntries: Liv
   for (let tries = RENEWAL_TRIES; ; tries -= 1) {
     shareFileHooks?.forget?.()
     const tree = await window.fanotes.getTree()
-    const chosen = await chooseShareSource(share.rootPath, tree)
-    const nodes = shareScopeNodes(tree, share.rootPath).filter((node) => normalizePath(node.relativePath) === normalizePath(share.rootPath))
-    if (!chosen || chosen.vaultId !== vaultId || !nodes.length || (nodes[0].kind === 'folder') !== (share.kind === 'folder')) return null
-    const { notes } = collectShareNotes(await loadEntries(nodes, () => undefined), share.rootPath)
-    const go = await judgeChosen(share.rootPath, chosen)
-    if (go === 'send' && notes.length) {
-      return { id: share.id, path: share.rootPath, notes: notes.length, source: chosen.source, seen: JSON.stringify([chosen.source, notes.map((note) => note.path)]) }
+    const at = shareScopeNodes(tree, share.rootPath).find((node) => normalizePath(node.relativePath) === normalizePath(share.rootPath))
+    const own = share.kind === 'folder' ? null : await shareSourceLookup()?.(share.rootPath, share.source?.archive).catch(() => null)
+    const archives = [
+      ...(own?.source === 'archive' && !own.hidden ? [own.archive] : []),
+      ...(at && (at.kind === 'folder') === (share.kind === 'folder') ? [pickedShareSource(tree, share.rootPath).archive] : []),
+    ]
+    let stale = false
+    for (const archive of new Set(archives)) {
+      const chosen = await chosenShareSource(share.rootPath, archive)
+      if (!chosen || chosen.vaultId !== vaultId) continue
+      const answer = await askChosen(share.rootPath, chosen)
+      if (answer?.stale) { stale = true; break }
+      if (!answer?.readPath || judgeShareSource(chosen.source, answer).go !== 'send') continue
+      const collected = await readSharedNotes(share, answer.readPath, loadEntries, () => undefined)
+      if (!collected.notes.length || !await stillChosen(share.rootPath, chosen)) continue
+      return {
+        id: share.id, root: share.rootPath, path: answer.readPath, title: share.kind === 'folder' ? '' : firstLine(collected.notes[0]),
+        notes: collected.notes.length, source: chosen.source, seen: await wholePrint(collected),
+      }
     }
     // The app still reads the note from before the replacement: its working copy is reloaded within seconds.
-    if (go !== 'stale' || tries <= 1) return null
+    if (!stale || tries <= 1) return null
     await new Promise((resolve) => setTimeout(resolve, RENEWAL_PAUSE_MS))
   }
 }
 
-/** The person said yes: the link means what is there now, and it goes out with the next upload. It counts like a rename in the app. */
-export const renewShare = (directory: ShareDirectory, offer: ShareRenewal): ShareDirectory => ({
-  shares: directory.shares.map((share) => (share.id === offer.id && !share.stopped && share.mode === 'live' && share.rootPath === offer.path
+/** The person said yes: the link means what is there now. It counts like a rename in the app. */
+const renewShare = (directory: ShareDirectory, offer: ShareRenewal): ShareDirectory => ({
+  shares: directory.shares.map((share) => (share.id === offer.id && !share.stopped && share.mode === 'live' && share.rootPath === offer.root
     ? withNote(share, { rootPath: share.rootPath, source: offer.source, unsent: true }, shareMoveId()) : share)),
 })
+
+/** What would go out is not what the person said yes to. */
+class ShareRenewalChanged extends Error {}
+
+/**
+ * Uploads what the person said yes to, and only that: when something else is there by now, nothing is sent and the link stands still as
+ * before (`changed`: to be asked again). `later`: the server gave no answer, the link goes out as soon as it does.
+ */
+export const acceptShareRenewal = async (input: {
+  offer: ShareRenewal
+  readDirectory: () => ShareDirectory
+  onDirectory: (directory: ShareDirectory) => void
+  onSources: (changes: ShareSourceChange[]) => void
+  loadEntries: LiveShareLoader
+  port: SharePort
+  origin?: string
+}): Promise<'ok' | 'changed' | 'later'> => {
+  const { offer } = input
+  const changes: ShareSourceChange[] = []
+  let failed = false
+  shareFileHooks?.forget?.()
+  try {
+    await refreshLiveShares({
+      directory: renewShare(input.readDirectory(), offer), only: new Set([offer.id]), approved: offer.seen,
+      loadEntries: input.loadEntries, port: input.port, origin: input.origin, onSources: (items) => { changes.push(...items) },
+    })
+  } catch (error) {
+    if (error instanceof ShareRenewalChanged) return 'changed'
+    failed = true
+  }
+  if (!failed && !changes.some((item) => item.unsent === false || item.paused === 'large')) return 'changed'
+  // Only now the link means it.
+  input.onDirectory(renewShare(input.readDirectory(), offer))
+  input.onSources(changes)
+  return failed ? 'later' : 'ok'
+}
 
 type LiveRefresh = {
   /** What the notes are, read beforehand: only without the desktop's lookup (the web app). */
@@ -1438,6 +1504,8 @@ type LiveRefresh = {
   onSources?: (changes: ShareSourceChange[]) => void
   /** Only these shares. */
   only?: ReadonlySet<string>
+  /** Only this very content (ShareRenewal.seen), else a ShareRenewalChanged. */
+  approved?: string
 }
 
 // What the share server takes (fanotes-site/share-api.mjs); more is refused or cut there.
@@ -1478,12 +1546,7 @@ const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaul
     read: async (readPath, doubt) => {
       if (doubt) shareFileHooks?.forget?.()
       const failed: { path: string; pause: 'unreadable' | 'large' }[] = []
-      const nodes = share.kind === 'folder'
-        ? shareScopeNodes(await window.fanotes.getTree(), readPath).filter((node) => normalizePath(node.relativePath) === normalizePath(readPath))
-        : [{ relativePath: readPath, kind: 'file' as const, extension: /\.([^./]+)$/u.exec(readPath)?.[1]?.toLowerCase() }]
-      const entries = await input.loadEntries?.(nodes, (path, error) => { failed.push({ path, pause: pauseOfError(error) }) }) ?? []
-      // A note keeps its path on the page, whatever its archive is called.
-      const collected = collectShareNotes(share.kind === 'folder' ? entries : entries.map((entry) => ({ ...entry, path: share.rootPath })), share.rootPath)
+      const collected = await readSharedNotes(share, readPath, input.loadEntries, (path, error) => { failed.push({ path, pause: pauseOfError(error) }) })
       await assertWhole(share, collected, failed, onServer)
       // The note is there, but nothing of it can go on a page.
       if (share.kind !== 'folder' && !collected.notes.length) throw new ShareIncompleteError('unreadable')
@@ -1533,6 +1596,7 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
       const collected = await collectLiveShare(share, input, vaultId, origin, (item) => { changes.push(item) })
       // The note is not in the vault tree right now (renamed, moved, folder unreachable): keep the page as it is instead of emptying it.
       if (!collected?.notes.length) continue
+      if (input.approved !== undefined && await wholePrint(collected) !== input.approved) throw new ShareRenewalChanged()
       const payload: SharePayload = {
         schemaVersion: 1,
         id: share.id,

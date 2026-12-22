@@ -90,6 +90,7 @@ import { SyncConflictsPage } from './SyncConflictsPage'
 import { ShareSettingsPage, type ShareTarget } from './ShareSettingsPage'
 import { InkPersonalizationCard } from './InkPersonalizationCard'
 import {
+  acceptShareRenewal,
   applyShareSources,
   chooseShareSource,
   createFetchSharePort,
@@ -100,9 +101,7 @@ import {
   parseShareDirectory,
   rebaseShareDirectory,
   publishShare,
-  refreshLiveShares,
   refreshSharesOpenedInSettings,
-  renewShare,
   resolveShareOrigin,
   serializeShareDirectory,
   type ShareRenewal,
@@ -767,22 +766,23 @@ export function SettingsModal({
     if (next !== before) onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(next) })
   }
   /** A link that stands still: what is there now, and "yes, show that" (ShareSettingsPage). */
-  const lookAtStandingShare = async (id: string) => {
-    const share = parseShareDirectory(settingsRef.current.shareRecent).shares.find((item) => item.id === id)
-    return share ? offerShareRenewal(share, loadLiveShares()) : null
-  }
   const shareRenewal = {
-    look: lookAtStandingShare,
-    accept: async (offer: ShareRenewal) => {
-      // Only what the person was shown goes out.
-      if ((await lookAtStandingShare(offer.id))?.seen !== offer.seen) return 'changed' as const
-      const directory = renewShare(parseShareDirectory(settingsRef.current.shareRecent), offer)
-      const shareRecent = serializeShareDirectory(directory)
-      settingsRef.current = { ...settingsRef.current, shareRecent }
-      onChange(settingsRef.current)
-      const sent = await refreshLiveShares({ directory, only: new Set([offer.id]), loadEntries: loadLiveShares(), port: sharePort, origin: shareOrigin, onSources: noteShareSources }).then(() => true, () => false)
-      return sent ? 'ok' as const : 'later' as const
+    look: async (id: string) => {
+      const share = parseShareDirectory(settingsRef.current.shareRecent).shares.find((item) => item.id === id)
+      return share ? offerShareRenewal(share, loadLiveShares()) : null
     },
+    accept: (offer: ShareRenewal) => acceptShareRenewal({
+      offer,
+      readDirectory: () => parseShareDirectory(settingsRef.current.shareRecent),
+      onDirectory: (directory) => {
+        settingsRef.current = { ...settingsRef.current, shareRecent: serializeShareDirectory(directory) }
+        onChange(settingsRef.current)
+      },
+      onSources: noteShareSources,
+      loadEntries: loadLiveShares(),
+      port: sharePort,
+      origin: shareOrigin,
+    }),
   }
   useEffect(() => {
     if (active !== 'share' || typeof window === 'undefined' || !window.fanotes?.getTree || !window.fanotes.readFile) return
