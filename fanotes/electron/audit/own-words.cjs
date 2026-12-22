@@ -11,6 +11,8 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const util = require('node:util')
+const { START_PHASES } = require('../diagnostics.cjs')
+const { AREAS } = require('./journal.cjs')
 
 /** Where the words of the journal, the records and the logs come from (beside the folder `audit`). */
 const SOURCES = [
@@ -47,11 +49,16 @@ const all = () => {
 
 /** Whether this is a word of the app (or an error code of the system). */
 const isOwn = (value) => typeof value === 'string' && value.length <= 60 && all().has(value)
-/** The name of a series of figures: `ipc.write-file`, `event.save.failed`. */
+/** A code of the system: `EBUSY`. */
+const isSystemCode = (value) => typeof value === 'string' && /^E[A-Z0-9]+$/u.test(value) && isOwn(value)
+/** What journal.cjs and host.cjs count, by form: words of the app put together at will are no name of a series. */
+const SERIES = new Set(['pen.delay', 'input.slow', 'window.long-task', 'main.freeze'])
 const isSeries = (value) => {
-  if (isOwn(value)) return true
-  const [first, ...rest] = String(value).split('.')
-  return ['ipc', 'event', 'start', 'memory'].includes(first) && rest.length > 0 && (isOwn(rest.join('.')) || rest.every(isOwn))
+  if (SERIES.has(value)) return true
+  const [first, name, event, ...rest] = String(value).split('.')
+  if (rest.length || !name) return false
+  if (first === 'event') return AREAS.has(name) && isOwn(event)
+  return event === undefined && (first === 'start' ? START_PHASES.includes(name) : ['ipc', 'memory'].includes(first) && isOwn(name))
 }
 /** The word, `other` for a word that is not the app's, null without one. */
 const own = (value) => (typeof value !== 'string' || !value ? null : isOwn(value) ? value : 'other')
@@ -59,4 +66,4 @@ const own = (value) => (typeof value !== 'string' || !value ? null : isOwn(value
 const VERSION = /^\d{1,4}(?:\.\d{1,5}){1,3}(?:-(?:beta\.\d{1,4}|nightly\.\d{14}\.[a-f0-9]{7,40}))?$/u
 const version = (value) => (typeof value === 'string' && VERSION.test(value) ? value : null)
 
-module.exports = { LIST, collect, isOwn, isSeries, own, version }
+module.exports = { LIST, collect, isOwn, isSeries, isSystemCode, own, version }

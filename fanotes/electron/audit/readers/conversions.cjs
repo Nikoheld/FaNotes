@@ -34,10 +34,10 @@ function readConversions(vault, late = () => false) {
   const written = statOf(root.at(JOURNAL_PATH))?.mtimeMs
   const usable = isObject(value) && Array.isArray(value.items)
   const runs = Object.entries(usable && isObject(value.migrations) ? value.migrations : {}).filter(([id, run]) => RUN.test(id) && isObject(run)).map(([id, run]) => ({
-    run: id, mode: own(run.mode), startedAt: time(run.startedAt), finishedAt: time(run.finishedAt), undoStartedAt: time(run.revertStartedAt), undoneAt: time(run.revertedAt), undoGivenUpAt: time(run.revertGivenUpAt), notes: Number.isFinite(run.notes) ? run.notes : null, touchedAt: latest(written, run.startedAt, run.revertStartedAt),
+    run: id, mode: typeof run.mode !== 'string' ? null : ['initial', 'straggler'].includes(run.mode) ? run.mode : 'other', startedAt: time(run.startedAt), finishedAt: time(run.finishedAt), undoStartedAt: time(run.revertStartedAt), undoneAt: time(run.revertedAt), undoGivenUpAt: time(run.revertGivenUpAt), notes: Number.isFinite(run.notes) ? run.notes : null, touchedAt: latest(written, run.startedAt, run.revertStartedAt),
   }))
   const items = (usable ? value.items : []).filter((item) => isObject(item) && inVault(item.mainPath) && (item.target === null || item.target === undefined || inVault(item.target))).map((item) => ({
-    run: RUN.test(item.migrationId) ? item.migrationId : null, kind: own(item.kind), from: item.mainPath, to: item.target ?? null, desired: inVault(item.desired) ? item.desired : null, byImport: item.naming === 'import',
+    run: RUN.test(item.migrationId) ? item.migrationId : null, kind: ['markdown', 'famd', 'pdf', 'story'].includes(item.kind) ? item.kind : 'other', from: item.mainPath, to: item.target ?? null, desired: inVault(item.desired) ? item.desired : null, byImport: item.naming === 'import',
     state: STATES.includes(item.state) ? item.state : 'other', open: OPEN.has(item.state), attempts: Number.isFinite(item.attempts) ? item.attempts : 0, error: typeof item.error === 'string' ? item.error : null, undoneAs: inVault(item.revertedAs?.mainPath) ? item.revertedAs.mainPath : null,
     companion: Boolean(item.companion), files: isObject(item.legacy) ? Object.keys(item.legacy).filter(inVault) : [],
   }))

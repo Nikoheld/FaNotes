@@ -13,7 +13,8 @@
 // Nothing outside the vault and the profile is ever read. So no function here takes a path: they take a place, which is
 // a root (rootOf) and the names below it, and none of those names may be a link. That is looked at before and after a
 // file or folder is used. On Linux the system also says which file is really open, so a folder swapped for a link in
-// between is noticed too. Elsewhere one gap remains: a link put there and taken away again within that moment.
+// between is noticed too. One gap remains for the lists of folders and for size and time (entriesIn, statOf) everywhere,
+// and for files elsewhere: a link put there and taken away again within that moment. Hard links look like any other file.
 
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')

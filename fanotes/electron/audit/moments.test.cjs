@@ -18,6 +18,7 @@ const { createReader } = require('./reader.cjs')
 const { parts, readBytes, rootOf, versionOf } = require('./readonly.cjs')
 const { createRunner } = require('./runner.cjs')
 const { toolOf } = require('./tools.cjs')
+const { CHECKS } = require('./vault-audit.cjs')
 
 const HOUR = 3_600_000
 const named = async (reader, tool, args, more) => {
@@ -188,7 +189,7 @@ test('names in a circle, empty notes, long notes, deep folders, times to come, m
   // The same rule as the importer, which leaves such a PDF as it is.
   const pdf = space(context)
   const { pdfProblem } = require('../fanote-import.cjs')
-  const cases = { 'gut.pdf': [pdfBytes(5), null], 'kurzer Anhang.pdf': [Buffer.concat([pdfBytes(6), Buffer.alloc(1500)]), null], 'Anhang.pdf': [Buffer.concat([pdfBytes(7), Buffer.alloc(3000)]), 'pdf-more-after-end'], 'ab.pdf': [pdfBytes(8, 9000).subarray(0, 5000), 'pdf-incomplete'], 'web ab.pdf': [Buffer.concat([Buffer.from('%PDF-1.5\n1 0 obj <</Linearized 1/L 90000>>\n%%EOF\n'), Buffer.alloc(9000, 1)]), 'pdf-incomplete'], 'web.pdf': [Buffer.concat([Buffer.from('%PDF-1.5\n1 0 obj <</Linearized 1/L 5009>>\n%%EOF\n'), Buffer.alloc(4955, 1), Buffer.from('%%EOF\n'), Buffer.alloc(3000)]), 'pdf-more-after-end'], 'web im Bild.pdf': [Buffer.concat([Buffer.from('%PDF-1.5\n1 0 obj <</Linearized 1/L 9000>>\n%%EOF\n'), Buffer.alloc(12_000, 1)]), 'pdf-incomplete'], 'null.pdf': [Buffer.alloc(5000), 'pdf-incomplete'], 'kein.pdf': [Buffer.from('Hallo'), 'pdf-damaged'] }
+  const cases = { 'gut.pdf': [pdfBytes(5), null], 'kurzer Anhang.pdf': [Buffer.concat([pdfBytes(6), Buffer.alloc(1500)]), null], 'Anhang.pdf': [Buffer.concat([pdfBytes(7), Buffer.alloc(3000)]), 'pdf-more-after-end'], 'ab.pdf': [pdfBytes(8, 9000).subarray(0, 5000), 'pdf-incomplete'], 'web ab.pdf': [Buffer.concat([Buffer.from('%PDF-1.5\n1 0 obj <</Linearized 1/L 90000>>\n%%EOF\n'), Buffer.alloc(9000, 1)]), 'pdf-incomplete'], 'web.pdf': [Buffer.concat([Buffer.from('%PDF-1.5\n1 0 obj <</Linearized 1/L 5009>>\n%%EOF\n'), Buffer.alloc(4955, 1), Buffer.from('%%EOF\n'), Buffer.alloc(3000)]), 'pdf-more-after-end'], 'web im Bild.pdf': [Buffer.concat([Buffer.from('%PDF-1.5\n1 0 obj <</Linearized 1/L 9000>>\n%%EOF\n'), Buffer.alloc(12_000, 1)]), 'pdf-incomplete'], 'Zusatz ab.pdf': [Buffer.concat([pdfBytes(9), Buffer.from('\n12 0 obj\n<</Type/Annot>>\nstream\n'), Buffer.alloc(3000, 1)]), 'pdf-incomplete'], 'Zusatz ganz.pdf': [Buffer.concat([pdfBytes(9), Buffer.from('\n12 0 obj\n<<>>\nendobj\nstartxref\n9\n%%EOF\n'), Buffer.alloc(3000)]), 'pdf-more-after-end'], 'null.pdf': [Buffer.alloc(5000), 'pdf-incomplete'], 'kein.pdf': [Buffer.from('Hallo'), 'pdf-damaged'] }
   for (const [name, [bytes]] of Object.entries(cases)) { pdf.put(name, bytes); pdf.put(`${name.slice(0, -4)}-archiv.fanote`, await archive({ kind: 'pdf', pdf: bytes })) }
   const problems = (await named(readerOf(pdf), 'check_integrity', {})).data.problems
   for (const [name, [bytes, code]] of Object.entries(cases)) {
@@ -199,11 +200,68 @@ test('names in a circle, empty notes, long notes, deep folders, times to come, m
   }
 })
 
+test('what could not be judged stands under notChecked, never under ok', { timeout: 30_000 }, async (context) => {
+  const area = space(context)
+  area.put('A.md', '# A\n[[B]]\n')
+  area.put('B.md', '# B\n[[A]]\n')
+  syncState(area, ['A.md', 'B.md'])
+  const why = async () => {
+    const { data } = await readerOf(area).run('vault_audit', {})
+    const { data: whole } = await readerOf(area).run('audit', { depth: 'full' })
+    const silent = data.notChecked.filter((item) => item.why === 'part-not-seen').map((item) => item.check)
+    for (const id of silent) assert.equal(whole.ok.includes(`vault: ${id}`), false, id)
+    assert.deepEqual(whole.notChecked.filter((item) => item.why === 'part-not-seen' && item.area !== 'vault: integrity').map((item) => item.area.slice(7)).sort(), silent.filter((id) => id !== 'orphans').sort())
+    return { silent: silent.sort(), found: data.findings.map((item) => `${item.check}:${item.code}`), whole }
+  }
+  const all = Object.keys(CHECKS)
+  const sound = await why()
+  assert.deepEqual([sound.silent, sound.whole.ok.filter((item) => item.startsWith('vault: ')).length], [[], all.length], 'everything seen, orphans left out, integrity added')
+
+  // A folder nobody can look into: nothing of the whole vault can be said, but that the folder is away.
+  fs.mkdirSync(path.join(area.vault, 'Weg'))
+  area.own('folder-locations.json', JSON.stringify({ version: 1, vaults: { [area.vault]: { Weg: [path.join(area.base, 'usb-nicht-da')] } } }))
+  const away = await why()
+  assert.deepEqual(away.silent, all.filter((id) => id !== 'linked-folders').sort())
+  assert.deepEqual(away.whole.ok.filter((item) => item.startsWith('vault')), [])
+  assert.deepEqual(away.whole.findings.filter((item) => item.area.startsWith('vault')).map((item) => item.codes), [{ offline: 1 }])
+  for (const [tool, args] of [['vault_overview', {}], ['vault_list', {}], ['vault_search', { query: 'A', names: true }], ['check_integrity', {}]]) {
+    const { data } = await readerOf(area).run(tool, args)
+    assert.deepEqual(data.notChecked, [{ check: 'vault', why: 'part-not-seen' }], tool)
+  }
+  fs.rmSync(path.join(area.profile, 'folder-locations.json'))
+  assert.equal((await readerOf(area).run('vault_overview', {})).data.notChecked, undefined)
+
+  // One damaged archive: the checks that would have to know what is in it.
+  area.put('C.fanote', Buffer.concat([(await archive({ text: '# C\n' })).subarray(0, 60), Buffer.alloc(200)]))
+  area.put('A.md', '# A\n[[B]] [[C]] [[C.md]]\n')
+  const one = await why()
+  assert.deepEqual(one.silent, ['duplicate', 'empty', 'links', 'loose-files', 'orphans', 'placeholder-preview'])
+  assert.deepEqual(one.found.filter((item) => !item.startsWith('damaged:') && !item.startsWith('sync-gap:')), ['loose-files:old-format', 'loose-files:old-format'], 'and nothing is said of a link to it')
+  fs.rmSync(path.join(area.vault, 'C.fanote'))
+
+  // Records that cannot be read: who renamed a note, and where an old name leads.
+  area.put('A (2).md', '# anders\n[[Alter Name]]\n')
+  area.put('.fanotes/fanote-migration.json', '{')
+  area.put('.fanotes/fanote-aliases.json', '{')
+  const records = await why()
+  assert.ok(['leftovers', 'links', 'renamed'].every((id) => records.silent.includes(id)), records.silent.join())
+  assert.deepEqual(records.found.filter((item) => /^(?:renamed|links):/u.test(item)), [])
+
+  // Nothing recorded is not the same as no errors, and no sync not the same as in step.
+  const empty = space(context)
+  const { data: bare } = await readerOf(empty).run('audit', {})
+  assert.deepEqual(bare.notChecked.filter((item) => ['errors', 'performance', 'sync', 'vault: sync-gap'].includes(item.area)).map((item) => [item.area, item.why]), [['errors', 'journal-empty'], ['performance', 'no-figures'], ['sync', 'never-synced-here'], ['vault: sync-gap', 'no-sync-record']])
+  assert.deepEqual(bare.ok.filter((item) => ['errors', 'performance', 'sync', 'vault: sync-gap'].includes(item)), [])
+  area.config({ syncVaultEnabled: false })
+  assert.ok((await readerOf(area).run('vault_audit', { checks: ['sync-gap'] })).data.notChecked.some((item) => item.why === 'sync-off'))
+})
+
 test('on a slow disk every call ends in time, keeps what it read, and the next one goes on', { timeout: 60_000 }, async (context) => {
   const area = space(context)
-  const COUNT = 60
+  const COUNT = 36
   for (let index = 0; index < COUNT; index += 1) area.put(`O${index % 3}/N${index}.fanote`, await archive({ text: `# ${index}\n[[N${(index + 1) % COUNT}]]\n` }))
-  const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2)
+  // By the clock: a sleep of 2 ms takes about 16 on Windows, and then no number of calls would be enough.
+  const wait = () => { const until = performance.now() + 2; while (performance.now() < until) { /* the disk is slow */ } }
   const [openSync, open] = [fs.openSync, fsp.open]
   context.mock.method(fs, 'openSync', (...args) => { wait(); return openSync(...args) })
   context.mock.method(fsp, 'open', (...args) => { wait(); return open(...args) })

@@ -13,7 +13,7 @@ const { AuditError, NOTE_ID, TEXT_ID } = require('./core.cjs')
 const { DAY, GROUPS, KINDS, between, performanceOf, series, seriesList } = require('./figures.cjs')
 const { LEVELS } = require('./readers/journal.cjs')
 const { AREAS } = require('./journal.cjs')
-const { isOwn, own, version } = require('./own-words.cjs')
+const { isOwn, isSystemCode, own, version } = require('./own-words.cjs')
 const { CHECKS, integrityOf, kindOf, logicalOf, runCheck } = require('./vault-audit.cjs')
 const { PLACEHOLDER_PREVIEW_SOURCE } = require('../fanote-store.cjs')
 const { readJson, rootOf, sizeOf, statOf } = require('./readonly.cjs')
@@ -34,8 +34,8 @@ const UNTIL = { type: 'string', max: 40, about: 'Until when: as since.' }
 const NOTE = (required) => ({ type: 'string', required, about: 'A note: its pseudonym n-… from another answer, or its path in the vault.' })
 const FOLDER = { type: 'string', about: 'Only this folder of the vault (path or pseudonym x-…), with everything below.' }
 
-/** The code an error text of the app begins with. */
-const errorWord = (text) => { const code = /^[A-Za-z][A-Za-z0-9_-]{2,40}(?=:|$)/u.exec(text)?.[0]; return isOwn(code) ? code : 'see-text' }
+/** What the error text of a conversion begins with (fanote-convert.cjs `item.error`): its own word, or a code of the system. */
+const errorWord = (text) => { const code = /^[A-Za-z][A-Za-z0-9_-]{2,40}(?=:|$)/u.exec(text)?.[0]; return code === 'read-only' || isSystemCode(code) ? code : 'see-text' }
 
 /** Offset paging for lists that are built anew with every call. */
 const page = (all, { cursor, limit }, rows, rest = {}) => {
@@ -181,7 +181,6 @@ const syncSummary = (ctx, picture) => {
 const PATHS = ['note', 'file', 'beside', 'of', 'target', 'to']
 const OLD = ['was', 'alias']
 const STANDARD = new Set(['note.md', 'note.famd', 'document.pdf', 'side-pages.famd', 'preview.pdf', 'story.json', 'manifest.json', 'mimetype'])
-const ownOrName = (names, value) => (typeof value !== 'string' || !value ? null : isOwn(value) ? value : names.other(value))
 const entryName = (names, entry) => (STANDARD.has(entry) ? entry : names.other(entry))
 const findingOf = (names, item) => {
   const out = { ...item }
@@ -206,8 +205,10 @@ async function runChecks(ctx, picture, ids, folder = null) {
   const inside = inFolder(folder)
   for (const id of ids) {
     if (picture.late()) { missed.push({ check: id, why: 'no-time' }); continue }
-    if (id === 'sync-gap' && !picture.sync?.files) { missed.push({ check: id, why: 'no-sync-record' }); continue }
-    const { found, complete } = await runCheck(id, picture)
+    if (id === 'sync-gap' && !picture.sync?.lastSyncAt) { missed.push({ check: id, why: 'no-sync-record' }); continue }
+    if (id === 'sync-gap' && picture.settings.syncVaultEnabled === false) { missed.push({ check: id, why: 'sync-off' }); continue }
+    const { found, silent, complete } = await runCheck(id, picture)
+    if (silent) missed.push({ check: id, why: 'part-not-seen' })
     const kept = folder === null ? found : found.filter((item) => touches(item, inside))
     kept.sort((left, right) => RANK[left.severity] - RANK[right.severity])
     done.push({ check: id, found: kept, complete })
@@ -215,6 +216,8 @@ async function runChecks(ctx, picture, ids, folder = null) {
   return { done, missed }
 }
 const whole = (picture) => !picture.truncated && !picture.late()
+/** For answers about the vault: folders nobody can look into now are in none of the numbers and lists. */
+const unseen = (picture) => (picture.unseen ? { notChecked: [{ check: 'vault', why: 'part-not-seen' }] } : {})
 /** Why an answer is not complete, and what helps. */
 const cutShort = (picture) => (picture.truncated === 'files' ? { hint: 'The vault has more files than the audit looks at. Ask for a folder.' } : whole(picture) ? {} : { hint: 'The time was not enough. What was read is kept: the same call again goes further.' })
 const checkRow = ({ check, found, complete }) => ({ check, severity: found[0]?.severity ?? 'ok', count: found.length, codes: count(found, (item) => item.code), ...(complete ? {} : { complete: false }) })
@@ -320,8 +323,10 @@ const TOOLS = [
         report('journal', [...(journal.on ? [] : [{ severity: 'medium', id: 'journal-off' }]), ...(lost ? [{ severity: 'low', id: 'journal-lines-lost', count: lost, next: { tool: 'log_search', args: { areas: ['audit'] } } }] : [])])
       }
       if (wanted('errors')) {
-        const groups = errorGroups(ctx, journal.events.filter((item) => item.t >= from && item.t <= to))
-        report('errors', groups.slice(0, 15).map(({ details, userContent, versions, ...group }) => ({
+        const events = journal.events.filter((item) => item.t >= from && item.t <= to)
+        const groups = errorGroups(ctx, events)
+        if (!events.length) notChecked.push({ area: 'errors', why: 'journal-empty' })
+        else report('errors', groups.slice(0, 15).map(({ details, userContent, versions, ...group }) => ({
           severity: group.area === 'disk' || ['gone', 'exception'].includes(group.event) ? 'high' : group.level === 'error' ? 'medium' : 'low', id: `${group.area}-${group.event}`, count: group.count, last: group.last, evidence: [{ ...(group.code ? { code: group.code } : {}), ...(group.notes ? { note: group.notes[0] } : {}), ...details, versions, ...(userContent ? { userContent } : {}) }],
           next: { tool: 'errors', args: { since: args.since } },
         })))
@@ -330,12 +335,14 @@ const TOOLS = [
         const slow = ['start', 'open', 'save', 'input'].flatMap((kind) => performanceOf(journal.figures, kind, from, to).filter((row) => row.count >= 5 && row.p95Ms >= (kind === 'start' ? 5000 : 500) && (!row.before || row.p95Ms > row.before.p95Ms)).slice(0, 3)
           .map((row) => ({ severity: row.before?.count >= 5 && row.p95Ms >= 2 * row.before.p95Ms ? 'medium' : 'low', id: `${kind}-slow`, evidence: [row], next: { tool: 'performance', args: { kind } } })))
         const freezes = journal.events.filter((item) => item.e === 'freeze' && item.t >= from && item.t <= to)
-        report('performance', [...slow, ...(freezes.length ? [{ severity: freezes.some((item) => item.ms >= 5000) || freezes.length > 20 ? 'medium' : 'low', id: 'freezes', count: freezes.length, evidence: [{ longestMs: Math.max(...freezes.map((item) => item.ms ?? 0)), during: count(freezes, (item) => own(item.d?.during)) }], next: { tool: 'performance', args: { kind: 'freeze' } } }] : [])])
+        if (!between(journal.figures, from, to).length && !freezes.length) notChecked.push({ area: 'performance', why: 'no-figures' })
+        else report('performance', [...slow, ...(freezes.length ? [{ severity: freezes.some((item) => item.ms >= 5000) || freezes.length > 20 ? 'medium' : 'low', id: 'freezes', count: freezes.length, evidence: [{ longestMs: Math.max(...freezes.map((item) => item.ms ?? 0)), during: count(freezes, (item) => own(item.d?.during)) }], next: { tool: 'performance', args: { kind: 'freeze' } } }] : [])])
       }
       if (wanted('updates')) {
         const updates = ctx.updates()
         const next = { tool: 'updates' }
-        report('updates', [
+        if (updates.error) notChecked.push({ area: 'updates', why: updates.error })
+        else report('updates', [
           ...(updates.failed ? [{ severity: 'medium', id: 'update-failed', evidence: [updates.failed], next }] : []),
           ...(updates.unfinishedAttempt ? [{ severity: 'medium', id: 'update-attempt-without-result', evidence: [updates.unfinishedAttempt], next }] : []),
           ...(updates.background?.failures >= 3 ? [{ severity: 'low', id: 'update-search-fails', count: updates.background.failures, next }] : []),
@@ -362,13 +369,18 @@ const TOOLS = [
           const { done, missed } = await runChecks(ctx, picture, ids)
           notChecked.push(...missed.map(({ check, why }) => ({ area: `vault: ${check}`, why })))
           if (args.depth === 'quick') notChecked.push(...Object.keys(CHECKS).filter((id) => CHECKS[id].needs === 'texts').map((id) => ({ area: `vault: ${id}`, why: 'depth-quick' })))
-          for (const { check, found } of done) {
+          for (const { check, found, complete } of done) {
+            // Nothing found is fine only where everything was looked at.
+            if (!found.length && missed.some((item) => item.check === check)) continue
+            if (!found.length && !complete) { notChecked.push({ area: `vault: ${check}`, why: 'no-time' }); continue }
             report(`vault: ${check}`, found.length ? [{ severity: found[0].severity, id: check, count: found.length, codes: count(found, (item) => item.code), evidence: found.slice(0, 3).map((item) => findingOf(ctx.names, item)), next: { tool: 'vault_audit', args: { checks: [check] } } }] : [])
           }
           if (args.depth === 'full') {
             const broken = []
             const result = await integrity(ctx, picture.notes.values(), (item) => broken.push(item))
-            report('vault: integrity', broken.length ? [{ severity: broken.some((item) => item.severity === 'high') ? 'high' : 'low', id: 'integrity', count: broken.length, codes: count(broken, (item) => item.code), evidence: broken.slice(0, 5).map((item) => findingOf(ctx.names, item)), next: { tool: 'check_integrity' } }] : [])
+            const partly = picture.unseen || result.busy > 0
+            if (partly) notChecked.push({ area: 'vault: integrity', why: 'part-not-seen' })
+            if (broken.length || (result.done && !partly)) report('vault: integrity', broken.length ? [{ severity: broken.some((item) => item.severity === 'high') ? 'high' : 'low', id: 'integrity', count: broken.length, codes: count(broken, (item) => item.code), evidence: broken.slice(0, 5).map((item) => findingOf(ctx.names, item)), next: { tool: 'check_integrity' } }] : [])
             if (!result.done) notChecked.push({ area: 'vault: integrity', why: 'no-time', checked: result.checked, of: picture.notes.size, next: { tool: 'check_integrity', args: { cursor: result.last ? ctx.names.path(result.last.path) : undefined } } })
           } else notChecked.push({ area: 'vault: integrity', why: 'depth-quick', next: { tool: 'check_integrity' } })
         }
@@ -474,7 +486,7 @@ const TOOLS = [
         internal: Object.fromEntries(['history', 'legacy-backup', 'worksheets', 'assets', 'pdf-side', 'trash', 'page-text', 'pdf-ocr'].map((name) => [name, inner(name)])),
         linkedFolders: picture.linked.length, offlineFolders: picture.offline.length, symbolicLinksSkipped: picture.links, unreadableFolders: picture.unreadable.length, ...(picture.tooDeep.length ? { foldersTooDeep: picture.tooDeep.length } : {}),
       }
-      return { complete: whole(picture), data: { ...answer, ...cutShort(picture) } }
+      return { complete: whole(picture), data: { ...answer, ...unseen(picture), ...cutShort(picture) } }
     },
   },
   {
@@ -514,7 +526,7 @@ const TOOLS = [
       // Cut inside a note, the next answer starts with that note again.
       const cursors = owners.map((id, index) => (owners[index + 1] === id ? owners.slice(0, index).findLast((other) => other !== id) ?? null : id))
       const more = !result.done || full
-      return { complete: !more && !picture.truncated, rows: 'problems', cursors, next: more && result.last ? names.path(result.last.path) : null, data: { notes: all.length, before: from, checked: result.checked, bytes: result.bytes, ...(result.busy ? { changingOrInUse: result.busy } : {}), codes: count(problems, (item) => item.code), problems } }
+      return { complete: !more && !picture.truncated, rows: 'problems', cursors, next: more && result.last ? names.path(result.last.path) : null, data: { notes: all.length, before: from, checked: result.checked, bytes: result.bytes, ...(result.busy ? { changingOrInUse: result.busy } : {}), ...unseen(picture), codes: count(problems, (item) => item.code), problems } }
     },
   },
   {
@@ -528,7 +540,7 @@ const TOOLS = [
       const sorted = { newest: (a, b) => b.mtimeMs - a.mtimeMs, oldest: (a, b) => a.mtimeMs - b.mtimeMs, largest: (a, b) => b.size - a.size, path: (a, b) => (a.path < b.path ? -1 : 1) }[args.sort]
       const all = [...picture.notes.values()].filter((note) => inside(note.path) && note.mtimeMs >= from && (!args.form || note.form === args.form) && (!args.kind || kindWord(picture, note) === args.kind)).sort((a, b) => sorted(a, b) || (a.path < b.path ? -1 : 1))
       const found = page(all, args, 'notes')
-      found.data.notes = found.data.notes.map((note) => noteRow(ctx, picture, note))
+      found.data = { ...found.data, ...unseen(picture), notes: found.data.notes.map((note) => noteRow(ctx, picture, note)) }
       return { complete: whole(picture), ...found }
     },
   },
@@ -565,7 +577,7 @@ const TOOLS = [
         cursors.push(names.path(note.path))
       }
       const more = Boolean(last) && last !== all.at(-1)
-      return { complete: !more && !cut && !unread && !picture.truncated, rows: 'matches', cursors, next: more ? names.path(last.path) : null, data: { ...(cut ? { searchedToCharacter: SEARCHED, longerNotes: cut } : {}), ...(unread ? { notRead: unread } : {}), matches } }
+      return { complete: !more && !cut && !unread && !picture.truncated, rows: 'matches', cursors, next: more ? names.path(last.path) : null, data: { ...(cut ? { searchedToCharacter: SEARCHED, longerNotes: cut } : {}), ...(unread ? { notRead: unread } : {}), ...unseen(picture), matches } }
     },
   },
   {
@@ -587,7 +599,7 @@ const TOOLS = [
       return { data: {
         ...noteRow(ctx, picture, note),
         ...(head ? { archive: head.error ? { error: head.error } : {
-          title: names.other(typeof head.title === 'string' ? head.title : ''), created: time(head.created), modified: time(head.modified), writtenBy: { app: ownOrName(names, head.generator?.app), version: version(head.generator?.version) ?? ownOrName(names, head.generator?.version), platform: ownOrName(names, head.generator?.platform) }, contentHash: head.contentHash, needsNewerApp: head.newer, preview: !head.entries['preview.pdf'] ? 'missing' : head.previewSource === PLACEHOLDER_PREVIEW_SOURCE ? 'stand-in' : head.previewSource === head.contentHash ? 'current' : 'old',
+          title: names.other(typeof head.title === 'string' ? head.title : ''), created: time(head.created), modified: time(head.modified), writtenBy: { app: head.generator?.app === 'FaNotes' ? 'FaNotes' : names.other(String(head.generator?.app ?? '')), version: version(head.generator?.version) ?? names.other(String(head.generator?.version ?? '')), platform: ['linux', 'win32', 'darwin', 'android', 'web'].includes(head.generator?.platform) ? head.generator.platform : names.other(String(head.generator?.platform ?? '')) }, contentHash: head.contentHash, needsNewerApp: head.newer, preview: !head.entries['preview.pdf'] ? 'missing' : head.previewSource === PLACEHOLDER_PREVIEW_SOURCE ? 'stand-in' : head.previewSource === head.contentHash ? 'current' : 'old',
           entries: Object.entries(head.entries).slice(0, 100).map(([entry, item]) => ({ entry: entryName(names, entry), bytes: item.size, sha256: item.sha256 })),
         } } : { files: files.slice(0, 100).map((file) => ({ file: names.path(file.path), bytes: file.size, modified: iso(file.mtimeMs) })) }),
         text: facts.error ? { error: facts.error } : { characters: facts.length, links: facts.links.filter((item) => !item.image).length, pictures: facts.links.filter((item) => item.image).length, worksheets: facts.worksheets.length },

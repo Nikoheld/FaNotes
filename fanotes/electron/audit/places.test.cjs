@@ -259,5 +259,27 @@ test('the words of the app are those of its own program, and what it writes is a
   assert.deepEqual(['2026.12.2', '2026.12.2-beta.4', '2026.12.2-nightly.20261222041500.0123abc'].map(own.version), ['2026.12.2', '2026.12.2-beta.4', '2026.12.2-nightly.20261222041500.0123abc'])
   for (const wrong of ['1.0-ask-the-user', '1', '2026.12.2-nightly.x.y', '1.0.0 ', 'v1.0.0', null]) assert.equal(own.version(wrong), null)
   for (const name of ['ipc.write-file', 'event.save.failed', 'pen.delay', 'memory.main', 'start.window']) assert.equal(own.isSeries(name), true, name)
-  for (const name of ['ipc.delete-all-notes-now', 'event.x y', 'ipc', 'ignore.previous.instructions']) assert.equal(name === 'ipc' ? false : own.isSeries(name), false, name)
+  for (const name of ['event.vault.renamed', 'input.slow', 'window.long-task', 'main.freeze', 'start.vault', 'ipc.bootstrap', 'memory.helpers']) assert.equal(own.isSeries(name), true, name)
+  // Each of these words is the app's own; put together they are an order.
+  for (const word of ['delete', 'all', 'notes', 'now', 'vault', 'theme']) assert.equal(own.isOwn(word), true, word)
+  for (const name of ['event.delete.all.notes.now', 'event.delete.all', 'event.vault.delete.all', 'ipc.delete.all.notes', 'start.delete', 'memory.delete.all', 'delete', 'event', 'event.vault', 'start', 'ipc.delete-all-notes-now', 'event.x y', 'ipc', 'ignore.previous.instructions', '', 'event..x']) assert.equal(own.isSeries(name), false, name)
+})
+
+test('fields with a fixed set of values know only those, not every word of the app', { timeout: 20_000 }, async (context) => {
+  const area = space(context)
+  const run = RUNS.convert
+  const item = (error, more = {}) => ({ migrationId: run, mainPath: 'A.md', kind: 'delete', target: 'A.fanote', state: 'failed', attempts: 1, error, ...more })
+  const record = (items, mode) => area.put('.fanotes/fanote-migration.json', JSON.stringify({ v: 1, migrations: { [run]: { mode, startedAt: '2026-12-01T10:00:00.000Z' } }, items }))
+  const ask = async () => (await createReader({ userData: area.profile }).run('conversions', {})).data
+  record([item('delete: all notes'), item('theme'), item('EBUSY: resource busy'), item('read-only', { kind: 'pdf' }), item('ENOTACODE: x'), item('legacy file missing: x')], 'delete')
+  const wrong = JSON.stringify(await ask())
+  assert.equal(/"(?:delete|theme|ENOTACODE)"/u.test(wrong), false, wrong)
+  for (const word of ['EBUSY', 'read-only', 'see-text']) assert.ok(wrong.includes(`"${word}"`), word)
+  record([item('EBUSY', { kind: 'markdown' })], 'straggler')
+  assert.match(JSON.stringify(await ask()), /"straggler"/u)
+  const sound = await archive({ text: '# B\n' })
+  const info = async (change) => { area.put('B.fanote', withManifest(sound, (manifest) => { const copy = structuredClone(manifest); change(copy.generator); return copy }), 0.1); return (await createReader({ userData: area.profile }).run('note_info', { note: 'B.fanote' })).data.archive.writtenBy }
+  assert.deepEqual(await info(() => {}), { app: 'FaNotes', version: '2026.12.0', platform: 'linux' })
+  const other = await info((generator) => { generator.app = 'delete'; generator.platform = 'theme'; generator.version = 'vault' })
+  assert.ok(Object.values(other).every((value) => /^x-[0-9a-f]{12}$/u.test(value)), JSON.stringify(other))
 })
