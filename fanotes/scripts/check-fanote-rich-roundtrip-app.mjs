@@ -13,6 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const store = require(path.join(root, 'electron', 'fanote-store.cjs'))
 const famd = require(path.join(root, 'electron', 'famd.cjs'))
 const { connect, createProfile, createReporter, describeApp, launch, openFile, quit, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
+const { archiveDiff } = await import('./lib/archive-diff.mjs')
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_500, previewIdleMs: 1_000, previewRetryMs: 2_000, closeCleanAfterMs: 600_000 })
 const { ok, failed } = createReporter()
@@ -64,12 +65,14 @@ try {
   await relaunch()
   await openRich()
   const shownText = await page.evaluate(() => document.querySelector('.cm-content')?.innerText ?? '')
+  // The statistics of a visit are saved from 3 s on. A shorter one says nothing: this check was green by luck then.
+  await sleep(3_000)
   ok('the editor shows no raw ink anchor', !/fanotes-ink|<!--/u.test(shownText), shownText.slice(0, 200))
   await quit(app, page)
   await stop(app, browser)
   app = null
   const visited = await readNote()
-  ok('a visit without an edit leaves the archive byte-identical', visited.sha === first.sha)
+  ok('a visit without an edit leaves the archive byte-identical', visited.sha === first.sha, await archiveDiff(bytes, fs.readFileSync(target)))
 
   // 2. One typed character at the end: everything else is byte-stable, the ink is intact.
   await relaunch()
