@@ -81,6 +81,12 @@ export const parseShareSource = (value: unknown): ShareSource | undefined => {
   return Object.keys(source).length ? source : undefined
 }
 
+/**
+ * The share stands still because what lies at its path is not certain to be its note, or because nothing lay there. What is renamed or
+ * deleted in a folder of that name then does not change what the share remembers.
+ */
+export const isDoubt = (why: SharePause | undefined) => why === 'other' || why === 'unchecked' || why === 'unreadable' || why === 'missing'
+
 export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' || value === 'large' || value === 'unchecked' ? value : undefined)
 
 /**

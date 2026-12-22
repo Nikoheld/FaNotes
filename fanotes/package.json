@@ -609,6 +609,7 @@
     "check:toolbar-dnd-flow": "node scripts/check-toolbar-dnd-flow.mjs",
     "check:symbol-panel-input": "node scripts/check-symbol-panel-input.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
+    "check:share-vault": "node scripts/check-share-vault.mjs",
     "check:share-sync-safety": "node scripts/check-share-sync-safety.mjs",
     "check:username": "node scripts/check-username.mjs",
     "check:qol-night-sharing": "node scripts/check-qol-night-sharing.mjs",

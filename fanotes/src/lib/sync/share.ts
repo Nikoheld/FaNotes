@@ -11,7 +11,7 @@ import { noteInkMarkerId } from '../noteInkLink'
 import { inkJsonForRewrite } from '../packedInk'
 import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
-import { chosenShareSource, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type SharePause, type ShareSource } from './shareSource'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -1343,7 +1343,7 @@ const shareIsAt = (share: ShareLinkRecord, vaultId: string | null, path: string,
 const followInFolder = (share: ShareLinkRecord, change: { from: string; file: string; to?: string; vaultId: string | null; inside?: readonly string[] }): ShareLinkRecord => {
   if (share.stopped || !share.source?.held || !shareInVault(share, change.vaultId)) return share
   // Not certain to be the shared folder: what is renamed or deleted in it now need not be what is remembered.
-  if (share.paused === 'other' || share.paused === 'unchecked' || share.paused === 'unreadable') return share
+  if (isDoubt(share.paused)) return share
   const source = movedInFolder(share.rootPath, share.source, change)
   return source === share.source ? share : { ...share, source }
 }

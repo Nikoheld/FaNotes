@@ -1994,20 +1994,22 @@ try {
 
   await scene('folder that stands still, changed in the app', async () => {
     // What is deleted or renamed in another folder of the name was never remembered.
-    for (const kind of ['archives', 'files']) for (const how of kind === 'files' ? ['readable'] : ['readable', 'cut']) for (const way of ['deleted', 'renamed']) {
+    for (const kind of ['archives', 'files']) for (const how of kind === 'files' ? ['readable'] : ['readable', 'cut', 'late']) for (const way of ['deleted', 'renamed']) {
       sceneCount += 1
       const test = await folderOf(kind, kind === 'files' ? ['A', 'B', 'C'] : ['A'])
       await fsp.rename(test.vault.abs('Bio'), test.vault.abs('Weg'))
+      // `late`: the folder was gone when the link last looked, the other one came after that.
+      if (how === 'late') await test.app.look()
       await test.add('A', SECRET)
       await test.add('Q', SECRET)
-      if (kind === 'archives') await spoil(test.vault, 'Bio/A.fanote', how)
-      await test.app.look()
+      if (how === 'cut') await spoil(test.vault, 'Bio/A.fanote', how)
+      if (how !== 'late') await test.app.look()
       const stood = test.app.record(test.id).paused
       const file = how === 'cut' ? 'Bio/A.fanote' : 'Bio/A.md'
       if (way === 'deleted') await test.app.trash(file)
       else await test.app.rename(file, file.replace('/A', '/Neu'))
       await settle(test)
-      ok(`another folder of ${kind}, a ${how} note of the same name is ${way} in it: nothing private is sent`, stood === (how === 'cut' ? 'unreadable' : 'other') && await stands(test), `${stood} ${test.state()}`)
+      ok(`another folder of ${kind}, a ${how} note of the same name is ${way} in it: nothing private is sent`, stood === { cut: 'unreadable', late: 'missing', readable: 'other' }[how] && await stands(test), `${stood} ${test.state()}`)
       Date.now = realNow
     }
   })
@@ -2639,10 +2641,12 @@ try {
       readSecrets: async (slot = 'account') => state.get(`secret-${slot}`) ?? null,
       writeSecrets: async (json, slot = 'account') => { if (json === null) state.delete(`secret-${slot}`); else state.set(`secret-${slot}`, json) },
       secretsProtected: true,
+      // The mark of the vault folder (sync.cjs); another one: another folder lies at its path.
+      vaultMark: async () => device.mark,
     }
     const engine = new SyncEngine(new SyncApi(origin))
     engine.attach(host, { platform: 'linux', deviceName: () => username, automatic: () => false, vaultSync: () => false, setVaultSync: () => undefined, onApplied: () => undefined })
-    const device = { vault, state, engine, tree: [], shares: null }
+    const device = { vault, state, engine, tree: [], shares: null, mark: 'folder' }
     device.start = async () => {
       device.shares = new UserShareManager(engine, new SyncApi(origin))
       device.shares.attach(host, { archiveOf: (logical) => archiveOf(device.tree, logical) })
@@ -2900,6 +2904,107 @@ try {
     ok('person, folder, another one in which the app writes an open note back: nothing private is sent, the share says so', (await anna.vault.names('Bio')).join() === 'A.fanote,Q.fanote' && seen.every(Boolean) && before.startsWith('Wird nicht aktualisiert') && problem(id) === before, `${seen} ${before} / ${problem(id)}`)
     Date.now = realNow
     end()
+  })
+
+  await scene('person, folder that stands still, changed in the app', async () => {
+    const LINE = { other: 'vielleicht eine andere Notiz', unreadable: 'nicht', missing: 'nicht mehr gefunden', ask: '' }
+    for (const [stand, way] of [['other', 'deleted'], ['other', 'renamed'], ['other', 'deleted, undone'], ['unreadable', 'deleted'], ['missing', 'deleted'], ['ask', 'deleted']]) {
+      const { anna, sync, give, got, problem, end } = await pair()
+      const vaultOf = () => anna.shares.getState().shares.find((item) => item.id === id)?.vault
+      const again = async () => { anna.shares.dispose(); await anna.start(); await sync(id) }
+      await anna.vault.create('Bio/A.fanote', `${SHARED}Notiz A\n`, '2026-03-01T08:00:00.000Z')
+      const id = await give('Bio')
+      const label = `person, another folder (${stand}), its note ${way} in the app`
+      await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Weg'))
+      if (stand === 'missing') await sync(id)
+      for (const [name, date] of [['A', '2026-05-01T08:00:00.000Z'], ['Q', '2026-05-02T08:00:00.000Z']]) await anna.vault.create(`Bio/${name}.fanote`, SECRET, date)
+      if (stand === 'unreadable') await spoil(anna.vault, 'Bio/A.fanote', 'cut')
+      if (stand === 'ask') { anna.mark = 'another folder'; await again() } else if (stand !== 'missing') await sync(id)
+      ok(`${label}: it stands still before`, (stand === 'ask' ? vaultOf() === 'ask' : problem(id).startsWith('Wird nicht aktualisiert') && problem(id).includes(LINE[stand])), `${vaultOf()} ${problem(id)}`)
+      const file = anna.vault.abs('Bio/A.fanote')
+      const aside = anna.vault.abs(way === 'renamed' ? 'Bio/Neu.fanote' : 'Papierkorb.fanote')
+      await fsp.rename(file, aside)
+      const lost = anna.shares.loseSources({ path: 'Bio/A.md', file: 'Bio/A.fanote', ...(way === 'renamed' ? { to: 'Bio/Neu.md' } : {}) })
+      if (way.endsWith('undone')) { await fsp.rename(aside, file); anna.shares.foundSources(lost) }
+      const seen = []
+      const look = async () => { for (const minutes of [0, 3, 100]) { later(minutes); await sync(id); seen.push(isSafe(await got(id)) && (await got(id)).includes('Notiz A')) } }
+      await look()
+      // The vault is known again, the folder in it is still another one.
+      if (stand === 'ask') { anna.mark = 'folder'; await again(); await look() }
+      ok(`${label}: nothing private is sent, nothing is deleted, the share says so`, seen.every(Boolean) && vaultOf() === 'here' && problem(id).startsWith('Wird nicht aktualisiert'), `${seen} ${vaultOf()} ${problem(id)}`)
+      await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Fremd'))
+      await fsp.rename(anna.vault.abs('Weg'), anna.vault.abs('Bio'))
+      await anna.vault.create('Bio/A.fanote', `${SHARED}Ribosom\n`, '2026-03-01T08:00:00.000Z')
+      await sync(id)
+      ok(`${label}: the shared folder is back, the share goes on`, (await got(id)).includes('Ribosom') && isSafe(await got(id)) && !problem(id), problem(id))
+      Date.now = realNow
+      end()
+    }
+  })
+
+  await scene('person, goes on in this vault', async () => {
+    // Another folder lies at the path of the vault, and the owner says that the share goes on with it.
+    for (const kind of ['folder', 'note', 'plain note']) {
+      const { anna, sync, give, got, problem, end } = await pair()
+      let age = 20
+      const of = () => anna.shares.getState().shares.find((item) => item.id === id)
+      const put = (name, text, date) => (kind === 'plain note' ? anna.vault.put(`Bio/${name}.md`, text, age -= 1) : anna.vault.create(`Bio/${name}.fanote`, text, date))
+      await put('A', `${SHARED}Notiz A\n`, '2026-03-01T08:00:00.000Z')
+      const id = await (kind === 'folder' ? give('Bio') : kind === 'note' ? give('Bio/A.md', 'Bio/A.fanote') : give('Bio/A.md'))
+      await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Weg'))
+      await put('A', '# Neu\n\nVakuole\n', '2026-04-01T08:00:00.000Z')
+      if (kind === 'folder') await put('B', '# Neu\n\nLysosom\n', '2026-04-02T08:00:00.000Z')
+      anna.mark = 'another folder'
+      anna.shares.dispose()
+      await anna.start()
+      await sync(id)
+      ok(`person, ${kind}, another vault folder: it rests and asks`, of()?.vault === 'ask' && !/Vakuole|Lysosom/u.test(await got(id)), `${of()?.vault} ${await got(id)}`)
+      await anna.shares.continueHere(id)
+      await sync(id)
+      await sync(id)
+      const all = (await Promise.all((await anna.vault.names('Bio')).map(async (name) => (kind === 'plain note' ? fsp.readFile(anna.vault.abs(`Bio/${name}`), 'utf8') : new TextDecoder().decode(await (await store.readFanoteFile(anna.vault.abs(`Bio/${name}`))).archive.read('note.md')))))).join()
+      ok(`person, ${kind}, after the yes: it goes on, both versions are here`, of()?.vault === 'here' && !problem(id) && all.includes('Vakuole') && all.includes('Notiz A') && (kind !== 'folder' || (await got(id)).includes('Lysosom')), `${of()?.vault} ${problem(id)} ${all}`)
+      await put('A', `${SHARED}Ribosom\n`, '2026-03-01T08:00:00.000Z')
+      await sync(id)
+      ok(`person, ${kind}, after the yes: an edit arrives`, (await got(id)).includes('Ribosom') && !problem(id), `${problem(id)} ${await got(id)}`)
+      if (kind !== 'plain note') {
+        await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Weg 2'))
+        for (const [name, date] of [['A', '2026-05-01T08:00:00.000Z'], ['Q', '2026-05-02T08:00:00.000Z']]) await put(name, SECRET, date)
+        for (const minutes of [0, 3, 100]) { later(minutes); await sync(id) }
+        ok(`person, ${kind}, after the yes: a third one of that name is not sent`, isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
+      }
+      Date.now = realNow
+      end()
+    }
+  })
+
+  await scene('person, replaced in the app before the shares are known', async () => {
+    for (const way of ['deleted', 'renamed', 'only deleted, then undone']) {
+      const { anna, sync, give, got, problem, end } = await pair()
+      await anna.vault.put('Bio/X.md', SHARED)
+      const id = await give('Bio/X.md')
+      anna.shares.dispose()
+      const { fetch } = globalThis
+      globalThis.fetch = async () => { throw new TypeError('fetch failed') }
+      void anna.start().catch(() => undefined)
+      await until(() => anna.shares.getState().error)
+      await fsp.rename(anna.vault.abs('Bio/X.md'), anna.vault.abs('Bio/Alt.md'))
+      const lost = anna.shares.loseSources({ path: 'Bio/X.md', file: 'Bio/X.md', ...(way === 'renamed' ? { to: 'Bio/Alt.md' } : {}) })
+      if (way.endsWith('undone')) { await fsp.rename(anna.vault.abs('Bio/Alt.md'), anna.vault.abs('Bio/X.md')); anna.shares.foundSources(lost) }
+      else await anna.vault.put('Bio/X.md', SECRET, 1)
+      await sleep(50)
+      globalThis.fetch = fetch
+      anna.shares.dispose()
+      await anna.start()
+      await sync(id)
+      await sync(id)
+      if (way.endsWith('undone')) {
+        await anna.vault.put('Bio/X.md', `${SHARED}Ribosom\n`, 1)
+        await sync(id)
+        ok('person, started offline, a loose note deleted and undone: the share goes on', (await got(id)).includes('Ribosom') && !problem(id), problem(id))
+      } else ok(`person, started offline, a loose note ${way} and a new one of its name: nothing of it is sent, the share says so`, isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
+      end()
+    }
   })
 
   await scene('person, folder tidied elsewhere', async () => {

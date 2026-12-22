@@ -4108,6 +4108,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (reopen) await openNote(reopen)
   }, [openNote, reloadCleanTab, syncPathNotes])
 
+  const openSharesRef = useRef<() => void>(() => undefined)
   const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict })
   syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict }
   // Test-only: a check writes a file into the vault and reports it here, as the sync layer does when a change is applied
@@ -4207,6 +4208,21 @@ export default function App({ startupBootstrap }: AppProps) {
         archiveOf: (logicalPath) => { const archive = syncPathOfEntry(treeRef.current, logicalPath); return archive !== logicalPath ? archive : null },
         prepareFiles: async (paths) => { const result = await syncDepsRef.current.prepareConflictFiles(paths); if (result.failed.length) throw new Error('not packed') },
         onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
+        formerTexts: async (path) => {
+          const ink = /\.famd$/iu.test(path)
+          const texts: string[] = []
+          for (const candidate of ink ? [path, companionNotePath(path, '.md')] : [path]) {
+            const snapshots = await window.fanotes.listNoteHistory?.(candidate).catch(() => []) ?? []
+            for (const snapshot of snapshots.slice(0, 10)) {
+              const kept = await window.fanotes.readNoteHistory?.(candidate, snapshot.id).catch(() => null)
+              if (kept) texts.push(ink && candidate !== path ? kept.companion ?? '' : kept.content)
+            }
+          }
+          return texts
+        },
+        onResting: (shares) => syncDepsRef.current.toast(shares.length === 1
+          ? uiFormat('Die Freigabe „{p1}“ ruht: FaNotes weiss nicht sicher, ob sie zu diesem Tresor gehört. Deine Notizen bleiben, wie sie sind.', 'The share “{p1}” is paused: FaNotes is not sure whether it belongs to this vault. Your notes stay as they are.', { p1: shares[0].name })
+          : uiFormat('{p1} Freigaben ruhen: FaNotes weiss nicht sicher, ob sie zu diesem Tresor gehören. Deine Notizen bleiben, wie sie sind.', '{p1} shares are paused: FaNotes is not sure whether they belong to this vault. Your notes stay as they are.', { p1: String(shares.length) }), 'info', { label: uiText('Ansehen', 'View'), run: () => openSharesRef.current() }, 'stay'),
         onIncoming: (share) => {
           const text = share.status === 'accepted'
             ? uiFormat('{p1} hat „{p2}“ mit dir geteilt. Es liegt unter „{p3}“.', '{p1} shared “{p2}” with you. It is under “{p3}”.', { p1: share.peer, p2: share.name, p3: SHARED_INBOX_FOLDER })
@@ -4220,7 +4236,7 @@ export default function App({ startupBootstrap }: AppProps) {
             }
           } catch { /* notifications are optional */ }
         },
-        onGone: (share, why) => syncDepsRef.current.toast(why === 'revoked' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
+        onGone: (share, why) => syncDepsRef.current.toast(why === 'revoked' && share.vault === 'here' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
         onDeclined: (share) => syncDepsRef.current.toast(uiFormat('{p1} hat deine Freigabe „{p2}“ abgelehnt.', '{p1} declined your share “{p2}”.', { p1: share.peer, p2: share.name }), 'info'),
       })
       userShares.start()
@@ -7257,6 +7273,7 @@ export default function App({ startupBootstrap }: AppProps) {
       .catch(() => undefined)
       .finally(() => setSettingsOpen(true))
   }, [loadSecureSettings])
+  openSharesRef.current = () => openSettings('sync', 'settings-sync-shares')
 
   const openLmStudio = useCallback(() => {
     setPaletteOpen(false)
