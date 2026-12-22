@@ -226,7 +226,8 @@ read its contents through the format core.
       is remembered already stays as it is.
     - An archive counts by its `created`, wherever it is in the folder; a loose file only by its path, so edits on any device do no harm. Notes
       made in one go often have the same `created`: when the app knows a second note with it (remembered, in the folder, elsewhere in the vault, or
-      twice in the conversion journal), it counts only at its own place, or where the journal of the app's own moves put it. This device's own
+      twice in the conversion journal), it counts only at its own place, or where the journal of the app's own moves put it. A single date at
+      another place, with nothing else of the folder there, counts for nothing: the page decides. This device's own
       conversions, renames, moves and deletions, and those of a friend who may edit, are taken along at once.
     - More than half of them are there, or half when an archive is among them: it goes on. When notes are missing, nothing is sent for 50 seconds
       (`lost`): the sync may just be emptying the folder. For an hour the missing ones still count, so that nothing takes the folder over step by

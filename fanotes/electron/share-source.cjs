@@ -166,7 +166,10 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
         const [archive, made] = became.get(place) ?? []
         return Boolean(made) && (sure.has(made) || isAt(archive, made))
       }
-      kept.archives += missing.filter(isThere).length
+      // A single date at another place, and nothing else of the folder: it can be another note's, so the page has to decide.
+      const byDate = ([place, note]) => (note ? !back.has(note) && !back.has(`${place}.${note}`) : !isAt(...became.get(place) ?? []))
+      const found = missing.filter(isThere)
+      if (kept.archives + kept.files || found.length > 1 || !found.every(byDate)) kept.archives += found.length
       own = [...archives].flatMap(([relative, { note, created, summary, target: file }]) => {
         const readPath = remembered.get(placeOf(relative)) === note && sure.has(note) && !summary.readOnly ? layout.logicalPathFor(relative, summary.kind, summary.legacyExtension) : null
         // As for a single note: a loose file of the name, or an older note that is still open, would be read in its place.

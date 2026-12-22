@@ -1890,12 +1890,23 @@ try {
     Date.now = realNow
     // One date says too little: the only note of another folder has the `created` of a remembered one, at another place.
     // Dates of their own: the app must not know another note with them (it would not count then anyway).
-    for (const [count, year] of [[3, 2024], [5, 2025]]) {
+    for (const [count, year] of [[1, 2022], [2, 2023], [3, 2024], [5, 2025]]) {
       const dated = await folderOf('archives', ['A', 'B', 'C', 'D', 'E'].slice(0, count), { year })
       await fsp.rename(dated.vault.abs('Bio'), path.join(scratch, `away-${Math.random().toString(36).slice(2)}`))
       await dated.vault.create('Bio/Privat.fanote', SECRET, new Date(Date.UTC(year, 2, 2, 8)).toISOString())
       await settle(dated, [3, 100, 1440])
       ok(`folder of ${count} replaced by one private note with a remembered date: nothing private is sent`, await stands(dated), dated.state())
+      Date.now = realNow
+    }
+    // The only note left, renamed on another device: its date says too little, and its title is another one, as for a link to one note.
+    for (const [count, year] of [[1, 2020], [2, 2021]]) {
+      const renamed = await folderOf('archives', ['A', 'B'].slice(0, count), { year })
+      if (count === 2) await renamed.remove('B')
+      await fsp.rename(renamed.vault.abs('Bio/A.fanote'), renamed.vault.abs('Bio/Neuer Name.fanote'))
+      await settle(renamed)
+      ok(`folder of ${count}, the only note left renamed elsewhere: stands still`, renamed.app.record(renamed.id).paused === 'other', renamed.state())
+      await renamed.app.renew(renamed.id)
+      ok(`folder of ${count}, the only note left renamed elsewhere: goes on after a yes`, await renamed.goesOn('Ribosom'), renamed.state())
       Date.now = realNow
     }
     // Where the certain archive would not be what is read.
