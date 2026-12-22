@@ -88,16 +88,17 @@ const writeNote = async (next, report = true) => {
 }
 /**
  * The other program puts its file in place while the app is saving the note: after the app read the archive, before it puts
- * its own there. The save is held at that moment (electron-test-stub.cjs), so it is met every time.
+ * its own there. The save is held at that moment (electron-test-stub.cjs), so it is met every time. `moment` 'known': after the
+ * save is through or found nothing to write, before the app notes which file it knows.
  */
-const writeNoteDuringSave = async (next) => {
+const writeNoteDuringSave = async (next, moment = 'pack') => {
   const target = onDisk(NOTE)
   fs.writeFileSync(`${target}.part`, await noteWith(next))
-  fs.writeFileSync(`${profile.dialogs}.hold-pack.new`, path.dirname(target))
-  fs.renameSync(`${profile.dialogs}.hold-pack.new`, `${profile.dialogs}.hold-pack`)
-  await until(() => fs.existsSync(`${profile.dialogs}.held-pack`), 'the app saves the note', 60_000, 50)
+  fs.writeFileSync(`${profile.dialogs}.hold-${moment}.new`, path.dirname(target))
+  fs.renameSync(`${profile.dialogs}.hold-${moment}.new`, `${profile.dialogs}.hold-${moment}`)
+  await until(() => fs.existsSync(`${profile.dialogs}.held-${moment}`), 'the app saves the note', 60_000, 50)
   fs.renameSync(`${target}.part`, target)
-  fs.rmSync(`${profile.dialogs}.held-pack`)
+  fs.rmSync(`${profile.dialogs}.held-${moment}`)
 }
 const conflictCopies = () => fs.readdirSync(path.dirname(onDisk(NOTE))).filter((name) => name.startsWith('Heft gross (')).map((name) => `Handschrift/${name}`)
 fs.mkdirSync(path.dirname(onDisk(NOTE)), { recursive: true })
@@ -250,7 +251,12 @@ try {
 
   // ── 6. the other device removes a stroke, then recolors one: the page is loaded again ──
   const victim = openingIds[10]
-  await writeNote((await diskRaw()).filter((stroke) => stroke.id !== victim))
+  // Written at the end of a save that finds nothing to write (undo and redo, or page statistics, leave one behind): the app must
+  // not take the new file for the one it knows. It did, and showed the removed stroke until the next edit.
+  await page.evaluate(async (file) => { await window.fanotes.writeFile(file, await window.fanotes.readFile(file), { statisticsOnly: true }) }, 'Handschrift/Heft gross.famd')
+  await writeNoteDuringSave((await diskRaw()).filter((stroke) => stroke.id !== victim), 'known')
+  await sleep(2500)
+  await reportToApp()
   await arrive((ids) => !ids.includes(victim), 'the removed stroke is gone')
   await sleep(3000)
   const afterRemoval = await board()

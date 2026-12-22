@@ -867,7 +867,7 @@ class FanoteSessions {
     const title = contentChanged ? stem : (diskManifest?.title ?? session.manifest.title ?? stem)
     if (!force && !session.needsRewrite && diskManifest && !contentChanged
       && (diskManifest.preview?.source ?? null) === previewSource && diskManifest.title === title) {
-      await this.afterPack(session, state, onDisk.sha256, diskManifest, entries, remoteTaken)
+      await this.afterPack(session, state, onDisk, diskManifest, entries, remoteTaken)
       return { written: false, contentHash, reason: 'unchanged' }
     }
     const nowIso = new Date(this.now()).toISOString()
@@ -908,7 +908,7 @@ class FanoteSessions {
     })
     session.needsRewrite = false
     session.lastPackAt = this.now()
-    await this.afterPack(session, state, written.sha256, manifest, entries, remoteTaken)
+    await this.afterPack(session, state, written, manifest, entries, remoteTaken)
     this.onPacked({ archivePath, contentHash, previewFresh: previewInput === 'current', contentChanged, reason })
     return { written: true, contentHash, contentChanged }
   }
@@ -951,9 +951,10 @@ class FanoteSessions {
   /**
    * After a pack (or a pack that found nothing to write): entries taken from the other side and a new preview are
    * written into the working copy, the merge base becomes what is on disk now, and the session is clean unless the
-   * working copy changed while packing.
+   * working copy changed while packing. `archive` is the version read or written, with its file information of that
+   * moment: looked up here, the file could already be a newer one of another program, taken for known and never loaded.
    */
-  async afterPack(session, state, archiveSha256, manifest, entries, remoteTaken) {
+  async afterPack(session, state, archive, manifest, entries, remoteTaken) {
     const updates = new Map(remoteTaken ?? [])
     const currentPreview = await fsp.readFile(entryTarget(session.entriesDir, ENTRY.preview)).catch(() => null)
     const packedPreview = entries.get(ENTRY.preview)
@@ -989,8 +990,8 @@ class FanoteSessions {
       await renameWithRetry(temporary, target)
     }
     session.pending = null
-    session.archiveSha256 = archiveSha256
-    session.archiveIdentity = await fsp.lstat(session.archivePath).then((info) => store.fileIdentity(info), () => null)
+    session.archiveSha256 = archive.sha256
+    session.archiveIdentity = store.fileIdentity(archive.info)
     session.manifest = {
       ...session.manifest,
       title: manifest.title,

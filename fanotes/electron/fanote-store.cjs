@@ -301,7 +301,9 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
     } else await renameWithRetry(temporaryPath, targetPath)
     await syncDirectory(directory)
     forgetPeek(targetPath)
-    return { sha256: sha256(back) }
+    // `info`: the file as written. A rename keeps size, time and inode, so it also names the archive now in place, and
+    // never one that another program puts there next.
+    return { sha256: sha256(back), info }
   } catch (error) {
     if (handle) await handle.close().catch(() => {})
     await fsp.rm(temporaryPath, { force: true }).catch(() => {})

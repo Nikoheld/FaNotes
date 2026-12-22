@@ -706,6 +706,37 @@ await test('an archive that changes at every attempt is left alone; the edit sta
   sessions.stop()
 })
 
+// The moment after the archive was compared or put in place and before the pack remembers which file it knows.
+for (const [what, local] of [['found nothing to write', inkOf('a', 'b')], ['has just written', inkOf('a', 'b', 'mine')]]) {
+  await test(`an archive another program replaces when a pack ${what} is noticed and loaded`, async () => {
+    const { vault, work } = await fresh()
+    const file = path.join(vault, 'Bekannt.fanote')
+    await makeArchive(file, { kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Ink\n', { opens: 1 }, inkOf('a', 'b'))) } })
+    const sessions = manager(work)
+    const session = await sessions.open(file)
+    await sessions.markEdited(file)
+    await sessions.pack(file) // the preview the test archive has not got
+    // With the ink unchanged this is what undo and redo, or page statistics, leave behind: a save without an edit.
+    await fsp.writeFile(sessions.entryPath(session, 'note.famd'), famdWith('# Ink\n', { opens: 2 }, local))
+    await sessions.markEdited(file)
+    const afterPack = sessions.afterPack.bind(sessions)
+    sessions.afterPack = async (...args) => {
+      const next = path.join(vault, 'outside.part')
+      await makeArchive(next, { kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Ink\n', { opens: 1 }, inkOf('a'))) } })
+      await fsp.rename(next, file)
+      return afterPack(...args)
+    }
+    const result = await sessions.pack(file)
+    assert.equal(result.written, local.strokes.length === 3)
+    assert.equal(session.dirty, false)
+    assert.equal(await sessions.archiveMoved(session), true, 'the file is not the one this pack read or wrote')
+    assert.deepEqual(await sessions.archiveChanged(file), { action: 'reloaded' })
+    assert.deepEqual(strokeIds(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.famd'), 'utf8')), ['a'], 'the open note shows the file')
+    assert.equal(await sessions.archiveMoved(sessions.get(file)), false, 'and it is known now')
+    sessions.stop()
+  })
+}
+
 await test('an archive replaced while a busy rename is retried (Windows) is not overwritten', async () => {
   const { vault } = await fresh()
   const file = path.join(vault, 'Belegt.fanote')

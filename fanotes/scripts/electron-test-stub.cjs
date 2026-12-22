@@ -11,6 +11,8 @@
 // A file `<FANOTES_TEST_DIALOGS>.hold-pack` with a folder in it holds the next save of a .fanote there: after the app read the
 // archive, before it writes the new one. The file is then called `.held-pack`; the save goes on once that is removed.
 // `.hold-compose` (any text) and `.held-compose` do the same for the next rewrite of a big .famd: read and composed, not written.
+// `.hold-known` (a folder) and `.held-known` do it for a save that is through, or found nothing to write: the app has not yet
+// noted which file it knows.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -75,6 +77,16 @@ if (process.env.FANOTES_TEST_DIALOGS) {
       while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
     }
     return open(target, ...rest)
+  }
+  const { FanoteSessions } = require('../electron/fanote-sessions.cjs')
+  const afterPack = FanoteSessions.prototype.afterPack
+  FanoteSessions.prototype.afterPack = async function (session, ...rest) {
+    const [knownWish, knownHeld] = ['hold', 'held'].map((word) => `${process.env.FANOTES_TEST_DIALOGS}.${word}-known`)
+    if (fs.existsSync(knownWish) && fs.readFileSync(knownWish, 'utf8') === path.dirname(session.archivePath)) {
+      fs.renameSync(knownWish, knownHeld)
+      while (fs.existsSync(knownHeld)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+    }
+    return afterPack.call(this, session, ...rest)
   }
   // Before the main process loads it: it takes the function out of the module once.
   const pool = require('../electron/famdOpenPool.cjs')
