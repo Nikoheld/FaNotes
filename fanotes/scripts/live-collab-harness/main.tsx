@@ -1,11 +1,11 @@
 // Test-only page for scripts/check-live-collab-editor.mjs: three real MarkdownEditors (two writers, one reader)
 // bound to live notes that talk through an in-page relay with the same semantics as fanotes-site/live-relay.mjs.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { EditorView } from '@codemirror/view'
 import '../../src/styles.css'
 import { DEFAULT_SETTINGS } from '../../src/defaults'
-import { MarkdownEditor } from '../../src/components/MarkdownEditor'
+import { MarkdownEditor, type MarkdownEditorHandle } from '../../src/components/MarkdownEditor'
 import { LiveChannel, type LivePort } from '../../src/lib/collab/liveChannel'
 import { LiveNote } from '../../src/lib/collab/liveNotes'
 import { liveUserFor } from '../../src/lib/collab/liveAwareness'
@@ -105,4 +105,42 @@ function App() {
     </div>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+
+// `?join`: one editor that is locked while its note is being joined; the check decides when and with which text the join ends.
+type JoinState = { joining: boolean; note: LiveNote | null; content: string; shown: boolean; mayWrite: boolean; locked: boolean }
+const LOCAL = 'Titel\n\nErster Absatz.\n'
+w.__asides = []
+function JoinApp() {
+  const [state, setState] = useState<JoinState>({ joining: true, note: null, content: LOCAL, shown: true, mayWrite: true, locked: false })
+  const editor = useRef<MarkdownEditorHandle>(null)
+  w.__editor = editor
+  w.__joinState = (next: Partial<JoinState>) => setState((current) => ({ ...current, ...next }))
+  w.__appText = () => state.content
+  w.__joined = async (shared: string, canWrite = true) => {
+    const keys = await deriveShareKeys(newShareKey())
+    const channel = new LiveChannel({ port: portFor('dev-j', canWrite), keys, channel: CHANNEL, deviceId: 'dev-j', canWrite })
+    relay.devices.set('dev-j', channel)
+    // A reader cannot start a session: the text comes from somebody who may write.
+    if (!canWrite) {
+      const seed = new LiveChannel({ port: portFor('dev-seed', true), keys, channel: CHANNEL, deviceId: 'dev-seed', canWrite: true })
+      await seed.open(shared, false)
+    }
+    const result = await channel.open(shared, false)
+    if (!result.ok) throw new Error(`open failed: ${result.reason}`)
+    const note = new LiveNote({ shareId: 's', rel: 'n.md', canWrite, role: 'owner', peer: 'x', username: 'Dora', deviceId: 'dev-j' }, channel)
+    note.openedWith = String((w.__opened as string | undefined) ?? LOCAL)
+    w.__shared = () => note.ytext.toString()
+    setState((current) => ({ ...current, joining: false, note, mayWrite: canWrite }))
+  }
+  useEffect(() => { w.__ready = true }, [])
+  return (
+    <div className="app-shell theme-light" style={{ padding: 12 }}>
+      <input id="elsewhere" />
+      {state.shown && (
+        <MarkdownEditor ref={editor} mayWrite={state.mayWrite} onLiveTypedAside={(text) => { (w.__asides as string[]).push(text) }} content={state.content} onChange={(content) => { w.__reported = content; setState((current) => ({ ...current, content })) }} onSave={() => undefined}
+          settings={DEFAULT_SETTINGS} paperMode readOnly={state.joining || state.locked || (state.note !== null && !state.note.canWrite)} joining={state.joining} liveNote={state.note} ariaLabel="Join" />
+      )}
+    </div>
+  )
+}
+createRoot(document.getElementById('root')!).render(location.search === '?join' ? <JoinApp /> : <App />)
