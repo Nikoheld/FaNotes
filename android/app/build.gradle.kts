@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -98,7 +100,7 @@ android {
                 // the start-up tests ran out of memory. GitHub's runners have 16 GB, beside Gradle's own 6 GB.
                 test.maxHeapSize = "1536m"
                 // A hung test ends the task instead of holding a build slot or a CI job for an hour.
-                test.timeout.set(java.time.Duration.ofMinutes(25))
+                test.timeout.set(Duration.ofMinutes(25))
                 // -Pfanotes.testShard=2/4: only the second quarter of the test classes, by a hash of the class name, so
                 // that every class (a new one too) is in exactly one shard. CI runs the shards in jobs of their own.
                 providers.gradleProperty("fanotes.testShard").orNull?.let { shard ->
