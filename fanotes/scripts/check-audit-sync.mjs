@@ -175,6 +175,7 @@ try {
   const beside = await A.engine.compareWithServer()
   assert.deepEqual([beside.ok, beside.complete, beside.during, beside.rows.map((row) => row.state)], [true, true, 'idle', ['kept-away']], JSON.stringify(beside.rows))
   assert.equal(beside.moved, 4, 'changed, new, deleted, and one that came and went')
+  assert.deepEqual(beside.movedPaths.sort(), ['Bio/Kurz da.md', 'Bio/Neu von A.md', 'Mathe/Neuer dort.md', 'Mathe/Umbenannt.md'])
   assert.deepEqual(states(await compare()), { 'Mathe/Wartet.md': 'newer-there', 'Bio/Bild.png': 'kept-away' })
   A.engine.dispose()
   B.engine.dispose()

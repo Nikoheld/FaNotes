@@ -14,8 +14,9 @@ const { SUPPORTED_VERSIONS, rpcError } = require('../local-mcp.cjs')
 const { defaultUserDataDir, runStdio } = require('../local-mcp-transport.cjs')
 const { createAccessLog, nameOf } = require('./access-log.cjs')
 const { NOTICE, failure, reasonOf, schemaOf } = require('./core.cjs')
+const { writeKept } = require('./kept.cjs')
 const { createPermission, ownVersion } = require('./permission.cjs')
-const { createLanes, loggedByApp } = require('./runner.cjs')
+const { createLanes, fileOf, loggedByApp } = require('./runner.cjs')
 const { endSession, readSession } = require('./session.cjs')
 const { TOOLS, toolOf } = require('./tools.cjs')
 
@@ -39,8 +40,11 @@ const INSTRUCTIONS = [
  * No answer without a permission: asked for before the call, while it waits or runs, and once more before the answer goes
  * out. Taken away, the call ends and what it found is dropped. And no answer without a line in the log: `log` throws when
  * it cannot write one.
+ *
+ * `files(file)` writes the file a tool wants to leave (kept.cjs). Only here: the permission was asked for a moment before,
+ * and the file counts only once the call is written down.
  */
-const gated = (access, runner, { watchMs = WATCH_MS, log, via }) => async (name, args, signal, client) => {
+const gated = (access, runner, { watchMs = WATCH_MS, log, via, files }) => async (name, args, signal, client) => {
   let session
   const no = async () => { try { const state = await access(); if (state?.ok === true) { session = state.session; return null } return reasonOf(state?.code) } catch { return 'audit-off' } }
   const before = await no()
@@ -58,7 +62,13 @@ const gated = (access, runner, { watchMs = WATCH_MS, log, via }) => async (name,
   try {
     const answer = await runner.call(name, args, { signal: signal ? AbortSignal.any([revoked.signal, signal]) : revoked.signal, via, who: nameOf(client) })
     const after = await no() ?? (session?.id === allowed?.id ? null : 'audit-off')
-    return noted(after ? failure(after) : answer)
+    const file = after ? undefined : fileOf(answer)
+    if (!file) return noted(after ? failure(after) : answer)
+    let left
+    try { left = files(file) } catch (error) { return noted(error?.code === 'too-large' ? failure('too-large') : failure('failed', 'The file could not be written.', 'Tell the owner: the disk may be full.')) }
+    const said = noted({ ...answer, data: { file: left.id, ...answer.data } })
+    if (!said.ok) { left.drop(); return said }
+    try { left.keep(); return said } catch { return noted(failure('failed', 'The file could not be written.')) }
   } finally { clearInterval(watch) }
 }
 
@@ -193,7 +203,7 @@ const switchOff = (userData) => {
  * Resolves to the exit code: 0 an answer, 1 an error, 2 a wrong command line. `access` and `log` are for tests, and
  * nothing outside this process can set them. `runner`: one to use again, which stays open.
  */
-async function runCli(argv, { userData = defaultUserDataDir(), access = createPermission({ userData }), log = createAccessLog({ userData }).call, input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS } = {}) {
+async function runCli(argv, { userData = defaultUserDataDir(), files = (file) => writeKept(userData, file), access = createPermission({ userData }), log = createAccessLog({ userData }).call, input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS } = {}) {
   const [command = 'help', ...rest] = argv
   // Whoever reads may be gone (`fanotes-audit help | head -1`): no reason to fail.
   output.on?.('error', () => {})
@@ -211,7 +221,7 @@ async function runCli(argv, { userData = defaultUserDataDir(), access = createPe
   }
   if (command === 'on') { await print(JSON.stringify(failure('refused', 'This program cannot switch the access on.', failure('audit-off').error.do))); return 1 }
   const runner = given ?? createLanes({ userData, laneOf: (name) => toolOf(name)?.lane ?? 'files', budgetMs: budgetMs ?? (command === 'mcp' ? MCP_BUDGET_MS : CLI_BUDGET_MS), budgets: { live: LIVE_BUDGET_MS, follow: LIVE_BUDGET_MS } })
-  const call = gated(access, runner, { watchMs, log, via: command === 'mcp' ? 'mcp' : 'cli' })
+  const call = gated(access, runner, { watchMs, log, via: command === 'mcp' ? 'mcp' : 'cli', files })
   try {
     if (command === 'mcp') { await serve({ call, input, output, lastMs }); return 0 }
     const tool = toolOf(command.replace(/-/gu, '_'))

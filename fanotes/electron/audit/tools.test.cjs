@@ -38,6 +38,11 @@ const CASES = {
   updates: [{}, { since: '90d' }],
   settings: [{}, { names: true }],
   environment: [{}, { names: true }],
+  snapshot_save: [{}, { names: true }],
+  compare: [{}, { names: true, limit: 500 }, { from: 'SNAPSHOT', to: 'SNAPSHOT', limit: 1, cursor: 'o0' }],
+  report_export: [{}, { names: true, since: '2w' }],
+  backups: [{}, { names: true, limit: 500, cursor: 'o0' }, { verify: true, names: true }],
+  check_import: [{}, { names: true, limit: 1 }, { cursor: 'OLD', names: true }],
   ...LIVE_CASES,
 }
 
@@ -71,6 +76,8 @@ const check = (label, answer, text = JSON.stringify(answer)) => {
   assert.deepEqual(NAMES.filter((name) => frame.includes(name)), [], label)
 }
 const withFirst = async (run, args) => {
+  if (args.from === 'SNAPSHOT') { const [id] = (await run('compare', {})).data.snapshots; return { ...args, from: id, to: id } }
+  if (args.cursor === 'OLD') return { ...args, cursor: (await run('check_import', { limit: 1 })).data.notes[0].note }
   if (args.cursor !== 'FIRST') return args
   const { data } = await run('vault_list', { sort: 'path', limit: 1 })
   return { ...args, cursor: data.notes[0].note }

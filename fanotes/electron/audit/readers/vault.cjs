@@ -200,7 +200,7 @@ function createContents() {
     const body = famd.stripFamdPayload(text)
     return {
       body, damaged, empty: !damaged && !body.trim() && !payload?.textFields?.length && !famd.inkHasMarks(payload?.ink),
-      inkId: typeof payload?.ink?.id === 'string' ? payload.ink.id : null, onPdf: Boolean(payload?.ink?.pdfFrame ?? payload?.pdfFrame),
+      inkId: typeof payload?.ink?.id === 'string' ? payload.ink.id : null, onPdf: Boolean(payload?.ink?.pdfFrame ?? payload?.pdfFrame), framed: Boolean(payload?.pdfFrame),
       worksheets: [...new Set([...layout.worksheetIdsIn(body), ...(Array.isArray(payload?.worksheets) ? payload.worksheets.filter((id) => typeof id === 'string') : [])])],
       boxes: (payload?.textFields ?? []).flatMap((field) => (typeof field?.text === 'string' && field.text.trim() ? [field.text.trim()] : [])),
     }

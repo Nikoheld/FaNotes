@@ -541,4 +541,4 @@ async function integrityOf(note) {
   return { problems }
 }
 
-module.exports = { CHECKS, SYNC_FILE_BYTES, createPicture, integrityOf, isEmpty, kindOf, linkMap, logicalOf, runCheck }
+module.exports = { CHECKS, SYNC_FILE_BYTES, createPicture, integrityOf, isEmpty, kindOf, linkMap, logicalOf, ownerOfInk, runCheck }

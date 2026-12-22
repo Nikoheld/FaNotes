@@ -66,9 +66,19 @@ The app hears of changes in `.audit` from the system. Once a minute it also look
 
 ## The log
 
-`<profile>/.audit/access/<day>.jsonl`: when it began and ended, and every call with tool, options, size, time taken and what the program calls itself (at most 40 letters, digits and a few signs). Words that were typed (what was searched, names) stand there as `…`. The line is written before the answer goes out; if it cannot be written, there is no answer (`no-log`). 90 days, 2 MB a day, 6 MB in all; a full day gives no more answers. It is the only thing the tools write.
+`<profile>/.audit/access/<day>.jsonl`: when it began and ended, and every call with tool, options, size, time taken and what the program calls itself (at most 40 letters, digits and a few signs). Words that were typed (what was searched, names) stand there as `…`. The line is written before the answer goes out; if it cannot be written, there is no answer (`no-log`). 90 days, 2 MB a day, 6 MB in all; a full day gives no more answers. Beside it the tools leave only the files of the next section.
 
 Settings show all of it: equal calls that follow each other as one line with their number, and after 60 lines the older ones put together within each access. Every start, every end and every read of note text stays.
+
+## Files the tools leave
+
+`snapshot_save` and `report_export` leave one file each in `<profile>/.audit/kept` (`electron/audit/kept.cjs`); no tool takes a path.
+
+- **Written by the door only** (`gated` in `fanotes-audit.cjs`), after it has asked for the permission a last time, under a name nobody lists yet. Then comes the line in the log, then the file gets its name, and only then the oldest go. No permission, no file; no line, and the file goes, after a crash at the next start or the next file. The tools themselves never write.
+- **Only for the own user** (0700, 0600). 10 snapshots and 10 reports, 10 MB each, 20 MB together; the oldest go, at every new one and at a start of the app. After 90 days they go as well, once FaNotes is started; because a clock can be wrong, only when a second look at least a week later says the same (`past.json` beside them holds since when).
+- **They stay after the access:** a snapshot from before an update is of use only after it. Settings list them under "Gespeicherte Dateien", also while the access is off, with "Ordner öffnen" and "Löschen".
+- **What is in them:** a snapshot holds pseudonyms, sizes, times and keyed checksums of notes, and the settings: plain ones with their value, of typed ones only a keyed checksum, of secrets only whether there is one. A report holds the answers of other tools. Never the text of notes. Names only when the call asked for them; then the file name ends in `-names`, the first line says it, and Settings show "mit Namen".
+- **Read back,** a snapshot is a file anybody could have changed: only numbers, pseudonyms and the app's own words come out of it. Its last line is a checksum of all the others, made with the key of the journal: `compare` says nothing at all of one that was cut or changed.
 
 ## What it does not protect from
 
