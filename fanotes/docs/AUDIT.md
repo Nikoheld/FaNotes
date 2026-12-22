@@ -45,7 +45,7 @@ Rules for the look: whatever fills the window by itself has to begin below the b
 
 The tools look at the file themselves, before a call, twice a second during it and before the answer goes out. The end does not depend on the app.
 
-The app hears of changes in `.audit` from the system. Once a minute it also looks whether the folder is still the same one, because not every system reports that a folder was moved or put back. A deleted folder can leave its number to the next one, so its time of birth counts too, and a report about the folder itself is always taken as another folder.
+The app hears of changes in `.audit` from the system. Once a minute it also looks whether the folder is still the same one, because not every system reports that a folder was moved or put back. A deleted folder can leave its number to the next one, so its time of birth counts too, and a report about the folder itself is always taken as another folder. While the folder is missing or cannot be watched, the app looks every second. What nobody reports waits for the minute: on Windows a folder `.audit` that was moved, elsewhere a whole profile that was moved.
 
 "Fast Startup" of Windows is no restart for this: the system keeps its running time. Shutting down ends the access anyway, because FaNotes is closed then.
 

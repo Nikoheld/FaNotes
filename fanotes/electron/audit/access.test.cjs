@@ -284,43 +284,122 @@ test('a folder .audit that is moved, deleted or put back brings no access that n
   await until(() => !host.state().on, 'the new folder is watched')
 })
 
-test('a new folder .audit with the number of the deleted one is another folder', { timeout: 30_000 }, async (context) => {
+/**
+ * How a system tells that the watched folder was deleted or moved. Linux: its name. Windows with the libuv of today (1.51): its whole
+ * path, when it was deleted; before, and in the documentation of Node, the error EPERM; nothing when it was moved.
+ */
+const told = {
+  'as this system says it': undefined,
+  'its whole path': (tell, own, folder) => tell('rename', path.toNamespacedPath(folder)),
+  'the error EPERM': (_tell, own) => own.emit('error', Object.assign(new Error('EPERM: operation not permitted, watch'), { code: 'EPERM' })),
+  'its whole path, then the error': (tell, own, folder) => { tell('rename', folder); setImmediate(() => own.emit('error', new Error('EPERM'))) },
+}
+const watchBy = (say) => say && ((folder, options, tell) => {
+  const own = fs.watch(folder, options, (event, changed) => { if (changed && path.basename(String(changed)) === path.basename(folder)) say(tell, own, folder); else tell(event, changed) })
+  // One that is closed already says nothing to anybody.
+  own.on('error', () => {})
+  return own
+})
+/** Copies of both files, as a backup has them while an access is on. */
+const bothOf = (area) => { const files = [markFile(area.profile), sessionFile(area.profile)].map((file) => [file, fs.readFileSync(file)]); return () => { fs.mkdirSync(path.dirname(files[0][0]), { recursive: true, mode: 0o700 }); for (const [file, data] of files) fs.writeFileSync(file, data, { mode: 0o600 }) } }
+
+test('a deleted folder .audit is noticed soon, whatever stands there next and however the system says it', { timeout: 40_000 }, async (context) => {
+  // What ext4 does when a folder is deleted and made again at once, here on every file system: the same number. And
+  // Windows gives a folder that is made again within 15 seconds the birth of the old one.
+  const { lstatSync } = fs
+  context.mock.method(fs, 'lstatSync', (file, options) => { const info = lstatSync(file, options); if (path.basename(String(file)) === '.audit' && options?.bigint) { info.ino = 77n; info.birthtimeNs = 77n } return info })
+  await Promise.all(Object.entries(told).map(([label, say]) => deleted(context, label, watchBy(say))))
+})
+/** Nothing here may need the look of every minute: its time is the one of the app. */
+async function deleted(context, label, watch) {
   const area = setup(context)
   const folder = path.dirname(sessionFile(area.profile))
-  // What ext4 does when a folder is deleted and made again at once, here on every file system.
-  const { lstatSync } = fs
-  let birth = false
-  context.mock.method(fs, 'lstatSync', (file, options) => { const info = lstatSync(file, options); if (file === folder && options?.bigint) { info.ino = 77n; if (!birth) info.birthtimeNs = 77n } return info })
-  const swap = () => { fs.rmSync(folder, { recursive: true, maxRetries: 5 }); fs.mkdirSync(folder, { mode: 0o700 }) }
+  const drop = () => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+  const { host } = appOf(context, area, watch ? { watch } : {})
+  host.open()
+  const ended = async (when) => {
+    const what = `${label}: ${when}`
+    await until(() => readSession(area.profile)?.session.on === false, what, 3000)
+    assert.deepEqual([host.state().on, (await cli(area, ['overview'])).json.error.code], [false, 'audit-off'], what)
+  }
+  await host.begin(60)
+  const put = bothOf(area)
+  host.stop()
+  await sleep(200)
+
+  drop(); fs.mkdirSync(folder, { mode: 0o700 })
+  await sleep(500)
+  put()
+  await ended('made again at once')
+
+  drop()
+  await sleep(1200)
+  drop()
+  await sleep(400)
+  put()
+  await ended('it stayed away for a moment, while the access is off')
+
+  await host.begin(60)
+  await sleep(200)
+  drop()
+  await until(() => !host.state().on, `${label}: the bar goes with the folder`, 3000)
+  await sleep(1200)
+  put()
+  await ended('it stayed away for a moment, while the access was on')
+
+  drop()
+  await sleep(1200)
+  assert.equal(await host.begin(60), true)
+  await cli(area, ['off'])
+  await until(() => !host.state().on, `${label}: the end in the new folder is seen`, 3000)
+}
+
+test('a profile that is gone for a while is looked at every second, and a new folder without a report within the minute', { timeout: 40_000 }, async (context) => {
+  const area = setup(context)
   const { host } = appOf(context, area)
   host.open()
   await host.begin(60)
-  const files = [markFile(area.profile), sessionFile(area.profile)].map((file) => [file, fs.readFileSync(file)])
+  const config = fs.readFileSync(path.join(area.profile, 'config.json'))
+  const put = bothOf(area)
   host.stop()
-  await sleep(200)
-  swap()
-  await sleep(500)
-  for (const [file, data] of files) fs.writeFileSync(file, data, { mode: 0o600 })
-  await until(() => readSession(area.profile).session.on === false, 'both files put there again', 3000)
-  assert.equal((await cli(area, ['overview'])).json.error.code, 'audit-off')
-  swap()
-  await sleep(500)
-  assert.equal(await host.begin(60), true)
-  await cli(area, ['off'])
-  await until(() => !host.state().on, 'the end in the new folder is seen', 3000)
-  // Without a report of the system its birth tells.
-  birth = true
+  await sleep(1200)
+  // Nothing can be watched, and nothing is made there.
+  fs.rmSync(area.profile, { recursive: true, maxRetries: 5 })
+  await sleep(1500)
+  assert.equal(fs.existsSync(area.profile), false)
+  put()
+  fs.writeFileSync(path.join(area.profile, 'config.json'), config)
+  await until(() => readSession(area.profile)?.session.on === false, 'the profile is back', 3000)
+  assert.equal(host.state().on, false)
+
+  // Nobody reports it: the number or the birth tells. Windows can give the birth again, never the number.
   const second = setup(context)
-  let looks = 0
-  const quiet = appOf(context, second, { folderMs: 100, watch: () => { looks += 1; return { close() {}, on() {} } } })
-  const other = path.dirname(sessionFile(second.profile))
-  fs.lstatSync.mock.mockImplementation((file, options) => { const info = lstatSync(file, options); if (file === other && options?.bigint) info.ino = 77n; return info })
-  quiet.host.open()
+  const folder = path.dirname(sessionFile(second.profile))
+  const { lstatSync } = fs
+  if (!WINDOWS) context.mock.method(fs, 'lstatSync', (file, options) => { const info = lstatSync(file, options); if (file === folder && options?.bigint) info.ino = 77n; return info })
+  let watches = 0
+  const silent = appOf(context, second, { folderMs: 100, watch: () => { watches += 1; return { close() {}, on() {} } } })
+  silent.host.open()
   await sleep(300)
-  assert.equal(looks, 1)
-  fs.rmSync(other, { recursive: true, maxRetries: 5 })
-  fs.mkdirSync(other, { mode: 0o700 })
-  await until(() => looks === 2, 'the new folder is watched', 3000)
+  assert.equal(watches, 1)
+  fs.rmSync(folder, { recursive: true, maxRetries: 5 })
+  fs.mkdirSync(folder, { mode: 0o700 })
+  await until(() => watches === 2, 'the new folder is watched', 3000)
+})
+
+test('a folder whose watching fails again and again is tried once a second, not more', { timeout: 20_000 }, async (context) => {
+  await Promise.all([['at once', () => { throw new Error('ENOSPC') }], ['a moment later', () => { const own = new (require('node:events'))(); own.close = () => {}; setImmediate(() => own.emit('error', new Error('EPERM'))); return own }]].map(async ([label, fail]) => {
+    const area = setup(context)
+    let tries = 0
+    const { host } = appOf(context, area, { watch: () => { tries += 1; return fail() } })
+    host.open()
+    await sleep(3300)
+    assert.ok(tries >= 3 && tries <= 5, `${label}: ${tries}`)
+    // It still finds an access that is not from here.
+    plant(area)
+    await until(() => readSession(area.profile).session.on === false, label, 3000)
+    host.close()
+  }))
 })
 
 test('without its mark an access is over in the app too, and the bar goes', { timeout: 20_000 }, async (context) => {
