@@ -180,7 +180,8 @@ const state = () => page.evaluate(() => {
 })
 
 try {
-  await page.goto(base, { waitUntil: 'domcontentloaded' })
+  // A development server with an empty cache bundles the dependencies first: more than 30 s on a busy computer.
+  await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 120_000 })
   const startupSelector = '.first-run-continue, .pdf-import-button'
   await page.waitForSelector(startupSelector, { timeout: 45_000 }).catch(async () => {
     await page.reload({ waitUntil: 'domcontentloaded' })
