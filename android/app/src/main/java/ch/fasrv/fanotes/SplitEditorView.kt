@@ -973,6 +973,23 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
             painting = false
         }
         applyGutter()
+        remeasureBox()
+    }
+
+    /** Height of the text this view was last measured with. */
+    private var measuredText = -1
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        measuredText = layout?.height ?: -1
+    }
+
+    /**
+     * A text field that is given its height does not ask for a new measure when its text grows, and a view answers the
+     * same question again from memory: the box kept the height it had before the new line, and the caret stood below it.
+     */
+    private fun remeasureBox() {
+        if (embedded && layout != null && layout.height != measuredText) requestLayout()
     }
 
     /** A box on the sheet has no gutter: its text stands where the drawn box shows it. */

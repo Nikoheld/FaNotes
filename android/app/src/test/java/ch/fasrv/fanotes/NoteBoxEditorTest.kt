@@ -41,7 +41,8 @@ class NoteBoxEditorTest {
             }
             view.onNoteTextFieldClosed = { closed += 1 }
             view.ink.noteTextFields = fields
-            activity.setContentView(view)
+            // As large as the tests lay it out: a window of another size would resize the page in between, as a keyboard does.
+            activity.setContentView(view, FrameLayout.LayoutParams(1200, 1600))
             layout()
         }
 

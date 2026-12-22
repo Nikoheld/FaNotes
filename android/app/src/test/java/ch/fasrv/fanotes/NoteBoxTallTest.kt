@@ -143,6 +143,32 @@ class NoteBoxTallTest {
     }
 
     @Test
+    fun theBoxIsAsTallAsItsTextAfterEveryKeyAndStepOfTheCaret() {
+        val table = "| Kopf | B |\n| --- | --- |\n| eins | zwei |"
+        val page = Page("oben\n\n$table\n\nunten")
+        page.open()
+        fun check(what: String) {
+            page.layout()
+            assertEquals(what, page.editor.layout.height + page.editor.paddingTop + page.editor.paddingBottom, page.host.height)
+        }
+        check("the grid is drawn")
+        val drawn = page.host.height
+        page.editor.setSelection(8)
+        check("the caret in the table shows its source")
+        assertTrue("the source is not as tall as the grid", page.host.height != drawn)
+        page.editor.setSelection(0)
+        check("the grid is back")
+        assertEquals(drawn, page.host.height)
+        page.editor.text!!.append("\n")
+        check("a new line")
+        page.editor.text!!.append("Wort")
+        check("a word")
+        page.editor.text!!.delete(page.editor.text!!.length - 5, page.editor.text!!.length)
+        check("both taken away")
+        assertEquals(drawn, page.host.height)
+    }
+
+    @Test
     fun aPageTheUserScrolledAndTextOfAnotherDeviceDoNotMoveThePage() {
         val page = Page(list(120))
         page.open()
