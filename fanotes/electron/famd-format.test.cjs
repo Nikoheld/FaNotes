@@ -107,6 +107,23 @@ test('typed marker text in a plain note survives every shape of the marker', () 
   }
 })
 
+test('page statistics alone add no paper to a note; its first edit does', () => {
+  const body = '# Heft\n\nText'
+  const ink = { strokes: [{ id: 's', points: [{ x: 1, y: 2, p: 0.5 }], color: '#000', width: 2, tool: 'pen' }], paperStyle: 'grid' }
+  const visit = (markdown) => famd.serializeFamd(markdown, { updatedAt: STAMP, ink: null, pageStats: { version: 2, createdAt: STAMP, modifiedAt: STAMP, openCount: 3, dwellMs: 9000 } }, 'v1')
+  for (const encoding of ['v1', 'v2']) {
+    for (const stored of [ink, { ...ink, paperStyle: undefined }, null]) {
+      const source = famd.serializeFamd(body, { updatedAt: STAMP, ink: stored }, encoding)
+      const visited = famd.composeFamdCompanion(source, visit(body), undefined, null)
+      assert.equal(famd.parseFamd(visited).payload.pageStats?.openCount, 3)
+      assert.equal(famd.famdLogicalText(visited), famd.famdLogicalText(source), `${encoding}: the same note`)
+      assert.ok(famd.parseFamd(famd.composeFamdCompanion(source, visit(`${body} mehr`), undefined, 'dots')).payload.paperStyle)
+    }
+    const own = famd.serializeFamd(body, { updatedAt: STAMP, ink: null, paperStyle: 'grid' }, encoding)
+    assert.equal(famd.parseFamd(famd.composeFamdCompanion(own, visit(body), undefined, null)).payload.paperStyle, 'grid')
+  }
+})
+
 test('a payload cut short is still removed from the note text', () => {
   const good = famd.serializeFamd('hello', { updatedAt: STAMP, ink: null, worksheets: [] }, 'v1')
   assert.equal(famd.stripFamdPayload(good.slice(0, good.length - 20)), 'hello')

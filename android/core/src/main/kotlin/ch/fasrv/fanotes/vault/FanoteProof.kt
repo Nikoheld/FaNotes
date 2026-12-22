@@ -6,6 +6,7 @@ import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
 import ch.fasrv.fanotes.fanote.ENTRY_SIDE_PAGES
+import ch.fasrv.fanotes.fanote.FanoteArchive
 import ch.fasrv.fanotes.fanote.FanoteEntryRecord
 import ch.fasrv.fanotes.fanote.fanoteContentHash
 
@@ -72,9 +73,21 @@ fun looseContentProof(io: VaultIo, files: Map<String, String>, hashOf: (String) 
     fanoteContentHash(files.mapValues { FanoteEntryRecord(hashOf(it.value) ?: return null, 0) })
 
 /** The same value for the entries the archive at [path] holds now; null when it cannot be read or holds none. */
-fun archiveContentProof(io: VaultIo, path: String): String? = runCatching {
-    openVaultFanote(io, path)?.use { archive ->
-        val records = CONTENT_ENTRIES.filter { it in archive.names }.associateWith { FanoteEntryRecord(archive.sha256Of(it), 0) }
-        if (records.isEmpty()) null else fanoteContentHash(records)
-    }
-}.getOrNull()
+fun archiveContentProof(io: VaultIo, path: String): String? =
+    runCatching { openVaultFanote(io, path)?.use(::contentProofOf) }.getOrNull()
+
+internal fun contentProofOf(archive: FanoteArchive): String? {
+    val records = CONTENT_ENTRIES.filter { it in archive.names }.associateWith { FanoteEntryRecord(archive.sha256Of(it), 0) }
+    return if (records.isEmpty()) null else fanoteContentHash(records)
+}
+
+/** The same value for the working copy of an open note. */
+internal fun contentProofOf(session: FanoteSession): String? {
+    val folder = session.path.substringBeforeLast('/', "")
+    val stem = fanoteStem(session.path).substringAfterLast('/')
+    val records = CONTENT_ENTRIES.mapNotNull { name ->
+        val file = legacyPathOf(name, folder, stem, session.meta.legacyExtension) ?: return@mapNotNull null
+        if (!session.treeVault.exists(file)) null else name to FanoteEntryRecord(fileSha256(session.treeVault, file) ?: return null, 0)
+    }.toMap()
+    return if (records.isEmpty()) null else fanoteContentHash(records)
+}

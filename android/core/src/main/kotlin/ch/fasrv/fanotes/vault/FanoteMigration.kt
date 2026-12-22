@@ -63,6 +63,8 @@ data class MigrationItem(
     /** Files that were moved into the archive and are removed afterwards (assets are copied and stay). */
     val moved: List<String> = emptyList(),
     val error: String? = null,
+    /** "Convert back" writes the note under this other name, because its own is taken. Written before the first file. */
+    val revertTo: String? = null,
 )
 
 private const val EARLIER_JOURNAL_NAME = "fanote-migration.json"
@@ -96,6 +98,7 @@ data class MigrationJournal(
                 put("contentHash", item.contentHash?.let { jsonString(it) } ?: JsonValue.Null)
                 put("moved", JsonValue.Arr(item.moved.map { jsonString(it) }.toMutableList()))
                 put("error", item.error?.let { jsonString(it) } ?: JsonValue.Null)
+                item.revertTo?.let { put("revertTo", jsonString(it)) }
             }
         }.toMutableList()))
         return root.stringify()
@@ -115,6 +118,7 @@ data class MigrationJournal(
                     contentHash = obj.string("contentHash"),
                     moved = obj.array("moved")?.items.orEmpty().map { (it as JsonValue.Str).value },
                     error = obj.string("error"),
+                    revertTo = obj.string("revertTo"),
                 )
             }
             return MigrationJournal(
@@ -149,7 +153,13 @@ data class MigrationReport(
     val aliasListUnreadable: Boolean = false,
 )
 
-data class RevertReport(val restored: Int, val rewritten: Int, val failed: List<Pair<String, String>>)
+data class RevertReport(
+    val restored: Int,
+    val rewritten: Int,
+    val failed: List<Pair<String, String>>,
+    /** Notes that came back under another name, since theirs is taken: old main file -> where it is now. */
+    val renamed: Map<String, String> = emptyMap(),
+)
 
 private val NOTE_EXTENSIONS = setOf(".md", ".markdown", ".famd", ".pdf")
 
@@ -404,7 +414,12 @@ class FanoteMigration(
             claimed.add(candidate.lowercase())
             return candidate
         }
-        for ((_, group) in byStem) {
+        // Where the storage tells `Skript` from `skript`, both can hold notes: each keeps its own files.
+        val groups = byStem.values.flatMap { all ->
+            val exact = all.groupBy { it.substringBeforeLast('.') }
+            if (exact.count { (_, files) -> files.any { !it.endsWith(FAMD_EXTENSION, true) } } > 1) exact.values else listOf(all)
+        }
+        for (group in groups) {
             val md = group.firstOrNull { it.endsWith(".md", true) }
             val markdown = group.firstOrNull { it.endsWith(".markdown", true) }
             val pdf = group.firstOrNull { it.endsWith(".pdf", true) }
@@ -1178,78 +1193,212 @@ class FanoteMigration(
     }
 
     /**
-     * Undoes the conversion ("Umwandlung rückgängig machen", 11.5): unchanged notes get their backup back, edited
-     * ones are written as their legacy family from the current archive, and the archive goes into the backup.
+     * Undoes the conversion ("Umwandlung rückgängig machen", 11.5): unchanged notes get their backup back, edited ones
+     * are written as their legacy family from the current archive, and that archive goes into the backup. Nothing is
+     * written over: a note whose name is taken (another note of the same name, a newer file) comes back whole under a
+     * free name, with its own handwriting. An archive goes only when every file of its note is in the vault and
+     * checked, and a run that was killed goes on where it stopped.
      */
     fun revert(): RevertReport {
+        io.settleInterruptedWrites()
         val current = readJournal()
+        val journals = ArrayList<Pair<MigrationJournal, (MigrationJournal) -> Unit>>()
+        if (current != null && !current.reverted) journals.add(current to ::writeJournal)
+        for (earlier in earlierJournals(current?.id)) journals.add(earlier to { io.write(earlierJournalPath(it.id), it.toJson().encodeToByteArray()) })
+        val names = RevertNames(journals.flatMap { it.first.items })
         var restored = 0
         var rewritten = 0
         val failed = ArrayList<Pair<String, String>>()
-        if (current != null && !current.reverted) {
-            val report = revertJournal(current, ::writeJournal)
-            restored += report.restored; rewritten += report.rewritten; failed += report.failed
+        val renamed = LinkedHashMap<String, String>()
+        for ((journal, save) in journals) {
+            val report = revertJournal(journal, names, save)
+            restored += report.restored; rewritten += report.rewritten; failed += report.failed; renamed += report.renamed
         }
-        for (earlier in earlierJournals(current?.id)) {
-            val report = revertJournal(earlier) { io.write(earlierJournalPath(it.id), it.toJson().encodeToByteArray()) }
-            restored += report.restored; rewritten += report.rewritten; failed += report.failed
-        }
-        return RevertReport(restored, rewritten, failed)
+        return RevertReport(restored, rewritten, failed, renamed)
     }
 
-    private fun revertJournal(journal: MigrationJournal, save: (MigrationJournal) -> Unit): RevertReport {
+    /** The names "convert back" must keep apart: those the notes had before, and those this run has written. */
+    private class RevertNames(items: List<MigrationItem>) {
+        /** Lower-case path -> the hashes the files of that name had when they were converted. */
+        val before: Map<String, Set<String>> = items.flatMap { it.legacy.entries }.groupBy({ it.key.lowercase() }, { it.value }).mapValues { it.value.toSet() }
+        val written = HashSet<String>()
+    }
+
+    /** One file "convert back" puts into the vault. [shared]: a picture or ink record other notes may show too. */
+    private class Back(val path: String, val sha: String, val shared: Boolean, val open: () -> java.io.InputStream, val size: Long)
+
+    private fun revertJournal(journal: MigrationJournal, names: RevertNames, save: (MigrationJournal) -> Unit): RevertReport {
         var restored = 0
         var rewritten = 0
         val failed = ArrayList<Pair<String, String>>()
+        val renamed = LinkedHashMap<String, String>()
         val items = journal.items.toMutableList()
-        for ((index, item) in items.withIndex()) {
-            if (item.state == MigrationItemState.PLANNED || item.state == MigrationItemState.FAILED || item.state == MigrationItemState.REVERTED) continue
+        val moves = LinkedHashMap<String, String>()
+        // Unchanged notes first: they take their own names back.
+        val order = items.indices.map { it to revertState(journal.id, items[it]) }.sortedBy { if (it.second == RevertState.UNCHANGED) 0 else 1 }
+        for ((index, state) in order) {
+            var item = items[index]
+            if (state == RevertState.SKIP) continue
             try {
-                if (!io.exists(item.target)) {
-                    // Deleted since (or never written): restore only files that are not there.
-                    restoreBackup(journal.id, item).forEach(hooks::legacyRestored)
+                val parked = "$FANOTE_LEGACY_BACKUP_DIR/${journal.id}/${item.target}"
+                // A killed run had already moved the archive away: the note is in the vault.
+                if (state == RevertState.GONE && (io.exists(parked) || item.revertTo?.let(io::exists) == true)) {
                     items[index] = item.copy(state = MigrationItemState.REVERTED)
+                    moves[item.target] = item.revertTo ?: item.main
                     continue
                 }
-                val archive = openVaultFanote(io, item.target) ?: throw IllegalStateException("${item.target} cannot be read")
-                val unchanged = archive.use { it.actualContentHash() == item.contentHash }
-                // The backup must hold every removed file (or the file must be back in the vault); otherwise the note
-                // is written back from its archive, which then is kept in the backup: it is never just deleted.
-                val backupComplete = item.moved.all { file -> io.exists(file) || io.exists(backupPath(journal.id, file)) }
-                if (unchanged && backupComplete) {
-                    restoreBackup(journal.id, item).forEach(hooks::legacyRestored)
+                val temps = ArrayList<File>()
+                try {
+                    val (main, files) = place(journal.id, item, state, names, temps)
+                    if (main != item.main) {
+                        item = item.copy(revertTo = main)
+                        items[index] = item
+                        save(journal.copy(items = items.toList()))
+                        renamed[item.main] = main
+                    }
+                    val there = ArrayList<String>()
+                    for (file in files) {
+                        if (io.exists(file.path)) {
+                            // A picture or ink record of the same id stays as it is; the archive is kept below.
+                            if (sha(file.path) == file.sha) there.add(file.path)
+                            continue
+                        }
+                        io.writeVerified(file.path, file.open, file.size, file.sha)
+                        there.add(file.path)
+                    }
+                    for (file in files) {
+                        if (!io.exists(file.path) || (!file.shared && sha(file.path) != file.sha)) {
+                            throw IllegalStateException("${file.path} was not written correctly")
+                        }
+                    }
+                    names.written.addAll(files.map { it.path })
+                    there.forEach(hooks::legacyRestored)
+                } finally {
+                    temps.forEach { it.delete() }
+                }
+                if (state != RevertState.GONE) {
+                    // Edited since, without a complete backup, or holding a picture the vault no longer has: the
+                    // archive is kept in the backup, it is never just deleted.
+                    if (state == RevertState.EDITED || item.legacy.keys.any { it !in item.moved && !io.exists(it) }) park(item.target, parked)
                     hooks.archiveRemoved(item.target)
                     io.delete(item.target)
-                    restored += 1
-                } else {
-                    writeLegacyFamily(item.target, item.main).forEach(hooks::legacyRestored)
-                    val parked = "$FANOTE_LEGACY_BACKUP_DIR/${journal.id}/${item.target}"
-                    io.writeVerified(parked, { io.openInput(item.target)!! }, io.size(item.target), sha(item.target)!!)
-                    hooks.archiveRemoved(item.target)
-                    io.delete(item.target)
-                    rewritten += 1
+                    if (state == RevertState.UNCHANGED) restored += 1 else rewritten += 1
                 }
                 items[index] = item.copy(state = MigrationItemState.REVERTED)
+                moves[item.target] = item.revertTo ?: item.main
+            } catch (error: MigrationKilled) {
+                throw error
             } catch (error: Exception) {
                 failed.add(item.main to (error.message ?: error.javaClass.simpleName))
             }
         }
-        val moves = items.filter { it.state == MigrationItemState.REVERTED }.associate { it.target to it.main }
         rewriteMetadata(moves)
         save(journal.copy(items = items, reverted = failed.isEmpty()))
-        return RevertReport(restored, rewritten, failed)
+        return RevertReport(restored, rewritten, failed, renamed)
     }
 
-    /** Returns the files written back. */
-    private fun restoreBackup(migrationId: String, item: MigrationItem): List<String> {
-        val written = ArrayList<String>()
-        for (file in item.moved) {
-            val backup = backupPath(migrationId, file)
-            if (!io.exists(backup) || io.exists(file)) continue
-            io.writeVerified(file, { io.openInput(backup)!! }, io.size(backup), sha(backup)!!)
-            written.add(file)
+    private enum class RevertState { SKIP, GONE, UNCHANGED, EDITED }
+
+    private fun revertState(migrationId: String, item: MigrationItem): RevertState {
+        if (item.state == MigrationItemState.REVERTED) return RevertState.SKIP
+        if (item.state == MigrationItemState.PLANNED || item.state == MigrationItemState.FAILED) {
+            // The journal is written every few notes only: after a kill a note may be further than it says.
+            val begun = item.moved.any { !io.exists(it) && io.exists(backupPath(migrationId, it)) }
+            if (!begun) return RevertState.SKIP
         }
-        return written
+        if (!io.exists(item.target)) return RevertState.GONE
+        val hash = item.contentHash ?: runCatching { adoptExisting(migrationId, item)?.contentHash }.getOrNull()
+        val unchanged = hash != null && runCatching { openVaultFanote(io, item.target)?.use { it.actualContentHash() } == hash }.getOrDefault(false)
+        // The backup must hold every removed file exactly (or the file must still be in the vault as it was).
+        val whole = item.moved.all { file -> sha(backupPath(migrationId, file)) == item.legacy[file] || (io.exists(file) && sha(file) == item.legacy[file]) }
+        return if (unchanged && whole) RevertState.UNCHANGED else RevertState.EDITED
+    }
+
+    /** The files of [item] as they are to be written back, under its own name or, when that is taken, a free one. */
+    private fun place(migrationId: String, item: MigrationItem, state: RevertState, names: RevertNames, temps: MutableList<File>): Pair<String, List<Back>> {
+        val folder = item.main.substringBeforeLast('/', "")
+        val oldStem = item.main.substringBeforeLast('.')
+        val ending = item.main.substring(oldStem.length)
+        fun shared(path: String) = path.startsWith(WORKSHEETS_DIR) || path.startsWith(INK_ASSETS_DIR)
+        val files: (String) -> List<Back> = if (state == RevertState.EDITED) {
+            val archive = openVaultFanote(io, item.target) ?: throw IllegalStateException("${item.target} cannot be read")
+            val entries = archive.use {
+                if (archive.readOnly) throw IllegalStateException(FANOTE_NEEDS_UPDATE_MESSAGE)
+                archive.names.filter { legacyPathOf(it, folder, "x", archive.manifest.legacyExtension) != null }.map { name ->
+                    workDir.mkdirs()
+                    val temp = File(workDir, "back-${java.util.UUID.randomUUID()}.tmp")
+                    temps.add(temp)
+                    val sha = FileOutputStream(temp).use { archive.copyTo(name, it) }
+                    Triple(name, sha, temp)
+                } to archive.manifest.legacyExtension
+            }
+            fun(stem: String): List<Back> {
+                return entries.first.map { (name, sha, temp) ->
+                    val path = legacyPathOf(name, folder, stem.substringAfterLast('/'), entries.second)!!
+                    Back(path, sha, shared(path), { FileInputStream(temp) }, temp.length())
+                }
+            }
+        } else {
+            val held = item.moved.mapNotNull { file ->
+                val hash = item.legacy[file] ?: return@mapNotNull null
+                val from = listOf(backupPath(migrationId, file), file).firstOrNull { io.exists(it) && sha(it) == hash } ?: return@mapNotNull null
+                Triple(file, hash, from)
+            }
+            fun(stem: String): List<Back> {
+                return held.map { (file, hash, from) ->
+                    val path = when {
+                        shared(file) -> file
+                        file.startsWith(PDF_SIDE_DIR) -> pdfSidePagesPath("$stem.pdf")
+                        // The files of one note differ by their endings only, in whatever letters.
+                        else -> stem + file.substring(oldStem.length)
+                    }
+                    Back(path, hash, shared(path), { io.openInput(from) ?: throw java.io.IOException("$from is gone") }, io.size(from))
+                }
+            }
+        }
+        val tried = listOfNotNull(item.revertTo?.substringBeforeLast('.'), oldStem) + (2..999).map { "$oldStem ($it)" }
+        val stem = tried.firstOrNull { isFree(it, oldStem, files(it), names) }
+            ?: throw IllegalStateException("No free name for ${item.main}")
+        return "$stem$ending" to files(stem)
+    }
+
+    /**
+     * Whether a note can be written under [stem] without a file of another one being in the way, and without it and
+     * another note there reading each other's handwriting (notes of one name share the `.famd` of that name).
+     */
+    private fun isFree(stem: String, oldStem: String, files: List<Back>, names: RevertNames): Boolean {
+        val own = files.filterNot { it.shared }
+        for (file in own) {
+            // Written by this run for another note (where letters do not count, under either spelling).
+            if (file.path in names.written || (io.exists(file.path) && names.written.any { it.equals(file.path, true) })) return false
+            if (io.exists(file.path) && sha(file.path) != file.sha) return false
+        }
+        val paths = own.map { it.path.lowercase() }.toSet()
+        val famd = "$stem$FAMD_EXTENSION"
+        val others = listOf("$stem.md", "$stem.markdown", "$stem.pdf", famd).filter { it.lowercase() !in paths && io.exists(it) }
+        if (!stem.equals(oldStem, true)) {
+            // A numbered name is taken only as a whole, and never one that another note had.
+            return others.isEmpty() && own.none { it.path.lowercase() in names.before }
+        }
+        fun asBefore(path: String) = sha(path) in names.before[path.lowercase()].orEmpty()
+        val handwriting = own.firstOrNull { it.path.endsWith(FAMD_EXTENSION, true) }
+        return if (handwriting == null) {
+            // A `.famd` lies there that was not beside this note before.
+            famd !in others || asBefore(famd)
+        } else {
+            // Its handwriting goes only beside notes that had it beside them before.
+            val before = handwriting.sha in names.before[handwriting.path.lowercase()].orEmpty()
+            others.all { other -> before && (other in names.written || asBefore(other)) }
+        }
+    }
+
+    /** The edited archive goes into the backup, beside (never over) one that is there already. */
+    private fun park(archive: String, parked: String) {
+        val hash = sha(archive) ?: throw java.io.IOException("$archive is gone")
+        var target = parked
+        var number = 2
+        while (io.exists(target) && sha(target) != hash) target = "$parked.${number++}"
+        if (!io.exists(target)) io.writeVerified(target, { io.openInput(archive)!! }, io.size(archive), hash)
     }
 
     /** "Im alten Format exportieren" for one archive: the fixed mapping of section 3, into the vault at [main]'s place. */
