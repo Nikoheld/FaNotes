@@ -14,10 +14,12 @@ const { createSyncHost } = require('../sync.cjs')
 const { isListedTreeFile } = require('../tree-files.cjs')
 const { createTreeReader } = require('../tree-reader.cjs')
 const { mergeTreeEntries } = require('../tree-scan.cjs')
-const { createJournal } = require('./journal.cjs')
+const { choiceFile, createJournal } = require('./journal.cjs')
 
 const setup = async (context) => {
-  const vault = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-home-')))
+  // As the app does it: on Windows only the native form turns a short name (RUNNER~1) into the real one, and the reader
+  // leaves out folders whose real path is not inside the vault.
+  const vault = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-home-')))
   context.after(() => fs.rmSync(vault, { recursive: true, force: true }))
   const profile = path.join(vault, 'AppData', 'Roaming', 'FaNotes')
   fs.mkdirSync(path.join(vault, '.fanotes'))
@@ -29,15 +31,23 @@ const setup = async (context) => {
   journal.record('info', 'open', 'note', { note: 'Notiz.md' })
   journal.time('ipc.read-file', 1)
   journal.close()
+  fs.writeFileSync(choiceFile(profile), '{"on":true}')
   const own = fs.readdirSync(profile, { recursive: true }).map(String).filter((name) => /key$|jsonl$/u.test(name))
   assert.equal(own.length, 3, 'key, events and figures are there')
   return { vault, profile }
 }
-const check = (paths) => {
+const check = (found) => {
+  const paths = found.map((item) => item.replace(/\\/gu, '/'))
   assert.ok(paths.includes('Notiz.md'))
   assert.ok(paths.some((item) => item.startsWith('AppData/Roaming/FaNotes')), 'the scan does go into the profile')
-  assert.deepEqual(paths.filter((item) => /audit|jsonl|(?:^|\/)key/u.test(item)), [])
+  assert.deepEqual(paths.filter((item) => /audit|journal|jsonl|(?:^|\/)key/u.test(item)), [])
 }
+
+test('a leak is seen with either kind of slash', () => {
+  const seen = ['Notiz.md', 'AppData\\Roaming\\FaNotes\\config.json']
+  check(seen)
+  for (const leak of ['key', '.audit', '.audit\\key', '.audit/key', '.audit\\journal\\2026-12-22-1.jsonl', '.journal-choice.json']) assert.throws(() => check([...seen, `AppData\\Roaming\\FaNotes\\${leak}`]), leak)
+})
 
 test('the sync of the app', async (context) => {
   const { vault, profile } = await setup(context)

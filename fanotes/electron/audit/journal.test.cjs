@@ -414,3 +414,93 @@ test('deleting does not wait for a write that never ends, and a late one brings 
   assert.deepEqual(lines().map((line) => line.e), ['journal-cleared'])
   assert.equal(files().length, 1)
 })
+
+test('a write that ends at once, whatever ends it, leaves a journal that goes on, and no promise rejects', async (context) => {
+  const rejected = []
+  const note = (reason) => rejected.push(reason)
+  process.on('unhandledRejection', note)
+  context.after(() => process.off('unhandledRejection', note))
+  const all = async (work) => { await work(); await new Promise((resolve) => setTimeout(resolve, 20)) }
+  const DAY = 86_400_000
+
+  // Within a minute of the last look at the free space nothing is waited for before the file is made.
+  const blocked = setup(context)
+  blocked.journal.open()
+  blocked.journal.record('info', 'app', 'start')
+  await blocked.pass(2000)
+  fs.renameSync(blocked.folder, `${blocked.folder}-away`)
+  fs.writeFileSync(blocked.folder, 'in the way')
+  blocked.clock.wall += DAY
+  blocked.journal.record('info', 'app', 'suspend')
+  await all(() => blocked.journal.flush())
+  assert.ok((await blocked.journal.status()).failure)
+  fs.unlinkSync(blocked.folder)
+  fs.renameSync(`${blocked.folder}-away`, blocked.folder)
+  await blocked.pass(3_600_000)
+  blocked.journal.record('info', 'app', 'resume')
+  await blocked.pass(2000)
+  assert.deepEqual(blocked.lines().map((line) => line.e), ['start', 'suspend', 'resume'])
+
+  // Only figures, and the month is full.
+  const full = setup(context, { limits: { metricsBytes: 10 } })
+  full.journal.open()
+  full.journal.time('ipc.a', 1)
+  full.journal.figures()
+  full.journal.record('info', 'app', 'start')
+  await full.pass(2000)
+  full.journal.time('ipc.b', 1)
+  await all(() => { full.journal.figures(); return full.journal.settled() })
+  full.journal.record('info', 'app', 'resume')
+  await full.pass(2000)
+  assert.deepEqual(full.lines().map((line) => line.e), ['start', 'resume'])
+
+  // Faults in every place a write uses, one after the other, and all ways to start one.
+  for (const broken of ['appendFile', 'statfs', 'setTimer', 'secrets', 'gauges']) {
+    let on = false
+    const fault = () => { if (on) throw Object.assign(new Error('broken'), { code: 'EIO' }) }
+    const { journal, clock } = setup(context, {
+      ...(broken === 'setTimer' ? { setTimer: () => { fault(); return 1 }, clearTimer: () => {} } : {}),
+      ...(broken === 'secrets' ? { secrets: () => { fault(); return [] } } : {}),
+      ...(broken === 'gauges' ? { gauges: () => { fault(); return {} } } : {}),
+      io: { ...(broken === 'appendFile' ? { appendFile: (...args) => { fault(); return fs.promises.appendFile(...args) } } : {}), ...(broken === 'statfs' ? { statfs: () => { fault(); return fs.promises.statfs(os.tmpdir()) } } : {}) },
+    })
+    journal.open()
+    journal.record('info', 'app', 'start')
+    await journal.flush()
+    on = true
+    clock.mono += 120_000
+    await all(async () => {
+      journal.time('ipc.a', 1)
+      journal.record('error', 'app', 'suspend')
+      journal.figures()
+      void journal.flush()
+      await journal.settled()
+      await journal.clear()
+      journal.record('error', 'app', 'suspend')
+      await journal.settled()
+      try { journal.close() } catch { /* seen by the caller */ }
+    })
+  }
+  assert.deepEqual(rejected.map(String), [])
+})
+
+test('a late write of figures takes only its own away', async (context) => {
+  const waiting = []
+  let stuck = false
+  const { journal, figures } = setup(context, { limits: { clearWaitMs: 5 }, io: { appendFile: async (...args) => { if (stuck) await new Promise((resolve) => waiting.push(resolve)); return fs.promises.appendFile(...args) } } })
+  journal.open()
+  journal.time('ipc.old', 1)
+  stuck = true
+  journal.figures()
+  while (!waiting.length) await new Promise((resolve) => setImmediate(resolve))
+  await journal.clear()
+  stuck = false
+  journal.time('ipc.new', 1)
+  journal.figures()
+  await journal.settled()
+  assert.deepEqual(figures(), [], 'they wait')
+  waiting.forEach((go) => go())
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  await journal.settled()
+  assert.deepEqual(figures().map((line) => Object.keys(line.m)), [['ipc.new']])
+})

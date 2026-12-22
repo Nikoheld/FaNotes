@@ -136,7 +136,7 @@ test('the settings page: switch, delete, folder', async (context) => {
   const cleared = await host.control('clear')
   assert.deepEqual([cleared.bytes, cleared.files, cleared.since], [0, 0, null])
   assert.deepEqual(fs.readdirSync(path.join(profile, '.audit')), [])
-  assert.ok(fs.existsSync(path.join(profile, 'journal-choice.json')), 'only the choice is left')
+  assert.ok(fs.existsSync(path.join(profile, '.journal-choice.json')), 'only the choice is left')
   let opened = ''
   await host.control('folder', async (folder) => { opened = folder; return '' })
   assert.equal(opened, journalFolder(profile))
@@ -232,4 +232,40 @@ test('freezes are measured for the journal without anything to send', (context) 
   assert.ok(!fs.readdirSync(dir).some((name) => fs.readFileSync(path.join(dir, name), 'utf8').includes('"under-1s":1')), 'nor with only the performance switch off')
   service.watchFreezes(false)
   assert.equal(running, 0)
+})
+
+test('with the performance switch turned on, only what came after it is sent', (context) => {
+  const { createDiagnosticsService } = require('../diagnostics.cjs')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-lag-'))
+  context.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const clock = { mono: 0, wall: 1e12 }
+  const settings = { diagnosticsEnabled: true, diagnosticsPerf: false, diagnosticsSettingsVersion: 1 }
+  const seen = []
+  /** Like the real one: every histogram begins empty. */
+  let delays = []
+  const service = createDiagnosticsService({
+    dir, testRun: true, appRoots: [], appInfo: () => ({ version: '1.0.0', platform: 'linux', arch: 'x64', language: 'de' }), getSettings: () => settings, isVisible: () => true, isOnline: () => false, isIdle: () => false,
+    lagClocks: { mono: () => clock.mono, wall: () => clock.wall },
+    lagHistogram: () => { delays = []; const own = delays; return { get max() { return Math.max(0, ...own) * 1e6 }, get count() { return own.length }, percentile: () => Math.max(0, ...own) * 1e6, reset() { own.length = 0 }, disable() {} } },
+    onFreeze: (ms) => seen.push(ms),
+  })
+  const delay = (ms, look = true) => { delays.push(ms); clock.mono += 1000; clock.wall += 1000; if (look) service.enter('fanotes:read-file') }
+  service.applySettings(settings)
+  service.watchFreezes(true)
+  delay(750)
+  delay(450)
+  delay(1500, false)
+  service.applySettings({ ...settings, diagnosticsPerf: true })
+  service.recordRenderer({ k: 'pen', samples: [1] })
+  delay(300)
+  service.flush()
+  const lag = JSON.parse(fs.readFileSync(service.paths.queuePath, 'utf8')).lag
+  assert.equal(lag.p95Ms, 300)
+  assert.equal(lag.maxMs, 0)
+  assert.deepEqual(seen, [750, 1500], 'the journal has all of it')
+  // Other settings that are saved meanwhile do not start it again.
+  delay(400)
+  service.applySettings({ ...settings, diagnosticsPerf: true })
+  service.flush()
+  assert.equal(JSON.parse(fs.readFileSync(service.paths.queuePath, 'utf8')).lag.p95Ms, 400)
 })

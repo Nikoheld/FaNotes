@@ -75,7 +75,7 @@ try {
   const { choiceFile, journalFolder } = createRequire(import.meta.url)('../electron/audit/journal.cjs')
   const { keyFile } = createRequire(import.meta.url)('../electron/audit/pseudonyms.cjs')
   for (const profile of ['', 'AppData/Roaming/FaNotes', 'Library/Application Support/FaNotes', 'anders']) {
-    for (const file of [keyFile(profile), `${keyFile(profile)}.0a1b2c3d.tmp`, `${journalFolder(profile)}/2026-12-22-1.jsonl`, `${journalFolder(profile)}/metrics-2026-12.jsonl.gz`]) {
+    for (const file of [keyFile(profile), choiceFile(profile), `${keyFile(profile)}.0a1b2c3d.tmp`, `${journalFolder(profile)}/2026-12-22-1.jsonl`, `${journalFolder(profile)}/metrics-2026-12.jsonl.gz`]) {
       for (const options of [{}, { windowsNames: true, foldCase: true }, { includeHistory: true, includeAttachments: true }]) assert.equal(isSyncablePath(file.replace(/\\/gu, '/'), options), false, file)
     }
   }
@@ -86,11 +86,11 @@ try {
   try {
     const profile = path.join(vault, 'AppData/Roaming/FaNotes')
     for (const folder of [path.join(vault, '.fanotes'), journalFolder(profile)]) fs.mkdirSync(folder, { recursive: true })
-    for (const file of [keyFile(profile), path.join(journalFolder(profile), '2026-12-22-1.jsonl'), path.join(profile, 'config.json')]) fs.writeFileSync(file, 'x')
+    for (const file of [keyFile(profile), choiceFile(profile), path.join(journalFolder(profile), '2026-12-22-1.jsonl'), path.join(profile, 'config.json')]) fs.writeFileSync(file, 'x')
     const found = await listFolder({ folder: vault, io: createFolderIo(), ignore: createIgnore() })
     assert.deepEqual([...found.files.keys()], ['AppData/Roaming/FaNotes/config.json'])
   } finally { fs.rmSync(vault, { recursive: true, force: true }) }
-  assert.ok(!choiceFile('p').includes('.audit'), 'the choice says nothing private and outlives a reset')
+  assert.ok(!choiceFile('p').includes('.audit'), 'the choice outlives a reset, which removes that folder')
 
   const { installAuditClient } = await server.ssrLoadModule('/src/lib/audit/client.ts')
   window.fanotes = { bootstrap() {} }

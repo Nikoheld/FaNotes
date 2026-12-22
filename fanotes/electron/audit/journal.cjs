@@ -62,8 +62,11 @@ const METRICS_FILE = /^metrics-(\d{4}-\d{2})\.jsonl(\.gz)?$/u
 const OWN_FILE = /^(?:\d{4}-\d{2}-\d{2}-\d{1,6}|metrics-\d{4}-\d{2})\.jsonl(?:\.gz)?(?:\.tmp)?$/u
 
 const journalFolder = (userData) => path.join(auditFolder(userData), 'journal')
-/** Outside that folder: it holds nothing private, and app-data-reset.cjs keeps it so that "off" stays off. */
-const choiceFile = (userData) => path.join(userData, 'journal-choice.json')
+/**
+ * Outside that folder: app-data-reset.cjs keeps it so that "off" stays off. It speaks for this device only, so it has a
+ * dot too: a vault that holds the profile would carry it to the others.
+ */
+const choiceFile = (userData) => path.join(userData, '.journal-choice.json')
 const two = (value) => String(value).padStart(2, '0')
 /** The day on the owner's clock, for file names and "since"; the times inside the lines are UTC. */
 const dayOf = (time) => { const date = new Date(time); return `${String(date.getFullYear()).padStart(4, '0')}-${two(date.getMonth() + 1)}-${two(date.getDate())}` }
@@ -126,6 +129,8 @@ function createJournal(options) {
   let file = null
   /** Files given up by "Löschen", which a late write may still reach: their names are not used again. */
   const spent = new Set()
+  /** Writes "Löschen" did not wait for. The month has one file: new figures wait until these have taken theirs away. */
+  let late = 0
   /** The choice in force could not be saved. */
   let unsaved = false
   /** Full files of this start: nobody writes to them any more. */
@@ -328,11 +333,24 @@ function createJournal(options) {
   /** The figures of the running month stop at their limit; what is there stays. */
   const roomForFigures = () => { try { return fs.statSync(metricsPath()).size < limits.metricsBytes } catch { return true } }
 
+  /** The promise never rejects: a write that fails is noted and tried again later. */
   function flush() {
     if (writing) return writing
-    if (on !== true || closed || (!lines.length && !waitingFigures.length) || mono() < retryAt) return Promise.resolve()
+    if (on !== true || closed || (!lines.length && !(waitingFigures.length && !late)) || mono() < retryAt) return Promise.resolve()
     disarm()
-    const mine = { chunk: take(), figuresText: waitingFigures.splice(0) }
+    const own = write({ chunk: take(), figuresText: late ? [] : waitingFigures.splice(0) }).catch(failed)
+    writing = own
+    // Here and not in write(): that one can end before `writing` is set, when there is nothing to wait for.
+    void own.then(() => {
+      // After "Löschen" another write may have begun.
+      if (writing !== own) return
+      writing = null
+      if (lines.length) arm()
+    }).catch(() => {})
+    return own
+  }
+
+  async function write(mine) {
     const { chunk, figuresText } = mine
     held = mine
     const clearing = clearings
@@ -341,58 +359,48 @@ function createJournal(options) {
       await io.appendFile(target, text, { mode: 0o600 })
       if (clearing !== clearings) await fsp.unlink(target).catch(() => {})
     }
-    const own = (async () => {
-      let began = -1
-      try {
-        if (mono() - checkedSpaceAt > 60_000) {
-          const space = await io.statfs(options.userData()).catch(() => null)
-          checkedSpaceAt = mono()
-          if (space && space.bavail * space.bsize < limits.freeBytes) throw Object.assign(new Error('low'), { code: 'low-space' })
-        }
-        // Switched off, deleted, or already written by flushSync().
-        if (held !== mine) return
-        held = null
-        began = generation
-        if (chunk.length) {
-          let target = currentFile(bytesOf(chunk))
-          let text = textFor(target, chunk)
-          try {
-            await append(target.path, text)
-          } catch (error) {
-            if (clearing !== clearings) return
-            // Somebody emptied the folder by hand: start over once.
-            if (error?.code !== 'ENOENT') throw error
-            file = null
-            target = currentFile(bytesOf(chunk))
-            text = textFor(target, chunk)
-            await append(target.path, text)
-          }
-          if (clearing !== clearings) return
-          written(target, text)
-          chunk.length = 0
-        }
-        if (figuresText.length && began === generation) {
-          fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
-          if (roomForFigures()) await append(metricsPath(), figuresText.join(''))
-          figuresText.length = 0
-        }
-        tidySoon(limits.tidyMs)
-      } catch (error) {
-        if (clearing !== clearings) return
-        checkedSpaceAt = -Infinity
-        failed(error)
-        if (on === true && (held === mine || began === generation)) { giveBack(chunk); waitingFigures.unshift(...figuresText) }
-        if (held === mine) held = null
-      } finally {
-        // After "Löschen" another write may have begun.
-        if (writing === own) {
-          writing = null
-          if (lines.length) arm()
-        }
+    let began = -1
+    try {
+      if (mono() - checkedSpaceAt > 60_000) {
+        const space = await io.statfs(options.userData()).catch(() => null)
+        checkedSpaceAt = mono()
+        if (space && space.bavail * space.bsize < limits.freeBytes) throw Object.assign(new Error('low'), { code: 'low-space' })
       }
-    })()
-    writing = own
-    return own
+      // Switched off, deleted, or already written by flushSync().
+      if (held !== mine) return
+      held = null
+      began = generation
+      if (chunk.length) {
+        let target = currentFile(bytesOf(chunk))
+        let text = textFor(target, chunk)
+        try {
+          await append(target.path, text)
+        } catch (error) {
+          if (clearing !== clearings) return
+          // Somebody emptied the folder by hand: start over once.
+          if (error?.code !== 'ENOENT') throw error
+          file = null
+          target = currentFile(bytesOf(chunk))
+          text = textFor(target, chunk)
+          await append(target.path, text)
+        }
+        if (clearing !== clearings) return
+        written(target, text)
+        chunk.length = 0
+      }
+      if (figuresText.length && began === generation) {
+        fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
+        if (roomForFigures()) await append(metricsPath(), figuresText.join(''))
+        figuresText.length = 0
+      }
+      tidySoon(limits.tidyMs)
+    } catch (error) {
+      if (clearing !== clearings) return
+      checkedSpaceAt = -Infinity
+      failed(error)
+      if (on === true && (held === mine || began === generation)) { giveBack(chunk); waitingFigures.unshift(...figuresText) }
+      if (held === mine) held = null
+    }
   }
   const bytesOf = (chunk) => chunk.reduce((sum, line) => sum + line.length, 0)
 
@@ -415,7 +423,7 @@ function createJournal(options) {
         written(target, text)
         chunk.length = 0
       }
-      if (waitingFigures.length) {
+      if (waitingFigures.length && !late) {
         fs.mkdirSync(folder, { recursive: true, mode: 0o700 })
         if (roomForFigures()) io.appendFileSync(metricsPath(), waitingFigures.join(''), { mode: 0o600 })
         waitingFigures.length = 0
@@ -557,7 +565,11 @@ function createJournal(options) {
     let patience
     await Promise.race([Promise.allSettled([writing, tidying]), new Promise((resolve) => { patience = setTimeout(resolve, limits.clearWaitMs) })])
     clearTimeout(patience)
-    // One that is still under way takes its file away itself when it ends (see flush and tidy).
+    // One that is still under way takes its file away itself when it ends (see write and tidy).
+    if (writing) {
+      late += 1
+      void writing.then(() => { late -= 1; return flush() })
+    }
     writing = null
     file = null
     for (const item of await listed()) if (item.path !== file?.path) await fsp.unlink(item.path).catch(() => {})

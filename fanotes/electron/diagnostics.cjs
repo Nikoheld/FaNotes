@@ -691,7 +691,10 @@ const createDiagnosticsService = (options) => {
     /** Called with the saved settings after every load and save; turning everything off deletes the queue. */
     applySettings(settings) {
       const before = policy
-      policy = policyFromSettings(settings)
+      const next = policyFromSettings(settings)
+      // What was measured for the journal alone is not sent: the journal gets it now, the switch starts from nothing.
+      if (next.perf && !before.perf && lag) { lag.look(); lag.stop(); lag = null }
+      policy = next
       if (!policy.any) { if (before.any || fs.existsSync(queuePath)) wipe(); lagMonitor(); return }
       if (!policy.crashes && queue) queue.crashes = {}
       if (!policy.usage && queue) { queue.counters = {}; queue.vault = null }

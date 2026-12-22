@@ -9,8 +9,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-// journal-choice.json: who switched the journal off must not find it on again (audit/journal.cjs).
-const KEPT_APP_DATA = ['sync', 'folder-locations.json', 'unsaved', 'journal-choice.json']
+// .journal-choice.json: who switched the journal off must not find it on again (audit/journal.cjs).
+const KEPT_APP_DATA = ['sync', 'folder-locations.json', 'unsaved', '.journal-choice.json']
 
 const keepDirectoryFor = (userDataPath) => path.join(path.dirname(userDataPath), `${path.basename(userDataPath)}.reset-keep`)
 
