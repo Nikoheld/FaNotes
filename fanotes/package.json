@@ -262,6 +262,7 @@
     "eval:ink-recognition": "node scripts/eval-ink-recognition.mjs",
     "bench:recognition": "node scripts/bench-recognition.mjs",
     "check:handwriting-teach-browser": "node scripts/check-handwriting-teach-browser.mjs",
+    "check:tablet-recognition": "node scripts/check-tablet-recognition-browser.mjs",
     "check:ink-line-repair": "node scripts/check-ink-line-repair.mjs",
     "check:packaged-native-ocr": "node scripts/check-packaged-native-ocr.cjs && node scripts/check-packaged-native-ocr-startup.cjs",
     "check:standard-recognition": "node scripts/check-standard-recognition.cjs",
