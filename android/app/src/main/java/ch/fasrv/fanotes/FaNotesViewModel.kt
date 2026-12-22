@@ -1990,11 +1990,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val conflictCopies = HashMap<String, Int>()
+
+    /** How many saves of the note [path] went to a copy because it had changed on disk: [saveNow] returns normally then. */
+    internal fun conflictCopies(path: String) = conflictCopies[path] ?: 0
+
     /**
      * The open note changed on disk since the editor read it, so the save went to [conflictPath] instead (nothing was
      * lost). The editor then shows the note as it is on disk, or the copy when the note itself is gone.
      */
     private suspend fun noteChangedElsewhere(path: String, conflictPath: String, revision: Int) {
+        conflictCopies[path] = conflictCopies(path) + 1
         // Edits made while the copy was written are not in it: they stay unsaved and their save makes the next copy.
         dirty = revision != editRevision
         unsaved.value = dirty
@@ -2521,14 +2527,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             message.value = "Der Papierkorb ist leer."
             return
         }
-        askConfirm(
-            ch.fasrv.fanotes.desk.PendingConfirm("Papierkorb leeren", ch.fasrv.fanotes.vault.trashEmptyMessage(count), "Löschen"),
-        ) {
-            viewModelScope.launch {
-                withContext(Dispatchers.IO) { graph.store.emptyTrash() }
-                trashItems.value = emptyList()
-                undoTrash.value = null
-                message.value = ch.fasrv.fanotes.vault.TRASH_EMPTY_NOTICE
+        viewModelScope.launch {
+            val hidden = withContext(Dispatchers.IO) { graph.store.hiddenTrash() }
+            val question = ch.fasrv.fanotes.vault.trashEmptyMessage(count, hidden) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }
+            askConfirm(ch.fasrv.fanotes.desk.PendingConfirm("Papierkorb leeren", question, "Löschen")) {
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) { graph.store.emptyTrash() }
+                    trashItems.value = emptyList()
+                    undoTrash.value = null
+                    message.value = ch.fasrv.fanotes.vault.TRASH_EMPTY_NOTICE
+                }
             }
         }
     }
@@ -2954,6 +2962,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun undo() {
+        if (recognition.undoConversion()) return
         val sheets = sheetImageHistory()
         if (sheets.canUndo(session.undoStamp)) {
             sheets.undo(session.changeCount)?.let { step -> updateWorksheetPlacement(step.worksheetId, record = false) { step.before } }
@@ -2983,6 +2992,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun redo() {
+        if (recognition.redoConversion()) return
         val sheets = sheetImageHistory()
         if (sheets.canRedo(session.undoStamp, session.changeCount)) {
             sheets.redo()?.let { step -> updateWorksheetPlacement(step.worksheetId, record = false) { step.after } }
@@ -3161,8 +3171,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Ink undo plus the PDF text marks ([ch.fasrv.fanotes.desk.PdfMarkHistory]). */
-    val canUndo: Boolean get() = session.canUndo || sheetImageHistory().canUndo(session.undoStamp) || pdfMarkHistory().canUndo(session.undoStamp)
-    val canRedo: Boolean get() = session.canRedo || sheetImageHistory().canRedo(session.undoStamp, session.changeCount) || pdfMarkHistory().canRedo(session.undoStamp, session.changeCount)
+    val canUndo: Boolean get() = session.canUndo || sheetImageHistory().canUndo(session.undoStamp) || pdfMarkHistory().canUndo(session.undoStamp) || recognition.canUndoConversion
+    val canRedo: Boolean get() = session.canRedo || sheetImageHistory().canRedo(session.undoStamp, session.changeCount) || pdfMarkHistory().canRedo(session.undoStamp, session.changeCount) || recognition.canRedoConversion
 
     private val markHistory = ch.fasrv.fanotes.desk.PdfMarkHistory()
     private val sheetHistory = ch.fasrv.fanotes.desk.SheetImageHistory()
