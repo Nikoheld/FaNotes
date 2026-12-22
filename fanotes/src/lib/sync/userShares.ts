@@ -20,7 +20,7 @@ import {
 import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
-import { recognisesNote, sameText } from './shareProof'
+import { isTelling, otherNotes, recognisesNote, sameText, TELLING_BYTES, type OtherNotes, type ProofFile } from './shareProof'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 
@@ -86,10 +86,11 @@ type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?:
 }
 /** Which vault each share belongs to on this device. One per account, for all vaults (the sync state above is per vault). */
 type ShareVaults = { v: 1; accountId: string; shares: Record<string, { vault: string; mark: string }>; /** Shares whose resting was said once. */ told?: string[] }
-/** Below this many bytes, equal files say nothing: two vaults can both hold an empty note or one with only a title. */
-const TELLING_BYTES = 64
 /** At most this many files are read to find out whether a share belongs to the open vault. */
 const PROOF_FILES = 20
+/** Other notes read to know what a template brought into them, and how big they may be. */
+const OTHER_NOTES = 60
+const OTHER_NOTE_BYTES = 512 * 1024
 const TELL_RESTING_MS = 60_000
 /** What one refresh or one sync of a share works with from start to end, see `UserShareManager.cycle`. */
 type Cycle = { host: SyncHostApi; session: SyncSession; vaultId: string; stateId: string; persisted: PersistedShares; current: () => boolean }
@@ -504,23 +505,32 @@ export class UserShareManager {
   /**
    * This folder is the vault that synced the share: most of the share's synced files are here as they were, or, for notes that
    * were edited or converted since, still recognised in themselves or in their history; or most files recorded for the vault
-   * itself are untouched. Most, not one: a few notes may have been copied into another vault. An empty file that is still empty
-   * counts only for a share from before vaults were noted (`emptyCounts`), where this is the only vault that ever synced it.
+   * itself are untouched. Most, not one: a few notes may have been copied into another vault.
+   * `unnoted`: a share from before vaults were noted, and this is the only vault that ever synced it. Only there an empty file
+   * that is still empty counts, and a note that kept most of its lines. A noted share in a folder with another mark is likely in
+   * another vault, where a note of the same name may come from the same template: only exact content counts.
    */
-  private async holdsKnownFiles(cycle: Cycle, entry: Opened, local: ShareLocal, emptyCounts: boolean) {
+  private async holdsKnownFiles(cycle: Cycle, entry: Opened, local: ShareLocal, unnoted: boolean) {
     const { host, session } = cycle
     const root = this.rootFor({ ...entry, view: { ...entry.view, vault: 'here' } })
     if (!root) return false
-    const synced = Object.entries(local.files).filter(([, base]) => emptyCounts || base.size > 0)
+    const synced = Object.entries(local.files).filter(([, base]) => unnoted || base.size > 0)
     if (!synced.length) return false
     const scan = new Map((await host.scan()).map((file) => [file.path, file]))
     const changed: typeof synced = []
     let known = 0
+    let telling = unnoted
+    let others: Promise<OtherNotes> | null = null
+    const paths = new Set(synced.map(([, base]) => this.pathFor(root.dir, base.rel)))
+    const othersOnce = () => (others ??= this.readOtherNotes(host, scan, paths))
     for (const item of synced) {
       const path = this.pathFor(root.dir, item[1].rel)
-      if (scan.get(path)?.size === item[1].size && await this.hashOf(host, path).catch(() => '') === item[1].sha256) known += 1
-      else changed.push(item)
-      if (known * 2 > synced.length) return true
+      if (scan.get(path)?.size === item[1].size && await this.hashOf(host, path).catch(() => '') === item[1].sha256) {
+        known += 1
+        // The time it was last synced with, too: the very file, however short. Another note with the same few words has its own.
+        telling ||= (item[1].mtimeMs > 0 && scan.get(path)?.mtimeMs === item[1].mtimeMs) || await isTelling({ path, bytes: await host.read(path) }, othersOnce)
+      } else changed.push(item)
+      if (telling && known * 2 > synced.length) return true
     }
     if (await this.isKnownVault(cycle, entry.view.id, scan)) return true
     const onDisk = new Set(scan.keys())
@@ -534,15 +544,33 @@ export class UserShareManager {
       if ('deleted' in download) continue
       const shared = { path, bytes: await decryptBytes(entry.keys, fileId, download.blob) }
       let recognised = false
-      for (const candidate of present) recognised ||= await recognisesNote(shared, { path: candidate, bytes: await host.read(candidate) })
+      for (const candidate of present) recognised ||= await recognisesNote(shared, { path: candidate, bytes: await host.read(candidate) }, !unnoted, await othersOnce())
+      const sources = await othersOnce()
       if (!recognised && /\.(md|markdown|famd)$/iu.test(path)) {
         const text = new TextDecoder().decode(shared.bytes)
-        recognised = (await this.hooks.formerTexts?.(path) ?? []).some((former) => sameText(text, former))
+        recognised = (await this.hooks.formerTexts?.(path) ?? []).some((former) => sameText(text, former, !unnoted, sources))
       }
-      if (recognised) known += 1
-      if (known * 2 > synced.length) return cycle.current()
+      if (recognised) { known += 1; telling = true }
+      if (telling && known * 2 > synced.length) return cycle.current()
     }
     return false
+  }
+
+  /** Notes of the vault that are not the share's own files or copies of them; templates first, then the nearest folder. */
+  private readOtherNotes(host: SyncHostApi, scan: Map<string, SyncScanEntry>, own: ReadonlySet<string>) {
+    const stems = new Set([...own].map((path) => foldName(stripNoteExtension(path))))
+    const folders = new Set([...own].map(dirname))
+    const rank = (path: string) => (/^(Vorlagen|Templates)\//u.test(path) ? 0 : folders.has(dirname(path)) ? 1 : 2)
+    const files = [...scan.values()]
+      .filter((file) => /\.(md|markdown|famd|fanote)$/iu.test(file.path) && file.size <= OTHER_NOTE_BYTES && !stems.has(foldName(stripNoteExtension(file.path)).replace(/ \(konflikt .*$/u, '')))
+      .sort((a, b) => rank(a.path) - rank(b.path))
+      .slice(0, OTHER_NOTES)
+    return otherNotes((async function* read(): AsyncGenerator<ProofFile> {
+      for (const file of files) {
+        const bytes = await host.read(file.path).catch(() => null)
+        if (bytes) yield { path: file.path, bytes }
+      }
+    })())
   }
 
   /** Most files that the account sync or another share recorded for this vault are here, untouched since (name, size, time and content). */

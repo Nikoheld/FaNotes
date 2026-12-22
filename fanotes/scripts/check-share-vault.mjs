@@ -341,15 +341,54 @@ const scenes = {
     assert.equal(ben.host.text('/a', `${INBOX}/Anna_F/Mathe/Vektoren.md`), `${A_TEXT}Weiter.\n`)
     noSecret(ben, 'renamed and replaced')
   },
+  async 'another vault at the old path with a note from the same template rests'(app) {
+    const cases = {
+      'filled template': [`${TEMPLATE}Vektoren haben Betrag und Richtung.\n`, `${TEMPLATE}GEHEIM: ganz privat.\n`],
+      'bare template': [TEMPLATE, `${TEMPLATE}GEHEIM: ganz privat.\n`],
+      'both bare': [TEMPLATE, TEMPLATE],
+      'handwriting with template text': [famdOf(TEMPLATE, 'a'), famdOf(`${TEMPLATE}GEHEIM: ganz privat.\n`, 'b')],
+    }
+    const { anna, ben } = await setup(app, { a: { 'Erste.md': 'x' }, path: 'Erste.md', b: {} })
+    const ids = {}
+    const paths = {}
+    for (const [name, [shared]] of Object.entries(cases)) {
+      paths[name] = `${name}.${name.startsWith('hand') ? 'famd' : 'md'}`
+      anna.host.put('/a', paths[name], shared)
+      ids[name] = await anna.shares.share({ path: paths[name], kind: 'note', username: 'Ben_K', permission: 'edit' })
+    }
+    await ben.settle()
+    const friend = ben.host.all('/a')
+    anna.host.moveVault('/a', '/renamed')
+    anna.host.create('/a')
+    anna.host.put('/a', 'Vorlagen/Stunde.md', TEMPLATE)
+    for (const [name, [, here]] of Object.entries(cases)) anna.host.put('/a', paths[name], here)
+    anna.host.open('/a')
+    await anna.restart()
+    for (const name of Object.keys(cases)) assert.equal(anna.share(ids[name]).vault, 'ask', name)
+    anna.host.put('/a', paths['both bare'], `${TEMPLATE}GEHEIM: später.\n`)
+    await anna.saved()
+    await ben.settle()
+    assert.deepEqual(ben.host.all('/a'), friend)
+  },
+  async 'an update with one vault: template text alone is no proof, a line of its own is'(app) {
+    const own = `${TEMPLATE}Vektoren haben Betrag und Richtung.\n`
+    const { anna, id } = await setup(app, { a: { [NOTE]: own, 'Vorlagen/Stunde.md': TEMPLATE } })
+    await closedEdit(anna, NOTE, `${TEMPLATE}Etwas ganz anderes steht jetzt hier.\n`)
+    assert.equal(anna.share(id).vault, 'ask', 'only the template is left')
+    await anna.shares.continueHere(id)
+    await anna.settle()
+    await closedEdit(anna, NOTE, `${own}Ergänzt.\n`)
+    assert.equal(anna.share(id).vault, 'here')
+  },
   async 'a drive without folder marks, or with new ones at every start, asks nothing'(app) {
-    const { anna, ben, id } = await setup(app, { ...FOLDER, b: {} })
+    const { anna, ben, id } = await setup(app, { ...FOLDER, a: { ...FOLDER.a, 'Mathe/Vektoren.md': LONG }, b: {} })
     for (const [round, marks] of ['none', 'new', 'new', 'none', 'stable'].entries()) {
       anna.host.marks = marks
-      const text = `${A_TEXT}Runde ${round}.\n`
+      const text = `${LONG}Runde ${round}.\n`
       anna.shares.dispose()
       anna.host.put('/a', 'Mathe/Vektoren.md', text)
       await anna.restart()
-      // Half of the files unchanged is no majority; the changed note itself is too short to be recognised: its history knows it.
+      // Half of the files unchanged is no majority; the changed note is not taken for it by likeness: its history knows it.
       if (anna.share(id).vault !== 'here') {
         anna.history = { 'Mathe/Vektoren.md': [ben.host.text('/a', `${INBOX}/Anna_F/Mathe/Vektoren.md`)] }
         await anna.restart()
@@ -407,6 +446,8 @@ const scenes = {
     await anna.saved()
     await ben.settle()
     assert.equal(ben.host.text('/a', FRIEND_NOTE), 'Neu.\n')
+    await anna.restart()
+    assert.equal(anna.share(id).vault, 'here', 'a short note, untouched since the last sync, asks nothing after a restart')
     // Closed before the first download: the copy arrives after the restart.
     ben.host.vaults.get('/a').clear()
     for (const [state, json] of ben.host.state) if (json.includes('"localRoot"')) ben.host.state.set(state, JSON.stringify({ ...JSON.parse(json), shares: { [id]: { cursor: 0, files: {}, localRoot: `${INBOX}/Anna_F/Vektoren` } } }))
@@ -510,16 +551,16 @@ const scenes = {
   },
   async 'an update with one vault: a note converted to an archive since goes on, the friend keeps it'(app) {
     const { anna, ben, id } = await setup(app)
-    const archive = async (text) => (await app.writeFanote({ kind: 'markdown', title: 'Vektoren', created: '2026-12-01T10:00:00.123Z', modified: '2026-12-02T10:00:00.000Z', generator: { app: 'test', version: '1', platform: 'test' }, entries: new Map([['note.md', encoder.encode(text)]]) })).bytes
+    const archive = async (text, created = '2026-12-01T10:00:00.123Z') => (await app.writeFanote({ kind: 'markdown', title: 'Vektoren', created, modified: '2026-12-02T10:00:00.000Z', generator: { app: 'test', version: '1', platform: 'test' }, entries: new Map([['note.md', encoder.encode(text)]]) })).bytes
     anna.host.vaults.get('/a').delete(NOTE)
     await closedEdit(anna, 'Vektoren.fanote', await archive(A_TEXT))
     assert.equal(anna.share(id).vault, 'here')
     await ben.settle()
     assert.deepEqual(ben.host.all('/a'), [`${FRIEND_NOTE}: ${A_TEXT}`])
     // Shared as an archive and rewritten from top to bottom: its creation time says that it is this note.
-    anna.host.put('/a', 'Neu.fanote', await archive(A_TEXT))
+    anna.host.put('/a', 'Neu.fanote', await archive(A_TEXT, '2026-12-02T08:00:00.456Z'))
     const second = await anna.shares.share({ path: 'Neu.md', archivePath: 'Neu.fanote', kind: 'note', username: 'Ben_K', permission: 'edit' })
-    const rewritten = await archive('Alles neu.\n')
+    const rewritten = await archive('Alles neu.\n', '2026-12-02T08:00:00.456Z')
     // Without the first share, which would already prove the vault.
     await anna.shares.remove(id)
     await closedEdit(anna, 'Neu.fanote', rewritten)
@@ -647,6 +688,9 @@ const scenes = {
 }
 
 const LONG = `${A_TEXT}${['Betrag', 'Richtung', 'Skalarprodukt'].map((word) => `${word}: ein Satz dazu, der lang genug ist.\n`).join('')}`
+const TEMPLATE = `# Stunde\n\n## Ziel der heutigen Stunde\n\nWas soll am Ende der Stunde klar sein?\n\n## Stoff\n\nBegriffe und Beispiele aus dem Unterricht:\n\n## Aufgaben\n\nHausaufgaben bis zur nächsten Stunde:\n\n## Fragen\n\nWas ist noch offen geblieben?\n\n## Datum\n\n`
+/** A handwriting page in the old plain form: the note's text and one line of strokes. */
+const famdOf = (text, stroke) => `${text}\n<!-- fanotes:drawing {"v":1,"strokes":["${stroke.repeat(40)}"]} -->\n`
 /** Edited while the upload could not run, the app closed, the update installed (no vault noted), the app started. */
 const closedEdit = async (device, path, content) => {
   device.shares.dispose()
