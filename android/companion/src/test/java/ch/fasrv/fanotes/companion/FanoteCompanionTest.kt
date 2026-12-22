@@ -244,6 +244,7 @@ class FanoteCompanionTest {
         val model = fixture.model()
         model.graph.setPlannerHold(true)
         model.graph.fanoteBusyWaitMs = 0
+        model.graph.fanoteQuietMs = 0
         val editor = fixture.open(model, "Bio/Zelle.md")
         kotlinx.coroutines.runBlocking { model.graph.runFanoteRollout() }
         assertTrue(file("Bio/Zelle.md").exists())

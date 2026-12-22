@@ -360,6 +360,8 @@ class TrashRestoreFaultTest {
             NoteStore(blind(vault, folder)).listTrash()
             NoteStore(blind(vault, folder)).listTrash()
             assertTrue(files(vault).containsAll(inTrash), "$kind $folder: listed")
+            if (kind == Kind.NOTE && folder == bundle) assertEquals(1, NoteStore(blind(vault, folder)).hiddenTrash())
+            assertEquals(0, NoteStore(vault).hiddenTrash(), "$kind $folder")
             assertEquals(listOf("t1"), NoteStore(vault).listTrash().map { it.id }, "$kind $folder")
             // A restore that saw only a part of it keeps the rest, and that part is back in the list once it can be read.
             runCatching { NoteStore(blind(vault, folder)).restoreTrash("t1") }
@@ -367,6 +369,35 @@ class TrashRestoreFaultTest {
             val now = files(vault).filter { isNoteFile(it) }.map { sha(vault.read(it)!!) }
             assertTrue(now.containsAll(old.values), "$kind $folder: ${files(vault)}")
             assertEquals(emptyList(), NoteStore(vault).listTrash(), "$kind $folder")
+        }
+    }
+
+    /** The shared storage moves nothing, and reports nothing, when it cannot find the source. */
+    @Test
+    fun aMoveThatDoesNothingKeepsTheFileInTheTrash() {
+        for (kind in listOf(Kind.NOTE, Kind.PDF, Kind.ARCHIVE, Kind.FOLDER)) {
+            var stuck = 0
+            while (true) {
+                val vault = build()
+                val old = files(vault).filter { isNoteFile(it) }.associateWith { sha(vault.read(it)!!) }
+                NoteStore(vault).trashEntry(kind.target, "t1", NOW)
+                var moves = 0
+                val idle = object : VaultIo by vault {
+                    override fun move(from: String, to: String) {
+                        if (moves++ != stuck) vault.move(from, to)
+                    }
+                }
+                val tried = runCatching { NoteStore(idle).restoreTrash("t1") }
+                if (moves <= stuck) break
+                tried.onSuccess { assertTrue(vault.exists(it), "$kind $stuck: $it") }
+                val store = NoteStore(vault)
+                assertEquals(listOf("t1"), store.listTrash().map { it.id }, "$kind $stuck")
+                store.restoreTrash("t1")
+                assertEquals(old, files(vault).filter { isNoteFile(it) }.associateWith { sha(vault.read(it)!!) }, "$kind $stuck")
+                assertFalse(vault.exists(".fanotes/trash/t1"), "$kind $stuck")
+                stuck++
+            }
+            assertTrue(stuck > 0)
         }
     }
 
