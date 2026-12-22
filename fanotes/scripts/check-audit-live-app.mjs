@@ -1,5 +1,7 @@
 // The connection between the audit tools and the running app (docs/AUDIT.md), in the real app: nothing listens while the
-// access is off, no port is opened while it is on, the five tools answer, and one click ends it in the middle of a call.
+// access is off, no port is opened while it is on, the six tools answer, and one click ends it in the middle of a call. A
+// picture of the window is refused while anything but notes is open, and gone when the access ends.
+// FANOTES_AUDIT_SHOTS=<folder> keeps the picture.
 // Needs `vite build`, xvfb-run and playwright-core. Synthetic vault and temp profile only. Linux.
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -14,7 +16,7 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
 if (skipReason) { console.log(`audit live app: skipped (${skipReason})`); process.exit(0) }
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('audit live app: skipped (no playwright-core)'); process.exit(0) }
 const { ok, failed } = createReporter()
-setTimeout(() => { console.error('audit live app: timed out'); process.exit(1) }, 200_000).unref()
+setTimeout(() => { console.error('audit live app: timed out'); process.exit(1) }, 280_000).unref()
 
 const profile = createProfile('audit-live-', { theme: 'light' })
 fs.writeFileSync(path.join(profile.vault, 'Geheimplan.md'), '# Geheimplan\n\nMein Tagebuch.\n')
@@ -97,6 +99,44 @@ try {
   ok('performance_trace: main process and window, only functions of the app by name', trace.ok && trace.data.main.hottest.length > 0 && trace.data.window?.hottest.length > 0 && trace.data.main.hottest.some((row) => /\.cjs$/u.test(row.file)) && !JSON.stringify(trace).includes(profile.vault), JSON.stringify(trace).slice(0, 700))
   ok('the app goes on meanwhile', took < 5000, `${Math.round(took)} ms`)
 
+  // The window. Its words first, then a picture.
+  const kept = path.join(folder, 'kept')
+  const pictures = () => { try { return fs.readdirSync(kept).filter((name) => name.endsWith('.png')) } catch { return [] } }
+  const tree = await say('window-snapshot', '--limit', '500', '--json')
+  const seen = JSON.stringify(tree)
+  ok('window_snapshot: the parts with the words of the app, of the note only its length', tree.ok && tree.data.width > 300 && tree.data.parts.length > 20 && /Einstellungen/u.test(seen) && tree.data.parts.some((part) => part.role === 'note-text' && part.characters > 5) && !/Geheimplan|Zweite|Tagebuch/u.test(seen), seen.slice(0, 1500))
+  const words = JSON.stringify(await say('window-snapshot', '--text', '--limit', '500', '--json'))
+  ok('names only on request, the text of the note not even then', /Geheimplan/u.test(words) && /Zweite/u.test(words) && !/Tagebuch/u.test(words), words.slice(0, 600))
+  ok('a picture only for who asks for text', (await say('window-snapshot', '--mode', 'picture', '--json')).error?.code === 'refused' && pictures().length === 0)
+  // How long the main process is held up: one call after the other, each measured in the window.
+  await page.evaluate(() => { window.slowest = 0; window.asking = true; void (async () => { while (window.asking) { const from = performance.now(); await window.fanotes.audit.access.state(); window.slowest = Math.max(window.slowest, performance.now() - from) } })() })
+  const picture = await say('window-snapshot', '--mode', 'picture', '--text', '--json')
+  const slowest = await page.evaluate(() => { window.asking = false; return window.slowest })
+  const png = pictures().length === 1 ? fs.readFileSync(path.join(kept, pictures()[0])) : Buffer.alloc(24)
+  ok('a picture of the window with a note open', picture.ok && png.length > 8000 && png.length === picture.data.bytes && png.readUInt32BE(16) === picture.data.width && picture.data.width <= 1600 && (fs.statSync(path.join(kept, pictures()[0])).mode & 0o777) === 0o600, JSON.stringify(picture).slice(0, 400))
+  console.log(`  the main process was held up for ${Math.round(slowest)} ms at most (${picture.data?.width}x${picture.data?.height}, ${Math.round(png.length / 1024)} KB)`)
+  if (process.env.FANOTES_AUDIT_SHOTS) fs.writeFileSync(path.join(process.env.FANOTES_AUDIT_SHOTS, 'window-picture.png'), png)
+  /** What a picture says while something else is open; the list says no word of it that is not the app's own. */
+  const closedBy = async (name, open, close, secret) => {
+    await open()
+    await sleep(400)
+    const [asked, listed] = [await say('window-snapshot', '--mode', 'picture', '--text', '--json'), JSON.stringify(await say('window-snapshot', '--text', '--limit', '500', '--json'))]
+    ok(`no picture: ${name}`, asked.error?.code === 'refused' && pictures().length === 1 && !(secret && listed.includes(secret)), JSON.stringify(asked).slice(0, 300))
+    await close()
+    await sleep(300)
+  }
+  const escape = () => page.keyboard.press('Escape')
+  await closedBy('the settings', () => page.locator('button[aria-label="Einstellungen öffnen"]').first().click(), escape)
+  await closedBy('a menu', () => page.locator('.sidebar').getByText('Zweite').first().click({ button: 'right' }), escape)
+  const put = (html, into) => page.evaluate(([html, into]) => { const box = document.createElement('div'); box.id = 'probe'; box.innerHTML = html; document.querySelector(into).append(box) }, [html, into])
+  const away = () => page.evaluate(() => document.querySelector('#probe')?.remove())
+  for (const [name, html, into] of [
+    ['a password field', '<input type="password" value="Probewort">', '.sidebar'], ['another page in a frame', '<iframe srcdoc="Probewort" width="100" height="60"></iframe>', '.sidebar'], ['who a note is shared with', '<ul class="shared-with-me__list"><li>Probewort</li></ul>', '.sidebar'],
+    ['a dialog nobody knows', '<div role="dialog">Probewort</div>', '.sidebar'], ['a layer nobody knows', '<div style="position:fixed;top:90px;left:90px">Probewort</div>', 'body'], ['a part nobody knows', '<section>Probewort</section>', '.app-body'], ['something that looks like a password', '<p>Passwort: Sommer-2026-Haus</p>', '.sidebar'],
+  ]) await closedBy(name, () => put(html, into), away, name === 'something that looks like a password' ? 'Sommer-2026-Haus' : 'Probewort')
+  await closedBy('a window that changes all the time', () => page.evaluate(() => { let step = 0; window.turning = setInterval(() => { document.querySelector('.app-shell').dataset.probe = String(step += 1) }, 4) }), () => page.evaluate(() => { clearInterval(window.turning); delete document.querySelector('.app-shell').dataset.probe }))
+  ok('and one again when it is gone', (await say('window-snapshot', '--mode', 'picture', '--text', '--json')).ok === true && pictures().length === 2)
+
   // One click in the middle of a recording.
   const cut = say('performance-trace', '--seconds', '60', '--json')
   const waits = say('log-follow', '--wait', '20', '--level', 'error', '--json')
@@ -109,6 +149,7 @@ try {
   await barShown(false)
   const after = open()
   ok('and nothing listens or lies there any more', after.sockets === 0 && left().length === 0 && !fs.existsSync(place) && JSON.stringify(after.ports) === JSON.stringify(before.ports), JSON.stringify([after, left()]))
+  ok('the pictures are gone with the access', pictures().length === 0, pictures().join())
   const calls = fs.readdirSync(path.join(folder, 'access')).flatMap((name) => fs.readFileSync(path.join(folder, 'access', name), 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))).filter((line) => line.k === 'call')
   const count = (name) => calls.filter((line) => line.tool === name).length
   ok('every call stands in the log once', JSON.stringify(['live_state', 'check_sync', 'log_level', 'log_follow', 'performance_trace'].map(count)) === '[2,1,2,3,2]', JSON.stringify(calls.map((line) => [line.tool, line.ok])))

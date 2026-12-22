@@ -11,6 +11,7 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const { longPast } = require('./past.cjs')
 const { NOTE_ID, TEXT_ID, auditFolder } = require('./pseudonyms.cjs')
 
 const LIMITS = Object.freeze({
@@ -122,13 +123,15 @@ function createAccessLog({ userData, now = Date.now, limits = LIMITS }) {
   /** Files past their time, then the oldest while there is too much. Never the one of today. */
   function tidy() {
     const today = `${dayOf(now())}.jsonl`
-    const oldest = `${dayOf(now() - limits.days * 86_400_000)}.jsonl`
+    const names = days().reverse()
+    // The day itself counts in full.
+    const past = longPast(folder, names.map((name) => { const [year, month, day] = name.split(/[-.]/u).map(Number); return { id: name, over: now() - new Date(year, month - 1, day + 1 + limits.days).getTime() } }), now())
     let total = 0
-    for (const name of days().reverse()) {
+    for (const name of names) {
       const file = path.join(folder, name)
       try {
         total += fs.statSync(file).size
-        if (name !== today && (name < oldest || total > limits.totalBytes)) fs.unlinkSync(file)
+        if (name !== today && (past.has(name) || total > limits.totalBytes)) fs.unlinkSync(file)
       } catch { /* another time */ }
     }
   }

@@ -14,11 +14,12 @@ const { PassThrough } = require('node:stream')
 const test = require('node:test')
 const { promisify } = require('node:util')
 const { space } = require('../../scripts/lib/audit-fixture.cjs')
-const { WINDOW, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
+const { IMAGE, PNG, WINDOW, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { captureProfile, recordProfile } = require('../cpu-profile.cjs')
 const { createAccessHost } = require('./access-host.cjs')
 const { accessFolder } = require('./access-log.cjs')
 const { failure } = require('./core.cjs')
+const { keptFolder, listKept } = require('./kept.cjs')
 const { runCli } = require('./fanotes-audit.cjs')
 const { createJournal } = require('./journal.cjs')
 const { createLive } = require('./live.cjs')
@@ -664,6 +665,100 @@ test('the server is asked at most once a minute; a window that hangs is told as 
   hung.close()
   assert.equal(await waits, 'app-not-running')
   assert.equal(hung.asked.filter((question) => question.what === 'cancel').length, 2, 'the window hears that nobody waits')
+})
+
+test('a picture of the window: only on request, only of what may be seen, only of the moment that was looked at', { timeout: 30_000 }, async (context) => {
+  const area = space(context)
+  // What the window says, one after the other; the last answer stays.
+  let before = [{ words: '# Algebra' }]
+  let after = [{ same: true }]
+  let image = async () => IMAGE
+  let taken = 0
+  const next = (list) => (list.length > 1 ? list.shift() : list[0])
+  const app = await standIn(area, {
+    window: (what) => (what === 'before-picture' ? next(before) : what === 'after-picture' ? next(after) : WINDOW[what]),
+    journal: { clean: require('./redact.cjs').createRedactor({ secrets: () => [] }).value },
+    mainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, capturePage: () => { taken += 1; return image() } } }),
+  })
+  context.after(app.close)
+  const say = async (...more) => (await cli(area, ['window-snapshot', '--mode=picture', ...more, '--json'])).json
+  const why = async (...more) => { const { error } = await say(...more); assert.deepEqual(listKept(area.profile), [], 'no file without an answer'); return [error.code, taken] }
+
+  assert.deepEqual(await why(), ['refused', 0], 'not asked for text')
+  // Also when somebody asks the app without the tool.
+  await assert.rejects(ask(area, 'window_snapshot', { mode: 'picture' }), { code: 'refused' })
+  for (const word of ['other', 'frame', 'secret', 'people', 'hidden', 'something new']) { before = [{ why: word }]; assert.deepEqual(await why('--text'), ['refused', 0], word) }
+  before = [undefined]
+  before = [{}]
+  assert.deepEqual(await why('--text'), ['refused', 0], 'no answer that is one')
+  // Something in it that the other tools would blank: nobody can blank a picture.
+  before = [{ words: `${'Wort '.repeat(300_000)}\nPasswort: Sommer-2026-Haus` }]
+  assert.equal((await why('--text'))[0], 'refused')
+  // It changes all the time, or once.
+  before = [{ words: 'Text' }]; after = [{ same: false }]; taken = 0
+  assert.deepEqual(await why('--text'), ['refused', 4])
+  before = [{ words: 'Text' }, { why: 'other' }]; taken = 0
+  assert.deepEqual(await why('--text'), ['refused', 1], 'a dialog came in between')
+  image = async () => { throw new Error('no') }; before = [{ words: 'Text' }]; after = [{ same: true }]
+  assert.equal((await why('--text'))[0], 'timeout')
+  image = async () => ({ ...IMAGE, getSize: () => ({ width: 0, height: 0 }) })
+  assert.equal((await why('--text'))[0], 'failed')
+  image = async () => IMAGE; after = [{ same: false }, { same: true }]; taken = 0
+  const { ok, data } = await say('--text')
+  assert.deepEqual([ok, taken, data.width, data.height, data.bytes], [true, 2, 1, 1, PNG.length])
+  assert.deepEqual(listKept(area.profile).map(({ id, kind, names }) => [id, kind, names]), [[data.file, 'picture', true]])
+  assert.deepEqual(fs.readFileSync(path.join(keptFolder(area.profile), `${data.file}.png`)), PNG)
+  // One line for one call: the app has written it.
+  assert.deepEqual([app.calls.filter((call) => call.answer.ok).length, lines(area).filter((line) => line.k === 'call' && line.ok).length], [1, 0])
+  // The words of the app; what stands in the note only as a length.
+  const tree = (await cli(area, ['window-snapshot', '--json'])).json.data
+  assert.deepEqual(tree.parts.map((part) => part.role), ['main', 'button', 'treeitem', 'other', 'note-text', 'textbox', 'other'])
+  assert.deepEqual([tree.parts[3].withheld, tree.parts[4].characters, tree.parts[5].secret, tree.parts[5].filled], [true, 900, true, undefined])
+  assert.deepEqual(app.calls.at(-1).args.mode, 'tree')
+})
+
+test('pictures and pages go with the access, however it ends; snapshots and reports stay', { timeout: 30_000 }, async (context) => {
+  const area = space(context)
+  const drawn = require('../../scripts/lib/audit-fixture.cjs').archive
+  area.put('N.fanote', await drawn({ text: '# N\n', preview: 'current' }))
+  const { host } = appOf(context, area)
+  host.open()
+  const kinds = () => listKept(area.profile).map((item) => item.kind).sort()
+  const fill = async () => { assert.equal((await cli(area, ['render-note', '--note=N.fanote', '--text', '--json'])).json.ok, true); assert.equal((await cli(area, ['report-export', '--json'])).json.ok, true) }
+  await host.begin(60)
+  await fill()
+  const entry = lines(area).findLast((line) => line.tool === 'render_note')
+  assert.deepEqual([entry.o, (await host.status()).entries.find((line) => line.tool === 'render_note').text], [{ note: '…', text: true }, true], 'the card says "mit Notiztext"')
+  assert.deepEqual(kinds(), ['preview', 'report'])
+  host.stop()
+  assert.deepEqual(kinds(), ['report'])
+  // Ended by the tool itself, while the app does not run.
+  const second = space(context)
+  second.put('N.fanote', await drawn({ text: '# N\n', preview: 'current' }))
+  openSession(second.profile, newSession({ now: Date.now(), minutes: 15, version: ownVersion(), vaultPath: second.vault }))
+  const render = (more = {}) => cli(second, ['render-note', '--note=N.fanote', '--text', '--json'], more)
+  assert.equal((await render()).json.ok, true)
+  assert.equal(listKept(second.profile).length, 1)
+  await cli(second, ['off'])
+  assert.deepEqual(listKept(second.profile), [])
+  // The app was killed: at its next start, whether the time was up or not.
+  const third = space(context)
+  third.put('N.fanote', await drawn({ text: '# N\n', preview: 'current' }))
+  const session = newSession({ now: Date.now() - 20 * 60_000, minutes: 15, version: ownVersion(), vaultPath: third.vault })
+  openSession(third.profile, session)
+  const { saveKept } = require('./kept.cjs')
+  saveKept(third.profile, { kind: 'picture', names: true, bytes: PNG })
+  saveKept(third.profile, { kind: 'snapshot', text: 'x\n' })
+  const next = createAccessHost({ userData: () => third.profile, version: ownVersion(), confirm: async () => true })
+  context.after(() => next.close())
+  next.open()
+  assert.deepEqual([next.state().on, listKept(third.profile).map((item) => item.kind)], [false, ['snapshot']])
+  // And without anything that says there was an access.
+  saveKept(third.profile, { kind: 'preview', names: true, bytes: PNG })
+  const last = createAccessHost({ userData: () => third.profile, version: ownVersion(), confirm: async () => true })
+  context.after(() => last.close())
+  last.open()
+  assert.deepEqual(listKept(third.profile).map((item) => item.kind), ['snapshot'])
 })
 
 test('new lines of the journal come soon, each once, and the command ends with the access', { timeout: 30_000 }, async (context) => {

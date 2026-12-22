@@ -433,6 +433,7 @@ const auditAccess = createAccessHost({
         say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text, und das Fenster von FaNotes ansehen. An Notizen und Einstellungen ändert es nichts.'),
         say('Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.'),
         say('Was es liest, kann es an seinen Anbieter senden.'),
+        say('Berichte ohne Notiztext bleiben auch nach dem Zugriff auf diesem Gerät, etwa 90 Tage.'),
         say('Er endet um {time}, oder wenn du FaNotes schließt.').replace('{time}', clockTime(until, language)),
       ].join('\n\n'),
       buttons: [say('Abbrechen'), say('Einschalten')],

@@ -107,7 +107,7 @@ try {
   answerNext(0)
   const refused = await page.evaluate(() => window.fanotes.audit.access.ask(60))
   ok('a page that asks gets the question to the owner, and a no is a no', refused.on === false && questions().length === 1 && session() === null, JSON.stringify(questions()))
-  ok('the question says what the program sees, and for how long', /1 Stunde/u.test(questions()[0]?.message ?? '') && /alle Notizen/u.test(questions()[0]?.detail ?? '') && /Was du in Notizen geschrieben hast, sieht es/u.test(questions()[0]?.detail ?? '') && /Er endet um \d\d:\d\d, oder wenn du FaNotes schließt/u.test(questions()[0]?.detail ?? ''))
+  ok('the question says what the program sees, and for how long', /1 Stunde/u.test(questions()[0]?.message ?? '') && /alle Notizen/u.test(questions()[0]?.detail ?? '') && /Was du in Notizen geschrieben hast, sieht es/u.test(questions()[0]?.detail ?? '') && /Er endet um \d\d:\d\d, oder wenn du FaNotes schließt/u.test(questions()[0]?.detail ?? '') && /Berichte ohne Notiztext bleiben auch nach dem Zugriff/u.test(questions()[0]?.detail ?? ''))
   answerNext(1)
   const odd = await page.evaluate(async () => { const out = []; for (const value of [0, 60.5, '60', 10_000, null]) out.push(await window.fanotes.audit.access.ask(value).then((status) => status.on, () => 'refused')); return out })
   const other = await win.evaluate(() => window.fanotes.audit.access.ask(60).then(() => 'asked', () => 'refused'))

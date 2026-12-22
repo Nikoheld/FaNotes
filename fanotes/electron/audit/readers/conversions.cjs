@@ -28,6 +28,20 @@ const readAliases = (vault) => {
   return { entries, unsafe: all.length - entries.length }
 }
 
+/** The notes an import wrote down: the last line of each counts, unless a later one takes it back. */
+const logged = (text) => {
+  const items = new Map()
+  for (const line of text.split('\n')) {
+    let item = null
+    try { item = JSON.parse(line) } catch { continue }
+    if (item?.cancelled) items.delete(item.cancelled)
+    else if (isObject(item) && inVault(item.mainPath)) items.set(item.mainPath, item)
+  }
+  return [...items.values()]
+}
+/** Checksum the note's own file had. */
+const hashOf = (item) => (isObject(item.legacy) && /^[0-9a-f]{64}$/u.test(item.legacy[item.mainPath]) ? item.legacy[item.mainPath] : null)
+
 function readConversions(vault, late = () => false) {
   const root = rootOf(vault)
   const { value, missing, error } = readJson(root.at(JOURNAL_PATH), 64 * MB)
@@ -39,7 +53,7 @@ function readConversions(vault, late = () => false) {
   const items = (usable ? value.items : []).filter((item) => isObject(item) && inVault(item.mainPath) && (item.target === null || item.target === undefined || inVault(item.target))).map((item) => ({
     run: RUN.test(item.migrationId) ? item.migrationId : null, kind: ['markdown', 'famd', 'pdf', 'story'].includes(item.kind) ? item.kind : 'other', from: item.mainPath, to: item.target ?? null, desired: inVault(item.desired) ? item.desired : null, byImport: item.naming === 'import',
     state: STATES.includes(item.state) ? item.state : 'other', open: OPEN.has(item.state), attempts: Number.isFinite(item.attempts) ? item.attempts : 0, error: typeof item.error === 'string' ? item.error : null, undoneAs: inVault(item.revertedAs?.mainPath) ? item.revertedAs.mainPath : null,
-    companion: Boolean(item.companion), files: isObject(item.legacy) ? Object.keys(item.legacy).filter(inVault) : [],
+    sha256: hashOf(item), companion: Boolean(item.companion), files: isObject(item.legacy) ? Object.keys(item.legacy).filter(inVault) : [],
   }))
   const folders = listDir(root.at(BACKUP_ROOT)).filter((item) => item.isDirectory())
   const backups = folders.filter((item) => RUN.test(item.name)).map((item) => {
@@ -50,11 +64,7 @@ function readConversions(vault, late = () => false) {
     let unread = null
     // A conversion has none.
     try { text = readText(folder.at('.import-log.jsonl'), 64 * MB) } catch (problem) { if (wordOf(problem) !== 'gone') unread = wordOf(problem) }
-    for (const line of text.split('\n')) {
-      let entry = null
-      try { entry = JSON.parse(line) } catch { continue }
-      if (inVault(entry?.mainPath) && inVault(entry.target)) imported.push({ from: entry.mainPath, to: entry.target, conflict: Boolean(entry.conflict), adopted: Boolean(entry.adopted), companion: Boolean(entry.companion), cancelled: Boolean(entry.cancelled) })
-    }
+    for (const entry of logged(text)) if (inVault(entry.target)) imported.push({ from: entry.mainPath, to: entry.target, sha256: hashOf(entry), conflict: Boolean(entry.conflict), adopted: Boolean(entry.adopted), companion: Boolean(entry.companion) })
     const inner = (name) => sizeOf(folder.at(name), late).files
     const touched = (name) => statOf(name ? folder.at(name) : folder)?.mtimeMs
     return {
@@ -93,14 +103,7 @@ function readRecorded(vault, backups) {
     if (kind !== 'import') continue
     let text = ''
     try { text = readText(root.at(`${BACKUP_ROOT}/${run}/.import-log.jsonl`), 64 * MB) } catch { continue }
-    const items = new Map()
-    for (const line of text.split('\n')) {
-      let item = null
-      try { item = JSON.parse(line) } catch { continue }
-      if (item?.cancelled) items.delete(item.cancelled)
-      else if (typeof item?.mainPath === 'string') items.set(item.mainPath, item)
-    }
-    for (const item of items.values()) add(run, item)
+    for (const item of logged(text)) add(run, item)
   }
   return [...found.values()].sort((left, right) => (left.at < right.at ? -1 : 1))
 }

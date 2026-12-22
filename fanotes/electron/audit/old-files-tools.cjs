@@ -9,8 +9,10 @@ const { isObject, listDir, passing, readBytes, readJson, rootOf, sizeOf, statOf,
 const { inVault, readRecorded, readReverted } = require('./readers/conversions.cjs')
 const { time, vaultIdOf } = require('./readers/profile.cjs')
 const { sha256 } = require('./readers/vault.cjs')
-const { kindOf, ownerOfInk } = require('./vault-audit.cjs')
+const { kindOf } = require('./vault-audit.cjs')
 const { famdMirrorsMarkdown, famdProblem, fold, pdfProblem, sameEntry } = require('../fanote-import.cjs')
+const { planCompanion } = require('../fanote-companion.cjs')
+const { parseFamd } = require('../famd.cjs')
 const layout = require('../fanote-layout.cjs')
 const store = require('../fanote-store.cjs')
 
@@ -93,6 +95,82 @@ module.exports = ({ NAMES, LIMIT, CURSOR, count, page, unseen, whole }) => {
     try { const texts = await picture.contents.entriesOf(archive.file, other); return other.every((name, index) => texts[index] !== null && sameEntry(name, entries.get(name), Buffer.from(texts[index]))) } catch { return false }
   }
 
+  /**
+   * Whose handwriting without a file of its own is, by the importer's rules (noteOfCompanion and joinFor; docs/FANOTE_FORMAT.md
+   * 11.6). Null: nobody's, so it becomes a note of its own. `beside`: a text stands beside it that it is no drawing of, so
+   * only a PDF can have it.
+   */
+  const inkOutlook = async (picture, file, loose, beside = false) => {
+    const { contents, conversions } = picture
+    const { dir, name } = layout.splitPath(file)
+    const stem = layout.stemOf(name)
+    const plain = `${dir}${stem}${layout.FANOTE_EXTENSION}`
+    const near = picture.archivesByFolder.get(fold(dir)) ?? []
+    const stays = (reason, item = null) => ({ result: 'stays', reason, ...(item ? { to: item.path } : {}) })
+    const archiveAt = (at) => near.find((item) => item.path === at) ?? (picture.notes.get(at)?.form === 'archive' ? picture.notes.get(at) : undefined)
+    const usable = (item) => { const head = contents.head(item.file); return !head.error && !head.newer }
+    const busy = (item) => Math.abs(picture.now - item.file.mtimeMs) < QUIET_MS
+    const text = loose.toString('utf8')
+    const { payload } = parseFamd(text, { unpack: false })
+    const records = [
+      ...conversions.items.filter((item) => item.state === 'removed').map((item) => ({ ...item, ...conversions.runs.find((run) => run.run === item.run) })),
+      ...conversions.backups.flatMap((run) => run.imported.map((item) => ({ ...item, startedAt: run.createdAt, finishedAt: run.finishedAt }))),
+    ].filter((item) => { const from = layout.splitPath(item.from); return item.to && from.dir === dir && layout.stemOf(from.name) === stem })
+    const pdfs = records.filter((item) => /\.pdf$/iu.test(item.from))
+
+    const intoText = async (item) => {
+      if (busy(item)) return stays('changed-just-now', item)
+      const [markdown, held] = await contents.entriesOf(item.file, [layout.ENTRY.noteMd, layout.ENTRY.noteFamd])
+      let plan
+      try { plan = planCompanion({ loose, held: held === null ? null : Buffer.from(held), markdown: Buffer.from(markdown ?? '') }) } catch { return stays('damaged', item) }
+      return { result: plan.copy ? 'kept-beside' : plan.next ? 'joins' : 'already-there', to: item.path }
+    }
+    const intoPdf = () => {
+      const begun = Date.parse(payload?.ink?.createdAt)
+      const certain = []
+      let open = null
+      for (const at of new Set([...pdfs.map((item) => item.to), plain])) {
+        const item = archiveAt(at)
+        if (!item || kindOf(picture, item) !== 'pdf') continue
+        const { entries } = contents.head(item.file)
+        // With this very handwriting in it, it was found before: it has another one.
+        if (Object.hasOwn(entries, layout.ENTRY.noteFamd)) continue
+        open = item
+        if (pdfs.some((from) => from.to === at && from.sha256 && from.sha256 === entries[layout.ENTRY.documentPdf]?.sha256
+          && (payload?.pdfFrame || (begun >= Date.parse(from.startedAt) - 60_000 && begun <= (from.finishedAt ? Date.parse(from.finishedAt) : Infinity))))) certain.push(item)
+      }
+      if (certain.length !== 1) return open ? stays('unclear-whose-ink', open) : null
+      return busy(certain[0]) ? stays('changed-just-now', certain[0]) : { result: 'joins', to: certain[0].path }
+    }
+
+    try {
+      if (beside) return intoPdf()
+      // Its text went into an archive of another name.
+      for (const { from, to } of records) {
+        const item = /\.(?:md|markdown)$/iu.test(from) && fold(to) !== fold(plain) ? archiveAt(to) : null
+        if (!item || kindOf(picture, item) !== 'markdown' || !usable(item)) continue
+        const [markdown] = await contents.entriesOf(item.file, [layout.ENTRY.noteMd])
+        if (markdown !== null && famdMirrorsMarkdown(text, markdown)) return await intoText(item)
+      }
+      const typed = archiveAt(plain)
+      if (!typed) return intoPdf()
+      const kind = kindOf(picture, typed)
+      if (!kind || (kind === 'markdown' && !usable(typed))) return stays('note-not-readable', typed)
+      if (kind !== 'markdown') return intoPdf()
+      const [markdown] = await contents.entriesOf(typed.file, [layout.ENTRY.noteMd])
+      const ofText = famdMirrorsMarkdown(text, markdown ?? '') || (typeof payload?.ink?.id === 'string' && layout.inkIdsIn(markdown ?? '').includes(payload.ink.id))
+      if (!ofText) {
+        const pdf = intoPdf()
+        if (pdf && pdf.reason !== 'unclear-whose-ink') return pdf
+        if (payload?.pdfFrame && pdfs.some((item) => archiveAt(item.to))) return pdf
+        const start = fold(`${dir}${stem} (`)
+        const named = near.some((item) => fold(item.path).startsWith(start) && /^(?:pdf(?: \d+)?|\d+)\)\.fanote$/u.test(fold(item.path).slice(start.length)) && kindOf(picture, item) === 'pdf')
+        if (payload?.pdfFrame || pdfs.length || named) return stays('unclear-whose-ink', typed)
+      }
+      return await intoText(typed)
+    } catch (error) { return stays(passing(wordOf(error)) ? 'not-readable-now' : 'note-not-readable') }
+  }
+
   /** `{ result, reason?, to? }` for one old note, in the order the importer asks (importOne, importLocked, targetFor). */
   const outlookOf = async (picture, note, reverted) => {
     const stays = (reason, more = {}) => ({ result: 'stays', reason, ...more })
@@ -109,10 +187,8 @@ module.exports = ({ NAMES, LIMIT, CURSOR, count, page, unseen, whole }) => {
     const kind = kindOf(picture, note)
     for (const item of own) if ((kind === 'famd' || kindOf(picture, item) === kind) && await holds(picture, item, entries)) return { result: 'already-there', to: item.path }
     if (kind === 'famd') {
-      const owner = await ownerOfInk(picture, note)
-      if (owner?.code === null) return stays('not-readable-now')
-      if (owner?.code === 'belongs') return { result: 'joins', to: owner.to }
-      if (owner && owner.code !== 'own-page') return stays({ 'damaged-ink': 'damaged', 'note-unreadable': 'note-not-readable' }[owner.code] ?? 'unclear-whose-ink', owner.to ? { to: owner.to } : {})
+      const ink = await inkOutlook(picture, note.path, entries.get(layout.ENTRY.noteFamd))
+      if (ink) return ink
     }
     const same = own.find((item) => stemOf(item) === stem && kindOf(picture, item) === kind)
     if (same) return { result: 'kept-beside', to: same.path }
@@ -123,8 +199,17 @@ module.exports = ({ NAMES, LIMIT, CURSOR, count, page, unseen, whole }) => {
   const waitingInk = (picture, note) => {
     if (!note.companion || note.extension === '.pdf') return false
     const ink = picture.contents.ink(note.companion)
-    if (!ink.onPdf) return false
+    if (!ink.framed) return false
     try { return !famdMirrorsMarkdown(ink.body, readBytes(note.file.place, 4 * MB).bytes.toString('utf8')) } catch { return false }
+  }
+
+  /** What becomes of that handwriting: the PDF may be here, inside an archive. */
+  const waitingFor = async (picture, note, names) => {
+    try {
+      const ink = await inkOutlook(picture, note.companion.path, readBytes(note.companion.place, store.MAX_ARCHIVE_BYTES).bytes, true)
+      if (ink?.result === 'joins') return { handwriting: 'joins', handwritingTo: names.path(ink.to) }
+    } catch { /* Not now: it waits. */ }
+    return { handwriting: 'waits-for-its-pdf' }
   }
 
   return [
@@ -189,7 +274,7 @@ module.exports = ({ NAMES, LIMIT, CURSOR, count, page, unseen, whole }) => {
           if (rows.length >= args.limit || (rows.length && ctx.late())) break
           const waits = waitingInk(picture, note)
           const outlook = await outlookOf(picture, waits ? { ...note, companion: null, size: note.file.size, mtimeMs: note.file.mtimeMs } : note, reverted)
-          rows.push({ note: names.path(note.path), kind: kindOf(picture, note), ...(note.companion ? { handwritingBeside: true } : {}), ...outlook, ...(outlook.to ? { to: names.path(outlook.to) } : {}), ...(waits ? { handwriting: 'waits-for-its-pdf' } : {}) })
+          rows.push({ note: names.path(note.path), kind: kindOf(picture, note), ...(note.companion ? { handwritingBeside: true } : {}), ...outlook, ...(outlook.to ? { to: names.path(outlook.to) } : {}), ...(waits ? await waitingFor(picture, note, names) : {}) })
           cursors.push(names.path(note.path))
         }
         const more = from + rows.length < all.length

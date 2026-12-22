@@ -24,7 +24,7 @@ Rules for the look: whatever fills the window by itself has to begin below the b
 
 ## The connection to the running app
 
-Most tools read files. Five ask the app that runs (`live_state`, `log_follow`, `log_level`, `check_sync`, `performance_trace`), and for them the app listens while the access is on (`electron/audit/live-host.cjs`). Never on a port of the network, on no system.
+Most tools read files. Six ask the app that runs (`live_state`, `log_follow`, `log_level`, `check_sync`, `window_snapshot`, `performance_trace`), and for them the app listens while the access is on (`electron/audit/live-host.cjs`). Never on a port of the network, on no system.
 
 - **While the access is off** nothing listens, nothing of it is loaded, and no timer runs for it (`live.cjs`).
 - **Where:** a socket in `<profile>/.audit/live/`, a folder only this user can enter (0700; the socket 0600). If that path is too long for a socket or the disk has none, a new folder of that kind in the temporary folder. On Windows a named pipe with a name from 16 random bytes. The place and a random key are in `<profile>/.audit/live.json` (0600), new each time the app begins to listen.
@@ -35,7 +35,7 @@ Most tools read files. Five ask the app that runs (`live_state`, `log_follow`, `
 - **What it cannot keep off:** another program of the same user, or on Windows of any user, can connect again and again without the key. It learns nothing and does not slow the app down noticeably, but for as long as it goes on it can keep the tool out, without a break. The tool then says `app-not-running`, as it does when the app hangs.
 - **After a crash** nobody listens; the next start goes on with the access and listens at a new place with a new key.
 
-None of the five changes a note, a setting or the sync. `log_level` changes one thing for at most 30 minutes, and never beyond the access or the journal being switched off: the journal also gets a line for every call between window and app.
+None of the six changes a note, a setting or the sync. `log_level` changes one thing for at most 30 minutes, and never beyond the access or the journal being switched off: the journal also gets a line for every call between window and app.
 
 ## When FaNotes is closed
 
@@ -66,19 +66,32 @@ The app hears of changes in `.audit` from the system. Once a minute it also look
 
 ## The log
 
-`<profile>/.audit/access/<day>.jsonl`: when it began and ended, and every call with tool, options, size, time taken and what the program calls itself (at most 40 letters, digits and a few signs). Words that were typed (what was searched, names) stand there as `…`. The line is written before the answer goes out; if it cannot be written, there is no answer (`no-log`). 90 days, 2 MB a day, 6 MB in all; a full day gives no more answers. Beside it the tools leave only the files of the next section.
+`<profile>/.audit/access/<day>.jsonl`: when it began and ended, and every call with tool, options, size, time taken and what the program calls itself (at most 40 letters, digits and a few signs). Words that were typed (what was searched, names) stand there as `…`. The line is written before the answer goes out; if it cannot be written, there is no answer (`no-log`). 90 days, 2 MB a day, 6 MB in all; a full day gives no more answers. Old days go only when a second look at least a week later finds them old as well (`past.cjs`, the same for the journal and the files below): a start with a wrong clock deletes nothing. Beside it the tools leave only the files of the next section.
 
 Settings show all of it: equal calls that follow each other as one line with their number, and after 60 lines the older ones put together within each access. Every start, every end and every read of note text stays.
 
 ## Files the tools leave
 
-`snapshot_save` and `report_export` leave one file each in `<profile>/.audit/kept` (`electron/audit/kept.cjs`); no tool takes a path.
+`snapshot_save` and `report_export` leave one file each in `<profile>/.audit/kept` (`electron/audit/kept.cjs`), and so do `window_snapshot` (a picture, PNG) and `render_note` (pages, PDF); no tool takes a path.
 
-- **Written by the door only** (`gated` in `fanotes-audit.cjs`), after it has asked for the permission a last time, with the line in the log after it. No permission, no file; no line, and the file goes again. The tools themselves never write.
-- **Only for the own user** (0700, 0600). 10 snapshots and 10 reports, 10 MB each, 20 MB together, 90 days; the oldest go, at every new one and at a start of the app.
-- **They stay after the access:** a snapshot from before an update is of use only after it. Settings list them under "Gespeicherte Dateien", also while the access is off, with "Ordner öffnen" and "Löschen".
+- **Written by the door only** (`gated` in `fanotes-audit.cjs`), after it has asked for the permission a last time, under a name nobody lists yet. Then comes the line in the log, then the file gets its name, and only then the oldest go. No permission, no file; no line, and the file goes, after a crash at the next start or the next file. The tools themselves never write.
+- **Only for the own user** (0700, 0600). 10 snapshots and 10 reports, 10 MB each, 20 MB together; the oldest go, at every new one and at a start of the app. After 90 days they go as well, once FaNotes is started; because a clock can be wrong, only when they were found old, or nearly so, a week before as well (`past.json` beside them holds since when). Pictures and pages have the same limits again for themselves.
+- **Pictures and pages go with the access,** however it ends; after a crash at the next start of the app, unless the access still goes on then. One that is written while the access ends is not answered and goes too.
+- **Snapshots and reports stay after the access:** a snapshot from before an update is of use only after it. Settings list them under "Gespeicherte Dateien", also while the access is off, with "Ordner öffnen" and "Löschen".
 - **What is in them:** a snapshot holds pseudonyms, sizes, times and keyed checksums of notes, and the settings: plain ones with their value, of typed ones only a keyed checksum, of secrets only whether there is one. A report holds the answers of other tools. Never the text of notes. Names only when the call asked for them; then the file name ends in `-names`, the first line says it, and Settings show "mit Namen".
-- **Read back,** a snapshot is a file anybody could have changed: only numbers, pseudonyms and the app's own words come out of it.
+- **Pictures and pages show note text,** so both tools want `text`, and the log and Settings say "mit Notiztext".
+- **Read back,** a snapshot is a file anybody could have changed: only numbers, pseudonyms and the app's own words come out of it. Its last line is a checksum of all the others, made with the key of the journal: `compare` says nothing at all of one that was cut or changed.
+
+## The picture of the window
+
+`window_snapshot` with `mode: picture` takes the main window's own page (`capturePage`), so nothing else of the screen, no other window and no dialog of the system can be in it. Whether there is one is decided in the window (`src/lib/audit/windowView.ts`), by a list of what may be seen: the note, the tabs, the sidebar, the inspector. Nothing is hidden for a picture; it is refused.
+
+- **Refused** while anything else is there: Settings, sign-in, sharing, any dialog, menu, layer or page, also one that is added to the app later. The same for a password field, a frame with another page (a web page, an embed), who a note is shared with, and words the redactor would blank.
+- **Of that very frame:** from the check until after the picture every change of the page counts, every key, click and scroll too. Then the picture is thrown away, and after the fourth time there is none.
+- **Without a picture** the tool lists the parts of the window: role, place, state and the app's own words. Other words only with `text`, and none from parts that are not on the list. Of the text of a note only its length, of a password field only that it is one.
+- **What a check cannot see:** what stands in handwriting or in a picture inside a note. Who asks for `text` gets notes as they are.
+
+`render_note` gives the stored preview of an archive, the pages as the app drew them last (`old` when the note changed since). It opens nothing. Not given: a PDF with a password, a note without drawn pages, a note in which the other tools would blank something.
 
 ## What it does not protect from
 

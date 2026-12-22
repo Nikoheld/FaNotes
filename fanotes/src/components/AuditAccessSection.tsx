@@ -123,7 +123,7 @@ export function AuditAccessSection() {
       {status.files.length > 0 && <details className="diagnostics-details">
         <summary>Gespeicherte Dateien</summary>
         <div>
-          <p>Das Programm kann Berichte und den Stand deines Vaults zum Vergleichen speichern, ohne Notiztext und nur auf diesem Gerät. Sie bleiben auch nach dem Zugriff, höchstens 90 Tage und je 10. Bilder des Fensters und Seiten von Notizen werden gelöscht, wenn der Zugriff endet.</p>
+          <p>Das Programm kann Berichte und den Stand deines Vaults zum Vergleichen speichern, ohne Notiztext und nur auf diesem Gerät. Sie bleiben auch nach dem Zugriff, je 10. Nach etwa 90 Tagen löscht FaNotes sie, wenn du es startest. Bilder des Fensters und Seiten von Notizen löscht FaNotes, wenn der Zugriff endet.</p>
           <ul className="audit-access-log" data-i18n-ignore>{status.files.map((file) => <li key={file.id}><time dateTime={new Date(file.at).toISOString()}>{whenText(file.at)}</time> {describeFile(file)}</li>)}</ul>
           <div className="diagnostics-actions">
             <button type="button" className="secondary-button" onClick={() => void openFiles()}>Ordner öffnen</button>
@@ -134,7 +134,7 @@ export function AuditAccessSection() {
       <details className="diagnostics-details">
         <summary>Bisherige Zugriffe</summary>
         <div>
-          <p>Jeder Zugriff wird aufgeschrieben, nur auf diesem Gerät und für höchstens 90 Tage. Gleiche hintereinander stehen in einer Zeile, ältere sind zusammengefasst. Gesuchte Wörter und Antworten werden nicht aufgezeichnet.</p>
+          <p>Jeder Zugriff wird aufgeschrieben, nur auf diesem Gerät. Nach 90 Tagen löscht FaNotes die Einträge, wenn du es startest. Gleiche hintereinander stehen in einer Zeile, ältere sind zusammengefasst. Gesuchte Wörter und Antworten werden nicht aufgezeichnet.</p>
           {status.entries.length
             ? <ul className="audit-access-log" data-i18n-ignore>{status.entries.map((entry, index) => <li key={`${entry.t}-${index}`}><time dateTime={new Date(entry.t).toISOString()}>{whenText(entry.t)}</time> {describe(entry)}</li>)}</ul>
             : <p>Noch keine Zugriffe</p>}
