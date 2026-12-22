@@ -145,6 +145,14 @@ try {
   ok('the book window saves an old copy: the link keeps the renamed note', renamed.rootPath === 'Mathe/Vektorplan.md' && renamed.source?.archive === 'Mathe/Vektorplan.fanote' && !renamed.paused, JSON.stringify(renamed))
   await book.evaluate(() => window.fanotes.closeSubjectBookPopout()).catch(() => undefined)
 
+  // A change that began in another vault (a copy with the same names) is refused by the desktop.
+  const refused = await page.evaluate(async () => {
+    const other = 'f'.repeat(32)
+    const calls = [() => window.fanotes.renameEntry('Mathe/Vektorplan.md', 'Weg', other), () => window.fanotes.moveEntry('Mathe/Vektorplan.md', '', other), () => window.fanotes.trashEntry('Mathe/Vektorplan.md', other)]
+    return Promise.all(calls.map((call) => call().then(() => 'done', (error) => String(error?.message ?? error))))
+  })
+  ok('a rename, a move and a deletion for another vault: refused, the note stays', refused.every((text) => text.includes('Tresor wurde gewechselt')) && fs.existsSync(at('Vektorplan.fanote')), refused.join(' | '))
+
   // Handwriting: all of it, or nothing.
   const inkOf = async () => {
     const id = (await settings()).find((item) => item.rootPath === 'Mathe/Voll.md')?.id

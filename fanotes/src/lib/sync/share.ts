@@ -11,7 +11,7 @@ import { noteInkMarkerId } from '../noteInkLink'
 import { inkJsonForRewrite } from '../packedInk'
 import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
-import { chosenShareSource, isDoubt, isInFolder, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -1339,9 +1339,9 @@ const shareIsAt = (share: ShareLinkRecord, vaultId: string | null, path: string,
   !share.stopped && share.mode !== 'copy' && shareInVault(share, vaultId) && isSourceAt(share.rootPath, share.source, path, file)
 )
 
-/** The folders with a live link that `path` lies in: looked into before the app changes something there (`lookIntoFolders`). */
-export const linkedFoldersAround = (directory: ShareDirectory, path: string, vaultId: string | null): string[] => (
-  directory.shares.filter((share) => !share.stopped && share.source?.held && shareInVault(share, vaultId) && isInFolder(share.rootPath, path)).map((share) => share.rootPath)
+/** The folders with a live link that follow what the app changes in them: looked into right before that (`lookIntoFolders`). */
+export const linkedFolders = (directory: ShareDirectory, vaultId: string | null): FolderMemory[] => (
+  directory.shares.flatMap((share) => (!share.stopped && share.source?.held && !isDoubt(share.paused) && shareInVault(share, vaultId) ? [{ root: share.rootPath, held: share.source.held }] : []))
 )
 
 /** A shared folder after something in it was renamed, moved or deleted in the app. */

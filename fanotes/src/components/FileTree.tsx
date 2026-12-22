@@ -110,6 +110,8 @@ export type FileTreeProps = {
   onRename: (relativePath: string, nextName: string) => MaybePromise<string | void>
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
   onMove: (relativePath: string, destFolder: string) => MaybePromise<string | void>
+  /** Several are moved in one go: returns the `onMove` for these. */
+  onMoveMany?: (relativePaths: string[]) => (relativePath: string, destFolder: string) => MaybePromise<string | void>
   onTrash: (relativePath: string) => MaybePromise
   /** Trashes several entries as one batch (one Undo); falls back to `onTrash` per entry. */
   onTrashMany?: (relativePaths: string[]) => MaybePromise
@@ -495,6 +497,7 @@ export const FileTree = memo(function FileTree({
   onToolbarForFolder,
   onRename,
   onMove,
+  onMoveMany,
   onTrash,
   onTrashMany,
   onDropFiles,
@@ -987,20 +990,22 @@ export const FileTree = memo(function FileTree({
     if (!source || dest === null) return
     if (items) {
       clearSelection()
-      for (const item of items) if (canMoveTo(item.path, item.kind, dest)) await performMove(item, dest)
+      const moving = items.filter((item) => canMoveTo(item.path, item.kind, dest))
+      const move = onMoveMany?.(moving.map((item) => item.path))
+      for (const item of moving) await performMove(item, dest, move)
       return
     }
     await performMove(source, dest)
   }
 
   /** Moves the entry and keeps the folders that were open (they get new paths). */
-  const performMove = async (source: { path: string; kind: VaultEntry['kind'] }, dest: string) => {
+  const performMove = async (source: { path: string; kind: VaultEntry['kind'] }, dest: string, move = onMove) => {
     if (moveBusy) return
     setMoveBusy(true)
     try {
       if (dest) toggleFolder(dest, true)
       const openBefore = [...expandedRef.current].filter((open) => open === source.path || open.startsWith(`${source.path}/`))
-      const nextPath = await onMove(source.path, dest)
+      const nextPath = await move(source.path, dest)
       if (typeof nextPath === 'string' && nextPath && nextPath !== source.path && openBefore.length) {
         setExpanded((current) => {
           const next = new Set(current)

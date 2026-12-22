@@ -895,6 +895,8 @@ export type ShareSourceAnswer = {
   pasts?: string[]
   /** What a folder holds, to be remembered; absent when not all of it could be looked at. */
   held?: string
+  /** Asked about certain files of a folder that the app is about to change: what they are now (`lookAtFiles`). */
+  there?: string
   /** When most of the remembered notes are gone: the archives in it that certainly are remembered ones. */
   own?: { path: string; archive: string }[]
   /** The archives in it that the app wrote back after their file was gone, and conflict copies: they prove nothing about the folder. */
@@ -970,7 +972,7 @@ export type FaNotesApi = {
   entryMissing: (relativePath: string) => Promise<boolean>
   readFile: (relativePath: string) => Promise<string>
   /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
-  shareSource?: (relativePath: string, archivePath?: string, held?: string) => Promise<ShareSourceAnswer>
+  shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[]) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
   loadSpellingResources: () => Promise<SpellingResources>
@@ -1074,12 +1076,13 @@ export type FaNotesApi = {
   getFolderLocations: (relativePath: string) => Promise<{ paths: string[] }>
   pickFolderLocation: () => Promise<string | null>
   setFolderLocations: (relativePath: string, paths: string[], moveContents?: boolean) => Promise<{ paths: string[]; moved: number; conflicts: string[] }>
-  renameEntry: (relativePath: string, nextName: string) => Promise<string>
+  /** `vaultId`: the vault the entry is in; refused when another one is open by then (desktop). The same for a move and the trash. */
+  renameEntry: (relativePath: string, nextName: string, vaultId?: string) => Promise<string>
   /** Copies a folder with everything in it (notes, sidecars, images) next to it as "<name> Kopie"; desktop only. */
   duplicateFolder?: (relativePath: string) => Promise<{ relativePath: string }>
-  moveEntry: (relativePath: string, destFolder?: string | null) => Promise<string>
+  moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string) => Promise<string>
   /** Resolves to an undo token (desktop) when the entry can be restored shortly afterwards. */
-  trashEntry: (relativePath: string) => Promise<string | null | void>
+  trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */

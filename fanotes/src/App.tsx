@@ -334,11 +334,12 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { applyShareSources, assignShareVault, chooseShareSource, combineLoadedShares, linkedFoldersAround, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, INCOMPLETE_NOTES_MESSAGE, loadNewShare, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { applyShareSources, assignShareVault, chooseShareSource, combineLoadedShares, linkedFolders, liveShareLoader, loseShareSources, moveShareSources, registerShareFiles, restoreShareSources, settleShareSources, type ShareSourceChange, collectShareNotes, createFetchSharePort, currentShareVaultId, INCOMPLETE_NOTES_MESSAGE, loadNewShare, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { startShareLooks } from './lib/sync/shareLooks'
-import { filesInFolder, lookIntoFolders, type FoldersThere } from './lib/sync/shareSource'
+import { filesInFolder, type FoldersThere } from './lib/sync/shareSource'
+import { beginEntryChange, type EntryChange } from './lib/entryChange'
 import { applyShareMoves, forgetShareMoves, queueShareMove, unqueueShareMove } from './lib/sync/shareMoves'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
@@ -6032,9 +6033,11 @@ export default function App({ startupBootstrap }: AppProps) {
     await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
   }, [refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
 
+  const beginChangeRef = useRef<() => EntryChange>(() => { throw new Error('not rendered yet') })
   const renameEntry = useCallback(async (path: string, nextName: string) => {
     if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Tresor. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
-    const session = vaultSessionGenerationRef.current
+    const change = beginChangeRef.current()
+    const { session } = change
     const active = activePathRef.current
     const split = splitPathRef.current
     if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.settleHeldTyping()
@@ -6049,12 +6052,12 @@ export default function App({ startupBootstrap }: AppProps) {
     // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
     const syncPath = syncPathOfEntry(treeRef.current, path)
     const inside = filesInFolder(treeRef.current, path)
-    const shareVaultId = await vaultIdForShares()
-    const there = await lookAroundForShares(path, shareVaultId)
-    const nextPath = await window.fanotes.renameEntry(path, nextName)
+    const ready = await change.before(syncPath, inside)
+    if (!ready) return
+    const nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
     if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
     if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-    if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, shareVaultId, inside, there)
+    if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
     if (session !== vaultSessionGenerationRef.current) return
     await followRenamedPath(path, nextPath)
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
@@ -6159,8 +6162,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const { treeShown } = externalTabs
   useEffect(() => treeShown(tree), [tree, treeShown])
 
-  const moveEntry = useCallback(async (path: string, destFolder = ''): Promise<string | undefined> => {
-    const session = vaultSessionGenerationRef.current
+  /** `change`: one of several that are moved in one go. */
+  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current()): Promise<string | undefined> => {
+    const { session } = change
     const active = activePathRef.current
     const split = splitPathRef.current
     if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.settleHeldTyping()
@@ -6175,12 +6179,12 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const syncPath = syncPathOfEntry(treeRef.current, path)
       const inside = filesInFolder(treeRef.current, path)
-      const shareVaultId = await vaultIdForShares()
-      const there = await lookAroundForShares(path, shareVaultId)
-      const nextPath = await window.fanotes.moveEntry(path, destFolder)
+      const ready = await change.before(syncPath, inside)
+      if (!ready) return
+      const nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId)
       if (nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, shareVaultId, inside, there)
+      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
       remapNotePaperPaths(path, nextPath)
@@ -6228,10 +6232,17 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
 
+  /** Several are moved in one go: none of them after another vault was opened. */
+  const moveEntries = useCallback((paths: string[]) => {
+    const change = beginChangeRef.current()
+    change.ahead(paths.map((path) => ({ file: syncPathOfEntry(treeRef.current, path), inside: filesInFolder(treeRef.current, path) })))
+    return async (path: string, folder: string) => (change.here() ? moveEntry(path, folder, change) : undefined)
+  }, [moveEntry])
   const moveEntriesTo = useCallback(async (paths: string[], folder: string) => {
     setMoveToPaths(null)
-    for (const path of paths) await moveEntry(path, folder)
-  }, [moveEntry])
+    const move = moveEntries(paths)
+    for (const path of paths) await move(path, folder)
+  }, [moveEntries])
 
   /** The newest trash with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
   const trashUndoRef = useRef<{ id: number; run: () => void } | null>(null)
@@ -6293,8 +6304,10 @@ export default function App({ startupBootstrap }: AppProps) {
     arm(undoable)
   }, [refreshTree, toast, updatePinnedNotes])
 
-  const trashEntry = useCallback(async (path: string, batch?: TrashedItem[]) => {
-    const session = vaultSessionGenerationRef.current
+  /** `batch`: one of several that are deleted in one go. */
+  const trashEntry = useCallback(async (path: string, batch?: { items: TrashedItem[]; change: EntryChange }) => {
+    const change = batch?.change ?? beginChangeRef.current()
+    const { session } = change
     const pins = pinnedNotesRef.current.filter((pin) => pin === path || pin.startsWith(`${path}/`))
     vaultStructureRevisionRef.current += 1
     let mutationMarked = false
@@ -6325,12 +6338,15 @@ export default function App({ startupBootstrap }: AppProps) {
       treeSyncRef.current!.patch(without)
       trashedPathsRef.current.add(path)
       const shareBindings = await publicShareLive.unbindUnder(path, syncPath).catch(() => [])
-      const shareVaultId = await vaultIdForShares()
-      const there = await lookAroundForShares(path, shareVaultId)
-      dropShares = () => dropShareSources(path, syncPath, shareVaultId, inside, there)
+      const ready = await change.before(syncPath, inside)
+      if (!ready) {
+        trashedPathsRef.current.delete(path)
+        return
+      }
+      dropShares = () => dropShareSources(path, syncPath, ready.vaultId, inside, ready.there)
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
       try {
-        undoToken = await window.fanotes.trashEntry(path)
+        undoToken = await window.fanotes.trashEntry(path, ready.vaultId)
       } catch (error) {
         if (session === vaultSessionGenerationRef.current && treeRef.current === without) treeSyncRef.current!.patch(shown)
         if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
@@ -6371,7 +6387,7 @@ export default function App({ startupBootstrap }: AppProps) {
         window.setTimeout(() => { void refreshTree().catch(() => undefined) }, 1500)
       }
       const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, shareBindings, shareSources, session }
-      if (batch) batch.push(item)
+      if (batch) batch.items.push(item)
       else showTrashUndo([item])
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
@@ -6386,7 +6402,8 @@ export default function App({ startupBootstrap }: AppProps) {
           // A folder on a drive that is gone is simply missing from the listing. Only the main process can tell a file that is
           // certainly gone from one that is out of reach; in doubt nothing is deleted on the server and the error stands (the row
           // follows the listing: it is back with the drive).
-          if (!(await certainlyGone(path, window.fanotes.entryMissing, () => session === vaultSessionGenerationRef.current))) return
+          // (Asked about the vault it was in: the desktop may have another one open already.)
+          if (!(await certainlyGone(path, window.fanotes.entryMissing, change.here)) || !(await change.sameVault())) return
           syncEngine.markDeleted(syncPath)
           // As after a trash that worked: a new note of this name is not the shared one.
           dropShares?.()
@@ -6404,10 +6421,11 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Several entries from a multi-selection: one batch toast with one Undo for all of them. */
   const trashEntries = useCallback(async (paths: string[]) => {
-    const session = vaultSessionGenerationRef.current
+    const change = beginChangeRef.current()
     const items: TrashedItem[] = []
-    for (const path of paths) await trashEntry(path, items)
-    if (items.length && session === vaultSessionGenerationRef.current) showTrashUndo(items)
+    change.ahead(paths.map((path) => ({ file: syncPathOfEntry(treeRef.current, path), inside: filesInFolder(treeRef.current, path) })))
+    for (const path of paths) if (change.here()) await trashEntry(path, { items, change })
+    if (items.length && change.here()) showTrashUndo(items)
   }, [showTrashUndo, trashEntry])
 
   const syncPublishedHomework = useCallback(async (current: AppSettings, document?: HomeworkDocument) => {
@@ -6558,11 +6576,13 @@ export default function App({ startupBootstrap }: AppProps) {
   noteShareSourcesRef.current = (changes) => changeShares((directory) => applyShareSources(directory, changes))
   /** The open vault for the share list; undefined where notes are not looked up (the web app) or it is not known. */
   const vaultIdForShares = useCallback(async () => (window.fanotes.shareSource ? currentShareVaultId().then((id) => id ?? undefined, () => undefined) : undefined), [])
-  /** What lies in the shared folders around a note or folder, right before it is renamed or deleted. */
-  const lookAroundForShares = useCallback((path: string, vaultId: string | undefined) => (
-    lookIntoFolders(vaultId ? [...userShares.foldersAround(path), ...linkedFoldersAround(parseShareDirectory(settingsRef.current.shareRecent), path, vaultId)] : [], vaultId)
-  ), [])
-  /** A note or folder was renamed or moved in the app (`file`: the entry on disk before that, `inside`: the files in the folder, `there`: see above). */
+  /** A rename, a move or a deletion begins (entryChange.ts). */
+  beginChangeRef.current = () => beginEntryChange({
+    session: () => vaultSessionGenerationRef.current,
+    vaultId: vaultIdForShares,
+    folders: (vaultId) => [...userShares.sharedFolders(), ...linkedFolders(parseShareDirectory(settingsRef.current.shareRecent), vaultId)],
+  })
+  /** A note or folder was renamed or moved in the app (`file`: the entry on disk before that, `inside`: the files in the folder, `there`: see entryChange.ts). */
   const followSharesToPath = useCallback((from: string, file: string, to: string, vaultId: string | undefined, inside: readonly string[], there: FoldersThere) => {
     void publicShareLive.renamed(from, to, file)
     userShares.loseSources({ path: from, file, to, inside, there })
@@ -10346,6 +10366,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onEditFolderPath={openFolderPath}
                 onRename={renameEntry}
                 onMove={moveEntry}
+                onMoveMany={moveEntries}
                 onTrash={trashEntry}
                 onTrashMany={trashEntries}
                 multiSelect={isDesktopShell}

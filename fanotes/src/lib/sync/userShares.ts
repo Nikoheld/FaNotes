@@ -22,7 +22,7 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
 import { isTelling, otherNotes, recognisesNote, sameText, TELLING_BYTES, type OtherNotes, type ProofFile } from './shareProof'
 import { hasOwnText, notePrint } from './share'
-import { chosenShareSource, isDoubt, isInFolder, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
 import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
@@ -1266,9 +1266,13 @@ export class UserShareManager {
     return ids
   }
 
-  /** The own shared folders that `path` lies in: looked into before the app changes something there (`lookIntoFolders`). */
-  foldersAround(path: string): string[] {
-    return [...this.opened.values()].flatMap(({ view }) => (view.role === 'owner' && view.kind === 'folder' && view.vault === 'here' && view.sourcePath && isInFolder(view.sourcePath, path) ? [view.sourcePath] : []))
+  /** The own shared folders that follow what the app changes in them: looked into right before that (`lookIntoFolders`). */
+  sharedFolders(): FolderMemory[] {
+    return [...this.opened.values()].flatMap((entry) => {
+      const { id, role, vault, sourcePath } = entry.view
+      const held = this.sourceOf(entry)?.held
+      return role === 'owner' && vault === 'here' && sourcePath && held && !isDoubt(this.standing.get(id)) ? [{ root: sourcePath, held }] : []
+    })
   }
 
   /**

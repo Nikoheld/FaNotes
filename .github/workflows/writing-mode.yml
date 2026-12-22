@@ -23,6 +23,7 @@ on:
       - 'fanotes/scripts/check-share-sync-safety.mjs'
       - 'fanotes/scripts/check-share-wrong-note.mjs'
       - 'fanotes/electron/share-source.cjs'
+      - 'fanotes/src/lib/entryChange.ts'
       - 'fanotes/electron/share-list.cjs'
       - 'fanotes/electron/fanote-sessions.cjs'
       - 'fanotes/electron/fanote-store.cjs'

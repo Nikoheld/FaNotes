@@ -235,9 +235,14 @@ read its contents through the format core.
       The other notes decide, or that nothing new is in the folder. Once remembered, after a yes or with a renewed memory, such an archive counts like any other.
     - Another folder can have the path since the last look. Right before the app renames or deletes something in a shared folder it asks what lies there
       (`lookIntoFolders`), and only an entry that is there exactly as remembered moves or goes (`movedInFolder`). Without an answer within 2 seconds the
-      memory stays: at worst the share waits or asks. A loose file has only its path to compare.
+      memory stays: at worst the share waits or asks. A loose file has only its path to compare. Only the files that change are asked about. Several in one
+      go read theirs at once (`ahead` in `src/lib/entryChange.ts`), share the 2 seconds, and each then only asks whether its files are still the same.
+      With a rename inside the folder an entry also moves when the archive there is the remembered note written back by the app (its `created` alone
+      fits): it only gets the new place and still proves nothing. A deletion, or a move out of the folder, never takes such an entry along.
     - What is renamed or deleted in the app in a folder of that name does not change what a link or a share with a person remembers while it stands
       still because the folder is not certain or not there (`isDoubt`), or while the share rests because it may belong to another vault.
+    - Live editing asks the same gate: before a room is looked up, again before the room gets the text, before an upload that was refused is written
+      again, and for every other share of the note before its friend gets into the room (`joinLive`, `rebaseLive`, `unifyRoom` in `userShares.ts`).
     - A share with a person first belongs to a vault (`vaultOf` in `userShares.ts`), then to a note: only in its own vault is it looked at here. "Hier
       weiterführen" there is a yes to what lies at the path; that is remembered, once more after the first pull (`goesOn`).
     - While the app still has the note from before a replacement open, it would read that one: a folder that has to be proven waits (`stale`).

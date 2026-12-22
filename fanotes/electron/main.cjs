@@ -6152,13 +6152,13 @@ function registerIpcHandlers() {
 
   // An upload that happens by itself asks first which file stands for a shared path (share-source.cjs): facts only, the
   // window decides (shareSource.ts). The answer names the vault it is about.
-  handle(IPC.shareSource, async (_event, relativePath, archivePath, held) => {
+  handle(IPC.shareSource, async (_event, relativePath, archivePath, held, files) => {
     await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
     const logical = normalizeRelativePath(relativePath).split(path.sep).join('/')
     const archive = typeof archivePath === 'string' && archivePath ? normalizeRelativePath(archivePath).split(path.sep).join('/') : ''
     const answer = await lookUpShareSource({
-      logical, archive, held: typeof held === 'string' && held.length <= 4096 ? held : '', root, vaultId: vaultIdOf(root),
+      logical, archive, held: typeof held === 'string' && held.length <= 4096 ? held : '', ...(Array.isArray(files) ? { files } : {}), root, vaultId: vaultIdOf(root),
       locate: (candidate, expected) => resolveVaultPathPhysical(candidate, { expected }),
       openIdentity: (target) => fanoteVault().openIdentity(root, target),
       folders: Object.values(folderLocationMap(root)).flat(),
@@ -6603,10 +6603,16 @@ function registerIpcHandlers() {
     return { paths: validated, moved, conflicts }
   })
 
-  handle(IPC.renameEntry, async (_event, relativePath, nextName) => {
+  /** The window changes an entry of the vault it had open (`vaultId`): another one, perhaps a copy with the same names, stays as it is. */
+  const assertSameVault = (root, vaultId) => {
+    if (typeof vaultId === 'string' && vaultId && vaultIdOf(root) !== vaultId) throw new Error('Der Tresor wurde gewechselt.')
+  }
+
+  handle(IPC.renameEntry, async (_event, relativePath, nextName, vaultId) => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
+    assertSameVault(initial.root, vaultId)
     const mutationBarrier = beginFileMutationBarrier(initial.target, { recursive: true })
 
     try {
@@ -6786,10 +6792,11 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.moveEntry, async (_event, relativePath, destFolder) => {
+  handle(IPC.moveEntry, async (_event, relativePath, destFolder, vaultId) => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
+    assertSameVault(initial.root, vaultId)
     const mutationBarrier = beginFileMutationBarrier(initial.target, { recursive: true })
 
     try {
@@ -6897,10 +6904,11 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.trashEntry, async (_event, relativePath) => {
+  handle(IPC.trashEntry, async (_event, relativePath, vaultId) => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
+    assertSameVault(initial.root, vaultId)
     const mutationBarrier = beginFileMutationBarrier(initial.target, { recursive: true })
     let undoToken = null
 

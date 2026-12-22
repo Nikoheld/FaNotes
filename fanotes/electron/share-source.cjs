@@ -81,6 +81,13 @@ const listFolder = async (target, logical, locate) => {
   return { places, others, all, whole }
 }
 
+/** How many files of a shared folder are read at once: a network drive answers each only after a while, and a few at a time do not flood it. */
+const READS_AT_ONCE = 8
+const inParallel = async (items, work) => {
+  const left = [...items]
+  await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, left.length) }, async () => { while (left.length) await work(left.shift()) }))
+}
+
 /** The values that are in the list more than once. */
 const repeated = (values) => {
   const seen = new Set()
@@ -107,14 +114,22 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
   const { places, others, all, whole } = await listFolder(target, logical, locate)
   const remembered = new Map(known.map((entry) => entry.split('.')))
   const archives = new Map()
+  const readArchive = async (relative) => {
+    const found = await locate(`${logical}/${relative}`, 'file').catch(() => null)
+    const summary = found ? await store.peekFanote(found.target) : { error: 'unreadable' }
+    const created = summary.error ? null : summary.created
+    const back = created ? summary.writtenBack : undefined
+    return { created, back, target: found?.target, summary, made: created ? hashText(created) : '', note: created ? hashText(back ? `${created}\n${back}` : created) : '' }
+  }
+  /** Several at once; they are noted in the order asked for, so that two looks at the same folder say the same. */
+  const lookAll = async (relatives) => {
+    const fresh = [...new Set(relatives)].filter((relative) => layout.isFanotePath(relative) && !archives.has(relative))
+    const read = new Map()
+    await inParallel(fresh, async (relative) => { read.set(relative, await readArchive(relative)) })
+    for (const relative of fresh) archives.set(relative, read.get(relative))
+  }
   const lookAt = async (relative) => {
-    if (!archives.has(relative)) {
-      const found = await locate(`${logical}/${relative}`, 'file').catch(() => null)
-      const summary = found ? await store.peekFanote(found.target) : { error: 'unreadable' }
-      const created = summary.error ? null : summary.created
-      const back = created ? summary.writtenBack : undefined
-      archives.set(relative, { created, back, target: found?.target, summary, made: created ? hashText(created) : '', note: created ? hashText(back ? `${created}\n${back}` : created) : '' })
-    }
+    if (!archives.has(relative)) archives.set(relative, await readArchive(relative))
     return archives.get(relative)
   }
   const entryOf = async (place, relative) => {
@@ -126,7 +141,9 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
   const pictures = new Map([...others].filter(([, relative]) => all.has(nameOf(relative))))
   const chosen = places.size ? places : pictures
   const held = []
-  for (const place of [...chosen.keys()].sort().slice(0, HELD_NOTES)) held.push(await entryOf(place, chosen.get(place)))
+  const first = [...chosen.keys()].sort().slice(0, HELD_NOTES)
+  await lookAll([...first.map((place) => chosen.get(place)), ...[...remembered.keys()].flatMap((place) => places.get(place) ?? [])])
+  for (const place of first) held.push(await entryOf(place, chosen.get(place)))
   const kept = { archives: 0, files: 0, unreadable: 0, unsure: 0 }
   let own = []
   let stale = false
@@ -153,8 +170,7 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       }
     }
     if ((missing.length || kept.unsure) && (kept.archives + kept.files) * 2 <= known.length) {
-      const files = [...places.values()].filter((relative) => layout.isFanotePath(relative))
-      for (let index = 0; index < files.length; index += 16) await Promise.all(files.slice(index, index + 16).map(lookAt))
+      await lookAll(places.values())
       stale = [...archives.values()].some(({ created, target: file }) => { const open = created && openIdentity?.(file); return Boolean(open) && open !== created })
       const items = await journal().then((data) => (Array.isArray(data?.items) ? data.items : []).filter((item) => typeof item?.mainPath === 'string' && typeof item.target === 'string' && item.created && !item.companion))
       // Which `created` says for certain which note it is.
@@ -202,6 +218,47 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
   return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}), ...(back.length ? { back } : {}), ...(stale ? { stale } : {}) }
 }
 
+// ── Right before the app itself renames or deletes something in a shared folder ───────────────────────────────────────
+// Only the files that change are looked at, and of one that was read already only whether it is still the very same: of thirty notes
+// that are deleted in one go each costs one call of the file system, however large the folder is.
+const lastLooks = new Map()
+const LAST_LOOKS = 500
+const versionOf = async (target) => {
+  const { dev, ino, mtimeNs, ctimeNs, size } = await fsp.lstat(target, { bigint: true })
+  return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`
+}
+/**
+ * What these files of the folder are right now, as entries of `held`; what is not there or cannot be read is left out. An archive the app
+ * wrote back also with its `created` alone, as `<place>~<note>`: the note the share may remember from before that.
+ */
+const lookAtFiles = async ({ logical, files, locate, root, folders }) => {
+  const there = []
+  await inParallel(new Set(files.filter((file) => typeof file === 'string' && file.startsWith(`${logical}/`)).slice(0, HELD_NOTES)), async (file) => {
+    const key = [root, ...folders, file].join('\n')
+    const last = lastLooks.get(key)
+    if (last && await versionOf(last.target).catch(() => '') === last.version) { there.push(...last.entries); return }
+    lastLooks.delete(key)
+    try {
+      const { target } = await locate(file, /\.story$/iu.test(file) ? 'directory' : 'file')
+      const version = await versionOf(target)
+      const place = placeOf(file.slice(logical.length + 1))
+      const entries = [place]
+      if (layout.isFanotePath(file)) {
+        const { error, created, writtenBack } = await store.peekFanote(target)
+        if (error || !created) return
+        entries[0] = `${place}.${hashText(writtenBack ? `${created}\n${writtenBack}` : created)}`
+        if (writtenBack) entries.push(`${place}~${hashText(created)}`)
+      }
+      // Replaced while it was read: nothing is known.
+      if (await versionOf(target) !== version) return
+      lastLooks.set(key, { target, version, entries })
+      if (lastLooks.size > LAST_LOOKS) lastLooks.delete(lastLooks.keys().next().value)
+      there.push(...entries)
+    } catch { /* not there, or out of reach */ }
+  })
+  return there.join(' ')
+}
+
 // ── A loose file while the list of old names changes ─────────────────────────────────────────────────────────────────
 // `past` says that a file of this name became an archive somewhere, so the file here may be a new note. It is not when it was here
 // before the list said so: this process remembers the file it saw, through the app's own saves.
@@ -236,7 +293,7 @@ const savingSeenFile = async (root, logical, write) => {
  * `locate(relativePath, 'file' | 'directory')` finds a vault path on disk (`{ target }`) and throws ENOENT when it is not
  * there. `archive`: the archive the share remembers; then only that one is looked at. `openIdentity(target)`: `created` of the note
  * the app has open for that archive (FanoteVault.openIdentity), as it reads the note from there. `held`: what the share remembers
- * of its folder.
+ * of its folder. `files`: files of the folder `logical` that the app is about to change; then only `there` is answered (lookAtFiles).
  *
  * Returns `{ vaultId, source, ... }`:
  *   'file' | 'folder'  exactly this path;
@@ -255,8 +312,9 @@ const savingSeenFile = async (root, logical, write) => {
  * archive, a loose file has the share's path beside the remembered archive, or an archive's handwriting would be read for a
  * loose note: a read would mix two notes, or take the wrong one.
  */
-const lookUpShareSource = async ({ logical, archive: remembered, held = '', root, folders = [], vaultId, locate, openIdentity }) => {
+const lookUpShareSource = async ({ logical, archive: remembered, held = '', files, root, folders = [], vaultId, locate, openIdentity }) => {
   const answer = (value) => ({ vaultId, ...value })
+  if (files) return answer({ source: 'folder', readPath: logical, there: await lookAtFiles({ logical, files, locate, root, folders }) })
   const present = async (relativePath) => {
     try {
       await locate(relativePath, 'file')
