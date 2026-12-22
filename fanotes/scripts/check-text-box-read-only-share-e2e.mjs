@@ -23,6 +23,7 @@ fs.writeFileSync(path.join(owner.vault, 'Tafel.famd'), serializeFamd('# Tafel\n\
   ...emptyFamdPayload(at), paperStyle: 'lines', textFields: [{ id: 'tf-anna', page: 1, x: 0.2, y: 0.3, width: 0.4, fontSize: 16, text: TEXT, updatedAt: 1000, aspect: 1 }],
 }))
 const apps = []
+const pages = []
 const shoot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, name) }).catch(() => undefined) }
 const register = async (page, name) => {
   await page.keyboard.press('Control+,')
@@ -46,6 +47,7 @@ const start = async (profile, name) => {
   const { page } = await connect(app)
   await dismissNotices(page)
   await register(page, name)
+  pages.push(page)
   return page
 }
 const friendFiles = () => {
@@ -114,9 +116,11 @@ try {
     await pageO.keyboard.press('Control+,')
     await pageO.waitForSelector('.settings-nav', { timeout: 15_000 })
     await pageO.locator('.settings-nav nav button[aria-label="Konto & Sync"]').first().click()
-    await pageO.locator('button', { hasText: label }).first().click({ timeout: 30_000 })
+    await pageO.locator('.sync-page-list [data-sync-page="shares"]').click({ timeout: 15_000 })
+    await pageO.locator('#settings-sync-shares button', { hasText: label }).first().click({ timeout: 30_000 })
     await sleep(500)
-    await pageO.keyboard.press('Escape')
+    // The first Escape may only lead back from the page of the shares.
+    for (let tries = 0; tries < 4 && await pageO.locator('.settings-nav').count(); tries += 1) { await pageO.keyboard.press('Escape'); await sleep(400) }
   }
   await setRight('Bearbeiten erlauben')
   ok('with the right to edit the box follows', await until(async () => !(await pageF.locator('.note-text-layer.is-read-only').count()), 'editable', 120_000).then(() => true, () => false))
@@ -153,6 +157,10 @@ try {
   await pageO.keyboard.press('Control+Home')
   await pageO.keyboard.type('Neu: ')
   await pageO.keyboard.press('Escape')
+  await sleep(1500)
+  await shoot(pageO, 'owner-changed.png')
+  // Boxes travel with the file, and the file of a note open on both sides waits: both go to another note.
+  for (const page of [pageO, pageF]) await page.locator('.file-tree__row', { hasText: 'Erste Notiz' }).first().click()
   const vaultText = () => friendTexts().join('\n')
   ok('the owner\'s next change arrives', await until(async () => vaultText().includes('Neu: Kasten'), 'owner change', 120_000).then(() => true, () => false))
   await sleep(4000)
@@ -160,6 +168,9 @@ try {
   await shoot(pageF, 'reader-after-owner.png')
 } catch (error) {
   ok('the run', false, error?.stack ?? error)
+  // The end of a click's log names what was in the way.
+  console.log(String(error?.message ?? '').slice(-900))
+  for (const [index, page] of pages.entries()) await shoot(page, `failure-${index ? 'reader' : 'owner'}.png`)
 } finally {
   for (const app of apps) await stop(app).catch(() => undefined)
   await site.stop().catch(() => undefined)

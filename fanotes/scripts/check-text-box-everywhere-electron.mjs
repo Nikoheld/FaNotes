@@ -131,13 +131,33 @@ try {
     /** The number of the last paragraph that begins above the top of the box, as the sheet shows it. */
     const paragraphAbove = async (id) => {
       const field = page.locator(`.note-text-field:has([data-note-text-field="${id}"])`)
-      await field.evaluate((node) => node.scrollIntoView({ block: 'center' }))
-      await sleep(1200)
-      return field.evaluate((node) => {
+      // With the wheel, like a person: a scroll by script is undone while the note goes back to where it was read last.
+      const paper = await page.locator('.unified-paper').first().boundingBox()
+      await page.mouse.move(Math.max(paper.x, 300) + 20, 500)
+      for (let tries = 0; tries < 40; tries += 1) {
+        const off = await field.evaluate((node) => { const r = node.getBoundingClientRect(); return (r.top + r.bottom) / 2 - innerHeight / 2 })
+        const before = await field.evaluate((node) => node.getBoundingClientRect().top)
+        if (Math.abs(off) < 200) break
+        await page.mouse.wheel(0, Math.max(-600, Math.min(600, off)))
+        await sleep(300)
+        // The top of the note is reached.
+        if (tries > 3 && await field.evaluate((node) => node.getBoundingClientRect().top) === before) break
+      }
+      const read = () => field.evaluate((node) => {
         const top = node.getBoundingClientRect().top
         const above = [...document.querySelectorAll('.markdown-editor:not(.is-embedded) .cm-line')].filter((line) => /^Absatz \d+:/u.test(line.textContent) && line.getBoundingClientRect().top <= top)
         return Number(/\d+/u.exec(above.at(-1)?.textContent ?? '')?.[0] ?? 0)
       })
+      // The editor draws the lines around the box a moment after the scroll: the answer counts once it stays.
+      let last = -1
+      for (let tries = 0; tries < 30; tries += 1) {
+        await sleep(500)
+        const now = await read()
+        if (now > 0 && now === last) return now
+        last = now
+      }
+      await shot(`above-${id}.png`)
+      return last
     }
     const upper = await paragraphAbove('tf-oben')
     const lower = await paragraphAbove('tf-unten')
