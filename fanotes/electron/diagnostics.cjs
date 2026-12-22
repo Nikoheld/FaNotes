@@ -474,13 +474,24 @@ const createDiagnosticsService = (options) => {
   // Main-process event-loop delay (a blocked main process freezes the window too), without sleep: see main-lag.cjs.
   // Runs while the performance switch or the journal on this device (audit/host.cjs) wants it. Only with the switch does
   // anything reach the queue that is sent.
+  // The histogram wakes the process once per step, also while it is idle. A block is measured up to one step too long,
+  // never too short, so both steps find every freeze from 500 ms on. The journal alone gets the longer one; at 400 ms
+  // some would be missed.
+  const LAG_STEP_MS = { perf: 100, journal: 250 }
   let lag = null
   let journalWantsLag = false
   const lagMonitor = () => {
     const on = policy.perf || journalWantsLag
     if (on && !lag) {
       lag = createLagMonitor({
-        histogram: options.lagHistogram ?? (() => { const histogram = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 100 }); histogram.enable(); return histogram }),
+        histogram: () => {
+          const resolution = policy.perf ? LAG_STEP_MS.perf : LAG_STEP_MS.journal
+          if (options.lagHistogram) return options.lagHistogram(resolution)
+          const histogram = require('node:perf_hooks').monitorEventLoopDelay({ resolution })
+          histogram.enable()
+          return histogram
+        },
+        ...(policy.perf ? {} : { gapMs: LAG_STEP_MS.journal }),
         visible: options.isVisible,
         ...options.lagClocks,
         onLag: ({ ms, op }) => {
@@ -693,7 +704,8 @@ const createDiagnosticsService = (options) => {
       const before = policy
       const next = policyFromSettings(settings)
       // What was measured for the journal alone is not sent: the journal gets it now, the switch starts from nothing.
-      if (next.perf && !before.perf && lag) { lag.look(); lag.stop(); lag = null }
+      // Turned off, the journal goes on in its own step.
+      if (next.perf !== before.perf && lag) { lag.look(); lag.stop(); lag = null }
       policy = next
       if (!policy.any) { if (before.any || fs.existsSync(queuePath)) wipe(); lagMonitor(); return }
       if (!policy.crashes && queue) queue.crashes = {}

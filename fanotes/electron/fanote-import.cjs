@@ -560,14 +560,15 @@ const importDetails = async (directory, physical) => {
 }
 
 /** A whole PDF ends with its end mark. A copy under way has no end yet, or zeros where a copier reserved the space. */
-const pdfProblem = (bytes) => {
-  if (!bytes.length) return 'damaged'
-  const head = bytes.subarray(0, 1024)
+const pdfProblem = (bytes) => pdfProblemOf({ size: bytes.length, head: bytes.subarray(0, 1024), tail: bytes.subarray(-2048) })
+/** The same from the size, the first 1024 and the last 2048 bytes, for a file nobody wants to read whole. */
+const pdfProblemOf = ({ size, head, tail }) => {
+  if (!size) return 'damaged'
   if (!head.includes('%PDF-')) return head.some((value) => value !== 0) ? 'damaged' : 'incomplete'
   // A web-optimised PDF has an end mark near its start as well, but says how long it is.
   const length = head.includes('/Linearized') ? /\/L\s+(\d+)/u.exec(head.toString('latin1')) : null
-  if (length && Number(length[1]) > bytes.length) return 'incomplete'
-  return bytes.subarray(-2048).includes('%%EOF') ? null : 'incomplete'
+  if (length && Number(length[1]) > size) return 'incomplete'
+  return tail.includes('%%EOF') ? null : 'incomplete'
 }
 
 /** The same entry for the sync too: equal bytes, other line endings, or a .famd that differs only in its statistics. */
@@ -1690,6 +1691,8 @@ module.exports = {
   moveExclusive,
   newMigrationId,
   normalizePrefixes,
+  pdfProblem,
+  pdfProblemOf,
   pruneEmptyDirs,
   readJson,
   registerFanoteImportIpc,

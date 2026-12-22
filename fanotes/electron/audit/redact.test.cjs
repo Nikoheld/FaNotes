@@ -72,7 +72,7 @@ test('secrets held in memory are found in every spelling', () => {
   const secret = 'Gänse/füßchen "42" & mehr'
   let held = [secret, '', undefined, 'abc']
   const live = createRedactor({ secrets: () => held, pseudonyms })
-  const spellings = [secret, JSON.stringify(secret), encodeURIComponent(secret), hex(secret), hex(secret).toUpperCase(), secret.normalize('NFD')]
+  const spellings = [secret, JSON.stringify(secret), encodeURIComponent(secret), encodeURIComponent(encodeURIComponent(secret)), hex(secret), hex(secret).toUpperCase(), secret.normalize('NFD')]
   for (const before of ['', 'a', 'ab']) {
     const wrapped = Buffer.from(`${before}${secret}${before}`)
     spellings.push(wrapped.toString('base64'), wrapped.toString('base64url'))

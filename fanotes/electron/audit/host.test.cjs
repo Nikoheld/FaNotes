@@ -84,6 +84,20 @@ test('failures: code and place, not the message; a missing file is an answer, no
   assert.deepEqual(lines.slice(5).map((line) => `${line.a}.${line.e}`), ['import.files', 'app.quit'], 'what waits for a person is not slow')
 })
 
+test('a text of the window is cleaned before it is cut: no part of a secret on the edge', (context) => {
+  const secret = 'geheimWort7788xyzABCD'
+  const { host, read } = setup(context, { openAiApiKey: secret })
+  host.open()
+  // Around every length at which something is cut: 300 in the journal, 400 before.
+  for (const edge of [290, 300, 390, 400]) for (let before = edge - 8; before < edge + 4; before += 3) {
+    const text = `${'wort '.repeat(100).slice(0, before - 1)} ${secret} Ende`
+    host.fromWindow({ k: 'error', shown: true, class: 'Error', hash: '0123456789ab', msg: text })
+    host.fromWindow({ k: 'sync', level: 'warn', msg: text, values: { c1: text } })
+  }
+  host.fromWindow({ k: 'sync', level: 'warn', msg: 'x'.repeat(5_000_000) })
+  assert.equal(JSON.stringify(read().lines).includes(secret.slice(0, 4)), false)
+})
+
 test('what the window sends is checked field by field', (context) => {
   const { host, read, note } = setup(context)
   host.open()
@@ -232,6 +246,59 @@ test('freezes are measured for the journal without anything to send', (context) 
   assert.ok(!fs.readdirSync(dir).some((name) => fs.readFileSync(path.join(dir, name), 'utf8').includes('"under-1s":1')), 'nor with only the performance switch off')
   service.watchFreezes(false)
   assert.equal(running, 0)
+})
+
+test('the freeze monitor wakes less often for the journal alone, and changes its step with the switch', (context) => {
+  const { createDiagnosticsService } = require('../diagnostics.cjs')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-lag-'))
+  context.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const clock = { mono: 0, wall: 1e12 }
+  const steps = []
+  const seen = []
+  let running = 0
+  let delay = 0
+  const off = { diagnosticsEnabled: false, diagnosticsPerf: false, diagnosticsSettingsVersion: 1 }
+  const on = { ...off, diagnosticsEnabled: true, diagnosticsPerf: true }
+  const service = createDiagnosticsService({
+    dir, testRun: true, appRoots: [], appInfo: () => ({}), getSettings: () => off, isVisible: () => true, isOnline: () => false, isIdle: () => false,
+    lagClocks: { mono: () => clock.mono, wall: () => clock.wall }, onFreeze: (ms) => seen.push(ms),
+    lagHistogram: (step) => { steps.push(step); running += 1; delay = 0; return { get max() { return delay * 1e6 }, count: 0, percentile: () => 0, reset() { delay = 0 }, disable() { running -= 1 } } },
+  })
+  service.applySettings(off)
+  service.watchFreezes(true)
+  service.applySettings(on)
+  service.applySettings(on)
+  // A freeze nobody had looked at yet when the switch went off is still the journal's.
+  clock.mono += 1000; clock.wall += 1000; delay = 800
+  service.applySettings(off)
+  assert.deepEqual([steps, running, seen], [[250, 100, 250], 1, [800]])
+  service.watchFreezes(false)
+  service.applySettings(on)
+  assert.deepEqual([steps, running], [[250, 100, 250, 100], 1])
+  service.applySettings(off)
+  assert.equal(running, 0)
+  assert.ok(!fs.readdirSync(dir).some((name) => fs.readFileSync(path.join(dir, name), 'utf8').includes('"under-1s":1')))
+})
+
+test('the longer step finds every freeze from 500 ms on, also one right after another', async (context) => {
+  // The real histogram, with blocks at different places between two of its steps.
+  const { createLagMonitor } = require('../main-lag.cjs')
+  const seen = []
+  const monitor = createLagMonitor({ histogram: () => { const histogram = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 250 }); histogram.enable(); return histogram }, gapMs: 250, onLag: ({ ms }) => seen.push(ms) })
+  context.after(() => monitor.stop())
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  monitor.start()
+  // 0 and 90: within the first step after the freeze before was written down, which the histogram leaves out.
+  for (const wait of [0, 90, 400, 560]) {
+    await pause(wait)
+    const before = seen.length
+    const until = performance.now() + 510
+    while (performance.now() < until) { /* blocked */ }
+    await pause(20)
+    monitor.look()
+    assert.equal(seen.length, before + 1, `a block after ${wait} ms`)
+    assert.ok(seen.at(-1) >= 509, `${seen.at(-1)} ms`)
+  }
 })
 
 test('with the performance switch turned on, only what came after it is sent', (context) => {

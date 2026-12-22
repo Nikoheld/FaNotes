@@ -36,12 +36,13 @@ const normalizeNotePath = (value) => String(value ?? '').replace(/\\/gu, '/').re
 
 /**
  * The profile's key, or null when there is none and `create` is not set. A file that is there but damaged is replaced
- * only with `create`: old pseudonyms cannot be resolved without their key anyway.
+ * only with `create`: old pseudonyms cannot be resolved without their key anyway. `read`: how a reader that must leave no
+ * trace opens it (readonly.cjs).
  */
-function loadKey(userData, { create = false } = {}) {
+function loadKey(userData, { create = false, read = (file) => fs.readFileSync(file, 'utf8') } = {}) {
   const file = keyFile(userData)
   try {
-    const saved = fs.readFileSync(file, 'utf8').trim()
+    const saved = read(file).trim()
     if (KEY_HEX.test(saved)) return Buffer.from(saved, 'hex')
   } catch (error) {
     // Locked or not allowed is not "missing": a new key would make every older line unreadable.
