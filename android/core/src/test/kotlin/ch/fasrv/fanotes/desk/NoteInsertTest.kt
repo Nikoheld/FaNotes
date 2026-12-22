@@ -212,6 +212,9 @@ class NoteInsertTest {
             insertNote(note("A"), note("B", sheet), ::height)
         }
         assertEquals("pictures-wide", problem { insertNote(flow, note("", wide), ::height) })
+        // Nor on a narrower one than normal: the placed picture's place is counted in pages of 900 px.
+        val narrow = page(stroke(100.0, 1273.0, width = 600.0)).copy(sourceWidth = 600.0)
+        assertEquals("pictures-wide", problem { insertNote(note("A", narrow), note("Bild\n<!-- fanotes-worksheet:p -->", narrow, sheets = listOf(picture("p", 0.2))), ::height) })
         // The usual case: both sheets stay as wide as they are.
         insertNote(placed, note("B"), ::height)
         insertNote(note("A"), placed, ::height)

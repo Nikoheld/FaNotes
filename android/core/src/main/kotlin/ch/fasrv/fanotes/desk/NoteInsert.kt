@@ -403,7 +403,7 @@ fun insertNote(target: InsertNote, source: InsertNote, textHeight: (String) -> D
     // placed one of the inserted note also gets its place in pages of 900 px (as the desktop measures), which is the same
     // only while the sheet is that wide.
     val pictureWouldMove = (target.worksheets.isNotEmpty() && to.width != from.width) ||
-        (sheets.isNotEmpty() && to.width != sourceSheet.width) || (to.width > PAGE_START_WIDTH && sheets.any { !it.flow })
+        (sheets.isNotEmpty() && to.width != sourceSheet.width) || (to.width != PAGE_START_WIDTH && sheets.any { !it.flow })
     if (pictureWouldMove) throw NoteInsertProblem("pictures-wide")
 
     val worksheetIds = sheets.associate { it.id to UUID.randomUUID().toString() }
