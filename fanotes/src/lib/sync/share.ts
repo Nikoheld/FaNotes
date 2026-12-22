@@ -11,7 +11,7 @@ import { noteInkMarkerId } from '../noteInkLink'
 import { inkJsonForRewrite } from '../packedInk'
 import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
-import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isDoubt, isInFolder, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -1339,8 +1339,13 @@ const shareIsAt = (share: ShareLinkRecord, vaultId: string | null, path: string,
   !share.stopped && share.mode !== 'copy' && shareInVault(share, vaultId) && isSourceAt(share.rootPath, share.source, path, file)
 )
 
+/** The folders with a live link that `path` lies in: looked into before the app changes something there (`lookIntoFolders`). */
+export const linkedFoldersAround = (directory: ShareDirectory, path: string, vaultId: string | null): string[] => (
+  directory.shares.filter((share) => !share.stopped && share.source?.held && shareInVault(share, vaultId) && isInFolder(share.rootPath, path)).map((share) => share.rootPath)
+)
+
 /** A shared folder after something in it was renamed, moved or deleted in the app. */
-const followInFolder = (share: ShareLinkRecord, change: { from: string; file: string; to?: string; vaultId: string | null; inside?: readonly string[] }): ShareLinkRecord => {
+const followInFolder = (share: ShareLinkRecord, change: { from: string; file: string; to?: string; vaultId: string | null; inside?: readonly string[]; there?: FoldersThere }): ShareLinkRecord => {
   if (share.stopped || !share.source?.held || !shareInVault(share, change.vaultId)) return share
   // Not certain to be the shared folder: what is renamed or deleted in it now need not be what is remembered.
   if (isDoubt(share.paused)) return share
@@ -1349,7 +1354,7 @@ const followInFolder = (share: ShareLinkRecord, change: { from: string; file: st
 }
 
 /** A note or folder was renamed or moved in the app: its live links follow it. */
-export const moveShareSources = (directory: ShareDirectory, change: { from: string; file: string; to: string; vaultId: string | null; id?: string; inside?: readonly string[] }): ShareDirectory => {
+export const moveShareSources = (directory: ShareDirectory, change: { from: string; file: string; to: string; vaultId: string | null; id?: string; inside?: readonly string[]; there?: FoldersThere }): ShareDirectory => {
   let changed = false
   const shares = directory.shares.map((listed) => {
     const share = followInFolder(listed, change)
@@ -1365,7 +1370,7 @@ export const moveShareSources = (directory: ShareDirectory, change: { from: stri
 }
 
 /** A note or folder went to the trash: a new one of that name must not follow its live links. `ids`: for restoreShareSources. */
-export const loseShareSources = (directory: ShareDirectory, change: { path: string; file: string; vaultId: string | null; id?: string; inside?: readonly string[] }): { directory: ShareDirectory; ids: string[] } => {
+export const loseShareSources = (directory: ShareDirectory, change: { path: string; file: string; vaultId: string | null; id?: string; inside?: readonly string[]; there?: FoldersThere }): { directory: ShareDirectory; ids: string[] } => {
   const kept = directory.shares.map((share) => followInFolder(share, { ...change, from: change.path }))
   if (kept.some((share, index) => share !== directory.shares[index])) directory = { shares: kept }
   const ids = directory.shares.filter((share) => !share.source?.gone && shareIsAt(share, change.vaultId, change.path, change.file)).map((share) => share.id)

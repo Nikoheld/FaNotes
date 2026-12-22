@@ -233,6 +233,9 @@ read its contents through the format core.
       the path by then. The manifest key `writtenBack` says so (in the archive itself, so it holds after a crash or a restart) and is part of
       the hash the folder remembers; conflict copies are also known by their name. Their text does not count against the page either.
       The other notes decide, or that nothing new is in the folder. Once remembered, after a yes or with a renewed memory, such an archive counts like any other.
+    - Another folder can have the path since the last look. Right before the app renames or deletes something in a shared folder it asks what lies there
+      (`lookIntoFolders`), and only an entry that is there exactly as remembered moves or goes (`movedInFolder`). Without an answer within 2 seconds the
+      memory stays: at worst the share waits or asks. A loose file has only its path to compare.
     - What is renamed or deleted in the app in a folder of that name does not change what a link or a share with a person remembers while it stands
       still because the folder is not certain or not there (`isDoubt`), or while the share rests because it may belong to another vault.
     - A share with a person first belongs to a vault (`vaultOf` in `userShares.ts`), then to a note: only in its own vault is it looked at here. "Hier

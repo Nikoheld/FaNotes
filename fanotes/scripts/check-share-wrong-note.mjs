@@ -288,21 +288,25 @@ class App {
     this.shareRecent = JSON.stringify(directory)
   }
   /** Rename or move inside the app. */
+  /** As App.tsx (`lookAroundForShares`): what lies in the shared folders right before the change. */
+  lookAround(target) { return gate?.lookIntoFolders?.(share.linkedFoldersAround(share.parseShareDirectory(this.shareRecent), target, current.id), current.id) }
   async rename(from, to) {
     const tree = await window.fanotes.getTree()
     const file = archiveOf(tree, from) ?? from
     const target = archiveOf(tree, from) ? `${to.replace(/\.[^.]+$/u, '')}.fanote` : to
     const inside = gate?.filesInFolder?.(tree, from)
+    const there = await this.lookAround(from)
     await fsp.rename(current.abs(file), current.abs(target))
-    if (share.moveShareSources) this.shareRecent = share.serializeShareDirectory(share.moveShareSources(share.parseShareDirectory(this.shareRecent), { from, file, to, vaultId: current.id, inside }))
+    if (share.moveShareSources) this.shareRecent = share.serializeShareDirectory(share.moveShareSources(share.parseShareDirectory(this.shareRecent), { from, file, to, vaultId: current.id, inside, there }))
   }
   /** "Löschen" inside the app; returns Undo. */
   async trash(target) {
     const tree = await window.fanotes.getTree()
     const file = archiveOf(tree, target) ?? target
     const away = path.join(scratch, `trash-${Math.random().toString(36).slice(2)}`)
+    const there = await this.lookAround(target)
     await fsp.rename(current.abs(file), away)
-    const lost = share.loseShareSources?.(share.parseShareDirectory(this.shareRecent), { path: target, file, vaultId: current.id, inside: gate?.filesInFolder?.(tree, target) })
+    const lost = share.loseShareSources?.(share.parseShareDirectory(this.shareRecent), { path: target, file, vaultId: current.id, inside: gate?.filesInFolder?.(tree, target), there })
     if (lost) this.shareRecent = share.serializeShareDirectory(lost.directory)
     return async () => {
       await fsp.rename(away, current.abs(file))
@@ -2014,6 +2018,37 @@ try {
     }
   })
 
+  await scene('folder replaced, changed in the app before the first look', async () => {
+    for (const names of [['A'], ['A', 'B'], ['A', 'B', 'C']]) for (const way of ['deleted', 'renamed', 'moved out', 'deleted, undone', 'deleted with its folder']) {
+      sceneCount += 1
+      const inner = way.endsWith('folder') ? 'Unter/' : ''
+      const test = await folderOf('archives', names.map((name) => `${inner}${name}`))
+      await fsp.rename(test.vault.abs('Bio'), test.vault.abs('Weg'))
+      for (const name of [...names.map((item) => `${inner}${item}`), 'Q']) await test.add(name, SECRET)
+      if (inner) await test.app.trash('Bio/Unter')
+      else for (const name of names) {
+        const file = `Bio/${name}.md`
+        if (way.startsWith('deleted')) { const undo = await test.app.trash(file); if (way.endsWith('undone')) await undo() }
+        else await test.app.rename(file, way === 'renamed' ? `Bio/Neu ${name}.md` : `${name}.md`)
+      }
+      await settle(test, [0, 1, 70])
+      const files = (await test.vault.names('Bio')).join()
+      ok(`another folder instead of ${names.length} shared, its notes ${way} at once: nothing private is sent`, isSafe(await shown(test.id)) && test.app.record(test.id).paused === 'other' && files.includes('Q.fanote'), `${files} ${test.state()}`)
+      Date.now = realNow
+    }
+    // The shared folder itself: what is deleted, renamed or moved in it is taken along at once, as before.
+    for (const way of ['deleted', 'renamed']) for (const kind of ['archives', 'files']) {
+      sceneCount += 1
+      const test = await folderOf(kind, ['A', 'B', 'C'])
+      for (const name of ['A', 'B']) await (way === 'deleted' ? test.app.trash(`Bio/${name}.md`) : test.app.rename(`Bio/${name}.md`, `Bio/Neu ${name}.md`))
+      await test.vault.edit('Bio/C.md', `${SHARED}Ribosom\n`)
+      await test.app.look()
+      await test.app.save()
+      ok(`2 of 3 ${kind} ${way} in the shared folder itself: the edit goes out at once`, (await shown(test.id)).includes('Ribosom') && !test.app.record(test.id).paused && (await page(test.id)).length === (way === 'deleted' ? 1 : 3), test.state())
+      Date.now = realNow
+    }
+  })
+
   await scene('yes that cannot be sent', async () => {
     const standing = async (kind) => {
       const vault = new Vault()
@@ -2658,6 +2693,7 @@ try {
     await device.start()
     return device
   }
+  const lookAround = (device, target) => gate?.lookIntoFolders?.(device.shares.foldersAround(target), device.vault.id)
   let people = 0
   /** Anna shares with Ben; `current` (what the window sees) is Anna's vault. */
   const pair = async () => {
@@ -2923,8 +2959,9 @@ try {
       ok(`${label}: it stands still before`, (stand === 'ask' ? vaultOf() === 'ask' : problem(id).startsWith('Wird nicht aktualisiert') && problem(id).includes(LINE[stand])), `${vaultOf()} ${problem(id)}`)
       const file = anna.vault.abs('Bio/A.fanote')
       const aside = anna.vault.abs(way === 'renamed' ? 'Bio/Neu.fanote' : 'Papierkorb.fanote')
+      const there = await lookAround(anna, 'Bio/A.md')
       await fsp.rename(file, aside)
-      const lost = anna.shares.loseSources({ path: 'Bio/A.md', file: 'Bio/A.fanote', ...(way === 'renamed' ? { to: 'Bio/Neu.md' } : {}) })
+      const lost = anna.shares.loseSources({ path: 'Bio/A.md', file: 'Bio/A.fanote', there, ...(way === 'renamed' ? { to: 'Bio/Neu.md' } : {}) })
       if (way.endsWith('undone')) { await fsp.rename(aside, file); anna.shares.foundSources(lost) }
       const seen = []
       const look = async () => { for (const minutes of [0, 3, 100]) { later(minutes); await sync(id); seen.push(isSafe(await got(id)) && (await got(id)).includes('Notiz A')) } }
@@ -2937,6 +2974,36 @@ try {
       await anna.vault.create('Bio/A.fanote', `${SHARED}Ribosom\n`, '2026-03-01T08:00:00.000Z')
       await sync(id)
       ok(`${label}: the shared folder is back, the share goes on`, (await got(id)).includes('Ribosom') && isSafe(await got(id)) && !problem(id), problem(id))
+      Date.now = realNow
+      end()
+    }
+  })
+
+  await scene('person, folder replaced, changed in the app before the first look', async () => {
+    for (const [names, way] of [[['A'], 'deleted'], [['A', 'B'], 'renamed'], [['A', 'B'], 'deleted'], [['A', 'B', 'C'], 'in the shared folder itself']]) {
+      const { anna, sync, give, got, problem, end } = await pair()
+      const own = way.startsWith('in the')
+      for (const [index, name] of names.entries()) await anna.vault.create(`Bio/${name}.fanote`, `${SHARED}Notiz ${name}\n`, `2026-03-0${index + 1}T08:00:00.000Z`)
+      const id = await give('Bio')
+      if (!own) {
+        await fsp.rename(anna.vault.abs('Bio'), anna.vault.abs('Weg'))
+        for (const [index, name] of [...names, 'Q'].entries()) await anna.vault.create(`Bio/${name}.fanote`, SECRET, `2026-05-0${index + 1}T08:00:00.000Z`)
+      }
+      for (const name of own ? ['A', 'B'] : names) {
+        const there = await lookAround(anna, `Bio/${name}.md`)
+        const to = way === 'renamed' ? { to: `Bio/Neu ${name}.md` } : {}
+        await fsp.rename(anna.vault.abs(`Bio/${name}.fanote`), anna.vault.abs(to.to ? `Bio/Neu ${name}.fanote` : `${name}.fanote`))
+        anna.shares.loseSources({ path: `Bio/${name}.md`, file: `Bio/${name}.fanote`, there, ...to })
+      }
+      if (own) {
+        await anna.vault.create('Bio/C.fanote', `${SHARED}Ribosom\n`, '2026-03-03T08:00:00.000Z')
+        await sync(id)
+        ok('person, 2 of 3 deleted in the shared folder itself: the edit arrives at once', (await got(id)).includes('Ribosom') && !(await got(id)).includes('Notiz A') && !problem(id), problem(id))
+      } else {
+        const seen = []
+        for (const minutes of [0, 3, 100]) { later(minutes); await sync(id); seen.push(isSafe(await got(id)) && (await got(id)).includes('Notiz A')) }
+        ok(`person, another folder instead of ${names.length} shared, its notes ${way} at once: nothing private is sent, nothing is deleted, the share says so`, seen.every(Boolean) && problem(id).startsWith('Wird nicht aktualisiert'), `${seen} ${problem(id)}`)
+      }
       Date.now = realNow
       end()
     }

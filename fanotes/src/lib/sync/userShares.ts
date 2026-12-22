@@ -22,7 +22,7 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
 import { isTelling, otherNotes, recognisesNote, sameText, TELLING_BYTES, type OtherNotes, type ProofFile } from './shareProof'
 import { hasOwnText, notePrint } from './share'
-import { chosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isDoubt, isInFolder, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
 import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
@@ -1234,9 +1234,9 @@ export class UserShareManager {
   /**
    * A note or folder was moved, renamed or deleted in the app (`file`: the entry on disk): a new one at its path must not follow
    * its shares. An archive is recognised by itself. Returns the shares, for `foundSources` (undo). A shared folder it lies in
-   * takes the change along (`to`, `inside`: see movedInFolder). A share that rests in this vault has nothing at that path.
+   * takes the change along (`to`, `inside`, `there`: see movedInFolder). A share that rests in this vault has nothing at that path.
    */
-  loseSources(change: { path: string; file: string; to?: string; inside?: readonly string[] }): string[] {
+  loseSources(change: { path: string; file: string; to?: string; inside?: readonly string[]; there?: FoldersThere }): string[] {
     if (!this.listed) { this.keepForLater(change); return [] }
     const cycle = this.cycle()
     if (!cycle) return []
@@ -1244,6 +1244,11 @@ export class UserShareManager {
     const ids = this.loseNotes(cycle, change)
     if (ids.length || changed) void this.save(cycle)
     return ids
+  }
+
+  /** The own shared folders that `path` lies in: looked into before the app changes something there (`lookIntoFolders`). */
+  foldersAround(path: string): string[] {
+    return [...this.opened.values()].flatMap(({ view }) => (view.role === 'owner' && view.kind === 'folder' && view.vault === 'here' && view.sourcePath && isInFolder(view.sourcePath, path) ? [view.sourcePath] : []))
   }
 
   /** The list of shares came at least once since the vault was opened. */
@@ -1278,7 +1283,7 @@ export class UserShareManager {
    * not there, or rests: what is renamed or deleted in the folder of that name now need not be what is remembered, and a memory
    * without notes would take any folder for the shared one.
    */
-  private followInFolders(cycle: Cycle, change: { path: string; file: string; to?: string; inside?: readonly string[] }) {
+  private followInFolders(cycle: Cycle, change: { path: string; file: string; to?: string; inside?: readonly string[]; there?: FoldersThere }) {
     let changed = false
     for (const entry of this.opened.values()) {
       if (entry.view.role !== 'owner' || entry.view.vault !== 'here' || !entry.view.sourcePath || isDoubt(this.standing.get(entry.view.id))) continue
@@ -1405,7 +1410,9 @@ export class UserShareManager {
             await host.remove(path)
             removed.push(path)
             // The friend deleted it: the folder is still the shared one, however little is left.
-            this.followInFolders(cycle, { path, file: path })
+            // (It was the very file of the last sync, so it is the one that is remembered.)
+            const { sourcePath } = entry.view
+            this.followInFolders(cycle, { path, file: path, ...(sourcePath ? { there: new Map([[sourcePath, local.source?.held ?? '']]) } : {}) })
           }
           delete local.files[remote.id]
         }

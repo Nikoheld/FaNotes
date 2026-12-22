@@ -353,12 +353,39 @@ export const movedSource = (sharePath: string, source: ShareSource | undefined, 
   return { path: source.archive === file ? to : movedPath(sharePath, from, to), source: { archive: movedArchive(source.archive), ...(source.created !== undefined ? { created: source.created } : {}) } }
 }
 
+/** What lies in shared folders, by their path, as a share remembers it (`ShareSource.held`). */
+export type FoldersThere = ReadonlyMap<string, string>
+/** A rename or deletion does not wait longer for the look into the shared folders around it. */
+const LOOK_BEFORE_MS = 2_000
+
+/** What lies in these folders now, for `movedInFolder`: asked right before the app renames or deletes something in them. */
+export const lookIntoFolders = async (roots: readonly string[], vaultId: string | undefined): Promise<FoldersThere> => {
+  const there = new Map<string, string>()
+  const lookup = shareSourceLookup()
+  if (!lookup || !vaultId || !roots.length) return there
+  const looks = Promise.all([...new Set(roots)].map(async (root) => {
+    const answer = await lookup(root).catch(() => null)
+    if (answer?.source === 'folder' && answer.vaultId === vaultId && answer.held !== undefined) there.set(root, answer.held)
+  }))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([looks, new Promise((resolve) => { timer = setTimeout(resolve, LOOK_BEFORE_MS) })])
+  clearTimeout(timer)
+  // (An answer that comes after the change says nothing about before.)
+  return new Map(there)
+}
+
+/** Whether `path` lies in the folder `root`: a change there can change what a share of the folder remembers. */
+export const isInFolder = (root: string, path: string) => path !== root && isAt(path, root)
+
 /**
  * What a shared folder remembers after the app itself renamed, moved or deleted (no `to`) a note or folder in it, so that this is
- * not taken for another folder. `file`: the entry on disk, `inside`: the files below it when it is a folder.
+ * not taken for another folder. `file`: the entry on disk, `inside`: the files below it when it is a folder, `there`: what lay in the shared
+ * folders right before (`lookIntoFolders`). Another folder can have the path since the last look: only what was there exactly as
+ * remembered moves or goes. A memory without notes would take any folder for the shared one, so without `there` it stays as it is.
  */
-export const movedInFolder = (root: string, source: ShareSource | undefined, change: { from: string; file: string; to?: string; inside?: readonly string[] }): ShareSource | undefined => {
+export const movedInFolder = (root: string, source: ShareSource | undefined, change: { from: string; file: string; to?: string; inside?: readonly string[]; there?: FoldersThere }): ShareSource | undefined => {
   const { from, file, to, inside } = change
+  const there = new Set(notesIn(change.there?.get(root)))
   if (!source?.held || from === root || !isAt(from, root)) return source
   const place = (path: string) => hashText(path.slice(root.length + 1).normalize('NFC'))
   const target = to === undefined || !isAt(to, root) ? undefined
@@ -367,7 +394,7 @@ export const movedInFolder = (root: string, source: ShareSource | undefined, cha
   const held = notesIn(source.held).flatMap((entry) => {
     const [at, note] = entry.split('.')
     const next = places.get(at)
-    return next === undefined ? [entry] : next ? [note ? `${next}.${note}` : next] : []
+    return next === undefined || !there.has(entry) ? [entry] : next ? [note ? `${next}.${note}` : next] : []
   }).join(' ')
   const gone = notesIn(source.held).length - notesIn(held).length
   return held === source.held ? source : {
