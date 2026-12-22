@@ -151,6 +151,7 @@ const decodeText = (bytes: Uint8Array) => new TextDecoder('utf-8', { ignoreBOM: 
 const LIVE_READ_MS = 3_000
 /** How long the last saves of a session that ended are still told apart from others. */
 const LIVE_LEFT_MS = 60_000
+const LIVE_LEFT_RETRY_MS = 1_000
 
 /** What the editor needs to know to join a shared note live. */
 export type LiveNoteInfo = { shareId: string; rel: string; canWrite: boolean; role: 'owner' | 'recipient'; peer: string; username: string; deviceId: string }
@@ -778,6 +779,8 @@ export class UserShareManager {
     for (const file of scan) track(file.path)
     const takenBy = (path: string) => byFold.get(foldName(path)) ?? []
     let deferred = false
+    /** A session that just ended: looked at again soon. */
+    let waits = false
     const pending = [
       ...page.entries,
       ...heldAgain.map(([id, held]) => ({ id, revision: held.revision, deleted: false, retry: held.rel })),
@@ -867,6 +870,10 @@ export class UserShareManager {
       if (existing) {
         // Never trust the scan's size and mtime here: it was taken before the downloads, and a save since then
         // would be replaced without a conflict copy.
+        const left = this.canPush(entry) ? this.liveRevisions.get(`${entry.view.id}\n${path}`) : undefined
+        const settling = left?.settling === true
+        // The session ended a moment ago: its last text may still have to be packed into the archive here.
+        if (settling && /\.fanote$/iu.test(path) && !await (this.hooks.prepareFiles?.([path]) ?? Promise.resolve()).then(() => true, () => false)) { waits = true; continue }
         const currentHash = await this.hashOf(path)
         if (currentHash === meta.sha256) {
           local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: existing.size, mtimeMs: existing.mtimeMs }
@@ -875,16 +882,19 @@ export class UserShareManager {
           continue
         }
         let newer = false
-        const left = this.canPush(entry) ? this.liveRevisions.get(`${entry.view.id}\n${path}`) : undefined
-        if (left && currentHash !== base?.sha256) {
+        if (left) {
           const text = this.isLiveText(left, path) ? decodeText(await host.read(path)) : null
+          const own = currentHash !== base?.sha256
           const order = text === null || left.knows(remote.id, download.revision) ? null : left.compare(meta.live, decodeText(plain), text)
           newer = order === 'there'
-          if (order === 'here' || left.covers(remote.id, download.revision, text)) {
+          if (own && (order === 'here' || left.covers(remote.id, download.revision, text))) {
             // The session that just ended had this revision in it, and so has the file here: it is uploaded on top, no copy.
             local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: -1, mtimeMs: -1 }
             continue
           }
+          // The last save of the session here, or the next one of somebody who is still in it, decides. If neither comes in time
+          // the file is handled like any other below: with a copy.
+          if (settling && meta.live === left.room && (own ? !newer : text !== null && !left.isLast(text))) { waits = true; continue }
         }
         // `newer`: others went on in the session after it ended here, and their text holds all of this one.
         if (!newer && (!base || currentHash !== base.sha256)) {
@@ -915,6 +925,7 @@ export class UserShareManager {
       delete local.copies?.[remote.id]
       delete local.kept?.[remote.id]
     }
+    if (waits) { deferred = true; window.setTimeout(() => { void this.syncShare(entry.view.id) }, LIVE_LEFT_RETRY_MS) }
     if (!deferred) local.cursor = Math.max(local.cursor, page.rev)
     this.showHeld(entry.view.id, Object.keys(local.held ?? {}).length)
   }

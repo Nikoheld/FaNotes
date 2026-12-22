@@ -117,7 +117,7 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
 }
 
 // The scenes of a slow join run in a process each (`--scene D`): their gates and slow requests must not reach another scene.
-const JOIN_SCENES = ['A', 'C', 'D', 'E', 'ink', 'slow', 'together']
+const JOIN_SCENES = ['A', 'C', 'D', 'E', 'ink', 'leave', 'slow', 'together']
 const scene = process.argv.includes('--scene') ? process.argv[process.argv.indexOf('--scene') + 1] : null
 const runScene = (name) => new Promise((resolve) => {
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--scene', name], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -129,6 +129,7 @@ const runScene = (name) => new Promise((resolve) => {
 /**
  * Anna opens a note she had live before; nobody is in the session. Ben's changed file reaches the server without a session.
  * A: the room request is slow. C: he saved while Anna was offline. D: the live fetch is slow. E: as D, and Anna saves meanwhile.
+ * leave: he leaves the session while his last save and Anna's newer file are still on their way.
  * ink: his ink file. slow: he does nothing. together: he is in the session too.
  */
 const joinScene = async (name, anna, ben) => {
@@ -144,13 +145,13 @@ const joinScene = async (name, anna, ben) => {
   if (name === 'ink') await until(() => ben.host.text(bpath.replace('.md', '.famd')), 'the ink arrives')
   const copies = () => [...anna.host.files.keys(), ...ben.host.files.keys()].filter((path) => /Konflikt/u.test(path))
   /** The editor: every change of the session's text is saved a moment later, also after the note was left. */
-  const edit = (device, path, note) => {
+  const edit = (device, path, note, saveMs = 150) => {
     let timer = null
     const save = () => { timer = null; device.host.put(path, note.ytext.toString()); device.engine.notifyLocalChange() }
     // What was saved here after the join had read the text is merged in, as the editor does it when it takes over.
     note.mergeLateTyping(device.host.text(path))
     if (device.host.text(path) !== note.ytext.toString()) save()
-    note.ytext.observe(() => { timer ??= setTimeout(save, 150) })
+    note.ytext.observe(() => { timer ??= setTimeout(save, saveMs) })
     return note
   }
   const open = (device, path) => device.shares.openLive(path, () => device.host.text(path))
@@ -186,6 +187,32 @@ const joinScene = async (name, anna, ben) => {
     assert.ok(!anna.host.text(apath).includes('\n'), `no line twice: ${anna.host.text(apath)}`)
     assert.equal(anna.host.text(apath).length, 'eins Anna schreibt hier einen Satz. Ben schreibt weiter an derselben Zeile. Ende'.length + 48)
     assert.deepEqual(copies(), [])
+    return
+  }
+  if (name === 'leave') {
+    const annaNote = edit(anna, apath, (await open(anna, apath)).note)
+    const benNote = edit(ben, bpath, (await open(ben, bpath)).note, 1_200)
+    annaNote.ytext.insert(4, ' Anna')
+    await until(() => ben.host.text(bpath) === 'eins Anna', 'the first save')
+    await sleep(1_500)
+    // Ben's file sync hangs: his next save is on his disk only, and Anna's next file is on the server.
+    let go = () => undefined
+    const wait = new Promise((resolve) => { go = resolve })
+    for (const method of ['shareChanges', 'shareUpload']) { const real = ben.shares.api[method].bind(ben.shares.api); ben.shares.api[method] = async (...args) => { await wait; return real(...args) } }
+    const revision = () => Object.values(anna.shares.persisted.shares[id].files)[0].revision
+    const before = revision()
+    annaNote.ytext.insert(9, ' A2')
+    await until(() => revision() > before, 'Anna\'s file is on the server')
+    benNote.ytext.delete(0, 1)
+    benNote.ytext.insert(benNote.ytext.length, ' B1')
+    await until(() => ben.host.text(bpath).includes('B1'), 'the save before the last')
+    benNote.ytext.insert(benNote.ytext.length, ' B2')
+    await benNote.close()
+    go()
+    await until(() => anna.host.text(apath) === 'ins Anna A2 B1 B2' && ben.host.text(bpath) === 'ins Anna A2 B1 B2', 'both files hold the session\'s text', 15_000)
+    await sleep(2_500)
+    assert.deepEqual(copies(), [], 'no conflict copy')
+    await annaNote.close()
     return
   }
   if (name === 'ink') {

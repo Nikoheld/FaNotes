@@ -83,6 +83,12 @@ export class LiveRevisions {
     return Math.max(0, this.firstSeen.get(fileId)!.at + JOIN_MS - now)
   }
 
+  /** The session ended a moment ago with everything sent: the last saves here, and of those still in it, may be on their way. */
+  get settling() { return this.left !== null && this.left.online && Date.now() - this.left.at < LEFT_MS }
+
+  /** True when this is the text the session ended with here. */
+  isLast(text: string) { return this.left !== null && plain(text) === this.left.text }
+
   uploaded(fileId: string, origin: string) {
     if (origin.startsWith('~')) this.unconfirmed.add(fileId)
     else this.unconfirmed.delete(fileId)
