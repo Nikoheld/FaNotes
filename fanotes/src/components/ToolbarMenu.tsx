@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useMenuKeyboard } from '../lib/useMenuKeyboard'
+import { windowTop } from '../lib/windowTop'
 
 // Items of a popover: actions, inputs and the one tabbable cell of a roving grid.
 const POPOVER_ITEMS = '[role="menuitem"]:not(:disabled), button:not(:disabled):not([tabindex="-1"]), input:not(:disabled), select:not(:disabled)'
@@ -40,14 +41,15 @@ export function ToolbarMenu({ label, icon, children, disabled = false, defaultOp
       if (!trigger || !panel) return
       const rect = trigger.getBoundingClientRect()
       const width = panel.offsetWidth
-      const height = Math.min(panel.scrollHeight, window.innerHeight - 16)
+      const edge = 8 + windowTop()
+      const height = Math.min(panel.scrollHeight, window.innerHeight - edge - 8)
       // A trigger inside a vertical bar opens to the side; otherwise below.
       const side = Boolean(trigger.closest('.is-vertical'))
       let left = side ? rect.right + 6 : rect.left
       let top = side ? rect.top : rect.bottom + 4
       left = Math.max(8, Math.min(left, window.innerWidth - width - 8))
-      top = Math.max(8, Math.min(top, window.innerHeight - height - 8))
-      setPlace({ left, top, maxHeight: window.innerHeight - 16 })
+      top = Math.max(edge, Math.min(top, window.innerHeight - height - 8))
+      setPlace({ left, top, maxHeight: window.innerHeight - edge - 8 })
     }
     update()
     window.addEventListener('resize', update)
