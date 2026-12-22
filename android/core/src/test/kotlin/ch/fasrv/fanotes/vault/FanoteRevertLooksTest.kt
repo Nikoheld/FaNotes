@@ -132,6 +132,8 @@ class FanoteRevertLooksTest {
         // The folder of that file cannot be listed either, so nobody knows whether the edited archive has a free name there.
         assertEquals(listOf("Bild.md", "Neu.md"), report.failed.map { it.first }.sorted())
         assertTrue(io.exists("Neu.fanote"))
+        // The report names the file it is about.
+        assertEquals("$backup cannot be read right now", report.failed.toMap()["Bild.md"])
         assertEquals(false, migration(io).readJournal()!!.reverted)
         assertTrue(archive.contentEquals(io.read("Bild.fanote")))
         assertEquals(emptyList(), migration(io).revert().failed)
@@ -149,6 +151,63 @@ class FanoteRevertLooksTest {
         assertEquals(emptyList(), migration(Flaky(io, "$folder/Bild.md", 0, Miss.ABSENT)).revert().failed)
         assertEquals(expected, files(root))
         assertTrue(archive.contentEquals(io.read("$folder/Bild.fanote")))
+    }
+
+    /** The list of an earlier run is damaged or never answers: that run is reported, and the others are undone. */
+    @Test
+    fun anEarlierRunWhoseListCannotBeReadStopsNoOtherRun() {
+        for (how in listOf("no answer", "not shown", "folder", "damaged")) {
+            val root = Files.createTempDirectory("fanote-runs")
+            val io = DirectoryVault(root)
+            for (name in listOf("Eins", "Zwei", "Drei")) {
+                put(root, "$name.md", "# $name\n".encodeToByteArray())
+                assertTrue(migration(io).run().finished)
+            }
+            val list = io.walkFiles().map { it.path }.filter { it.startsWith(FANOTE_LEGACY_BACKUP_DIR) && it.endsWith(".json") }
+                .single { "Eins" in io.read(it)!!.decodeToString() }
+            val intact = io.read(list)!!
+            if (how == "damaged") put(root, list, "{".encodeToByteArray())
+            val folder = list.substringBeforeLast('/')
+            val flaky = when (how) {
+                "no answer" -> Flaky(io, list, 0, Miss.ERROR)
+                "damaged" -> io
+                else -> object : VaultIo by io {
+                    override fun read(path: String) = if (path != list) io.read(path) else null
+                    override fun list(directory: String) = if (directory == folder && how == "folder") throw IOException("the drive does not answer") else io.list(directory)
+                }
+            }
+            val report = migration(flaky).revert()
+            assertEquals(listOf(list), report.failed.map { it.first }, how)
+            assertTrue(list in report.failed.single().second, how)
+            assertEquals(setOf("Eins.fanote", "Zwei.md", "Drei.md"), files(root).keys, how)
+            put(root, list, intact)
+            assertEquals(emptyList(), migration(io).revert().failed, how)
+            assertEquals(setOf("Eins.md", "Zwei.md", "Drei.md"), files(root).keys, how)
+        }
+    }
+
+    /** It holds the pictures of every note, and a chosen folder is slow to list. */
+    @Test
+    fun thePictureFolderIsListedOnceForAllNotes() {
+        val root = Files.createTempDirectory("fanote-pictures")
+        for (i in 1..12) {
+            val id = "%08x-1111-4222-8333-944455556666".format(i)
+            put(root, "N$i.md", "# N$i\n\n<!-- fanotes-worksheet:$id -->\n".encodeToByteArray())
+            put(root, "$WORKSHEETS_DIR$id.png", byteArrayOf(i.toByte()))
+        }
+        val before = files(root)
+        val inner = DirectoryVault(root)
+        assertTrue(migration(inner).run().finished)
+        var listings = 0
+        val io = object : VaultIo by inner {
+            override fun list(directory: String): List<VaultEntry> {
+                if (directory.trim('/') == WORKSHEETS_DIR.trim('/')) listings += 1
+                return inner.list(directory)
+            }
+        }
+        assertEquals(12, migration(io).revert().restored)
+        assertEquals(before, files(root))
+        assertTrue(listings <= 1, "$listings listings")
     }
 
     /** An archive goes into the backup beside another one of its name, also when that one is not shown for a moment. */

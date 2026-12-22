@@ -274,18 +274,29 @@ class FanoteMigration(
 
     private fun earlierJournalPath(id: String) = "$FANOTE_LEGACY_BACKUP_DIR/$id/$EARLIER_JOURNAL_NAME"
 
-    /** Journals of earlier runs that were not converted back, newest first. */
-    private fun earlierJournals(currentId: String?): List<MigrationJournal> =
-        look(FANOTE_LEGACY_BACKUP_DIR) { io.list(FANOTE_LEGACY_BACKUP_DIR) }
-            .filter { it.directory && it.path.substringAfterLast('/') != currentId }
-            .mapNotNull { dir ->
-                val path = "${dir.path}/$EARLIER_JOURNAL_NAME"
+    /**
+     * Journals of earlier runs that were not converted back, newest first. One that cannot be read is told to [unread] (its
+     * path and why), and the others count.
+     */
+    private fun earlierJournals(currentId: String?, unread: (String, String) -> Unit): List<MigrationJournal> {
+        fun <T> orTell(path: String, read: () -> T?): T? = try {
+            read()
+        } catch (error: NoAnswer) {
+            unread(path, error.message.orEmpty())
+            null
+        }
+        val folders = orTell(FANOTE_LEGACY_BACKUP_DIR) { look(FANOTE_LEGACY_BACKUP_DIR) { io.list(FANOTE_LEGACY_BACKUP_DIR) } }.orEmpty()
+        return folders.filter { it.directory && it.path.substringAfterLast('/') != currentId }.mapNotNull { dir ->
+            val path = "${dir.path}/$EARLIER_JOURNAL_NAME"
+            orTell(path) {
                 val raw = look(path) { io.read(path) }
                 if (raw == null && look(path) { io.list(dir.path) }.any { it.path == path }) throw NoAnswer(path)
-                raw?.decodeToString()?.let { runCatching { MigrationJournal.parse(it) }.getOrNull() }
+                val journal = raw?.let { runCatching { MigrationJournal.parse(it.decodeToString()) }.getOrNull() }
+                if (raw != null && journal == null) unread(path, "$path is damaged")
+                journal
             }
-            .filter { !it.reverted }
-            .sortedByDescending { it.startedAt }
+        }.filter { !it.reverted }.sortedByDescending { it.startedAt }
+    }
 
     fun readJournal(): MigrationJournal? =
         io.read(FANOTE_MIGRATION_JOURNAL)?.decodeToString()?.let { runCatching { MigrationJournal.parse(it) }.getOrNull() }
@@ -1229,15 +1240,23 @@ class FanoteMigration(
         val current = journalForSure()
         val journals = ArrayList<Pair<MigrationJournal, (MigrationJournal) -> Unit>>()
         if (current != null && !current.reverted) journals.add(current to ::writeJournal)
-        for (earlier in earlierJournals(current?.id)) journals.add(earlier to { io.write(earlierJournalPath(it.id), it.toJson().encodeToByteArray()) })
+        val failed = ArrayList<Pair<String, String>>()
+        for (earlier in earlierJournals(current?.id) { path, why -> failed.add(path to why) }) journals.add(earlier to { io.write(earlierJournalPath(it.id), it.toJson().encodeToByteArray()) })
         val names = RevertNames(journals.flatMap { it.first.items })
         var restored = 0
         var rewritten = 0
-        val failed = ArrayList<Pair<String, String>>()
         val renamed = LinkedHashMap<String, String>()
         for ((journal, save) in journals) {
             ownJournal = if (journal === current) FANOTE_MIGRATION_JOURNAL else earlierJournalPath(journal.id)
-            val report = try { revertJournal(journal, names, save) } finally { ownJournal = FANOTE_MIGRATION_JOURNAL }
+            val report = try {
+                revertJournal(journal, names, save)
+            } catch (error: Exception) {
+                if (journal === current || error is MigrationKilled) throw error
+                failed.add(ownJournal to (error.message ?: error.javaClass.simpleName))
+                continue
+            } finally {
+                ownJournal = FANOTE_MIGRATION_JOURNAL
+            }
             restored += report.restored; rewritten += report.rewritten; failed += report.failed; renamed += report.renamed
         }
         return RevertReport(restored, rewritten, failed, renamed)
@@ -1248,6 +1267,18 @@ class FanoteMigration(
         /** Lower-case path -> the hashes the files of that name had when they were converted. */
         val before: Map<String, Set<String>> = items.flatMap { it.legacy.entries }.groupBy({ it.key.lowercase() }, { it.value }).mapValues { it.value.toSet() }
         val written = HashSet<String>()
+
+        /** The folders of the pictures and ink records as this run listed them, once: they hold those of every note. */
+        val shared = HashMap<String, Set<String>>()
+    }
+
+    /** Whether the picture or ink record [path] is there. The listing may be old, so what is written is only ever created. */
+    private fun sharedIsThere(path: String, names: RevertNames): Boolean {
+        if (exists(path)) return true
+        val folder = path.substringBeforeLast('/')
+        val listed = names.shared.getOrPut(folder) { look(folder) { io.list(folder) }.mapTo(HashSet()) { it.path } }
+        if (path in listed || !exists(ownJournal)) throw NoAnswer(path)
+        return false
     }
 
     /** One file "convert back" puts into the vault. [shared]: a picture or ink record other notes may show too. */
@@ -1266,17 +1297,23 @@ class FanoteMigration(
             var item = items[index]
             if (state == RevertState.SKIP) continue
             try {
-                if (state == RevertState.UNKNOWN) throw NoAnswer(item.target)
+                // It may have been edited, or replaced by the sync, while the notes before it were put back. What the storage
+                // did not say it is asked again, and the note's failure then names the file.
+                val seen = if (state == RevertState.GONE) null else hashOf(item.target)
+                val now = if (state == RevertState.UNCHANGED || state == RevertState.UNKNOWN) stateOf(journal.id, item) else state
+                if (now == RevertState.SKIP) continue
                 val parked = "$FANOTE_LEGACY_BACKUP_DIR/${journal.id}/${item.target}"
                 // A killed run had already moved the archive away: the note is in the vault.
-                if (state == RevertState.GONE && (!isGone(parked) || item.revertTo?.let { !isGone(it) } == true)) {
+                if (now == RevertState.GONE && (!isGone(parked) || item.revertTo?.let { !isGone(it) } == true)) {
                     items[index] = item.copy(state = MigrationItemState.REVERTED)
                     moves[item.target] = item.revertTo ?: item.main
                     continue
                 }
                 val temps = ArrayList<File>()
+                // A picture whose id holds another one by now stays as it is; this note's own is in the archive.
+                var otherPicture = false
                 try {
-                    val (main, files) = place(journal.id, item, state, names, temps)
+                    val (main, files) = place(journal.id, item, now, names, temps)
                     if (main != item.main) {
                         item = item.copy(revertTo = main)
                         items[index] = item
@@ -1285,13 +1322,18 @@ class FanoteMigration(
                     }
                     val there = ArrayList<String>()
                     for (file in files) {
-                        // Only a picture or ink record may be there with other content: [isFree] does not ask for those.
-                        if (if (file.shared) !isGone(file.path) else exists(file.path)) {
-                            // A picture or ink record of the same id stays as it is; the archive is kept below.
-                            if (sha(file.path) == file.sha) there.add(file.path)
+                        // [isFree] asks neither for the pictures and ink records nor for the folder of the side pages.
+                        val isThere = when {
+                            file.shared -> sharedIsThere(file.path, names)
+                            file.path.startsWith(PDF_SIDE_DIR) -> !isGone(file.path)
+                            else -> exists(file.path)
+                        }
+                        if (isThere) {
+                            if (sha(file.path) == file.sha) there.add(file.path) else if (file.shared) otherPicture = true
                             continue
                         }
-                        io.writeVerified(file.path, file.open, file.size, file.sha)
+                        // Never over a file the looks did not show: the storage itself says whether the name is free.
+                        if (!io.createVerified(file.path, file.open, file.size, file.sha)) throw NoAnswer(file.path)
                         there.add(file.path)
                     }
                     for (file in files) {
@@ -1304,13 +1346,15 @@ class FanoteMigration(
                 } finally {
                     temps.forEach { it.delete() }
                 }
-                if (state != RevertState.GONE) {
-                    // Edited since, without a complete backup, or holding a picture the vault no longer has: the
-                    // archive is kept in the backup, it is never just deleted.
-                    if (state == RevertState.EDITED || item.legacy.keys.any { it !in item.moved && !io.exists(it) }) park(item.target, parked)
+                if (now != RevertState.GONE) {
+                    // Edited since, without a complete backup, or with a picture the vault does not hold as it was: the
+                    // archive is kept in the backup, it is never just deleted. (Kept once too often does no harm.)
+                    otherPicture = otherPicture || item.legacy.any { (file, hash) -> file !in item.moved && look(file) { sha(file) } != hash }
+                    if (now == RevertState.EDITED || otherPicture) park(item.target, parked)
+                    if (hashOf(item.target) != seen) throw IllegalStateException("${item.target} was changed meanwhile")
                     hooks.archiveRemoved(item.target)
                     io.delete(item.target)
-                    if (state == RevertState.UNCHANGED) restored += 1 else rewritten += 1
+                    if (now == RevertState.UNCHANGED) restored += 1 else rewritten += 1
                 }
                 items[index] = item.copy(state = MigrationItemState.REVERTED)
                 moves[item.target] = item.revertTo ?: item.main
@@ -1329,15 +1373,19 @@ class FanoteMigration(
     private enum class RevertState { SKIP, GONE, UNCHANGED, EDITED, UNKNOWN }
 
     private fun revertState(migrationId: String, item: MigrationItem): RevertState = try {
+        stateOf(migrationId, item)
+    } catch (_: NoAnswer) {
+        RevertState.UNKNOWN
+    }
+
+    private fun stateOf(migrationId: String, item: MigrationItem): RevertState {
         // The journal is written every few notes only: after a kill a note may be further than it says.
         fun begun() = item.moved.any { isGone(it) && !isGone(backupPath(migrationId, it)) }
-        when (item.state) {
+        return when (item.state) {
             MigrationItemState.REVERTED -> RevertState.SKIP
             MigrationItemState.PLANNED, MigrationItemState.FAILED -> if (begun()) archiveState(migrationId, item) else RevertState.SKIP
             else -> archiveState(migrationId, item)
         }
-    } catch (_: NoAnswer) {
-        RevertState.UNKNOWN
     }
 
     private fun archiveState(migrationId: String, item: MigrationItem): RevertState {
@@ -1447,7 +1495,7 @@ class FanoteMigration(
             if (there == null) break
             target = "$parked.${number++}"
         }
-        io.writeVerified(target, { io.openInput(archive) ?: throw NoAnswer(archive) }, io.size(archive), hash)
+        if (!io.createVerified(target, { io.openInput(archive) ?: throw NoAnswer(archive) }, io.size(archive), hash)) throw NoAnswer(target)
     }
 
     /** "Im alten Format exportieren" for one archive: the fixed mapping of section 3, into the vault at [main]'s place. */

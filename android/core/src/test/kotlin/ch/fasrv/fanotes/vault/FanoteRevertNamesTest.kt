@@ -32,6 +32,7 @@ class FanoteRevertNamesTest {
         override fun write(path: String, bytes: ByteArray) = disk.write(at(path), bytes)
         override fun writeStream(path: String, input: InputStream, maxBytes: Long) = disk.writeStream(at(path), input, maxBytes)
         override fun writeVerified(path: String, open: () -> InputStream, size: Long, sha256: String) = disk.writeVerified(at(path), open, size, sha256)
+        override fun createVerified(path: String, open: () -> InputStream, size: Long, sha256: String) = disk.createVerified(at(path), open, size, sha256)
         override fun delete(path: String) = disk.delete(at(path))
         override fun move(from: String, to: String) = disk.move(at(from), at(to))
         override fun exists(path: String) = disk.exists(at(path))
@@ -51,6 +52,7 @@ class FanoteRevertNamesTest {
         override fun write(path: String, bytes: ByteArray) { step(); base.write(path, bytes) }
         override fun writeStream(path: String, input: InputStream, maxBytes: Long): Long { step(); return base.writeStream(path, input, maxBytes) }
         override fun writeVerified(path: String, open: () -> InputStream, size: Long, sha256: String) { step(); base.writeVerified(path, open, size, sha256) }
+        override fun createVerified(path: String, open: () -> InputStream, size: Long, sha256: String): Boolean { step(); return base.createVerified(path, open, size, sha256) }
         override fun delete(path: String) { step(); base.delete(path) }
         override fun move(from: String, to: String) { step(); base.move(from, to) }
     }

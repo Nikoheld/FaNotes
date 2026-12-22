@@ -22,9 +22,9 @@ class FanoteMigrationHalfUndoneTest {
         migration(io, inUse = { it == "S.md" }).run()
         // B.md cannot be written back: X.md is there again, and the list is not undone.
         val full = object : VaultIo by io {
-            override fun writeVerified(path: String, open: () -> InputStream, size: Long, sha256: String) {
+            override fun createVerified(path: String, open: () -> InputStream, size: Long, sha256: String): Boolean {
                 if (path == "B.md") throw IOException("no space left")
-                io.writeVerified(path, open, size, sha256)
+                return io.createVerified(path, open, size, sha256)
             }
         }
         assertEquals(listOf("B.md"), migration(full).revert().failed.map { it.first })
