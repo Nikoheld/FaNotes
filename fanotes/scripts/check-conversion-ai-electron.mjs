@@ -75,12 +75,22 @@ const writeNote = (name) => {
   }))
   return file
 }
-const files = { Seite: writeNote('Seite'), Zweite: writeNote('Zweite'), Dritte: writeNote('Dritte') }
+const files = { Seite: writeNote('Seite'), Zweite: writeNote('Zweite') }
 const read = (name) => fs.readFileSync(files[name], 'utf8')
 const inkOf = (name) => JSON.stringify(parseFamd(read(name)).payload.ink.strokes.map((stroke) => stroke.points.length))
 const originalInk = inkOf('Seite')
 /** Everything of a note that must not change by itself: its text, its strokes and the size of its page. */
 const stateOf = (name) => { const { markdown, payload } = parseFamd(read(name)); return JSON.stringify({ markdown, points: payload.ink.strokes.map((stroke) => stroke.points.length), width: payload.ink.sourceWidth, height: payload.ink.sourceHeight }) }
+
+/** Names what differs between two states, in one short line; empty when they are the same. */
+const difference = (was, now) => {
+  const [a, b] = [JSON.parse(was), JSON.parse(now)]
+  return Object.keys(a).filter((key) => JSON.stringify(a[key]) !== JSON.stringify(b[key])).map((key) => {
+    if (key !== 'points') return `${key}: ${JSON.stringify(a[key])} -> ${JSON.stringify(b[key])}`
+    const at = Array.from({ length: Math.max(a.points.length, b.points.length) }, (_, index) => index).find((index) => a.points[index] !== b.points[index])
+    return `strokes: ${a.points.length} -> ${b.points.length}, first other one: ${at} (${a.points[at]} -> ${b.points[at]} points)`
+  }).join('; ')
+}
 
 const app = launch(profile)
 let browser = null
@@ -175,16 +185,6 @@ try {
     await page.mouse.up()
   }
 
-  // ---- the same without any conversion or request: what a stroke, its undo and leaving do to a note by themselves
-  await openNote('Dritte')
-  const untouched = { note: stateOf('Dritte'), ink: inkOf('Dritte') }
-  await drawStroke()
-  await until(() => inkOf('Dritte') !== untouched.ink, 'the stroke is saved', 20_000)
-  await page.keyboard.press('Control+z')
-  await until(() => inkOf('Dritte') === untouched.ink, 'the undo is saved', 20_000)
-  console.log(`control before: ${untouched.note}`)
-  console.log(`control after the undo: ${stateOf('Dritte')}`)
-
   // ---- offline first
   await openNote('Seite')
   const first = await convert()
@@ -231,8 +231,6 @@ try {
   await until(() => cancelled.closed, 'the cancelled request is closed', 10_000)
   ok('cancel ends the request and changes nothing', await text() === typed && await suggestion.count() === 0)
 
-  console.log(`control after it was left: ${stateOf('Dritte')}`)
-
   // ---- into the note: accepted text, as text
   fake.hold = false
   await send(); await suggestion.waitFor({ timeout: 20_000 })
@@ -246,8 +244,7 @@ try {
 
   // ---- a stroke, its undo and another note while the answer is under way
   await openNote('Zweite')
-  const before = { note: stateOf('Zweite'), ink: inkOf('Zweite') }
-  console.log(`note before: ${before.note}`)
+  const opened = { note: stateOf('Zweite'), ink: inkOf('Zweite') }
   await cardStates()
   const fresh = await convert()
   ok('a reading in another note is local again', (await cardStates()).every((state) => !state.ai))
@@ -256,33 +253,58 @@ try {
   const drawn = requests.at(-1)
   await drawStroke()
   ok('a new stroke ends the request, which belongs to the ink before it', await until(() => drawn.closed, 'closed', 10_000).then(() => true, () => false) && await suggestion.count() === 0)
-  await until(() => inkOf('Zweite') !== before.ink, 'the stroke is saved', 20_000)
+  await until(() => inkOf('Zweite') !== opened.ink, 'the stroke is saved', 20_000)
   await page.keyboard.press('Control+z')
-  ok('undo takes back that stroke and no other', await until(() => inkOf('Zweite') === before.ink, 'undone', 20_000).then(() => true, () => false))
+  ok('undo takes back that stroke and no other', await until(() => inkOf('Zweite') === opened.ink, 'undone', 20_000).then(() => true, () => false))
 
-  console.log(`note after the undo: ${stateOf('Zweite')}`)
+  // The first time the app saves the ink of a note, it adds a line with the number of that ink to the text, with or without
+  // a conversion. That line is the only difference allowed here; from now on nothing may differ at all.
+  const saved = stateOf('Zweite')
+  const { markdown, ...rest } = JSON.parse(saved)
+  const unmarked = JSON.stringify({ markdown: markdown.replace(/\n<!-- fanotes-ink:[0-9a-f-]{36} -->$/u, ''), ...rest })
+  ok('and nothing else in the note changed', unmarked === opened.note, difference(opened.note, unmarked))
   await cardStates()
   await convert()
   ok('a reading after a new stroke is local again', (await cardStates()).every((state) => !state.ai))
 
   // ---- closing the card, a new reading of the page, and a selection
+  // This note has the same ink as the first one. Inserting the first one put its words on the personal list, so the card
+  // holds them back here: the suggestion is the old reading, and only the second button takes the answer.
+  const inserted = new Set(note.toLowerCase().match(/\p{L}+/gu))
+  const acceptInFull = async () => {
+    await suggestion.waitFor({ timeout: 20_000 })
+    const reading = await ask.locator('.conversion-ai-reading [data-i18n-ignore]').innerText()
+    const shown = {
+      suggestion: await suggestion.innerText(),
+      kept: await ask.locator('.conversion-ai-suggestion p', { hasText: 'Schon gelernt, bleibt:' }).locator('[data-i18n-ignore]').allInnerTexts(),
+      full: await ask.locator('[data-testid="conversion-ai-full"]').allInnerTexts(),
+      accept: await ask.locator('[data-testid="conversion-ai-accept"]').count(),
+    }
+    const kept = shown.kept.join(' ').toLowerCase().match(/\p{L}+/gu) ?? []
+    ok('the words inserted before are held back and named, and only the full answer is offered', kept.length > 0 && kept.every((word) => inserted.has(word))
+      && shown.suggestion === reading && shown.full.join() === 'Ganz neue Zeile' && shown.accept === 0, JSON.stringify({ reading, ...shown }))
+    const old = await text()
+    await ask.locator('[data-testid="conversion-ai-accept-full"]').click()
+    await until(async () => await text() !== old, 'the text on the card changes', 10_000)
+    const now = await text()
+    ok('the second button takes the full answer for that line only', old.startsWith(`${reading}\n`) && now === old.replace(reading, 'Ganz neue Zeile'), JSON.stringify(now.slice(0, 60)))
+  }
   const holds = (state) => state.text.includes('Ganz neue Zeile')
   const label = (states) => JSON.stringify(states.map((state) => `${state.ai ? 'AI' : 'local'}: ${state.text.slice(0, 24)}`))
   fake.hold = false
-  await pick(0); await send(); await suggestion.waitFor({ timeout: 20_000 })
-  await ask.locator('[data-testid="conversion-ai-accept"]').click()
+  await pick(0); await send()
+  await acceptInFull()
   await cardStates()
   await closeCard()
   const again = await (async () => { await convert(); await until(async () => !holds({ text: await text() }), 'the page is read again', 60_000); return cardStates() })()
   ok('closed and read again: "AI" beside the old text, "local" beside the new one', again.every((state) => state.ai === holds(state)) && again.at(-1)?.text === fresh, label(again))
-  await pick(0); await send(); await suggestion.waitFor({ timeout: 20_000 })
-  await ask.locator('[data-testid="conversion-ai-accept"]').click()
+  await pick(0); await send()
+  await acceptInFull()
   await cardStates()
   const area = await convertArea()
   const selected = await cardStates()
   ok('a new selection is local from the first moment', area.length > 0 && selected.every((state) => state.ai === holds(state)), label(selected))
 
-  console.log(`note before it is left: ${stateOf('Zweite')}`)
   fake.hold = true
   await pick(0); await send()
   const left = requests.at(-1)
@@ -290,7 +312,8 @@ try {
   ok('leaving the note ends the request', await until(() => left.closed, 'closed', 10_000).then(() => true, () => false))
   await sleep(1500)
   ok('and no suggestion shows up in the other note', await suggestion.count() === 0)
-  ok('the left note is as it was', stateOf('Zweite') === before.note, stateOf('Zweite'))
+  const leftNote = stateOf('Zweite')
+  ok('the left note is as it was', leftNote === saved, difference(saved, leftNote))
 
   ok('one request for every press of Send, none besides', requests.length === pressed, `${requests.length} of ${pressed}`)
 } catch (error) {
