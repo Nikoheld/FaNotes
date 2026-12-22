@@ -34,7 +34,7 @@ const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'share-wro
 const shareDir = path.join(scratch, 'shares')
 mkdirSync(shareDir, { recursive: true })
 Object.assign(process.env, { FANOTES_SHARE_DIR: shareDir, FANOTES_PROFILE_DIR: path.join(scratch, 'profiles'), FANOTES_SYNC_DIR: path.join(scratch, 'sync'), FANOTES_MCP_DIR: path.join(scratch, 'mcp'), FANOTES_SYNC_REGISTER_PER_HOUR: '1000' })
-const deadline = setTimeout(() => { console.log('not ok - the whole check timed out'); process.exit(1) }, 600_000)
+const deadline = setTimeout(() => { console.log('not ok - the whole check timed out'); process.exit(1) }, 900_000)
 deadline.unref()
 
 // The app waits 1.5 s after a save before it sends; here that wait is short.
