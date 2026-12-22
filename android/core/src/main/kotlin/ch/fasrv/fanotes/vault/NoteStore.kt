@@ -512,6 +512,7 @@ class NoteStore(
                     opened.copy(path = normalized, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN),
                     session.meta.created.takeIf(String::isNotEmpty),
                     if (wantProof && !session.readOnly) contentProofOf(session) else null,
+                    folderIdentity(session.meta.created, session.meta.unknownKeys),
                 )
             }
         if (read.note.inkTooLarge || read.note.inkPending) throw java.io.IOException("$normalized was not read completely")

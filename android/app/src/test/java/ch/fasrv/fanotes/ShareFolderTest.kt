@@ -3,15 +3,29 @@ package ch.fasrv.fanotes
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
 import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.fanote.FanoteKind
+import ch.fasrv.fanotes.fanote.FanotePreviewInput
+import ch.fasrv.fanotes.fanote.FanoteWriteInput
+import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.share.ShareHttpRequest
 import ch.fasrv.fanotes.share.ShareHttpResponse
 import ch.fasrv.fanotes.share.ShareMode
 import ch.fasrv.fanotes.share.ShareTransport
 import ch.fasrv.fanotes.vault.FanoteMigration
+import ch.fasrv.fanotes.vault.FanoteOverlayIo
+import ch.fasrv.fanotes.vault.FanoteWorkspace
+import ch.fasrv.fanotes.vault.FanoteWorkspaceOptions
 import ch.fasrv.fanotes.vault.MigrationSyncHooks
 import ch.fasrv.fanotes.vault.NoteStore
+import ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE
+import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.newMarkdownFanote
+import ch.fasrv.fanotes.vault.placeholderPreviewPdf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -147,6 +161,10 @@ class ShareFolderTest {
 
     private fun sharedArchives(vararg names: String, created: (Int) -> String = { day(it + 1) }) {
         names.forEachIndexed { at, name -> archive("Bio/$name.fanote", created(at)) }
+        publishFolder()
+    }
+
+    private fun publishFolder() {
         service.openDialog("Bio", true)
         service.publish(ShareMode.LIVE)
         settle { service.dialog.value?.created != null || service.dialog.value?.error != null }
@@ -268,6 +286,211 @@ class ShareFolderTest {
 
     @Test
     fun onePrivateNoteWithOneOfTheDatesInTheFolderOfTwoNeverGoesOut() = aPrivateNoteWithTheOnlyDate("Eins", "Zwei")
+
+    /** Typed into, and not packed yet: the working copy holds more than the file. */
+    private fun unsaved(vararg names: String, into: NoteStore = store) {
+        for (name in names) {
+            val note = into.readNote("Bio/$name.fanote")
+            into.save(note, note.document, note.markdown + "\nungespeichert $name\n", guardDisk = true)
+        }
+    }
+
+    private fun anotherFolderWithOnlyAPrivateNote() {
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        archive("Bio/Privat.fanote", day(7), "PRIVATE\n")
+    }
+
+    private fun nothingGoesOut(path: String = "Bio/Privat.fanote") {
+        for (wait in listOf(0L, 60_000L, 2 * 60 * 60_000L)) {
+            later = wait
+            assertEquals(0, sends(path))
+        }
+    }
+
+    private fun conflictCopies() = file("Bio").list().orEmpty().count { "(Konflikt " in it }
+
+    /** A pack that finds its note gone keeps the edits beside it, with the note's date: two of those are no folder. */
+    @Test
+    fun conflictCopiesOfUnsavedNotesDoNotProveAnotherFolder() {
+        server.pages = true
+        sharedArchives("Eins", "Zwei")
+        unsaved("Eins", "Zwei")
+        anotherFolderWithOnlyAPrivateNote()
+        graph.fanoteWorkspace.packAll()
+        assertEquals(2, conflictCopies())
+        nothingGoesOut()
+        settle { record.notUpdated && record.unrecognised }
+    }
+
+    /** The note's own name stays free: the app never writes the archive back into the folder that took its place. */
+    @Test
+    fun anUnsavedNoteIsNotWrittenBackUnderItsNameIntoAnotherFolder() {
+        server.pages = true
+        sharedArchives("Eins")
+        unsaved("Eins")
+        anotherFolderWithOnlyAPrivateNote()
+        graph.fanoteWorkspace.packAll()
+        assertFalse(file("Bio/Eins.fanote").exists())
+        assertEquals(1, conflictCopies())
+        nothingGoesOut()
+    }
+
+    @Test
+    fun anUnsavedNoteOfAKilledAppDoesNotProveAnotherFolderAfterTheRestart() {
+        server.pages = true
+        sharedArchives("Eins", "Zwei")
+        val work = Files.createTempDirectory("folder-killed").toFile()
+        fun run() = FanoteWorkspace(graph.vault, work, FanoteWorkspaceOptions(generator = generator, deviceName = { "Tablet" }, writable = { true }))
+        unsaved("Eins", "Zwei", into = NoteStore(graph.vault, deviceName = { "Tablet" }, fanote = run()))
+        anotherFolderWithOnlyAPrivateNote()
+        assertEquals(2, run().recover().size)
+        assertFalse(file("Bio/Eins.fanote").exists() || file("Bio/Zwei.fanote").exists())
+        assertEquals(2, conflictCopies())
+        nothingGoesOut()
+    }
+
+    /** Only the side page is unsaved, so it merges into the PDF that took the name. That one keeps its own date. */
+    @Test
+    fun anUnsavedSidePageDoesNotMakeAnotherPdfTheSharedOne() {
+        server.pages = true
+        fun pdf(mark: String, created: String) = file("Bio/Skript.fanote").writeBytes(
+            writeFanote(
+                FanoteWriteInput(
+                    kind = FanoteKind.PDF.id, title = "Skript", created = created, modified = created, generator = generator,
+                    entries = mapOf(ENTRY_DOCUMENT_PDF to (placeholderPreviewPdf() + "\n%$mark\n".toByteArray()), ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+                    preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
+                ),
+            ).bytes,
+        )
+        pdf("shared", day(1))
+        archive("Bio/Zwei.fanote", day(2))
+        publishFolder()
+        store.readNote("Bio/Skript.fanote")
+        FanoteOverlayIo(graph.vault) { graph.fanoteWorkspace }.write(".fanotes/pdf-side/Bio/Skript.fanote.famd", "synthetic side page\n".toByteArray())
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        pdf("PRIVATE", day(6))
+        archive("Bio/Privat.fanote", day(7), "PRIVATE\n")
+        graph.fanoteWorkspace.packAll()
+        nothingGoesOut()
+    }
+
+    /** A conflict copy as the desktop writes it, or an archive it wrote back: the shared note's date and text, and the mark. */
+    private fun writtenBack(path: String, created: String, text: String) = file(path).writeBytes(
+        writeFanote(
+            FanoteWriteInput(
+                kind = FanoteKind.MARKDOWN.id, title = "t", created = created, modified = created, generator = generator,
+                entries = mapOf(ENTRY_NOTE_MD to text.toByteArray(), ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+                preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
+                unknownKeys = mapOf("writtenBack" to jsonString("0123456789abcdef")),
+            ),
+        ).bytes,
+    )
+
+    /** The page holds the shared note, and the desktop wrote it back into the folder that took its place. */
+    @Test
+    fun aNoteTheDesktopWroteBackProvesNothingAboutItsFolder() {
+        server.pages = true
+        sharedArchives("Eins")
+        anotherFolderWithOnlyAPrivateNote()
+        writtenBack("Bio/Eins.fanote", day(1), "# Bio/Eins.fanote\nText Bio/Eins.fanote\n")
+        nothingGoesOut()
+        settle { record.unrecognised }
+    }
+
+    /** The desktop wrote the shared note back where it was; a rename here is still that note's. */
+    @Test
+    fun aNoteTheDesktopWroteBackIsStillFollowedWhenRenamed() {
+        server.pages = true
+        sharedArchives("Eins")
+        writtenBack("Bio/Eins.fanote", day(1), "# Bio/Eins.fanote\nText Bio/Eins.fanote\n")
+        store.rename("Bio/Eins.fanote", "Neu")
+        assertEquals(0, sends("Bio/Neu.fanote"))
+        later = 60_000
+        assertEquals(1, sends("Bio/Neu.fanote"))
+    }
+
+    @Test
+    fun renamingAWrittenBackNoteInAnotherFolderLetsNothingOfItOut() {
+        server.pages = true
+        sharedArchives("Eins")
+        anotherFolderWithOnlyAPrivateNote()
+        writtenBack("Bio/Eins.fanote", day(1), "# Bio/Eins.fanote\nText Bio/Eins.fanote\n")
+        store.rename("Bio/Eins.fanote", "Neu")
+        nothingGoesOut()
+        store.delete("Bio/Neu.fanote")
+        nothingGoesOut()
+    }
+
+    @Test
+    fun convertingANoteTheLinkDoesNotRememberReadsNothingOfTheFolder() {
+        sharedFolder("Eins", "Zwei")
+        var reads = 0
+        val vault = graph.vault
+        val counted = object : VaultIo by vault {
+            override fun list(directory: String) = vault.list(directory).also { reads++ }
+            override fun openSource(path: String) = vault.openSource(path).also { reads++ }
+        }
+        val hooks = service.rememberingConversion(graph.vaultId, counted, object : MigrationSyncHooks {})
+        fun convert(name: String) {
+            assertTrue(file("Bio/$name.md").delete())
+            archive("Bio/$name.fanote", day(1))
+            hooks.legacyGone("Bio/$name.md", "Bio/$name.fanote")
+        }
+        file("Bio/Neu.md").writeText("neu\n")
+        convert("Neu")
+        assertEquals(0, reads)
+        convert("Eins")
+        assertTrue(reads > 0)
+        assertTrue(record.folder.held.any { '.' in it })
+    }
+
+    private fun aFolderThatStandsStill(vararg names: String) {
+        server.pages = true
+        sharedArchives(*names)
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        for ((at, name) in names.withIndex()) archive("Bio/$name.fanote", day(at + 5), "PRIVATE $name\n")
+        archive("Bio/Privat.fanote", day(9), "PRIVATE\n")
+        assertEquals(0, sends("Bio/Privat.fanote"))
+        settle { record.unrecognised }
+    }
+
+    @Test
+    fun deletingOrRenamingInAFolderThatStandsStillChangesNothing() {
+        aFolderThatStandsStill("Eins", "Zwei")
+        val held = record.folder.held
+        store.rename("Bio/Eins.fanote", "Anders")
+        store.delete("Bio/Anders.fanote")
+        store.trashEntry("Bio/Zwei.fanote", "stands-1", "2026-12-22T00:00:00.000Z")
+        assertEquals(held, record.folder.held)
+        nothingGoesOut()
+    }
+
+    /** Deleted before the link ever looked at the new folder: it is another note than the remembered one. */
+    @Test
+    fun deletingAnotherNoteAtASharedPlaceBeforeTheFirstLookChangesNothing() {
+        server.pages = true
+        sharedArchives("Eins")
+        val held = record.folder.held
+        anotherFolderWithOnlyAPrivateNote()
+        archive("Bio/Eins.fanote", day(5), "PRIVATE TOO\n")
+        store.delete("Bio/Eins.fanote")
+        assertEquals(held, record.folder.held)
+        nothingGoesOut()
+    }
+
+    /** An archive counts for more than a loose file: another folder's note does not become a remembered one. */
+    @Test
+    fun convertingAnotherFoldersNotesMakesNoneOfThemShared() {
+        sharedFolder("Eins", "Zwei")
+        val held = record.folder.held
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        file("Bio/Eins.md").writeText("privat\n")
+        file("Bio/Privat.md").writeText("privat\n")
+        val hooks = service.rememberingConversion(graph.vaultId, graph.vault, object : MigrationSyncHooks {})
+        assertTrue(FanoteMigration(graph.vault, Files.createTempDirectory("folder-work").toFile(), generator, hooks = hooks).run().finished)
+        assertEquals(held, record.folder.held)
+        nothingGoesOut()
+    }
 
     private fun answer(ask: ((ShareResume) -> Unit) -> Unit): ShareResume {
         var result: ShareResume? = null
