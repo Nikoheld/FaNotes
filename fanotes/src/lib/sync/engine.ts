@@ -112,7 +112,7 @@ export type SyncDifference = {
 }
 export type SyncComparison =
   | { ok: false; why: 'signed-out' | 'sync-off' | 'offline' | 'server' | 'stopped' | 'changed'; status?: number }
-  | { ok: true; complete: boolean; during: SyncStatus; cursor: number; newest: number; ownDevice: string; entries: number; deleted: number; tracked: number; same: number; /** Files the sync touched meanwhile: nothing is said about them. */ moved: number; rows: SyncDifference[] }
+  | { ok: true; complete: boolean; during: SyncStatus; cursor: number; newest: number; ownDevice: string; entries: number; deleted: number; tracked: number; same: number; /** Files the sync touched meanwhile: nothing is said about them. */ moved: number; /** Some of their names: one that stands here again and again hides a difference. */ movedPaths: string[]; rows: SyncDifference[] }
 
 export type SyncPublicState = {
   status: SyncStatus
@@ -4272,10 +4272,11 @@ export class SyncEngine {
     const after = revisions()
     // Also a file that came and went again meanwhile: only the cursor of the sync has seen that one.
     const touched = (id: string) => before.get(id) !== after.get(id) || (!after.has(id) && !held.has(id) && (remote.get(id)?.revision ?? 0) > cursorBefore && (remote.get(id)?.revision ?? 0) <= state.cursor)
-    const rows = found.flatMap(({ id, row }) => (touched(id) ? [] : [row]))
+    const [moved, rows]: SyncDifference[][] = [[], []]
+    for (const { id, row } of found) (touched(id) ? moved : rows).push(row)
     // Signed out, or another vault or account meanwhile: this says nothing about the one that is open now.
     if (this.session !== session || this.state !== state) return { ok: false, why: 'changed' }
-    return { ok: true, complete, during: this.snapshot.status, cursor: state.cursor, newest: since, ownDevice: session.deviceId, entries: remote.size, deleted: [...remote.values()].filter((entry) => entry.deleted).length, tracked: known.size, same, moved: found.length - rows.length, rows }
+    return { ok: true, complete, during: this.snapshot.status, cursor: state.cursor, newest: since, ownDevice: session.deviceId, entries: remote.size, deleted: [...remote.values()].filter((entry) => entry.deleted).length, tracked: known.size, same, moved: moved.length, movedPaths: moved.flatMap(({ path }) => path ?? []).slice(0, 50), rows }
   }
 
   /** For the audit access: what the app still holds of a file that is open here, null when nothing. */

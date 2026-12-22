@@ -247,7 +247,7 @@ function createAccessHost(options) {
       check()
       quiet(() => logOf().tidy())
       quiet(() => tidyKept(userData(), { now: now() }))
-      if (current) { connect(); tell() }
+      if (current) { connect(); tell() } else quiet(() => options.live?.tidy?.())
     },
     begin,
     /** One click in any window. */
