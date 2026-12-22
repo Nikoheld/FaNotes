@@ -166,6 +166,11 @@ class NoteTrashTest {
         assertEquals("2026-10-16 16:19\n", insertNoteStamp("", "2026-10-16 16:19"))
         assertEquals(mapOf("Physik" to "#112233"), dropFolderColors(mapOf("Schule" to "#abcdef", "Schule/Mathe" to "#445566", "Physik" to "#112233"), "Schule"))
         assertEquals("2 Einträge endgültig löschen?", trashEmptyMessage(2))
+        for (language in listOf("en", "fr", "it")) {
+            val catalog = ch.fasrv.fanotes.desk.loadCatalogResource(language)
+            val text = trashEmptyMessage(2, 1) { ch.fasrv.fanotes.desk.translateChrome(it, language, catalog) }
+            assertTrue("2" in text && "Einträge" !in text && "{1}" !in text, text)
+        }
     }
 
     @Test

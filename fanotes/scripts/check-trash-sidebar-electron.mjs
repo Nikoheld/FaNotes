@@ -127,6 +127,9 @@ try {
   ok('PDF note: row leaves the tree', await done(page, 'Blatt'))
   await undo(page)
   ok('PDF note: undo brings it back', await back(page, 'Blatt'))
+  // Undo opens the note, and a PDF scrolls while it loads, which closes a context menu: wait for it.
+  await yes(until(() => tabOpen(page, 'Blatt'), 'PDF open', 10_000))
+  await sleep(1500)
   await trashOne(page, 'Ordner')
   ok('folder: row leaves the tree', await done(page, 'Ordner') && (await rowCount(page, 'Innen')) === 0)
   await undo(page)
