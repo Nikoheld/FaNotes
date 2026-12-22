@@ -15,6 +15,7 @@ import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.json.stringify
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -158,6 +159,30 @@ class FanoteWorkspaceTest {
         assertContentEquals(side + "\n".toByteArray(), merged.read(ENTRY_SIDE_PAGES))
         assertContentEquals(openFanote(remote).read(ENTRY_NOTE_FAMD), merged.read(ENTRY_NOTE_FAMD))
         assertContentEquals(FanoteTestVault.pdfBytes, merged.read(ENTRY_DOCUMENT_PDF))
+    }
+
+    /** A conflict copy says so in itself, a new value each time; the note's own file never does. */
+    @Test
+    fun aConflictCopyCarriesWrittenBack() {
+        val f = fixture()
+        fun mark(path: String) = openFanote(bytes(f, path)).manifest.unknownKeys[FANOTE_WRITTEN_BACK]
+        fun copyOf(path: String): String {
+            val note = f.store.readNote(path)
+            f.store.save(note, note.document, note.markdown + "\nNachtrag", guardDisk = true)
+            f.io.delete(path)
+            return assertIs<FanotePackResult.Conflict>(f.workspace.pack(path)).conflictPath
+        }
+        val first = copyOf("Bio/Zelle.fanote")
+        val second = copyOf("Chemie/Säuren.fanote")
+        assertFalse(f.io.exists("Bio/Zelle.fanote"))
+        assertTrue(Regex("\"[0-9a-f]{16}\"").matches(mark(first)!!.stringify()))
+        assertNotEquals(mark(first), mark(second))
+        // It stays with the copy when the copy is edited.
+        val note = f.store.readNote(first)
+        f.store.save(note, note.document, note.markdown + "\nnoch einer", guardDisk = true)
+        val before = mark(first)
+        assertIs<FanotePackResult.Written>(f.workspace.pack(first))
+        assertEquals(before, mark(first))
     }
 
     /** Another note took the file while this device had an edit in an entry of its own: it stays that other note. */

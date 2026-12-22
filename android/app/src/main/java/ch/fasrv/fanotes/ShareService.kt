@@ -22,6 +22,8 @@ import ch.fasrv.fanotes.share.follow
 import ch.fasrv.fanotes.share.judgeShareFolder
 import ch.fasrv.fanotes.share.shareFirstLine
 import ch.fasrv.fanotes.share.shareFolderNotes
+import ch.fasrv.fanotes.share.sharePlace
+import ch.fasrv.fanotes.share.standsAtItsPlaces
 import ch.fasrv.fanotes.share.ShareHttpRequest
 import ch.fasrv.fanotes.share.ShareHttpResponse
 import ch.fasrv.fanotes.share.ShareLinkRecord
@@ -290,7 +292,7 @@ private fun folderContentOf(
     val notes = files.map { file ->
         if (!ch.fasrv.fanotes.vault.isFanotePath(file.path)) return@map shareNoteOf(store, file.path, file.textPath)
         val (note, opened) = openShared(store, file.path, file.textPath, wantProof = false)
-        identities[file.path] = opened.identity
+        identities[file.path] = opened.folderIdentity
         note
     }
     val judged = judgeShareFolder(record?.folder ?: ShareFolderMemory(), shareFolderNotes(below.map { it.path.removePrefix(prefix) to it.directory }), { relative ->
@@ -298,7 +300,7 @@ private fun folderContentOf(
         when {
             !ch.fasrv.fanotes.vault.isFanotePath(path) -> null
             path in identities -> identities[path]
-            else -> ch.fasrv.fanotes.vault.archiveIdentity(vault, path)
+            else -> ch.fasrv.fanotes.vault.archiveFolderIdentity(vault, path)
         }
     }, now)
     var shown: List<ShareNote>? = null
@@ -749,12 +751,37 @@ class ShareService(
 
     private fun remembersIn(vault: String, path: String) = shares.value.any { below(it, vault, path) && it.folder.held.isNotEmpty() }
 
+    /**
+     * The link does not know that its folder is still the shared one, so what this device renames, moves, deletes or
+     * converts in it changes nothing about what it remembers: it could be emptied, and the rest would go out.
+     */
+    private fun standsStill(share: ShareLinkRecord) = share.unrecognised || share.targetUnknown
+
+    /** [standsAtItsPlaces] for the folder of [share], in which [legacy] has just become an archive. */
+    private fun wasSharedFolder(io: ch.fasrv.fanotes.vault.VaultIo, share: ShareLinkRecord, legacy: String): Boolean {
+        val root = share.rootPath.trim('/')
+        fun under(directory: String): List<ch.fasrv.fanotes.vault.VaultEntry> = io.list(directory).flatMap {
+            when {
+                !it.directory -> listOf(it)
+                it.path.substringAfterLast('/').startsWith(".") -> emptyList()
+                else -> under(it.path.trim('/'))
+            }
+        }
+        return runCatching {
+            val notes = shareFolderNotes(under(root).map { it.path.trim('/').removePrefix("$root/") to false })
+            share.folder.standsAtItsPlaces(notes, { path ->
+                "$root/$path".takeIf(ch.fasrv.fanotes.vault::isFanotePath)?.let { ch.fasrv.fanotes.vault.archiveFolderIdentity(io, it) }
+            }, legacy.trim('/').removePrefix("$root/"))
+        }.getOrDefault(false)
+    }
+
     /** A folder link's note is known by the identity of its archive once this device has converted it. */
     private fun keepInFolder(vault: String, io: ch.fasrv.fanotes.vault.VaultIo, legacy: String, archive: String) {
         if (!remembersIn(vault, legacy)) return
-        val identity = runCatching { ch.fasrv.fanotes.vault.archiveIdentity(io, archive) }.getOrNull() ?: return
+        val identity = runCatching { ch.fasrv.fanotes.vault.archiveFolderIdentity(io, archive) }.getOrNull() ?: return
+        val shared = shares.value.filter { below(it, vault, legacy) && !standsStill(it) && wasSharedFolder(io, it, legacy) }.map { it.id }.toSet()
         changeShares(durably = true) { list ->
-            list.map { share -> if (!below(share, vault, legacy)) share else share.copy(folder = share.folder.converted(share.rootPath, legacy, archive, identity)) }
+            list.map { share -> if (share.id !in shared || standsStill(share)) share else share.copy(folder = share.folder.converted(share.rootPath, legacy, archive, identity)) }
         }
     }
 
@@ -769,11 +796,19 @@ class ShareService(
             if (!remembersIn(open.id, source)) return move()
             // Before the move: what there is to follow.
             val paths = runCatching { open.io.walkFiles().map { it.path }.filter { it == source || it.startsWith("$source/") } }.getOrDefault(emptyList())
+            val shared = shares.value.filter { below(it, open.id, source) }
+            // Which notes the remembered places hold, while they are there.
+            val there = paths.filter { path ->
+                ch.fasrv.fanotes.vault.isFanotePath(path) && shared.any { share ->
+                    val prefix = share.rootPath.trim('/') + "/"
+                    path.startsWith(prefix) && share.folder.held.any { it.startsWith("${sharePlace(path.removePrefix(prefix))}.") }
+                }
+            }.associateWith { runCatching { ch.fasrv.fanotes.vault.archiveFolderIdentity(open.io, it) }.getOrNull() }
             move()
             val stories = paths.mapNotNull { path -> STORY_FOLDER.find(path)?.let { path.substring(0, it.range.first + it.value.trimEnd('/').length) } }
             val moved = (paths + stories + source).associateWith { path -> to?.let { it.trim('/') + path.removePrefix(source) } }
             changeShares(durably = true) { list ->
-                list.map { share -> if (!below(share, open.id, source)) share else share.copy(folder = share.folder.follow(share.rootPath, moved)) }
+                list.map { share -> if (!below(share, open.id, source) || standsStill(share)) share else share.copy(folder = share.folder.follow(share.rootPath, moved, there::get)) }
             }
         }
     }

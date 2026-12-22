@@ -139,6 +139,57 @@ class ShareFolderRuleTest {
         assertEquals(ShareFolderStep.SEND, judge(kept, "a.fanote", copies.getValue("a")).step)
     }
 
+    /** The mark of an archive the app wrote back comes after a line break (`folderIdentity`). */
+    @Test
+    fun aWrittenBackArchiveIsNotTheRememberedOneAndItsTextProvesNothing() {
+        created["a.fanote"] = "a"
+        val known = remembered("a.fanote")
+        val page = listOf(note("a.fanote"))
+        created["a.fanote"] = "a\n0123456789abcdef"
+        created["q.fanote"] = "q"
+        val private = note("q.fanote", "PRIVATE")
+        assertEquals(ShareFolderStep.ASK, answer(known, page, note("a.fanote"), private).step)
+        assertEquals(ShareFolderStep.ASK, answer(known, page, note("a.fanote"), private, after = 61 * minute).step)
+        // At its own place and nothing new beside it: that may go on, as for any remembered one.
+        val since = answer(known, page, note("a.fanote")).memory
+        assertEquals(ShareFolderStep.SEND, answer(since, page, note("a.fanote"), after = minute).step)
+        // Once remembered as what it is, it counts like any other, also where it was moved.
+        val renewed = remembered("a.fanote")
+        created["u/a.fanote"] = created.getValue("a.fanote")
+        created["u/b.fanote"] = "b"
+        val two = remembered("a.fanote", "b.fanote".also { created[it] = "b" })
+        assertEquals(ShareFolderStep.SEND, judge(renewed, "a.fanote").step)
+        assertEquals(ShareFolderStep.SEND, judge(two, "u/a.fanote", "u/b.fanote").step)
+    }
+
+    @Test
+    fun onlyWhatIsThereAsItIsRememberedIsTakenAlong() {
+        created["a.fanote"] = "a"
+        created["b.fanote"] = "b"
+        val known = remembered("a.fanote", "b.fanote", "c.md")
+        // Other notes at the places of the shared ones: deleting or renaming them leaves the memory.
+        val other = mapOf("Bio/a.fanote" to "x", "Bio/b.fanote" to "b\nfedcba9876543210")
+        assertEquals(known.held, known.follow("Bio", mapOf("Bio/a.fanote" to null, "Bio/b.fanote" to "Bio/z.fanote"), other::get).held)
+        val own = mapOf("Bio/a.fanote" to "a", "Bio/b.fanote" to "b")
+        val followed = known.follow("Bio", mapOf("Bio/a.fanote" to null, "Bio/b.fanote" to "Bio/z.fanote", "Bio/c.md" to null), own::get)
+        created["z.fanote"] = "b"
+        assertEquals(remembered("z.fanote").held, followed.held)
+    }
+
+    @Test
+    fun aConversionIsTakenAlongOnlyInTheSharedFolder() {
+        fun stands(memory: ShareFolderMemory, vararg notes: String) = memory.standsAtItsPlaces(notes.toList(), { created[it] }, "a.md")
+        val two = remembered("a.md", "b.md")
+        created["a.fanote"] = "a"
+        assertEquals(false, stands(two, "a.fanote", "q.md"))
+        assertEquals(true, stands(two, "a.fanote", "b.md"))
+        assertEquals(true, stands(remembered("a.md"), "a.fanote"))
+        created["b.fanote"] = "b"
+        assertEquals(true, stands(remembered("a.md", "b.fanote"), "a.fanote", "b.fanote"))
+        created["b.fanote"] = "x"
+        assertEquals(true, stands(remembered("a.md", "b.md", "c.md"), "a.fanote", "b.md", "q.md"))
+    }
+
     @Test
     fun halfIsEnoughOnlyWithAnArchiveAmongThem() {
         assertEquals(ShareFolderStep.ASK, judge(remembered("a.md", "b.md"), "a.md", "x.md").step)

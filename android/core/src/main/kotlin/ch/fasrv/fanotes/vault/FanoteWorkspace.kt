@@ -623,16 +623,17 @@ class FanoteWorkspace(
         if (!mayWrite) return FanotePackResult.ReadOnly
         checkTreeIntegrity(session)
         val files = treeEntries(session)
-        val result = if (!archiveChanged(session)) {
-            val written = writeArchive(session, session.path, files.mapValues { streamOf(it.value) }, localHashes)
-            FanotePackResult.Written(written.second, written.first)
-        } else if (!io.exists(session.path)) {
-            // The note was removed or renamed elsewhere while this device still had edits: keep them beside it.
+        val result = if (!io.exists(session.path)) {
+            // The note was removed or renamed elsewhere while this device still had edits: keep them beside it. Never
+            // under its own name again: the folder there can be another one by now.
             val copy = freeConflictCopy(session.path)
             writeArchive(session, copy, files.mapValues { streamOf(it.value) }, localHashes, previewFrom = null)
             options.onPacked(copy)
             discard(session)
             return FanotePackResult.Conflict(copy)
+        } else if (!archiveChanged(session)) {
+            val written = writeArchive(session, session.path, files.mapValues { streamOf(it.value) }, localHashes)
+            FanotePackResult.Written(written.second, written.first)
         } else {
             mergeWithArchive(session, files, localHashes)
         }
@@ -739,6 +740,7 @@ class FanoteWorkspace(
         previewFrom: FanoteArchive? = null,
         useCurrentPreview: Boolean = true,
         created: String = session.meta.created,
+        unknownKeys: Map<String, JsonValue> = session.meta.unknownKeys,
     ): Pair<String, Long> {
         val current = if (previewFrom == null && useCurrentPreview && io.exists(session.path)) runCatching { openArchive(session.path) }.getOrNull() else null
         try {
@@ -755,7 +757,8 @@ class FanoteWorkspace(
                 entries = entries + (ENTRY_PREVIEW_PDF to preview),
                 preview = input,
                 legacyExtension = session.meta.legacyExtension,
-                unknownKeys = session.meta.unknownKeys,
+                // Any file but the note's own is a conflict copy, and says so in itself ([FANOTE_WRITTEN_BACK]).
+                unknownKeys = if (target == session.path) unknownKeys else unknownKeys + writtenBackKey(),
             )
             val temp = File(session.dir, "pack.tmp")
             var written = writeTemp(temp, input(previewData, previewInput))
@@ -837,8 +840,11 @@ class FanoteWorkspace(
             if (!conflict) {
                 // Lossless: every entry changed on one side only. The remote preview is kept (stale).
                 // The file stays the note it is (as on the desktop): the working copy may be of one that had this name
-                // before, and a folder link knows its notes by this date.
-                val (hash, _) = writeArchive(session, session.path, merged, mergedHashes, previewFrom = remoteArchive, created = remoteArchive.manifest.created)
+                // before, and a folder link knows its notes by this date and the manifest's own keys.
+                val (hash, _) = writeArchive(
+                    session, session.path, merged, mergedHashes, previewFrom = remoteArchive,
+                    created = remoteArchive.manifest.created, unknownKeys = remoteArchive.manifest.unknownKeys,
+                )
                 options.onPacked(session.path)
                 discard(session)
                 return FanotePackResult.Merged(hash)

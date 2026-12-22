@@ -4,12 +4,14 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
 import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
 import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.fanote.FanoteKind
 import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.share.ShareHttpRequest
 import ch.fasrv.fanotes.share.ShareHttpResponse
 import ch.fasrv.fanotes.share.ShareMode
@@ -368,6 +370,77 @@ class ShareFolderTest {
         pdf("PRIVATE", day(6))
         archive("Bio/Privat.fanote", day(7), "PRIVATE\n")
         graph.fanoteWorkspace.packAll()
+        nothingGoesOut()
+    }
+
+    /** A conflict copy as the desktop writes it, or an archive it wrote back: the shared note's date and text, and the mark. */
+    private fun writtenBack(path: String, created: String, text: String) = file(path).writeBytes(
+        writeFanote(
+            FanoteWriteInput(
+                kind = FanoteKind.MARKDOWN.id, title = "t", created = created, modified = created, generator = generator,
+                entries = mapOf(ENTRY_NOTE_MD to text.toByteArray(), ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+                preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
+                unknownKeys = mapOf("writtenBack" to jsonString("0123456789abcdef")),
+            ),
+        ).bytes,
+    )
+
+    /** The page holds the shared note, and the desktop wrote it back into the folder that took its place. */
+    @Test
+    fun aNoteTheDesktopWroteBackProvesNothingAboutItsFolder() {
+        server.pages = true
+        sharedArchives("Eins")
+        anotherFolderWithOnlyAPrivateNote()
+        writtenBack("Bio/Eins.fanote", day(1), "# Bio/Eins.fanote\nText Bio/Eins.fanote\n")
+        nothingGoesOut()
+        settle { record.unrecognised }
+    }
+
+    private fun aFolderThatStandsStill(vararg names: String) {
+        server.pages = true
+        sharedArchives(*names)
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        for ((at, name) in names.withIndex()) archive("Bio/$name.fanote", day(at + 5), "PRIVATE $name\n")
+        archive("Bio/Privat.fanote", day(9), "PRIVATE\n")
+        assertEquals(0, sends("Bio/Privat.fanote"))
+        settle { record.unrecognised }
+    }
+
+    @Test
+    fun deletingOrRenamingInAFolderThatStandsStillChangesNothing() {
+        aFolderThatStandsStill("Eins", "Zwei")
+        val held = record.folder.held
+        store.rename("Bio/Eins.fanote", "Anders")
+        store.delete("Bio/Anders.fanote")
+        store.trashEntry("Bio/Zwei.fanote", "stands-1", "2026-12-22T00:00:00.000Z")
+        assertEquals(held, record.folder.held)
+        nothingGoesOut()
+    }
+
+    /** Deleted before the link ever looked at the new folder: it is another note than the remembered one. */
+    @Test
+    fun deletingAnotherNoteAtASharedPlaceBeforeTheFirstLookChangesNothing() {
+        server.pages = true
+        sharedArchives("Eins")
+        val held = record.folder.held
+        anotherFolderWithOnlyAPrivateNote()
+        archive("Bio/Eins.fanote", day(5), "PRIVATE TOO\n")
+        store.delete("Bio/Eins.fanote")
+        assertEquals(held, record.folder.held)
+        nothingGoesOut()
+    }
+
+    /** An archive counts for more than a loose file: another folder's note does not become a remembered one. */
+    @Test
+    fun convertingAnotherFoldersNotesMakesNoneOfThemShared() {
+        sharedFolder("Eins", "Zwei")
+        val held = record.folder.held
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        file("Bio/Eins.md").writeText("privat\n")
+        file("Bio/Privat.md").writeText("privat\n")
+        val hooks = service.rememberingConversion(graph.vaultId, graph.vault, object : MigrationSyncHooks {})
+        assertTrue(FanoteMigration(graph.vault, Files.createTempDirectory("folder-work").toFile(), generator, hooks = hooks).run().finished)
+        assertEquals(held, record.folder.held)
         nothingGoesOut()
     }
 
