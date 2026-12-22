@@ -222,6 +222,20 @@ try {
     await until('TitelAB\n\nErster Absatz.\nBen\n', 'both parts once, beside the other text')
     assert.ok(await focused(), 'the focus stays')
   })
+  await scene('ordinary typing is booked by the same call', async () => {
+    await locked()
+    await page.evaluate(() => window.__joinState({ joining: false }))
+    await page.waitForFunction(() => document.querySelector('.cm-content').getAttribute('contenteditable') === 'true')
+    // In one task: the editor's own report comes later and is not what is seen here.
+    const booked = await page.evaluate(() => {
+      const view = window.__views()[0]
+      view.dispatch({ changes: { from: 5, insert: 'O' }, userEvent: 'input.type' })
+      const before = window.__reported
+      window.__editor.current.settleHeldTyping()
+      return [before ?? null, window.__reported ?? null]
+    })
+    assert.deepEqual(booked, [null, 'TitelO\n\nErster Absatz.\n'])
+  })
   await scene('typed over a selection the join changed', async () => {
     for (const key of ['n', 'Backspace']) {
       await locked()

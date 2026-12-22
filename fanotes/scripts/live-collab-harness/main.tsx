@@ -137,7 +137,7 @@ function JoinApp() {
     <div className="app-shell theme-light" style={{ padding: 12 }}>
       <input id="elsewhere" />
       {state.shown && (
-        <MarkdownEditor ref={editor} mayWrite={state.mayWrite} onLiveTypedAside={(text) => { (w.__asides as string[]).push(text) }} content={state.content} onChange={(content) => setState((current) => ({ ...current, content }))} onSave={() => undefined}
+        <MarkdownEditor ref={editor} mayWrite={state.mayWrite} onLiveTypedAside={(text) => { (w.__asides as string[]).push(text) }} content={state.content} onChange={(content) => { w.__reported = content; setState((current) => ({ ...current, content })) }} onSave={() => undefined}
           settings={DEFAULT_SETTINGS} paperMode readOnly={state.joining || state.locked || (state.note !== null && !state.note.canWrite)} joining={state.joining} liveNote={state.note} ariaLabel="Join" />
       )}
     </div>
