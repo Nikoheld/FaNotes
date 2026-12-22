@@ -4,6 +4,7 @@
 // the CPU time of the whole process tree for several idle scenarios.
 //   node scripts/check-idle-wakeups.mjs            assert thresholds (skips without xvfb/dist/playwright)
 //   FANOTES_IDLE_SECONDS=60 FANOTES_IDLE_REPORT=1  print the full table (for before/after numbers)
+//   FANOTES_IDLE_SENDING=off                       with "Daten senden" off: only the journal on this device measures
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
@@ -27,6 +28,7 @@ const chromium = playwright.chromium ?? playwright.default.chromium
 
 const seconds = Number(process.env.FANOTES_IDLE_SECONDS || 12)
 const report = process.env.FANOTES_IDLE_REPORT === '1'
+const sendingOff = process.env.FANOTES_IDLE_SENDING === 'off'
 const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-idle-'))
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
@@ -36,7 +38,10 @@ const userData = path.join(configHome, 'FaNotes')
 for (const directory of [home, configHome, runtime, vault, userData, path.join(vault, 'Biologie')]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
 fs.writeFileSync(path.join(vault, 'Biologie', 'Notiz.md'), '# Zelle\n\nSynthetic text note.\n\n- one\n- two\n')
 const makePdf = () => {
-  const text = 'BT /F1 24 Tf 40 60 Td (Seite 1) Tj ET'
+  // Real text, as in most worksheets: a page with next to none is taken for a scan, and the text recognition that
+  // starts for it was most of what the start view measured.
+  const lines = ['Blatt 1: Die Zelle', ...Array.from({ length: 24 }, (_, index) => `${index + 1}. Der Zellkern steuert die Zelle und enthaelt das Erbgut, Teil ${index + 1}.`)]
+  const text = `BT /F1 14 Tf 18 TL 40 790 Td ${lines.map((line) => `(${line}) Tj T*`).join(' ')} ET`
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
@@ -56,7 +61,7 @@ fs.writeFileSync(path.join(vault, 'Biologie', 'Blatt.pdf'), makePdf())
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0' },
+  settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', ...(sendingOff ? { diagnosticsEnabled: false, diagnosticsSettingsVersion: 99, diagnosticsNoticeSeen: true } : {}) },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 
@@ -161,12 +166,14 @@ const measure = async (page, name) => {
   const snap = await page.evaluate(() => window.__idleSnapshot())
   const byType = {}
   let wakeups = 0
+  let mainWakeups = 0
   for (const [pid, now] of after) {
     const was = before.get(pid)
     if (!was) continue
     const cpu = ((now.ticks - was.ticks) / clockTicks / elapsed) * 100
     byType[now.type] = (byType[now.type] || 0) + cpu
     wakeups += Math.max(0, now.wake - was.wake)
+    if (now.type === 'browser') mainWakeups += Math.max(0, now.wake - was.wake)
   }
   const sum = (obj) => Object.values(obj).reduce((a, b) => a + b, 0)
   const result = {
@@ -175,6 +182,7 @@ const measure = async (page, name) => {
     rendererCpu: Number((Object.entries(byType).filter(([k]) => k.startsWith('renderer')).reduce((a, [, v]) => a + v, 0)).toFixed(2)),
     byType: Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Number(v.toFixed(2))])),
     wakeupsPerMin: Math.round((wakeups / elapsed) * 60),
+    mainWakeupsPerMin: Math.round((mainWakeups / elapsed) * 60),
     rafPerMin: Math.round((sum(snap.raf) / elapsed) * 60),
     intervalPerMin: Math.round((sum(snap.interval) / elapsed) * 60),
     timeoutPerMin: Math.round((sum(snap.timeout) / elapsed) * 60),
@@ -303,7 +311,7 @@ try {
 }
 
 for (const r of results) {
-  console.log(`${r.name}: cpu ${r.cpuPercent}% (renderer ${r.rendererCpu}%), process wakeups/min ${r.wakeupsPerMin}, rAF/min ${r.rafPerMin}, interval/min ${r.intervalPerMin}, timeout/min ${r.timeoutPerMin}, DOM mutations/min ${r.domMutationsPerMin}, running CSS animations ${r.runningAnimations}`)
+  console.log(`${r.name}: cpu ${r.cpuPercent}% (renderer ${r.rendererCpu}%), process wakeups/min ${r.wakeupsPerMin} (main ${r.mainWakeupsPerMin}), rAF/min ${r.rafPerMin}, interval/min ${r.intervalPerMin}, timeout/min ${r.timeoutPerMin}, DOM mutations/min ${r.domMutationsPerMin}, running CSS animations ${r.runningAnimations}`)
   if (report) console.log(JSON.stringify({ byType: r.byType, animations: r.animationNames, threads: r.threads, top: r.top }, null, 1).slice(0, 4000))
 }
 

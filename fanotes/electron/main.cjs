@@ -78,6 +78,7 @@ const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
+const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
@@ -672,6 +673,7 @@ const IPC = Object.freeze({
   fanoteArchiveWritten: 'fanotes:fanote-archive-written',
   noteLayerSaved: 'fanotes:note-layer-saved',
   fanotePreviewRequest: 'fanotes:fanote-preview-request',
+  fanotePreviewAck: 'fanotes:fanote-preview-ack',
   fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
 
@@ -2465,7 +2467,7 @@ function ensureVaultWatch(root) {
   const scanRoot = async () => {
     if (currentVaultPath !== root) throw new Error('vault changed')
     const generation = treeScanCache.begin()
-    const entries = applyFileColors(await readTreeDirectory(root, root, 0, await readFolderColors(root)), await readFileColorsForTree(root))
+    const entries = applyFormerPaths(applyFileColors(await readTreeDirectory(root, root, 0, await readFolderColors(root)), await readFileColorsForTree(root)), await readFormerPaths(root))
     treeScanCache.finish(generation, root, entries)
     treeScanCache.setLive(generation, root, entries)
     return entries
@@ -2475,6 +2477,7 @@ function ensureVaultWatch(root) {
     if (currentVaultPath !== root) throw new Error('vault changed')
     const colors = await readFolderColors(root)
     const fileColors = await readFileColorsForTree(root)
+    const formerPaths = await readFormerPaths(root)
     const listed = new Map()
     for (const folder of folders) {
       const absolute = folder ? path.join(root, ...folder.split('/')) : root
@@ -2482,7 +2485,7 @@ function ensureVaultWatch(root) {
       const real = await fsp.realpath(absolute).catch(() => null)
       if (real !== absolute) return null
       if (folderLocations.exactPaths(folderLocationMap(root), folder)) return null
-      listed.set(folder, applyFileColors(await readTreeDirectory(root, absolute, folder ? folder.split('/').length : 0, colors, folder, root, true), fileColors))
+      listed.set(folder, applyFormerPaths(applyFileColors(await readTreeDirectory(root, absolute, folder ? folder.split('/').length : 0, colors, folder, root, true), fileColors), formerPaths))
     }
     // The live tree follows what the watcher just read (see tree-scan.cjs).
     treeScanCache.patchLive(root, listed)
@@ -2944,6 +2947,8 @@ async function packFanoteSessions(reason, budgetMs = 15_000) {
 const fanotePreviewWaiters = new Map()
 let fanotePreviewCounter = 0
 const FANOTE_PREVIEW_TIMEOUT_MS = 30_000
+/** A request the window has not acknowledged by then was not taken (no listener at that moment): no preview now. */
+const FANOTE_PREVIEW_ACK_MS = 3_000
 
 /** True when a PDF note's working copy holds no marks: no ink, text boxes, highlights, body text or side pages. */
 async function fanotePdfIsUnmarked(session) {
@@ -2984,14 +2989,24 @@ function askRendererForPreview(request) {
   fanotePreviewCounter += 1
   const requestId = fanotePreviewCounter
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    const finish = () => {
       fanotePreviewWaiters.delete(requestId)
+      clearTimeout(timer)
+      clearTimeout(ackTimer)
       resolve(null)
-    }, FANOTE_PREVIEW_TIMEOUT_MS)
+    }
+    const timer = setTimeout(finish, FANOTE_PREVIEW_TIMEOUT_MS)
+    const ackTimer = setTimeout(finish, FANOTE_PREVIEW_ACK_MS)
     timer.unref?.()
-    fanotePreviewWaiters.set(requestId, { resolve, timer })
+    ackTimer.unref?.()
+    fanotePreviewWaiters.set(requestId, { resolve, timer, ackTimer, finish })
     mainWindow.webContents.send(IPC.fanotePreviewRequest, { requestId, ...request })
   })
+}
+
+/** The window reloads, crashed or closed: nobody will answer the open requests. */
+function giveUpFanotePreviews() {
+  for (const waiter of [...fanotePreviewWaiters.values()]) waiter.finish()
 }
 
 /**
@@ -3976,6 +3991,7 @@ function cleanCachedTreeEntries(candidate, parentPath = '', depth = 0, state = {
         if (entry.archivePath !== (extension === 'fanote' ? expectedPath : `${stem}.fanote`)) throw new Error('Der Dateibaum-Cache enthält einen ungültigen Notizpfad.')
         cleaned.archivePath = entry.archivePath
         if (extension === 'fanote' && entry.besideOldFile === true) cleaned.besideOldFile = true
+        if (extension !== 'fanote' && Array.isArray(entry.formerPaths) && entry.formerPaths.every(isFormerPath)) cleaned.formerPaths = entry.formerPaths
       }
       if (entry.oldFile === true && !cleaned.archivePath) cleaned.oldFile = true
       if (typeof entry.color === 'string' && /^#[\da-f]{6}$/i.test(entry.color)) cleaned.color = entry.color.toLowerCase()
@@ -4836,7 +4852,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-)/
+const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -5781,7 +5797,7 @@ function registerIpcHandlers() {
     const root = await assertCurrentVaultRoot()
     if (vaultPath !== root) throw new Error('Der Vault wurde während des Ladens verändert.')
     const folderColors = await readFolderColors(root)
-    const entries = applyFileColors(await readFastTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root))
+    const entries = applyFormerPaths(applyFileColors(await readFastTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root)), await readFormerPaths(root))
     setImmediate(() => { void writeTreeCache(root, entries) })
     ensureVaultWatch(root)
     return entries
@@ -5802,7 +5818,7 @@ function registerIpcHandlers() {
     }
     const generation = treeScanCache.begin()
     const folderColors = await readFolderColors(root)
-    const entries = applyFileColors(await readTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root))
+    const entries = applyFormerPaths(applyFileColors(await readTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root)), await readFormerPaths(root))
     treeScanCache.setLive(generation, root, entries)
     // The verified local cache makes subsequent starts independent of a full
     // NAS/disk traversal. Refreshing it must never delay the live tree result.
@@ -9030,11 +9046,18 @@ function registerIpcHandlers() {
     if (!size.width || !size.height) return null
     return { png: image.toPNG(), width: size.width, height: size.height }
   })
+  handle(IPC.fanotePreviewAck, async (_event, requestId) => {
+    const waiter = fanotePreviewWaiters.get(requestId)
+    if (!waiter) return false
+    clearTimeout(waiter.ackTimer)
+    return true
+  })
   handle(IPC.fanotePreviewResult, async (_event, requestId, bytes) => {
     const waiter = fanotePreviewWaiters.get(requestId)
     if (!waiter) return false
     fanotePreviewWaiters.delete(requestId)
     clearTimeout(waiter.timer)
+    clearTimeout(waiter.ackTimer)
     const data = bytes instanceof Uint8Array ? bytes : ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null
     // Only a PDF is accepted as a preview, and only up to the archive's own limits.
     const valid = data && data.length > 8 && data.length < 512 * 1024 * 1024 && Buffer.from(data.subarray(0, 5)).toString('latin1') === '%PDF-'
@@ -9376,6 +9399,10 @@ async function createWindow() {
     noteOpenListening = false
     shareOpenListening = false
   })
+  // Only the page itself: a frame that loads inside it keeps the preview listener.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) giveUpFanotePreviews()
+  })
   mainWindow.webContents.on('did-finish-load', () => {
     const factor = shellState.sanitizeZoomFactor(shellStateCache.uiZoom)
     if (factor !== 1 && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(factor)
@@ -9420,6 +9447,7 @@ async function createWindow() {
   let lastRendererCrashAt = 0
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     testDiag('render-process-gone', JSON.stringify(details ?? {}))
+    giveUpFanotePreviews()
     if (!details || details.reason === 'clean-exit') return
     diagnosticsService()?.recordProcessGone('render-process-gone', details)
     audit.processGone('window', details)
@@ -9493,6 +9521,7 @@ async function createWindow() {
     closeSubjectBookPopoutWindow({ saved: true })
     notePopoutsInstance?.closeAll()
     ocrIndexHost?.close()
+    giveUpFanotePreviews()
     mainWindow = null
     if (quitRequested) app.quit()
   })

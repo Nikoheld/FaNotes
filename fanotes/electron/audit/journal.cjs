@@ -73,9 +73,9 @@ const dayOf = (time) => { const date = new Date(time); return `${String(date.get
 const round = (value) => (value < 100 ? Math.round(value * 10) / 10 : Math.round(value))
 
 /** The owner's choice. No file: the default. A file that cannot be read may say "off", so it counts as that. */
-function readChoice(userData) {
+function readChoice(userData, read = (file) => fs.readFileSync(file, 'utf8')) {
   try {
-    return JSON.parse(fs.readFileSync(choiceFile(userData), 'utf8')).on === true
+    return JSON.parse(read(choiceFile(userData))).on === true
   } catch (error) {
     return error?.code === 'ENOENT' ? JOURNAL_ON_BY_DEFAULT : false
   }

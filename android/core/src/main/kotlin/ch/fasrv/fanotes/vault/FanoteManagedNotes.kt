@@ -3,12 +3,17 @@ package ch.fasrv.fanotes.vault
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
 import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
 import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
+import ch.fasrv.fanotes.fanote.FanoteArchive
+import ch.fasrv.fanotes.fanote.FanoteEntryData
 import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.fanote.FanoteKind
+import ch.fasrv.fanotes.fanote.FanoteManifest
 import ch.fasrv.fanotes.fanote.FanotePreviewInput
+import ch.fasrv.fanotes.fanote.FanoteStreamInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.fanote.writeFanoteTo
 
 /*
  * App data notes (`Hausaufgaben.md`, `Kalender.md`) become `Hausaufgaben.fanote` / `Kalender.fanote` with the same
@@ -75,6 +80,34 @@ fun replaceFanoteEntries(archive: ByteArray, replace: Map<String, ByteArray>, ge
     )
     verifyArchiveBytes(written.bytes, written.manifest.contentHash)
     return written.bytes
+}
+
+/**
+ * [source] written to [out] as a note of its own, created [now]: the same entries and keys. A copy the user makes must
+ * not pass for the note it was made from (see [archiveIdentity]). Stored entries are streamed, not held.
+ */
+fun writeAsNewNote(source: FanoteArchive, now: String, out: java.io.OutputStream): FanoteManifest {
+    if (source.readOnly) throw IllegalStateException(FANOTE_NEEDS_UPDATE_MESSAGE)
+    val manifest = source.manifest
+    val entries = source.names.associateWith { name ->
+        if (source.storedRange(name) != null) FanoteEntryData.Stream(source.sizeOf(name), { source.openStored(name)!! })
+        else FanoteEntryData.Bytes(source.read(name))
+    }
+    val preview = if (ENTRY_PREVIEW_PDF in entries) FanotePreviewInput.Source(manifest.preview?.source ?: UNRENDERED_PREVIEW_SOURCE) else null
+    return writeFanoteTo(
+        FanoteStreamInput(
+            kind = manifest.kind,
+            title = manifest.title,
+            created = now,
+            modified = manifest.modified,
+            generator = manifest.generator,
+            entries = entries,
+            preview = preview,
+            legacyExtension = manifest.legacyExtension,
+            unknownKeys = manifest.unknownKeys,
+        ),
+        out,
+    ).first
 }
 
 /** The in-memory read-back of a rewritten archive: it opens, every entry passes its CRC, it holds the meant content. */
@@ -170,21 +203,50 @@ fun writeManagedNoteClosing(
     }
 }
 
+/** Old path to archive, for the notes that got a numbered name in the conversion (`Skript.pdf` beside `Skript.md`). */
+fun noteAliases(io: VaultIo): Map<String, String> = runCatching {
+    (ch.fasrv.fanotes.json.parseJson(io.read(FANOTE_ALIASES_PATH)?.decodeToString() ?: "{}") as? ch.fasrv.fanotes.json.JsonValue.Obj)
+        ?.obj("aliases")?.let { map -> map.fields.keys.mapNotNull { old -> map.string(old)?.let { old to it } }.toMap() }
+}.getOrNull().orEmpty().filterValues { isFanotePath(it) && isVisibleNotePath(it) && '\\' !in it && it.split('/').none(String::isEmpty) }
+
 /**
- * Where a path from before the conversion lives now (a link, a reminder, a remembered open note): null when [path]
- * exists or nothing took its place, else the archive named in `.fanotes/fanote-aliases.json` or the `.fanote` of the
- * same stem.
+ * LOOKUP FOR OPENING (a tapped link, a reminder, a remembered open note), never for an upload: [shareFileOf] is that.
+ *
+ * Where a path from before the conversion lives now: null when [path] exists or nothing took its place, else the archive
+ * named in `.fanotes/fanote-aliases.json` or, searching more widely, the `.fanote` of the same stem. A PDF never becomes
+ * a text note here and a text never a PDF: that archive holds the other note of the name.
  */
 fun convertedPathOf(io: VaultIo, path: String): String? {
     val clean = path.trim('/')
     if (clean.isEmpty() || isFanotePath(clean) || io.exists(clean)) return null
-    val legacy = clean.substringAfterLast('/').substringAfterLast('.', "").lowercase()
-    if (legacy !in setOf("md", "markdown", "famd", "pdf")) return null
-    val aliased = runCatching {
-        (ch.fasrv.fanotes.json.parseJson(io.read(FANOTE_ALIASES_PATH)?.decodeToString() ?: "{}") as? ch.fasrv.fanotes.json.JsonValue.Obj)
-            ?.obj("aliases")?.string(clean)
-    }.getOrNull()
-    if (aliased != null && io.exists(aliased)) return aliased
-    val twin = fanoteTwinOf(clean)
-    return twin.takeIf { io.exists(it) }
+    val ending = convertibleEnding(clean) ?: return null
+    return listOfNotNull(noteAliases(io)[clean], fanoteTwinOf(clean)).firstOrNull { archiveFits(io, it, ending) }
 }
+
+/**
+ * LOOKUP FOR UPLOADS (live links, folder shares): what goes out on its own must be the note the link was made for.
+ * The exact file while it exists. Else the archive [remembered] in the share record, else the one of the alias. A
+ * remembered or aliased archive that is gone means nothing, and a name that merely fits (`X.fanote` for a missing
+ * `X.md`) never counts: it can be another note. So can a new file under the old name once the link follows an archive.
+ * [otherArchive] is an archive that had the old name while the path was still a file of its own, so it is never that
+ * file's conversion. Null = unknown: nothing is sent. Whether the archive found is still the same note says its
+ * [archiveIdentity].
+ */
+fun shareFileOf(io: VaultIo, path: String, remembered: String = "", otherArchive: String = ""): String? {
+    val clean = path.trim('/')
+    if (clean.isEmpty()) return null
+    if (io.exists(clean)) return clean.takeIf { remembered.isEmpty() }
+    val ending = convertibleEnding(clean) ?: return null
+    val archive = remembered.ifEmpty { noteAliases(io)[clean]?.takeIf { it != otherArchive } ?: return null }
+    return archive.takeIf { isFanotePath(it) && isVisibleNotePath(it) && archiveFits(io, it, ending) }
+}
+
+/** The `created` of the archive at [path], which tells it from another one that gets its path later; null when unreadable. */
+fun archiveIdentity(io: VaultIo, path: String): String? = openVaultFanote(io, path)?.use { it.manifest.created.takeIf(String::isNotEmpty) }
+
+private fun convertibleEnding(clean: String): String? =
+    clean.substringAfterLast('/').substringAfterLast('.', "").lowercase().takeIf { it in setOf("md", "markdown", "famd", "pdf") }
+
+// An archive that cannot be read stays the answer: opening it says what is wrong with it.
+private fun archiveFits(io: VaultIo, archive: String, ending: String): Boolean =
+    io.exists(archive) && (ending == "famd" || openVaultFanote(io, archive)?.use { it.kind }?.let { (it == FanoteKind.PDF) == (ending == "pdf") } != false)

@@ -47,6 +47,8 @@ export type VaultEntry = {
   /** Desktop: an old-format file with the name of a note that is an archive already; the other mark is on that archive. */
   oldFile?: boolean
   besideOldFile?: boolean
+  /** Desktop: old paths of a note that got a numbered name in the conversion (electron/note-aliases.cjs); a link may still name them. */
+  formerPaths?: string[]
 }
 
 export type DesktopThemeState = {
@@ -1277,6 +1279,8 @@ export type FaNotesApi = {
   notePopout?: import('./lib/notePopout').NotePopoutApi
   /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
   onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
+  /** The request reached this window (before its render is queued). */
+  fanotePreviewAck?: (requestId: number) => Promise<boolean>
   fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>
   onShareOpen?: (callback: (id: string) => void) => () => void
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */

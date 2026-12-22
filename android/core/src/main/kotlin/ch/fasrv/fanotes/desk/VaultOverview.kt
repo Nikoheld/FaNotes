@@ -97,8 +97,7 @@ fun overviewRecent(paths: List<String>): List<String> {
 }
 
 fun overviewRecentTitle(path: String): String {
-    val name = path.substringAfterLast('/')
-    return name.replace(Regex("""\.(md|markdown|famd)$""", RegexOption.IGNORE_CASE), "").ifBlank { "Unbenannte Notiz" }
+    return ch.fasrv.fanotes.vault.withoutNoteEnding(path.substringAfterLast('/')).ifBlank { "Unbenannte Notiz" }
 }
 
 private val noteOrder = compareByDescending<VaultNode> { it.modifiedAt }.thenBy { NAME_ORDER.getCollationKey(it.name) }
