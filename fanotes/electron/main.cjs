@@ -2997,9 +2997,14 @@ function askRendererForPreview(request) {
     const ackTimer = setTimeout(finish, FANOTE_PREVIEW_ACK_MS)
     timer.unref?.()
     ackTimer.unref?.()
-    fanotePreviewWaiters.set(requestId, { resolve, timer, ackTimer })
+    fanotePreviewWaiters.set(requestId, { resolve, timer, ackTimer, finish })
     mainWindow.webContents.send(IPC.fanotePreviewRequest, { requestId, ...request })
   })
+}
+
+/** The window reloads, crashed or closed: nobody will answer the open requests. */
+function giveUpFanotePreviews() {
+  for (const waiter of [...fanotePreviewWaiters.values()]) waiter.finish()
 }
 
 /**
@@ -4844,7 +4849,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-)/
+const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -9391,6 +9396,10 @@ async function createWindow() {
     noteOpenListening = false
     shareOpenListening = false
   })
+  // Only the page itself: a frame that loads inside it keeps the preview listener.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) giveUpFanotePreviews()
+  })
   mainWindow.webContents.on('did-finish-load', () => {
     const factor = shellState.sanitizeZoomFactor(shellStateCache.uiZoom)
     if (factor !== 1 && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(factor)
@@ -9435,6 +9444,7 @@ async function createWindow() {
   let lastRendererCrashAt = 0
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     testDiag('render-process-gone', JSON.stringify(details ?? {}))
+    giveUpFanotePreviews()
     if (!details || details.reason === 'clean-exit') return
     diagnosticsService()?.recordProcessGone('render-process-gone', details)
     audit.processGone('window', details)
@@ -9508,6 +9518,7 @@ async function createWindow() {
     closeSubjectBookPopoutWindow({ saved: true })
     notePopoutsInstance?.closeAll()
     ocrIndexHost?.close()
+    giveUpFanotePreviews()
     mainWindow = null
     if (quitRequested) app.quit()
   })

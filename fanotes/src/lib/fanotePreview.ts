@@ -14,7 +14,17 @@ export type FanotePreviewDeps = {
   activePath: () => string | null
   /** Renders the active note with the open sheet (the export dialog's code path). */
   renderActive: (path: string) => Promise<Uint8Array | null>
+  /** How long one render may hold the queue (tests shorten it). */
+  renderLimitMs?: number
 }
+
+/** A render that never ends lets the next one go on after this long. */
+const RENDER_LIMIT_MS = 90_000
+
+const withinLimit = <T,>(work: Promise<T>, limitMs: number): Promise<T | null> => new Promise((resolve, reject) => {
+  const timer = setTimeout(() => resolve(null), limitMs)
+  work.then(resolve, reject).finally(() => clearTimeout(timer))
+})
 
 const INK_OR_PICTURE = /<!--\s*fanotes-(?:ink|worksheet):/u
 
@@ -53,14 +63,24 @@ export const installFanotePreviewRenderer = (deps: FanotePreviewDeps): (() => vo
   const api = window.fanotes
   if (!api?.onFanotePreviewRequest || !api.fanotePreviewResult) return () => {}
   let busy = Promise.resolve()
+  /** False when the main process no longer waits for this request. */
+  const acknowledge = async (requestId: number) => {
+    try {
+      return await api.fanotePreviewAck?.(requestId) !== false
+    } catch {
+      return true
+    }
+  }
   return api.onFanotePreviewRequest((request) => {
     // At once, before the queue: the main process stops waiting for a request nobody took (it waits 30 s for a render).
-    void Promise.resolve(api.fanotePreviewAck?.(request.requestId)).catch(() => {})
+    void acknowledge(request.requestId)
     // One render at a time: printToPDF and the sheet export are heavy.
     busy = busy.then(async () => {
+      // Asked again at its turn: what the main process gave up meanwhile is not rendered.
+      if (!await acknowledge(request.requestId)) return
       let bytes: Uint8Array | null = null
       try {
-        bytes = await renderFanotePreview(request, deps)
+        bytes = await withinLimit(renderFanotePreview(request, deps), deps.renderLimitMs ?? RENDER_LIMIT_MS)
       } catch (error) {
         console.warn('FaNotes: Vorschau konnte nicht erstellt werden:', error instanceof Error ? error.message : error)
       }

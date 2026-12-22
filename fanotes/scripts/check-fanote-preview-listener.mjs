@@ -57,12 +57,31 @@ try {
   send(10, 'famd')
   send(11)
   await sleep(50)
-  assert.deepEqual(acked, [10, 11], 'a request was acknowledged only after the render before it')
+  assert.ok(acked.includes(10) && acked.includes(11), 'a request was acknowledged only after the render before it')
   assert.ok(!answered.includes(10), 'the first render is still running')
   release(null)
   await sleep(50)
   assert.ok(answered.includes(10) && answered.includes(11))
   off()
+
+  // A request the main process gave up (its acknowledgement says so) is not rendered.
+  const rendered = []
+  answered.length = 0
+  globalThis.window.fanotes.fanotePreviewAck = async (id) => id !== 20
+  const offGivenUp = installFanotePreviewRenderer({ activePath: () => 'a.md', renderActive: async () => { rendered.push(1); return null } })
+  send(20, 'famd')
+  await sleep(50)
+  assert.deepEqual([rendered.length, answered], [0, []], 'a request nobody waits for was rendered')
+  offGivenUp()
+
+  // A render that never ends does not hold up the ones behind it for ever.
+  globalThis.window.fanotes.fanotePreviewAck = async () => true
+  const offHung = installFanotePreviewRenderer({ activePath: () => 'a.md', renderActive: () => new Promise(() => {}), renderLimitMs: 100 })
+  send(30, 'famd')
+  send(31)
+  await sleep(400)
+  assert.deepEqual(answered, [30, 31], 'a render that never ends blocked the queue')
+  offHung()
   console.log('fanote preview listener: ok')
 } finally {
   await server.close()
