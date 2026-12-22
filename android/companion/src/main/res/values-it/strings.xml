@@ -845,6 +845,7 @@
     <string name="calendar_file_unreadable">Impossibile leggere il file del calendario. È rimasto invariato.</string>
     <string name="collapse">Comprimi</string>
     <string name="collapsed">Compresso</string>
+    <string name="could_not_change_icon">Impossibile cambiare l\'icona. Riprova.</string>
     <string name="could_not_create_note">Impossibile creare la nota</string>
     <string name="could_not_delete_kanti">Impossibile eliminare i dati di Kanti+.</string>
     <string name="could_not_disconnect">Impossibile scollegare la scuola.</string>

@@ -52,4 +52,34 @@ function encodeWindowCapture(image) {
   return `data:image/jpeg;base64,${jpeg.toString('base64')}`
 }
 
-module.exports = { MAX_CAPTURE_BYTES, MAX_CAPTURE_EDGE, encodeWindowCapture }
+/** A picture for the audit access (audit/live-answers.cjs): lossless, small enough to hand over. Null when there is none. */
+const PICTURE_BYTES = 4 * 1024 * 1024
+const PICTURE_EDGE = 1600
+function windowPicture(image) {
+  const { width, height } = image.getSize()
+  if (!width || !height) return null
+  for (let scale = Math.min(1, PICTURE_EDGE / Math.max(width, height)), turn = 0; turn < 4; scale *= 0.7, turn += 1) {
+    const smaller = scale < 1 ? resizeImage(image, width * scale, height * scale) : image
+    const png = smaller.toPNG()
+    if (png.length && png.length <= PICTURE_BYTES) return { png, ...smaller.getSize() }
+  }
+  return null
+}
+
+/** What `capturePage` gives is sRGB again whatever the profile of the monitor is: a grey is off by 1 at most. */
+const MARK_NEAR = 6
+/**
+ * Whether a picture shows the mark that was drawn for it (src/lib/audit/windowView.ts). `greys`: 0 to 255 for each field;
+ * `places`: its middle, as parts of the width and the height. Looked at in the size the window was drawn in. Copies only the
+ * corner with the mark, not the whole picture.
+ */
+function showsMark(image, greys, places) {
+  if (!Array.isArray(places) || places.length !== greys.length || !places.every((place) => Array.isArray(place) && place.length === 2 && place.every((part) => part >= 0 && part < 1))) return false
+  const { width, height } = image.getSize()
+  const points = places.map(([x, y]) => [Math.floor(x * width), Math.floor(y * height)])
+  const [wide, high] = [0, 1].map((part) => Math.max(...points.map((point) => point[part])) + 1)
+  const pixels = image.crop({ x: 0, y: 0, width: wide, height: high }).toBitmap()
+  return pixels.length === wide * high * 4 && points.every(([x, y], index) => [0, 1, 2].every((part) => Math.abs(pixels[(y * wide + x) * 4 + part] - greys[index]) <= MARK_NEAR))
+}
+
+module.exports = { MAX_CAPTURE_BYTES, MAX_CAPTURE_EDGE, PICTURE_BYTES, encodeWindowCapture, showsMark, windowPicture }
