@@ -1119,6 +1119,13 @@ private fun fanoteRolloutText(status: ch.fasrv.fanotes.sync.FanoteRolloutStatus?
     is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Waiting -> if (status.state == "converted") t(R.string.fanote_format_done) else t(R.string.fanote_format_waiting)
     is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Blocked -> t(R.string.fanote_format_blocked, status.devices.joinToString(", ") { it.name.ifBlank { it.platform } })
     is ch.fasrv.fanotes.sync.FanoteRolloutStatus.OtherLeader -> t(R.string.fanote_format_other)
-    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran -> if (status.report.failed.isEmpty()) t(R.string.fanote_format_done) else t(R.string.fanote_format_failed, status.report.failed.size)
-    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Stopped -> t(R.string.fanote_format_stopped)
+    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran -> when (ch.fasrv.fanotes.sync.fanoteRunOutcome(status.report)) {
+        ch.fasrv.fanotes.sync.FanoteRunOutcome.DONE -> t(R.string.fanote_format_done)
+        ch.fasrv.fanotes.sync.FanoteRunOutcome.FAILED_NOTES -> t(R.string.fanote_format_failed, status.report.failed.size)
+        ch.fasrv.fanotes.sync.FanoteRunOutcome.UNFINISHED -> t(R.string.fanote_format_unfinished)
+        ch.fasrv.fanotes.sync.FanoteRunOutcome.LIST_UNREADABLE -> t(R.string.fanote_format_list_unreadable)
+    }
+    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Stopped -> t(
+        if (status.reason == ch.fasrv.fanotes.sync.FANOTE_ALIAS_LIST_UNREADABLE) R.string.fanote_format_list_unreadable else R.string.fanote_format_stopped,
+    )
 }

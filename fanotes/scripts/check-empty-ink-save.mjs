@@ -257,7 +257,7 @@ assert.match(refusal, /console\.warn\('FaNotes: an empty handwriting page was no
 assert.equal(handler.split('return savedResult()').length - 1, 2, 'refused and written saves return the same shape')
 const stored = section(main, 'async function storedInkTexts(', '\nfunction validateDrawingJson(', 'storedInkTexts')
 assert.match(stored, /readRegularFileNoFollow\(dataPath, MAX_DRAWING_JSON_BYTES\)/u)
-assert.match(stored, /readOptionalNoteFile\(famdRelativePath\)/u)
+assert.match(stored, /readNoteInkFile\(notePath\)/u)
 assert.match(stored, /error\?\.code === 'ENOENT' \? null : undefined/u)
 const recordRead = section(main, 'async function readExistingDrawingRecord(', '\n}\n', 'readExistingDrawingRecord')
 assert.doesNotMatch(recordRead, /mkdir|atomicWrite|ensureInternal|writeFile/u, 'the open fallback creates nothing')

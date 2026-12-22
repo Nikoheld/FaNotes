@@ -78,6 +78,11 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
           {state.progress && busy && <strong>{state.progress.done} / {state.progress.total}</strong>}
         </div>
       )}
+      {state.leftOut > 0 && !busy && (
+        <div className="fanote-format-status" role="status">
+          <span>{state.leftOut === 1 ? uiText('1 Notiz wurde ausgelassen, weil ihr Ordner nicht da ist. Ihre alten Dateien liegen in der Sicherung.', '1 note was left out because its folder is not there. Its old files are in the backup.') : uiFormat('{p1} Notizen wurden ausgelassen, weil ihr Ordner nicht da ist. Ihre alten Dateien liegen in der Sicherung.', '{p1} notes were left out because their folder is not there. Their old files are in the backup.', { p1: state.leftOut })}</span>
+        </div>
+      )}
       {state.phase === 'waiting-devices' && state.blocking.length > 0 && (
         <div className="fanote-format-devices">
           <span>Diese Geräte können das neue Format noch nicht lesen. Aktualisieren oder abmelden:</span>

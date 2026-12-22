@@ -422,8 +422,13 @@ class FanoteWorkspaceTest {
         f.store.trashEntry(renamed, "t1", "2026-12-02T10:00:00.000Z")
         assertFalse(Files.exists(f.root.resolve(renamed)))
         assertEquals(renamed, f.store.restoreTrash("t1"))
-        val copy = f.store.duplicateNote(renamed)
-        assertContentEquals(bytes(f, renamed), bytes(f, copy))
+        val copy = f.store.duplicateNote(renamed, "2026-12-03T10:00:00.000Z")
+        // The same content, as a note of its own: a link of the first never takes the copy for it.
+        val original = openFanote(bytes(f, renamed))
+        val duplicate = openFanote(bytes(f, copy))
+        assertEquals(original.manifest.contentHash, duplicate.manifest.contentHash)
+        assertEquals("2026-12-03T10:00:00.000Z", duplicate.manifest.created)
+        assertEquals(original.manifest.modified, duplicate.manifest.modified)
     }
 
     @Test

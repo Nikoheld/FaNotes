@@ -228,7 +228,11 @@ class FanoteTabletTest {
         model.importIncoming(listOf(FaNotesViewModel.IncomingFile("Geteilt.fanote", "application/octet-stream", bytes)))
         val stored = { graph.defaultRoot.walk().firstOrNull { it.name == "Geteilt.fanote" } }
         settle("stored as an archive") { stored() != null }
-        assertArrayEquals(bytes, stored()!!.readBytes())
+        // The same note, as one of its own: a copy never passes for the note it was made from (a live link follows that).
+        val taken = ch.fasrv.fanotes.fanote.openFanote(stored()!!.readBytes())
+        val sent = ch.fasrv.fanotes.fanote.openFanote(bytes)
+        assertEquals(sent.manifest.contentHash, taken.manifest.contentHash)
+        assertTrue(taken.manifest.created != sent.manifest.created)
         // With the flag off, the same note comes in as the legacy family this vault still uses. Switched through the app:
         // the first import may still be opening its note, which saves the app's own copy of the settings.
         model.updateDesk("fanote-format", "off")

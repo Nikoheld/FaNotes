@@ -62,6 +62,7 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
     if (!allowMissing) fs.lstatSync(target)
     return { root: vault, target }
   }
+  const noteInkFile = async (notePath) => resolveVaultPath(famd.companionNotePath(notePath, '.famd'), { allowMissing: true })
   const worksheetsDirectoryFor = async (id) => ({ worksheetsDirectory: await archives.worksheetDirectory(vault, id) ?? worksheetsDirectory })
   const deleteWorksheetFiles = async (id) => {
     const directory = (await worksheetsDirectoryFor(id)).worksheetsDirectory
@@ -71,7 +72,7 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
     ready: async () => {}, internalDirectory: '.fanotes', worksheetFormats: formats, pickFile: async () => null, vaultNoteFor: async () => null,
     vaultRoot: async () => vault, pending,
     assertNotePath: (value) => { if (typeof value !== 'string' || value.split('/').includes('..') || path.isAbsolute(value)) throw new Error('bad path'); return value },
-    resolveVaultPath, worksheetsDirectoryFor, deleteWorksheetFiles,
+    resolveVaultPath, noteInkFile, writableNoteInkFile: noteInkFile, worksheetsDirectoryFor, deleteWorksheetFiles,
     companionNotePath: famd.companionNotePath, worksheetIdsFromMarkdown: famd.worksheetIdsFromMarkdown, stripFamdPayload: famd.stripFamdPayload,
     pdfSideFileFor: async (_root, notePath) => {
       const inArchive = fs.existsSync(at(notePath)) ? null : await mounted(`.fanotes/pdf-side/${notePath}.famd`)

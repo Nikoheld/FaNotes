@@ -141,6 +141,39 @@ await run('tabs', { experimentalFanoteFormat: false }, async (state) => {
   ok('tabs: its colour follows', Boolean(color), fs.readFileSync(colors, 'utf8'))
 })
 
+// Handwriting and side pages that come once their PDF is an archive (an older device still had the PDF) go into it, while
+// the note is open: no second note, and the open note has them.
+await run('leftovers', { experimentalFanoteFormat: true }, async (state) => {
+  const { parseFamd, serializeFamd } = (await import('../electron/famd.cjs')).default
+  state.put('Fach/Skript.pdf', makePdf(['[0 0 595 842]'], 'Skript'))
+  const page = await state.start()
+  const archive = path.join(state.profile.vault, 'Fach', 'Skript.fanote')
+  await until(() => fs.existsSync(archive) && !fs.existsSync(path.join(state.profile.vault, 'Fach', 'Skript.pdf')), 'the import of the PDF', 60_000)
+  await dismissNotices(page)
+  await openFile(page, 'Skript', 'Fach')
+  await until(async () => await page.locator('[data-pdf-page="1"]').count() > 0, 'the open PDF', 30_000)
+  const at = new Date().toISOString()
+  const points = Array.from({ length: 20 }, (_, index) => ({ x: 200 + index * 10, y: 300, pressure: 0.5, time: index }))
+  const ink = { schemaVersion: 1, title: 'Skript', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: at, strokes: [{ id: 's1', tool: 'pen', color: '#111111', width: 3, points }] }
+  const before = fs.statSync(archive).size
+  state.put('.fanotes/pdf-side/Fach/Skript.pdf.famd', serializeFamd('', { updatedAt: at, ink: { ...ink, title: 'Seite' } }))
+  state.put('Fach/Skript.famd', serializeFamd('', { updatedAt: at, pdfFrame: 2, ink }))
+  const names = async () => (await store.readFanoteFile(archive)).archive.names
+  const joined = await until(async () => { const all = await names().catch(() => []); return all.includes('note.famd') && all.includes('side-pages.famd') }, 'the handwriting in the archive', 90_000, 300).catch(() => false)
+  ok('leftovers: both are in the archive of their note', Boolean(joined), `${before} ${JSON.stringify(await names())}`)
+  await sleep(2_000)
+  ok('leftovers: no second note and no loose file', fs.readdirSync(path.join(state.profile.vault, 'Fach')).join() === 'Skript.fanote' && !fs.existsSync(path.join(state.profile.vault, '.fanotes/pdf-side/Fach/Skript.pdf.famd')), fs.readdirSync(path.join(state.profile.vault, 'Fach')).join())
+  const read = await page.evaluate(async () => (await window.fanotes.readFamdInk('Fach/Skript.famd')) ?? null)
+  const drawing = (() => { try { return JSON.parse(read?.drawingJson ?? '') } catch { return null } })()
+  const strokeIds = Array.isArray(drawing?.strokes) ? drawing.strokes.map((stroke) => stroke?.id) : null
+  ok('leftovers: the open note reads its handwriting', strokeIds?.includes('s1') === true, JSON.stringify({ strokeIds, read }))
+  await shot(page, 'leftovers')
+  await openFile(page, 'Skript', 'Fach')
+  await quit(state.app, page)
+  const kept = parseFamd(new TextDecoder().decode(await (await store.readFanoteFile(archive)).archive.read('note.famd'))).payload
+  ok('leftovers: and it is still there after quitting', JSON.stringify(kept).includes('"s1"'), JSON.stringify(kept)?.slice(0, 300))
+})
+
 const bad = failed()
 console.log(bad ? `fanote import in the app: ${bad} failed` : 'fanote import in the app: all checks passed')
 process.exit(bad ? 1 : 0)

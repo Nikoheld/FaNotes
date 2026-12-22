@@ -193,6 +193,32 @@ await test('revertVault: a note edited since the conversion is written from the 
   for (const [name, hash] of Object.entries(before)) if (name !== 'Zelle.md') assert.equal(after[name], hash, name)
 })
 
+await test('revertVault: handwriting that a PDF beside a text got later stays with the PDF, never with the text', async () => {
+  for (const finished of [true, false]) {
+    const root = path.join(scratch, `later-ink-${finished}`)
+    const pdf = Buffer.from('%PDF-1.4\nx\n%%EOF\n')
+    await write(root, 'X.md', '# X\n')
+    await write(root, 'X.pdf', pdf)
+    const converter = converterFor()
+    const { migrationId } = await converter.convertVault(root)
+    const file = path.join(root, 'X (2).fanote')
+    const { archive } = await store.readFanoteFile(file)
+    const { bytes } = await core.writeFanote({ kind: 'pdf', title: 'X', created: archive.manifest.created, modified: '2026-04-01T00:00:00.000Z', generator: { app: 'FaNotes', version: 'y', platform: 'linux' }, entries: new Map([...await archive.readAll(), ['note.famd', utf8('ink\n')]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+    await fsp.writeFile(file, bytes)
+    if (!finished) {
+      // Killed before the old files were removed.
+      const journalFile = path.join(root, '.fanotes/fanote-migration.json')
+      const journal = JSON.parse(await fsp.readFile(journalFile, 'utf8'))
+      journal.items.find((item) => item.mainPath === 'X.pdf').state = 'verified'
+      await fsp.writeFile(journalFile, JSON.stringify(journal))
+      await write(root, 'X.pdf', pdf)
+    }
+    assert.deepEqual((await converter.revertVault(root, migrationId)).failed, [])
+    const files = Object.keys(await snapshot(root)).filter((name) => !name.startsWith('.fanotes')).sort()
+    assert.deepEqual(files, finished ? ['X (2).famd', 'X (2).pdf', 'X.md'] : ['X.famd', 'X.md', 'X.pdf'])
+  }
+})
+
 await test('hard-link backup: no copies are made, the link count holds until the originals are gone; the copy fallback works too', async () => {
   const { root } = await fresh()
   const copyFile = fsp.copyFile
@@ -699,6 +725,56 @@ const entriesOf = (archive) => archive.names.filter((name) => name !== 'preview.
 const only = (notes, name) => { assert.deepEqual(Object.keys(notes), [name]); return notes[name] }
 const skript = () => ({ 'Skript.pdf': fakePdf(900, 31) })
 
+/** Runs `body` while every look at and into the files `isBad(path)` fails, as on a network drive. */
+const unreadable = async (isBad, body, code = 'EIO') => {
+  const originals = {}
+  for (const fn of ['lstat', 'stat', 'readFile', 'open', 'readdir']) {
+    originals[fn] = fsp[fn]
+    fsp[fn] = (target, ...rest) => (isBad(path.basename(String(target))) ? Promise.reject(Object.assign(new Error(code), { code })) : originals[fn].call(fsp, target, ...rest))
+  }
+  try { return await body() } finally { Object.assign(fsp, originals) }
+}
+
+await test('a file that cannot be read holds up its own note only, in the conversion and in the undo; nothing is decided without it', async () => {
+  for (const code of ['EIO', 'EBUSY', 'EACCES']) {
+    const root = path.join(scratch, `unreadable-${code}`)
+    const files = { 'A.md': '# A\n', 'A.famd': famdFor('# A\n', { ink: ink(1) }), 'B.pdf': fakePdf(900, 1), 'B.famd': famdFor('', { ink: ink(2), pdfFrame: 2 }), 'C.md': '# C\n' }
+    for (const [file, data] of Object.entries(files)) await write(root, file, data)
+    const before = await snapshot(root)
+    const notes = async () => Object.keys(await snapshot(root)).filter((file) => !file.startsWith('.')).sort()
+    await unreadable((name) => name === 'B.famd', () => converterFor().convertVault(root), code)
+    assert.deepEqual(await notes(), ['A.fanote', 'B.famd', 'B.pdf', 'C.fanote'], `${code}: the PDF does not go without its handwriting`)
+    await converterFor().convertVault(root)
+    assert.deepEqual(await notes(), ['A.fanote', 'B.fanote', 'C.fanote'], code)
+    // The way back: whether an A.md is there cannot be told, and what is in B.fanote neither.
+    for (const [bad, stays] of [['A.md', 'A.fanote'], ['B.fanote', 'B.fanote']]) {
+      const copy = `${root}-${bad}`
+      await fsp.cp(root, copy, { recursive: true, preserveTimestamps: true })
+      const undone = await unreadable((name) => name === bad, () => converterFor().revertVault(copy, null, { allArchives: true }), code)
+      const left = Object.keys(await snapshot(copy)).filter((file) => file.endsWith('.fanote') && !file.startsWith('.'))
+      assert.deepEqual([undone.gone, undone.failed.length, undone.restored, left], [[], 1, 2, [stays]], `${code}, ${bad}: not taken for deleted, and the others go back`)
+      assert.deepEqual((await converterFor().revertVault(copy, null, { allArchives: true })).failed, [], `${code}, ${bad}: asked again`)
+      const now = await snapshot(copy)
+      for (const file of Object.keys(files)) assert.equal(now[file], before[file], `${code}, ${bad}: ${file}`)
+    }
+    assert.deepEqual((await converterFor().revertVault(root, null, { allArchives: true })).failed, [])
+    const after = await snapshot(root)
+    for (const file of Object.keys(files)) assert.equal(after[file], before[file], `${code}: ${file}`)
+  }
+})
+
+await test('convert back: a read-only original is written and is read-only again', async () => {
+  const root = path.join(scratch, 'read-only-original')
+  await write(root, 'A.md', '# A\n')
+  await write(root, 'A.famd', famdFor('# A\n', { ink: ink(1) }))
+  await fsp.chmod(path.join(root, 'A.md'), 0o444)
+  const before = await snapshot(root)
+  await converterFor().convertVault(root)
+  assert.deepEqual((await converterFor().revertVault(root)).failed, [])
+  const after = await snapshot(root)
+  assert.deepEqual([after['A.md'], after['A.famd'], (await fsp.stat(path.join(root, 'A.md'))).mode & 0o777], [before['A.md'], before['A.famd'], 0o444])
+})
+
 await test('between two starts: handwriting and side pages made for a PDF stay with it', async () => {
   const root = await smallVault(skript())
   await firstStart(root, 'Skript')
@@ -950,7 +1026,7 @@ await test('every save of handwriting, side pages, text boxes, links and marks w
   assert.match(main, /const holdingNote = \(relativePath, save\) => queueLogicalFileWrite\(currentVaultPath, currentVaultGeneration, relativePath, save\)/u)
   assert.match(main, /withNoteLock: \(paths, operation\) => queueLogicalFileWrites\(currentVaultPath, currentVaultGeneration, paths, operation\)/u)
   // The path is looked up under the lock: it may be an entry of the new archive by then.
-  assert.match(part('handle(IPC.saveDrawing', 'handle(IPC.listDrawings'), /holdingNote\(famdRelativePath, async \(\) => \{\s+const \{ target: famdTarget \} = await resolveVaultPath/u)
+  assert.match(part('handle(IPC.saveDrawing', 'handle(IPC.listDrawings'), /holdingNote\(famdRelativePath, async \(\) => \{\s+const \{ target: famdTarget \} = await writableNoteInkFile/u)
   assert.match(part('handle(IPC.writePdfSidePages', 'handle(IPC.readFamdInk'), /holdingNote\(notePath, async \(\) => \{\s+const root = .*\s+await resolveVaultPath/u)
   assert.match(part('async function mutateFamdCompanion(', 'async function mutateFamdCompanionNow('), /holdingNote\(companionNotePath\(notePath, '\.famd'\)/u)
   assert.equal(main.split('mutateFamdCompanionNow(').length, 3, 'nobody goes around it')

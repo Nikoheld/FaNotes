@@ -250,10 +250,48 @@ await test('notes converted by an earlier version are added once, unless the arc
   await native(root, 'Anders.fanote', '# Eine neue Notiz\n')
   await convertAll(root, {}, { stragglers: true })
   assert.deepEqual(aliasesOf(root), { 'Bleibt.md': 'Bleibt.fanote' })
-  // Decided once: a new note that is called like the deleted one does not get its name.
+  // A new note that is called like the deleted one does not get its name.
   await native(root, 'Weg.fanote', '# Noch eine neue Notiz\n')
   await convertAll(root, {}, { stragglers: true })
   assert.deepEqual(aliasesOf(root), { 'Bleibt.md': 'Bleibt.fanote' })
+})
+
+// A look that fails says nothing: nothing is decided with it.
+const drive = (code) => Object.assign(new Error(code), { code, syscall: 'synthetic' })
+await test('import: the list cannot be read once: that note waits, the others come in, and the next run brings it too', async () => {
+  // Read 1 is the run's own look, 2 the one before the first note, 3 that for its entry.
+  for (const failing of [2, 3]) {
+    const at = await vault({ 'X.md': '# X\n', 'Y.md': '# Y\n', 'Z.md': '# Z\n' })
+    let reads = 0
+    const result = await patched('readFile', (original) => async (file, ...rest) => {
+      if (String(file) === listFile(at) && (reads += 1) === failing) throw drive('EIO')
+      return original(file, ...rest)
+    }, () => importAll(at))
+    assert.equal(result.left.length, 1, `read ${failing}`)
+    assert.equal(result.imported, 2)
+    const [{ path: waiting }] = result.left
+    assert.ok(exists(at, waiting) && !exists(at, waiting.replace('.md', '.fanote')), 'it stays as it was')
+    assert.equal(aliasesOf(at)[waiting], undefined)
+    await importAll(at)
+    assert.deepEqual(aliasesOf(at), { 'X.md': 'X.fanote', 'Y.md': 'Y.fanote', 'Z.md': 'Z.fanote' })
+  }
+})
+
+await test('an archive that is not there for a moment (its share is away) is asked for again, not given up', async () => {
+  const root = await vault({ 'S/A.md': '# A\n' })
+  await convertAll(root)
+  const journalFile = path.join(root, '.fanotes/fanote-migration.json')
+  const journal = JSON.parse(fs.readFileSync(journalFile, 'utf8'))
+  for (const item of journal.items) delete item.alias
+  fs.writeFileSync(journalFile, JSON.stringify(journal))
+  fs.rmSync(listFile(root))
+  fs.renameSync(path.join(root, 'S'), path.join(scratch, 'away'))
+  await convertAll(root, {}, { stragglers: true })
+  assert.deepEqual(aliasesOf(root), {})
+  fs.rmSync(path.join(root, 'S'), { recursive: true, force: true })
+  fs.renameSync(path.join(scratch, 'away'), path.join(root, 'S'))
+  await convertAll(root, {}, { stragglers: true })
+  assert.deepEqual(aliasesOf(root), { 'S/A.md': 'S/A.fanote' })
 })
 
 await test('converting back takes the entries out, those of other notes stay', async () => {

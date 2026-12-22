@@ -146,9 +146,10 @@ const catchUp = async (root, items, { peek, mayHave, log = () => {} }) => {
   const found = []
   for (const item of open) {
     const summary = await peek(item).catch(() => null)
-    // Not readable now (an offline folder): asked again with the next run. Gone or another note: never again.
-    if (!summary || (summary.error && summary.error !== 'ENOENT')) continue
-    const same = Boolean(summary.kind) && !nameHadAnother(items, item) && (item.adopted || summary.created === item.created) && await mayHave(item)
+    // Not readable, or not there (its share can be away): asked again with the next run. Another note by now: never again.
+    if (!summary || summary.error) continue
+    const same = Boolean(summary.kind) && !nameHadAnother(items, item) && (item.adopted || summary.created === item.created) && await mayHave(item).catch(() => null)
+    if (same === null) continue
     if (same) found.push(item)
     else item.alias = false
   }

@@ -12,6 +12,7 @@ export const leftReason = (reason: FanoteImportLeft['reason']): string => {
     case 'too-large': return uiText('Die Notiz ist zu groß.', 'The note is too large.')
     case 'read-only': return uiText('Der Ordner ist schreibgeschützt.', 'The folder is read-only.')
     case 'unsupported-name': return uiText('Ein Dateiname darin ist nicht erlaubt.', 'It contains a file name that is not allowed.')
+    case 'unclear': return uiText('Es ist unklar, ob diese Handschrift zur Notiz mit demselben Namen gehört. Unter einem neuen Namen wird sie umgewandelt.', 'It is unclear whether this handwriting belongs to the note with the same name. It is converted under a new name.')
     default: return uiText('Die Datei lässt sich nicht lesen oder übernehmen.', 'The file cannot be read or converted.')
   }
 }
