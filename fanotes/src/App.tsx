@@ -10601,6 +10601,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         ref={drawingBoardRef}
                         key={inkBoard.key}
                         settings={settings}
+                        aiSettings={settings}
                         drawingId={inkBoard.document?.id}
                         initialDrawingJson={inkBoard.document?.drawingJson}
                         packedInk={inkBoard.document?.packedInk}
