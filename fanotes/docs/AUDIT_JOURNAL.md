@@ -35,6 +35,8 @@ A line can be cut off by a crash or a full disk: readers skip what is no JSON.
 - **A new event:** `audit.…` in `main.cjs` through `electron/audit/host.cjs`. Give it words of the program and numbers. Text that a person typed goes in only as `journal.pseudonyms.note()` or `.text()`.
 
 - **Settings:** the journal takes a value only when the schema type is a switch, number, fixed word or colour. Of any other setting it says only that it changed.
-- **Freezes** of the main process are measured for the journal even with "Daten senden" off; nothing of that is sent then. A line appears 16 s after the freeze, because only the resume message tells whether the computer slept instead.
+- **Freezes** of the main process are measured for the journal even with "Daten senden" off; nothing of that is sent then. A line appears 16 s after the freeze, because only the resume message tells whether the computer slept instead. For the journal alone the main process is looked at 4 times a second (10 times with the performance switch of "Daten senden"): every freeze from 500 ms on is found, its length is up to 250 ms too long.
+
+Reading it: [AUDIT_TOOLS.md](AUDIT_TOOLS.md).
 
 Checks: `npm run check:audit` (no build needed), `npm run check:audit-journal-app` (real app).

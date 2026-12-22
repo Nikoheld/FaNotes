@@ -31,7 +31,16 @@ on:
       - 'fanotes/electron/secret-settings.cjs'
       - 'fanotes/electron/share-list.cjs'
       - 'fanotes/electron/config-leftovers.cjs'
-      - 'fanotes/electron/audit/settings-classes.cjs'
+      - 'fanotes/electron/audit/**'
+      # What the audit tools take their rules for links and names from (rules.bundle.cjs).
+      - 'fanotes/src/lib/hyperlinks.ts'
+      - 'fanotes/src/lib/markdownCode.ts'
+      - 'fanotes/src/lib/noteImagePaths.ts'
+      - 'fanotes/src/lib/sync/conflictNames.ts'
+      - 'fanotes/src/lib/sync/folderSync.ts'
+      - 'fanotes/scripts/audit-rules-entry.ts'
+      - 'fanotes/scripts/build-audit-rules.mjs'
+      - 'fanotes/scripts/lib/audit-fixture.cjs'
       - 'fanotes/scripts/check-setting-classes.mjs'
       - 'fanotes/scripts/check-share-secret-storage.cjs'
       - 'fanotes-site/backup-service.mjs'
@@ -87,4 +96,6 @@ jobs:
       - run: node scripts/check-night-backups.mjs
       - run: node scripts/check-server-backup-settings.mjs
       - run: npm run check:setting-classes
+      # Also in desktop-windows.yml. Links, pipes and the time a file was last read can only be tested here.
+      - run: npm run -s check:audit
       - run: npm run check:share-secret-storage
