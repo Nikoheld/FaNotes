@@ -54,7 +54,7 @@ fs.writeFileSync(path.join(folder, 'Gesperrt.md'), '# Gesperrt\n\nText.\n')
 fs.writeFileSync(path.join(folder, 'Gesperrt.famd'), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [box('zu', 0.3, 0.6, 0.4, 'Nicht lesbar')] }))
 fs.chmodSync(path.join(folder, 'Gesperrt.famd'), 0o000)
 for (const name of ['Rettung', 'Notanker']) {
-  fs.writeFileSync(path.join(folder, `${name}.md`), `# ${name}\n\nText.\n`)
+  fs.writeFileSync(path.join(folder, `${name}.md`), `# ${name}\n\n${Array.from({ length: 14 }, (_, i) => paragraph(i + 1)).join('\n\n')}\n`)
   fs.writeFileSync(path.join(folder, `${name}.famd`), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [box('alt', 0.3, 0.3, 0.4, 'Schon gespeichert')] }))
 }
 const canLock = process.platform !== 'win32' && process.getuid() !== 0
@@ -319,12 +319,18 @@ try {
     await dialog.locator('button', { hasText: 'Abbrechen' }).first().click()
     await dialog.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined)
 
-    /** At this height of the window, so that no box is put onto another one. */
-    const placeBox = async (text, y) => {
+    /** On the sheet, where no other box is: a click on one opens that one. */
+    const placeBox = async (text) => {
       await page.keyboard.press('Alt+Shift+T')
       await page.locator('.note-text-layer.is-placing').first().waitFor({ timeout: 10_000 })
-      const paper = await page.locator('.unified-paper').first().boundingBox()
-      await page.mouse.click(paper.x + paper.width * 0.5, Math.min(paper.y + paper.height * 0.8, y))
+      const spot = await page.evaluate(() => {
+        const paper = document.querySelector('.unified-paper').getBoundingClientRect()
+        const taken = [...document.querySelectorAll('.note-text-field')].map((node) => node.getBoundingClientRect())
+        for (let y = Math.min(780, paper.bottom - 50); y > Math.max(150, paper.top); y -= 20) if (taken.every((box) => y + 60 < box.top || y - 20 > box.bottom)) return { x: paper.left + paper.width * 0.5, y }
+        return null
+      })
+      if (!spot) throw new Error(`no free place for "${text}"`)
+      await page.mouse.click(spot.x, spot.y)
       await page.locator('.note-text-field .cm-content').first().waitFor({ timeout: 10_000 })
       await page.keyboard.type(text)
       await page.keyboard.press('Escape')
@@ -336,22 +342,22 @@ try {
       const file = path.join(folder, `${name}.famd`)
       const texts = () => (parseFamd(fs.readFileSync(file, 'utf8')).payload?.textFields ?? []).map((item) => item.text).sort()
       const old = box('alt', 0.3, 0.3, 0.4, 'Schon gespeichert')
-      await page.evaluate(([key, kept]) => localStorage.setItem(key, kept), [`fanotes-text-field-rescue:Fach/${name}.md`, JSON.stringify({ fields: [old, { ...box('kept', 0.3, 0.5, 0.4, 'Aus dem Tab'), updatedAt: 2000 }], base: [old], at: 2000 })])
+      await page.evaluate(([key, kept]) => localStorage.setItem(key, kept), [`fanotes-text-field-rescue:Fach/${name}.md`, JSON.stringify({ fields: [old, { ...box('kept', 0.3, 0.2, 0.4, 'Aus dem Tab'), updatedAt: 2000 }], base: [old], at: 2000 })])
       fs.chmodSync(file, 0o000)
       await page.locator(`.file-tree__entry-button[data-path="Fach/${name}.md"]`).first().click()
       await page.locator('.cm-content', { hasText: name }).waitFor({ timeout: 30_000 })
       // The app itself asks once more after two seconds: that is over before the file can be read again.
       await sleep(3000)
-      if (way === 'save') await placeBox('Neu eins', 780)
+      if (way === 'save') await placeBox('Neu eins')
       fs.chmodSync(file, 0o600)
       if (way === 'read') await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
       await sleep(1000)
-      await placeBox('Neu zwei', 700)
+      await placeBox('Neu zwei')
       const wanted = ['Aus dem Tab', ...(way === 'save' ? ['Neu eins'] : []), 'Neu zwei', 'Schon gespeichert'].join('|')
       for (let tries = 0; tries < 24 && texts().join('|') !== wanted; tries += 1) await sleep(250)
       check(`a box a closed tab kept is saved after the first ${way} that works`, texts().join('|') === wanted, texts().join('|'))
       check('and it is on screen', (await page.locator('.note-text-layer').first().innerText()).includes('Aus dem Tab'))
-      await placeBox('Neu drei', 620)
+      await placeBox('Neu drei')
       for (let tries = 0; tries < 24 && !texts().includes('Neu drei'); tries += 1) await sleep(250)
       check('it is still there after the next save, and the copy is gone', texts().includes('Aus dem Tab') && await page.evaluate((key) => localStorage.getItem(key), `fanotes-text-field-rescue:Fach/${name}.md`) === null, texts().join('|'))
       await shot(`rescued-${name}.png`)
@@ -362,7 +368,7 @@ try {
 
     // A box made while the stored ones are unknown: once the file can be read, both are there, on screen and on disk.
     const locked = path.join(folder, 'Gesperrt.famd')
-    await placeBox('Neuer Kasten', 780)
+    await placeBox('Neuer Kasten')
     fs.chmodSync(locked, 0o600)
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     const stored = () => (parseFamd(fs.readFileSync(locked, 'utf8')).payload?.textFields ?? []).map((item) => item.text).sort()
