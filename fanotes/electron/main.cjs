@@ -3835,22 +3835,22 @@ const famdFileState = async (target, withBytes = false) => {
 const inkVersions = createInkVersions()
 
 /**
- * Reads the ink of a note for the window (`load`) and names the version it got. Only a file that did not change meanwhile gets a
- * name; without one a save only sees what arrives while it runs.
+ * A note's companion for the window, with the name of the version its ink comes from. Only a file that did not change meanwhile
+ * gets a name; without one a save only sees what arrives while it runs.
  */
-async function withInkVersion(notePath, load) {
+async function loadCompanionVersion(notePath) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const { target } = await noteInkFile(notePath)
     const before = target ? await famdFileState(target) : null
-    const document = await load()
-    if (!document || !before) return document
+    const loaded = await loadFamdCompanion(notePath)
+    if (!loaded?.ink || !before) return { loaded }
     if (!sameFileIdentity(before, await famdFileState(target))) continue
     const known = inkVersions.find(target, before)
-    if (known) return { ...document, inkVersion: known }
+    if (known) return { loaded, inkVersion: known }
     const source = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).toString('utf8')
-    if (sameFileIdentity(before, await famdFileState(target))) return { ...document, inkVersion: inkVersions.add(target, before, source) }
+    if (sameFileIdentity(before, await famdFileState(target))) return { loaded, inkVersion: inkVersions.add(target, before, source) }
   }
-  return load()
+  return { loaded: await loadFamdCompanion(notePath) }
 }
 
 /** Keeps the version in the file as a note of its own, before an ink save that cannot be put together with it replaces it. */
@@ -7424,18 +7424,15 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const famdRelative = companionNotePath(notePath, '.famd')
-    return withInkVersion(notePath, async () => {
-      const loaded = await loadFamdCompanion(notePath)
-      if (!loaded?.ink) return null
-      // The embedded ink is the note's own page. Report it under the library id
-      // the note's ink marker points at, so the renderer's next save updates
-      // that record instead of a `famd-ink` record shared by every note.
-      const parsed = { markdown: loaded.markdown, payload: loaded }
-      const markerId = noteInkMarkerId(parsed.markdown)
-      const fromRecord = await recordInkForEmptyCompanion(loaded, markerId)
-      if (fromRecord) return fromRecord
-      return readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
-    })
+    const { loaded, inkVersion } = await loadCompanionVersion(notePath)
+    if (!loaded?.ink) return null
+    // The embedded ink is the note's own page. Report it under the library id
+    // the note's ink marker points at, so the renderer's next save updates
+    // that record instead of a `famd-ink` record shared by every note.
+    const parsed = { markdown: loaded.markdown, payload: loaded }
+    const markerId = noteInkMarkerId(parsed.markdown)
+    const document = await recordInkForEmptyCompanion(loaded, markerId) ?? readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
+    return document && { ...document, inkVersion }
   })
 
   // Account statistics: one file per device in `.fanotes/stats/` (see src/lib/accountStats.ts). Synced like any vault file.
@@ -7598,25 +7595,25 @@ function registerIpcHandlers() {
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
-    let loaded = null
-    const ink = await withInkVersion(notePath, async () => {
-      loaded = await loadFamdCompanion(notePath)
-      if (!loaded?.ink) return null
-      try {
-        return await recordInkForEmptyCompanion(loaded, noteInkMarkerId(loaded.markdown))
-          ?? readCompanionInkDocument(loaded, companionNotePath(notePath, '.famd'))
-      } catch {
-        return null
-      }
-    })
+    const { loaded, inkVersion } = await loadCompanionVersion(notePath)
     if (!loaded) {
       const localStats = currentVaultPath ? localPageStats().get(currentVaultPath, notePath) : null
       return localStats
         ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: [], textFields: [], annotations: [] }
         : null
     }
+    const famdRelative = companionNotePath(notePath, '.famd')
+    let ink = null
+    if (loaded.ink) {
+      try {
+        ink = await recordInkForEmptyCompanion(loaded, noteInkMarkerId(loaded.markdown))
+          ?? readCompanionInkDocument(loaded, famdRelative)
+      } catch {
+        ink = null
+      }
+    }
     return {
-      ink,
+      ink: ink && { ...ink, inkVersion },
       pageStats: loaded.pageStats ?? null,
       paperStyle: isPaperStyle(loaded.paperStyle) ? loaded.paperStyle : null,
       noteLinks: loaded.noteLinks ?? [],
