@@ -16,6 +16,8 @@ export const startTabletHost = async ({ port = 5371 } = {}) => {
   const stats = { runs: 0 }
   /** The app's private file with what was taught. */
   const file = { taught: '' }
+  /** The start of the app, and the one in which the database first did not open (`TaughtDatabaseFailures`). */
+  const app = { start: 1, failed: 0 }
   const infer = async (request) => {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
@@ -41,6 +43,7 @@ export const startTabletHost = async ({ port = 5371 } = {}) => {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   await page.exposeFunction('__saveTaught', (text) => { file.taught = text })
+  await page.exposeFunction('__saveFailed', (start) => { app.failed = start })
   await page.addInitScript(() => {
     const payloads = new Map()
     const answers = new Map()
@@ -69,6 +72,12 @@ export const startTabletHost = async ({ port = 5371 } = {}) => {
       },
       taught: () => window.__taught,
       saveTaught: (text) => { window.__taught = text; void window.__saveTaught(text) },
+      databaseFailed: () => {
+        const earlier = window.__app.failed
+        if (!earlier) { window.__app.failed = window.__app.start; void window.__saveFailed(window.__app.start) }
+        return Boolean(earlier) && earlier !== window.__app.start
+      },
+      databaseOpened: () => { window.__app.failed = 0; void window.__saveFailed(0) },
     }
   })
   const url = `http://127.0.0.1:${server.httpServer.address().port}/recognition.html`
@@ -76,7 +85,12 @@ export const startTabletHost = async ({ port = 5371 } = {}) => {
   const open = async () => {
     await page.goto('about:blank')
     await page.goto(url)
-    await page.evaluate((taught) => { window.__taught = taught; return window.__ready }, file.taught)
+    await page.evaluate(([taught, state]) => { window.__taught = taught; window.__app = state; return window.__ready }, [file.taught, app])
+  }
+  /** The app was closed and started again. */
+  const restart = async () => {
+    app.start += 1
+    await open()
   }
   /** Storage was short: Android has cleared the database. */
   const clearDatabase = async () => {
@@ -92,7 +106,7 @@ export const startTabletHost = async ({ port = 5371 } = {}) => {
   }
   await open()
   return {
-    ask, open, clearDatabase, stats, file, errors, page,
+    ask, open, restart, clearDatabase, stats, file, errors, page,
     stop: async () => {
       await browser.close()
       await server.close()

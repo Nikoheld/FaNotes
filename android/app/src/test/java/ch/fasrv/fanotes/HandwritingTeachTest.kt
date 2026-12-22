@@ -126,4 +126,14 @@ class HandwritingTeachTest {
         assertEquals("there, but not readable: not the same as none", TaughtCopy.UNREADABLE, TaughtCopy(locked).read())
         folder.deleteRecursively()
     }
+
+    @Test
+    fun aDatabaseIsMadeAnewOnlyWhenItFailsInTwoStarts() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        assertFalse(TaughtDatabaseFailures(app, "one").failed())
+        assertFalse("the page was loaded again in the same start", TaughtDatabaseFailures(app, "one").failed())
+        assertTrue(TaughtDatabaseFailures(app, "two").failed())
+        TaughtDatabaseFailures(app, "two").opened()
+        assertFalse("it opened since", TaughtDatabaseFailures(app, "three").failed())
+    }
 }

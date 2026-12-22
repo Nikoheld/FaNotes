@@ -67,9 +67,9 @@ data class ConversionUi(
     val read: List<InkStroke> = emptyList(),
     /** The user took the text; it is being written into the note. */
     val inserting: Boolean = false,
-    /** Crossed-out words and a drawing the line model found, and which of them [result] contains. */
+    /** Crossed-out words and strokes of a drawing (places in [read]) the first reading left out, and which of them [result] was asked for. */
     val struckWords: Int = 0,
-    val drawing: Boolean = false,
+    val drawing: Set<Int> = emptySet(),
     val included: ConversionInclude = ConversionInclude(words = false, drawing = false),
 ) {
     /** What "Ersetzen" takes off the page: the ink that became text. A drawing that was left out stays, and so does art. */
@@ -229,7 +229,7 @@ class RecognitionController(
                 model.updateDesk(SETTING_RECOGNITION_LAST_MODE, result.mode)
                 conversion.value = conversion.value?.copy(
                     running = false, result = result, value = result.value, mode = result.mode, error = null,
-                    struckWords = result.leftOutWords, drawing = result.leftOutDrawing.isNotEmpty(),
+                    struckWords = result.leftOutWords, drawing = result.leftOutDrawing,
                 )
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
@@ -255,7 +255,7 @@ class RecognitionController(
                 conversion.value = conversion.value?.copy(
                     running = false, result = result, value = result.edited, included = include,
                     struckWords = if (words) current.struckWords else result.leftOutWords,
-                    drawing = if (drawing) current.drawing else result.leftOutDrawing.isNotEmpty(),
+                    drawing = if (drawing) current.drawing else result.leftOutDrawing,
                 )
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
@@ -322,7 +322,7 @@ class RecognitionController(
             // The app was killed while this ink was being replaced: its text is here already and gives way to the new one.
             val place = ConversionPlacement(before, block, known)
             if (marked && !place.unique) pending.finished()
-            val conflicts = model.conflictCopies
+            val conflicts = model.conflictCopies(note.path)
             val transcriptBefore = model.session.document.extras.string("searchTranscript").orEmpty()
             val y = current.rect?.y ?: 0.0
             val transcript = mergeTranscript(
@@ -379,10 +379,11 @@ class RecognitionController(
 
     /**
      * Saves the note with its new text and only then lets [remove] take the handwriting away, so the app can be killed at any
-     * moment and the note on disk has the text, the ink or both. [conflicts] is the model's count from before the text was put in.
+     * moment and the note on disk has the text, the ink or both. [conflicts] is the model's count for this note
+     * from before the text was put in.
      */
     private suspend fun removeAfterSave(path: String, generation: Long, conflicts: Int, remove: () -> Boolean): ReplacedInk {
-        fun elsewhere() = (model.conflictCopies != conflicts).also { if (it) pending.finished() }
+        fun elsewhere() = (model.conflictCopies(path) != conflicts).also { if (it) pending.finished() }
         val stored = runCatching { model.saveNow() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.isSuccess
         // Also when the autosave was first and made the copy.
         if (elsewhere()) return ReplacedInk.ELSEWHERE
@@ -442,7 +443,7 @@ class RecognitionController(
         history().redone()
         restoreTranscript(step.transcriptBefore, step.transcriptAfter)
         val before = model.markdown.value
-        val conflicts = model.conflictCopies
+        val conflicts = model.conflictCopies(path)
         model.updateMarkdown(step.again(before), typed = false)
         if (!step.ink) return true
         // The text is in, the ink not yet: until then this is a conversion that kept its ink.

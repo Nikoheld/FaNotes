@@ -196,6 +196,8 @@ class WebInkRecognizer(
 
     private val taughtCopy = TaughtCopy(File(appContext.filesDir, "recognition/taught.json"))
 
+    private val taughtFailures = TaughtDatabaseFailures(appContext)
+
     private inner class Bridge(private val loaded: CompletableDeferred<Unit>) {
         @JavascriptInterface fun ready() {
             loaded.complete(Unit)
@@ -211,6 +213,11 @@ class WebInkRecognizer(
         @JavascriptInterface fun taught(): String = taughtCopy.read()
 
         @JavascriptInterface fun saveTaught(json: String) = taughtCopy.write(json)
+
+        /** The database of the taught lines did not open. True when that was so in an earlier start of the app too. */
+        @JavascriptInterface fun databaseFailed(): Boolean = taughtFailures.failed()
+
+        @JavascriptInterface fun databaseOpened() = taughtFailures.opened()
 
         /** Runs one line image through the ONNX model; called synchronously by `recognizeInkLine`. */
         @JavascriptInterface fun infer(image: String, width: Int, height: Int, threads: Int, model: String): String = try {

@@ -356,6 +356,19 @@ class ConversionTabletTest {
         assertEquals(2, copy.document.strokes.size)
         assertTrue("Hallo Welt" in copy.markdown)
         assertTrue(model.message.value.orEmpty(), model.message.value.orEmpty().contains("anderswo"))
+        assertEquals("counted for this note only", listOf(1, 0), listOf(model.conflictCopies("A.md"), model.conflictCopies("B.md")))
+    }
+
+    @Test
+    fun aDrawingThatGivesNoTextStaysOnThePageAfterItWasAskedFor() {
+        val model = withInk(text("Hallo", drawing = setOf(2)), stroke(0.1), stroke(0.3), stroke(0.6))
+        convert(model, 0, 1, 2)
+        model.recognition.includeLeftOut(words = false, drawing = true)
+        settle("the reading") { model.recognition.conversion.value?.running == false }
+        val card = model.recognition.conversion.value!!
+        assertEquals(listOf(setOf(2), setOf(2), true), listOf(card.drawing, card.result!!.leftOutDrawing, card.included.drawing))
+        insert(model, replace = true)
+        assertEquals(listOf(0.6), model.session.document.strokes.map { it.points.first().x })
     }
 
     @Test

@@ -1990,16 +1990,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** How many saves went to a copy because the note had changed on disk: [saveNow] returns normally then. */
-    internal var conflictCopies = 0
-        private set
+    private val conflictCopies = HashMap<String, Int>()
+
+    /** How many saves of the note [path] went to a copy because it had changed on disk: [saveNow] returns normally then. */
+    internal fun conflictCopies(path: String) = conflictCopies[path] ?: 0
 
     /**
      * The open note changed on disk since the editor read it, so the save went to [conflictPath] instead (nothing was
      * lost). The editor then shows the note as it is on disk, or the copy when the note itself is gone.
      */
     private suspend fun noteChangedElsewhere(path: String, conflictPath: String, revision: Int) {
-        conflictCopies += 1
+        conflictCopies[path] = conflictCopies(path) + 1
         // Edits made while the copy was written are not in it: they stay unsaved and their save makes the next copy.
         dirty = revision != editRevision
         unsaved.value = dirty

@@ -86,7 +86,15 @@ fun leftOutWordsNote(count: Int, read: Boolean): String =
     if (count == 1) recognitionUi(if (read) "1 durchgestrichenes Wort mitgelesen" else "1 durchgestrichenes Wort ausgelassen")
     else chromeFormat(if (read) "{1} durchgestrichene Wörter mitgelesen" else "{1} durchgestrichene Wörter ausgelassen", count.toString()) { recognitionUi(it) }
 
-fun leftOutDrawingNote(read: Boolean): String = recognitionUi(if (read) "Zeichnung mitgelesen" else "Zeichnung ausgelassen")
+/** [asked]: the drawing ([strokes]) was to be read too; [unread] are the strokes that gave no text then. They stay on the page. */
+fun leftOutDrawingNote(asked: Boolean, strokes: Set<Int>, unread: Set<Int>): String = recognitionUi(
+    when {
+        !asked -> "Zeichnung ausgelassen"
+        unread.isEmpty() -> "Zeichnung mitgelesen"
+        unread.containsAll(strokes) -> "Die Zeichnung liess sich nicht lesen und bleibt auf der Seite."
+        else -> "Ein Teil der Zeichnung liess sich nicht lesen und bleibt auf der Seite."
+    },
+)
 
 data class TranscriptEntry(val y: Double, val text: String, val kind: String)
 

@@ -202,7 +202,7 @@ const taught = async () => {
   }))
   await host.open()
   assert.deepEqual(await host.ask('teachState'), nine)
-  // A damaged database is made anew from the copy, and stays as it is without one.
+  // A damaged database is made anew from the copy: not at the first failure, which may be a passing one, and not without a copy.
   const damage = () => host.page.evaluate(() => new Promise((resolve, reject) => {
     const gone = indexedDB.deleteDatabase('fanotes-ink-personal')
     gone.onerror = () => reject(gone.error)
@@ -213,12 +213,22 @@ const taught = async () => {
     }
   }))
   await damage()
-  host.file.taught = 'unreadable'
-  await host.open()
+  await host.restart()
   await assert.rejects(host.ask('teachState'))
   assert.ok((await convert(strange)).value, 'a conversion still works')
-  host.file.taught = copy
   await host.open()
+  await assert.rejects(host.ask('teachState'), 'the same start of the app')
+  host.file.taught = 'unreadable'
+  await host.restart()
+  await assert.rejects(host.ask('teachState'), 'no copy to make it from')
+  host.file.taught = copy
+  await host.restart()
+  assert.deepEqual(await host.ask('teachState'), nine)
+  // It opened since: the next failure is a first one again.
+  await damage()
+  await host.restart()
+  await assert.rejects(host.ask('teachState'))
+  await host.restart()
   assert.deepEqual(await host.ask('teachState'), nine)
   // Everything taken back is not an empty database: nothing returns from the copy.
   host.file.taught = copy

@@ -99,6 +99,29 @@ internal class TaughtCopy(private val file: File) {
     }
 }
 
+private val APP_START = java.util.UUID.randomUUID().toString()
+
+/**
+ * A database that does not open may be damaged, or storage has a passing fault (the disk is nearly full). It is made anew from
+ * the copy, which holds the newest lines only, so that waits until it fails again in a later start of the app.
+ */
+internal class TaughtDatabaseFailures(context: android.content.Context, private val start: String = APP_START) {
+    private val preferences = context.getSharedPreferences("taught-database", android.content.Context.MODE_PRIVATE)
+
+    /** Notes the failure of this start; true when an earlier start failed too and none opened the database since. */
+    @Synchronized fun failed(): Boolean {
+        val earlier = preferences.getString(KEY, null)
+        if (earlier == null) preferences.edit().putString(KEY, start).commit()
+        return earlier != null && earlier != start
+    }
+
+    @Synchronized fun opened() {
+        if (preferences.contains(KEY)) preferences.edit().remove(KEY).commit()
+    }
+
+    private companion object { const val KEY = "failed-in" }
+}
+
 /** The sheet a line is written on, the same as the desktop's; the pad has its shape at every size. */
 internal const val TEACH_WIDTH = 1_200.0
 internal const val TEACH_HEIGHT = 240.0

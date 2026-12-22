@@ -39,6 +39,9 @@ type Native = {
   /** The app's copy of what was taught ('' when there is none), and its newest version (`taughtBackup.ts`). */
   taught?(): string
   saveTaught?(json: string): void
+  /** The database did not open: true when it did not in an earlier start of the app either. */
+  databaseFailed?(): boolean
+  databaseOpened?(): void
 }
 
 type Page = {
@@ -123,7 +126,8 @@ const DAMAGED = new Set(['UnknownError', 'NotFoundError', 'DataError'])
 /**
  * Fills a new database from the app's copy, once: a mark in the database says that it is done, so a restore that was cut off
  * runs again (lines that are there already are skipped) and lines the writer took back do not return. A copy that cannot be read
- * now is tried again at the next start and never written over. A damaged database is made anew, but only with a good copy at hand.
+ * now is tried again at the next start and never written over. A damaged database is made anew, but only with a good copy at hand
+ * and when it failed in an earlier start of the app too: a nearly full disk gives the same error, and the copy has the newest lines only.
  */
 const restoreTaught = async (module: Personalization) => {
   try {
@@ -131,7 +135,9 @@ const restoreTaught = async (module: Personalization) => {
     const { unpackTaught } = await import('./taughtBackup')
     const usable = async () => {
       await Promise.all([store.getInkPersonalProfile(), store.countInkLineSamples()])
-      return store.hasRestoredInkCopy()
+      const done = await store.hasRestoredInkCopy()
+      native?.databaseOpened?.()
+      return done
     }
     const copied = () => {
       const copy = native?.taught?.()
@@ -143,6 +149,7 @@ const restoreTaught = async (module: Personalization) => {
       taught = copied()
     } catch (error) {
       if (!DAMAGED.has((error as Error)?.name)) throw error
+      if (!native?.databaseFailed?.()) throw error
       taught = copied()
       if (!taught) throw error
       await store.deleteInkPersonalDatabase()
@@ -152,6 +159,7 @@ const restoreTaught = async (module: Personalization) => {
       if (!taught.enabled) await module.setInkPersonalizationEnabled(false)
     }
     await store.markInkCopyRestored()
+    native?.databaseOpened?.()
     return true
   } catch {
     return false
