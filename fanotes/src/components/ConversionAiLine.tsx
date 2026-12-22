@@ -47,7 +47,7 @@ function AskLine({ conversion, settings, sourceWidth, sourceHeight, text, onText
   const [picked, setPicked] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [suggestion, setSuggestion] = useState<{ text: string; kept: string[] } | null>(null)
+  const [suggestion, setSuggestion] = useState<{ text: string; kept: string[]; full: string } | null>(null)
   const [accepted, setAccepted] = useState<{ before: string; after: string } | null>(null)
   const runRef = useRef<AiRunHandle | null>(null)
   /** Counts up when a request is cancelled: it then neither sends nor shows anything. */
@@ -73,6 +73,14 @@ function AskLine({ conversion, settings, sourceWidth, sourceHeight, text, onText
     () => (suggestion && picked !== null ? withSuggestion(conversion.result.lines, picked, suggestion.text, text) : null),
     [conversion, picked, suggestion, text],
   )
+  /** The answer with the words that were held back, too. Only when that gives another text. */
+  const changedInFull = useMemo(() => {
+    if (!suggestion?.kept.length || picked === null) return null
+    const full = withSuggestion(conversion.result.lines, picked, suggestion.full, text)
+    return full === changed ? null : full
+  }, [changed, conversion, picked, suggestion, text])
+  const canAccept = changed !== null && changed !== text
+  const canAcceptInFull = changedInFull !== null && changedInFull !== text
   const connection = activeAiConnection(settings)
   if (!connection || !choices.length) return null
   const provider = AI_PROVIDER_LABELS[connection.provider]
@@ -97,7 +105,7 @@ function AskLine({ conversion, settings, sourceWidth, sourceHeight, text, onText
       const read = lineAnswer((await run.done).text)
       const profile = read ? await getInkPersonalProfile().catch(() => null) : null
       if (!current()) return
-      if (read) setSuggestion(keepTaughtWords(line.text, read, new Set(profile?.vocabulary[line.language] ?? [])))
+      if (read) setSuggestion({ ...keepTaughtWords(line.text, read, new Set(profile?.vocabulary[line.language] ?? [])), full: read })
       else setError(uiText('Auch die AI konnte diese Zeile nicht lesen.', 'The AI could not read this line either.'))
     } catch (problem) {
       if (current()) setError(readableError(problem))
@@ -105,10 +113,10 @@ function AskLine({ conversion, settings, sourceWidth, sourceHeight, text, onText
       if (current()) { runRef.current = null; setBusy(false) }
     }
   }
-  const accept = () => {
-    if (changed === null || changed === text) return
-    onText(changed)
-    setAccepted({ before: text, after: changed })
+  const accept = (next: string | null) => {
+    if (next === null || next === text) return
+    onText(next)
+    setAccepted({ before: text, after: next })
     close()
   }
   const onKeyDown = (event: KeyboardEvent) => {
@@ -160,22 +168,26 @@ function AskLine({ conversion, settings, sourceWidth, sourceHeight, text, onText
         {suggestion && (
           <div className="conversion-ai-suggestion" role="status">
             <p><span>{uiText('Vorschlag:', 'Suggestion:')}</span> <strong data-i18n-ignore data-testid="conversion-ai-suggestion">{suggestion.text}</strong></p>
-            {suggestion.kept.length > 0 && <p><span>{uiText('Von dir gelernt, bleibt:', 'Learned from you, stays:')}</span> <span data-i18n-ignore>{suggestion.kept.join(', ')}</span></p>}
-            {changed === null
+            {suggestion.kept.length > 0 && <p><span>{uiText('Schon gelernt, bleibt:', 'Already learned, stays:')}</span> <span data-i18n-ignore>{suggestion.kept.join(', ')}</span></p>}
+            {canAcceptInFull && <p><span>{uiText('Ganze Antwort:', 'Full answer:')}</span> <strong data-i18n-ignore data-testid="conversion-ai-full">{suggestion.full}</strong></p>}
+            {!canAccept && !canAcceptInFull && (changed === null
               ? <p>{uiText('Du hast diese Stelle selbst geändert. Dein Text bleibt, wie er ist.', 'You changed this place yourself. Your text stays as it is.')}</p>
-              : changed === text && <p>{uiText('Das steht schon so im Text.', 'The text already says this.')}</p>}
+              : <p>{uiText('Das steht schon so im Text.', 'The text already says this.')}</p>)}
           </div>
         )}
         <div className="conversion-ai-row">
           {suggestion
-            ? changed !== null && changed !== text && <button type="button" className="is-primary" data-next onClick={accept} data-testid="conversion-ai-accept"><Check size={15} />{uiText('Übernehmen', 'Apply')}</button>
+            ? <>
+              {canAccept && <button type="button" className="is-primary" data-next onClick={() => accept(changed)} data-testid="conversion-ai-accept"><Check size={15} />{uiText('Übernehmen', 'Apply')}</button>}
+              {canAcceptInFull && <button type="button" data-next={canAccept ? undefined : true} onClick={() => accept(changedInFull)} data-testid="conversion-ai-accept-full">{uiText('Ganze Antwort übernehmen', 'Apply the full answer')}</button>}
+            </>
             : <button type="button" className="is-primary" data-next={busy ? undefined : true} disabled={busy || !picture} onClick={() => void send()} data-testid="conversion-ai-send">
               {busy ? <LoaderCircle className="lw-spin" size={15} /> : <Send size={15} />}
               {uiFormat('An {p1} senden', 'Send to {p1}', { p1: provider })}
             </button>}
           {busy
             ? <button type="button" data-next onClick={cancel}>{uiText('Abbrechen', 'Cancel')}</button>
-            : <button type="button" data-next={suggestion && (changed === null || changed === text) ? true : undefined} onClick={() => pick(null)}>{suggestion ? uiText('Verwerfen', 'Discard') : uiText('Andere Zeile', 'Another line')}</button>}
+            : <button type="button" data-next={suggestion && !canAccept && !canAcceptInFull ? true : undefined} onClick={() => pick(null)}>{suggestion ? uiText('Verwerfen', 'Discard') : uiText('Andere Zeile', 'Another line')}</button>}
         </div>
       </>}
     </div>

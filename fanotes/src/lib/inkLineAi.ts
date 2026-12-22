@@ -95,8 +95,9 @@ const CORE = /\p{L}(?:.*\p{L})?/u
 const bare = (word: string) => (CORE.exec(word.normalize('NFC'))?.[0] ?? '').toLocaleLowerCase('de-CH')
 
 /**
- * `answer` with every word of the reading that the user taught (`taught`: lower case, as the personal word list holds them)
- * back in its place. Only the signs around such a word may change.
+ * `answer` with every word of the reading that is in the personal word list (`taught`, lower case) back in its place. Only the
+ * signs around such a word may change. `kept`: the words where the answer said something else; empty when it is unchanged.
+ * That list also holds the words of inserted conversions and does not say which: the answer in full is offered beside this one.
  */
 export const keepTaughtWords = (reading: string, answer: string, taught: ReadonlySet<string>): { text: string; kept: string[] } => {
   const [was, now] = [wordsOf(reading), wordsOf(answer)]
@@ -116,8 +117,15 @@ export const keepTaughtWords = (reading: string, answer: string, taught: Readonl
     words.push(...(own.length ? mine : now.slice(otherFrom, otherTo)))
   }
   for (let i = 0, j = 0; i < was.length && j < now.length;) {
-    if (same(i, j)) { between(i, j); words.push(taught.has(bare(was[i])) ? now[j].replace(CORE, () => CORE.exec(was[i])?.[0] ?? '') : now[j]); i += 1; j += 1; [from, otherFrom] = [i, j] }
-    else if (common[i + 1][j] >= common[i][j + 1]) i += 1
+    if (same(i, j)) {
+      between(i, j)
+      const word = taught.has(bare(was[i])) ? now[j].replace(CORE, () => CORE.exec(was[i])?.[0] ?? '') : now[j]
+      if (word !== now[j]) kept.push(was[i])
+      words.push(word)
+      i += 1
+      j += 1
+      ;[from, otherFrom] = [i, j]
+    } else if (common[i + 1][j] >= common[i][j + 1]) i += 1
     else j += 1
   }
   between(was.length, now.length)

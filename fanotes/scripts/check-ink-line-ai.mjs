@@ -56,8 +56,9 @@ try {
   const taught = new Set(['fanotes', 'glyphenwerk'])
   assert.deepEqual(keepTaughtWords('Margen regnet os', 'Morgen regnet es', taught), { text: 'Morgen regnet es', kept: [] })
   assert.deepEqual(keepTaughtWords('FaNotes ist gat', 'Fernotes ist gut', taught), { text: 'FaNotes ist gut', kept: ['FaNotes'] })
-  assert.deepEqual(keepTaughtWords('Mit FaNotes', 'Mit Fanotes.', taught), { text: 'Mit FaNotes.', kept: [] }, 'its spelling stays, a full stop may come')
+  assert.deepEqual(keepTaughtWords('Mit FaNotes', 'Mit Fanotes.', taught), { text: 'Mit FaNotes.', kept: ['FaNotes'] }, 'its spelling stays and is named, a full stop may come')
   assert.deepEqual(keepTaughtWords('Das GlyphenWerk', 'Das', taught), { text: 'Das GlyphenWerk', kept: ['GlyphenWerk'] }, 'not dropped either')
+  assert.deepEqual(keepTaughtWords('Mit FaNotes', 'Mit FaNotes.', taught), { text: 'Mit FaNotes.', kept: [] }, 'nothing was held back')
   assert.equal(keepTaughtWords('', 'Neu', taught).text, 'Neu')
 
   // ---- into the text of the card
