@@ -669,6 +669,14 @@ export function NoteTextFieldLayer({
     return () => document.removeEventListener('pointerdown', onPointerDown, true)
   }, [selectedId, finishEditing])
 
+  // A box that is only shown has no keyboard focus, so its editor never sees Escape.
+  useEffect(() => {
+    if (!selectedId || !readOnly) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) finishEditing() }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [selectedId, readOnly, finishEditing])
+
   useEffect(() => {
     if (selectedId && !fields.some((field) => field.id === selectedId)) setSelectedId(null)
   }, [fields, selectedId])

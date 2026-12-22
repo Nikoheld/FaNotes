@@ -54,6 +54,13 @@ const friendFiles = () => {
   walk(friend.vault)
   return out.filter((file) => /Tafel\.famd$/u.test(file))
 }
+/** The text boxes of every note on the friend's device, copies included. */
+const friendTexts = () => {
+  const out = []
+  const walk = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else if (entry.name.endsWith('.famd')) out.push(...(parseFamd(fs.readFileSync(full, 'utf8')).payload?.textFields ?? []).map((item) => item.text)) } }
+  walk(friend.vault)
+  return out
+}
 const storedBoxes = () => friendFiles().flatMap((file) => parseFamd(fs.readFileSync(file, 'utf8')).payload?.textFields ?? [])
 
 try {
@@ -85,8 +92,9 @@ try {
   await pageF.keyboard.type('XYZ')
   await sleep(400)
   await shoot(pageF, 'reader-box-open.png')
+  ok('an open box has no handles either', (await field.getAttribute('class')).includes('is-selected') && !(await field.locator('.note-text-field-move').isVisible()) && !(await field.locator('.note-text-field-resize').isVisible()))
   await pageF.keyboard.press('Escape')
-  await sleep(400)
+  ok('Escape closes the open box', await until(async () => field.locator('.note-text-field-render').isVisible(), 'closed box', 5_000).then(() => true, () => false))
   ok('typing in a box changes nothing', !(await pageF.locator('.note-text-layer').innerText()).includes('XYZ'))
   await field.locator('.note-text-md-check').click()
   await sleep(400)
@@ -134,6 +142,22 @@ try {
   await pageF.keyboard.type('XYZ')
   await sleep(1500)
   ok('from then on nothing can be typed', !texts().some((text) => text.includes('XYZ')))
+  // The owner writes on: what the reader typed last is still on the reader's device, in the note or in a copy beside it.
+  await pageF.keyboard.press('Escape')
+  await pageO.locator('.cm-line', { hasText: 'Text der Notiz' }).first().click()
+  await pageO.keyboard.press('End')
+  await pageO.keyboard.type(' geht weiter')
+  const box = pageO.locator('.note-text-field').first()
+  await box.locator('.note-text-field-render p').first().click()
+  await pageO.locator('.note-text-field .cm-content').first().waitFor({ timeout: 10_000 })
+  await pageO.keyboard.press('Control+Home')
+  await pageO.keyboard.type('Neu: ')
+  await pageO.keyboard.press('Escape')
+  const vaultText = () => friendTexts().join('\n')
+  ok('the owner\'s next change arrives', await until(async () => vaultText().includes('Neu: Kasten'), 'owner change', 120_000).then(() => true, () => false))
+  await sleep(4000)
+  ok('and the reader\'s last keys are still there', vaultText().includes(`von Ben${'n'.repeat(kept)}`), vaultText().slice(0, 600))
+  await shoot(pageF, 'reader-after-owner.png')
 } catch (error) {
   ok('the run', false, error?.stack ?? error)
 } finally {
