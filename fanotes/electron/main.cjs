@@ -107,7 +107,10 @@ const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
 const diagnostics = require('./diagnostics.cjs')
+const { createAuditHost, memoryFigures } = require('./audit/host.cjs')
 const { createAccessibilityGuard, createKeyringGuard } = require('./linux-bus-guard.cjs')
+const shareList = require('./share-list.cjs')
+const { scrubConfigLeftovers } = require('./config-leftovers.cjs')
 const { channelForPackagedVersion } = require('./releaseVersion.cjs')
 const { migrateBetaToStable, keepChannelMarker } = require('./channel-migration.cjs')
 const { localizeDialogOptions, localizeText, resolveLanguage } = require('./i18n.cjs')
@@ -382,13 +385,25 @@ if (singletonCleanup.removed.length) {
   console.info(`FaNotes: verwaiste Start-Locks entfernt (${singletonCleanup.removed.join(', ')}).`)
 }
 
+// The local journal (electron/audit): what happened, on this device only and without names. Nothing it does can throw.
+const audit = createAuditHost({
+  userData: () => app.getPath('userData'),
+  appRoots: [app.getAppPath(), __dirname],
+  version: app.getVersion(),
+  getSettings: () => currentSettings,
+  gauges: () => memoryFigures(app.getAppMetrics()),
+  onExit: (quit) => process.once('exit', quit),
+  onSwitch: (on) => diagnosticsService()?.watchFreezes(on),
+})
 process.on('unhandledRejection', (reason) => {
   console.error('FaNotes: unbehandelte Promise:', reason instanceof Error ? reason.stack ?? reason.message : reason)
   diagnosticsService()?.recordMainException('unhandledRejection', reason)
+  audit.crashed('rejection', reason)
 })
 process.on('uncaughtException', (error) => {
   console.error('FaNotes: unbehandelte Ausnahme:', error?.stack ?? error)
   diagnosticsService()?.recordMainException('uncaughtException', error)
+  audit.crashed('exception', error)
 })
 let appQuitting = false
 // An automated run (checks, CI, remote control) never sends anything, whatever the settings say.
@@ -398,6 +413,7 @@ const startPhases = {}
 const markStartPhase = (phase) => {
   if (startPhases[phase] !== undefined) return
   startPhases[phase] = process.uptime() * 1000
+  audit.startPhase(phase, startPhases[phase])
   if (startupMeasured) diagnosticsServiceInstance?.startPhase(phase, startPhases[phase])
 }
 // Chromium asks the accessibility bus and the keyring with blocking calls; a service that hangs would freeze the app.
@@ -417,6 +433,7 @@ const testDiag = (...parts) => { if (process.env.FANOTES_TEST_DIAG) console.erro
 app.on('child-process-gone', (_event, details) => {
   testDiag('child-process-gone', JSON.stringify(details ?? {}))
   diagnosticsService()?.recordProcessGone('child-process-gone', details)
+  audit.processGone('helper', details, appQuitting)
   if (!details || details.type === 'Utility') return
   console.warn(`FaNotes: Hilfsprozess beendet (${details.type}, ${details.reason}).`)
 })
@@ -435,6 +452,8 @@ function diagnosticsService() {
       // Helpers are killed (SIGTERM, exit 15) on every quit; that is not a crash.
       isQuitting: () => appQuitting,
       testRun,
+      onFreeze: (ms, op) => audit.frozen(ms, op),
+      onNoFreeze: (events) => audit.notFrozen(events),
       isVisible: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isVisible() && !window.isMinimized()),
       isOnline: () => net.isOnline(),
       isIdle: () => {
@@ -477,6 +496,8 @@ const IPC = Object.freeze({
   diagnosticsPreview: 'fanotes:diagnostics-preview',
   diagnosticsResetId: 'fanotes:diagnostics-reset-id',
   diagnosticsDeleteRemote: 'fanotes:diagnostics-delete-remote',
+  auditRecord: 'fanotes:audit-record',
+  auditJournal: 'fanotes:audit-journal',
   handwritingLearning: 'fanotes:handwriting-learning',
   bootstrap: 'fanotes:bootstrap',
   rendererReady: 'fanotes:renderer-ready',
@@ -790,6 +811,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   customCss: '',
 })
 
+// The share list (links and their owner keys) is stored like the secrets; share-list.cjs says how it is merged.
+const SECRET_LIST_SETTING_KEYS = Object.freeze(['shareRecent'])
 const SECRET_SETTING_KEYS = Object.freeze([
   'lmStudioApiToken',
   'ollamaApiToken',
@@ -801,6 +824,7 @@ const SECRET_SETTING_KEYS = Object.freeze([
   'grokBuildRefreshToken',
   'openCodePassword',
   'homeworkApiSecret',
+  ...SECRET_LIST_SETTING_KEYS,
 ])
 // API keys survive restarts, updates and a settings reset: system keyring first, a private-file fallback otherwise
 // (secret-settings.cjs). The AI provider setup is what a full reset keeps.
@@ -811,7 +835,7 @@ const AI_KEPT_SETTING_KEYS = Object.freeze([
 ])
 let secretSettingsInstance = null
 function secretSettings() {
-  secretSettingsInstance ??= require('./secret-settings.cjs').createSecretSettings({ safeStorage, blocked: () => keyringGuard.blocked(), keys: SECRET_SETTING_KEYS, warn: (message) => console.warn(message) })
+  secretSettingsInstance ??= require('./secret-settings.cjs').createSecretSettings({ safeStorage, blocked: () => keyringGuard.blocked(), keys: SECRET_SETTING_KEYS, lists: { shareRecent: shareList.SHARE_LIST_SETTING }, warn: (message) => console.warn(message) })
   return secretSettingsInstance
 }
 
@@ -1352,14 +1376,17 @@ function secureSettingsSnapshot() {
 // settings, the AI actions) and not during ordinary note startup. A save before that keeps the stored values.
 async function loadSecureSettings() {
   await readConfig()
-  protectedSettingsLoadPromise ??= (secretSettings().needsKeyring() ? keyringReady() : Promise.resolve()).then(() => {
+  // In the config queue: a save or a vault switch that is writing must not put its older, blank copy over what is read here.
+  protectedSettingsLoadPromise ??= (secretSettings().needsKeyring() ? keyringReady() : Promise.resolve()).then(() => queueConfigMutation(async () => {
     const { secrets } = secretSettings().load()
     // A value typed or saved in this session wins over the stored one.
     const fresh = Object.fromEntries(Object.entries(secrets).filter(([key]) => !currentSettings[key]))
     currentSettings = { ...currentSettings, ...fresh }
+    // A share published before the stored list was read joins it.
+    if (secrets.shareRecent) currentSettings.shareRecent = shareList.mergeShareLists(secrets.shareRecent, currentSettings.shareRecent)
     protectedSettingsLoadPromise = null
     return secureSettingsSnapshot()
-  }).catch((error) => {
+  })).catch((error) => {
     protectedSettingsLoadPromise = null
     throw error
   })
@@ -2021,8 +2048,10 @@ function readConfig() {
             || currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
             || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
             || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
-          if (secretSettings().takeNeedsRewrite() || migrated) {
-            void persistConfig().catch((error) => console.warn('FaNotes-Konfiguration konnte nicht geschrieben werden:', error?.message ?? error))
+          const plaintext = secretSettings().takeNeedsRewrite()
+          if (plaintext || migrated) {
+            // Values an earlier version stored in the clear are encrypted by this write: ask the keyring first.
+            void (plaintext ? keyringReady() : Promise.resolve()).then(() => persistConfig()).catch((error) => console.warn('FaNotes-Konfiguration konnte nicht geschrieben werden:', error?.message ?? error))
           }
         }
       } catch (error) {
@@ -2049,7 +2078,16 @@ function readConfig() {
         app.getVersion(),
       )
       diagnosticsService()?.applySettings(currentSettings)
+      audit.open()
       void sweepTrashUndo()
+      void scrubConfigLeftovers({
+        directory: app.getPath('userData'),
+        keys: SECRET_SETTING_KEYS,
+        seal: async (value) => { await keyringReady(); return secretSettings().seal(value) },
+        isSecret: (key, value) => key !== 'shareRecent' || shareList.SHARE_LIST_SETTING.isSecret(value),
+        before: Date.now() - process.uptime() * 1000,
+        warn: (message) => console.warn(message),
+      })
     })()
   }
   return configLoadPromise
@@ -2345,6 +2383,8 @@ function bootstrapData() {
     vaultPath: currentVaultPath,
     vaultName: path.basename(currentVaultPath),
     settings: { ...currentSettings },
+    // The share list is stored like the API keys: the window loads it when there is one.
+    protectedShares: secretSettings().sealed('shareRecent'),
     onboardingRequired: currentOnboardingRequired,
     starterSubjects: starterSubjectsForLanguage(currentUiLanguage()).map((subject) => ({ ...subject })),
     linuxRuntime: {
@@ -4799,7 +4839,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-)/
+const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -4834,8 +4874,10 @@ function handle(channel, listener) {
     if (mutating) { treeScanCache.bump(); vaultSearchIndex?.markDirty() }
     diagnosticsServiceInstance?.enter(channel)
     const write = writeCapture.started(channel, args)
+    const startedAt = performance.now()
     try {
       const result = await listener(event, ...args)
+      audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
       if (savesNoteLayer(channel, args)) noteLayerSaved(args[0])
@@ -4843,6 +4885,7 @@ function handle(channel, listener) {
       return result
     } catch (error) {
       writeCapture.settled(write, error ?? new Error('unknown'))
+      audit.ipcDone(channel, args, startedAt, undefined, error, true)
       throw error instanceof Error ? error : new Error(String(error ?? 'Unbekannter interner Fehler.'))
     } finally {
       if (mutating) {
@@ -5327,7 +5370,7 @@ function ensureUpdateManager() {
         app,
         getWindow: () => mainWindow,
         getSettings: () => currentSettings,
-        onOutcome: (outcome, reason) => diagnosticsService()?.recordUpdate(outcome, reason),
+        onOutcome: (outcome, reason) => { diagnosticsService()?.recordUpdate(outcome, reason); audit.update(outcome, reason) },
       })
       return updateManager
     }).catch((error) => {
@@ -5535,6 +5578,8 @@ function registerIpcHandlers() {
     if (!isTrustedIpcSender(event)) return
     diagnosticsService()?.recordRenderer(payload)
   })
+  ipcMain.on(IPC.auditRecord, (event, payload) => { if (isTrustedIpcSender(event)) audit.fromWindow(payload) })
+  handle(IPC.auditJournal, (_event, action) => audit.control(action, (folder) => shell.openPath(folder)))
   handle(IPC.diagnosticsStatus, async () => { await ensureBootstrap(); return diagnosticsService()?.status() ?? null })
   handle(IPC.diagnosticsPreview, async () => { await ensureBootstrap(); return diagnosticsService()?.preview() ?? null })
   handle(IPC.diagnosticsResetId, async () => diagnosticsService()?.resetInstallId() ?? '')
@@ -8646,11 +8691,13 @@ function registerIpcHandlers() {
     return queueConfigMutation(async () => {
       const previousSettings = { ...currentSettings }
       let nextSettings = keepChannelMarker(diagnostics.keepDiagnosticsVersion(sanitizeSettings(settings, previousSettings), previousSettings), previousSettings)
+      // No save drops an open share, and a window that has not loaded the list only adds to it.
+      nextSettings = { ...nextSettings, shareRecent: shareList.shareListForSave(previousSettings.shareRecent, nextSettings.shareRecent, options?.secretsLoaded === true) }
       const clearProtectedSecrets = options?.clearProtectedSecrets === true
       if (clearProtectedSecrets) {
         // "Standard wiederherstellen" wipes the other protected secrets but never the AI provider setup and its keys.
         nextSettings = { ...nextSettings, ...Object.fromEntries(AI_KEPT_SETTING_KEYS.map((key) => [key, previousSettings[key]]).filter(([, value]) => value !== undefined)) }
-        secretSettings().clear(AI_SECRET_SETTING_KEYS)
+        secretSettings().clear([...AI_SECRET_SETTING_KEYS, ...SECRET_LIST_SETTING_KEYS])
       } else if (options?.secretsLoaded !== true) {
         // The renderer had not read the secrets yet (its copy is blank): a blank value is not a request to delete.
         for (const key of SECRET_SETTING_KEYS) if (nextSettings[key] === '' && previousSettings[key]) nextSettings[key] = previousSettings[key]
@@ -8659,6 +8706,7 @@ function registerIpcHandlers() {
         await persistConfig({ vaultPath: currentVaultPath, settings: nextSettings, preserveProtectedSecrets: true })
         currentSettings = nextSettings
         diagnosticsService()?.applySettings(currentSettings)
+        audit.settingsChanged(previousSettings, currentSettings)
         applyThemeToShell(currentSettings.theme)
         void localMcpHost().apply(currentSettings).catch(() => {})
         void applyOsSearch()
@@ -9377,6 +9425,7 @@ async function createWindow() {
     testDiag('render-process-gone', JSON.stringify(details ?? {}))
     if (!details || details.reason === 'clean-exit') return
     diagnosticsService()?.recordProcessGone('render-process-gone', details)
+    audit.processGone('window', details)
     console.error(`FaNotes: Renderer beendet (${details.reason}, exit=${details.exitCode ?? '?'}).`)
     if (!mainWindow || mainWindow.isDestroyed()) return
     const now = Date.now()
@@ -9398,9 +9447,11 @@ async function createWindow() {
   })
   mainWindow.webContents.on('unresponsive', () => {
     console.warn('FaNotes: Renderer antwortet nicht.')
+    audit.window('unresponsive', 'warn')
   })
   mainWindow.webContents.on('responsive', () => {
     console.info('FaNotes: Renderer antwortet wieder.')
+    audit.window('responsive')
   })
   mainWindow.on('close', (event) => {
     if (allowWindowClose || !mainWindow || mainWindow.webContents.isDestroyed()) return
@@ -9422,6 +9473,7 @@ async function createWindow() {
     // Sleep is no freeze: the lag numbers leave it out.
     powerMonitor.on('suspend', () => diagnosticsServiceInstance?.suspend())
     powerMonitor.on('resume', () => diagnosticsServiceInstance?.resume())
+    for (const event of ['suspend', 'resume']) powerMonitor.on(event, () => audit.power(event))
   }
   if (!sessionShutdownHandlerInstalled && process.platform === 'linux') {
     sessionShutdownHandlerInstalled = true
@@ -9918,6 +9970,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
+    audit.started({ version: app.getVersion(), electron: process.versions.electron, platform: process.platform, arch: process.arch, packaged: app.isPackaged })
     markStartPhase('ready')
     // Linux ends a session with a signal: save and go, without a question nobody is there to answer. Registered only now,
     // because Chromium puts its own handlers (a plain app.quit, which would ask) in place while it starts.
@@ -10054,6 +10107,7 @@ app.on('before-quit', (event) => {
   appQuitting = true
   try { localPageStatsStore?.flushAllSync() } catch { /* best effort */ }
   try { diagnosticsServiceInstance?.flush() } catch { /* best effort */ }
+  audit.quit()
   void localMcpHostInstance?.stop()
   stopNativeOcr(new Error('FaNotes wird beendet.'))
   inkOcr?.stop()
