@@ -4700,7 +4700,7 @@ export default function App({ startupBootstrap }: AppProps) {
       else toast('Notiz dupliziert.', 'success')
     } catch (error) {
       for (const worksheetId of clonedWorksheetIds) {
-        await window.fanotes.deleteWorksheet(worksheetId).catch(() => undefined)
+        await window.fanotes.deleteWorksheet(worksheetId, createdPath ?? '').catch(() => undefined)
       }
       if (createdPath) {
         await window.fanotes.trashEntry(createdPath).catch(() => undefined)
@@ -7294,24 +7294,24 @@ export default function App({ startupBootstrap }: AppProps) {
     return true
   }, [])
 
-  // Removed pictures wait for their undo toast before the files go (id -> timer).
-  const pendingWorksheetDeletes = useRef(new Map<string, number>())
+  // Removed pictures wait for their undo toast before the files go.
+  const pendingWorksheetDeletes = useRef(new Map<string, { timer: number; notePath: string }>())
   /** Deletes the files of removed pictures right now (quit): the undo time is over for a closing app. Capped, so quitting never hangs. */
   const commitPendingWorksheetDeletes = useCallback(async () => {
     const pending = [...pendingWorksheetDeletes.current]
     if (!pending.length) return
     pendingWorksheetDeletes.current.clear()
-    for (const [, timer] of pending) window.clearTimeout(timer)
+    for (const [, { timer }] of pending) window.clearTimeout(timer)
     await Promise.race([
-      Promise.all(pending.map(([id]) => window.fanotes.deleteWorksheet(id)
-        .then(() => window.fanotes.worksheetJournal?.({ op: 'remove', id, notePath: '' }))
+      Promise.all(pending.map(([id, { notePath }]) => window.fanotes.deleteWorksheet(id, notePath)
+        .then((result) => result?.retry ? undefined : window.fanotes.worksheetJournal?.({ op: 'remove', id, notePath: '' }))
         .catch(() => undefined))),
       new Promise<void>((resolve) => { window.setTimeout(resolve, 3000) }),
     ])
   }, [])
 
   // Pictures removed just before the last run ended without a clean quit: their files are deleted now, unless the note
-  // they were removed from still references them.
+  // they were removed from, or any other note, still references them.
   useEffect(() => {
     const timer = window.setTimeout(() => { void window.fanotes?.worksheetJournal?.({ op: 'sweep' }).catch(() => undefined) }, 1500)
     return () => window.clearTimeout(timer)
@@ -8221,7 +8221,7 @@ export default function App({ startupBootstrap }: AppProps) {
       worksheetDirtyIdsRef.current.delete(id)
       worksheetLayerRefs.current.delete(id)
       setWorksheetSession((current) => ({ key: current.key + 1, documents: current.documents.map((item) => item.id === id ? saved : item) }))
-      await window.fanotes.deleteWorksheet(id).catch(() => undefined)
+      await window.fanotes.deleteWorksheet(id, notePath).catch(() => undefined)
       toast('Bild ersetzt.', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Das Bild konnte nicht ersetzt werden.', 'error')
@@ -8578,18 +8578,18 @@ export default function App({ startupBootstrap }: AppProps) {
     setWorksheetSession((current) => ({ key: current.key + 1, documents: current.documents.filter((item) => item.id !== id) }))
     // Journaled until the files are gone: a kill or crash inside the undo window is cleaned up at the next start.
     void window.fanotes.worksheetJournal?.({ op: 'add', id, notePath }).catch(() => undefined)
-    pendingWorksheetDeletes.current.set(id, window.setTimeout(() => {
+    pendingWorksheetDeletes.current.set(id, { notePath, timer: window.setTimeout(() => {
       pendingWorksheetDeletes.current.delete(id)
-      void window.fanotes.deleteWorksheet(id)
-        .then(() => window.fanotes.worksheetJournal?.({ op: 'remove', id, notePath: '' }))
+      void window.fanotes.deleteWorksheet(id, notePath)
+        .then((result) => result?.retry ? undefined : window.fanotes.worksheetJournal?.({ op: 'remove', id, notePath: '' }))
         .catch(() => undefined)
-    }, UNDO_TOAST_MS + 1500))
+    }, UNDO_TOAST_MS + 1500) })
     toast(removedMessage, 'info', {
       label: 'Rückgängig',
       run: () => {
-        const timer = pendingWorksheetDeletes.current.get(id)
-        if (timer === undefined) return
-        window.clearTimeout(timer)
+        const waiting = pendingWorksheetDeletes.current.get(id)
+        if (!waiting) return
+        window.clearTimeout(waiting.timer)
         pendingWorksheetDeletes.current.delete(id)
         void window.fanotes.worksheetJournal?.({ op: 'remove', id, notePath: '' }).catch(() => undefined)
         void (async () => {
@@ -8638,7 +8638,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const notePath = activePathRef.current
     if (!notePath) return
     try {
-      await window.fanotes.deleteWorksheet(id)
+      await window.fanotes.deleteWorksheet(id, notePath)
       const tab = tabsRef.current.find((item) => item.path === notePath)
       const currentContent = noteContentFlushed(notePath)
       const nextContent = detachWorksheet(currentContent, id)
@@ -8692,7 +8692,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const current = await window.fanotes.readFile(notePath)
         await window.fanotes.writeFile(notePath, ids.reduce((text, id) => detachWorksheet(text, id), current))
       }
-      for (const id of ids) await window.fanotes.deleteWorksheet(id).catch(() => undefined)
+      await Promise.all(ids.map((id) => window.fanotes.deleteWorksheet(id, notePath).catch(() => undefined)))
     } catch {
       toast('Das Einfügen ließ sich nicht zurücknehmen.', 'error')
     }
@@ -8760,7 +8760,7 @@ export default function App({ startupBootstrap }: AppProps) {
       bytes,
     })
     if (activePathRef.current !== request.notePath || !placeWorksheetMarkers(request.notePath, [document.id], request.at)) {
-      await window.fanotes.deleteWorksheet(document.id).catch(() => undefined)
+      await window.fanotes.deleteWorksheet(document.id, request.notePath).catch(() => undefined)
       throw new Error('Die Notiz wurde gewechselt. Es wurde nichts eingefügt.')
     }
     setWorksheetSession((current) => current.documents.some((item) => item.id === document.id)
@@ -8784,7 +8784,7 @@ export default function App({ startupBootstrap }: AppProps) {
         throw new Error('Die Notiz wurde gewechselt. Es wurde nichts eingefügt.')
       }
     } catch (error) {
-      for (const document of created) await window.fanotes.deleteWorksheet(document.id).catch(() => undefined)
+      await Promise.all(created.map((document) => window.fanotes.deleteWorksheet(document.id, request.notePath).catch(() => undefined)))
       throw error
     }
     setWorksheetSession((current) => ({ key: current.key + 1, documents: [...current.documents, ...created.filter((item) => !current.documents.some((known) => known.id === item.id))] }))

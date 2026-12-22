@@ -4607,23 +4607,22 @@ async function noteStillReferencesWorksheet(notePath, id) {
   return readAny ? found : null
 }
 
+/** Deletes a sheet picture's files only when no note of the vault names it (note-insert/picture-use.cjs). */
+const pictureCleanup = require('./note-insert/picture-use.cjs').createPictureCleanup({
+  places: async () => {
+    if (!currentVaultPath || folderLocations.isUnreadableStore(folderLocationStoreNow())) throw new Error('linked folders unknown')
+    return { root: currentVaultPath, linked: folderLocationMap(currentVaultPath) ?? {}, workRoot: path.join(app.getPath('userData'), 'fanote-work'), trash: trashUndoDir() }
+  },
+  noteShows: noteStillReferencesWorksheet,
+  deleteFiles: deleteWorksheetFiles,
+  log: (message, error) => console.warn(`FaNotes: ${message}:`, error?.code ?? error?.message ?? error),
+})
+
 async function sweepWorksheetJournal() {
   const entries = await readWorksheetJournal()
   const mine = entries.filter((entry) => entry.vault === currentVaultPath)
-  const deleted = []
-  const kept = []
-  for (const entry of mine) {
-    // A note that is gone or was moved cannot vouch for the files: keep them, forget the entry.
-    const referenced = await noteStillReferencesWorksheet(entry.notePath, entry.id)
-    if (referenced === false) {
-      try {
-        await deleteWorksheetFiles(entry.id)
-        deleted.push(entry.id)
-      } catch {
-        kept.push(entry.id)
-      }
-    }
-  }
+  // A note that is gone or was moved cannot vouch for the files: keep them, forget the entry.
+  const { deleted, retry: kept } = await pictureCleanup.clear(mine)
   if (mine.length) {
     // Only what this sweep looked at: a picture removed while it ran has its entry added meanwhile.
     const handled = new Set(mine.map((entry) => entry.id).filter((id) => !kept.includes(id)))
@@ -8255,9 +8254,13 @@ function registerIpcHandlers() {
     return document
   })
 
-  handle(IPC.deleteWorksheet, async (_event, rawId) => {
+  /** `notePath`: the note that let go of the picture. It stays when another note names it; `retry`: not decided now. */
+  handle(IPC.deleteWorksheet, async (_event, rawId, notePath) => {
     await ensureBootstrap()
-    return deleteWorksheetFiles(rawId)
+    const id = assertWorksheetId(rawId)
+    const { retry, error } = await pictureCleanup.clear([{ id, notePath: typeof notePath === 'string' ? notePath : '' }], { askNote: false })
+    if (error) throw error
+    return { id, retry: retry.includes(id) }
   })
 
   /**
@@ -8950,6 +8953,7 @@ function registerIpcHandlers() {
       readRegularFile: (target, maxBytes = MAX_FAMD_BYTES) => readRegularFileNoFollow(target, maxBytes),
       snapshotNoteHistory: (notePath, options) => snapshotNoteHistory(notePath, options),
       pending: pendingInserts,
+      clearPictures: (entries) => pictureCleanup.clear(entries),
       composeMarkdownSave: require('./markdown-save.cjs').composeMarkdownSave,
       writeNewWorksheet: async ({ document, extension, source, htmlSha256 }) => {
         const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
@@ -8968,7 +8972,7 @@ function registerIpcHandlers() {
         const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
         return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest
       }),
-      atomicWrite, companionNotePath, deleteWorksheetFiles, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
+      atomicWrite, companionNotePath, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
       queueFileWrite, rememberNoteWrite, resolveVaultPath, stripBom, stripFamdPayload, toLf, validateWorksheetBytes, validateWorksheetDocument,
       worksheetIdsFromMarkdown, worksheetsDirectoryFor,
     },

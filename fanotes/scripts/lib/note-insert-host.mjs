@@ -14,6 +14,7 @@ const { createWorksheetValidation } = require('../../electron/worksheet-document
 const { composeMarkdownSave } = require('../../electron/markdown-save.cjs')
 const { createWorksheetJournal } = require('../../electron/worksheet-journal.cjs')
 const { createPendingInserts } = require('../../electron/note-insert/pending.cjs')
+const { createPictureCleanup } = require('../../electron/note-insert/picture-use.cjs')
 
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 export const PDF = (text) => Buffer.from(`%PDF-1.4\n% ${text}\n%%EOF\n`)
@@ -67,11 +68,18 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
     const directory = (await worksheetsDirectoryFor(id)).worksheetsDirectory
     for (const name of fs.readdirSync(directory)) if (name.startsWith(`${id}.`)) await remove(path.join(directory, name))
   }
+  const noteShows = async (notePath, id) => {
+    const texts = []
+    for (const name of new Set([notePath, famd.companionNotePath(notePath, '.famd')])) { const { target } = await resolveVaultPath(name, { allowMissing: true }); if (fs.existsSync(target)) texts.push(famd.stripFamdPayload(fs.readFileSync(target, 'utf8'))) }
+    return texts.length ? texts.some((text) => famd.worksheetIdsFromMarkdown(text).includes(id)) : null
+  }
+  const cleanup = createPictureCleanup({ places: async () => ({ root: vault, linked: {}, workRoot: path.join(profile, 'fanote-work'), trash: null }), noteShows, deleteFiles: deleteWorksheetFiles })
   const host = {
+    clearPictures: (entries) => cleanup.clear(entries),
     ready: async () => {}, internalDirectory: '.fanotes', worksheetFormats: formats, pickFile: async () => null, vaultNoteFor: async () => null,
     vaultRoot: async () => vault, pending,
     assertNotePath: (value) => { if (typeof value !== 'string' || value.split('/').includes('..') || path.isAbsolute(value)) throw new Error('bad path'); return value },
-    resolveVaultPath, worksheetsDirectoryFor, deleteWorksheetFiles,
+    resolveVaultPath, worksheetsDirectoryFor,
     companionNotePath: famd.companionNotePath, worksheetIdsFromMarkdown: famd.worksheetIdsFromMarkdown, stripFamdPayload: famd.stripFamdPayload,
     pdfSideFileFor: async (_root, notePath) => {
       const inArchive = fs.existsSync(at(notePath)) ? null : await mounted(`.fanotes/pdf-side/${notePath}.famd`)
@@ -97,12 +105,8 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
   const start = async () => {
     const repaired = await pending.repair(vault)
     await archives.recover(vault)
-    for (const { id, notePath } of await journal.read()) {
-      const texts = []
-      for (const name of new Set([notePath, famd.companionNotePath(notePath, '.famd')])) { const { target } = await resolveVaultPath(name, { allowMissing: true }); if (fs.existsSync(target)) texts.push(famd.stripFamdPayload(fs.readFileSync(target, 'utf8'))) }
-      if (texts.length && !texts.some((text) => famd.worksheetIdsFromMarkdown(text).includes(id))) await deleteWorksheetFiles(id)
-    }
-    await journal.mutate(() => [])
+    const { retry } = await cleanup.clear(await journal.read())
+    await journal.mutate((entries) => entries.filter((entry) => retry.includes(entry.id)))
     await archives.packAll({ reason: 'quit' })
     return { repaired, problems }
   }

@@ -608,7 +608,7 @@
     "check:pdf-pictures-unit": "node scripts/check-pdf-pictures-unit.mjs",
     "check:pdf-insert": "node scripts/check-pdf-insert.mjs",
     "check:pdf-insert-desktop": "node scripts/check-pdf-insert-desktop.mjs",
-    "check:note-insert": "node scripts/check-note-insert.mjs && node scripts/check-note-insert-host.mjs && node scripts/check-note-insert-kill.mjs && node scripts/check-note-insert-window.mjs",
+    "check:note-insert": "node scripts/check-note-insert.mjs && node scripts/check-note-insert-host.mjs && node scripts/check-note-insert-kill.mjs && node scripts/check-note-insert-shared.mjs && node scripts/check-note-insert-window.mjs",
     "check:note-insert-desktop": "node scripts/check-note-insert-desktop.mjs",
     "check:note-insert-sync": "node scripts/check-note-insert-sync.mjs",
     "check:note-insert-large": "node scripts/check-note-insert-large.mjs",

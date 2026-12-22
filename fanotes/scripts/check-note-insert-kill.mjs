@@ -75,6 +75,8 @@ const prepare = async (base, kind, stored) => {
 }
 
 /** Everything that syncs, by content; an archive by its entries. The history and an archive's own header are not the note. */
+/** Linked pictures are shared by their content and never deleted: a step taken back leaves them. */
+const notLinked = (files) => Object.fromEntries(Object.entries(files).filter(([name]) => !name.startsWith('.fanotes/assets/inserted/')))
 const contents = async (base, folder = 'vault') => {
   const found = {}
   const vault = path.join(base, folder)
@@ -169,7 +171,7 @@ const killEverywhere = async (step, kind, stored, how = {}) => {
       // Pictures: after an insertion that did not happen none is new; a note that shows one has it.
       for (const id of shown) assert.ok(there.has(id), `${where}: picture ${id} is missing`)
       if (back && step !== 'adjust') for (const id of there) assert.ok(shown.has(id), `${where}: picture ${id} is left over`)
-      if (back && step === 'insert') assert.deepEqual(Object.keys(now).sort(), Object.keys(before).sort(), `${where}: files left over`)
+      if (back && step === 'insert') assert.deepEqual(Object.keys(notLinked(now)).sort(), Object.keys(notLinked(before)).sort(), `${where}: files left over`)
       seen[back ? 'back' : 'forward'] += 1
       fs.rmSync(base, { recursive: true, force: true })
     }
@@ -320,7 +322,7 @@ try {
         assert.deepEqual(problems, [], where)
         const now = await contents(base, home)
         const complete = record.files.filter((file) => !file.soft).every((file) => now[inVault(base, stored, 'note', file.target)] === file.after)
-        if (!complete) assert.deepEqual(now, before, `${where}: as before, in ${home}`)
+        if (!complete) assert.deepEqual(notLinked(now), notLinked(before), `${where}: as before, in ${home}`)
         seenMoved[complete ? 'complete' : 'before'] += 1
         assert.deepEqual(pendingFiles(base), [], where)
       }
@@ -349,7 +351,7 @@ try {
     const again = startApp(base)
     await again.start()
     again.stop()
-    assert.deepEqual(await contents(base), before, `repair killed after write ${nth}`)
+    assert.deepEqual(notLinked(await contents(base)), notLinked(before), `repair killed after write ${nth}`)
     assert.deepEqual(pendingFiles(base), [])
     fs.rmSync(base, { recursive: true, force: true })
     if (!reached) break
