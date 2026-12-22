@@ -1030,21 +1030,25 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      progress as in 11.3); the gate stays closed until the restore is synced and `done` moves the state to `none`,
      so old clients sync again only after every note is back in the legacy form.
   2. For each converted note:
-     - **unchanged since the conversion:** the `contentHash` equals the journal's → restore the backup files and
-       remove the `.fanote`;
-     - **edited since:** write the legacy family from the current archive (newer content), and move the `.fanote`
-       into the backup. The note gets its old name, also for side pages (`.fanotes/pdf-side/.../X.pdf.famd`) or scenes
-       it did not have before. Only when its archive had another name (`X (PDF).fanote` beside `X.md`) can the whole
-       family keep that name instead (`X (PDF).pdf`, `X (PDF).famd`, its side pages): with handwriting it did not have
-       before, since `X.famd` would be shown with `X.md` too, or when the old name of an added file is taken. A name
-       that is taken as well gets a number. Links to `X.pdf` in other notes do not follow, as in the import (11.6).
+     - write the legacy family from the current archive (from the backup when the archive cannot be read). Unchanged
+       since the conversion: remove the `.fanote`; edited since: move it into the backup.
+     - The note gets its old name, also for side pages (`.fanotes/pdf-side/.../X.pdf.famd`) or scenes it did not have
+       before. All its names are looked at before the first file is written, and a file with other content (an old copy
+       that came back, handwriting of another note) is never replaced: then the whole family gets another name, the one
+       of its archive (`X (PDF).fanote` → `X (PDF).pdf`, `X (PDF).famd`, its side pages), else one with a number
+       (`X (2).md`, `X (2).famd`) beside which nothing else lies. An archive with another name keeps it too with
+       handwriting it did not have before, since `X.famd` would be shown with `X.md`. Links to `X.pdf` in other notes do
+       not follow, as in the import (11.6).
+     - Pictures are stored by id: one that is there in another version stays, and the archive is kept in the backup.
   3. Only the alias map is removed; path-keyed metadata never changed (2.7).
   4. Every run that is not converted back yet is reverted (the first conversion and every straggler run), newest
      first. The feature flag stays on until the revert and `done` succeeded (the steps need the capability), then it
      is turned off. A converted note whose archive is gone since (renamed, moved or deleted) is not brought back:
      that would duplicate the renamed note or undo the delete; its files stay in the backup.
   5. Notes converted back are not converted again by an automatic run (also with `FANOTES_FANOTE_FORMAT=1`), and an
-     undo that did not finish stops automatic runs; turning the flag on again or "Erneut prüfen" converts them.
+     undo that did not finish stops automatic runs, the importer's too; turning the flag on again or "Erneut prüfen"
+     gives that undo up and converts them. Only a note nothing can bring back (an unreachable linked folder, a damaged
+     archive without its backup) keeps an undo from finishing; it can be asked for again.
   6. "Diese Sicherung wiederherstellen" reverts one run. With an account it is allowed only when that run is the
      last one not converted back (otherwise the device would differ from the server and the other devices).
   7. **With an account the undo is for the whole account** (review 2): after this device's runs, every archive still
@@ -1087,7 +1091,10 @@ originals are set aside, for programs that do not know our locks. If there is on
 aside goes back) and the next run imports it whole.
 
 **What an import left behind.** Whose a lone `X.famd` is, `noteOfCompanion` says, with the rule for loose notes (11.3): the
-typed note whose text it repeats, else the PDF, else the typed note `X.fanote`. For a typed note see "Handwriting beside
+typed note whose text it repeats, else the PDF, else the typed note `X.fanote`. Beside both archives it needs a sign: when
+it does not repeat the text and none of the points below ties it to the PDF, it is in neither (unless one of them has the
+same handwriting already), stays loose and is listed as unclear. The same without a record, when an archive has the name a
+PDF gets beside a text (`X (PDF).fanote`, `X (2).fanote`), and for handwriting with `pdfFrame` whose PDF is not here, also beside a loose text (copied before its PDF): it waits. For a typed note see "Handwriting beside
 the archive of a typed note" below. Handwriting of a PDF, or `.fanotes/pdf-side/.../X.pdf.famd` whose PDF is not loose any
 more, goes into the archive of the PDF (`joinFor`) when that is certain, which needs all of these:
 
@@ -1160,7 +1167,8 @@ trash of the system is not seen: restored from there, its pictures are missing b
 "convert back" covers it.
 
 **Without the app.** The module needs only Node and no file watching, and works on a network share (no hard links:
-copies compared by hash; coarse times; names that ignore case). Everything else comes in as a parameter, described at
+copies compared by hash; coarse times; names that ignore case). Temporary files of a killed writer (`.fanotes-<pid>.<20 hex>.tmp`),
+also those beside side pages, go after a day: the process number means nothing when the writer is another computer. Everything else comes in as a parameter, described at
 `createImporter`:
 
 ```js

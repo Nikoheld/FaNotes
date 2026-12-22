@@ -109,7 +109,7 @@ export const FAULTS = [
   { fn: 'batch', n: 1 }, { fn: 'batch', n: 3 },
 ]
 
-/** In a child process: SIGKILL at the n-th call of one file system function, before or after it ran. */
+/** In a child process: SIGKILL at the n-th call of one file system function, before or after it ran, or with half a copy written. */
 export const armFault = (fault) => {
   const counters = {}
   const hit = (name, phase) => {
@@ -121,6 +121,11 @@ export const armFault = (fault) => {
     const original = fsp[name].bind(fsp)
     fsp[name] = async (...args) => {
       hit(name, 'before')
+      if (name === 'copyFile' && fault.when === 'half' && (counters['copyFile:half'] ?? 0) + 1 === fault.n) {
+        const bytes = await fsp.readFile(args[0])
+        await fsp.writeFile(args[1], bytes.subarray(0, bytes.length >> 1))
+      }
+      hit(name, 'half')
       const result = await original(...args)
       hit(name, 'after')
       return result

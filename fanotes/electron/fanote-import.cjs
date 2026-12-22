@@ -159,16 +159,30 @@ const readJson = async (target) => {
 
 const statOf = (info) => ({ size: info.size, mtimeMs: Math.floor(info.mtimeMs), birthtimeMs: Math.floor(info.birthtimeMs || 0) })
 
-/** `.fanotes-<pid>.<hex>.tmp` (store.writeFanoteFile): left behind by a killed writer. */
-const STALE_TEMP = /^\.fanotes-(\d+)\.[0-9a-f]{20}\.tmp$/u
-const sweepStaleTemp = async (target, name) => {
-  const pid = Number(STALE_TEMP.exec(name)[1])
-  let alive = pid === process.pid
-  if (!alive) {
-    try { process.kill(pid, 0); alive = true } catch (error) { alive = error?.code === 'EPERM' }
-  }
+/**
+ * `.fanotes-<pid>.<hex>.tmp` (store.writeFanoteFile): left behind by a killed writer. Its process number says nothing: on
+ * a share the writer can be another computer that is in the middle of a save. So only the age counts, by both times (a
+ * copy gets the old time of its source), and a day of it, since the clock of a server can be hours off.
+ */
+const STALE_TEMP = /^\.fanotes-\d+\.[0-9a-f]{20}\.tmp$/u
+const STALE_TEMP_MS = 24 * 3_600_000
+const sweepStaleTemp = async (target) => {
   const info = await fsp.lstat(target).catch(() => null)
-  if (info && (!alive || Date.now() - info.mtimeMs > 3_600_000)) await fsp.rm(target, { force: true }).catch(() => {})
+  if (info?.isFile() && Date.now() - Math.max(info.mtimeMs, info.ctimeMs) > STALE_TEMP_MS) await fsp.unlink(target).catch(() => {})
+}
+
+/**
+ * The user asks for the new format while an undo is not finished (a note could not go back): the undo is given up. What
+ * went back counts as converted back, what did not is an archive as before, and "convert back" can be asked for again.
+ * Changes the data of the conversion's journal; returns whether it has to be written.
+ */
+const giveUpUndo = (data, now) => {
+  const open = Object.values(data?.migrations ?? {}).filter((run) => run.revertStartedAt && !run.revertedAt)
+  for (const run of open) {
+    delete run.revertStartedAt
+    run.revertGivenUpAt = new Date(now).toISOString()
+  }
+  return open.length > 0
 }
 
 /** Every file of the `.story` folder `relative` at `absolute`, in a stable order. */
@@ -227,7 +241,7 @@ const scanVault = async (root, locator = null, options = {}) => {
       for (const entry of entries) {
         const relative = relDir ? `${relDir}/${entry.name}` : entry.name
         const absolute = path.join(directory, entry.name)
-        if (entry.isFile() && STALE_TEMP.test(entry.name)) { await sweepStaleTemp(absolute, entry.name); continue }
+        if (entry.isFile() && STALE_TEMP.test(entry.name)) { await sweepStaleTemp(absolute); continue }
         const pdfSideRoot = options.pdfSide === true && entry.isDirectory() && (relative === INTERNAL || relative === `${INTERNAL}/pdf-side`)
         if (options.pdfSide === true && relDir === INTERNAL && (!entry.isDirectory() || entry.name !== 'pdf-side')) continue
         if (skippedName(entry.name) && !pdfSideRoot) continue
@@ -612,7 +626,10 @@ const familiesOf = async (scan, loc) => {
       // A companion belongs to a note with exactly its stem.
       const same = mains.filter((item) => item.main.stem === famd.stem && !item.famd)
       const owner = same[await companionOwnerOf(loc, same.map((item) => item.main.path), famd.path)]
-      if (owner) owner.famd = famd
+      // Copied before its PDF: not a drawing of the text that is here already.
+      const text = owner?.kind === 'markdown' ? await fsp.readFile(await loc.physical(famd.path), 'utf8').catch(() => '') : ''
+      if (famdOnPdf(text) && !famdMirrorsMarkdown(text, await fsp.readFile(await loc.physical(owner.main.path), 'utf8').catch(() => ''))) alone.push({ kind: 'famd', main: famd, famd: null, waits: true })
+      else if (owner) owner.famd = famd
       else alone.push({ kind: 'famd', main: famd, famd: null })
     }
     const ordered = [
@@ -621,6 +638,7 @@ const familiesOf = async (scan, loc) => {
     ]
     const identity = (item) => `${item.kind}${item.kind === 'markdown' ? item.main.extension.toLowerCase() : ''}`
     ordered.forEach((item, index) => families.push({
+      // `waits`: handwriting on a PDF that is not here, beside a text: neither the text's nor a page of its own.
       ...item, dir: item.main.dir, stem: item.main.stem, plain: index === 0,
       // `X.pdf` beside `X.PDF`: an X.fanote of this kind is the other one's, not an older version of this note.
       twin: ordered.slice(0, index).some((other) => identity(other) === identity(item)),
@@ -829,7 +847,7 @@ const createImporter = (config = {}) => {
     || Object.values(journal.migrations).some((run) => run.revertStartedAt && !run.revertedAt))
   /** A note the user converted back and did not change since stays as it is until the user turns the format on again. */
   const convertedBack = (journal, mainPath, hashes) => Boolean(journal) && journal.items.some((item) => item.state === 'reverted'
-    && item.mainPath === mainPath && Object.entries(hashes).every(([relative, hash]) => item.legacy[relative] === hash))
+    && [item, item.revertedAs].some((note) => note?.mainPath === mainPath && Object.entries(hashes).every(([relative, hash]) => note.legacy[relative] === hash)))
   /**
    * Until the conversion's "undo" goes: a finished import is one of its finished runs, so Settings lists it, "convert
    * back" restores it, and new notes of this vault are archives also before the renderer said so.
@@ -872,6 +890,7 @@ const createImporter = (config = {}) => {
     const walk = async (relDir) => {
       for (const entry of await fsp.readdir(abs(root, relDir), { withFileTypes: true }).catch(() => [])) {
         const relative = `${relDir}/${entry.name}`
+        if (entry.isFile() && STALE_TEMP.test(entry.name)) await sweepStaleTemp(abs(root, relative))
         if (skippedName(entry.name)) continue
         if (entry.isDirectory()) await walk(relative)
         else if (entry.isFile() && /\.pdf\.famd$/iu.test(entry.name)) found.push(relative)
@@ -905,7 +924,7 @@ const createImporter = (config = {}) => {
    * `{ join, entry }` only when it is certain: this device has a record that the PDF of exactly this name went into that
    * archive, the archive still holds the same PDF and has no such entry yet, and the handwriting says that it was
    * written on a PDF or was begun while the loose PDF was being imported.
-   * `{ covered }`: the archive has these side pages already. `{ problem: 'unclear' }`: it may belong to X.fanote. Null:
+   * `{ covered }`: the archive has it already. `{ problem: 'unclear' }`: it may belong to X.fanote. Null:
    * a page of its own.
    */
   const joinFor = async (ctx, family, files) => {
@@ -933,7 +952,7 @@ const createImporter = (config = {}) => {
       if (opened?.archive.kind !== 'pdf') continue
       const there = opened.entries.get(entry)
       if (there) {
-        if (family.side && sameEntry(entry, file.bytes, there)) return { covered: name, opened, entry }
+        if (sameEntry(entry, file.bytes, there)) return { covered: name, opened, entry }
         continue
       }
       unclear = true
@@ -1362,13 +1381,32 @@ const createImporter = (config = {}) => {
   }
 
   /**
+   * Whether a PDF of this name went into an archive: one this device has a record of, wherever it is now, or one with a
+   * name an importer or a conversion gives it beside a text (`X (PDF).fanote`, `X (2).fanote`), brought by the sync.
+   */
+  const hasPdfOfName = async (ctx, family) => {
+    if (ctx.history.some(({ item }) => item.kind === 'pdf' && splitStem(item.mainPath).dir === family.dir && splitStem(item.mainPath).stem === family.stem)) return true
+    const start = fold(`${family.dir}${family.stem} (`)
+    for (const name of ctx.names) {
+      if (!fold(name).startsWith(start) || !/^(?:pdf(?: \d+)?|\d+)\)\.fanote$/u.test(fold(name).slice(start.length))) continue
+      if ((await store.peekFanote(await ctx.loc.physical(name)).catch(() => null))?.kind === 'pdf') return true
+    }
+    return false
+  }
+
+  /**
    * The typed note a `.famd` without a file of its own belongs to: an archive of exactly this name. The app wrote ink and
-   * text boxes of such notes beside the archive (fanote-companion.cjs). Null: the `.famd` is a note by itself.
+   * text boxes of such notes beside the archive (fanote-companion.cjs). Null: the `.famd` is a note by itself, or a PDF's.
+   * `{ problem: 'unclear' }`: it may as well be that of a PDF of this name. It stays loose, unless an archive has it already.
    */
   const noteOfCompanion = async (ctx, family) => {
     if (family.kind !== 'famd' || family.side) return null
     const file = await ctx.loc.physical(family.main.path)
     const text = await fsp.readFile(file, 'utf8').catch(() => '')
+    if (family.waits) {
+      const pdf = await joinFor(ctx, family, [{ bytes: Buffer.from(text), size: family.main.size }])
+      return pdf && pdf.problem !== 'unclear' ? null : { problem: 'unclear' }
+    }
     const noteAt = async (name) => {
       const archiveFile = await ctx.loc.physical(name, family.main.path)
       const info = await fsp.lstat(archiveFile).catch(() => null)
@@ -1399,6 +1437,7 @@ const createImporter = (config = {}) => {
       if (pdf && pdf.problem !== 'unclear') return null
       // Written on a PDF that was imported here and has other handwriting by now: not a drawing of the text either.
       if (famdOnPdf(text) && ctx.history.some(({ item }) => item.kind === 'pdf' && ctx.names.has(item.target) && splitStem(item.mainPath).dir === family.dir && splitStem(item.mainPath).stem === family.stem)) return null
+      if (famdOnPdf(text) || await hasPdfOfName(ctx, family)) return { problem: 'unclear' }
     }
     return found(ctx.names.has(plain) ? plain : ctx.archives.get(fold(plain)) ?? plain, summary)
   }
@@ -1556,14 +1595,15 @@ const createImporter = (config = {}) => {
 
   /** Imports one note under its lock. Returns `{ outcome: 'imported' | 'duplicate' | 'left', reason? }`. */
   const importLocked = async (ctx, family, note = null) => {
-    if (note?.problem) return { outcome: 'left', reason: note.problem }
+    if (note?.problem && note.problem !== 'unclear') return { outcome: 'left', reason: note.problem }
     const read = await readFamily(ctx, family)
     if (read.problem) return { outcome: 'left', reason: read.problem }
     const { files } = read
     const noteFiles = files.filter((file) => file.role === 'note')
     if (!ctx.explicit && convertedBack(ctx.journal, family.main.path, Object.fromEntries(noteFiles.map((file) => [file.path, file.sha])))) return { outcome: 'left', reason: 'converted-back' }
-    if (note) return settleCompanion(ctx, family, files, note)
+    if (note && !note.problem) return settleCompanion(ctx, family, files, note)
     const target = family.side ? await joinFor(ctx, family, files) ?? { problem: 'nothing' } : await targetFor(ctx, family, files)
+    if (note?.problem && !target.covered) return { outcome: 'left', reason: note.problem }
     if (target.problem === 'unclear' && family.side) return { outcome: 'left', reason: 'nothing' }
     if (target.problem) return { outcome: 'left', reason: target.problem }
     // Only what a new archive needs: a leftover of an imported story may have lost its story.json already.
@@ -1820,6 +1860,7 @@ const createImporter = (config = {}) => {
     const result = { imported: 0, conflicts: 0, duplicates: 0, renamed: [], reread: [], left: [], more: false, removedPaths: [], backup: null }
     try {
       const journal = await loadOldJournal(root)
+      if (options.explicit === true && journal && giveUpUndo(journal, cfg.now())) await writeJsonAtomic(abs(root, JOURNAL_PATH), journal)
       if (oldRunOpen(journal)) return { waiting: 'conversion-open' }
       await cfg.beforeRun(root)
       const limit = options.limit > 0 ? options.limit : Infinity
@@ -1996,6 +2037,7 @@ module.exports = {
   importDetails,
   famdMirrorsMarkdown,
   fold,
+  giveUpUndo,
   hashFileStreaming,
   idOfFile,
   importCandidateFolders,

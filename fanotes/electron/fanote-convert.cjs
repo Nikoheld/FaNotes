@@ -23,9 +23,9 @@ const layout = require('./fanote-layout.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
-  abs, arrivedFile, companionOwnerOf, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
+  abs, arrivedFile, companionOwnerOf, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, giveUpUndo, hashFileStreaming, idOfFile, importDetails, indexById, insideDir,
   listDirFiles, markerIds, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
-  sidePagesOf, sleepTick, splitStem, statOf, temporaryBeside, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  sidePagesOf, sleepTick, splitStem, statOf, storyFiles, temporaryBeside, underPrefix, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
 
 const { core } = store
@@ -42,6 +42,8 @@ const FINAL_STATES = new Set(['removed', 'reverted', 'superseded', 'excluded'])
 const OPEN_STATES = new Set(['planned', 'written', 'verified'])
 /** Tries per note (within one run and across runs) before it stays in the legacy format until "Erneut prüfen". */
 const MAX_ATTEMPTS = 3
+/** The entry whose file gives a note its path (of a project: the folder it is in). */
+const MAIN_ENTRY = { markdown: layout.ENTRY.noteMd, famd: layout.ENTRY.noteFamd, pdf: layout.ENTRY.documentPdf, story: core.ENTRY_STORY_JSON }
 
 /**
  * The families of the vault (11.3 step 2), without hashes or targets yet. `claimed` = legacy paths that already
@@ -393,7 +395,8 @@ const createConverter = (config = {}) => {
         continue
       }
       // Converted back or given up before, unchanged since: only the user's own request plans it again.
-      const sameAs = (other) => other.mainPath === item.mainPath && Object.keys(item.legacy).length === Object.keys(other.legacy).length && Object.entries(item.legacy).every(([relative, hash]) => other.legacy[relative] === hash)
+      const sameAs = (other) => [other, other.revertedAs].some((note) => note?.mainPath === item.mainPath
+        && Object.keys(item.legacy).length === Object.keys(note.legacy).length && Object.entries(item.legacy).every(([relative, hash]) => note.legacy[relative] === hash))
       if (!options.explicit && journal && journal.items.some((other) => (other.state === 'reverted' || (other.state === 'failed' && (other.attempts || 0) >= MAX_ATTEMPTS)) && sameAs(other))) {
         skipped.push({ path: note.main.path, reason: 'held' })
         continue
@@ -474,6 +477,7 @@ const createConverter = (config = {}) => {
    */
   const prepare = async (root, { stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
     const journal = await loadJournal(root)
+    if (explicit && journal && giveUpUndo(journal.data, cfg.now())) await journal.flush()
     if (migrationOpen(journal)) {
       const prefixes = normalizePrefixes(exclude)
       for (const item of journal.items) {
@@ -1142,14 +1146,18 @@ const createConverter = (config = {}) => {
 
   // Convert back -----------------------------------------------------------------------------------------------------
 
-  /** Whole or not at all: half a file of a killed undo would be other content for the next one. Never replaces a file. */
-  const writeExclusive = async (target, data) => {
+  /**
+   * Whole or not at all: half a file of a killed undo would be other content for the next one. Never replaces a file.
+   * `backup`: a file with the same content, copied instead (a copy keeps the permissions of the original).
+   */
+  const writeExclusive = async (target, data, backup = null) => {
     await fsp.mkdir(path.dirname(target), { recursive: true })
     const temporary = temporaryBeside(target)
     try {
-      const handle = await fsp.open(temporary, 'wx', 0o600)
+      if (backup) await fsp.copyFile(backup, temporary, fs.constants.COPYFILE_EXCL)
+      const handle = await fsp.open(temporary, backup ? 'r+' : 'wx', 0o600)
       try {
-        await handle.writeFile(data)
+        if (!backup) await handle.writeFile(data)
         await handle.sync()
       } finally {
         await handle.close()
@@ -1252,7 +1260,9 @@ const createConverter = (config = {}) => {
       const all = await archive.readAll()
       const unchanged = await entriesMatch(archivePath, item)
       return { present: true, archive, all, unchanged }
-    } catch {
+    } catch (error) {
+      // The drive, not the archive: with the backup in its place what was edited since would be gone from the vault.
+      if (error?.syscall) throw error
       return { present: true, unreadable: true, unchanged: false }
     }
   }
@@ -1281,46 +1291,86 @@ const createConverter = (config = {}) => {
     return true
   }
 
+  /** Pictures are stored by id and shown by several notes: whatever a note is called, and one that is there stays. */
+  const isShared = ({ relative, sharedAsset }) => sharedAsset || relative.startsWith(layout.WORKSHEETS_PREFIX)
+
   /**
-   * Where the files of an edited archive go: `[{ entry, relative, sharedAsset }]`, always one family that the app and the
-   * next import take for one note. The note gets its old name back, also the side pages or scenes it did not have before.
-   * Only a note whose archive had to take another name (`X.pdf` beside `X.md`: `X (PDF).fanote`) can keep that name, whole:
-   * - with handwriting it did not have before: `X.famd` would be that of `X.md` too;
-   * - when a file it did not have before finds its old name taken; then with a number when that name is taken as well.
+   * Whether a whole note can take the new name `stem`: its files are free, and nothing else has that name that the app or
+   * the next import would take for a part of it. `own`: the archive that goes back.
    */
-  const legacyPlanOf = async (root, item, { archive, all }) => {
+  const nameIsFree = async (root, stem, planned, all, own) => {
+    const files = planned.filter((file) => !isShared(file))
+    if (!await planIsFree(root, files, all, own)) return false
+    const ours = new Set(files.map(({ relative }) => fold(relative)))
+    const neighbours = [...MAIN_EXTENSIONS, '.famd'].map((extension) => `${stem}${extension}`)
+    neighbours.push(...sidePagesOf(`${stem}.pdf`), ...(fold(own) === fold(`${stem}${layout.FANOTE_EXTENSION}`) ? [] : [`${stem}${layout.FANOTE_EXTENSION}`]))
+    const story = `${stem}.story`
+    neighbours.push(...(await storyFiles(await at(root, story, own), story)).map((file) => file.path))
+    for (const relative of neighbours) if (!ours.has(fold(relative)) && await exists(await at(root, relative, own))) return false
+    return true
+  }
+
+  /**
+   * Where the files of an archive go: `{ planned: [{ entry, relative, sharedAsset }], renamed }`, always one family that
+   * the app and the next import take for one note. Every name is looked at before the first file is written. The note gets
+   * its old name back, also the side pages or scenes it did not have before. Only a whole note takes another one
+   * (`renamed`), never a part of it:
+   * - when one of its old names holds other content by now (an old copy that came back, handwriting of another note);
+   * - with handwriting it did not have before, when its archive had to take another name (`X.pdf` beside `X.md`:
+   *   `X (PDF).fanote`): `X.famd` would be that of `X.md` too.
+   * That is the name of its archive when that is another one, else (or when it is taken as well) one with a number.
+   * `note`: `{ kind, names, legacyExtension, all }`, what the archive holds.
+   */
+  const legacyPlanOf = async (root, item, { kind, names, legacyExtension, all }) => {
     const { dir, stem } = splitStem(item.mainPath)
-    const planFor = (name, extras) => layout.legacyPathsForArchive(`${name}${layout.FANOTE_EXTENSION}`, archive.kind, archive.names, archive.manifest.legacyExtension)
+    const planFor = (name, extras) => layout.legacyPathsForArchive(`${name}${layout.FANOTE_EXTENSION}`, kind, names, legacyExtension)
       .map(({ entry, legacyPath, sharedAsset }) => ({ entry, sharedAsset, relative: legacyPath || `${INTERNAL}/fanote-extras/${path.posix.basename(extras)}/${entry}` }))
     // `X.PDF` has its side pages in `X.PDF.famd`.
     const old = planFor(`${dir}${stem}`, item.desired.slice(0, -layout.FANOTE_EXTENSION.length))
-      .map((file) => ({ ...file, relative: item.entries[file.entry] || (archive.kind === 'pdf' && file.entry === layout.ENTRY.sidePages ? sidePagesOf(item.mainPath)[0] : file.relative) }))
+      .map((file) => ({ ...file, relative: item.entries[file.entry] || (kind === 'pdf' && file.entry === layout.ENTRY.sidePages ? sidePagesOf(item.mainPath)[0] : file.relative) }))
     const target = item.target.slice(0, -layout.FANOTE_EXTENSION.length)
-    if (target === `${dir}${stem}`) return old
-    // Pictures are stored by id, whatever the note is called.
-    const named = (planned) => planned.filter(({ relative }) => !relative.startsWith(layout.WORKSHEETS_PREFIX))
-    const added = named(old).filter(({ entry, sharedAsset }) => !sharedAsset && !item.entries[entry])
-    if (!added.length) return old
+    const labelled = target !== `${dir}${stem}`
     // Of a conversion that did not finish, the old files can still be there: the handwriting joins them.
-    const shared = item.state === 'removed' && added.some(({ entry }) => entry === layout.ENTRY.noteFamd)
-    if (!shared && await planIsFree(root, named(old), all, item.target)) return old
-    for (let number = 1; number <= 1000; number += 1) {
+    const lateInk = labelled && item.state === 'removed' && old.some(({ entry }) => entry === layout.ENTRY.noteFamd && !item.entries[entry])
+    if (!lateInk && await planIsFree(root, old.filter((file) => !isShared(file)), all, item.target)) return { planned: old, renamed: false }
+    for (let number = labelled ? 1 : 2; number <= 1000; number += 1) {
       const name = number === 1 ? target : `${target} (${number})`
       const planned = planFor(name, name)
-      // An archive of that name shows its note under these paths.
-      if (number > 1 && await exists(await at(root, `${name}${layout.FANOTE_EXTENSION}`, item.target))) continue
-      if (await planIsFree(root, named(planned), all, item.target)) return planned
+      if (await nameIsFree(root, name, planned, all, item.target)) return { planned, renamed: true }
     }
     throw errorOf('exists', `Für ${item.target} gibt es keinen freien Namen.`)
   }
 
   /**
+   * Writes the files of a plan, each whole and read back; one that is there already stays. Returns whether the vault has
+   * all of them now: a picture can be there in another version, then the archive has to be kept.
+   */
+  const writePlan = async (root, planned, all, hint, backupOf = () => null) => {
+    let whole = true
+    for (const { entry, relative, sharedAsset } of planned) {
+      const wanted = sha256(all.get(entry))
+      const destination = await at(root, relative, hint)
+      if (!await exists(destination)) {
+        const backup = backupOf(entry)
+        await writeExclusive(destination, all.get(entry), backup && await hashFileStreaming(backup).catch(() => null) === wanted ? backup : null)
+        if (await hashFileStreaming(destination) !== wanted) throw errorOf('verify-failed', `${relative} wurde nicht korrekt geschrieben.`)
+      } else if (await hashFileStreaming(destination) !== wanted) {
+        if (!isShared({ relative, sharedAsset })) throw errorOf('exists', `${relative} existiert bereits.`)
+        whole = false
+      }
+    }
+    return whole
+  }
+
+  /**
    * Whole-vault undo (11.5): every run that is not converted back yet, newest first (`migrationId` = only that run,
-   * "Diese Sicherung wiederherstellen"). Per note: unchanged since the conversion -> restore the backup files and
-   * remove the archive; edited since -> write the legacy family from the current archive and move the archive into
-   * the backup. A converted note whose archive is gone (renamed, moved or deleted since) is not brought back: that
-   * would undo the user's rename or delete; its files stay in the backup (`gone`). Anything that cannot be done
-   * safely (a legacy name taken by other content, a missing backup) is reported and the archive stays.
+   * "Diese Sicherung wiederherstellen"). Per note: write the legacy family of the archive as it is now, then remove the
+   * archive (unchanged since the conversion) or move it into the backup (edited, or under another name). A legacy name
+   * that holds other content by now is never replaced: the whole note gets a free one (`legacyPlanOf`). A converted note
+   * whose archive is gone (renamed, moved or deleted since) is not brought back: that would undo the user's rename or
+   * delete; its files stay in the backup (`gone`). Anything that cannot be done (an unreachable folder, a damaged archive
+   * without a backup) is reported and stays as it is; automatic runs wait then, until the undo is finished or the user
+   * asks for the new format again (`giveUpUndo`).
    * `removedPaths`: archives this call removed or moved into the backup (the renderer marks them deleted for sync).
    */
   /**
@@ -1337,22 +1387,16 @@ const createConverter = (config = {}) => {
     const planFor = (stem) => layout.legacyPathsForArchive(`${dir}${stem}${layout.FANOTE_EXTENSION}`, archive.kind, archive.names, archive.manifest.legacyExtension)
       .map(({ entry, legacyPath, sharedAsset }) => ({ entry, sharedAsset, relative: legacyPath || `${INTERNAL}/fanote-extras/${dir}${stem}/${entry}` }))
     let planned = planFor(baseStem)
-    for (let number = 2; !await planIsFree(root, planned, all, relative); number += 1) {
+    let free = await planIsFree(root, planned.filter((file) => !isShared(file)), all, relative)
+    for (let number = 2; !free; number += 1) {
       if (number > 1000) throw errorOf('exists', `Für ${relative} gibt es keinen freien Namen.`)
       planned = planFor(`${baseStem} (${number})`)
+      free = await nameIsFree(root, `${dir}${baseStem} (${number})`, planned, all, relative)
     }
     const main = planned.find((item) => !item.sharedAsset && !item.relative.startsWith(`${INTERNAL}/`))?.relative ?? relative
     return cfg.withNoteLock([main], async () => {
-      const written = []
-      for (const { entry, relative: file } of planned) {
-        const destination = await at(root, file, relative)
-        if (await exists(destination)) continue
-        await writeExclusive(destination, all.get(entry))
-        if (sha256(await fsp.readFile(destination)) !== sha256(all.get(entry))) throw errorOf('verify-failed', `${file} wurde nicht korrekt geschrieben.`)
-        written.push(file)
-      }
+      await writePlan(root, planned, all, relative)
       await moveAside(root, backupId, relative)
-      return { main, written }
     })
   }
 
@@ -1412,55 +1456,48 @@ const createConverter = (config = {}) => {
           if ((await locatorFor(root)).offlineUnder(item.mainPath)) return { error: 'Der verknüpfte Ordner dieser Notiz ist gerade nicht erreichbar.' }
           const target = await at(root, item.target, item.mainPath)
           const state = await archiveMatchesJournal(target, item)
-          const backup = (relative) => backupPathOf(root, item, relative)
           // An undo that was killed before it wrote its journal: the archive goes last, so this note is done.
           if (!state.present && await exists(asidePathOf(root, id, item.target))) return { rewritten: true, removed: item.target }
-          if (!state.present && item.state === 'removed') {
-            // Renamed, moved or deleted after the conversion: bringing the old files back would duplicate the
-            // renamed note or undo the delete. The backup keeps them.
-            let missing = 0
-            for (const relative of removable) if (!await exists(await at(root, relative, item.target))) missing += 1
-            if (missing) return { gone: true }
-          }
-          const edited = state.present && !state.unchanged && !state.unreadable
-          if (!edited) {
-            // Restore the backup files (an interrupted conversion may have left some in place).
+          if (!state.present) {
+            const missing = []
+            let other = false
             for (const relative of removable) {
-              const destination = await at(root, relative, item.target)
-              if (await exists(destination)) {
-                if (await hashFileStreaming(destination) !== item.legacy[relative]) return { error: `${relative} exists with different content` }
-                continue
-              }
-              if (!await exists(backup(relative))) return { error: `backup missing: ${relative}` }
-              await fsp.mkdir(path.dirname(destination), { recursive: true })
-              await fsp.copyFile(backup(relative), destination, fs.constants.COPYFILE_EXCL)
-              if (await hashFileStreaming(destination) !== item.legacy[relative]) { await fsp.rm(destination, { force: true }); return { error: `${relative} was not restored correctly` } }
+              const hash = await hashFileStreaming(await at(root, relative, item.target)).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+              if (hash === null) missing.push(relative)
+              else if (hash !== item.legacy[relative]) other = true
             }
-            if (state.present) {
-              if (state.unreadable) await moveAside(root, id, item.target)
-              else await fsp.unlink(target)
-              return { restored: true, removed: item.target }
-            }
+            // Renamed, moved or deleted after the conversion: bringing the old files back would duplicate the renamed note
+            // or undo the delete. The backup keeps them. A file of that name with other content is another note.
+            if (item.state === 'removed' && (missing.length || other)) return { gone: true }
+            // Never written, or taken back: only what an interrupted removal took is brought back, and what is there counts.
+            await putBackRemoved(root, item)
             return { restored: true }
           }
-          // Edited since: the current archive wins; the backup keeps the original files.
-          const planned = await legacyPlanOf(root, item, state)
-          for (const { entry, relative, sharedAsset } of planned) {
-            const destination = await at(root, relative, item.target)
-            if (await exists(destination)) {
-              if (sha256(await fsp.readFile(destination)) === sha256(state.all.get(entry))) continue
-              if (sharedAsset) continue
-              return { error: `${relative} exists with different content` }
+          let { archive, all } = state
+          const wasEdited = !state.unreadable && !state.unchanged
+          const backupOf = (entry) => (item.entries[entry] ? backupPathOf(root, item, item.entries[entry]) : null)
+          if (state.unreadable) {
+            // Nothing in it can be read: the note as it was converted.
+            all = new Map()
+            for (const [entry, relative] of Object.entries(item.entries)) {
+              const bytes = await fsp.readFile(backupOf(entry)).catch(() => null)
+              if (bytes && sha256(bytes) === item.legacy[relative]) all.set(entry, bytes)
+              else if (!item.keep.includes(relative)) return { error: `backup missing: ${relative}` }
             }
           }
-          for (const { entry, relative } of planned) {
-            const destination = await at(root, relative, item.target)
-            if (await exists(destination)) continue
-            await writeExclusive(destination, state.all.get(entry))
-            if (sha256(await fsp.readFile(destination)) !== sha256(state.all.get(entry))) return { error: `${relative} was not written correctly` }
+          const { planned, renamed } = await legacyPlanOf(root, item, archive && all === state.all
+            ? { kind: archive.kind, names: archive.names, legacyExtension: archive.manifest.legacyExtension, all }
+            : { kind: item.kind, names: [...all.keys()], legacyExtension: item.legacyExtension, all })
+          const whole = await writePlan(root, planned, all, item.target, backupOf)
+          if (renamed) {
+            const main = planned.find((file) => file.entry === MAIN_ENTRY[item.kind])?.relative ?? item.mainPath
+            // Unchanged, it is a note that was converted back, under its new name too.
+            item.revertedAs = { mainPath: item.kind === 'story' ? path.posix.dirname(main) : main, legacy: Object.fromEntries(planned.map(({ entry, relative }) => [relative, sha256(all.get(entry))])) }
+            cfg.log('fanote undo: the old name holds other content, the note gets another one', { path: item.mainPath, name: item.revertedAs.mainPath })
           }
-          await moveAside(root, id, item.target)
-          return { rewritten: true, removed: item.target }
+          if (wasEdited || renamed || !whole || state.unreadable) await moveAside(root, id, item.target)
+          else await fsp.unlink(target)
+          return { [wasEdited ? 'rewritten' : 'restored']: true, removed: item.target }
         }).catch((error) => ({ error: String(error?.message || error) }))
         if (outcome.error) result.failed.push({ path: item.mainPath, error: outcome.error })
         else {
