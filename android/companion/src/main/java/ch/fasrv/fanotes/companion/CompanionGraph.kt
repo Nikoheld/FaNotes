@@ -1802,11 +1802,16 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private fun keepsGradeHistory(): Boolean = slot == PRIMARY_SLOT && connection.provider == SchoolProvider.SCHULNETZ &&
             prefs.getBoolean(KEEPS_HISTORY_PREF, false)
 
-        /** See [CompanionGraph.unlinkChoice]. TAM history stays on the phone, so TAM never adds any. */
+        /**
+         * See [CompanionGraph.unlinkChoice]. TAM history stays on the phone, so TAM never adds any. The account's own
+         * Schulnetz connection adds its grades only when the dialog showed the note; without it, what earlier schools
+         * left still stays, as the kept grades page promises. Further connections are guests and keep nothing.
+         */
         internal fun unlinkChoice(signedIn: Boolean): UnlinkHistory = when {
             connection.provider == SchoolProvider.TAM -> UnlinkHistory.EARLIER
+            slot != PRIMARY_SLOT -> UnlinkHistory.NONE
             signedIn && keepsGradeHistory() -> UnlinkHistory.KEEP
-            else -> UnlinkHistory.NONE
+            else -> UnlinkHistory.EARLIER
         }
 
         // Only an account keeps grades. Without one there is nothing to ask for, and no guest may be made for it.

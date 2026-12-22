@@ -351,6 +351,20 @@ test('ending a share with earlier keeps nothing of the school being disconnected
   assert.deepEqual(await filesOf(who), [])
 })
 
+test('a disconnect that adds nothing keeps an earlier school’s grades and deletes this school’s changes', async () => {
+  const who = await account()
+  await connected(who)
+  await disconnect(who)
+  await connected(who, OTHER)
+  await disconnect(who, '?history=earlier')
+  assert.deepEqual(await filesOf(who), ['grade-history.json'])
+  const stored = await historyFile(who)
+  assert.deepEqual(stored.tracks, [])
+  assert.deepEqual(stored.kept.map((item) => item.baseUrl), [SCHOOL])
+  assert.deepEqual(summary(await keptGrades(who)), ['Kurztest 3 deleted', 'Probe 5>5.5'])
+  assert.equal((await school(who, 'GET', '/status')).body.linked, false)
+})
+
 // The same course, date and title at two schools give the same reveal id (no school in gradeTargetId).
 const PROBE = gradeTargetId(grade('p', 'Probe', 5.5))
 const guessing = async (who) => { await school(who, 'PUT', '/settings', { guessGrades: true }) }

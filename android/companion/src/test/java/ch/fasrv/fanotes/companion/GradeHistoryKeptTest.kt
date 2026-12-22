@@ -221,9 +221,9 @@ class GradeHistoryKeptShotTest {
         return noted
     }
 
-    @Test fun aDisconnectDialogWithoutTheNoteAsksToKeepNothing() {
+    @Test fun aDisconnectDialogWithoutTheNoteAsksOnlyForWhatEarlierSchoolsLeft() {
         assertFalse(disconnect(serverKeeps = false))
-        assertEquals(listOf("DELETE /link"), unlinks())
+        assertEquals(listOf("DELETE /link?history=earlier"), unlinks())
     }
 
     @Test fun aDisconnectDialogWithTheNoteAsksToKeepTheChanges() {
@@ -247,14 +247,24 @@ class GradeHistoryKeptShotTest {
         return noted
     }
 
-    @Test fun removingAConnectionWithoutTheNoteAsksToKeepNothing() {
+    @Test fun removingAConnectionWithoutTheNoteAsksOnlyForWhatEarlierSchoolsLeft() {
         assertFalse(remove(serverKeeps = false))
-        assertEquals(listOf("DELETE /link"), unlinks())
+        assertEquals(listOf("DELETE /link?history=earlier"), unlinks())
     }
 
     @Test fun removingAConnectionWithTheNoteAsksToKeepTheChanges() {
         assertTrue(remove(serverKeeps = true))
         assertEquals(listOf("DELETE /link?history=keep"), unlinks())
+    }
+
+    @Test fun aFurtherConnectionIsAGuestAndAsksToKeepNothing() {
+        val (first, one) = ConnectionRegistry().add(SchoolProvider.SCHULNETZ, "", "https://www.schulnetz-ag.ch/aksa", "d".repeat(24), "2026-11-01T08:00:00Z")
+        val both = first.listed(one)
+        val (second, two) = both.add(SchoolProvider.SCHULNETZ, "", "https://www.schulnetz-ag.ch/aksb", "e".repeat(24), "2026-11-02T08:00:00Z")
+        prefs().edit().putString("school-connections", second.listed(two).toJson()).commit()
+        val graph = model().graph
+        assertEquals(UnlinkHistory.NONE, graph.unlinkChoice(signedIn = true, id = two.id))
+        assertEquals(UnlinkHistory.KEEP, graph.unlinkChoice(signedIn = true, id = one.id))
     }
 
     /** A TAM connection in the account's slot, shared with a browser. */
