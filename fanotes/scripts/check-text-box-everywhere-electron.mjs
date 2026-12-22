@@ -1,5 +1,6 @@
 // The text of the boxes on a sheet is the note's text: it is found by the search through all notes, and it is in every export.
 //   - a word that stands only in a box is found; the hit opens the note with that box on screen, also on a far page of a PDF note
+//   - the ZIP of a folder has them too; a note whose boxes cannot be read is named as skipped, and its own export says why it stops
 //   - a typed note exported as Markdown, LaTeX, Word and PDF has its boxes at the line they stand at, tables as tables
 // Drives the real app (Electron under Xvfb) over CDP with a synthetic vault. Needs a built renderer (`vite build`), xvfb-run and
 // playwright-core (PLAYWRIGHT_CORE). FANOTES_SHOT_DIR=<dir> saves screenshots and the exported files.
@@ -25,6 +26,8 @@ const app = await startTextBoxApp({
         box('unten', 0.55, 1.9, 0.4, 'Das **Zauberwort** heisst Drehimpuls.'),
       ],
     },
+    // For a search hit whose note does not open at first.
+    Sprung: { body: `# Sprung\n\n${long}\n`, boxes: [box('sprung', 0.55, 2.4, 0.4, 'Weit unten steht Sprungziel.')] },
     // No line of text at all: only boxes, one of them with a picture of the vault.
     Kasten: { body: '', boxes: [box('nur', 0.1, 0.2, 0.5, 'Nur im Kasten\n\n![Punkt](punkt.png)'), box('tief', 0.1, 1.2, 0.5, 'Weit unten')] },
   },
@@ -34,11 +37,20 @@ const { page } = app
 fs.writeFileSync(path.join(app.vault, 'punkt.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP8z4APMOGVHbHSAEEsAROxCnMTAAAAAElFTkSuQmCC', 'base64'))
 // A PDF note of 12 pages with a box on page 9.
 const { PDFDocument } = await import('pdf-lib')
-const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
+const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const pdfDoc = await PDFDocument.create()
 for (let number = 1; number <= 12; number += 1) pdfDoc.addPage([595, 842]).drawText(`Seite ${number}`, { x: 60, y: 760, size: 20 })
 fs.writeFileSync(path.join(app.vault, 'Skript.famd'), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [{ ...box('pdf', 0.3, 0.6, 0.4, 'Merksatz Trägheitsmoment'), page: 9 }] }))
 fs.writeFileSync(path.join(app.vault, 'Skript.pdf'), await pdfDoc.save())
+// A folder for the ZIP: a note with a box, a plain one, and one whose companion cannot be read.
+const folder = path.join(app.vault, 'Fach')
+fs.mkdirSync(folder)
+fs.writeFileSync(path.join(folder, 'Innen.famd'), serializeFamd('# Innen\n\nText innen.\n', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [box('innen', 0.3, 0.6, 0.4, 'Kasten im Ordner')] }))
+fs.writeFileSync(path.join(folder, 'Schlicht.md'), '# Schlicht\n\nOhne Kasten.\n')
+fs.writeFileSync(path.join(folder, 'Gesperrt.md'), '# Gesperrt\n\nText.\n')
+fs.writeFileSync(path.join(folder, 'Gesperrt.famd'), serializeFamd('', { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), textFields: [box('zu', 0.3, 0.6, 0.4, 'Nicht lesbar')] }))
+fs.chmodSync(path.join(folder, 'Gesperrt.famd'), 0o000)
+const canLock = process.platform !== 'win32' && process.getuid() !== 0
 const shots = process.env.FANOTES_SHOT_DIR
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const downloads = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tb-out-'))
@@ -99,6 +111,26 @@ try {
     check('a hit in a box of a PDF note opens it at that page, and it stays there', await visible())
     await shot('search-pdf.png')
     await page.keyboard.press('Escape')
+  })
+
+  await part('a search hit whose note does not open', async () => {
+    if (!canLock) { console.log('skipped: a file nobody may read (root or Windows)'); return }
+    const file = path.join(app.vault, 'Sprung.famd')
+    await page.keyboard.press('Control+Shift+F')
+    await page.locator('.search-panel input').fill('Sprungziel')
+    const hit = page.locator('.search-results button', { hasText: 'Sprung' }).first()
+    await hit.waitFor({ timeout: 15_000 })
+    fs.chmodSync(file, 0o000)
+    await hit.click()
+    await sleep(2500)
+    check('the note of the hit cannot be opened', !(await page.locator('[data-note-text-field="tf-sprung"]').count()))
+    fs.chmodSync(file, 0o600)
+    await page.keyboard.press('Escape')
+    await page.locator('.file-tree__entry-button[data-path="Sprung.famd"]').first().click()
+    await page.locator('[data-note-text-field="tf-sprung"]').first().waitFor({ state: 'attached', timeout: 30_000 })
+    await sleep(2500)
+    const top = await page.locator('.unified-note-view .cm-scroller').first().evaluate((node) => node.scrollTop)
+    check('opened from the list later, it starts at its beginning', top < 5, `scrolled to ${top}`)
   })
 
   const pdfText = async (file) => {
@@ -187,6 +219,53 @@ try {
     check('only boxes, Word: text and picture', inOrder(xml, 'Nur im Kasten', '<w:drawing>', 'Weit unten') && Object.keys(word.files).some((name) => /media\//u.test(name)), xml.slice(-800))
     const { flat, images } = await pdfText(await exportAs('pdf'))
     check('only boxes, PDF: text and picture', inOrder(flat, 'NurimKasten', 'Weitunten') && images >= 1, `${flat} ${images} pictures`)
+  })
+  await part('the ZIP of a folder', async () => {
+    const row = page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Fach' }).first()
+    await row.click({ button: 'right' })
+    const file = await captureDownload(page, { downloads }, () => page.locator('[role=menuitem]', { hasText: 'Ordner als ZIP exportieren' }).click())
+    const zip = await JSZip.loadAsync(fs.readFileSync(file))
+    const names = Object.keys(zip.files)
+    const inner = await zip.file('Fach/Innen.md')?.async('string') ?? ''
+    check('folder ZIP: the box follows after the text of its note', inOrder(inner, 'Text innen.', 'Kasten im Ordner'), `${inner} ${names}`)
+    // The app reads every note without the blank space at its end.
+    const plain = await zip.file('Fach/Schlicht.md')?.async('string')
+    check('folder ZIP: a note without boxes is unchanged', plain === '# Schlicht\n\nOhne Kasten.', `${JSON.stringify(plain)} ${names}`)
+    if (!canLock) { console.log('skipped: a file nobody may read (root or Windows)'); return }
+    const said = (await page.locator('.toast, [role="status"], [role="alert"]').allInnerTexts()).join(' ')
+    check('folder ZIP: a note whose boxes cannot be read is named as skipped', !zip.file('Fach/Gesperrt.md') && /Übersprungen.*Gesperrt/u.test(said), `${said} ${names}`)
+    if (!(await page.locator('.file-tree__entry-button[data-path="Fach/Gesperrt.md"]').count())) await row.click()
+    await page.locator('.file-tree__entry-button[data-path="Fach/Gesperrt.md"]').first().click()
+    await page.locator('.cm-content', { hasText: 'Gesperrt' }).waitFor({ timeout: 30_000 })
+    await sleep(1500)
+    await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
+    await page.locator('[role=menuitem][aria-label="Exportieren …"]').click()
+    await dialog.locator('[data-format="markdown"]').click()
+    await dialog.locator('.primary-button').click()
+    const told = await dialog.locator('[role="alert"]').innerText({ timeout: 15_000 }).catch(() => '')
+    check('an export whose boxes cannot be read stops and says so', told === 'Die Textfelder dieser Notiz konnten nicht gelesen werden. Es wurde nichts exportiert.', told)
+    await shot('unreadable-boxes.png')
+    await dialog.locator('button', { hasText: 'Abbrechen' }).first().click()
+    await dialog.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined)
+
+    // A box made while the stored ones are unknown: once the file can be read, both are there, on screen and on disk.
+    const locked = path.join(folder, 'Gesperrt.famd')
+    await page.keyboard.press('Alt+Shift+T')
+    const paper = await page.locator('.note-text-layer').first().boundingBox()
+    await page.mouse.click(paper.x + paper.width * 0.3, Math.max(paper.y, 100) + 420)
+    await page.locator('.note-text-field .cm-content').first().waitFor({ timeout: 10_000 })
+    await page.keyboard.type('Neuer Kasten')
+    await page.keyboard.press('Escape')
+    await sleep(1500)
+    fs.chmodSync(locked, 0o600)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    const stored = () => (parseFamd(fs.readFileSync(locked, 'utf8')).payload?.textFields ?? []).map((item) => item.text).sort()
+    const onScreen = async () => (await page.locator('.note-text-layer').first().innerText())
+    for (let tries = 0; tries < 40 && !(await onScreen()).includes('Nicht lesbar'); tries += 1) await sleep(250)
+    check('the stored boxes appear beside it when they can be read again', inOrder((await onScreen()).split('\n').sort().join('\n'), 'Neuer Kasten', 'Nicht lesbar'), await onScreen())
+    await page.locator('.file-tree__entry-button[data-path="Kasten.famd"]').first().click()
+    for (let tries = 0; tries < 40 && stored().length < 2; tries += 1) await sleep(250)
+    check('and no stored box is overwritten', stored().join('|') === 'Neuer Kasten|Nicht lesbar', stored().join('|'))
   })
   check('no page errors', app.pageErrors.length === 0, app.pageErrors.join(' | '))
 } finally {

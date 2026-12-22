@@ -1365,7 +1365,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteLinksPathRef = useRef<string | null>(null)
   const noteTextFieldsRef = useRef<NoteTextField[]>([])
   /** The boxes as last read from or written to disk, per note: the common ground of the next per-box merge. */
+  /** Per note the boxes on disk as this window last saw them. None for a note whose boxes are not read yet, or could not be read. */
   const textFieldBasesRef = useRef(new Map<string, NoteTextField[]>())
+  /** Notes whose companion could not be read when they were opened (null from `loadNoteCompanion` alone also means: there is none). */
+  const companionUnreadableRef = useRef(new Set<string>())
   /** A remap (page grow, section edit) that came while the note's boxes were still being read; applied once they are. */
   const pendingTextFieldPlacesRef = useRef<{ path: string; fields: readonly NoteTextField[] } | null>(null)
   const applyPendingTextFieldPlacesRef = useRef<(path: string) => void>(() => undefined)
@@ -1985,6 +1988,7 @@ export default function App({ startupBootstrap }: AppProps) {
       return
     }
     let alive = true
+    let retry = 0
     const applyCompanion = (fields: NoteCompanionFields | null) => {
       if (!alive) return
       const style = fields?.paperStyle
@@ -1995,7 +1999,8 @@ export default function App({ startupBootstrap }: AppProps) {
       noteLinksPathRef.current = fields ? path : null
       setNoteLinks(links)
       // A write that already finished holds a newer copy of the disk than this read.
-      if (!textFieldBasesRef.current.has(path)) {
+      // A failed one says nothing about the stored boxes: they come with the next read or write (refreshNoteTextFields).
+      if (!textFieldBasesRef.current.has(path) && (fields || !companionUnreadableRef.current.has(path))) {
         const loadedFields = parseNoteTextFields(fields?.textFields)
         textFieldBasesRef.current.set(path, loadedFields)
         // Boxes a closing browser tab could not save any more come back first.
@@ -2022,6 +2027,8 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       // A failed read (null) says nothing about the stored backups: never treat it as an empty list.
       if (!fields) {
+        // The file may only have been busy: once more soon, then whenever the window gets the focus.
+        if (companionUnreadableRef.current.has(path) && !retry) retry = window.setTimeout(() => refreshNoteTextFieldsRef.current(), 2000)
         noteBackupsReadyPathRef.current = null
         return
       }
@@ -2042,7 +2049,7 @@ export default function App({ startupBootstrap }: AppProps) {
       noteBackupsReadyPathRef.current = null
       setNoteBackups([])
     })
-    return () => { alive = false }
+    return () => { alive = false; window.clearTimeout(retry) }
   }, [activePath])
 
   useEffect(() => {
@@ -2170,14 +2177,17 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The note one was last known to have the right to edit. */
   const sharedWritablePathRef = useRef<string | null>(null)
   const textFieldsPathRef = useRef<string | null>(null)
+  /** The note whose boxes were changed here since it was opened. */
+  const textFieldsChangedPathRef = useRef<string | null>(null)
   useLayoutEffect(() => {
     const path = activeTab?.path ?? null
     // Read-only from now on, with the note open (the right was taken away, or the shares were only read now): the last
     // keys of an open box are saved first.
     const turned = textFieldsReadOnly && !textFieldsReadOnlyRef.current && textFieldsPathRef.current === path
+    if (textFieldsPathRef.current !== path) textFieldsChangedPathRef.current = null
     textFieldsPathRef.current = path
     if (turned) flushNoteTextFieldEditors()
-    if (turned && sharedWritablePathRef.current === path) {
+    if (turned && (sharedWritablePathRef.current === path || textFieldsChangedPathRef.current === path)) {
       toast('Diese geteilte Notiz kannst du jetzt nur noch lesen. Was die anderen noch nicht haben, bleibt auf diesem Gerät.', 'info')
     }
     textFieldsReadOnlyRef.current = textFieldsReadOnly
@@ -2650,8 +2660,10 @@ export default function App({ startupBootstrap }: AppProps) {
           ? { ...loaded, textFields: parseNoteTextFields(loaded.textFields) }
           : null
         installCompanionPageStats(path, fields, hadSession)
+        companionUnreadableRef.current.delete(path)
         return fields
       } catch {
+        companionUnreadableRef.current.add(path)
         if (!hadSession) {
           pageStatsRef.current.delete(path)
           pageStatsUnreadableRef.current.add(path)
@@ -4785,7 +4797,9 @@ export default function App({ startupBootstrap }: AppProps) {
     textFieldDirtyRef.current = false
     const job = async () => {
       try {
-        const base = textFieldBasesRef.current.get(path) ?? []
+        // Not known (its companion could not be read): only boxes made here are sent, none counts as deleted.
+        const known = textFieldBasesRef.current.get(path)
+        const base = known ?? []
         // A re-read queued before this save may have brought in boxes that are in `base` but not in `captured`:
         // they would count as deleted here. While the note is open, its boxes as they are now are the right ones.
         const fields = session === textFieldSessionRef.current && textFieldSavePathRef.current === path ? noteTextFieldsRef.current : captured
@@ -4800,8 +4814,8 @@ export default function App({ startupBootstrap }: AppProps) {
           stored = parseNoteTextFields(await api.writeNoteTextFields!(path, persist))
         }
         absorbStoredTextFields(path, persist, stored, session)
-        // This window's boxes are on disk now, including anything a closed tab had rescued.
-        clearNoteTextFieldRescue(path)
+        // This window's boxes are on disk now, including anything a closed tab had rescued (looked at when the note is read).
+        if (known) clearNoteTextFieldRescue(path)
         pushEditableShare(path, { textFields: publicShareTextFields(stored) })
         return true
       } catch (error) {
@@ -4825,9 +4839,11 @@ export default function App({ startupBootstrap }: AppProps) {
       try {
         if (session !== textFieldSessionRef.current) return true
         const result = await api.mergeNoteTextFields!(path, { upserts: [], deletes: [] })
-        const known = textFieldBasesRef.current.get(path)
+        // Not readable when the note was opened, but now: all stored boxes are new here.
+        const late = !textFieldBasesRef.current.has(path) && companionUnreadableRef.current.delete(path)
+        const known = late ? [] : textFieldBasesRef.current.get(path)
         // No companion yet, or the note was not read yet: there is nothing to compare with.
-        if (!Array.isArray(result) || !known) return true
+        if (!known || !(late || Array.isArray(result))) return true
         absorbStoredTextFields(path, known, parseNoteTextFields(result), session)
       } catch {
         // A failed re-read changes nothing; the next focus tries again.
@@ -4861,9 +4877,11 @@ export default function App({ startupBootstrap }: AppProps) {
     }, wait)
   }, [])
 
-  const rememberNoteTextFields = useCallback((path: string, fields: readonly NoteTextField[], commit: boolean) => {
+  /** `placesOnly`: the sheet moved the boxes, not the user. */
+  const rememberNoteTextFields = useCallback((path: string, fields: readonly NoteTextField[], commit: boolean, placesOnly = false) => {
     // A shared note one may only read: nothing typed here would ever reach the others.
     if (textFieldsReadOnlyRef.current) return
+    if (!placesOnly) textFieldsChangedPathRef.current = path
     const next = parseNoteTextFields(fields)
     noteTextFieldsRef.current = next
     setNoteTextFields(next)
@@ -4928,14 +4946,14 @@ export default function App({ startupBootstrap }: AppProps) {
     // taken, by id, onto the newest boxes: a remap built from a list a keystroke older cannot undo that keystroke,
     // and a box added meanwhile neither blocks it nor is touched.
     const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, fields)
-    if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true)
+    if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true, true)
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
   applyPendingTextFieldPlacesRef.current = (path: string) => {
     const pending = pendingTextFieldPlacesRef.current
     if (!pending || pending.path !== path) return
     pendingTextFieldPlacesRef.current = null
     const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, pending.fields)
-    if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true)
+    if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true, true)
   }
 
   const persistNoteBackups = useCallback(async (path: string, backups: NoteBackupSnapshot[]) => {
@@ -5346,6 +5364,10 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!path) return false
     const boxes = noteTextFieldsRef.current
     const existing = textBoxOfFormField(boxes, hit.field, hit.page)
+    if (textFieldsReadOnlyRef.current && (!existing || existing.form?.kind === 'check')) {
+      toast('Diese geteilte Notiz kannst du nur lesen.', 'info')
+      return true
+    }
     if (existing) {
       if (existing.form?.kind === 'check') rememberNoteTextFields(path, boxes.filter((box) => box.id !== existing.id), true)
       else setTextFieldFocusId(existing.id)
@@ -5395,7 +5417,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** An answer of the AI as a text box below the place it is about (handwriting, a picture, a PDF page). Returns an undo. */
   const insertAiTextBox = useCallback((text: string, below: { left: number; top: number; width: number; height: number }) => {
     const path = activePathRef.current
-    if (!path || noteTextFieldsRef.current.length >= 200) return null
+    if (!path || textFieldsReadOnlyRef.current || noteTextFieldsRef.current.length >= 200) return null
     const field = answerTextField(unifiedPaperRef.current, isPdfNotePath(path), text, below)
     if (!field) return null
     rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], true)
@@ -6761,7 +6783,7 @@ export default function App({ startupBootstrap }: AppProps) {
         session.absorb(sharePath, { content: editorDoc })
       }
       // Settled boxes only: while a box is being typed or saved, the next tick looks again.
-      const boxesSettled = !textFieldDirtyRef.current && textFieldTimerRef.current === null && textFieldQueueRef.current.writes() === 0
+      const boxesSettled = textFieldBasesRef.current.has(tab.path) && !textFieldDirtyRef.current && textFieldTimerRef.current === null && textFieldQueueRef.current.writes() === 0
       if (boxesSettled && tab.path === activePathRef.current) {
         const remoteFields = session.noteFields(sharePath)
         const fieldSig = (fields: readonly { page?: number; x?: number; y?: number; width?: number; fontSize?: number; text?: string }[]) => (
@@ -7729,8 +7751,7 @@ export default function App({ startupBootstrap }: AppProps) {
       requestStoryReveal(hit.relativePath, { sceneId: hit.sceneId, query: hit.query ?? '' })
     }
     if (hit.kind !== 'drawing' || !hit.drawingId) {
-      await openNote(hit.relativePath)
-      reveal(hit.relativePath)
+      if (await openNote(hit.relativePath)) reveal(hit.relativePath)
       // Document index hit on a PDF page: go to the page and mark the words there.
       if (hit.unit === 'pdf-page' && hit.page) {
         const { requestPdfReveal } = await import('./lib/docSearch/reveal')
@@ -7777,7 +7798,11 @@ export default function App({ startupBootstrap }: AppProps) {
       else frame = window.requestAnimationFrame(look)
     }
     frame = window.requestAnimationFrame(look)
-    return () => window.cancelAnimationFrame(frame)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      // The note was left before that: a later visit does not jump either.
+      setBoxReveal((current) => (current === boxReveal ? null : current))
+    }
   }, [activePath, boxReveal])
 
   useEffect(() => {
@@ -8446,13 +8471,19 @@ export default function App({ startupBootstrap }: AppProps) {
     setExportDialog({ kind, title: current.title, path: pdfPath ?? '' })
   }, [readExportNote, toast])
 
-  /** The text boxes of a note as they are now: of the open one with the last keys, else (and while the open one is still being read) the stored ones. */
+  /** The text boxes of a note as they are now: of the open one with the last keys, else the stored ones. Fails when they cannot be read. */
   const readNoteBoxes = useCallback(async (path: string): Promise<readonly NoteTextField[]> => {
-    if (path === activePathRef.current && textFieldSavePathRef.current === path && textFieldBasesRef.current.has(path)) {
-      flushNoteTextFieldEditors()
-      return noteTextFieldsRef.current
+    const open = path === activePathRef.current && textFieldSavePathRef.current === path
+    if (open) flushNoteTextFieldEditors()
+    if (open && textFieldBasesRef.current.has(path)) return noteTextFieldsRef.current
+    const made = open ? noteTextFieldsRef.current : []
+    try {
+      const stored = parseNoteTextFields((await window.fanotes.readNoteCompanion?.(path))?.textFields)
+      // Not read (yet) when the note was opened: the stored boxes, and those made here since.
+      return made.length ? parseNoteTextFields(mergeNoteTextFields([], made, stored)) : stored
+    } catch {
+      throw new Error('Die Textfelder dieser Notiz konnten nicht gelesen werden. Es wurde nichts exportiert.')
     }
-    return parseNoteTextFields((await window.fanotes.readNoteCompanion?.(path))?.textFields)
   }, [])
 
   /** The export file of a note (the export dialog, and preview.pdf of .fanote notes). */
@@ -11014,7 +11045,7 @@ export default function App({ startupBootstrap }: AppProps) {
       {workRequestsOpen && <Suspense fallback={null}><SafeBoundary name="Fehler & Wünsche"><WorkRequestsPanel client={workRequestsClient} version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setWorkRequestsOpen(false)} onSent={() => toast('Anfrage wurde gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {bugReportOpen && <Suspense fallback={null}><SafeBoundary name="Fehlerbericht"><BugReportModal version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setBugReportOpen(false)} onSent={() => toast('Fehlerbericht wurde an fanotes.fasrv.ch gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {aiActionsAvailable && <AiActions settings={settings} connected={aiAskConnected} title={activeTab?.title ?? ''} notePath={activeTab?.path ?? null} isPdf={isPdfActive} pdfPath={isPdfActive && activeTab ? activeTab.path : null} readOnly={activeEntryMutating}
-        request={aiActionsRequest} getDocumentContext={aiAskDocumentContext} getEditor={() => commandEditor()} transformNote={transformActiveNote} insertTextBox={insertAiTextBox}
+        request={aiActionsRequest} getDocumentContext={aiAskDocumentContext} getEditor={() => commandEditor()} transformNote={transformActiveNote} insertTextBox={insertAiTextBox} textBoxesReadOnly={textFieldsReadOnly}
         getVaultNotes={() => [...filePaths(tree)].filter((path) => path !== activePath && /\.md$/iu.test(path)).map((path) => ({ title: stripExtension(fileName(path)), relativePath: path }))}
         onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onOpenProvider={openLmStudio}
         onApplyPdfMarks={(found) => {

@@ -432,7 +432,35 @@ try {
     await until(() => ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.pdf'), 'the PDF note arrives')
     await sleep(1500)
     assert.equal(ben.host.files.has('Mit mir geteilt/Anna_F/Physik/Physik.fanote'), false, 'the archive of the other note stays with its owner')
+    // The right covers the PDF note as well, but it joins no live text session.
+    const pdfPath = 'Mit mir geteilt/Anna_F/Physik/Physik.pdf'
+    assert.equal(ben.shares.canWriteAt(pdfPath), false, 'a PDF note shared for reading cannot be edited')
+    assert.equal(ben.shares.liveInfoFor(pdfPath), null)
+    assert.equal(ben.shares.canWriteAt('Schule/Eigene.md'), null, 'a note of ones own is in no share')
+    assert.equal(anna.shares.canWriteAt('Schule/Physik.pdf'), true, 'the owner may always write')
+    // A start without a connection: the shares cannot be listed, the last known right counts.
+    const offlineStart = async (host) => {
+      const { engine } = ben
+      const manager = new UserShareManager({
+        getState: engine.getState, subscribe: engine.subscribe, getSession: () => engine.getSession(), onLocalChange: () => () => undefined, onSyncRequest: () => () => undefined,
+        sharingIdentity: async () => { throw new Error('offline') },
+      }, new SyncApi('http://127.0.0.1:9'))
+      manager.attach(host, {})
+      manager.start()
+      await until(() => manager.getState().error, 'the start without a connection fails')
+      const right = manager.canWriteAt(pdfPath)
+      manager.dispose()
+      return right
+    }
+    assert.equal(await offlineStart(ben.host), false, 'offline: read-only as before')
+    await anna.shares.setPermission(pdfId, 'edit')
+    await until(() => ben.shares.canWriteAt(pdfPath) === true, 'the right to edit arrives')
+    await until(async () => await offlineStart(ben.host) === true, 'offline: the newest right')
+    // A state from before the right was kept: not known, so nothing is locked.
+    const older = async (id) => { const raw = await ben.host.readState(id); return raw?.includes('canWrite') ? raw.replace(/"canWrite":(?:true|false),?/gu, '').replace(/,\}/gu, '}') : raw }
+    assert.equal(await offlineStart({ ...ben.host, readState: older }), null, 'a right that was never known')
     await anna.shares.remove(pdfId)
+    await until(() => ben.shares.canWriteAt(pdfPath) === null, 'no share, no right')
   }
 
   // ── Opening a shared note live: what is typed while it is joined is never lost ──

@@ -12,7 +12,7 @@ export type LiveNoteState = {
   people: readonly LivePerson[]
   /** 'link': an editable link share (text only; handwriting stays on the share's own merge). */
   kind: 'user' | 'link' | null
-  /** The right in a shared note, also while it is not connected; null for a note that is not shared, or whose shares are still being read. */
+  /** The right in a shared note, also while it is not connected and for a PDF note; null for a note that is not shared, or whose right was never known. */
   canWrite: boolean | null
 }
 
@@ -134,5 +134,5 @@ export function useLiveNote(path: string | null, onDiverged?: (copyPath: string)
     (listener) => (note ? note.channel.onStatus(listener) : () => undefined),
     () => (note ? note.status : 'plain'),
   )
-  return { note, connecting: Boolean(key) && !settled, status, people, kind: note ? (link ? 'link' : 'user') : null, canWrite: info?.canWrite ?? null }
+  return { note, connecting: Boolean(key) && !settled, status, people, kind: note ? (link ? 'link' : 'user') : null, canWrite: linkInfo?.canWrite ?? (path ? userShares.canWriteAt(path) : null) }
 }

@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+import { registerAccount, shareToRead } from './lib/user-share-steps.mjs'
 
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
@@ -13,7 +14,6 @@ const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_SHOT_DIR || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'box-share-e2e-'))
-const PASSWORD = 'correct horse battery staple'
 const site = await startSite(base)
 const owner = createProfile('bs-owner-', { experimentalFanoteFormat: false })
 const friend = createProfile('bs-friend-', { experimentalFanoteFormat: false })
@@ -26,28 +26,13 @@ fs.writeFileSync(path.join(owner.vault, 'Andere.md'), '# Andere\n')
 const apps = []
 const pages = []
 const shoot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, name) }).catch(() => undefined) }
-const register = async (page, name) => {
-  await page.keyboard.press('Control+,')
-  await page.waitForSelector('.settings-nav', { timeout: 15_000 })
-  await page.locator('.settings-nav nav button[aria-label="Konto & Sync"]').first().click()
-  await sleep(500)
-  await page.locator('.sync-mode-switch button', { hasText: 'Konto erstellen' }).click()
-  const form = page.locator('form.sync-form').first()
-  await form.locator('input[type=text]').first().fill(name)
-  await form.locator('input[type=password]').first().fill(PASSWORD)
-  await form.locator('input[type=password]').nth(1).fill(PASSWORD)
-  await form.locator('button[type=submit]').click()
-  await until(async () => (await page.locator('#settings-sync-account .sync-account-name').first().innerText({ timeout: 1000 }).catch(() => null)) === name, `account ${name}`, 90_000)
-  await page.keyboard.press('Escape')
-  await page.waitForSelector('.settings-nav', { state: 'detached', timeout: 5000 }).catch(() => undefined)
-}
 const start = async (profile, name) => {
   const front = await startSyncFront(site, base)
   const app = launch(profile, front.args)
   apps.push(app)
   const { page } = await connect(app)
   await dismissNotices(page)
-  await register(page, name)
+  await registerAccount(page, name)
   pages.push(page)
   return page
 }
@@ -69,15 +54,9 @@ const storedBoxes = () => friendFiles().flatMap((file) => parseFamd(fs.readFileS
 try {
   const pageO = await start(owner, 'anna.f')
   const pageF = await start(friend, 'ben.k')
-  await pageO.locator('.file-tree__row', { hasText: 'Tafel' }).first().click({ button: 'right' })
-  await pageO.locator('.file-tree__disclosure', { hasText: 'Teilen' }).first().click()
-  await pageO.locator('.file-tree__share-choice', { hasText: 'Mit FaNotes-Benutzer teilen' }).click()
-  await pageO.locator('.share-user-dialog input[type=text]').fill('ben.k')
-  await sleep(1500)
-  // The default is reading only.
-  await pageO.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
-  await sleep(2500)
-  await pageO.keyboard.press('Escape')
+  await shareToRead(pageO, 'Tafel', 'ben.k')
+  // The owner has the note open: only someone who may write starts the live session a reader joins.
+  await pageO.locator('.file-tree__row', { hasText: 'Tafel' }).first().click()
   if (await pageF.locator('.shared-with-me__head[aria-expanded="false"]').count()) await pageF.locator('.shared-with-me__head').click()
   await until(async () => (await pageF.locator('.shared-with-me__request').count()) > 0, 'request', 90_000)
   await pageF.locator('.shared-with-me__request .primary-button').first().click()
