@@ -69,6 +69,7 @@ import {
 } from '@codemirror/view'
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
 import { listTabCommand } from '../lib/listIndent'
+import { HeldTyping } from '../lib/heldTyping'
 import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
@@ -236,6 +237,10 @@ export type MarkdownEditorProps = {
   foldKey?: string
   /** A shared note open for live co-editing: the text, the others' cursors and a per-user undo come from it. */
   liveNote?: import('../lib/collab/liveNotes').LiveNote | null
+  /** The shared note is being joined (it is `readOnly` meanwhile): the editor keeps focus and caret, and what is typed goes in after the join. */
+  joining?: boolean
+  /** False when this person may only read the shared note. */
+  mayWrite?: boolean
   /** Text typed while the note was being joined that this person may not add to the shared text: keep it as a copy. */
   onLiveTypedAside?: (text: string, path: string) => void
   /** Vault path of the note: relative image paths resolve against its folder. */
@@ -296,6 +301,8 @@ export type MarkdownEditorHandle = {
   format: (action: MarkdownFormatAction) => boolean
   focus: () => void
   flushChanges: () => void
+  /** For leaving, saving or closing the note: ends the wait of keys typed while it is being joined, then `flushChanges`. */
+  settleHeldTyping: () => void
   revealLine: (line: number) => boolean
   /** `revealLine`, and pans the paper so the line is near the top (a followed heading link). */
   showLine: (line: number) => boolean
@@ -2012,6 +2019,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   onEditActivity,
   foldKey,
   liveNote = null,
+  joining = false,
+  mayWrite = true,
   onLiveTypedAside,
   notePath = '',
   onOpenLink,
@@ -2041,6 +2050,35 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   /** What was typed since, as changes of `appTextRef`. */
   const unsentRef = useRef<ChangeSet | null>(null)
   const initialConfigurationAppliedRef = useRef(false)
+  const heldTyping = useMemo(() => new HeldTyping(), [])
+  // Before the editor mounts: keys held during a note switch arrive with the mount.
+  useLayoutEffect(() => { if (joining) heldTyping.holding = true }, [heldTyping, joining])
+  /** Types what waited into the note, or keeps it as a copy when this person may only read it. Also works while the note is locked. */
+  const settleHeldTypingRef = useRef(() => {})
+  settleHeldTypingRef.current = () => {
+    const view = viewRef.current
+    if (!mayWrite) heldTyping.holding = false
+    if (!view || !heldTyping.waiting) return
+    if (!mayWrite) {
+      const aside = heldTyping.setAside(view)
+      if (aside !== null) onLiveTypedAside?.(aside, liveNote?.path ?? notePath)
+      return
+    }
+    // The join goes on: it reads the text late and merges what was typed meanwhile (mergeLateTyping).
+    const locked = view.state.readOnly
+    // Only the lock of the text: the element stays as it is, or the focus would go.
+    if (locked) view.dispatch({ effects: compartments.editable.reconfigure(editableExtension.slice(1)) })
+    heldTyping.finish(view)
+    if (locked) view.dispatch({ effects: compartments.editable.reconfigure(editableExtension) })
+    heldTyping.holding = joining
+  }
+  // Not editable, but it can have the focus while the note is being joined. An editable note has the tabindex too: taking it
+  // away at the end of the join would drop the focus.
+  const editableExtension = [
+    EditorState.readOnly.of(readOnly),
+    EditorView.editable.of(!readOnly),
+    !readOnly || joining ? EditorView.contentAttributes.of({ tabindex: '0', ...(joining ? { 'aria-busy': 'true' } : {}) }) : [],
+  ]
   const autocorrectEnabled = settings.spellcheck && settings.autocorrect && !readOnly
   const autocorrectEnabledRef = useRef(autocorrectEnabled)
   autocorrectEnabledRef.current = autocorrectEnabled
@@ -2078,6 +2116,12 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     },
     focus: () => viewRef.current?.focus(),
     flushChanges: () => {
+      const view = viewRef.current
+      if (view) flushTableEdits(view)
+      changeSchedulerRef.current?.flush()
+    },
+    settleHeldTyping: () => {
+      settleHeldTypingRef.current()
       const view = viewRef.current
       if (view) flushTableEdits(view)
       changeSchedulerRef.current?.flush()
@@ -2409,10 +2453,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
             spellcheck: 'false',
           }),
         ),
-        compartments.editable.of([
-          EditorState.readOnly.of(readOnly),
-          EditorView.editable.of(!readOnly),
-        ]),
+        compartments.editable.of(editableExtension),
+        heldTyping.extension,
         compartments.spelling.of(settings.spellcheck
           ? spellingExtensions((language) => onLanguageDetectedRef.current?.(language))
           : []),
@@ -2483,7 +2525,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const heldKeys = box ? null : textEditorArrived()
     traceHandoff(`mount active=${document.activeElement?.tagName} held=${heldKeys === null ? 'none' : heldKeys.join('')}`)
     if (heldKeys !== null) {
-      const typeHere = (text: string) => { if (view.dom.isConnected && !view.state.readOnly) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }) }
+      const typeHere = (text: string) => { if (heldTyping.holding) heldTyping.hold(view, text); else if (view.dom.isConnected && !view.state.readOnly) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }) }
       if (focusIsAtTabOrBody()) {
         view.focus()
         if (heldKeys.length > 0 && view.contentDOM.contains(document.activeElement)) typeHere(heldKeys.join(''))
@@ -2539,6 +2581,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       window.removeEventListener('pagehide', persistCaret)
       persistCaret()
       if (foldTimer !== null) { window.clearTimeout(foldTimer); persistFolds() }
+      // Left before the join was done: what waited is an edit of this note like one made without a connection.
+      settleHeldTypingRef.current()
       changeScheduler.flush()
       changeSchedulerRef.current = null
       viewRef.current = null
@@ -2575,10 +2619,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
             spellcheck: 'false',
           }),
         ),
-        compartments.editable.reconfigure([
-          EditorState.readOnly.of(readOnly),
-          EditorView.editable.of(!readOnly),
-        ]),
+        compartments.editable.reconfigure(editableExtension),
         compartments.spelling.reconfigure(settings.spellcheck
           ? spellingExtensions((language) => onLanguageDetectedRef.current?.(language))
           : []),
@@ -2588,7 +2629,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // Only the settings the editor really uses: the whole settings object changes with every unrelated
     // switch (reduce motion, snow, ...), and reconfiguring the editor then costs time in a large note (QA-035).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ariaLabel, compartments, dark, readOnly, settings.editorFont, settings.editorFontSize, settings.lineHeight, settings.showLineNumbers, settings.spellcheck])
+  }, [ariaLabel, compartments, dark, joining, readOnly, settings.editorFont, settings.editorFontSize, settings.lineHeight, settings.showLineNumbers, settings.spellcheck])
 
   // "Show formatting marks" only swaps the facet the live preview and Word-mode commands read.
   const showMarks = Boolean(settings.showFormattingMarks)
@@ -2639,6 +2680,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   // A report the app got together with a newer one never comes back on its own.
   useLayoutEffect(() => { if (content === appTextRef.current) reportedRef.current.length = 0 })
 
+  // What waited is typed once the note can be edited: after the editor took the shared text over, or at once when the join failed.
+  const boundNoteRef = useRef<typeof liveNote>(null)
+  const finishHeldTypingRef = useRef(() => {})
+  finishHeldTypingRef.current = () => {
+    if (!viewRef.current || joining) return
+    if (!mayWrite) settleHeldTypingRef.current()
+    else if (!readOnly && boundNoteRef.current === liveNote) heldTyping.finish(viewRef.current)
+  }
+
   const onLiveTypedAsideRef = useRef(onLiveTypedAside)
   onLiveTypedAsideRef.current = onLiveTypedAside
   // Live co-editing: the editor takes the shared text over, then every edit and cursor goes through Yjs.
@@ -2665,14 +2715,25 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         changeSchedulerRef.current?.flush()
       }
       view.dispatch({ effects: [compartments.history.reconfigure([]), compartments.live.reconfigure(liveEditorExtension(liveNote))] })
+      boundNoteRef.current = liveNote
+      finishHeldTypingRef.current()
+    }).catch((error: unknown) => {
+      // The note is an ordinary one then: what waited must not wait for ever.
+      console.warn('[live] could not bind the editor', error)
+      if (cancelled) return
+      boundNoteRef.current = liveNote
+      finishHeldTypingRef.current()
     })
     return () => {
       cancelled = true
+      boundNoteRef.current = null
       if (viewRef.current === view) {
         view.dispatch({ effects: [compartments.live.reconfigure([]), compartments.history.reconfigure(history())] })
       }
     }
   }, [compartments, liveNote])
+
+  useEffect(() => { finishHeldTypingRef.current() }, [joining, liveNote, mayWrite, readOnly])
 
   useEffect(() => {
     if (!autocorrectEnabled) return

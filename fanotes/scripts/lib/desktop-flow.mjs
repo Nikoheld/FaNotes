@@ -300,8 +300,11 @@ export const startSyncFront = async (site, directory) => {
   let online = true
   // An artificial delay for the live-note requests (joining a shared note), so a test hits that moment every time.
   let liveDelayMs = 0
+  // The same for the request a join starts with (its room), which no timeout of the join cuts short: the note stays locked.
+  let roomDelayMs = 0
   const server = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (request, response) => {
     if (liveDelayMs > 0 && /\/shares\/[^/]+\/live\/[^/?]+/u.test(request.url)) { const wait = liveDelayMs; setTimeout(() => forward(request, response), wait); return }
+    if (roomDelayMs > 0 && /\/shares\/[^/]+\/live-room\b/u.test(request.url)) { setTimeout(() => forward(request, response), roomDelayMs); return }
     forward(request, response)
   })
   const forward = (request, response) => {
@@ -327,6 +330,7 @@ export const startSyncFront = async (site, directory) => {
     args: [`--host-resolver-rules=MAP ${SYNC_HOST} 127.0.0.1:${server.address().port}`, '--ignore-certificate-errors'],
     uploads,
     setLiveDelay: (ms) => { liveDelayMs = ms },
+    setRoomDelay: (ms) => { roomDelayMs = ms },
     setOnline: (value) => { online = value; if (!value) for (const socket of [...sockets]) socket.destroy() },
     stop: () => new Promise((resolve) => { online = false; for (const socket of [...sockets]) socket.destroy(); server.close(resolve) }),
   }

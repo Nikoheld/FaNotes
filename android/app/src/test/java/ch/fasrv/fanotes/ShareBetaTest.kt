@@ -104,7 +104,7 @@ class ShareBetaTest {
     private fun restart(before: Boolean = true, change: (ShareLinkRecord) -> ShareLinkRecord = { it }) {
         val directory = JSONObject(serializeShareDirectory(service.shares.value.map(change)))
         val stored = directory.getJSONArray("shares")
-        if (before) for (at in 0 until stored.length()) stored.getJSONObject(at).apply { listOf("held", "lostAt", "lostLeft", "gone", "shrunk", "candidate").forEach(::remove) }
+        if (before) for (at in 0 until stored.length()) stored.getJSONObject(at).apply { listOf("held", "lostAt", "lostLeft", "gone", "shrunk", "candidate", "unrecognised").forEach(::remove) }
         app.getSharedPreferences("fanotes-share", android.content.Context.MODE_PRIVATE).edit().putString("directory", directory.toString()).commit()
         made = null
         service
@@ -177,6 +177,62 @@ class ShareBetaTest {
         converted("Q/Plan.fanote", "SHARED, edited offline")
         server.down = false
         assertEquals(listOf("Q/Plan.md=SHARED, edited offline"), saved("Q/Plan.fanote"))
+    }
+
+    @Test
+    fun theOwnersYesTakesTheNoteThatIsThereNow() {
+        sharedArchive()
+        another("PRIVATE")
+        nothingFrom("Q/Plan.fanote")
+        settle { record.unrecognised }
+        restart(before = false)
+        assertTrue(record.unrecognised)
+        assertEquals(ShareResume.Sent, resumed())
+        assertEquals("Q/Plan.md=PRIVATE", server.uploads.last())
+        assertEquals("2024-01-01T08:00:00.000Z", record.identity)
+        assertTrue(!record.unrecognised && !record.notUpdated)
+        converted("Q/Plan.fanote", "PRIVATE, more", created = "2024-01-01T08:00:00.000Z")
+        assertEquals(listOf("Q/Plan.md=PRIVATE, more"), saved("Q/Plan.fanote"))
+    }
+
+    /** A link on a file whose note now lives in another one: the question names that file, not the path of the link. */
+    @Test
+    fun theQuestionNamesTheFileThatWouldGoOutAndAYesSendsOnlyThat() {
+        file("P/Plan.md").writeText("SHARED\n")
+        converted("P/Plan.fanote", "ANOTHER NOTE", created = "2023-01-01T08:00:00.000Z")
+        shareLive("P/Plan.md")
+        assertTrue(file("P/Plan.md").delete())
+        converted("P/Plan (2).fanote", "SHARED")
+        file(FANOTE_ALIASES_PATH).writeText("""{"v":1,"aliases":{"P/Plan.md":"P/Plan (2).fanote"}}""")
+        assertEquals(listOf("P/Plan.md=SHARED"), saved("P/Plan (2).fanote"))
+        converted("P/Plan (2).fanote", "# Tagebuch\nPRIVATE", created = "2024-01-01T08:00:00.000Z")
+        nothingFrom("P/Plan (2).fanote")
+        settle { record.unrecognised }
+        val offer = (offered() as ShareResume.Ask).offer
+        assertEquals("P/Plan (2).fanote", offer.path)
+        assertEquals("Tagebuch", offer.firstLine)
+        // Another note takes that file while the question is open, one that starts the same way.
+        converted("P/Plan (2).fanote", "# Tagebuch\nALSO PRIVATE", created = "2025-01-01T08:00:00.000Z")
+        val sent = server.uploads.size
+        val again = answer { service.resume(offer, it) } as ShareResume.Ask
+        assertTrue(again.changed)
+        assertEquals(sent, server.uploads.size)
+        assertEquals(ShareResume.Sent, answer { service.resume(again.offer, it) })
+        assertEquals("P/Plan.md=# Tagebuch/ALSO PRIVATE", server.uploads.last())
+    }
+
+    private fun answer(ask: ((ShareResume) -> Unit) -> Unit): ShareResume {
+        var result: ShareResume? = null
+        ask { result = it }
+        settle { result != null }
+        return result!!
+    }
+
+    private fun offered() = answer { service.offer(record.id, it) }
+
+    /** Asks and says yes; or what the asking said instead. */
+    private fun resumed(): ShareResume = offered().let { found ->
+        if (found is ShareResume.Ask) answer { service.resume(found.offer, it) } else found
     }
 
     // ---- one opened archive ----

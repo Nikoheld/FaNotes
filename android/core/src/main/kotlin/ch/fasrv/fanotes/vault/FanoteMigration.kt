@@ -1234,8 +1234,15 @@ class FanoteMigration(
         val renamed = LinkedHashMap<String, String>()
         val items = journal.items.toMutableList()
         val moves = LinkedHashMap<String, String>()
-        // Unchanged notes first: they take their own names back.
-        val order = items.indices.map { it to revertState(journal.id, items[it]) }.sortedBy { if (it.second == RevertState.UNCHANGED) 0 else 1 }
+        // Unchanged notes first: they take their own names back. Those without an archive come last: a note a killed run
+        // was in the middle of writing still has one, and has to go on under its name before others are claimed.
+        val order = items.indices.map { it to revertState(journal.id, items[it]) }.sortedBy {
+            when (it.second) {
+                RevertState.UNCHANGED -> 0
+                RevertState.GONE -> 2
+                else -> 1
+            }
+        }
         for ((index, state) in order) {
             var item = items[index]
             if (state == RevertState.SKIP) continue
@@ -1357,9 +1364,23 @@ class FanoteMigration(
             }
         }
         val tried = listOfNotNull(item.revertTo?.substringBeforeLast('.'), oldStem) + (2..999).map { "$oldStem ($it)" }
-        val stem = tried.firstOrNull { isFree(it, oldStem, files(it), names) }
+        var stem = tried.firstOrNull { isFree(it, oldStem, files(it), names) }
             ?: throw IllegalStateException("No free name for ${item.main}")
+        if (item.revertTo == null && stem != oldStem && isBack(files(oldStem), names)) stem = oldStem
         return "$stem$ending" to files(stem)
+    }
+
+    /**
+     * Whether a killed run wrote the note back already: every file of its own is there, under its own name in these very
+     * letters and with this content, and no other note of this run has it. Other notes beside it can make the name look
+     * taken then, and a second copy would be written.
+     */
+    private fun isBack(files: List<Back>, names: RevertNames): Boolean {
+        val own = files.filterNot { it.shared }
+        if (own.isEmpty() || own.any { it.path in names.written || !io.exists(it.path) || sha(it.path) != it.sha }) return false
+        // Where letters do not count, a file of another spelling answers to the name too.
+        val listed = io.walkFiles().mapTo(HashSet()) { it.path }
+        return own.all { it.path in listed }
     }
 
     /**
