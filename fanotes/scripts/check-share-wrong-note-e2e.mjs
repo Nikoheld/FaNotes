@@ -110,6 +110,41 @@ try {
   ok('the note is back: the share is no longer paused', after === '', after)
   ok('and still nothing of the other notes was on the page', seen.length > 0 && seen.every((text) => !text.includes('GEHEIM')))
 
+  // Written without a connection: it goes out when the connection is back, with nothing typed or saved then.
+  await page.context().setOffline(true)
+  await page.locator('.file-tree__row', { hasText: /^\s*X\s*$/u }).first().click()
+  await page.locator('.cm-content', { hasText: 'Skalarprodukt' }).first().waitFor({ state: 'visible', timeout: 15_000 })
+  await page.locator('.cm-content').first().click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type(' ohneNetz')
+  await until(async () => (await settings())[0].unsent === true, 'the edit is owed', 20_000).catch(() => undefined)
+  ok('written offline: the page is as before, the link itself is fine and owes the edit', (await settings())[0].unsent === true && !(await look()).includes('ohneNetz') && !(await settings())[0].paused, JSON.stringify((await settings())[0].paused))
+  await page.context().setOffline(false)
+  await until(async () => (await look()).includes('ohneNetz'), 'the edit arrives', 30_000).catch(() => undefined)
+  ok('back online: it arrives by itself', (await look()).includes('ohneNetz'))
+  // The mark goes a moment later, with the next save of the settings.
+  await until(async () => !(await settings())[0].unsent, 'the mark goes', 10_000).catch(() => undefined)
+  ok('back online: nothing is owed any more', !(await settings())[0].unsent)
+
+  // The book's own window stays open while the shared note is renamed, and saves its old copy of the settings.
+  await page.evaluate(() => window.fanotes.openSubjectBookPopout('Mathe/Buch.pdf'))
+  let book = null
+  await until(async () => { book = page.context().pages().find((item) => item.url().includes('#subject-book=')) ?? null; return book && book.evaluate(() => document.documentElement.dataset.window === 'subject-book').catch(() => false) }, 'the book window', 20_000)
+  ok('the window of a book does not run the app', await book.locator('.file-tree').count() === 0)
+  const old = await book.evaluate(() => window.fanotes.bootstrap().then((data) => data.settings))
+  await page.bringToFront()
+  await page.locator('.file-tree__row', { hasText: /^\s*X\s*$/u }).first().click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Umbenennen' }).click()
+  await page.locator('.file-tree__rename-input').fill('Vektorplan')
+  await page.keyboard.press('Enter')
+  await until(async () => fs.existsSync(at('Vektorplan.fanote')) && (await settings())[0].source?.archive === 'Mathe/Vektorplan.fanote', 'the renamed link', 20_000)
+  const stale = JSON.parse(old.shareRecent)
+  stale.shares[0] = { ...stale.shares[0], source: { gone: true }, paused: 'missing', noteLog: [...stale.shares[0].noteLog ?? [], 'l-a', 'l-b', 'l-c', 'l-d'], noteRev: 99 }
+  await book.evaluate((next) => window.fanotes.saveSettings(next, { secretsLoaded: true }), { ...old, shareRecent: JSON.stringify(stale) })
+  const renamed = (await settings())[0]
+  ok('the book window saves an old copy: the link keeps the renamed note', renamed.rootPath === 'Mathe/Vektorplan.md' && renamed.source?.archive === 'Mathe/Vektorplan.fanote' && !renamed.paused, JSON.stringify(renamed))
+  await book.evaluate(() => window.fanotes.closeSubjectBookPopout()).catch(() => undefined)
+
   // Handwriting: all of it, or nothing.
   const inkOf = async () => {
     const id = (await settings()).find((item) => item.rootPath === 'Mathe/Voll.md')?.id
@@ -157,7 +192,7 @@ try {
   const created = async (directory) => Promise.all(names.map(async (name) => (await peekFanote(path.join(profile.vault, directory, name))).created))
   const [originals, copies] = [await created('Mathe'), await created(copied)]
   ok('a duplicated folder: every note in it has an identity of its own', names.length >= 4 && new Set([...copies, ...originals]).size === new Set(originals).size + names.length, `${originals.join()} | ${copies.join()}`)
-  const text = async (directory) => Buffer.from(await (await readFanoteFile(path.join(profile.vault, directory, 'X.fanote'))).archive.read('note.md')).toString()
+  const text = async (directory) => Buffer.from(await (await readFanoteFile(path.join(profile.vault, directory, 'Vektorplan.fanote'))).archive.read('note.md')).toString()
   ok('a duplicated folder: the notes are the same', await text('Mathe') === await text(copied))
   await quit(app, page)
   app = null

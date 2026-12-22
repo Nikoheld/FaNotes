@@ -34,7 +34,7 @@ const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'share-wro
 const shareDir = path.join(scratch, 'shares')
 mkdirSync(shareDir, { recursive: true })
 Object.assign(process.env, { FANOTES_SHARE_DIR: shareDir, FANOTES_PROFILE_DIR: path.join(scratch, 'profiles'), FANOTES_SYNC_DIR: path.join(scratch, 'sync'), FANOTES_MCP_DIR: path.join(scratch, 'mcp'), FANOTES_SYNC_REGISTER_PER_HOUR: '1000' })
-const deadline = setTimeout(() => { console.log('not ok - the whole check timed out'); process.exit(1) }, 240_000)
+const deadline = setTimeout(() => { console.log('not ok - the whole check timed out'); process.exit(1) }, 600_000)
 deadline.unref()
 
 // The app waits 1.5 s after a save before it sends; here that wait is short.
@@ -174,7 +174,10 @@ const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
 // The servers log one JSON line per request; keep the output readable.
 const log = console.log
 console.log = (...args) => { if (typeof args[0] === 'string' && args[0].startsWith('{"')) return; log(...args) }
+/** Each scene is a computer of its own for the server's limits (30 new links an hour). */
+let sceneCount = 0
 const site = createHttpServer(async (request, response) => {
+  request.headers['x-real-ip'] = `10.1.0.${sceneCount % 250 + 1}`
   const url = new URL(request.url, 'http://127.0.0.1')
   if (await handleSyncRequest(request, response, url)) return
   if (!(await handleShareRequest(request, response, url))) { response.writeHead(404); response.end() }
@@ -307,6 +310,7 @@ const only = process.env.ONLY
 const list = process.env.ONLY_LIST?.split('|').map((name) => name.trim()).filter(Boolean)
 const scene = async (name, body) => {
   if (only ? !name.includes(only) : list && !list.some((part) => name === part || (part === 'killed' && name.startsWith('killed')))) return
+  sceneCount += 1
   try { await body() } catch (error) { ok(`${name} (ran to the end)`, false, error?.stack ?? error) }
 }
 const SHARED = '# Bio\n\nMembran\nZellkern\nMitochondrium\n'
@@ -1763,6 +1767,19 @@ try {
     await sync(id)
     ok('person, another folder of that name: nothing of it is sent, nothing is deleted', isSafe(await got(id)) && (await got(id)).includes('Ribosom'), await got(id))
     ok('person, another folder of that name: the share says so', problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
+    end()
+  })
+
+  await scene('person, converted a moment ago', async () => {
+    // The tree still shows the old file. A share made now would not know its note and stand still for good.
+    const { anna, sync, give, got, problem, end } = await pair()
+    await anna.vault.put('Bio/X.md', SHARED)
+    await anna.vault.convert()
+    const refused = await give('Bio/X.md').then(() => '', (error) => error.message)
+    if (shareSource) ok('person, a tree from before the conversion: sharing says so, no share is made', refused.includes('Bitte erneut teilen') && !anna.shares.getState().shares.length, `${refused} ${anna.shares.getState().shares.length}`)
+    const id = await give('Bio/X.md', 'Bio/X.fanote')
+    await sync(id)
+    ok('person, shared again: the note arrives', (await got(id)).includes('Zellkern') && !problem(id), problem(id))
     end()
   })
 

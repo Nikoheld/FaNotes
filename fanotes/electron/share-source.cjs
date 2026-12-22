@@ -48,6 +48,7 @@ const readInternal = async (root, name) => {
  *                      apart), `readPath` (the path the app reads this note under), `proven` (this device's conversion
  *                      says that a file of the old path became this very archive; an alias never does);
  *   'none'             `reason`: 'missing' or 'unreadable'.
+ * `stale`: the archive was just replaced and the app still has the previous note open: a read now would give that one's text.
  * `folder`: device and file number of the folder: another folder of the name has another one.
  * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
  * there now, unlike one that never was converted, need not be the one it was yesterday.
@@ -89,13 +90,11 @@ const lookUpShareSource = async ({ logical, archive: remembered, root, vaultId, 
     return alias || converted.length ? { past: crypto.createHash('sha256').update(JSON.stringify([alias, converted])).digest('hex').slice(0, 16) } : {}
   }
   const archived = async (found, extra) => {
-    // The archive was just replaced and the app still has the previous note open: a read now would give that one's text.
     const open = openIdentity?.(found.target)
-    if (open && open !== found.created) return answer({ source: 'none', reason: 'unreadable' })
     const readPath = layout.logicalPathFor(found.archive, found.kind, found.legacyExtension)
     const stem = found.archive.slice(0, -layout.FANOTE_EXTENSION.length)
     const hidden = await present(readPath) || (found.kind !== 'story' && await present(`${stem}.famd`))
-    return answer({ source: 'archive', archive: found.archive, created: found.created, readPath, ...(hidden ? { hidden } : {}), ...extra })
+    return answer({ source: 'archive', archive: found.archive, created: found.created, readPath, ...(hidden ? { hidden } : {}), ...(open && open !== found.created ? { stale: true } : {}), ...extra })
   }
 
   try {

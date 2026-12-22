@@ -96,6 +96,7 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
     if (answer.source !== 'archive' || answer.archive !== known.archive) return stop('other')
     if (known.created !== undefined && known.created !== answer.created) return stop('other')
     if (answer.hidden) return stop('other')
+    if (answer.stale) return stop('unreadable')
     // A share with a person knows only the archive's name at first (another device made the share, or an older version).
     // With its identity the archive is the note, also when it was in the trash since.
     const source = { archive: known.archive, created: answer.created ?? '' }
@@ -112,6 +113,7 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
     const converted = answer.past !== undefined && known?.past !== answer.past
     return { go: known?.gone || newRival || converted ? 'ask' : 'send', readPath, source: looseSource(answer) }
   }
+  if (answer.stale) return stop('unreadable')
   // An archive this share does not remember. Only this device's own conversion of the shared file says enough alone, and that is one
   // the share has not heard of yet: an earlier one was of another file of this name, as is an archive that lay beside the file
   // already. An alias, or the name, says which archive to look at; its content has to be the shared one.
@@ -123,7 +125,7 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
 
 const sameAnswer = (left: ShareSourceAnswer, right: ShareSourceAnswer) => (
   left.vaultId === right.vaultId && left.source === right.source && left.readPath === right.readPath
-  && left.archive === right.archive && left.created === right.created && left.rival === right.rival && left.past === right.past && left.folder === right.folder && Boolean(left.hidden) === Boolean(right.hidden)
+  && left.archive === right.archive && left.created === right.created && left.rival === right.rival && left.past === right.past && left.folder === right.folder && Boolean(left.hidden) === Boolean(right.hidden) && Boolean(left.stale) === Boolean(right.stale)
 )
 
 /** How long a page the server gave is good for a proof: any version of it is one the shared note had. */

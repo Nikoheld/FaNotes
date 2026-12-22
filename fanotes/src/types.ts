@@ -889,6 +889,8 @@ export type ShareSourceAnswer = {
   past?: string
   /** Device and file number of a folder. */
   folder?: string
+  /** The app still has another note open for this archive, which was just replaced. */
+  stale?: boolean
   reason?: 'missing' | 'unreadable'
   readPath?: string
   archive?: string

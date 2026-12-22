@@ -798,7 +798,11 @@ export class UserShareManager {
       const key = `${entry.view.id}\n${fileId}`
       const page = this.pages.get(key)
       if (page && Date.now() - page.at < PAGE_KNOWN_MS) return [page.print]
-      const download = await this.api.shareDownload(session, entry.view.id, fileId)
+      // No such file there is an answer: it proves nothing.
+      const download = await this.api.shareDownload(session, entry.view.id, fileId).catch((error: unknown) => {
+        if (error instanceof SyncApiError && error.status === 404) return { deleted: true as const }
+        throw error
+      })
       let print = ''
       if (!('deleted' in download)) {
         const theirs = await decryptBytes(entry.keys, fileId, download.blob)
@@ -1453,6 +1457,8 @@ export class UserShareManager {
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
     // Which note this is, looked at before anything waits.
     const chosen = await chosenShareSource(options.path, options.kind === 'note' ? options.archivePath : undefined).catch(() => undefined)
+    // Converted, renamed or gone since the tree was read: such a share would not know its note and never send anything.
+    if (shareSourceLookup() && (!chosen || chosen.vaultId !== this.vaultId)) throw new Error('Die Notiz hat sich gerade geändert. Bitte erneut teilen.')
     const recipient = await this.api.lookupUser(session, options.username.trim())
     const shareKey = newShareKey()
     const keys = await deriveShareKeys(shareKey)
@@ -1466,7 +1472,7 @@ export class UserShareManager {
       ownerKeyWrap: await wrapShareKey(shareKey, identity.publicKey),
       nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path, ...(options.kind === 'note' && options.archivePath ? { archivePath: options.archivePath } : {}) }),
     })
-    if (chosen && chosen.vaultId === this.vaultId) this.picked.set(created.share.id, chosen.source)
+    if (chosen) this.picked.set(created.share.id, chosen.source)
     this.forgetRoots()
     shareKey.fill(0)
     // Left over when this fails: the old entry stays in the list and can be removed there.
