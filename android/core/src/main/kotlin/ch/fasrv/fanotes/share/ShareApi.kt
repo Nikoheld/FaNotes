@@ -93,6 +93,7 @@ private const val SHARE_LINE_HEIGHT = 1.72
 private const val SHARE_TEXT_SLACK = 144
 private const val SHEET_MAX_HEIGHT = 80_000
 
+private val HELD_ENTRY = Regex("^[0-9a-f]{12}(\\.[0-9a-f]{12})?$")
 private val HEX_COLOR = Regex("^#[0-9a-fA-F]{6}$")
 private val HTML_COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
 private const val SHARE_TEXT_FIELD_CHARS = 8000
@@ -406,6 +407,10 @@ data class ShareLinkRecord(
     /** The link shows only a part of the handwriting or of the text boxes. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
+    /** A folder link's notes, so that another folder under the old name is told apart. */
+    val folder: ShareFolderMemory = ShareFolderMemory(),
+    /** A one-note link from before identities: the note found while the server could not be asked. */
+    val candidate: ShareCandidate? = null,
 )
 
 /** What a link leaves out, as the lines the share screens show (German catalog keys). */
@@ -449,6 +454,16 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             targetUnknown = obj.bool("targetUnknown") == true,
             inkCut = obj.bool("inkCut") == true,
             textCut = obj.bool("textCut") == true,
+            folder = ShareFolderMemory(
+                held = obj.string("held").orEmpty().split(' ').filter(HELD_ENTRY::matches).take(SHARE_HELD_NOTES),
+                lostAt = obj.double("lostAt")?.toLong() ?: 0,
+                lostLeft = obj.double("lostLeft")?.toInt() ?: 0,
+                gone = obj.bool("gone") == true,
+                shrunk = obj.bool("shrunk") == true,
+            ),
+            candidate = obj.obj("candidate")?.let { found ->
+                ShareCandidate(found.string("identity") ?: return@let null, found.string("print") ?: return@let null)
+            },
         )
     }.take(200)
 }
@@ -483,7 +498,14 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "targetUnknown" to JsonValue.Bool(it.targetUnknown),
                 "inkCut" to JsonValue.Bool(it.inkCut),
                 "textCut" to JsonValue.Bool(it.textCut),
-            ) as JsonValue
+                "held" to jsonString(it.folder.held.joinToString(" ")),
+                "lostAt" to jsonNumber(it.folder.lostAt.toDouble()),
+                "lostLeft" to jsonNumber(it.folder.lostLeft.toDouble()),
+                "gone" to JsonValue.Bool(it.folder.gone),
+                "shrunk" to JsonValue.Bool(it.folder.shrunk),
+            ).also { json ->
+                it.candidate?.let { found -> json.put("candidate", jsonObject("identity" to jsonString(found.identity), "print" to jsonString(found.print))) }
+            } as JsonValue
         }.toMutableList(),
     ),
 ).stringify()
@@ -510,19 +532,17 @@ fun forgetArchive(shares: List<ShareLinkRecord>, vault: String, legacy: String):
     else it.copy(archive = "", identity = "", sourceStamp = "")
 }
 
-/** A link made on an archive itself, from before identities: a clock of another device may be this far ahead. */
-private const val SHARE_CLOCK_SKEW_SECONDS = 60L
-
 /**
  * Whether the archive with [found] as its `created`, now at the place the link means, is the note the link was made
  * for. A link that has no identity yet and was made on a file of its own takes it only with [proof]
  * ([ch.fasrv.fanotes.vault.archiveContentProof]) equal to [ShareLinkRecord.source]; without that it is unknown. A link
- * made on an archive itself, from before identities, never takes one that was created after the link.
+ * made on an archive itself, from before identities, has nothing here to go by: only the server's page can say
+ * ([pageShows]), a date or a name cannot.
  */
 fun ShareLinkRecord.isNoteOf(found: String, proof: () -> String?): Boolean = when {
     identity.isNotEmpty() -> found == identity
     !ch.fasrv.fanotes.vault.isFanotePath(rootPath.trim('/')) -> source.isNotEmpty() && proof() == source
-    else -> runCatching { !java.time.Instant.parse(found).isAfter(java.time.Instant.parse(createdAt).plusSeconds(SHARE_CLOCK_SKEW_SECONDS)) }.getOrDefault(false)
+    else -> false
 }
 
 /** Live links whose root is the saved note, or a folder that contains it. */

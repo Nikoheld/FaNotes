@@ -2024,6 +2024,7 @@
   "Der Name dieses Geräts wird vorgeschlagen. Ist er vergeben, wähle einen anderen. Danach gehört der Name zum Konto und kann nicht geändert werden.": "This device's name is suggested. If it is taken, choose another one. Afterwards the name belongs to the account and cannot be changed.",
   "Der Name fehlt.": "The name is missing.",
   "Der Name gehört ab jetzt zu deinem Konto, ist auf allen deinen Geräten gleich und kann nicht geändert werden. 3 bis 32 Zeichen: Buchstaben, Ziffern, Punkt, Unterstrich und Bindestrich.": "From now on the name belongs to your account, is the same on all your devices and cannot be changed. 3 to 32 characters: letters, digits, dot, underscore and hyphen.",
+  "Der Name ist unter Windows nicht erlaubt; die Datei bleibt auf den anderen Geräten und wird hier nicht synchronisiert.": "Windows does not allow this name; the file stays on your other devices and is not synced here.",
   "Der Name oder Pfad ist zu lang.": "The name or path is too long.",
   "Der Name wurde nicht gespeichert.": "The name was not saved.",
   "Der native OCR-Auftrag ist zu groß.": "The native OCR job is too large.",
