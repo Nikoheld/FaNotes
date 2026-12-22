@@ -131,4 +131,4 @@ const createLagMonitor = (options) => {
   }
 }
 
-module.exports = { LAG_OPS, LAG_MIN_MS, createLagMonitor, lagOpOf }
+module.exports = { LAG_OPS, LAG_MIN_MS, RESUME_GRACE_MS, createLagMonitor, lagOpOf }

@@ -329,7 +329,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, combineLoadedShares, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, shareScopeNodes, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -3326,7 +3326,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
       if (!options?.quiet && !outside) pushEditableShare(path, { content: visibleContent })
-      if (!options?.quiet && !outside) queueLiveShareRefresh({
+      const refreshLinks = () => queueLiveShareRefresh({
         settingsRecent: () => settingsRef.current.shareRecent ?? '',
         loadEntries: () => loadShareEntries(treeRef.current, (notePath) => window.fanotes.readFile(notePath), (notePath) => (
         window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(notePath).catch(() => null) : Promise.resolve(null)
@@ -3337,6 +3337,11 @@ export default function App({ startupBootstrap }: AppProps) {
         readable: settingsRef.current.readableLineLength,
       }),
       })
+      if (!options?.quiet && !outside) {
+        // Not loaded yet (a locked keyring): this save still reaches its links once the list is there.
+        if (sharesProtectedRef.current && !settingsRef.current.shareRecent) void loadSecureSettings().then(refreshLinks, () => undefined)
+        else refreshLinks()
+      }
       if (savedSession) {
         // Activity during the write builds on the saved session; only the
         // revision that actually reached the disk counts as persisted.
@@ -6361,6 +6366,40 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [stopRemoteSupport, syncPublishedHomework, toast])
   applySettingsRef.current = applySettings
 
+  const loadSecureSettings = useCallback(() => {
+    if (!window.fanotes.loadSecureSettings) return Promise.resolve()
+    secureSettingsLoadRef.current ??= window.fanotes.loadSecureSettings()
+      .then((loaded) => {
+        const shareRecent = combineLoadedShares(loaded.shareRecent ?? '', settingsRef.current.shareRecent)
+        // A list the keyring did not hand out yet is asked for again the next time it is needed.
+        if (sharesProtectedRef.current && !loaded.shareRecent) secureSettingsLoadRef.current = null
+        const secrets = { ...loaded, shareRecent }
+        const next = { ...settingsRef.current, ...secrets }
+        settingsRef.current = next
+        setSettings((current) => ({ ...current, ...secrets }))
+        if (
+          next.experimentalHomeworkApi
+          && homeworkApiSecretReady(next.homeworkApiSecret)
+          && HOMEWORK_CHANNEL_ID_PATTERN.test(next.homeworkApiChannelId)
+        ) {
+          lastHomeworkSecretRef.current = next.homeworkApiSecret
+          void syncPublishedHomework(next)
+        }
+      })
+      .catch((error) => {
+        secureSettingsLoadRef.current = null
+        throw error
+      })
+    return secureSettingsLoadRef.current
+  }, [syncPublishedHomework])
+
+  // The share list (links and owner keys) is stored like the API keys: load it right away when there is one.
+  const sharesProtectedRef = useRef(false)
+  sharesProtectedRef.current = Boolean(bootstrap?.protectedShares)
+  useEffect(() => {
+    if (bootstrap?.protectedShares) void loadSecureSettings().catch(() => undefined)
+  }, [bootstrap?.vaultPath, bootstrap?.protectedShares, loadSecureSettings])
+
   /**
    * The username for an editable share: the account's when signed in, otherwise this device's own name (kept only
    * in the settings). Asks once when there is none; an account without a username claims it on the account.
@@ -6426,6 +6465,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (shareInFlight.current || !requestedPath || !window.fanotes?.getTree || !window.fanotes.readFile) return
     shareInFlight.current = true
     try {
+      // The running links, to show one instead of making a second.
+      await loadSecureSettings().catch(() => undefined)
       let relativePath = requestedPath
       // A Word or PowerPoint file is shared as the PDF note it is converted to (converted now if it never was).
       if (officeKindOfPath(relativePath)) {
@@ -6487,7 +6528,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       shareInFlight.current = false
     }
-  }, [applySettings, flushPendingEntry, refreshTree, startOwnerLiveShare, toast])
+  }, [applySettings, flushPendingEntry, loadSecureSettings, refreshTree, startOwnerLiveShare, toast])
 
   const shareFolders = useCallback(() => {
     const folders = ['']
@@ -6939,29 +6980,6 @@ export default function App({ startupBootstrap }: AppProps) {
       toast(error instanceof Error ? error.message : 'Der Notizhintergrund konnte nicht gespeichert werden.', 'error')
     }
   }, [toast])
-
-  const loadSecureSettings = useCallback(() => {
-    if (!window.fanotes.loadSecureSettings) return Promise.resolve()
-    secureSettingsLoadRef.current ??= window.fanotes.loadSecureSettings()
-      .then((secrets) => {
-        const next = { ...settingsRef.current, ...secrets }
-        settingsRef.current = next
-        setSettings((current) => ({ ...current, ...secrets }))
-        if (
-          next.experimentalHomeworkApi
-          && homeworkApiSecretReady(next.homeworkApiSecret)
-          && HOMEWORK_CHANNEL_ID_PATTERN.test(next.homeworkApiChannelId)
-        ) {
-          lastHomeworkSecretRef.current = next.homeworkApiSecret
-          void syncPublishedHomework(next)
-        }
-      })
-      .catch((error) => {
-        secureSettingsLoadRef.current = null
-        throw error
-      })
-    return secureSettingsLoadRef.current
-  }, [syncPublishedHomework])
 
   useEffect(() => {
     if (!bootstrap?.vaultPath) return
