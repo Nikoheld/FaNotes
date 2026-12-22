@@ -3,6 +3,7 @@
 import { describeError, isBenignError } from '../diagnostics.mjs'
 import { phaseOfTask, STALL_MIN_MS } from '../stallMonitor'
 import { syncEngine } from '../sync/engine'
+import { installAuditBridge } from './bridge'
 import { addFigure, sendFigures } from './figures'
 import { followSyncLog } from './syncLog'
 
@@ -39,5 +40,7 @@ export const installAuditClient = ({ mainWindow }: { mainWindow: boolean }) => {
   observe({ type: 'event', durationThreshold: SLOW_INPUT_MS, buffered: false } as PerformanceObserverInit, (entry) => {
     if (TYPING.test(entry.name)) addFigure('input.slow', entry.duration)
   })
-  if (mainWindow) followSyncLog(syncEngine, audit.record)
+  if (!mainWindow) return
+  followSyncLog(syncEngine, audit.record)
+  installAuditBridge()
 }

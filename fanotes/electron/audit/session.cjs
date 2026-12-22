@@ -182,4 +182,4 @@ function writeEnd(userData, session, reason, now) {
   return ''
 }
 
-module.exports = { CHOICES, ENDS, LONGEST_MS, closeMark, createProfileInside, endOf, endSession, isOpen, markFile, newSession, openSession, profileInside, readSession, sessionFile, writeSession }
+module.exports = { CHOICES, ENDS, LONGEST_MS, closeMark, createProfileInside, endOf, endSession, isOpen, markFile, newSession, openSession, profileInside, putFile, readOurs, readSession, sessionFile, writeSession }

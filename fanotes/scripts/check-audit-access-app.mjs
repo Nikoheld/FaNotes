@@ -187,13 +187,21 @@ try {
   /** Whether the whole of it can be seen and clicked, below the bar. */
   const reachable = () => tableBar.evaluate((host) => { const line = document.querySelector('.audit-bar').getBoundingClientRect().bottom; const buttons = [...host.querySelectorAll('button')].filter((item) => item.offsetWidth); return { line, top: host.getBoundingClientRect().top, buttons: buttons.length, hidden: buttons.filter((item) => { const at = item.getBoundingClientRect(); const hit = document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2); return at.top < line || !item.contains(hit) }).map((item) => item.title || item.innerText) } })
   const free = async (what) => { const it = await reachable(); ok(`the bar of a table in a text box can be reached: ${what}`, it.buttons > 0 && it.hidden.length === 0, JSON.stringify(it)); await clear(page, `text box, ${what}`) }
-  await free('at the top of the sheet')
+  await free('as the note opens')
   if (shots) await page.screenshot({ path: path.join(shots, 'access-textbox.png') })
   await page.locator('.paper-view').first().hover()
   await page.mouse.wheel(0, 70)
   await sleep(400)
   await free('sheet scrolled')
-  await page.mouse.wheel(0, -400)
+  // The box up to the edge of what is shown, right below the bars of the app: there the toolbar has the least room.
+  const toEdge = () => page.evaluate(() => document.querySelector('.note-text-field').getBoundingClientRect().top - document.querySelector('.paper-view').getBoundingClientRect().top)
+  await page.mouse.wheel(0, Math.round(await toEdge()))
+  await sleep(400)
+  ok('the box is at the upper edge', Math.abs(await toEdge()) < 8, String(await toEdge()))
+  await free('at the upper edge')
+  if (shots) await page.screenshot({ path: path.join(shots, 'access-textbox-edge.png') })
+  await page.mouse.wheel(0, -800)
+  await sleep(400)
   for (const menu of await page.locator('.note-text-field-toolbar [aria-haspopup]:visible, .note-text-field-toolbar .ftb-trigger:visible').all()) {
     const name = await menu.getAttribute('aria-label') ?? await menu.getAttribute('title')
     await menu.click()

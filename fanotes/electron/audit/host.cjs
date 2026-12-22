@@ -6,7 +6,7 @@
 const fsp = require('node:fs/promises')
 const { createJournal } = require('./journal.cjs')
 const { ERROR_CLASSES } = require('../diagnostics.cjs')
-const { NOTE_FILE } = require('./redact.cjs')
+const { NOTE_FILE, createRedactor } = require('./redact.cjs')
 const { SETTINGS_SCHEMA } = require('../settings-sanitize.cjs')
 const { RESUME_GRACE_MS } = require('../main-lag.cjs')
 const { journalValue, secretsOf, settingClass } = require('./settings-classes.cjs')
@@ -102,8 +102,11 @@ const memoryFigures = (processes) => {
 /** options: see createJournal, plus getSettings() -> the settings in use, onSwitch(on) when the journal begins or ends. */
 function createAuditHost(options) {
   let journal = null
+  /** Without a journal, what goes to a tool is cleaned all the same. */
+  let spare = null
+  const secrets = () => secretsOf(options.getSettings?.())
   try {
-    journal = createJournal({ ...options, secrets: () => secretsOf(options.getSettings?.()) })
+    journal = createJournal({ ...options, secrets })
   } catch (error) {
     console.warn('FaNotes: Protokoll konnte nicht gestartet werden:', error?.message ?? error)
   }
@@ -120,6 +123,7 @@ function createAuditHost(options) {
     const ms = performance.now() - startedAt
     journal.time(`ipc.${name}`, ms)
     const event = EVENTS[name]
+    if (journal.detailed()) journal.record('debug', 'ipc', 'call', { note: typeof args[0] === 'string' && NOTE_FILE.test(args[0]) ? args[0] : undefined, ms, bytes: sizeOf(result), d: { call: name, ...(failed ? { ok: false } : {}) } })
     // Nearly every call ends here.
     if (!event && !failed && !(ms >= SLOW_MS)) return
     const [area, what, where] = event ?? [AREA_OF.find(([pattern]) => pattern.test(name))?.[1] ?? 'ipc', '', 'path']
@@ -281,6 +285,15 @@ function createAuditHost(options) {
     }),
     /** The access for an agent began or ended (access-host.cjs). */
     access: safely((event, d) => journal.record('info', 'audit', event, { d })),
+    /** For the tools while the access is on (live-answers.cjs). `news` is false without a journal. */
+    live: {
+      active: () => journal?.active() === true,
+      start: () => journal?.start ?? '',
+      detailed: () => journal?.detailed() === true,
+      detail: safely((ms) => journal.detail(ms)),
+      news: async (wish) => (journal ? journal.news(wish) : false),
+      clean: (value) => (journal?.redactor ?? (spare ??= createRedactor({ secrets, appRoots: options.appRoots }))).value(value),
+    },
     power: safely((event) => journal.record('info', 'app', event)),
     update: safely((outcome, reason) => journal.record(/fail/u.test(outcome) ? 'warn' : 'info', 'update', outcome, { d: { reason } })),
     /** The end of the app. After it nothing is written. */

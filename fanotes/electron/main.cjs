@@ -109,6 +109,7 @@ const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitiz
 const diagnostics = require('./diagnostics.cjs')
 const { createAuditHost, memoryFigures } = require('./audit/host.cjs')
 const { createAccessHost } = require('./audit/access-host.cjs')
+const { createLive } = require('./audit/live.cjs')
 const { createTitles } = require('./audit/titles.cjs')
 const { createAccessibilityGuard, createKeyringGuard } = require('./linux-bus-guard.cjs')
 const shareList = require('./share-list.cjs')
@@ -398,6 +399,22 @@ const audit = createAuditHost({
   onExit: (quit) => process.once('exit', quit),
   onSwitch: (on) => diagnosticsService()?.watchFreezes(on),
 })
+// What the running app tells the tools while the access is on (docs/AUDIT.md). It only looks, and nothing of it exists before.
+const auditLive = createLive({
+  userData: () => app.getPath('userData'),
+  version: app.getVersion(),
+  startedAt: Date.now() - Math.round(process.uptime() * 1000),
+  roots: [app.getAppPath()],
+  journal: audit.live,
+  window: () => mainWindow,
+  ask: (contents, question) => contents.send(IPC.auditAsk, question),
+  openNote: () => currentSettings.lastOpenNotePath,
+  windows: () => BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed()).map((win) => ({
+    kind: win === mainWindow ? 'main' : win === subjectBookWindow ? 'book' : /#note-popout=/u.test(win.webContents.getURL()) ? 'note' : 'other',
+    visible: win.isVisible(), minimized: win.isMinimized(), focused: win.isFocused(), fullscreen: win.isFullScreen(), loading: win.webContents.isLoading(), crashed: win.webContents.isCrashed(),
+  })),
+  processes: () => app.getAppMetrics().map((item) => ({ kind: { Browser: 'main', Tab: 'window', GPU: 'gpu' }[item.type] ?? 'helper', megabytes: Math.round((item.memory?.workingSetSize ?? 0) / 1024), cpuPercent: Math.round((item.cpu?.percentCPUUsage ?? 0) * 10) / 10 })),
+})
 // The access for an agent (docs/AUDIT.md). Only a yes in this dialog begins it: no page, setting, link, add-on or command.
 const auditAccess = createAccessHost({
   userData: () => app.getPath('userData'),
@@ -434,6 +451,7 @@ const auditAccess = createAccessHost({
     for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(IPC.auditAccessChanged, state)
   },
   record: (event, details) => audit.access(event, details),
+  live: auditLive,
 })
 const clockTime = (time, language) => new Date(time).toLocaleTimeString({ de: 'de-CH', fr: 'fr-CH', it: 'it-CH' }[language] ?? 'en-GB', { hour: '2-digit', minute: '2-digit' })
 const auditTitles = createTitles(() => (auditAccess.state().on ? `${localizeText('Prüfzugriff', currentUiLanguage())} · ` : ''))
@@ -542,6 +560,8 @@ const IPC = Object.freeze({
   auditJournal: 'fanotes:audit-journal',
   auditAccess: 'fanotes:audit-access',
   auditAccessChanged: 'fanotes:audit-access-changed',
+  auditAsk: 'fanotes:audit-ask',
+  auditAnswer: 'fanotes:audit-answer',
   handwritingLearning: 'fanotes:handwriting-learning',
   bootstrap: 'fanotes:bootstrap',
   rendererReady: 'fanotes:renderer-ready',
@@ -5756,6 +5776,9 @@ function registerIpcHandlers() {
     diagnosticsService()?.recordRenderer(payload)
   })
   ipcMain.on(IPC.auditRecord, (event, payload) => { if (isTrustedIpcSender(event)) audit.fromWindow(payload) })
+  ipcMain.on(IPC.auditAnswer, (event, id, text) => {
+    if (isTrustedIpcSender(event) && mainWindow && !mainWindow.isDestroyed() && event.senderFrame === mainWindow.webContents.mainFrame) auditLive.fromWindow(id, text)
+  })
   handle(IPC.auditJournal, (_event, action) => audit.control(action, (folder) => shell.openPath(folder)))
   // Any window may look and stop. Only the main one may ask for the access, and what it gets is the question to the owner.
   handle(IPC.auditAccess, async (event, action, minutes) => {
