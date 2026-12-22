@@ -8,7 +8,7 @@ const zlib = require('node:zlib')
 const { AREAS, JOURNAL_FILE, METRICS_FILE, journalFolder, readChoice } = require('../journal.cjs')
 const { BOUNDS } = require('../metrics.cjs')
 const { NOTE_ID } = require('../pseudonyms.cjs')
-const { identityOf, isObject, listDir, readBytes, readText, statOf } = require('../readonly.cjs')
+const { isObject, listDir, readBytes, readText, statOf, versionOf } = require('../readonly.cjs')
 
 /** The journal's own limit is 2 MB per file; packed text grows about sixfold. */
 const FILE_BYTES = 8 * 1024 * 1024
@@ -52,7 +52,7 @@ function createJournalReader(userData) {
   let kept = new Map()
 
   const linesOf = (name, info, parse) => {
-    const id = identityOf(info)
+    const id = versionOf(info)
     const known = kept.get(name)
     if (known?.id === id) return known
     const found = { id, items: [], broken: 0 }

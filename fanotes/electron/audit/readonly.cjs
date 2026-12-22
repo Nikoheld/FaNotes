@@ -18,9 +18,16 @@ const { O_RDONLY, O_NOFOLLOW = 0, O_NOATIME = 0, O_NONBLOCK = 0 } = fs.constants
 /** Without O_NONBLOCK a pipe with the name of a note would hold the reader for ever. */
 const FLAGS = O_RDONLY | O_NOFOLLOW | O_NONBLOCK
 const TRIES = 3
+const CHUNK = 1024 * 1024
+/** A file changed this recently can change once more without a new time. */
+const FRESH_MS = 3000
 
 const problem = (code) => Object.assign(new Error(code), { code })
 const identityOf = (info) => `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`
+
+let looks = 0
+/** The same for as long as a file is certainly the same: one changed a moment ago is new with every look. */
+const versionOf = (info) => (Date.now() - info.mtimeMs < FRESH_MS ? `${identityOf(info)}:${looks += 1}` : identityOf(info))
 
 const openSync = (file) => {
   // Windows has no O_NOFOLLOW.
@@ -62,25 +69,44 @@ const withFile = (file, work) => {
 }
 
 /**
- * The whole file, never a mix of two versions: when it changed while it was read, it is read again. Throws with `code`:
- * `too-large`, `changing`, `not-a-file` or the system's.
+ * Whether the file still holds these bytes at this place. The times alone do not say so: a rewrite of the same length
+ * within one step of the clock (up to 16 ms on Windows) leaves them as they were, and Windows may note the time only
+ * when the writer closes the file. Two readings that are the same show what the file held between them.
  */
-const readBytes = (file, max) => {
+const unchanged = (fd, bytes, at) => {
+  for (let from = 0; from < bytes.length; from += CHUNK) {
+    const part = bytes.subarray(from, from + CHUNK)
+    if (!fill(fd, part.length, at + from).equals(part)) return false
+  }
+  return true
+}
+/** Reads until one reading holds: `read(fd, info)` gives `[[bytes, place], …]`. */
+const readSteady = (file, max, read) => {
   for (let attempt = 1; ; attempt += 1) {
     const found = withFile(file, (fd, info) => {
       if (info.size > max) throw problem('too-large')
-      const bytes = fill(fd, info.size, 0)
-      return bytes.length === info.size && identityOf(fs.fstatSync(fd)) === identityOf(info) ? { bytes, info } : null
+      const parts = read(fd, info)
+      return parts.every(([bytes, at, length]) => bytes.length === length && unchanged(fd, bytes, at)) && identityOf(fs.fstatSync(fd)) === identityOf(info) ? { info, parts: parts.map(([bytes]) => bytes) } : null
     })
     if (found) return found
     if (attempt === TRIES) throw problem('changing')
   }
 }
 
-/** The first and the last bytes of a file of any size. */
-const readEnds = (file, head, tail) => withFile(file, (fd, info) => ({
-  info, head: fill(fd, Math.min(head, info.size), 0), tail: fill(fd, Math.min(tail, info.size), Math.max(0, info.size - tail)),
-}))
+/**
+ * The whole file, never a mix of two versions: when it changed while it was read, it is read again. Throws with `code`:
+ * `too-large`, `changing`, `not-a-file` or the system's.
+ */
+const readBytes = (file, max) => {
+  const { info, parts: [bytes] } = readSteady(file, max, (fd, { size }) => [[fill(fd, size, 0), 0, size]])
+  return { bytes, info }
+}
+
+/** The first and the last bytes of a file of any size, of one version. */
+const readEnds = (file, first, last) => {
+  const { info, parts: [head, tail] } = readSteady(file, Infinity, (fd, { size }) => [[0, Math.min(first, size)], [Math.max(0, size - last), Math.min(last, size)]].map(([at, length]) => [fill(fd, length, at), at, length]))
+  return { info, head, tail }
+}
 
 const readText = (file, max) => readBytes(file, max).bytes.toString('utf8')
 
@@ -106,4 +132,4 @@ const sizeOf = (folder, seen = { left: 100_000 }) => {
   return total
 }
 
-module.exports = { identityOf, isObject, listDir, openHandle, problem, readBytes, readEnds, readJson, readText, sizeOf, statOf }
+module.exports = { identityOf, isObject, listDir, openHandle, problem, readBytes, readEnds, readJson, readText, sizeOf, statOf, versionOf }

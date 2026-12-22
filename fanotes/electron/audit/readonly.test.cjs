@@ -11,7 +11,7 @@ const path = require('node:path')
 const { test } = require('node:test')
 const { DAY, archive, buildAll, famdText, inkDoc, pdfBytes, space, syncState, writeJournal } = require('../../scripts/lib/audit-fixture.cjs')
 const { createReader } = require('./reader.cjs')
-const { readText } = require('./readonly.cjs')
+const { readEnds, readText } = require('./readonly.cjs')
 const { createRunner } = require('./runner.cjs')
 const { TOOLS } = require('./tools.cjs')
 const { linksIn } = require('./readers/vault.cjs')
@@ -53,18 +53,46 @@ test('no tool changes a byte, a name or a time stamp of the vault or the profile
   assert.deepEqual(hashesOf(area.base), hashes)
 })
 
-test('a file that changes while it is read is read again, and never given out as a mixture', { timeout: 10_000 }, (context) => {
+for (const [label, times] of [['with the times of this system', false], ['also when the times do not show it', true]]) {
+  test(`a file that changes while it is read is read again, and never given out as a mixture: ${label}`, { timeout: 10_000 }, (context) => {
+    const area = space(context)
+    const file = area.put('N.md', 'alt0'.repeat(1000))
+    let changes = 1
+    const [readSync, fstatSync] = [fs.readSync, fs.fstatSync]
+    // A rewrite of the same length within one step of the clock, as on Windows.
+    if (times) context.mock.method(fs, 'fstatSync', (...args) => Object.assign(fstatSync(...args), { mtimeMs: 1e12, ctimeMs: 1e12 }))
+    // Written over in place, in the middle of the reading: the first half is of the version before.
+    context.mock.method(fs, 'readSync', (fd, bytes, offset, length, position) => {
+      if (changes <= 0 || length < 2) return readSync(fd, bytes, offset, length, position)
+      const got = readSync(fd, bytes, offset, length >> 1, position)
+      changes -= 1
+      fs.writeFileSync(file, `neu${changes % 10}`.repeat(1000))
+      return got
+    })
+    assert.equal(readText(file, 10_000), 'neu0'.repeat(1000))
+    changes = 1
+    assert.equal(readEnds(file, 4000, 0).head.toString(), 'neu0'.repeat(1000))
+    changes = 500
+    assert.throws(() => readText(file, 10_000), { code: 'changing' })
+    assert.throws(() => readEnds(file, 4000, 100), { code: 'changing' })
+    changes = 0
+    assert.throws(() => readText(file, 100), { code: 'too-large' })
+  })
+}
+
+test('what was read of a note changed a moment ago is not kept, even if its times stay the same', { timeout: 10_000 }, async (context) => {
   const area = space(context)
-  const file = area.put('N.md', 'alt'.repeat(1000))
-  let changes = 1
-  const original = fs.readSync
-  // Written over in place, in the middle of the reading.
-  context.mock.method(fs, 'readSync', (...args) => { const got = original(...args); if (changes > 0) { changes -= 1; fs.writeFileSync(file, `neu${changes}`.repeat(800)) } return got })
-  assert.equal(readText(file, 10_000), 'neu0'.repeat(800))
-  changes = 50
-  assert.throws(() => readText(file, 10_000), { code: 'changing' })
-  changes = 0
-  assert.throws(() => readText(file, 100), { code: 'too-large' })
+  const file = area.put('N.md', '[[Eins]]')
+  const when = new Date()
+  fs.utimesSync(file, when, when)
+  const lstatSync = fs.lstatSync
+  context.mock.method(fs, 'lstatSync', (...args) => { const info = lstatSync(...args); return args[0] === file && !args[1] ? Object.assign(info, { ctimeMs: when.getTime() }) : info })
+  const reader = createReader({ userData: area.profile })
+  const targets = async () => (await reader.run('vault_audit', { checks: ['links'], names: true })).data.userContent.names
+  assert.ok(Object.values(await targets()).includes('Eins'))
+  fs.writeFileSync(file, '[[Zwei]]')
+  fs.utimesSync(file, when, when)
+  assert.ok(Object.values(await targets()).includes('Zwei'))
 })
 
 test('while the app writes every tool answers and nothing is called damaged', { timeout: 60_000 }, async (context) => {

@@ -11,7 +11,7 @@ const famd = require('../../famd.cjs')
 const { SHARED_INBOX, createLocator, famdMirrorsMarkdown, fold } = require('../../fanote-import.cjs')
 const layout = require('../../fanote-layout.cjs')
 const store = require('../../fanote-store.cjs')
-const { identityOf, openHandle, readBytes, readEnds, readText, statOf } = require('../readonly.cjs')
+const { openHandle, readBytes, readEnds, readText, statOf, versionOf } = require('../readonly.cjs')
 const { MARKDOWN_LINK, WIKI_LINK_PATTERN, isLocalImageSource, maskMarkdownCode, wikiLinkHref } = require('../rules.bundle.cjs')
 
 const { core } = store
@@ -45,7 +45,7 @@ async function scan({ root, map = {}, late = () => false }) {
   const add = (relative, abs, into = found.files) => {
     const info = statOf(abs)
     if (!info?.isFile()) return
-    const file = { path: relative, abs, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, id: identityOf(info) }
+    const file = { path: relative, abs, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, id: versionOf(info) }
     if (into === found.files) into.set(relative, file)
     else into.push(file)
   }
