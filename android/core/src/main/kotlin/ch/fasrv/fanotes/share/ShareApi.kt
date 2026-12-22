@@ -320,6 +320,15 @@ fun shareNoteJson(note: ShareNote): JsonValue.Obj {
     return obj
 }
 
+/** The desktop's words for a link that stands still until its owner says what it shall show (ShareSettingsPage.tsx). */
+const val SHARE_RESUME = "Wieder aktualisieren"
+const val SHARE_STANDS_STILL = "Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt."
+const val SHARE_THERE_NOW = "Dort liegt jetzt"
+const val SHARE_QUESTION = "Soll der Link ab jetzt das zeigen? Wer ihn hat, kann es dann lesen."
+const val SHARE_YES = "Ja, zeigen"
+const val SHARE_NOTHING_THERE = "Dort liegt gerade nichts, was sich teilen lässt."
+const val SHARE_CHANGED_THERE = "Dort hat sich inzwischen etwas geändert. Bitte prüfe es noch einmal."
+
 /** Refuses what the server would refuse, so the user hears it before anything is sent. */
 fun shareProblem(notes: List<ShareNote>): String? {
     if (notes.isEmpty()) return "Es gibt nichts zu teilen."
@@ -404,6 +413,11 @@ data class ShareLinkRecord(
     val notUpdated: Boolean = false,
     /** [notUpdated] only because the note could not be found: finding it again takes the label off. */
     val targetUnknown: Boolean = false,
+    /**
+     * The link stands still because it does not take what is at its path for what it shared, so only the owner can say
+     * that it is. A failed upload or a server that cannot be asked never sets this.
+     */
+    val unrecognised: Boolean = false,
     /** The link shows only a part of the handwriting or of the text boxes. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
@@ -452,6 +466,7 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             sourceStamp = obj.string("sourceStamp").orEmpty(),
             notUpdated = obj.bool("notUpdated") == true,
             targetUnknown = obj.bool("targetUnknown") == true,
+            unrecognised = obj.bool("unrecognised") == true,
             inkCut = obj.bool("inkCut") == true,
             textCut = obj.bool("textCut") == true,
             folder = ShareFolderMemory(
@@ -496,6 +511,7 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "sourceStamp" to jsonString(it.sourceStamp),
                 "notUpdated" to JsonValue.Bool(it.notUpdated),
                 "targetUnknown" to JsonValue.Bool(it.targetUnknown),
+                "unrecognised" to JsonValue.Bool(it.unrecognised),
                 "inkCut" to JsonValue.Bool(it.inkCut),
                 "textCut" to JsonValue.Bool(it.textCut),
                 "held" to jsonString(it.folder.held.joinToString(" ")),

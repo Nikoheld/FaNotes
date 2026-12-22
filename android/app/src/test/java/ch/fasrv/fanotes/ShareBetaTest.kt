@@ -104,7 +104,7 @@ class ShareBetaTest {
     private fun restart(before: Boolean = true, change: (ShareLinkRecord) -> ShareLinkRecord = { it }) {
         val directory = JSONObject(serializeShareDirectory(service.shares.value.map(change)))
         val stored = directory.getJSONArray("shares")
-        if (before) for (at in 0 until stored.length()) stored.getJSONObject(at).apply { listOf("held", "lostAt", "lostLeft", "gone", "shrunk", "candidate").forEach(::remove) }
+        if (before) for (at in 0 until stored.length()) stored.getJSONObject(at).apply { listOf("held", "lostAt", "lostLeft", "gone", "shrunk", "candidate", "unrecognised").forEach(::remove) }
         app.getSharedPreferences("fanotes-share", android.content.Context.MODE_PRIVATE).edit().putString("directory", directory.toString()).commit()
         made = null
         service
@@ -177,6 +177,36 @@ class ShareBetaTest {
         converted("Q/Plan.fanote", "SHARED, edited offline")
         server.down = false
         assertEquals(listOf("Q/Plan.md=SHARED, edited offline"), saved("Q/Plan.fanote"))
+    }
+
+    @Test
+    fun theOwnersYesTakesTheNoteThatIsThereNow() {
+        sharedArchive()
+        another("PRIVATE")
+        nothingFrom("Q/Plan.fanote")
+        settle { record.unrecognised }
+        restart(before = false)
+        assertTrue(record.unrecognised)
+        assertEquals(ShareResume.Sent, resumed())
+        assertEquals("Q/Plan.md=PRIVATE", server.uploads.last())
+        assertEquals("2024-01-01T08:00:00.000Z", record.identity)
+        assertTrue(!record.unrecognised && !record.notUpdated)
+        converted("Q/Plan.fanote", "PRIVATE, more", created = "2024-01-01T08:00:00.000Z")
+        assertEquals(listOf("Q/Plan.md=PRIVATE, more"), saved("Q/Plan.fanote"))
+    }
+
+    private fun answer(ask: ((ShareResume) -> Unit) -> Unit): ShareResume {
+        var result: ShareResume? = null
+        ask { result = it }
+        settle { result != null }
+        return result!!
+    }
+
+    private fun offered() = answer { service.offer(record.id, it) }
+
+    /** Asks and says yes; or what the asking said instead. */
+    private fun resumed(): ShareResume = offered().let { found ->
+        if (found is ShareResume.Ask) answer { service.resume(found.offer, it) } else found
     }
 
     // ---- one opened archive ----
