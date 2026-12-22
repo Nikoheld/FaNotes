@@ -165,6 +165,16 @@ try {
   assert.ok(!manual.usage && !/me@x\.org|anna|Gehalt|Krankheit/u.test(JSON.stringify(manual)))
   const longComment = buildDiagnosticsPayload({ consent: {}, manual: true, installId, app, logs: [], comment: `Beschreibung ${'wort '.repeat(180)}`, context })
   assert.ok(longComment.comment.length > 800, 'the comment keeps up to 1000 characters')
+  // Note names have spaces, commas and apostrophes: no part of one leaves the device with a typed comment.
+  const commentFor = (comment) => buildDiagnosticsPayload({ consent: {}, manual: true, installId, app, logs: [], comment, context }).comment
+  for (const name of ['Brief an Anna Meier.md', 'Anna, Meier und ich.fanote', "Anna's Tag mit Meier.fanote", 'Anna Meier - Mai.pdf', 'Foto Anna Meier.jpg', 'Schule/Brief an Anna Meier.md', '[[Brief an Anna Meier]]']) {
+    const comment = commentFor(`Das geht nicht:\n${name} stürzt ab`)
+    assert.doesNotMatch(comment, /Anna|Meier/u, name)
+    assert.match(comment, /^Das geht nicht:.*stürzt ab$/u, name)
+    assert.equal(validateDiagnosticsPayload(buildDiagnosticsPayload({ consent: {}, manual: true, installId, app, logs: [], comment, context })).record.comment, comment, 'the site keeps what the app cleaned')
+  }
+  // The cut to 1000 characters comes after the names are gone, so it never leaves the start of one behind.
+  assert.doesNotMatch(commentFor(`${'wort '.repeat(197)}\nBrief an Anna Meier.md`), /Anna|Brief/u)
   assert.deepEqual(longComment.logs, [])
   assert.equal(validateDiagnosticsPayload(JSON.parse(JSON.stringify(manual))).ok, true)
 

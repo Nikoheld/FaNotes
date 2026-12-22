@@ -2039,6 +2039,9 @@
     <string name="fanote_format_other">Another device is converting the notes right now.</string>
     <string name="fanote_format_failed">%1$d notes could not be converted; they stay in the old format.</string>
     <string name="fanote_format_stopped">The conversion was interrupted and continues at the next start.</string>
+    <string name="fanote_format_unfinished">Not all notes use the new format yet. The conversion continues later.</string>
+    <string name="fanote_format_list_unreadable">The conversion cannot start: the list of old note names (.fanotes/fanote-aliases.json) cannot be read. The notes stay in the old format.</string>
+    <string name="fanote_damaged_not_copied">This note is damaged and was not copied.</string>
     <string name="diagnostic_delivery_tests">Delivery tests</string>
     <string name="color_slate">Slate</string>
     <string name="color_orange">Orange</string>

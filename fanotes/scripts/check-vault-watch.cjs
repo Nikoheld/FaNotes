@@ -5,13 +5,16 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { isIgnoredWatchPath, flattenTree, diffSignatures, createVaultWatcher } = require('../electron/vault-watch.cjs')
+const { isIgnoredWatchPath, isIgnoredImportWatchPath, flattenTree, diffSignatures, createVaultWatcher } = require('../electron/vault-watch.cjs')
+const { importCandidateFolders, scanImportCandidates } = require('../electron/fanote-import.cjs')
 
 // Ignore rules
 for (const ignored of ['.fanotes/state.json', 'Physik/.hidden.md', 'Physik/.note.md.123.abc.tmp', 'a/b.tmp', 'x.md~', 'a/b.sync-conflict-2026.md', 'dl.crdownload', '', null]) {
   assert.equal(isIgnoredWatchPath(ignored), true, String(ignored))
 }
 for (const shown of ['Physik/Optik.md', 'Bilder/foto.png', 'a b/c.famd']) assert.equal(isIgnoredWatchPath(shown), false, shown)
+for (const ignored of ['.fanotes/assets/ink.famd', '.fanotes/pdf-side/.hidden.famd', '.fanotes/pdf-side/A/x.tmp']) assert.equal(isIgnoredImportWatchPath(ignored), true, ignored)
+for (const shown of ['Fach/Skript.famd', '.fanotes/pdf-side/Fach/Skript.pdf.famd', 'Roman.story/scenes/a.md']) assert.equal(isIgnoredImportWatchPath(shown), false, shown)
 
 // Diff
 const tree = (files) => files.map(([p, m, s]) => ({ name: p, relativePath: p, kind: 'file', modifiedAt: m, size: s }))
@@ -477,4 +480,95 @@ async function targetedScan() {
   watcher.stop(); failing.stop()
   console.log('targeted vault scan checks passed')
 }
-main().then(targetedScan).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).catch((error) => { console.error(error); process.exit(1) })
+// Real physical scans: parity, added-only hints, periodic fallback, and events that must force a full scan.
+async function importArrivalWatcher() {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-import-arrivals-'))
+  const put = (name, content = 'x') => {
+    const target = path.join(dir, ...name.split('/'))
+    fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, content)
+    const when = new Date(Date.now() - 3600_000); fs.utimesSync(target, when, when)
+  }
+  const atomic = (name, content) => {
+    const target = path.join(dir, ...name.split('/'))
+    fs.writeFileSync(`${target}.tmp`, content); fs.renameSync(`${target}.tmp`, target)
+  }
+  const waitFor = async (predicate, label) => {
+    for (let attempt = 0; attempt < 150 && !predicate(); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.ok(predicate(), label)
+  }
+  const events = []
+  const hints = () => events.flatMap((event) => event.added)
+  const options = (onChange) => ({
+    getRoots: () => [dir], scan: () => scanImportCandidates(dir),
+    scanFolders: async (folders) => importCandidateFolders(await scanImportCandidates(dir, null, folders), folders),
+    isIgnoredPath: isIgnoredImportWatchPath, fileChangesOnly: true, onChange, debounceMs: 5, intervalMs: 20, healthyIntervalMs: 20,
+  })
+  let periodic = null
+  let targeted = null
+  try {
+    for (const name of ['Root.md', 'Fach/Existing.famd', 'Fach/Skript.fanote', 'Fach/Skript.famd', 'Fach/Sub/Deep.famd', '.fanotes/pdf-side/Fach/Baseline.pdf.famd', '.fanotes/assets/Ignored.famd', 'Roman.story/story.json', 'Roman.story/scenes/old.md', 'image.png']) put(name)
+    fs.mkdirSync(path.join(dir, 'Fach', 'Replace.famd'))
+    const all = (await scanImportCandidates(dir)).map((entry) => entry.relativePath)
+    assert.ok(all.includes('Fach/Skript.famd') && all.includes('.fanotes/pdf-side/Fach/Baseline.pdf.famd'))
+    assert.ok(!all.includes('Fach/Skript.fanote') && !all.includes('.fanotes/assets/Ignored.famd') && !all.includes('image.png'))
+    for (const folder of ['', 'Fach', 'Fach/Sub', '.fanotes', '.fanotes/pdf-side', '.fanotes/pdf-side/Fach', 'Roman.story']) {
+      const full = importCandidateFolders(await scanImportCandidates(dir), [folder])
+      const targeted = importCandidateFolders(await scanImportCandidates(dir, null, [folder]), [folder])
+      assert.deepEqual(targeted, full, `targeted/full parity for ${folder || '<root>'}`)
+    }
+    for (const folder of ['fach', 'Missing', 'Roman.story/scenes']) assert.equal(importCandidateFolders(await scanImportCandidates(dir, null, [folder]), [folder]), null, folder)
+
+    periodic = createVaultWatcher(options((diff) => events.push(diff)))
+    await periodic.rescan()
+    assert.equal(periodic.currentIntervalMs(), 20, 'no fs.watch keeps the fallback armed')
+    assert.deepEqual(hints(), [], 'initial baseline is silent')
+    atomic('Fach/Existing.famd', 'one, edited')
+    await waitFor(() => events.some((event) => event.changed.includes('Fach/Existing.famd')), 'existing autosave')
+    assert.ok(!hints().includes('Fach/Existing.famd'))
+    put('Fach/New.famd', 'new')
+    await waitFor(() => hints().includes('Fach/New.famd'), 'first creation')
+    atomic('Fach/New.famd', 'new, then autosaved'); await periodic.rescan()
+    assert.equal(hints().filter((file) => file === 'Fach/New.famd').length, 1, 'no autosave loop')
+    put('.fanotes/pdf-side/Fach/Skript.pdf.famd', 'side')
+    await waitFor(() => hints().includes('.fanotes/pdf-side/Fach/Skript.pdf.famd'), 'periodic hidden backdated arrival')
+    periodic.stop()
+
+    let handler = null
+    let fullScans = 0
+    targeted = createVaultWatcher({
+      ...options((diff) => events.push(diff)),
+      scan: async () => { fullScans += 1; return scanImportCandidates(dir) },
+      watch: (_root, _options, callback) => { handler = callback; return { close() {}, on() {} } },
+      intervalMs: 3600000, healthyIntervalMs: 3600000,
+    })
+    await targeted.rescan()
+    put('Fach/Case.famd'); handler('rename', 'fach/Case.famd')
+    await waitFor(() => hints().includes('Fach/Case.famd'), 'case-varied event')
+    const originalReaddir = fs.promises.readdir
+    let storyRootListings = 0
+    try {
+      fs.promises.readdir = async (target, ...args) => {
+        if (path.resolve(String(target)) === path.resolve(dir)) storyRootListings += 1
+        return originalReaddir.call(fs.promises, target, ...args)
+      }
+      put('Roman.story/scenes/new.md'); handler('rename', 'Roman.story/scenes/new.md')
+      await waitFor(() => hints().includes('Roman.story/scenes/new.md'), 'story-inner event')
+      assert.equal(fullScans, 3, 'case variation and story-inner events forced full scans')
+      assert.equal(storyRootListings, 1, 'story-inner targeting returns null before walking; exactly one fallback lists the root')
+    } finally {
+      fs.promises.readdir = originalReaddir
+    }
+    fs.rmSync(path.join(dir, 'Fach', 'Replace.famd'), { recursive: true })
+    put('Fach/Replace.famd', 'now a file'); handler('rename', 'Fach/Replace.famd')
+    await waitFor(() => hints().includes('Fach/Replace.famd'), 'directory to file replacement')
+    put('Fach/Nudged.famd'); targeted.nudge()
+    await waitFor(() => hints().includes('Fach/Nudged.famd'), 'structural nudge')
+    assert.equal(fullScans, 5, 'type replacement and structural nudge used full scans')
+  } finally {
+    periodic?.stop(); targeted?.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+  console.log('import candidate and arrival watcher checks passed')
+}
+
+main().then(targetedScan).then(importArrivalWatcher).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).catch((error) => { console.error(error); process.exit(1) })

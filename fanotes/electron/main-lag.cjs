@@ -43,7 +43,9 @@ const PAUSED_MIN_MS = 300_000
 
 /**
  * options: { histogram() -> { max (ns), percentile(p) -> ns, reset(), disable() }, mono() ms, wall() ms,
- *            visible() -> bool, onLag({ ms, op }), onPaused(), onRetract(events) }
+ *            visible() -> bool, onLag({ ms, op }), onPaused(), onRetract(events), gapMs? }
+ * gapMs: the histogram does not measure the first step after it was started or reset. With this (at least one step) a
+ * single timer does, so a freeze right after another one is seen too. An idle app is not woken by it again.
  */
 const createLagMonitor = (options) => {
   const mono = options.mono ?? (() => Number(process.hrtime.bigint() / 1_000_000n))
@@ -58,6 +60,17 @@ const createLagMonitor = (options) => {
   let recent = []
   let ops = []
   let p95Ms = 0
+  let gapTimer = null
+  let gapWorst = 0
+
+  const watchGap = () => {
+    clearTimeout(gapTimer)
+    gapWorst = 0
+    if (!options.gapMs) return
+    const from = mono()
+    gapTimer = setTimeout(() => { gapWorst = mono() - from }, options.gapMs)
+    gapTimer.unref?.()
+  }
 
   /** The operation that began last before the quiet gap the freeze left between two marks; later ones only queued behind it. */
   const opBefore = (ms, now) => {
@@ -68,13 +81,13 @@ const createLagMonitor = (options) => {
     }
     return 'none'
   }
-  const drop = () => { try { histogram?.reset() } catch { /* measuring must never break the app */ } }
+  const drop = () => { try { histogram?.reset() } catch { /* measuring must never break the app */ } watchGap() }
   const look = () => {
     if (!histogram) return
     const now = mono()
     const wallNow = wall()
     const seen = visible()
-    const worst = Math.round((Number(histogram.max) || 0) / 1e6)
+    const worst = Math.max(Math.round((Number(histogram.max) || 0) / 1e6), Math.round(gapWorst))
     // Keep the percentile of the ordinary delay before an event resets the histogram.
     if (histogram.count) p95Ms = Math.max(p95Ms, Math.round(Number(histogram.percentile(95)) / 1e6))
     const jumped = Math.abs((wallNow - lastWall) - (now - lastMono)) > CLOCK_JUMP_MS
@@ -99,8 +112,11 @@ const createLagMonitor = (options) => {
       try { histogram = options.histogram() } catch { histogram = null; return }
       lastMono = mono()
       lastWall = wall()
+      watchGap()
     },
     stop() {
+      clearTimeout(gapTimer)
+      gapWorst = 0
       try { histogram?.disable() } catch { /* already off */ }
       histogram = null
       recent = []
@@ -131,4 +147,4 @@ const createLagMonitor = (options) => {
   }
 }
 
-module.exports = { LAG_OPS, LAG_MIN_MS, createLagMonitor, lagOpOf }
+module.exports = { LAG_OPS, LAG_MIN_MS, RESUME_GRACE_MS, createLagMonitor, lagOpOf }
