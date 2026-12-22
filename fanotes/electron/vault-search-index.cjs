@@ -56,8 +56,9 @@ const { inkAnchorForQuery, noteSearchExcerpt, readableTranscript, createExcerpt 
 // other in the background (`old` marks the ones still to do).
 const FORMAT = 'fanotes-vault-search-index-v2'
 const OLD_FORMAT = 'fanotes-vault-search-index-v1'
-/** Pause between two notes of that background pass. */
+/** Pause between two notes of that background pass, and after how many notes it is saved: an app closed early goes on from there. */
 const UPGRADE_PAUSE_MS = 5
+const UPGRADE_SAVE_EVERY = 1000
 const MAX_SEARCH_RESULTS = 250
 const SLICE_MS = 6
 const READ_CONCURRENCY = 8
@@ -357,22 +358,27 @@ const createVaultSearchIndex = (deps) => {
 
   /** The notes of an index from before the text boxes are read again, one at a time; searches go on meanwhile. */
   const upgrade = async () => {
-    const waiting = order.filter((record) => record.old)
-    for (const record of waiting) {
+    let done = 0
+    for (const record of order.filter((item) => item.old)) {
       if (disposed) return
       // Changed or deleted meanwhile: a refresh has read it already.
       if (records.get(record.key) !== record) continue
       let read = null
-      try { read = await deps.readNote(record.file) } catch { /* it keeps what it had */ }
+      try { read = await deps.readNote(record.file) } catch { /* handled below */ }
       indexReads += 1
-      const next = read ? noteRecord(record.file, record.fingerprint, read) : null
-      const changed = Boolean(next) && !next.buffer.equals(record.buffer)
-      delete record.old
-      if (next) Object.assign(record, next)
-      if (changed) emit({ added: [], changed: [record.key], removed: [] })
+      // Not readable now: it keeps what it had, and the next start tries again.
+      if (read) {
+        const next = noteRecord(record.file, record.fingerprint, read)
+        const changed = !next.buffer.equals(record.buffer)
+        delete record.old
+        Object.assign(record, next)
+        done += 1
+        if (changed) emit({ added: [], changed: [record.key], removed: [] })
+        if (done % UPGRADE_SAVE_EVERY === 0) { changedSinceSave = true; scheduleSave() }
+      }
       await new Promise((resolve) => { setTimeout(resolve, UPGRADE_PAUSE_MS) })
     }
-    if (!waiting.length) return
+    if (!done || disposed) return
     changedSinceSave = true
     scheduleSave()
   }

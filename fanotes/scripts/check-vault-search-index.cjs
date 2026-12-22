@@ -151,6 +151,23 @@ const run = async () => {
   assert.equal((await again.search('beschleunigung')).length, 1)
   assert.equal(again.stats().indexReads, 0, 'the pass runs once')
   again.dispose()
+
+  // A note that cannot be read during that pass keeps what the old index had, and the next start tries it again.
+  fs.writeFileSync(oldPath, require('node:zlib').gzipSync(`${[JSON.stringify({ ...JSON.parse(lines[0]), format: 'fanotes-vault-search-index-v1' }), ...lines.slice(1)].join('\n')}\n`))
+  const notes = lines.slice(1).map((line) => JSON.parse(line)).filter((record) => record.kind === 'note').length
+  const shut = createVaultSearchIndex({ ...oldDeps, readNote: async (file) => (file.relativePath === 'c/Notiz 7.md' ? null : oldDeps.readNote(file)) })
+  await shut.whenReady()
+  for (let tries = 0; tries < 400 && shut.stats().indexReads < notes; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.ok((await shut.search('notiz 7')).some((hit) => hit.relativePath === 'c/Notiz 7.md'), 'an unreadable note is still found')
+  await shut.flush()
+  shut.dispose()
+  const retried = createVaultSearchIndex(oldDeps)
+  await retried.whenReady()
+  for (let tries = 0; tries < 200 && !(await retried.search('beschleunigung')).length; tries += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal((await retried.search('beschleunigung')).length, 1, 'read at the next start')
+  assert.equal(retried.stats().indexReads, 1, 'only that one')
+  retried.dispose()
   fs.rmSync(oldPath, { force: true })
 
   // A newer query with the same key replaces the older one.
