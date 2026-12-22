@@ -127,7 +127,7 @@ const judgeFolder = (known: ShareSource | undefined, answer: ShareSourceAnswer, 
   const settled = now - lost.at >= FOLDER_SETTLES_MS
   const source = { file: true as const, held: known?.held, lost }
   // The page would be compared with what the app read before the replacement.
-  if (!most && answer.stale) return { go: 'stop', why: 'unreadable', source: known }
+  if (!most && answer.stale) return { go: 'stop', why: 'other', source: known }
   if (!most) return { go: 'ask', readPath, source: fresh, tidied: { source, settled, own: answer.own ?? [] } }
   return { go: settled ? 'send' : 'wait', readPath, source: now - lost.at >= FOLDER_FORGETS_MS ? fresh : source }
 }

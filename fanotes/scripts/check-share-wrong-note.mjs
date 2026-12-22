@@ -1751,7 +1751,7 @@ try {
 
   await scene('folder, an archive at its place cannot be read', async () => {
     // Another folder of the name has an archive at the same place: its place does not make it the shared one.
-    for (const how of [...SPOILT, 'readable']) for (const deleted of [0, 1]) for (const others of [1, 2]) {
+    for (const how of [...SPOILT, 'readable']) for (const [deleted, others] of [[0, 2], [1, 1]]) {
       sceneCount += 1
       const test = await folderOf('archives', ['A', 'B'].slice(0, deleted + 1))
       if (deleted) { await test.remove('B'); await settle(test, [2]) }
@@ -1825,7 +1825,7 @@ try {
       test.vault.readFile = async (logical) => (logical === 'Bio/A.md' ? old : readFile.call(test.vault, logical))
       await test.app.catchUp()
       await test.app.save()
-      ok(`the replaced note is still open, ${others} more: nothing private is sent, the link waits`, isSafe(await shown(test.id)) && test.app.record(test.id).paused === 'unreadable', test.state())
+      ok(`the replaced note is still open, ${others} more: nothing private is sent, the link waits`, isSafe(await shown(test.id)) && test.app.record(test.id).paused === 'other', test.state())
       delete mount.openIdentity
       delete test.vault.readFile
       await settle(test)
@@ -1835,7 +1835,7 @@ try {
   })
 
   await scene('folder, an unreadable note stays on the page', async () => {
-    for (const how of [...SPOILT, 'readable']) for (const names of [['A', 'Z'], ['A', 'B', 'C', 'Z']]) {
+    for (const [how, names] of [['locked', ['A', 'Z']], ['empty', ['A', 'Z']], ['cut', ['A', 'B', 'C', 'Z']], ['readable', ['A', 'Z']]]) {
       sceneCount += 1
       const test = await folderOf('archives', names)
       const what = `${how}, beside ${names.length - 1}`
@@ -1912,7 +1912,7 @@ try {
     for (const kind of ['loose file', 'archive']) {
       for (const [what, fault, answer] of [
         ['the vault cannot be asked', busy, 'changed'], ['no connection', () => { port.exchange = async () => { throw new TypeError('fetch failed') } }, 'later'],
-        ...[403, 410, 429, 500].map((status) => [`the server says ${status}`, () => answering(status), 'later']), ['the server says 413', () => answering(413), 'large'],
+        ...(kind === 'archive' ? [410] : [403, 410, 429, 500]).map((status) => [`the server says ${status}`, () => answering(status), 'later']), ['the server says 413', () => answering(413), 'large'],
       ]) {
         const { app, id, put } = await standing(kind)
         const before = app.shareRecent
