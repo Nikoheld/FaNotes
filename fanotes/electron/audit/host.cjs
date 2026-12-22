@@ -167,6 +167,9 @@ function createAuditHost(options) {
     }
   })
 
+  /** The journal cuts a text after it is cleaned: a cut before that can go through a secret. Nothing of the app is this long. */
+  const whole = (value) => (value.length > 20_000 ? '…' : value)
+
   const cleanFrames = (frames) => (Array.isArray(frames) ? frames : []).slice(0, 8).flatMap((frame) => (
     typeof frame?.file === 'string' && FRAME_FILE.test(frame.file) && Number.isInteger(frame.line) && frame.line >= 0 ? [`${frame.file}:${frame.line}:${Number.isInteger(frame.col) ? frame.col : 0}`] : []
   ))
@@ -183,7 +186,7 @@ function createAuditHost(options) {
       journal.record(event.shown ? 'warn' : 'error', 'window', event.shown ? 'error-shown' : 'exception', {
         ...(ERROR_CODE.test(event.code ?? '') ? { code: event.code } : {}),
         ...(event.shown ? {} : { engine: event.msg }),
-        d: { type: event.class, hash: event.hash, ...(event.shown && typeof event.msg === 'string' ? { msg: event.msg.slice(0, 400) } : {}), at: cleanFrames(event.frames) },
+        d: { type: event.class, hash: event.hash, ...(event.shown && typeof event.msg === 'string' ? { msg: whole(event.msg) } : {}), at: cleanFrames(event.frames) },
       })
     } else if (event.k === 'figures') {
       if (WINDOW_FIGURES.has(event.name)) journal.merge(event.name, { buckets: event.buckets, sum: event.sum, max: event.max })
@@ -191,7 +194,7 @@ function createAuditHost(options) {
       if (Number.isFinite(event.ms) && event.ms >= 0 && STALL_PHASES.has(event.phase)) journal.record('warn', 'window', 'freeze', { ms: event.ms, d: { during: event.phase } })
     } else if (event.k === 'sync') {
       const level = ['info', 'warn', 'error'].includes(event.level) ? event.level : 'info'
-      const details = typeof event.msg === 'string' ? { msg: event.msg.slice(0, 400) } : {}
+      const details = typeof event.msg === 'string' ? { msg: whole(event.msg) } : {}
       let note
       let left = PLACEHOLDERS
       for (const [key, value] of Object.entries(event.values ?? {})) {
@@ -200,7 +203,7 @@ function createAuditHost(options) {
         else if (/^p\d$/u.test(key) && typeof value === 'string' && value) {
           details[key] = NOTE_FILE.test(value) || value.includes('/') ? journal.pseudonyms.note(value) : journal.pseudonyms.text(value)
           if (!note && NOTE_FILE.test(value)) note = value
-        } else if (/^c\d$/u.test(key) && typeof value === 'string') details[key] = value.slice(0, 300)
+        } else if (/^c\d$/u.test(key) && typeof value === 'string') details[key] = whole(value)
       }
       if (ERROR_CODE.test(event.code ?? '')) details.code = event.code
       journal.record(level, /Konflikt/u.test(details.msg ?? '') ? 'conflict' : 'sync', 'message', { note, d: details })

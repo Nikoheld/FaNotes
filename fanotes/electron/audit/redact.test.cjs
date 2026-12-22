@@ -72,7 +72,7 @@ test('secrets held in memory are found in every spelling', () => {
   const secret = 'Gänse/füßchen "42" & mehr'
   let held = [secret, '', undefined, 'abc']
   const live = createRedactor({ secrets: () => held, pseudonyms })
-  const spellings = [secret, JSON.stringify(secret), encodeURIComponent(secret), hex(secret), hex(secret).toUpperCase(), secret.normalize('NFD')]
+  const spellings = [secret, JSON.stringify(secret), encodeURIComponent(secret), encodeURIComponent(encodeURIComponent(secret)), hex(secret), hex(secret).toUpperCase(), secret.normalize('NFD')]
   for (const before of ['', 'a', 'ab']) {
     const wrapped = Buffer.from(`${before}${secret}${before}`)
     spellings.push(wrapped.toString('base64'), wrapped.toString('base64url'))
@@ -211,15 +211,20 @@ test('hundreds of shares: every spelling of every key is found, in any case and 
 })
 
 test('200 shares cost no pause: the first text, a later one, and the one after a new share', () => {
-  let held = shareSecrets(200)
-  const live = createRedactor({ secrets: () => held, pseudonyms })
-  createRedactor({ secrets: () => shareSecrets(20), pseudonyms }).text('warm up')
-  // CPU time, so that a busy machine does not fail this.
+  // CPU time, so that a busy machine does not fail this. Windows counts it in steps of 16 ms and adds the threads of the engine:
+  // the best of five rounds counts. What is really slow is slow in each of them.
   const cpu = (run) => { const from = process.cpuUsage(); run(); const used = process.cpuUsage(from); return (used.user + used.system) / 1000 }
-  const first = cpu(() => live.text('write-file'))
-  const later = cpu(() => { for (let index = 0; index < 200; index += 1) live.text('„{p1}“ wurde nicht hochgeladen: {c1}') }) / 200
-  held = [...held, 'ein ganz neuer Schlüssel']
-  const changed = cpu(() => live.text('write-file'))
-  assert.ok(!live.text('ein ganz neuer Schlüssel').includes('neuer'))
+  createRedactor({ secrets: () => shareSecrets(20), pseudonyms }).text('warm up')
+  const rounds = Array.from({ length: 5 }, () => {
+    let held = shareSecrets(200)
+    const live = createRedactor({ secrets: () => held, pseudonyms })
+    const first = cpu(() => live.text('write-file'))
+    const later = cpu(() => { for (let index = 0; index < 200; index += 1) live.text('„{p1}“ wurde nicht hochgeladen: {c1}') }) / 200
+    held = [...held, 'ein ganz neuer Schlüssel']
+    const changed = cpu(() => live.text('write-file'))
+    assert.ok(!live.text('ein ganz neuer Schlüssel').includes('neuer'))
+    return { first, later, changed }
+  })
+  const [first, later, changed] = ['first', 'later', 'changed'].map((key) => Math.min(...rounds.map((round) => round[key])))
   assert.ok(first < 60 && later < 1 && changed < 20, `first ${first} ms, later ${later} ms, after a new share ${changed} ms`)
 })
