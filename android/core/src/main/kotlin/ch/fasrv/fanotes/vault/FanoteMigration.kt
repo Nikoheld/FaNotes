@@ -1351,8 +1351,10 @@ class FanoteMigration(
                     // archive is kept in the backup, it is never just deleted. (Kept once too often does no harm.)
                     otherPicture = otherPicture || item.legacy.any { (file, hash) -> file !in item.moved && look(file) { sha(file) } != hash }
                     if (now == RevertState.EDITED || otherPicture) park(item.target, parked)
-                    if (hashOf(item.target) != seen) throw IllegalStateException("${item.target} was changed meanwhile")
+                    // The sync learns first (a mark on a file that stays does nothing), which takes time: the hash is the last
+                    // call before the delete.
                     hooks.archiveRemoved(item.target)
+                    if (hashOf(item.target) != seen) throw IllegalStateException("${item.target} was changed meanwhile")
                     io.delete(item.target)
                     if (now == RevertState.UNCHANGED) restored += 1 else rewritten += 1
                 }
@@ -1380,7 +1382,9 @@ class FanoteMigration(
 
     private fun stateOf(migrationId: String, item: MigrationItem): RevertState {
         // The journal is written every few notes only: after a kill a note may be further than it says.
-        fun begun() = item.moved.any { isGone(it) && !isGone(backupPath(migrationId, it)) }
+        // With the backup of a file there, an archive at the target is this conversion's, also when the old files are (still
+        // or again) beside it: left out, it would stay `.fanote` with what was written in it since, and nobody would say so.
+        fun begun() = item.moved.any { !isGone(backupPath(migrationId, it)) && (isGone(it) || !isGone(item.target)) }
         return when (item.state) {
             MigrationItemState.REVERTED -> RevertState.SKIP
             MigrationItemState.PLANNED, MigrationItemState.FAILED -> if (begun()) archiveState(migrationId, item) else RevertState.SKIP

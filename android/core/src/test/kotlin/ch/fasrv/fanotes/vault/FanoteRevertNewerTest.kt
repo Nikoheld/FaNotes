@@ -119,4 +119,37 @@ class FanoteRevertNewerTest {
         assertEquals(2, parked.size)
         assertContentEquals(byteArrayOf(1, 2, 3), openVaultFanote(io, parked[0])!!.use { it.read("pictures/${FanoteTestVault.WORKSHEET_ID}.png") })
     }
+
+    /** The sync is told before an archive goes, and that takes a moment: an edit made then is kept. */
+    @Test
+    fun anArchiveEditedWhileTheSyncIsToldIsKept() {
+        val root = Files.createTempDirectory("fanote-newer")
+        put(root, "Z.md", "# z\n".encodeToByteArray())
+        val io = DirectoryVault(root)
+        assertTrue(migration(io).run().finished)
+        val edited = newMarkdownFanote("Z", "# z edited\n".encodeToByteArray(), FanoteTestVault.generator, "2026-01-01T00:00:00.000Z")
+        val hooks = object : MigrationSyncHooks {
+            override fun archiveRemoved(archive: String) = put(root, archive, edited)
+        }
+        val report = FanoteMigration(io, Files.createTempDirectory("revert-work").toFile(), FanoteTestVault.generator, hooks = hooks, busyWaitMs = 0).revert()
+        assertEquals(listOf("Z.md"), report.failed.map { it.first })
+        assertContentEquals(edited, io.read("Z.fanote"))
+    }
+
+    /** The app was killed when the archive was written and the list did not say so yet; then the archive was edited. */
+    @Test
+    fun anArchiveTheListDoesNotKnowOfComesBackToo() {
+        val root = Files.createTempDirectory("fanote-newer")
+        put(root, "X.md", "# x\n".encodeToByteArray())
+        val io = DirectoryVault(root)
+        val killed = migration(io)
+        killed.checkpoint = { if (it.state == MigrationItemState.WRITTEN) throw MigrationKilled() }
+        assertTrue(runCatching { killed.run() }.exceptionOrNull() is MigrationKilled)
+        assertTrue(io.exists("X.md") && io.exists("X.fanote"))
+        put(root, "X.fanote", newMarkdownFanote("X", "# x edited\n".encodeToByteArray(), FanoteTestVault.generator, "2026-01-01T00:00:00.000Z"))
+        assertEquals(emptyList(), migration(io).revert().failed)
+        val notes = io.walkFiles().map { it.path }.filter { !it.startsWith(".") }
+        assertTrue(notes.none(::isFanotePath), "$notes")
+        assertEquals(setOf("# x\n", "# x edited\n"), notes.map { io.read(it)!!.decodeToString() }.toSet())
+    }
 }
