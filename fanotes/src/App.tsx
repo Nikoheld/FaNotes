@@ -350,7 +350,7 @@ import type { PdfNotePicture } from './lib/noteExport/pdfNote'
 import { PdfPictureMenu } from './components/PdfPictureMenu'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
-import { flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
+import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
 import { diagnosticLog } from './lib/bugReport'
 import { configureDiagnostics, recordFeature, recordShownError, setDiagnosticsVault } from './lib/diagnosticsClient'
 import { startStallMonitor, trackActivity } from './lib/stallMonitor'
@@ -7817,10 +7817,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const look = () => {
       const box = document.querySelector(`[data-note-text-field="${CSS.escape(boxReveal.id)}"]`)?.closest<HTMLElement>('.note-text-field')
       const shown = box && getComputedStyle(box).opacity !== '0'
-      // A note that just opened still scrolls to its own place, and its lines are still measured: the box is kept in view until that is over.
+      // The lines of a note that just opened are still measured, which moves the box: it is kept in view until that is over.
       if (shown) {
         const { top, bottom } = box.getBoundingClientRect()
-        if (!settled || top > window.innerHeight - 40 || bottom < 100) box.scrollIntoView({ block: 'center', inline: 'nearest' })
+        if (!settled || top > window.innerHeight - 40 || bottom < 100) {
+          box.scrollIntoView({ block: 'center', inline: 'nearest' })
+          // The user asked for this spot: the sheet stops holding the place it opened at.
+          announcePaperCameraMoved(box.closest('.paper-view, .unified-note-view'))
+        }
         settled ||= Date.now() + 1500
       }
       // Not there in time (deleted meanwhile): given up, so a later visit of the note does not jump.

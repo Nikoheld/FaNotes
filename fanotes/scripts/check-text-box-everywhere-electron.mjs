@@ -139,6 +139,8 @@ try {
     await sleep(3000)
     const frames = await recorded()
     check('a hit further up in a note that was not open yet is on screen, and stays there', frames.length > 20 && frames.slice(-20).every(([seen]) => seen), course(frames))
+    const losses = frames.filter(([seen], index) => !seen && frames[index - 1]?.[0]).length
+    check('the sheet does not jump back and forth on the way', losses <= 1, `${losses} times off the screen again: ${course(frames)}`)
     await shot('hit-first-open.png')
     // Whoever scrolls away is not pulled back.
     await page.mouse.move(800, 500)
