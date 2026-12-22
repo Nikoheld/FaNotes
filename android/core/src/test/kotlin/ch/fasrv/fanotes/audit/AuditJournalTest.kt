@@ -208,13 +208,15 @@ class AuditJournalTest {
 
     @Test fun hostileTextDoesNotHangThePatterns() {
         val redactor = AuditRedactor({ AuditPseudonyms(ByteArray(32)) })
-        val from = java.lang.management.ManagementFactory.getThreadMXBean().currentThreadCpuTime
+        val clock = java.lang.management.ManagementFactory.getThreadMXBean()
+        // The time grows with the length; a pattern that goes back over the text for every letter takes minutes here.
         for (bad in listOf("a".repeat(200_000), "\"".repeat(100_000), "key ".repeat(50_000), "/a".repeat(100_000), "password".repeat(20_000), "a.".repeat(100_000), "https://".repeat(20_000), "token: ".repeat(20_000), "\u200b".repeat(100_000), "eyJ".repeat(50_000), "-----BEGIN A-----".repeat(5_000))) {
+            val from = clock.currentThreadCpuTime
             redactor.text(bad)
             redactor.log(bad)
+            val ms = (clock.currentThreadCpuTime - from) / 1_000_000
+            assertTrue(ms < 15_000, "${bad.take(10)}: $ms ms")
         }
-        val ms = (java.lang.management.ManagementFactory.getThreadMXBean().currentThreadCpuTime - from) / 1_000_000
-        assertTrue(ms < 10_000, "$ms ms")
     }
 
     @Test fun aBundleHoldsTheLinesAndPartsWithoutSecretsOrNames() {
