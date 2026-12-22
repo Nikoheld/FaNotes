@@ -90,17 +90,21 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
     for (let waited = 0; waited < ms; waited += 200) { if (app.child.exitCode !== null || app.child.signalCode !== null) return true; await sleep(200) }
     return false
   }
-  /** The quit of the app menu (its `quit` role calls the same), run in the main process. */
-  app.quitFromMenu = async () => {
+  /** Runs `call` on Electron's module in the main process. */
+  const inMain = async (call) => {
     const [target] = await (await fetch(`http://127.0.0.1:${app.inspectPort}/json/list`)).json()
     const socket = new WebSocket(target.webSocketDebuggerUrl)
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
     const answered = new Promise((resolve) => { socket.onmessage = (event) => resolve(JSON.parse(event.data)); socket.onclose = () => resolve(null) })
-    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: "process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').app.quit()", includeCommandLineAPI: true } }))
+    socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: `process.getBuiltinModule('module').createRequire(process.cwd() + '/')('electron').${call}`, includeCommandLineAPI: true } }))
     const answer = await answered
     socket.close()
-    if (answer?.result?.exceptionDetails) throw new Error(`quit: ${answer.result.exceptionDetails.exception?.description ?? 'failed'}`)
+    if (answer?.result?.exceptionDetails) throw new Error(`${call}: ${answer.result.exceptionDetails.exception?.description ?? 'failed'}`)
   }
+  /** The quit of the app menu (its `quit` role calls the same). */
+  app.quitFromMenu = () => inMain('app.quit()')
+  /** The X of the window: Electron raises the same `close` for it. */
+  app.closeWindow = () => inMain('BrowserWindow.getAllWindows().find((win) => win.isVisible()).close()')
   app.quit = async () => {
     try { await app.browser?.close() } catch { /* already gone */ }
     try { process.kill(-app.child.pid, 'SIGTERM') } catch { /* already gone */ }

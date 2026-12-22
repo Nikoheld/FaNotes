@@ -96,6 +96,36 @@ const pastePicture = () => page.evaluate(() => {
   data.items.add(window.__picture)
   document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
 })
+/**
+ * Room for a pasted picture around box `key`, found by trying every 4 px of the writing column: how far the nearest free place is
+ * (any, and one that is fully on screen), in px between the edges. Independent of how the app looks for it.
+ */
+const roomBeside = (key, size) => page.evaluate(({ key, size }) => {
+  const plain = (r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+  const paper = document.querySelector('.unified-paper')
+  const probe = paper.appendChild(document.createElement('div'))
+  probe.style.cssText = 'position:absolute;left:0;top:0;width:var(--paper-width,900px);height:0'
+  const column = plain(probe.getBoundingClientRect())
+  probe.remove()
+  const own = document.querySelector(`[data-note-text-field="tf-${key}"]`).closest('.note-text-field')
+  const box = plain(own.getBoundingClientRect())
+  const taken = [...document.querySelectorAll('.note-text-field, .worksheet-page')].map((node) => plain(node.getBoundingClientRect()))
+  for (const line of document.querySelectorAll('.markdown-editor:not(.is-embedded) .cm-line')) if (line.textContent.trim()) {
+    const range = document.createRange(); range.selectNodeContents(line); taken.push(plain(range.getBoundingClientRect()))
+  }
+  const view = plain(document.querySelector('.paper-view').getBoundingClientRect())
+  let any = Infinity
+  let onScreen = Infinity
+  for (let top = Math.ceil(column.top) + 20; top < box.bottom + 1200; top += 4) for (let left = Math.ceil(column.left); left + size.width <= column.right; left += 4) {
+    const spot = { left, top, right: left + size.width, bottom: top + size.height }
+    // The app leaves 14 px between a picture and what is around it.
+    if (taken.some((other) => spot.left < other.right + 14 && spot.right > other.left - 14 && spot.top < other.bottom + 14 && spot.bottom > other.top - 14)) continue
+    const far = Math.max(spot.left - box.right, box.left - spot.right, spot.top - box.bottom, box.top - spot.bottom)
+    any = Math.min(any, far)
+    if (spot.top >= view.top && spot.bottom <= view.bottom && spot.left >= view.left && spot.right <= view.right) onScreen = Math.min(onScreen, far)
+  }
+  return { any, onScreen, column, box, view, taken }
+}, { key, size })
 const toolbarReachable = () => page.evaluate(() => {
   const bar = document.querySelector('.note-text-field-editor .cm-table-toolbar')
   const buttons = [...document.querySelectorAll('.note-text-field-editor .cm-table-tool')]
@@ -193,18 +223,26 @@ try {
     await until('the picture is on the sheet', async () => (await pictureCount()) === 1, 15_000)
     await sleep(500)
     check('a picture pasted in a cell goes on the sheet, the table stays', stored('cells') === cellText, stored('cells'))
+    const gap = (one, box) => Math.max(one.left - box.right, box.left - one.right, one.top - box.bottom, box.top - one.bottom, 0)
+    const ofBox = async (key) => (await rects(`.note-text-field:has([data-note-text-field="tf-${key}"])`))[0]
+    const besideCells = gap((await rects('.worksheet-page'))[0], await ofBox('cells'))
+    check('there is room beside this box, and the picture is there', besideCells < 80, `${besideCells} px`)
     await leave()
     await clickText('picture', 'Bildtext')
     await makePicture('#2980b9')
+    const room = await roomBeside('picture', { width: 240, height: 160 })
     await pastePicture()
     await until('the second picture is on the sheet', async () => (await pictureCount()) === 2, 15_000)
     await sleep(800)
     const [pictures, all, sheet] = [await rects('.worksheet-page'), await rects('.note-text-field'), (await rects('.unified-paper'))[0]]
     check('no picture covers a box or another picture', !pictures.some((one, i) => all.some((box) => overlap(one, box)) || pictures.some((two, j) => j > i && overlap(one, two))), JSON.stringify({ pictures, all }))
     check('the pictures are on the sheet', pictures.every((one) => one.left >= sheet.left - 1 && one.right <= sheet.right + 1 && one.top >= sheet.top - 1), JSON.stringify({ pictures, sheet }))
-    const box = (await rects('.note-text-field:has([data-note-text-field="tf-picture"])'))[0]
-    const near = Math.min(...pictures.map((one) => Math.max(one.left - box.right, box.left - one.right, one.top - box.bottom, box.top - one.bottom, 0)))
-    check('the picture is next to the box it was pasted into', near < 80, `${near} px`)
+    // The first picture and the other boxes stand around this one: the nearest place that is free, on screen if there is one.
+    const nearest = Number.isFinite(room.onScreen) ? room.onScreen : room.any
+    // A picture that was just pasted is the selected one.
+    const far = gap((await rects('.worksheet-page.is-selected'))[0], await ofBox('picture'))
+    if (process.env.FANOTES_TEST_ROOM) console.log(JSON.stringify({ room, pictures, all }))
+    check('the picture goes to the free place nearest to its box', far <= nearest + 20, `${far} px, nearest free place ${nearest} px`)
     check('the text of the box is untouched', stored('picture') === 'Bildtext Anfang', stored('picture'))
     await shot('picture-beside-box.png')
     await leave()
@@ -288,7 +326,9 @@ try {
     await clickCell('table', 3)
     await page.keyboard.type('ENDE')
     check('the page raised no error', app.pageErrors.length === 0, app.pageErrors.join('\n'))
-    await page.evaluate(() => { window.setTimeout(() => window.close(), 0) })
+    const early = !stored('table').includes('ENDE')
+    await app.closeWindow()
+    console.log(`     the last keys were ${early ? 'not on the disk yet' : 'already saved'} when the window was closed`)
     await until('closing the window saves the cell', () => stored('table').includes('ENDE')).catch((error) => { throw new Error(`${error.message}, stored: ${JSON.stringify(stored('table'))}`) })
     check('closing the window right after the last key keeps it', true)
     check('the app ended', await app.ended())

@@ -62,6 +62,16 @@ const wheelTo = async (key, wanted = 260) => {
     await sleep(350)
   }
 }
+/** Sideways, with the wheel too: a zoomed sheet is wider than the window, and its left part then lies behind the note list. */
+const wheelAside = async (key) => {
+  const left = async () => (await rect(key)).x - (await page.locator('.paper-view').boundingBox()).x
+  for (let attempt = 0; attempt < 8 && await left() < 8; attempt += 1) {
+    await page.mouse.move(1100, 600)
+    await page.mouse.wheel(await left() - 40, 0)
+    await sleep(350)
+  }
+  return left()
+}
 const hasKeyboard = () => page.evaluate(() => Boolean(document.activeElement?.closest('.note-text-field')))
 const leave = async () => { for (let press = 0; press < 3 && await hasKeyboard(); press += 1) { await page.keyboard.press('Escape'); await sleep(200) } await sleep(700) }
 const grip = async (key) => { const r = await field(key).locator('.note-text-field-move').boundingBox(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } }
@@ -191,6 +201,8 @@ if (await page.evaluate(() => Boolean(document.querySelector('.note-text-field-r
       await app.openNote(note, 1)
       await before()
       await wheelTo(key, y)
+      const left = await wheelAside(key)
+      check(`${label}: the whole width of the box can be scrolled into view`, left >= 0, `${left} px from the left edge of the sheet's window`)
       const r = await rect(key)
       await page.mouse.click(r.x + 24, Math.max(r.y + 14, 420 > r.y && 420 < r.y + r.height ? 420 : r.y + 14))
       await until('the box has the keyboard', hasKeyboard)

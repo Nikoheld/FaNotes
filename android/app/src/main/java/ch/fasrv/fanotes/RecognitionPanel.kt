@@ -65,15 +65,23 @@ fun RecognitionOverlays(model: FaNotesViewModel, modifier: Modifier = Modifier) 
     val solver by controller.solver.collectAsStateWithLifecycle()
     val checker by controller.checker.collectAsStateWithLifecycle()
     if (conversion == null && solver == null && checker == null) return
-    RecognitionCard(modifier) {
+    RecognitionCard(
+        modifier,
+        actions = {
+            conversion?.let { ConversionActions(controller, it) }
+                ?: solver?.let { SolverActions(controller, it) }
+                ?: checker?.let { CheckActions(controller, it) }
+        },
+    ) {
         conversion?.let { ConversionContent(controller, it) }
             ?: solver?.let { SolverContent(controller, it) }
             ?: checker?.let { CheckContent(controller, it) }
     }
 }
 
+/** The content scrolls; [actions] stay below it, so a long text never pushes "Einfügen" out of the card. */
 @Composable
-private fun RecognitionCard(modifier: Modifier, content: @Composable () -> Unit) {
+internal fun RecognitionCard(modifier: Modifier, actions: @Composable () -> Unit, content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(14).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     Surface(
@@ -88,10 +96,13 @@ private fun RecognitionCard(modifier: Modifier, content: @Composable () -> Unit)
         color = LocalStatusInk.current.panelStrong,
         shadowElevation = 10.dp,
     ) {
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) { content() }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) { content() }
+            actions()
+        }
     }
 }
 
@@ -177,6 +188,10 @@ private fun ConversionContent(controller: RecognitionController, ui: ConversionU
             )
         }
     }
+}
+
+@Composable
+private fun ConversionActions(controller: RecognitionController, ui: ConversionUi) {
     Actions {
         TextButton(onClick = controller::closeConversion) { Text(t("Schliessen")) }
         if (ui.scope == "selection" && !ui.running && ui.error == null) {
@@ -234,6 +249,10 @@ private fun SolverContent(controller: RecognitionController, ui: SolverUi) {
             }
         }
     }
+}
+
+@Composable
+private fun SolverActions(controller: RecognitionController, ui: SolverUi) {
     Actions {
         TextButton(onClick = controller::closeSolver) { Text(t("Schliessen")) }
         if (ui.result != null) {
@@ -276,6 +295,10 @@ private fun CheckContent(controller: RecognitionController, ui: CheckUi) {
         result.suggestion?.takeIf { it.isNotBlank() }?.let { Muted(t(it)) }
     }
     if (ui.running && ui.lines.isNotEmpty()) Busy("Wird geprüft …")
+}
+
+@Composable
+private fun CheckActions(controller: RecognitionController, ui: CheckUi) {
     Actions {
         TextButton(onClick = controller::closeCheck) { Text(t("Schliessen")) }
         if (ui.lines.isNotEmpty()) Button(onClick = controller::recheck, enabled = !ui.running) { Text(t("Erneut prüfen")) }

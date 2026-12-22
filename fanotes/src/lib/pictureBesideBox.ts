@@ -31,12 +31,12 @@ export function pictureBesideBox(
   // Beside the part of the box that is on screen.
   const beside = view ? Math.min(Math.max(box.top, view.top + gap), Math.max(box.top, box.bottom - gap)) : box.top
   const sides = [box.top, beside].flatMap((top) => [at(box.right + gap, top), at(box.left - gap - width, top)])
-  // Else the nearest free spot around it: every edge of what is in the way is a place to start from.
+  // Else the nearest free spot around it: every edge of what is in the way, and of the sheet, is a place to start from.
   const reach = 600
   const distance = (rect: PlainRect) => Math.max(rect.left - box.right, box.left - rect.right, rect.top - box.bottom, box.top - rect.bottom)
   const edges = [box, ...others.filter((other) => distance(other) <= reach)]
-  const lefts = [box.left, ...edges.flatMap((rect) => [rect.right + gap, rect.left - gap - width])]
-  const tops = [box.top, beside, ...edges.flatMap((rect) => [rect.bottom + gap, rect.top - gap - height])]
+  const lefts = [box.left, bounds.left, bounds.right - width, ...edges.flatMap((rect) => [rect.right + gap, rect.left - gap - width])]
+  const tops = [box.top, beside, bounds.top, ...(closed ? [bounds.bottom - height] : []), ...edges.flatMap((rect) => [rect.bottom + gap, rect.top - gap - height])]
   const spots = lefts.flatMap((x) => tops.map((y) => at(x, y)))
     .filter((rect) => inside(rect) && !overlaps(rect, box) && distance(rect) <= reach)
     .sort((a, b) => distance(a) - distance(b))
