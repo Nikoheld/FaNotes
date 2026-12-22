@@ -253,6 +253,46 @@ class TrashRestoreFaultTest {
         assertFalse(files(vault).any { it.startsWith("Math/Doc 2") })
     }
 
+    /** Folder links follow the app's own changes: a trash that was put back is none, a part that changes its name is one. */
+    @Test
+    fun trashAndRestoreTellWhatMovedAmongTheUsersFiles() {
+        val vault = build()
+        val told = ArrayList<Pair<String, String?>>()
+        val changes = object : NoteChanges {
+            override fun moving(from: String, to: String?, move: () -> Unit) {
+                move()
+                told += from to to
+            }
+        }
+        val full = object : VaultIo by vault {
+            override fun write(path: String, bytes: ByteArray) {
+                if (path == ".fanotes/trash/index.json") throw IOException("Test: disk full")
+                vault.write(path, bytes)
+            }
+        }
+        assertFailsWith<IOException> { NoteStore(full, changes = changes).trashEntry("Math/Algebra.md", "t0", NOW) }
+        assertTrue(vault.exists("Math/Algebra.md") && vault.exists("Math/Algebra.famd"))
+        assertEquals(emptyList(), told)
+
+        NoteStore(vault, changes = changes).trashEntry("Math/Algebra.md", "t1", NOW)
+        assertEquals(listOf<Pair<String, String?>>("Math/Algebra.md" to null), told)
+        told.clear()
+
+        var out = 0
+        val dying = object : VaultIo by vault {
+            override fun move(from: String, to: String) {
+                if (!to.startsWith(".fanotes/") && out++ >= 1) throw IOException("Test: killed")
+                vault.move(from, to)
+            }
+        }
+        assertFailsWith<IOException> { NoteStore(dying, changes = changes).restoreTrash("t1") }
+        val back = listOf("famd", "md").single { vault.exists("Math/Algebra.$it") }
+        val other = if (back == "famd") "md" else "famd"
+        vault.write("Math/Algebra.$other", "fremd\n".encodeToByteArray())
+        assertEquals("Math/Algebra 2.md", NoteStore(vault, changes = changes).restoreTrash("t1"))
+        assertEquals(listOf<Pair<String, String?>>("Math/Algebra.$back" to "Math/Algebra 2.$back"), told)
+    }
+
     @Test
     fun anEntryWithNothingLeftIsDroppedFromTheList() {
         for (kind in listOf(Kind.NOTE, Kind.FOLDER)) {

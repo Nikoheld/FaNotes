@@ -86,7 +86,12 @@ private fun noteSuffix(path: String): String {
 
 private fun carriesInk(path: String) = noteSuffix(path).lowercase().let { it == ".md" || it == ".markdown" || it == FAMD_EXTENSION }
 
-internal class TrashRestore(private val io: VaultIo, private val item: TrashItem, private val proof: TrashProof) {
+internal class TrashRestore(
+    private val io: VaultIo,
+    private val item: TrashItem,
+    private val proof: TrashProof,
+    private val changes: NoteChanges = object : NoteChanges {},
+) {
     private val bundle = trashBundle(item.id)
     private val root0 = if (item.folder) item.path else ""
 
@@ -224,7 +229,9 @@ internal class TrashRestore(private val io: VaultIo, private val item: TrashItem
                 val target = destination(part, root, name)
                 if (path == target || io.exists(target)) continue
                 parentDirs(target)
-                io.move(path, target)
+                // Already back among the user's files, so this is a rename. What comes out of the bundle was forgotten when it
+                // was trashed, and is found like any new note.
+                changes.moving(path, target) { io.move(path, target) }
             }
             for (part in parts) if (part.file in source) moveIn(part.file, destination(part, root, name))
         }

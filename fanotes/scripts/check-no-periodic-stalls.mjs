@@ -20,6 +20,7 @@
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -87,7 +88,7 @@ child.stderr.on('data', (chunk) => { output += chunk })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } fs.rmSync(temporary, { recursive: true, force: true }) }
 const fail = (message) => { console.error(`${message}\nelectron output (tail):\n${output.slice(-1200)}`); cleanup(); process.exit(1) }
-const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), (IDLE_S + USE_S + (FANOTE ? CONVERT_MAX_S : 0)) * 1000 + 4 * 60_000)
+const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), (IDLE_S + USE_S + (FANOTE ? CONVERT_MAX_S : 0)) * 1000 + 8 * 60_000)
 
 let browser = null
 for (let attempt = 0; attempt < 90 && !browser; attempt += 1) {
@@ -127,37 +128,56 @@ const cssRules = () => page.evaluate(() => {
 const domCounters = async () => { const counters = await cdp.send('Memory.getDOMCounters'); return { listeners: counters.jsEventListeners, nodes: counters.nodes } }
 const liveIntervals = () => page.evaluate(() => window.__intervals.set - window.__intervals.cleared)
 const phase = (name) => page.evaluate((value) => { window.__phase = value }, name)
-const tree = (text) => page.locator('[role=treeitem]', { hasText: text }).first()
+/** Vault path without the extension: a note keeps it when it becomes an archive. */
+const stemOf = (relative) => relative.normalize('NFC').replace(/\.(?:md|famd|fanote)$/u, '')
+// The button of one row, by its path. Never the treeitem by its text: a folder's treeitem holds the rows of all its notes,
+// so the first match was the folder, and the click went to whatever note lay in its middle.
+const folderRow = (name) => page.locator(`.file-tree__entry-button[data-path=${JSON.stringify(name)}]`)
+const noteRow = (stem) => page.locator(['md', 'famd', 'fanote'].map((extension) => `.file-tree__entry-button[data-path=${JSON.stringify(`${stem}.${extension}`)}]`).join(', '))
+const activeNote = () => page.evaluate(() => document.querySelector('.file-tree__entry-button[aria-current="page"]')?.dataset.path ?? null).then((active) => active && stemOf(active))
+/** Clicks a note and waits until it is the open one: what is typed or drawn next must not land in another note. */
+const openNote = async (stem, timeout = 4000) => {
+  await noteRow(stem).click({ timeout })
+  const until = Date.now() + 8000
+  while (await activeNote() !== stem) {
+    if (Date.now() > until) throw new Error(`clicked ${stem}, open is ${await activeNote()}`)
+    await sleep(25)
+  }
+}
 const closeTab = () => page.locator('.note-tab-main[aria-current="true"] + .tab-close').first().click({ timeout: 3000 }).catch(() => {})
 for (const folder of ['Ünï Fächer', 'Tagesnotizen', 'Gross', 'PDFs', 'Mathe', 'Inbox', 'Handschrift', 'Geschichte', 'Biologie']) {
-  await tree(folder).click({ timeout: 8000 }).catch(() => {})
+  await folderRow(folder).click({ timeout: 8000 }).catch(() => {})
   await sleep(100)
 }
-const names = await page.evaluate(() => [...document.querySelectorAll('[role=treeitem]')].map((element) => element.textContent.trim()))
-const notes = names.filter((text) => /^(Notiz|Nötiz)/.test(text))
-const inkNotes = names.filter((text) => /^Hand \d/.test(text))
+const stems = (await page.evaluate(() => [...document.querySelectorAll('.file-tree__entry-button[data-path]')].map((element) => element.dataset.path))).map(stemOf)
+const notes = stems.filter((stem) => /^(?:Notiz|Nötiz)/u.test(path.posix.basename(stem)))
+const inkNotes = stems.filter((stem) => /^Hand \d/u.test(path.posix.basename(stem)))
+const HEAVY_NOTE = 'Handschrift/Schwer 3000'
 assert.ok(notes.length > 50 && inkNotes.length > 3, 'synthetic vault did not show up in the file tree')
 await sleep(6000) // startup work (tree scan, index kick-off) is not part of the measurement
 
-/** Notes typed into (the conversion defers a note edited in the last 15 s to a later run). */
 // Notes the use loop wrote to (typed into or drew on). The converter leaves a note alone for a while after a write,
 // so one of these may still be legacy when the conversion pass ends; it is converted at the next pass.
-const editedNotes = new Set()
+// Vault path without the extension -> when it was last written to.
+const editedNotes = new Map()
+/** Steps that did not get their note open (a click that found no row, or another note opened). */
+const failedSteps = []
 const useStep = async (cycle) => {
   try {
     const kind = cycle % 3
     if (kind === 0) {
-      editedNotes.add(notes[(cycle * 7) % notes.length])
-      await tree(notes[(cycle * 7) % notes.length]).click({ timeout: 4000 })
+      const typedInto = notes[(cycle * 7) % notes.length]
+      await openNote(typedInto)
       await sleep(500)
+      editedNotes.set(typedInto, Date.now())
       await page.keyboard.type('hello world the quick brown fox ', { delay: 20 })
       await page.mouse.wheel(0, 600)
       await sleep(400)
     } else {
-      const drawnOn = kind === 1 ? 'Schwer 3000' : inkNotes[cycle % inkNotes.length]
-      editedNotes.add(drawnOn)
-      await tree(drawnOn).click({ timeout: 4000 })
+      const drawnOn = kind === 1 ? HEAVY_NOTE : inkNotes[cycle % inkNotes.length]
+      await openNote(drawnOn)
       await sleep(1500)
+      editedNotes.set(drawnOn, Date.now())
       const box = await page.locator('canvas').first().boundingBox().catch(() => null)
       if (box) {
         await page.mouse.move(box.x + 100, box.y + 100)
@@ -168,7 +188,7 @@ const useStep = async (cycle) => {
       await sleep(600)
     }
     await closeTab()
-  } catch (error) { if (report) console.log(`step ${cycle}: ${String(error.message).split('\n')[0]}`) }
+  } catch (error) { failedSteps.push(`step ${cycle}: ${String(error.message).split('\n')[0]}`) }
 }
 
 // --- .fanote: the conversion at start (FANOTES_STALLS_FANOTE=1) ----------------
@@ -197,34 +217,59 @@ const listVault = () => {
 const legacyFiles = () => listVault().filter((file) => /\.(?:md|famd)$/u.test(file))
 const legacyLeft = () => legacyFiles().length
 const archives = () => listVault().filter((file) => file.endsWith('.fanote')).length
+/**
+ * Why notes nobody touched are still in the old format: what one more pass says about each of them ('converted now' when it
+ * was only waiting for a pass). Asked after the result is taken, so it changes nothing about it.
+ */
+const whyLeft = async (files) => {
+  const vaultId = createHash('sha256').update(path.resolve(vault)).digest('hex').slice(0, 32)
+  const times = files.map((file) => {
+    const info = fs.statSync(path.join(vault, file), { throwIfNoEntry: false })
+    const ago = (ms) => Math.round((Date.now() - ms) / 1000)
+    const text = info ? fs.readFileSync(path.join(vault, file), 'utf8') : ''
+    return { file, modifiedSecondsAgo: info && ago(info.mtimeMs), changedSecondsAgo: info && ago(info.ctimeMs), typedInto: text.includes('hello world') }
+  })
+  const pass = await page.evaluate((options) => window.fanotes.fanoteImport.run(options), { vault: vaultId, exclude: [], limit: 200 }).catch((error) => ({ error: String(error) }))
+  return times.map((entry) => ({ ...entry, reason: pass.left?.find(({ path: left }) => left.normalize('NFC') === entry.file.normalize('NFC'))?.reason
+    ?? (pass.error || pass.waiting ? JSON.stringify(pass.error ?? pass.waiting) : fs.existsSync(path.join(vault, entry.file)) ? 'not named by the pass' : 'converted now') }))
+}
 let conversion = null
 if (FANOTE) {
   const legacyBefore = legacyLeft()
   const convertStarted = Date.now()
-  await tree(notes[1]).click({ timeout: 8000 })
+  await openNote(notes[1], 8000)
   await sleep(1000)
   await phase('convert-idle')
   await sleep(CONVERT_IDLE_S * 1000)
   await phase('convert-use')
   let convertCycle = 0
   let last = { left: legacyLeft(), at: Date.now() }
+  const progress = [] // seconds since the start -> notes left, at every change
   while (Date.now() - convertStarted < CONVERT_MAX_S * 1000) {
     const left = legacyLeft()
-    if (left !== last.left) last = { left, at: Date.now() }
+    if (left !== last.left) {
+      last = { left, at: Date.now() }
+      progress.push(`${Math.round((last.at - convertStarted) / 1000)}s:${left}`)
+    }
     if (left === 0 || (archives() > 0 && Date.now() - last.at > 30_000)) break
     await useStep(convertCycle)
     convertCycle += 1
   }
   // Typed into while it converted: those may still wait for the next run (deferred as busy); nothing else may.
-  const editedWhileConverting = new Set(editedNotes)
-  const untouchedLeft = legacyFiles().filter((file) => !editedWhileConverting.has(path.basename(file).replace(/\.(?:md|famd)$/u, '')))
-  conversion = { legacyBefore, legacyLeft: legacyLeft(), untouchedLeft, archives: archives(), seconds: Math.round((Date.now() - convertStarted) / 1000), useCycles: convertCycle }
+  const stillLegacy = legacyFiles()
+  const untouchedLeft = stillLegacy.filter((file) => !editedNotes.has(stemOf(file)))
+  conversion = { legacyBefore, legacyLeft: stillLegacy.length, untouchedLeft, archives: archives(), seconds: Math.round((Date.now() - convertStarted) / 1000), useCycles: convertCycle }
+  for (const file of stillLegacy) {
+    const edited = editedNotes.get(stemOf(file))
+    console.log(`left: ${file}${edited ? `, the check wrote to it ${Math.round((Date.now() - edited) / 1000)} s ago` : ', not touched by the check'}`)
+  }
+  if (untouchedLeft.length) console.log(`why: ${JSON.stringify(await whyLeft(untouchedLeft))}\nnotes left over time: ${progress.slice(-15).join(' ')}`)
   await phase('converted')
   await sleep(4000)
 }
 
 // --- idle with a note open ---------------------------------------------------
-await tree(notes[3]).click({ timeout: 8000 })
+await openNote(notes[3], 8000)
 await sleep(2500)
 await phase('idle')
 await sleep(IDLE_S * 1000)
@@ -250,7 +295,7 @@ await sample()
 await phase('churn')
 const churnBefore = await heapMb()
 for (let index = 0; index < CHURN_CYCLES; index += 1) {
-  try { await tree(notes[(index * 11) % notes.length]).click({ timeout: 3000 }) } catch { /* the row scrolled away */ }
+  try { await noteRow(notes[(index * 11) % notes.length]).click({ timeout: 3000 }) } catch { /* the row scrolled away */ }
   await sleep(120)
   await page.keyboard.type('ab', { delay: 5 })
   await closeTab()
@@ -279,6 +324,7 @@ const convertUse = stalls.filter((entry) => entry.phase === 'convert-use')
 console.log(JSON.stringify({
   ...(conversion ? { conversion, convertIdleWorstMs: worst(convertIdle), convertIdleLongTasks: convertIdle.length, convertUseWorstMs: worst(convertUse), convertUseLongTasks: convertUse.length } : {}),
   cycles: cycle,
+  failedSteps: failedSteps.length,
   idleSeconds: IDLE_S,
   idleLongTasks: idle.length,
   idleWorstMs: worst(idle),
@@ -292,8 +338,12 @@ console.log(JSON.stringify({
   cssRules: rules,
   perTenMinutes: { stallsOver250: Math.round((stalls.filter((entry) => entry.ms > 250).length / minutes) * 10) },
 }))
+for (const step of failedSteps.slice(0, 10)) console.log(step)
 if (report) for (const entry of stalls.filter((candidate) => candidate.ms > 100)) console.log(`${entry.phase} +${Math.round(entry.at / 1000)} s  ${entry.ms} ms`)
 clearTimeout(watchdog)
+// One step may meet a row that is just being replaced; more than that and the loops did not use the app.
+const allSteps = cycle + (conversion?.useCycles ?? 0)
+assert.ok(failedSteps.length <= Math.ceil(allSteps / 10), `${failedSteps.length} of ${allSteps} steps did not open their note: ${failedSteps.slice(0, 5).join('; ')}`)
 if (conversion) {
   assert.ok(conversion.archives >= 300 && conversion.untouchedLeft.length === 0, `the conversion did not finish: ${JSON.stringify(conversion)}`)
   assert.ok(worst(convertIdle) <= IDLE_MAX_MS, `a main-thread task of ${worst(convertIdle)} ms while the vault converted (idle, limit ${IDLE_MAX_MS} ms): ${JSON.stringify(convertIdle.filter((entry) => entry.ms > IDLE_MAX_MS))}`)

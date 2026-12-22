@@ -187,7 +187,7 @@ jobs:
         run: npm run check:sync-storm-desktop || { echo "::warning::sync storm check failed once; retrying"; npm run check:sync-storm-desktop; }
       - name: No periodic stalls
         if: matrix.part == 'idle'
-        timeout-minutes: 14
+        timeout-minutes: 24
         run: npm run check:no-periodic-stalls || { echo "::warning::stall check failed once; retrying"; npm run check:no-periodic-stalls; }
       # Strokes, text boxes, highlights, PDF ink and a book in its own window reach a second device within seconds of the
       # last stroke, and a big note is not sent again and again while someone writes (.famd and .fanote).

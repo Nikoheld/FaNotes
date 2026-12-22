@@ -144,6 +144,59 @@ await check('names Windows cannot hold, and names that differ only in case', asy
   assert.equal(nas.statusFile().notSynced.name, 2)
 })
 
+await check('a name Windows cannot hold stays reported after a restart, until it is renamed or deleted', async () => {
+  const nas = await fresh()
+  const reported = () => nas.current.engine.getState().failed.map((entry) => entry.path).sort()
+  shared.desktop.write('a:b.md', '# colon\n')
+  shared.desktop.write('c?d.md', '# question\n')
+  shared.desktop.write('plain.md', '# plain\n')
+  await shared.desktop.sync()
+  await nas.turns()
+  assert.deepEqual(reported(), ['a:b.md', 'c?d.md'])
+  // What the desktop app shows comes from the same list: it is there right after the start, before any sync.
+  await nas.restart()
+  assert.deepEqual(reported(), ['a:b.md', 'c?d.md'])
+  await nas.turns()
+  assert.equal(nas.statusFile().notSynced.name, 2)
+  // A state from before the list was saved: the pull is past both notes, the look at the whole account finds them.
+  const file = fs.readdirSync(nas.config.stateDir, { recursive: true }).map((name) => path.join(nas.config.stateDir, name))
+    .find((name) => { try { return 'unsupported' in JSON.parse(fs.readFileSync(name, 'utf8')) } catch { return false } })
+  assert.ok(file, 'the sync state holds the list')
+  const { unsupported: _list, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'))
+  fs.writeFileSync(file, JSON.stringify(older))
+  await nas.restart()
+  assert.deepEqual(reported(), [])
+  await nas.turns()
+  assert.deepEqual(reported(), ['a:b.md', 'c?d.md'])
+  // Renamed on another device to a name that works, and deleted there.
+  shared.desktop.write('a b.md', '# colon\n')
+  await shared.desktop.removeNote('a:b.md')
+  await shared.desktop.removeNote('c?d.md')
+  await shared.desktop.sync()
+  await nas.turns(3)
+  assert.deepEqual(nas.list(), ['a b.md', 'plain.md'])
+  assert.deepEqual(reported(), [])
+  await nas.restart()
+  await nas.turns()
+  assert.deepEqual(reported(), [])
+  assert.equal(nas.statusFile().notSynced.name, undefined)
+})
+
+await check('the first round after a sign-in is not called signed out', async () => {
+  await fresh()
+  fill(shared.desktop, 3, 'laptop')
+  await shared.desktop.sync()
+  const nas = await folderOf(shared, { signIn: false })
+  const during = []
+  await nas.restart({ fetchImpl: (url, init) => { if (String(url).includes('/changes')) during.push(nas.statusFile().state); return fetch(url, init) } })
+  assert.equal(await nas.turns(1), 'signed-out:not-signed-in')
+  // As the `login` command does it, in another process.
+  await signIn(nas.folder, nas.config.stateDir, shared.desktop.engine.getState().account.username)
+  assert.equal(await nas.turns(1), 'ok')
+  assert.ok(during.length, 'the account was read')
+  assert.deepEqual(during.filter((state) => !['starting', 'syncing'].includes(state)), [])
+})
+
 await check('a file that grows is left alone until it rests', async () => {
   const nas = await fresh()
   for (let part = 1; part <= 5; part += 1) {
