@@ -7,8 +7,9 @@
 // the app's archive mount (fanote-mount.cjs) for reading and for the tree, main's lookup (share-source.cjs), the upload
 // queue the app calls after every save (share.ts) and the real share server (fanotes-site/share-api.mjs) on 127.0.0.1.
 // Runs on a checkout without share-source.cjs too (there the wrong uploads show). Synthetic notes only.
-// Usage: node scripts/check-share-wrong-note.mjs  (ONLY=<part of a scene's name>: these scenes)
-import { spawnSync } from 'node:child_process'
+// Usage: node scripts/check-share-wrong-note.mjs  (ONLY=<part of a scene's name>: these scenes). All of them run in PARTS (3)
+// processes side by side, each with its own server and vaults.
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -20,6 +21,19 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
+if (!process.env.ONLY && !process.env.ONLY_LIST && !process.env.PART) {
+  const parts = Math.max(1, Number(process.env.PARTS) || 3)
+  const results = await Promise.all(Array.from({ length: parts }, (_, part) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, PART: `${part + 1}/${parts}` }, stdio: ['ignore', 'pipe', 'inherit'] })
+    let out = ''
+    child.stdout.on('data', (chunk) => { out += chunk; process.stdout.write(chunk) })
+    child.on('close', (code) => { resolve({ code, counts: /(\d+) passed, (\d+) failed\s*$/u.exec(out) }) })
+  })))
+  const sum = (index) => results.reduce((total, { counts }) => total + Number(counts?.[index] ?? 0), 0)
+  const whole = results.every(({ code, counts }) => code === 0 && counts && Number(counts[1]) > 0)
+  console.log(`all ${parts} parts: ${sum(1)} passed, ${sum(2)} failed${whole ? '' : ', not all of them ran to the end'}`)
+  process.exit(whole ? 0 : 1)
+}
 const require = createRequire(import.meta.url)
 const convert = require('../electron/fanote-convert.cjs')
 const famd = require('../electron/famd.cjs')
@@ -389,7 +403,11 @@ const ok = (label, condition, detail = '') => {
 const only = process.env.ONLY
 /** Exact names, to run parts side by side. */
 const list = process.env.ONLY_LIST?.split('|').map((name) => name.trim()).filter(Boolean)
+const [part, parts] = (process.env.PART ?? '1/1').split('/').map(Number)
+let sceneIndex = 0
 const scene = async (name, body) => {
+  sceneIndex += 1
+  if (!only && !list && sceneIndex % parts !== part % parts) return
   if (only ? !name.includes(only) : list && !list.some((part) => name === part || (part === 'killed' && name.startsWith('killed')))) return
   sceneCount += 1
   try { await body() } catch (error) { ok(`${name} (ran to the end)`, false, error?.stack ?? error) }
@@ -2649,6 +2667,8 @@ try {
     for (const key of ['lstat', 'open', 'readdir', 'realpath']) {
       own[key] = fsp[key]
       fsp[key] = async (...args) => {
+        // Only the open vault and its linked folders: the vaults of the scenes before still look after their notes.
+        if (![current.root, ...Object.values(current.links).flat()].some((root) => String(args[0]).startsWith(root))) return own[key].apply(fsp, args)
         state.calls += 1
         if (key === 'open') state.opened += 1
         running += 1
@@ -3755,7 +3775,7 @@ try {
     change.ahead(names.slice(0, 30).map((name) => ({ file: `Link/Bio/${name}.fanote` })))
     for (const name of names.slice(0, 30)) await busy.trash(`Link/Bio/${name}.md`, change)
     await busy.look()
-    ok('30 of 31 deleted in one go in a linked folder: quick, and the share goes on', waited < 1_200 && !busy.record(id).paused && busy.record(id).source.held.split(' ').length === 1, `${Math.round(waited)} ms ${JSON.stringify(busy.record(id))}`)
+    ok('30 of 31 deleted in one go in a linked folder: within the 2 s, and the share goes on', waited < 2_000 && !busy.record(id).paused && busy.record(id).source.held.split(' ').length === 1, `${Math.round(waited)} ms ${JSON.stringify(busy.record(id))}`)
     if (process.env.TIMES) console.log(`# 30 of 31 in a linked folder, 5 ms a call: ${Math.round(waited)} ms`)
   })
 

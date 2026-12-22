@@ -41,7 +41,7 @@ const readInternal = async (root, name) => {
 
 // ── Folders that lie elsewhere ───────────────────────────────────────────────────────────────────────────────────────
 /** Out of reach, which is not "gone". `gone`: the place answers, but as the empty folder a drive leaves behind. */
-const outOfReach = (gone) => Object.assign(new Error('Der verknüpfte Ordner ist gerade nicht erreichbar.'), { code: 'EUNAVAILABLE', ...(gone ? { gone: true } : {}) })
+const outOfReach = (gone) => Object.assign(new Error('EUNAVAILABLE: the linked folder is out of reach'), { code: 'EUNAVAILABLE', ...(gone ? { gone: true } : {}) })
 /** Not there. `unsure`: it can be on a drive that is away, because the place is not the folder it was, or is empty. */
 const notThere = (unsure) => Object.assign(new Error('ENOENT: no such file in the linked folder'), { code: 'ENOENT', ...(unsure ? { unsure: true } : {}) })
 
