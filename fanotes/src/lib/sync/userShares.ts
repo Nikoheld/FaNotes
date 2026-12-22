@@ -21,7 +21,7 @@ import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { replacedByArchive } from './archivePaths'
 import { hasOwnText, notePrint } from './share'
-import { chosenShareSource, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sentWithout, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type SharePause, type ShareSource } from './shareSource'
 import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
@@ -761,7 +761,7 @@ export class UserShareManager {
       if ('files' in proven && !verdict.tidied?.settled) return wait(proven.source)
       if ('files' in proven) this.checked.set(id, new Set(proven.files))
       else this.checked.delete(id)
-      local.source = this.canPush(entry) ? sentWithout(proven.source) : proven.source
+      local.source = 'files' in proven ? shrunkTo(proven.source) : proven.source
       // The note became an archive after it was shared as a plain file: live editing goes on, its files do not
       // (docs/FANOTE_FORMAT.md 9: a share keeps its format).
       return !verdict.source.archive || verdict.source.archive === entry.title?.archivePath ? 'send' : 'pull'
@@ -806,8 +806,7 @@ export class UserShareManager {
         if (same) mine.push(`${base.rel}\n${base.sha256}`)
       }
       const whole = [...this.listLocal(entry, scan, Infinity, []).values()].map(({ path }) => (certain.has(path) ? '' : path))
-      // A share has more files than notes: once it went on without some notes, its files say nothing any more (`of` counts notes).
-      return proveShareSource(known?.lost?.sent ? { ...known, of: undefined } : known, source, mine, async () => theirs, tidied && { mine: whole, page: async () => [], tidied: tidied.source })
+      return proveShareSource(known, source, mine, async () => theirs, tidied && { mine: whole, page: async () => [], tidied: tidied.source })
         .then((proven) => (!proven.ok ? { ...proven, source: known } : proven.tidied ? { ok: true as const, source: proven.source, files: [...certain] } : { ok: true as const, source: proven.source }))
     }
     const shared = entry.title?.archivePath ?? entry.view.sourcePath!

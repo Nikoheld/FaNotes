@@ -1031,7 +1031,7 @@ export const shareMoveId = () => `m-${crypto.randomUUID().slice(0, 13)}`
 /** The record with another note, place or state: the only way these change. `id`: of the change, when it is a rename or deletion. */
 const withNote = (share: ShareLinkRecord, note: NoteState, id?: string): ShareLinkRecord => {
   // What a folder holds changes all the time and does not say that the link means another one.
-  const meant = ({ held: _held, of: _of, lost: _lost, ...source }: ShareSource = {}) => JSON.stringify(source)
+  const meant = ({ held: _held, lost: _lost, ...source }: ShareSource = {}) => JSON.stringify(source)
   const same = share.rootPath === note.rootPath && meant(share.source) === meant(note.source)
   return putNote(share, { ...note, noteLog: same && id === undefined ? share.noteLog : [...share.noteLog ?? [], id ?? `l-${crypto.randomUUID().slice(0, 13)}`].slice(-NOTE_LOG) })
 }

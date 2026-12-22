@@ -1785,7 +1785,11 @@ try {
       await test.app.look()
       await test.add('Neu', `${SHARED}neue Notiz\n`)
       await test.app.save()
-      ok(`${gone} of ${count} archives deleted elsewhere, a new note an hour later: it is sent`, (await shown(test.id)).includes('neue Notiz') && !test.app.record(test.id).paused, test.state())
+      ok(`${gone} of ${count} archives deleted elsewhere, a new note an hour later: not sent, the share says so`, !(await shown(test.id)).includes('neue Notiz') && test.app.record(test.id).paused === 'other', test.state())
+      await test.app.renew(test.id)
+      await test.vault.edit(last, `${SHARED}Vakuole\n`)
+      await test.app.save()
+      ok(`${gone} of ${count} archives deleted elsewhere, a yes to the new note: goes on as any other folder`, /neue Notiz[^]*Vakuole|Vakuole[^]*neue Notiz/u.test(await shown(test.id)) && !test.app.record(test.id).source.lost, test.state())
       Date.now = realNow
     }
     // The page is without the deleted notes now, so what is left on it must not prove a folder with something new.
@@ -1820,7 +1824,12 @@ try {
     ok('1 of 2 loose files deleted elsewhere, only a title is left: goes on', (await page(files.id)).length === 1 && !files.app.record(files.id).paused, files.state())
     later(100)
     await files.app.look()
-    ok('and an hour later it goes on like any other', await files.goesOn('Ribosom'), files.state())
+    ok('and an hour later, unchanged, it still goes on', !files.app.record(files.id).paused && (await page(files.id)).length === 1, files.state())
+    await files.vault.edit('Bio/Titel.md', `${SHARED}Ribosom\n`)
+    await files.app.save()
+    ok('the loose file that is left was edited: only its place speaks for it, so the share stands still', !(await shown(files.id)).includes('Ribosom') && files.app.record(files.id).paused === 'other', files.state())
+    await files.app.renew(files.id)
+    ok('after a yes it goes on', (await shown(files.id)).includes('Ribosom') && await files.goesOn('Lysosom'), files.state())
     Date.now = realNow
     const edited = await folderOf('files', ['A', 'B'])
     await edited.remove('A')
@@ -1846,6 +1855,25 @@ try {
       ok(`folder of ${kind}, then the last one is replaced by another: nothing private is sent`, await stands(test), test.state())
       Date.now = realNow
     }
+    // The deleted notes come back: the folder is itself again, and a new note goes out with it.
+    const back = await folderOf('archives', ['A', 'B', 'C'])
+    for (const name of ['A', 'B']) await fsp.rename(back.vault.abs(back.file(name)), back.vault.abs(`${name}.fanote`))
+    await settle(back)
+    ok('2 of 3 archives moved away elsewhere: the page speaks for nothing any more', (await page(back.id)).length === 1 && back.app.record(back.id).source.lost?.shrunk === true, back.state())
+    for (const name of ['A', 'B']) await fsp.rename(back.vault.abs(`${name}.fanote`), back.vault.abs(back.file(name)))
+    await back.add('Neu', `${SHARED}neue Notiz\n`)
+    await settle(back)
+    ok('they are back, with a new note: goes on, and the memory is renewed', (await page(back.id)).length === 4 && !back.app.record(back.id).source.lost && !back.app.record(back.id).paused, back.state())
+    Date.now = realNow
+    // Replaced one by one, each time with more than half of the page unchanged: still the shared folder (as on the tablet).
+    const turned = await folderOf('files', ['A', 'B', 'C'])
+    for (const [old, name] of [['C', 'N'], ['B', 'P']]) {
+      await turned.remove(old)
+      await turned.add(name)
+      await settle(turned)
+    }
+    ok('C replaced by N, then B by P: goes on', (await shown(turned.id)).includes('Notiz P') && !turned.app.record(turned.id).paused, turned.state())
+    Date.now = realNow
     // One shared note is moved into a new folder of the name.
     const moved = await folderOf('archives', ['A', 'B', 'C'])
     await fsp.rename(moved.vault.abs('Bio'), moved.vault.abs('Bio alt'))

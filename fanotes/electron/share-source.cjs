@@ -86,7 +86,7 @@ const repeated = (values) => {
 }
 
 /**
- * `held`: what the folder holds now, to be remembered, `count`: how many notes and pictures there are. A note that cannot be read keeps the entry it
+ * `held`: what the folder holds now, to be remembered. A note that cannot be read keeps the entry it
  * had, or is remembered by its place. While a folder in it cannot be looked into, what was remembered stays (`held` absent).
  * `kept`: how many of the remembered `known` are still there: `archives` by their identity, or converted (back) by this
  * device, `files` by their place alone. The rest is searched for only when that is too little.
@@ -174,7 +174,7 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       })
     }
   }
-  return { ...(whole || !known.length ? { held: held.join(' '), count: places.size + pictures.size } : {}), kept, ...(own.length ? { own } : {}) }
+  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}) }
 }
 
 // ── A loose file while the list of old names changes ─────────────────────────────────────────────────────────────────
@@ -221,7 +221,7 @@ const savingSeenFile = async (root, logical, write) => {
  *                      says that a file of the old path became this very archive; an alias never does);
  *   'none'             `reason`: 'missing' or 'unreadable'.
  * `stale`: the archive was just replaced and the app still has the previous note open: a read now would give that one's text.
- * `held`, `count`, `kept`, `own`: what is in the folder, and how much of what was (lookIntoFolder).
+ * `held`, `kept`, `own`: what is in the folder, and how much of what was (lookIntoFolder).
  * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
  * there now, unlike one that never was converted, need not be the one it was yesterday. `pasts`: the values of `past` ('' for none)
  * this very file was seen with.
