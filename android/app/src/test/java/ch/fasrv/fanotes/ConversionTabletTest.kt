@@ -131,7 +131,7 @@ class ConversionTabletTest {
         assertEquals(1, model.session.document.strokes.size)
         assertTrue(model.canUndo)
         model.undo()
-        assertEquals("# A\n", model.markdown.value)
+        assertEquals("# A", model.markdown.value)
         assertEquals(listOf(0.1, 0.3, 0.6), model.session.document.strokes.map { it.points.first().x })
         assertEquals("", model.session.document.extras.string("searchTranscript").orEmpty())
         save(model)
@@ -143,7 +143,7 @@ class ConversionTabletTest {
         assertEquals("# A\n\nHallo Welt\n", model.markdown.value)
         model.undo()
         assertEquals(3, model.session.document.strokes.size)
-        assertEquals("# A\n", model.markdown.value)
+        assertEquals("# A", model.markdown.value)
     }
 
     @Test
@@ -157,7 +157,7 @@ class ConversionTabletTest {
         model.undo()
         assertEquals("the newer stroke goes first", "# A\n\nHallo\n", model.markdown.value)
         model.undo()
-        assertEquals("# A\n", model.markdown.value)
+        assertEquals("# A", model.markdown.value)
         assertEquals(2, model.session.document.strokes.size)
         model.redo()
         assertEquals("# A\n\nHallo\n", model.markdown.value)
@@ -211,7 +211,7 @@ class ConversionTabletTest {
         assertEquals(2, model.session.document.strokes.size)
         assertEquals("# A\n\nHallo Welt\n", model.markdown.value)
         model.undo()
-        assertEquals("# A\n", model.markdown.value)
+        assertEquals("# A", model.markdown.value)
         assertEquals(2, model.session.document.strokes.size)
     }
 
@@ -296,7 +296,7 @@ class ConversionTabletTest {
         model.recognition.insertConversion(removeInk = true)
         model.session.replace(model.session.document)
         settle("the card") { model.recognition.conversion.value?.inserting == false }
-        assertEquals("# A\n", model.markdown.value)
+        assertEquals("# A", model.markdown.value)
         assertEquals(2, model.session.document.strokes.size)
         model.recognition.closeConversion()
         assertNull(model.recognition.conversion.value)
