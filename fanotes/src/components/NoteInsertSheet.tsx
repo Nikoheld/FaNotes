@@ -2,7 +2,8 @@ import { useEffect, useRef } from 'react'
 import type { AppSettings } from '../types'
 import type { NoteTextBlock } from '../lib/noteInsert/api'
 import { measureTextBlocks } from '../lib/noteInsert/measure'
-import { MarkdownEditor, primeNoteImage } from './MarkdownEditor'
+import { primeNoteImage } from '../lib/vaultImages'
+import { MarkdownEditor } from './MarkdownEditor'
 
 export type SheetJob = {
   id: string

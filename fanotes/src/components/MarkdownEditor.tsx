@@ -59,6 +59,7 @@ import {
   highlightSpecialChars,
   keymap,
   lineNumbers,
+  placeholder,
   rectangularSelection,
   ViewPlugin,
   WidgetType,
@@ -69,8 +70,10 @@ import {
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
 import { listTabCommand } from '../lib/listIndent'
 import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
-import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
+import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
+import { boxTableToolbar } from '../lib/boxTableToolbar'
+import { cachedVaultImageUrl, imageCacheKey, readVaultImageUrl, rememberImageUrl, vaultImageLine } from '../lib/vaultImages'
 import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
 import { isExternalNotePath } from '../lib/externalNote'
 import { bareUrlsIn } from '../lib/hyperlinks'
@@ -239,6 +242,24 @@ export type MarkdownEditorProps = {
   notePath?: string
   /** Follows a clicked link (web address or note link). Read once on mount; without it links stay inert. */
   onOpenLink?: (href: string) => void
+  /**
+   * A text box on a sheet or PDF page (components/NoteTextFieldEditor.tsx): the same editor with the same live preview, tables,
+   * lists, math, links, spelling and undo, without what only a whole note has (line numbers, the remembered caret, the
+   * sheet's scroll anchoring, ink anchors, study blocks). Fixed when the editor mounts.
+   */
+  embedded?: {
+    /** Escape leaves the box (an open find panel closes first). */
+    onEscape: () => void
+    /** Where the caret goes on mount: an offset in the text, or 'all' / 'end'. */
+    caret: number | 'all' | 'end'
+    /** The box's undo history is kept (in memory) under this key while another box or the sheet has the keyboard. */
+    historyKey: string
+    /** A box holds at most this many characters. */
+    maxChars: number
+    placeholder: string
+    /** Opened by a click on a cell of a table: that cell takes the keyboard (the table stays a table, not source). */
+    table?: { offset: number; row: number; column: number; x: number; y: number }
+  }
   /** Asked before the editor's own undo or redo; true when the step was one of the whole note (an inserted note). */
   onHistoryStep?: (direction: 'undo' | 'redo') => boolean
 }
@@ -521,49 +542,6 @@ class TextWidget extends WidgetType {
 }
 
 /**
- * Vault pictures already read, by note and source. A data URL loads at once,
- * so a picture in this cache has its size in the note's first frame; read
- * later, it grew its line a frame or two after the note showed and the sheet
- * with all its handwriting jumped by the picture's height.
- */
-const imageUrlCache = new Map<string, string>()
-const IMAGE_URL_CACHE_CHARS = 32 * 1024 * 1024
-let imageUrlCacheChars = 0
-const imageCacheKey = (notePath: string, source: string) => `${notePath}\n${source}`
-const rememberImageUrl = (key: string, url: string) => {
-  const held = imageUrlCache.get(key)
-  if (held !== undefined) {
-    imageUrlCacheChars -= held.length
-    imageUrlCache.delete(key)
-  }
-  if (url.length > IMAGE_URL_CACHE_CHARS / 4) return
-  imageUrlCache.set(key, url)
-  imageUrlCacheChars += url.length
-  for (const [oldest, value] of imageUrlCache) {
-    if (imageUrlCacheChars <= IMAGE_URL_CACHE_CHARS) break
-    imageUrlCache.delete(oldest)
-    imageUrlCacheChars -= value.length
-  }
-}
-const readVaultImageUrl = async (source: string, notePath: string) => {
-  // A file outside the vault: the main process resolves the picture next to the file (relative paths only, picture types only).
-  if (isExternalNotePath(notePath) && window.fanotes.externalFile) return window.fanotes.externalFile.readAsset(notePath, source)
-  let relative = source
-  try { relative = decodeURIComponent(relative) } catch { /* keep the raw path */ }
-  for (const candidate of imageCandidates(relative, notePath)) {
-    try {
-      return await window.fanotes.readAssetDataUrl(candidate)
-    } catch {
-      // The next candidate.
-    }
-  }
-  throw new Error('Bild nicht gefunden')
-}
-
-/** A picture that is not a file yet (inside a note file about to be inserted), shown under `source` for `notePath`. */
-export const primeNoteImage = (notePath: string, source: string, url: string) => rememberImageUrl(imageCacheKey(notePath, source), url)
-
-/**
  * Reads the pictures of a note that is about to open (the open waits for
  * this, capped), so its first frame lays them out at their size.
  */
@@ -577,7 +555,7 @@ export const prepareNoteImages = async (notePath: string, markdown: string) => {
   }
   await Promise.all([...sources].map(async (source) => {
     const key = imageCacheKey(notePath, source)
-    if (imageUrlCache.has(key)) return
+    if (cachedVaultImageUrl(key) !== undefined) return
     try {
       rememberImageUrl(key, await readVaultImageUrl(source, notePath))
     } catch {
@@ -596,11 +574,12 @@ class ImageWidget extends WidgetType {
     const image = document.createElement('img')
     image.alt = this.alt
     image.draggable = false
+    image.dataset.mdPicture = this.source
     image.addEventListener('load', () => view.requestMeasure())
     image.addEventListener('error', () => { frame.textContent = this.alt || 'Bild nicht gefunden'; frame.classList.add('is-missing'); view.requestMeasure() })
     frame.append(image)
     const key = imageCacheKey(this.notePath, this.source)
-    const cached = imageUrlCache.get(key)
+    const cached = cachedVaultImageUrl(key)
     if (cached !== undefined) {
       // Painted in the frame that lays it out.
       image.decoding = 'sync'
@@ -615,16 +594,6 @@ class ImageWidget extends WidgetType {
     return frame
   }
   ignoreEvent() { return false }
-}
-
-const vaultImageLine = (text: string) => {
-  const match = /^\s*!\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/u.exec(text)
-  if (!match) return null
-  const source = match[2]
-  let decoded = source
-  try { decoded = decodeURIComponent(source) } catch { /* keep the raw path */ }
-  if (!isLocalImageSource(decoded)) return null
-  return { alt: match[1], source }
 }
 
 class TaskWidget extends WidgetType {
@@ -903,6 +872,9 @@ const SPAN_CLASSES: Record<FormatKind, string> = {
   link: 'cm-live-link',
 }
 
+/** A table shown as a table, not as its Markdown: the document range it covers. */
+type DrawnTable = { from: number; to: number }
+
 const buildLivePreviewDecorations = (view: EditorView) => {
   const decorations: Range<Decoration>[] = []
   /** Hidden markers: the caret steps over them as one piece. */
@@ -916,6 +888,8 @@ const buildLivePreviewDecorations = (view: EditorView) => {
 
   const mathLines = new Set<number>()
   const detailsLines = new Set<number>()
+  // A box has no study blocks (cards, quizzes): they store their progress per note, not per box.
+  const inBox = view.state.facet(embeddedFacet)
   for (const block of findDetailsBlocks(view.state)) {
     const isEditing = view.state.selection.ranges.some((range) => range.empty
       ? range.from > block.from && range.from < block.to
@@ -934,7 +908,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
     }
   }
   const studyLines = new Set<number>()
-  studyBlocksOf(view.state).forEach((block) => {
+  ;(inBox ? [] : studyBlocksOf(view.state)).forEach((block) => {
     // A block that cannot be read safely stays as source text so nothing is hidden or rewritten.
     if (!studyBlockReadable(block)) {
       decorations.push(Decoration.line({ attributes: { class: 'cm-lw-broken', title: 'Dieser Lernblock ist beschädigt oder unvollständig lesbar' } }).range(view.state.doc.line(block.startLine).from))
@@ -973,16 +947,21 @@ const buildLivePreviewDecorations = (view: EditorView) => {
   }
 
   const tableLines = new Set<number>()
+  const tables: DrawnTable[] = []
   for (const block of tableBlocksOf(view.state)) {
     let taken = false
     for (let number = block.startLine; number <= block.endLine && !taken; number += 1) {
       taken = mathLines.has(number) || detailsLines.has(number) || studyLines.has(number)
     }
     // The table the caret is in stays Markdown source, so every character stays editable.
-    const isEditing = view.state.selection.ranges.some((range) => range.to >= block.from && range.from <= block.to)
+    // A box that opened on a table cell keeps the table until the selection moves (it may be the whole text, with no line outside).
+    // In a box the caret of the text may sit in the table while a cell has the keyboard: the table stays a table then.
+    const cellHasKeyboard = view.state.facet(embeddedFacet) && Boolean(view.dom.ownerDocument.activeElement?.closest('td, th') && view.dom.contains(view.dom.ownerDocument.activeElement))
+    const isEditing = !cellHasKeyboard && !view.state.field(tableEntryField, false) && view.state.selection.ranges.some((range) => range.to >= block.from && range.from <= block.to)
     if (taken || isEditing) continue
     for (let number = block.startLine; number <= block.endLine; number += 1) tableLines.add(number)
     const head = view.state.doc.line(block.startLine)
+    tables.push({ from: block.from, to: block.to })
     decorations.push(Decoration.line({ attributes: { class: 'cm-table-host' } }).range(head.from))
     decorations.push(Decoration.replace({ widget: new TableWidget(block.source, tableWidgetOptions) }).range(head.from, head.to))
     for (let number = block.startLine + 1; number <= block.endLine; number += 1) {
@@ -1116,7 +1095,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
       position = line.to + 1
     }
   }
-  return { decorations: Decoration.set(decorations, true), atomic: Decoration.set(atomic, true) }
+  return { decorations: Decoration.set(decorations, true), atomic: Decoration.set(atomic, true), tables }
 }
 
 /** Word mode: the caret steps over hidden markers in one press; Backspace/Delete remove visible characters. */
@@ -1307,14 +1286,26 @@ const enterTableByArrow = (direction: 1 | -1) => (view: EditorView) => {
   return focusTableCell(view, block.from, direction === 1 ? 0 : 'last', 0)
 }
 
+/** True in the editor of a text box. */
+const embeddedFacet = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) })
+
+/** Embedded editors only: true from opening on a table cell until the selection is set again. */
+const openedOnTable = StateEffect.define<null>()
+const tableEntryField = StateField.define<boolean>({
+  create: () => false,
+  update: (value, transaction) => transaction.effects.some((effect) => effect.is(openedOnTable)) || (value && !transaction.selection),
+})
+
 const livePreview = ViewPlugin.fromClass(class {
   decorations: DecorationSet
   atomic: DecorationSet
+  tables: DrawnTable[]
 
   constructor(view: EditorView) {
     const built = buildLivePreviewDecorations(view)
     this.decorations = built.decorations
     this.atomic = built.atomic
+    this.tables = built.tables
   }
 
   update(update: ViewUpdate) {
@@ -1325,6 +1316,7 @@ const livePreview = ViewPlugin.fromClass(class {
       const built = buildLivePreviewDecorations(update.view)
       this.decorations = built.decorations
       this.atomic = built.atomic
+      this.tables = built.tables
     }
   }
 }, {
@@ -1343,8 +1335,24 @@ const spellingDecorations = StateField.define<DecorationSet>({
     for (const effect of transaction.effects) if (effect.is(setSpellingDecorations)) next = effect.value
     return next
   },
-  provide: (field) => EditorView.decorations.from(field),
 })
+
+/**
+ * The spelling marks to draw: none on the lines of a drawn table, where they cannot be seen. Every check also writes the language of
+ * each line; in a short text that changes while typing, and a changed mark at the start of a table's line made CodeMirror build the
+ * table anew, which took the keyboard out of the cell being typed in.
+ */
+const drawnSpelling = new WeakMap<EditorView, { all: DecorationSet; tables: DrawnTable[]; shown: DecorationSet }>()
+const spellingOutsideTables = (view: EditorView): DecorationSet => {
+  const all = view.state.field(spellingDecorations, false) ?? Decoration.none
+  const tables = view.plugin(livePreview)?.tables ?? []
+  if (!tables.length) return all
+  const known = drawnSpelling.get(view)
+  if (known && known.all === all && known.tables === tables) return known.shown
+  const shown = tables.reduce((set, table) => set.update({ filterFrom: table.from, filterTo: table.to, filter: (from) => from < table.from || from > table.to }), all)
+  drawnSpelling.set(view, { all, tables, shown })
+  return shown
+}
 
 const LANGUAGE_NAMES = { de: 'Deutsch', en: 'Englisch', fr: 'Französisch' } as const
 
@@ -1483,7 +1491,7 @@ function spellingExtensions(onLanguageDetected: (language: DetectedTextLanguage)
       this.cancelScheduled()
     }
   })
-  return [spellingDecorations, plugin]
+  return [spellingDecorations, EditorView.decorations.of(spellingOutsideTables), plugin]
 }
 
 /** Red squiggle under a misspelled word. Painted in the span's own box so the glyphs stay put. */
@@ -1970,7 +1978,7 @@ const showPositionOnPaper = (view: EditorView, position: number) => {
  * in above pushed everything down. A read-only note (handwriting open) is left alone, its ink must not move.
  */
 const dispatchInPlace = (view: EditorView, spec: TransactionSpec & { changes: ChangeSet }) => {
-  const scroller = view.state.readOnly ? null : resolvePaperCaretScroller(view.dom)
+  const scroller = view.state.readOnly || view.dom.closest('.note-text-field') ? null : resolvePaperCaretScroller(view.dom)
   const frame = scroller?.getBoundingClientRect()
   const caret = frame && view.hasFocus ? view.coordsAtPos(view.state.selection.main.head) : null
   const caretShown = Boolean(frame && caret && caret.bottom > frame.top && caret.top < frame.bottom)
@@ -2007,6 +2015,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   onLiveTypedAside,
   notePath = '',
   onOpenLink,
+  embedded,
   onHistoryStep,
 }: MarkdownEditorProps, forwardedRef) {
   const hostRef = useRef<HTMLDivElement>(null)
@@ -2020,6 +2029,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const onEditActivityRef = useRef(onEditActivity)
   const onOpenLinkRef = useRef(onOpenLink)
   onOpenLinkRef.current = onOpenLink
+  const embeddedRef = useRef(embedded)
+  embeddedRef.current = embedded
   const onHistoryStepRef = useRef(onHistoryStep)
   onHistoryStepRef.current = onHistoryStep
   const changeSchedulerRef = useRef<TrailingValueScheduler<() => string> | null>(null)
@@ -2224,6 +2235,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   useLayoutEffect(() => {
     const host = hostRef.current
     if (!host) return
+    // A text box: no remembered caret, folds or sheet anchoring (they belong to a whole note), its own undo key.
+    const box = embeddedRef.current
+    const caretKey = box ? '' : notePath
+    const historyKey = box ? box.historyKey : notePath
     const changeScheduler = createTrailingValueScheduler((readContent: () => string) => {
       const nextContent = readContent()
       appTextRef.current = nextContent
@@ -2256,7 +2271,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     let caretToRemember: { anchor: number; head: number } | null = null
     const persistCaret = () => {
       if (caretTimer !== null) { window.clearTimeout(caretTimer); caretTimer = null }
-      if (caretToRemember && notePath) rememberNoteCaret(notePath, caretToRemember)
+      if (caretToRemember && caretKey) rememberNoteCaret(caretKey, caretToRemember)
       caretToRemember = null
     }
     let foldView: EditorView | null = null
@@ -2294,13 +2309,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         // are `position: sticky; left: 0` and would ride over the first glyphs
         // (82% white) whenever the zoomed sheet is scrolled sideways.
         gutters({ fixed: false }),
-        foldGutter(),
+        // In a box a click on an arrow must not take the keyboard from the text.
+        foldGutter(box ? { domEventHandlers: { mousedown: (_view, _line, event) => { event.preventDefault(); return true } } } : {}),
         drawSelection(),
         caretRest,
-        selectionDragAutoScroll,
+        box ? [] : selectionDragAutoScroll,
         touchSelection,
-        paperCaretLock,
-        paperScrollHandler,
+        box ? [] : [paperCaretLock, paperScrollHandler],
         dropCursor(),
         EditorState.allowMultipleSelections.of(true),
         indentOnInput(),
@@ -2310,6 +2325,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         crosshairCursor(),
         highlightActiveLine(),
         highlightSelectionMatches(),
+        // In a box the bar floats clear of it (lib/boxTableToolbar.ts).
         search({ top: true, createPanel: createEditorFindPanel }),
         markdown({ extensions: noteMarkdownExtensions }),
         compartments.marks.of(showMarksFacet.of(Boolean(settings.showFormattingMarks))),
@@ -2322,7 +2338,18 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         onOpenLinkRef.current ? linkOpening : [],
         livePreview,
         // The ink anchors are hidden, atomic and protected wherever they sit (never visible, never split).
-        inkMarkerExtension(),
+        box ? [] : inkMarkerExtension(),
+        box ? [
+          embeddedFacet.of(true),
+          boxTableToolbar,
+          tableEntryField.init(() => Boolean(box.table)),
+          placeholder(box.placeholder),
+          // Typing and pasting stop at the box's limit; text from outside (a sync merge) is never cut here.
+          EditorState.transactionFilter.of((transaction) => (
+            transaction.docChanged && transaction.annotation(Transaction.addToHistory) !== false
+            && transaction.newDoc.length > box.maxChars && transaction.newDoc.length > transaction.startState.doc.length ? [] : transaction
+          )),
+        ] : [],
         tablePaste,
         bulkInsert,
         EditorView.lineWrapping,
@@ -2340,17 +2367,33 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           { key: 'Mod-i', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'italic') },
           { key: 'Mod-u', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'underline') },
           { key: 'Mod-k', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'link') },
+          // A box: Ctrl+Enter ticks the tasks under the caret like in a note, and on any other line leaves the box (as it always did).
+          ...(box ? [{
+            key: 'Mod-Enter',
+            preventDefault: true,
+            run: (target: EditorView) => {
+              const { from, to } = target.state.selection.main
+              for (let number = target.state.doc.lineAt(from).number; number <= target.state.doc.lineAt(to).number; number += 1) {
+                if (/^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\]/u.test(target.state.doc.line(number).text)) return toggleTasksInView(target)
+              }
+              embeddedRef.current?.onEscape()
+              return true
+            },
+          }] : []),
           { key: 'Mod-Enter', preventDefault: true, run: (view) => toggleTasksInView(view) },
           { key: 'Alt-Enter', run: openLinkAtCursor },
           { key: 'ArrowDown', run: enterTableByArrow(1) },
           { key: 'ArrowUp', run: enterTableByArrow(-1) },
+          ...(box ? [{ key: 'Escape', run: (target: EditorView) => { if (closeSearchPanel(target)) return true; embeddedRef.current?.onEscape(); return true } }] : []),
           { key: 'Escape', run: () => { tabEscape = true; return false } },
           { key: 'Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return listTabCommand(false)(target) } },
           { key: 'Shift-Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return listTabCommand(true)(target) } },
           ...closeBracketsKeymap,
           ...editorDefaultKeymap,
+          // On a PDF page Ctrl+F stays the find of the whole PDF note, which searches its boxes too.
+          ...(box ? [{ key: 'Mod-f', run: (target: EditorView) => !target.dom.closest('.pdf-note-page') && openSearchPanel(target) }] : []),
           { key: 'Mod-h', preventDefault: true, run: openFindAndReplace },
-          ...editorSearchKeymap,
+          ...editorSearchKeymap.filter((binding) => !box || binding.key !== 'Mod-f'),
           ...historyKeymap,
           ...foldKeymap,
           ...completionKeymap,
@@ -2381,7 +2424,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           blur: () => { tabEscape = false },
         }),
         EditorView.updateListener.of((update) => {
-          if (update.selectionSet && notePath) {
+          if (update.selectionSet && caretKey) {
             // The caret is remembered per note on this device (not in the note file, no edit).
             const { anchor, head } = update.state.selection.main
             caretToRemember = { anchor, head }
@@ -2396,7 +2439,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
               if (update.docChanged) window.setTimeout(applyStoredFolds, 0)
             } else if (update.docChanged || update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(foldEffect) || effect.is(unfoldEffect)))) {
               if (foldTimer !== null) window.clearTimeout(foldTimer)
-              foldTimer = window.setTimeout(persistFolds, 400)
+              // A box draws its folds itself when it is left: they are stored by then.
+              if (box && !update.docChanged) persistFolds()
+              else foldTimer = window.setTimeout(persistFolds, 400)
             }
           }
           if (update.docChanged && !syncingExternalContent.current) {
@@ -2405,7 +2450,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
             unsentRef.current = unsentRef.current ? unsentRef.current.compose(update.changes) : update.changes
             changeScheduler.push(() => {
               const text = update.state.doc.toString()
-              bindPaperNoteText(resolvePaperCaretScroller(update.view.dom), text)
+              if (!box) bindPaperNoteText(resolvePaperCaretScroller(update.view.dom), text)
               return text
             })
             const report = onEditActivityRef.current
@@ -2418,12 +2463,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           }
         }),
     ]
-    const remembered = notePath ? recallNoteCaret(notePath) : null
+    const remembered = caretKey ? recallNoteCaret(caretKey) : null
     const rememberedSelection = remembered
       ? EditorSelection.single(snapOutOfInkMarkers(content, Math.min(remembered.anchor, content.length)), snapOutOfInkMarkers(content, Math.min(remembered.head, content.length)))
       : undefined
-    const state = restoreHistoryState(notePath, content, stateExtensions)
-      ?? EditorState.create({ doc: content, selection: rememberedSelection, extensions: stateExtensions })
+    const boxSelection = box
+      ? (box.caret === 'all' ? EditorSelection.single(0, content.length) : EditorSelection.single(box.caret === 'end' ? content.length : Math.max(0, Math.min(box.caret, content.length))))
+      : undefined
+    const state = restoreHistoryState(historyKey, content, stateExtensions)
+      ?? EditorState.create({ doc: content, selection: boxSelection ?? rememberedSelection, extensions: stateExtensions })
     window.addEventListener('pagehide', persistCaret)
 
     const view = new EditorView({ state, parent: host })
@@ -2432,7 +2480,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // The editor is rebuilt for every note it shows. A user who typed on while the next note's editor was being mounted (a tab
     // switch, a slow machine) had focus dropped to the page body with the old editor; the keys held meanwhile (lib/editorHandoff)
     // are typed here, and the new editor takes the focus.
-    const heldKeys = textEditorArrived()
+    const heldKeys = box ? null : textEditorArrived()
     traceHandoff(`mount active=${document.activeElement?.tagName} held=${heldKeys === null ? 'none' : heldKeys.join('')}`)
     if (heldKeys !== null) {
       const typeHere = (text: string) => { if (view.dom.isConnected && !view.state.readOnly) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }) }
@@ -2444,16 +2492,44 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     }
     // A note that already holds a damaged ink anchor is repaired once on open (same link, never doubled); the
     // change travels the normal way, so the repaired text is what autosave writes.
-    const repairedOnOpen = repairInkMarkers(state.doc.toString())
+    const repairedOnOpen = box ? state.doc.toString() : repairInkMarkers(state.doc.toString())
     if (repairedOnOpen !== state.doc.toString()) {
       const span = minimalReplacement(state.doc.toString(), repairedOnOpen)
       view.dispatch({ changes: { from: span.from, to: span.to, insert: span.insert }, annotations: [Transaction.addToHistory.of(false), inkMarkerBypass.of(true)] })
     }
     applyStoredFolds()
-    bindPaperNoteText(resolvePaperCaretScroller(host), state.doc.toString())
+    if (box) {
+      // The caret of a restored history state is where it was left: this open decides (a click, Tab, a new box).
+      if (state.selection.main.anchor !== (boxSelection?.main.anchor ?? -1) || state.selection.main.head !== (boxSelection?.main.head ?? -1)) view.dispatch({ selection: boxSelection, effects: box.table ? [openedOnTable.of(null)] : [] })
+      view.focus()
+      if (box.table) {
+        const table = box.table
+        // The widget is drawn by the editor's first measure: try again for a few frames until the cell exists.
+        const enterCell = (attempt: number) => {
+          if (view.dom.isConnected === false) return
+          const blocks = tableBlocksOf(view.state)
+          const block = blocks.find((entry) => table.offset >= entry.from && table.offset <= entry.to) ?? (Number.isFinite(table.offset) ? undefined : blocks[0])
+          if (block && focusTableCell(view, block.from, table.row, table.column)) {
+            // The same spot the click was on (the table looks the same in the box as at rest): put the caret there.
+            const cell = view.dom.ownerDocument.elementFromPoint(table.x, table.y)?.closest('td, th')
+            const range = cell && view.dom.contains(cell) ? view.dom.ownerDocument.caretRangeFromPoint?.(table.x, table.y) : null
+            if (range && cell?.contains(range.startContainer)) {
+              const selection = view.dom.ownerDocument.getSelection()
+              selection?.removeAllRanges()
+              selection?.addRange(range)
+            }
+            return
+          }
+          if (attempt < 6) window.requestAnimationFrame(() => enterCell(attempt + 1))
+        }
+        enterCell(0)
+      }
+    } else {
+      bindPaperNoteText(resolvePaperCaretScroller(host), state.doc.toString())
+    }
     // The paper camera remembers the text under the viewport edge, not a
     // pixel offset: CodeMirror only estimates the height of unrendered lines.
-    const unregisterAnchor = registerPaperTextAnchorProvider(host, {
+    const unregisterAnchor = box ? () => undefined : registerPaperTextAnchorProvider(host, {
       anchorAtClientY: (clientY) => textAnchorFromView(view, clientY),
       clientYForAnchor: (anchor) => clientYFromTextAnchor(view, anchor),
     })
@@ -2466,7 +2542,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       changeScheduler.flush()
       changeSchedulerRef.current = null
       viewRef.current = null
-      rememberHistoryState(notePath, view.state)
+      rememberHistoryState(historyKey, view.state)
       // Only a switch to a note that mounts a text editor holds keys; a PDF, or an editor closed on its own, holds nothing.
       view.destroy()
     }
@@ -2538,7 +2614,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // Outside text may carry a damaged ink anchor: repair it on the way in.
     const base = editorLineEndings(appTextRef.current)
     const unsent = unsentRef.current
-    const update = outsideUpdate(view.state, base, unsent, withOpenEnd(view.state, base, unsent, repairInkMarkers(next)))
+    const update = outsideUpdate(view.state, base, unsent, withOpenEnd(view.state, base, unsent, embeddedRef.current ? next : repairInkMarkers(next)))
     appTextRef.current = content
     reported.length = 0
     unsentRef.current = null
@@ -2552,7 +2628,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       syncingExternalContent.current = false
     }
     const text = view.state.doc.toString()
-    bindPaperNoteText(resolvePaperCaretScroller(view.dom), text)
+    if (!embeddedRef.current) bindPaperNoteText(resolvePaperCaretScroller(view.dom), text)
     // Keys the app had not seen yet stayed in the text (or an anchor was repaired): it gets both together now.
     if (text !== next) {
       scheduler?.push(() => text)
@@ -2632,7 +2708,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   return (
     <>
       <div
-        className={`markdown-editor ${paperMode ? 'paper-mode' : ''} ${className}`.trim()}
+        className={`markdown-editor ${paperMode ? 'paper-mode' : ''} ${embedded ? 'is-embedded' : ''} ${className}`.trim()}
         data-theme={dark ? 'dark' : 'light'}
         ref={hostRef}
       />

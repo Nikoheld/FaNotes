@@ -265,6 +265,7 @@ test('a huge comment of dotted or dashed filler cannot hold the event loop', () 
   assert.ok(Date.now() - started < 1500, `scrubText took ${Date.now() - started} ms`)
   // The linear regexes still redact what they did before.
   assert.equal(scrubText('mail me@example.com see https://x.example/y and Notes/a.md'), 'mail <email> see <url> and <path>')
+  assert.equal(scrubText('Notiz Tagebuch.fanote und Alt.famd'), 'Notiz <file> und <file>')
 })
 
 const CONFLICT = { day: '2026-12-12', kind: 'md', size: 'under-10k', type: 'edit-edit', reason: 'text-same-place', base: 'present', baseAge: 'under-1d', localPlatform: 'linux', remotePlatform: 'android', note: 'open', first: 'no', outcome: 'copy', resolveTime: 'none', repeat: 2 }
@@ -329,4 +330,23 @@ test('the report shows conflicts by version, kind and reason, and leaves one-day
   const text = formatReport(report, 30)
   for (const line of [/left out: 1 reports of 1 installs/u, /ink-frame/u, /resolved-mine after under-1h/u, /start phases.*ready 100/u, /per active day: 1\.5 conflicts, 1 copies/u]) assert.match(text, line)
   assert.equal(aggregate(records).reports, 3, 'without the filter everything counts')
+})
+
+test('a note name with spaces in a typed comment goes as a whole', () => {
+  const stored = (comment) => validateDiagnosticsPayload(payload({ comment })).record.comment
+  assert.equal(stored('Mein Tagebuch.fanote stürzt ab'), '<file> stürzt ab')
+  // A comma, a dash or an apostrophe can be part of a name: everything before the ending goes.
+  assert.equal(stored('Hallo, ich öffne Mein Tagebuch.fanote, dann hängt es'), '<file>, dann hängt es')
+  for (const name of ['Brief an Anna, Mai.md', "Anna's Tag.fanote", 'Anna - Mai.pdf', 'Foto von Anna.jpg']) {
+    assert.equal(stored(`Es hängt:\n${name} fehlt`), 'Es hängt: <file> fehlt', name)
+  }
+  assert.equal(stored('Es hängt.\nBrief an Oma.md\nimmer'), 'Es hängt. <file> immer')
+  assert.equal(stored('Der Link [[Streit mit Papa]] und [[Mein Tagebuch.fanote#Mai]] geht nicht'), 'Der Link <name> und <name> geht nicht')
+  assert.equal(stored('Der Link [[Streit mit Papa'), 'Der Link <name>')
+  assert.equal(stored('Das Speichern in Version 2026.12.3 dauert lange.'), 'Das Speichern in Version 2026.12.3 dauert lange.')
+  for (const filler of ['[[', 'a ', 'a.md', '.fanot ', ',a b.md']) {
+    const started = Date.now()
+    stored(filler.repeat(40_000))
+    assert.ok(Date.now() - started < 1500, `${JSON.stringify(filler)} took ${Date.now() - started} ms`)
+  }
 })

@@ -8,6 +8,8 @@
 import { latexToLinear } from './omml'
 import type { FontFace } from './pdfFonts'
 
+import { vaultImageLine } from '../vaultImages'
+
 export type TextMeasure = (text: string, face: FontFace, mono: boolean, size: number) => number
 
 export type InlineRun = { text: string; bold: boolean; italic: boolean; mono: boolean; strike: boolean; underline?: boolean; highlight?: boolean; script?: 'sup' | 'sub' }
@@ -29,7 +31,12 @@ export type LaidLine = {
   rule?: boolean
   /** A quote bar at the left. */
   quote?: boolean
+  /** A picture instead of text: its source as written, and its size. */
+  picture?: { source: string; width: number; height: number }
 }
+
+/** Sizes of the pictures a box shows, by their source as written. One that is not listed stays its alt text. */
+export type PictureSizes = ReadonlyMap<string, { width: number; height: number }>
 
 export type LaidText = { lines: LaidLine[]; height: number; plain: string }
 
@@ -115,10 +122,12 @@ export const plainTextOf = (source: string) => source
 const HEADING_SCALE = [1.5, 1.28, 1.12, 1, 1, 1]
 const LINE_HEIGHT = 1.35
 const BLOCK_GAP = 0.45
+/** Space above and below a picture, like on screen (`.cm-live-image`). */
+const PICTURE_MARGIN = 6
 
-type Block = { runs: InlineRun[]; indent: number; marker?: string; size: number; bold?: boolean; quote?: boolean; rule?: boolean; mono?: boolean; gapBefore: number }
+type Block = { runs: InlineRun[]; indent: number; marker?: string; size: number; bold?: boolean; quote?: boolean; rule?: boolean; mono?: boolean; gapBefore: number; picture?: { source: string; width: number; height: number } }
 
-const blocksOf = (text: string, baseSize: number, baseBold: boolean): Block[] => {
+const blocksOf = (text: string, baseSize: number, baseBold: boolean, pictures?: PictureSizes): Block[] => {
   const blocks: Block[] = []
   let fenced = false
   let gap = 0
@@ -139,6 +148,12 @@ const blocksOf = (text: string, baseSize: number, baseBold: boolean): Block[] =>
     }
     const gapBefore = blocks.length ? gap : 0
     gap = 0
+    const source = pictures?.size ? vaultImageLine(line)?.source : undefined
+    const size = source === undefined ? undefined : pictures?.get(source)
+    if (source !== undefined && size) {
+      blocks.push({ runs: [], indent: 0, size: baseSize, gapBefore, picture: { source, ...size } })
+      continue
+    }
     if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/u.test(line)) {
       blocks.push({ runs: [], indent: 0, size: baseSize, rule: true, gapBefore: gapBefore + 0.2 })
       continue
@@ -182,13 +197,20 @@ export const layoutMarkdown = (
   width: number,
   baseSize: number,
   measure: TextMeasure,
-  options: { bold?: boolean } = {},
+  options: { bold?: boolean; pictures?: PictureSizes } = {},
 ): LaidText => {
   const lines: LaidLine[] = []
   let cursor = 0
-  for (const block of blocksOf(text, baseSize, Boolean(options.bold))) {
+  for (const block of blocksOf(text, baseSize, Boolean(options.bold), options.pictures)) {
     cursor += block.gapBefore * baseSize
     const lineHeight = block.size * LINE_HEIGHT
+    if (block.picture) {
+      const shrink = Math.min(1, width / Math.max(1, block.picture.width))
+      const picture = { source: block.picture.source, width: block.picture.width * shrink, height: block.picture.height * shrink }
+      lines.push({ top: cursor + PICTURE_MARGIN, height: picture.height, size: block.size, runs: [], picture })
+      cursor += picture.height + PICTURE_MARGIN * 2
+      continue
+    }
     if (block.rule) {
       lines.push({ top: cursor, height: lineHeight, size: block.size, runs: [], rule: true })
       cursor += lineHeight

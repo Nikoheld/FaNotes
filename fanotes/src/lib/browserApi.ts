@@ -5,6 +5,7 @@ import type { AppSettings, BootstrapData, DrawingLibraryDocument, FaNotesApi, Pa
 import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, type TrashSnapshot } from './browserTrash'
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
 import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd } from './famd'
+import { famdWithText } from './webNoteRecord'
 import { noteContentLinkedToInk, noteInkMarkerId } from './noteInkLink'
 import {
   PDF_OCR_FORMAT,
@@ -357,6 +358,57 @@ export function createBrowserApi(): FaNotesApi {
     operation(transaction.objectStore(storeName))
     await done
     if (queueBackup) scheduleServerBackup()
+  }
+
+  // Saves of one note's record that still read it: a save that starts meanwhile must not build on this page's older copy.
+  const rewrites = new Map<string, Promise<unknown>>()
+
+  /**
+   * Changes one note record. It is read and written back inside one transaction, so two saves of the same note that
+   * overlap (a text box and the page statistics, or another tab) both stay. `change` gives the new text, null leaves it.
+   */
+  const rewriteRecord = async (path: string, change: (stored: string | undefined) => string | null): Promise<FileRecord | undefined> => {
+    const transaction = database.transaction('files', 'readwrite')
+    const done = transactionDone(transaction)
+    // Awaited below; a read that fails first reports its own error.
+    done.catch(() => undefined)
+    const store = transaction.objectStore('files')
+    // While the page is closing a read round trip would outlive it, and the write must be queued at once.
+    const stored = pageClosing && !rewrites.has(path) ? undefined : await (() => {
+      const read = new Promise<FileRecord | undefined>((resolve, reject) => {
+        const request = store.get(path)
+        request.onsuccess = () => resolve(request.result as FileRecord | undefined)
+        request.onerror = () => reject(request.error ?? new Error('Die Notiz konnte nicht gelesen werden.'))
+      })
+      rewrites.set(path, read)
+      const forget = () => { if (rewrites.get(path) === read) rewrites.delete(path) }
+      // After the write below, which follows the read without a pause.
+      void read.then(() => queueMicrotask(forget), forget)
+      return read
+    })()
+    const existing = stored ?? files.get(path)
+    const content = change(existing?.content)
+    if (content === null) {
+      if (stored) files.set(path, stored)
+      await done
+      return existing
+    }
+    const record: FileRecord = { path, content, modifiedAt: new Date().toISOString() }
+    store.put(record)
+    files.set(path, record)
+    cachedTree = null
+    try {
+      await done
+    } catch (error) {
+      if (files.get(path) === record) {
+        if (existing) files.set(path, existing)
+        else files.delete(path)
+        cachedTree = null
+      }
+      throw error
+    }
+    scheduleServerBackup()
+    return record
   }
 
   const writeMany = async (storeNames: StoreName[], operation: (stores: Map<StoreName, IDBObjectStore>) => void, queueBackup = true) => {
@@ -1129,6 +1181,11 @@ export function createBrowserApi(): FaNotesApi {
         }
         noteHistory.set(logical, next)
       }
+      // A `.famd` holds more than the text that is saved here.
+      if (/\.famd$/iu.test(path)) {
+        const saved = await rewriteRecord(path, (stored = '') => famdWithText(stored, content))
+        return { modifiedAt: saved!.modifiedAt }
+      }
       const record = { path, content, modifiedAt: new Date().toISOString() }
       await write('files', (store) => { store.put(record) })
       files.set(path, record)
@@ -1801,6 +1858,8 @@ export function createBrowserApi(): FaNotesApi {
         // The ink link goes into the note's own file (or a PDF note's new X.famd): never beside an archive note.
         refuseArchiveWrite(logical)
         refuseArchiveWrite(stored)
+        // A save of the same record that is still running goes first, or the link would be put into the text before it.
+        while (rewrites.has(stored)) await rewrites.get(stored)!.catch(() => undefined)
         const previous = files.get(stored)
         // A text note that is gone is not made again; a PDF note's companion is made like the app's text save makes it.
         const linked = previous || isPdfNotePath(logical) ? noteContentLinkedToInk(previous?.content ?? '', id) : null
@@ -1898,21 +1957,10 @@ export function createBrowserApi(): FaNotesApi {
       refuseArchiveWrite(path)
       const links = parseNoteLinks(rawLinks).map((link: NoteLinkRecord) => ({ ...link, sourcePath: path }))
       const famdPath = companionNotePath(path, '.famd')
-      const existing = files.get(famdPath)
-      const parsed = parseFamd(existing?.content ?? '')
-      const payload = {
-        ...(parsed.payload || emptyFamdPayload()),
-        updatedAt: new Date().toISOString(),
-        noteLinks: links,
-      }
-      const record = {
-        path: famdPath,
-        content: serializeFamd(parsed.markdown, payload, famdEncodingForSave(existing?.content ?? '')),
-        modifiedAt: new Date().toISOString(),
-      }
-      await write('files', (store) => { store.put(record) })
-      files.set(famdPath, record)
-      cachedTree = null
+      await rewriteRecord(famdPath, (stored = '') => {
+        const { markdown, payload } = parseFamd(stored)
+        return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), noteLinks: links }, famdEncodingForSave(stored))
+      })
       return links
     },
     readNoteBackups: async (rawPath) => {
@@ -1943,21 +1991,10 @@ export function createBrowserApi(): FaNotesApi {
       refuseArchiveWrite(path)
       const backups = parseNoteBackups(rawBackups).map((snapshot: NoteBackupSnapshot) => ({ ...snapshot, notePath: path }))
       const famdPath = companionNotePath(path, '.famd')
-      const existing = files.get(famdPath)
-      const parsed = parseFamd(existing?.content ?? '')
-      const payload = {
-        ...(parsed.payload || emptyFamdPayload()),
-        updatedAt: new Date().toISOString(),
-        noteBackups: backups,
-      }
-      const record = {
-        path: famdPath,
-        content: serializeFamd(parsed.markdown, payload, famdEncodingForSave(existing?.content ?? '')),
-        modifiedAt: new Date().toISOString(),
-      }
-      await write('files', (store) => { store.put(record) })
-      files.set(famdPath, record)
-      cachedTree = null
+      await rewriteRecord(famdPath, (stored = '') => {
+        const { markdown, payload } = parseFamd(stored)
+        return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), noteBackups: backups }, famdEncodingForSave(stored))
+      })
       return backups
     },
     writeNoteAnnotations: async (rawPath, rawList) => {
@@ -1966,21 +2003,10 @@ export function createBrowserApi(): FaNotesApi {
       refuseArchiveWrite(path)
       const list = parseAnnotations(rawList)
       const famdPath = companionNotePath(path, '.famd')
-      const existing = files.get(famdPath)
-      const parsed = parseFamd(existing?.content ?? '')
-      const payload = {
-        ...(parsed.payload || emptyFamdPayload()),
-        updatedAt: new Date().toISOString(),
-        annotations: list,
-      }
-      const record = {
-        path: famdPath,
-        content: serializeFamd(parsed.markdown, payload, famdEncodingForSave(existing?.content ?? '')),
-        modifiedAt: new Date().toISOString(),
-      }
-      await write('files', (store) => { store.put(record) })
-      files.set(famdPath, record)
-      cachedTree = null
+      await rewriteRecord(famdPath, (stored = '') => {
+        const { markdown, payload } = parseFamd(stored)
+        return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), annotations: list }, famdEncodingForSave(stored))
+      })
       return list
     },
     writeNoteTextFields: async (rawPath, rawFields) => {
@@ -1989,21 +2015,10 @@ export function createBrowserApi(): FaNotesApi {
       refuseArchiveWrite(path)
       const fields = parseNoteTextFields(rawFields)
       const famdPath = companionNotePath(path, '.famd')
-      const existing = files.get(famdPath)
-      const parsed = parseFamd(existing?.content ?? '')
-      const payload = {
-        ...(parsed.payload || emptyFamdPayload()),
-        updatedAt: new Date().toISOString(),
-        textFields: fields,
-      }
-      const record = {
-        path: famdPath,
-        content: serializeFamd(parsed.markdown, payload, famdEncodingForSave(existing?.content ?? '')),
-        modifiedAt: new Date().toISOString(),
-      }
-      await write('files', (store) => { store.put(record) })
-      files.set(famdPath, record)
-      cachedTree = null
+      await rewriteRecord(famdPath, (stored = '') => {
+        const { markdown, payload } = parseFamd(stored)
+        return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), textFields: fields }, famdEncodingForSave(stored))
+      })
       return fields
     },
     mergeNoteTextFields: async (rawPath, rawOps) => {
@@ -2017,43 +2032,26 @@ export function createBrowserApi(): FaNotesApi {
       const sent = new Set([...upserts.map((field) => field.id), ...deletes.map((entry) => entry.id)])
       const bases = parseNoteTextFields(source.bases).filter((field) => sent.has(field.id))
       const ops = { upserts, deletes, bases }
-      // Another tab of this vault may have written the note since this page loaded it, so the
-      // merge reads the stored record and writes it back inside one readwrite transaction.
-      const transaction = database.transaction('files', 'readwrite')
-      const done = transactionDone(transaction)
-      const store = transaction.objectStore('files')
-      // While the page is closing a read round trip would outlive it, and the write must be queued at once.
-      const stored = pageClosing ? undefined : await new Promise<FileRecord | undefined>((resolve, reject) => {
-        const request = store.get(famdPath)
-        request.onsuccess = () => resolve(request.result as FileRecord | undefined)
-        request.onerror = () => reject(request.error ?? new Error('Die Textfelder konnten nicht gelesen werden.'))
+      let fields: ReturnType<typeof parseNoteTextFields> | null = null
+      const record = await rewriteRecord(famdPath, (stored) => {
+        const parsed = parseFamd(stored ?? '')
+        if (!ops.upserts.length && !ops.deletes.length) {
+          fields = stored === undefined ? null : parsed.payload?.textFields ?? []
+          return null
+        }
+        const merged = applyNoteTextFieldOps(parsed.payload?.textFields, parsed.payload?.textFieldTombstones, ops, Date.now())
+        fields = merged.fields
+        return serializeFamd(parsed.markdown, {
+          ...(parsed.payload || emptyFamdPayload()),
+          updatedAt: new Date().toISOString(),
+          textFields: merged.fields,
+          textFieldTombstones: merged.tombstones,
+        }, famdEncodingForSave(stored ?? ''))
       })
-      const existing = stored ?? files.get(famdPath)
-      const parsed = parseFamd(existing?.content ?? '')
-      if (!ops.upserts.length && !ops.deletes.length) {
-        if (stored) files.set(famdPath, stored)
-        await done
-        return existing ? parsed.payload?.textFields ?? [] : null
+      if (record && (ops.upserts.length || ops.deletes.length)) {
+        try { textFieldChannel?.postMessage(record) } catch { /* the other tabs re-read on focus */ }
       }
-      const merged = applyNoteTextFieldOps(parsed.payload?.textFields, parsed.payload?.textFieldTombstones, ops, Date.now())
-      const payload = {
-        ...(parsed.payload || emptyFamdPayload()),
-        updatedAt: new Date().toISOString(),
-        textFields: merged.fields,
-        textFieldTombstones: merged.tombstones,
-      }
-      const record = {
-        path: famdPath,
-        content: serializeFamd(parsed.markdown, payload, famdEncodingForSave(existing?.content ?? '')),
-        modifiedAt: new Date().toISOString(),
-      }
-      store.put(record)
-      await done
-      scheduleServerBackup()
-      files.set(famdPath, record)
-      cachedTree = null
-      try { textFieldChannel?.postMessage(record) } catch { /* the other tabs re-read on focus */ }
-      return merged.fields
+      return fields
     },
     readSubjectBooks: async () => {
       await ready

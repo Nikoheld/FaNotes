@@ -31,7 +31,7 @@ fun noteLinkAppearanceToken(style: String?): String = when (style) {
 
 fun noteStemName(relativePath: String): String {
     val base = relativePath.replace('\\', '/').substringAfterLast('/').ifBlank { "Notiz" }
-    return base.replace(Regex("""\.(md|markdown|famd|pdf)$""", RegexOption.IGNORE_CASE), "").ifBlank { "Notiz" }
+    return ch.fasrv.fanotes.vault.withoutNoteEnding(base).ifBlank { "Notiz" }
 }
 
 fun linkedNoteParent(sourcePath: String): String {

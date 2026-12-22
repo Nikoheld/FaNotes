@@ -2039,6 +2039,9 @@
     <string name="fanote_format_other">Ein anderes Gerät wandelt die Notizen gerade um.</string>
     <string name="fanote_format_failed">%1$d Notizen konnten nicht umgewandelt werden; sie bleiben im alten Format.</string>
     <string name="fanote_format_stopped">Die Umwandlung wurde unterbrochen und läuft beim nächsten Start weiter.</string>
+    <string name="fanote_format_unfinished">Noch nicht alle Notizen verwenden das neue Format. Die Umwandlung wird später fortgesetzt.</string>
+    <string name="fanote_format_list_unreadable">Die Umwandlung kann nicht beginnen: Die Liste der alten Notiznamen (.fanotes/fanote-aliases.json) lässt sich nicht lesen. Die Notizen bleiben im alten Format.</string>
+    <string name="fanote_damaged_not_copied">Diese Notiz ist beschädigt und wurde nicht kopiert.</string>
     <string name="diagnostic_delivery_tests">Zustelltests</string>
     <string name="color_slate">Schiefer</string>
     <string name="color_orange">Orange</string>

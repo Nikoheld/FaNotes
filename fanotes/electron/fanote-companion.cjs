@@ -69,6 +69,20 @@ const uniteById = (newer = [], older = [], gone = () => false) => {
   return [...out.values()].filter((item) => !gone(item))
 }
 
+/**
+ * The paper of `ink` and of the note. The side with more strokes can be the older one: the paper chosen last counts then,
+ * not the one that came with the strokes. Everything that says where a stroke lies stays with the strokes.
+ */
+const withPaperOf = (last, united) => {
+  const chosen = last.paperStyle || last.ink?.paperStyle
+  if (!chosen) return united
+  return {
+    ...united,
+    ...(last.paperStyle || united.paperStyle ? { paperStyle: chosen } : {}),
+    ...(united.ink && (last.ink?.paperStyle || united.ink.paperStyle) ? { ink: { ...united.ink, paperStyle: chosen } } : {}),
+  }
+}
+
 /** Both payloads in one, or null when something of the older one would be lost. */
 const unite = (newer, older) => {
   let ink = newer.ink
@@ -128,7 +142,8 @@ const planCompanion = ({ loose, held, markdown }) => {
   const [looseHasAll, archiveHasAll] = [holdsAll(left.payload, right.payload), holdsAll(right.payload, left.payload)]
   const looseIsNewer = looseHasAll === archiveHasAll ? timeOf(left.payload) > timeOf(right.payload) : looseHasAll
   const [newer, older] = looseIsNewer ? [left.payload, right.payload] : [right.payload, left.payload]
-  const united = unite(newer, older)
+  const both = unite(newer, older)
+  const united = both && withPaperOf(timeOf(left.payload) > timeOf(right.payload) ? left.payload : right.payload, both)
   if (!united) return looseIsNewer ? { next: write(left.payload, looseText), copy: 'held' } : { next: null, copy: 'loose' }
   const updatedAt = (Date.parse(older.updatedAt) || 0) > (Date.parse(newer.updatedAt) || 0) ? older.updatedAt : newer.updatedAt
   const next = write({ ...united, updatedAt }, looseText)
