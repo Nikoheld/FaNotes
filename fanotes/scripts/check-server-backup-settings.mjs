@@ -17,6 +17,19 @@ try {
   assert.equal(restored.homeworkApiSecret, 'hw-secret', 'a restore keeps the homework API secret')
   assert.equal(restored.openAiApiKey, 'sk-local', 'a backup cannot replace a local key')
   assert.equal(restored.theme, 'dark')
+  // Links and owner keys of link shares, and the ids that act as keys: not uploaded, and a restore neither deletes nor
+  // replaces the ones of this device, whether the backup lacks them or (an older or crafted one) still holds them.
+  const key = 'OwnerKey-0123456789abcdefghijklmnop'
+  const shares = JSON.stringify({ shares: [{ id: 'a'.repeat(32), link: `https://fanotes.fasrv.ch/share/?id=${'a'.repeat(32)}`, ownerKey: key }] })
+  const owner = { ...current, shareRecent: shares, profileOwnerId: 'ab'.repeat(16), homeworkApiChannelId: 'cd'.repeat(16) }
+  const sent = JSON.stringify(lib.settingsForServerBackup(owner))
+  for (const value of [key, 'a'.repeat(32), 'ab'.repeat(16), 'cd'.repeat(16)]) assert.ok(!sent.includes(value), `${value.slice(0, 12)} is not uploaded`)
+  for (const backup of [{ theme: 'light' }, { shareRecent: '', profileOwnerId: '', homeworkApiChannelId: '' }, { shareRecent: JSON.stringify({ shares: [] }), profileOwnerId: 'ef'.repeat(16) }]) {
+    const after = lib.settingsAfterRestore(DEFAULT_SETTINGS, backup, owner)
+    assert.equal(after.shareRecent, shares, 'a restore keeps the local shares')
+    assert.equal(after.profileOwnerId, owner.profileOwnerId)
+    assert.equal(after.homeworkApiChannelId, owner.homeworkApiChannelId)
+  }
   // Every secret-like field in the settings type is covered.
   const keys = Object.keys(DEFAULT_SETTINGS).filter((key) => /(ApiKey|ApiToken|Password|Secret|AccessToken|RefreshToken)$/u.test(key))
   for (const key of keys) assert.ok(lib.LOCAL_ONLY_SETTING_KEYS.includes(key), `${key} is a local-only secret`)
