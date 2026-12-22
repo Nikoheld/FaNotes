@@ -140,7 +140,7 @@ class FanoteSession internal constructor(
     internal val edits = java.util.concurrent.atomic.AtomicLong()
 
     /** The working copy as a vault: history snapshots go to the real vault (keyed by the legacy path), the rest stays here. */
-    val treeIo: VaultIo = SessionTreeIo(treeVault, vault, ::touched) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
+    val treeIo: VaultIo = SessionTreeIo(treeVault, vault, ::touched, { onEdited(this) }) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
     val kind: FanoteKind get() = FanoteKind.of(meta.kind) ?: FanoteKind.PDF
     val readOnly: Boolean get() = meta.readOnly
 
@@ -178,12 +178,25 @@ private class SessionTreeIo(
     private val tree: DirectoryVault,
     private val vault: VaultIo,
     private val touched: (String) -> Unit,
+    private val edited: () -> Unit,
     private val open: () -> Unit,
 ) : VaultIo by tree {
     private fun history(path: String) = normalize(path).startsWith(".fanotes/history/")
     override fun read(path: String) = if (history(path)) vault.read(path) else tree.read(path)
     override fun write(path: String, bytes: ByteArray) = if (history(path)) vault.write(path, bytes) else { open(); tree.write(path, bytes); touched(path) }
-    override fun delete(path: String) = if (history(path)) vault.delete(path) else { open(); tree.delete(path); touched(path) }
+    override fun delete(path: String) {
+        if (history(path)) return vault.delete(path)
+        open()
+        // Written down before the file goes: at the next start a file that is missing without it was lost and comes back.
+        touched(path)
+        edited()
+        try {
+            tree.delete(path)
+        } finally {
+            // Once more for a pack that read the working copy in between: it must not call the note saved.
+            edited()
+        }
+    }
     override fun move(from: String, to: String) = if (history(from)) vault.move(from, to) else { open(); tree.move(from, to); touched(from); touched(to) }
     override fun exists(path: String) = if (history(path)) vault.exists(path) else tree.exists(path)
     override fun mtime(path: String) = if (history(path)) vault.mtime(path) else tree.mtime(path)

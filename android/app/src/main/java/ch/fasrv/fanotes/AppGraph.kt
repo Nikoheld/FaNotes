@@ -368,6 +368,8 @@ class AppGraph(context: Context) {
     private val fanoteRolloutLock = kotlinx.coroutines.sync.Mutex()
     /** How long the conversion waits before trying notes open in an editor again (tests shorten it). */
     @Volatile internal var fanoteBusyWaitMs = 10_000L
+    /** A note saved more recently than this waits too (0 in tests, which convert what they just wrote). */
+    @Volatile internal var fanoteQuietMs = ch.fasrv.fanotes.vault.MIGRATION_QUIET_MS
 
     /**
      * Converts the vault when it is due (FANOTE-SERVER-API.md 4): a local vault at once, a synced one only as the
@@ -400,6 +402,7 @@ class AppGraph(context: Context) {
                         hooks = shares.rememberingConversion(boundVaultId, io, ch.fasrv.fanotes.sync.syncHooksFor(engine)),
                         inUse = { path -> path in openNotes || path in busy },
                         busyWaitMs = fanoteBusyWaitMs,
+                        quietMs = fanoteQuietMs,
                     )
                 },
                 syncCycle = {
