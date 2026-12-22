@@ -4,9 +4,9 @@ import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../src/styles.css'
 import { ShareSettingsPage } from '../../src/components/ShareSettingsPage'
-import { parseShareDirectory, serializeShareDirectory, type SharePort } from '../../src/lib/sync/share'
+import { parseShareDirectory, serializeShareDirectory, type SharePort, type ShareRenewal } from '../../src/lib/sync/share'
 
-const w = window as unknown as { fanotes?: Record<string, unknown>; __requests: number; __directory: string }
+const w = window as unknown as { fanotes?: Record<string, unknown>; __requests: number; __directory: string; __renewal: { found: number | null; answer: 'ok' | 'changed' | 'later'; accepted: string[] } }
 const OPEN = 'a'.repeat(32)
 w.fanotes = { platform: 'web', sync: { vaultId: async () => OPEN } }
 w.__requests = 0
@@ -19,18 +19,36 @@ const live = (id: string, title: string, more: object) => ({ ...record, id, titl
 const links = [
   live('live000000000001', 'Aktuell', {}), live('live000000000002', 'Verschwunden', { paused: 'missing' }),
   live('live000000000003', 'Anderswo', { vaultId: 'b'.repeat(32) }), live('live000000000004', 'Alte Kopie', { vaultId: 'b'.repeat(32), mode: 'copy' }),
+  // Links that stand still because of a doubt: only the live ones of the open vault can be taken up again.
+  live('live000000000005', 'Ordner', { paused: 'other', kind: 'folder', rootPath: 'Schule/Bio' }), live('live000000000006', 'Einzeln', { paused: 'other' }),
+  live('live000000000007', 'Fremd', { paused: 'other', vaultId: 'b'.repeat(32) }), live('live000000000008', 'Beendet', { paused: 'other', stopped: true }),
+  live('live000000000009', 'Zusammen', { paused: 'other', mode: 'edit', editors: [] }), live('live000000000010', 'Kaputt', { paused: 'unreadable' }),
 ]
+/** What lies at the place now (`found` notes, null: nothing), and what comes of the yes. */
+w.__renewal = { found: 3, answer: 'ok', accepted: [] }
+const pathOf = (id: string) => links.find((link) => link.id === id)?.rootPath ?? ''
 function Host() {
   const [stored, setStored] = useState(serializeShareDirectory({ shares: [record, ...links] } as never))
   const [tick, setTick] = useState(0)
   w.__directory = stored
+  const renewal = {
+    look: async (id: string): Promise<ShareRenewal | null> => (w.__renewal.found === null ? null : { id, path: pathOf(id), notes: w.__renewal.found, source: { file: true }, seen: String(w.__renewal.found) }),
+    accept: async (offer: ShareRenewal) => {
+      if (w.__renewal.answer !== 'changed') {
+        w.__renewal.accepted.push(offer.id)
+        const directory = parseShareDirectory(stored)
+        setStored(serializeShareDirectory({ shares: directory.shares.map((share) => (share.id === offer.id ? { ...share, paused: undefined } : share)) }))
+      }
+      return w.__renewal.answer
+    },
+  }
   return (
     <>
       <button id="rerender" type="button" onClick={() => setTick(tick + 1)}>render {tick}</button>
       <ShareSettingsPage
         mode="copy" onModeChange={() => undefined} directory={parseShareDirectory(stored)} targets={[]} selectedPath="" onSelectPath={() => undefined}
         publishing={false} lastLink="" notice="" onPublish={() => undefined} onDirectory={(next) => setStored(serializeShareDirectory(next))}
-        port={port} origin="https://example.invalid"
+        renewal={renewal} port={port} origin="https://example.invalid"
       />
     </>
   )

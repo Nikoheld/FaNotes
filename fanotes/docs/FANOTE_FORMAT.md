@@ -221,13 +221,24 @@ read its contents through the format core.
     compared with that fingerprint, so an edit made meanwhile does no harm. The candidate alone never proves anything.
   - A shared folder is known by the notes in it, because its path stays when the sync empties and refills it and the file system gives its
     number to the next folder. `source.held` has one entry per note: 12 digits of a hash of its path in the folder, for an archive also of its
-    `created`; no names, and at most 64 entries (those with the smallest hash, 1.7 KB), however big the folder is.
-    - It goes on while more than half of them are there, or half when an archive is among them. An archive counts by its `created`, wherever it
-      is in the folder; a loose file only by its path, so edits on any device do no harm. This device's own conversions, renames,
-      moves and deletions, and those of a friend who may edit, are taken along at once.
-    - When notes are missing, nothing is sent for 50 seconds (`lost`): the sync may just be emptying the folder. For an hour the missing ones
-      still count, so that nothing takes the folder over step by step. Otherwise the memory is renewed with every look.
-    - Too few are there: what the server has decides, more than half of its notes must be there unchanged.
+    `created`; no names, and at most 64 entries (those with the smallest hash, 1.7 KB), however big the folder is. `source.of` is the number of
+    all notes and pictures. The places of pictures are remembered only where there is no note.
+    - A note that cannot be read keeps the entry it had, or is remembered by its place alone. A linked folder that is offline is one place, and what
+      is remembered already stays as it is.
+    - An archive counts by its `created`, wherever it is in the folder; a loose file only by its path, so edits on any device do no harm. Notes
+      made in one go often have the same `created`: when the app knows a second note with it (remembered, in the folder, elsewhere in the vault, or
+      twice in the conversion journal), it counts only at its own place, or where the journal of the app's own moves put it. This device's own
+      conversions, renames, moves and deletions, and those of a friend who may edit, are taken along at once.
+    - More than half of them are there, or half when an archive is among them: it goes on. When notes are missing, nothing is sent for 50 seconds
+      (`lost`): the sync may just be emptying the folder. For an hour the missing ones still count, so that nothing takes the folder over step by
+      step (`lost.most`: that loss was small enough and does not count again when the app itself deletes others). Then the memory is renewed.
+    - Fewer are there: it goes on when more than half of the notes on the server's page are there unchanged. After the page went out without the
+      missing ones (`lost.sent`) that is more than half of `source.of`: the one note that is left would prove any folder. It also goes on when nothing
+      new is in the folder, only remembered archives and notes that are on the page exactly like that. Then nothing becomes public that is not, and
+      the deleted notes leave the page. The 50 seconds and the hour hold here too.
+    - Otherwise it stands still. "Wieder aktualisieren" in the list of links (`offerShareRenewal`, `renewShare`) names the path and how many notes
+      would go out; after a yes the link means what is there now. Only for a live link of the open vault that stands still because of a doubt
+      (`other`), of a folder or of one note. Not for an editable link: its shared document would be mixed with another note.
     - Nothing is remembered (a share made by an older version, or a folder that was empty): the folder at the path is sent, as a loose
       file is, and remembered from then on. Asking would stop every old folder link with one edited note, and the version before sent it anyway.
   - A single loose file that something outside the app replaced under the same name is still sent, and so is a folder of loose files whose

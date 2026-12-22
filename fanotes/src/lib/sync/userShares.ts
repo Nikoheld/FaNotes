@@ -21,7 +21,7 @@ import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { replacedByArchive } from './archivePaths'
 import { hasOwnText, notePrint } from './share'
-import { chosenShareSource, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sentWithout, sharePauseLabel, shareSourceLookup, type SharePause, type ShareSource } from './shareSource'
 import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
@@ -724,6 +724,9 @@ export class UserShareManager {
     return this.persisted?.shares[entry.view.id]?.source ?? this.picked.get(entry.view.id) ?? (archive ? { archive } : undefined)
   }
 
+  /** Folders that go on only because nothing new is in them: nothing but these files is uploaded, also when more arrive meanwhile. */
+  private readonly checked = new Map<string, ReadonlySet<string>>()
+
   /** Shares that look again in a minute. */
   private readonly waiting = new Set<string>()
 
@@ -737,24 +740,28 @@ export class UserShareManager {
     const verdict = await lookAtShareSource({ path: sourcePath, known: this.sourceOf(entry), vaultId: this.vaultId, rawArchive: true })
     if (!verdict || this.opened.get(id)?.title !== entry.title) return 'stop'
     const local = this.localFor(id)
-    if (verdict.go === 'wait') {
-      // Notes of the folder just went away: neither these deletions nor what comes in their place go out yet.
-      local.source = verdict.source
+    /** Notes of the folder just went away: neither these deletions nor what comes in their place go out yet. */
+    const wait = (source: ShareSource) => {
+      local.source = source
       if (!this.waiting.has(id)) {
         this.waiting.add(id)
         window.setTimeout(() => { this.waiting.delete(id); void this.syncShare(id) }, 60_000)
       }
-      return 'stop'
+      return 'stop' as const
     }
+    if (verdict.go === 'wait') return wait(verdict.source)
     // Nobody joins its live session while the server is asked.
     if (verdict.go === 'ask' && !this.standing.has(id)) { this.standing.set(id, 'unchecked'); this.closeLive(id) }
-    const proven = verdict.go === 'send' ? { ok: true as const }
+    const proven = verdict.go === 'send' ? { ok: true as const, source: verdict.source }
       : verdict.go === 'stop' ? { ok: false as const, why: verdict.why, source: verdict.source }
-        : await this.prove(entry, verdict.source, verdict.readPath).catch(() => ({ ok: false as const, why: 'unreadable' as const, source: this.sourceOf(entry) }))
+        : await this.prove(entry, verdict.source, verdict.readPath, verdict.tidied).catch(() => ({ ok: false as const, why: 'unreadable' as const, source: this.sourceOf(entry) }))
     if (this.opened.get(id)?.title !== entry.title) return 'stop'
     if (verdict.go !== 'stop' && proven.ok) {
-      local.source = verdict.source
       this.standing.delete(id)
+      if ('files' in proven && !verdict.tidied?.settled) return wait(proven.source)
+      if ('files' in proven) this.checked.set(id, new Set(proven.files))
+      else this.checked.delete(id)
+      local.source = this.canPush(entry) ? sentWithout(proven.source) : proven.source
       // The note became an archive after it was shared as a plain file: live editing goes on, its files do not
       // (docs/FANOTE_FORMAT.md 9: a share keeps its format).
       return !verdict.source.archive || verdict.source.archive === entry.title?.archivePath ? 'send' : 'pull'
@@ -775,7 +782,7 @@ export class UserShareManager {
    * The proof that what lies there is what the share holds, exactly (proveShareSource): what was last synced, else the server's
    * version. A folder is known by the files last synced; a title or an empty form is in many notes and does not count.
    */
-  private async prove(entry: Opened, source: ShareSource, readPath: string) {
+  private async prove(entry: Opened, source: ShareSource, readPath: string, tidied?: { source: ShareSource; own: { archive: string }[] }) {
     const root = this.rootFor(entry)
     const session = this.session
     const known = this.sourceOf(entry)
@@ -784,17 +791,24 @@ export class UserShareManager {
     const isText = (path: string) => /\.(md|markdown)$/iu.test(path)
     const visible = (bytes: Uint8Array) => stripFamdPayload(new TextDecoder().decode(bytes))
     if (entry.view.kind === 'folder') {
-      const onDisk = new Set((await this.host!.scan()).map((file) => file.path))
+      const scan = await this.host!.scan()
+      const onDisk = new Set(scan.map((file) => file.path))
       const mine: string[] = []
       const theirs: string[] = []
+      /** The files that are there exactly as the share has them. */
+      const certain = new Set(tidied?.own.map(({ archive }) => archive))
       for (const base of Object.values(files)) {
         const path = this.pathFor(root.dir, base.rel)
         const same = onDisk.has(path) && await this.hashOf(path) === base.sha256
+        if (same) certain.add(path)
         if (same && isText(path) && !hasOwnText(visible(await this.host!.read(path)))) continue
         theirs.push(`${base.rel}\n${base.sha256}`)
         if (same) mine.push(`${base.rel}\n${base.sha256}`)
       }
-      return proveShareSource(known, source, mine, async () => theirs)
+      const whole = [...this.listLocal(entry, scan, Infinity, []).values()].map(({ path }) => (certain.has(path) ? '' : path))
+      // A share has more files than notes: once it went on without some notes, its files say nothing any more (`of` counts notes).
+      return proveShareSource(known?.lost?.sent ? { ...known, of: undefined } : known, source, mine, async () => theirs, tidied && { mine: whole, page: async () => [], tidied: tidied.source })
+        .then((proven) => (!proven.ok ? { ...proven, source: known } : proven.tidied ? { ok: true as const, source: proven.source, files: [...certain] } : { ok: true as const, source: proven.source }))
     }
     const shared = entry.title?.archivePath ?? entry.view.sourcePath!
     const fileId = await fileIdFor(entry.keys, basename(shared))
@@ -1116,7 +1130,7 @@ export class UserShareManager {
       const base = local.files[fileId]
       if (base && base.size === file.size && base.mtimeMs === file.mtimeMs) continue
       const path = this.pathFor(dir, rel)
-      if (this.hooks.isPathBusy?.(path)) continue
+      if (this.hooks.isPathBusy?.(path) || this.checked.get(entry.view.id)?.has(path) === false) continue
       const bytes = await host.read(path)
       if (!bytes.length && file.size > 0) throw new Error(sharePauseLabel('unreadable'))
       const sha = await sha256Hex(bytes)

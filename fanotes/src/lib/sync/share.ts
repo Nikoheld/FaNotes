@@ -221,8 +221,13 @@ export const hasOwnText = (text: string) => meaningfulLines(text.replace(/<!--[\
  * nothing of its own to tell it by: a title or an empty form is in many notes. Notes from one form are alike, so alike is no proof.
  */
 export const notePrint = async (note: { path?: string; type?: string; file?: string; text: string; strokes?: readonly string[] }): Promise<string> => {
+  if (!hasOwnText(note.text) && !note.strokes?.length && !note.file) return ''
+  return exactPrint(note)
+}
+
+/** The same also for a note with nothing of its own: whether exactly this is at that place of a page, not which note it is. */
+const exactPrint = async (note: { path?: string; type?: string; file?: string; text: string; strokes?: readonly string[] }): Promise<string> => {
   const strokes = [...note.strokes ?? []].sort()
-  if (!hasOwnText(note.text) && !strokes.length && !note.file) return ''
   return (await sha256Hex(new TextEncoder().encode(JSON.stringify([note.path ?? '', note.type ?? '', note.file ?? '', note.text.trim(), strokes])))).slice(0, 32)
 }
 
@@ -1026,7 +1031,7 @@ export const shareMoveId = () => `m-${crypto.randomUUID().slice(0, 13)}`
 /** The record with another note, place or state: the only way these change. `id`: of the change, when it is a rename or deletion. */
 const withNote = (share: ShareLinkRecord, note: NoteState, id?: string): ShareLinkRecord => {
   // What a folder holds changes all the time and does not say that the link means another one.
-  const meant = ({ held: _held, lost: _lost, ...source }: ShareSource = {}) => JSON.stringify(source)
+  const meant = ({ held: _held, of: _of, lost: _lost, ...source }: ShareSource = {}) => JSON.stringify(source)
   const same = share.rootPath === note.rootPath && meant(share.source) === meant(note.source)
   return putNote(share, { ...note, noteLog: same && id === undefined ? share.noteLog : [...share.noteLog ?? [], id ?? `l-${crypto.randomUUID().slice(0, 13)}`].slice(-NOTE_LOG) })
 }
@@ -1264,11 +1269,12 @@ const inkMarks = (note: ShareNote) => (note.ink?.strokes ?? []).map((stroke) => 
 const noteText = (note: ShareNote) => [note.content.trim(), ...(note.textFields ?? []).map((field) => field.text.trim()).filter(Boolean)].join('\n')
 
 /** The fingerprints of a page's notes; those of a folder with their place in it. */
-const notePrints = (kind: ShareLinkRecord['kind'], notes: readonly ShareNote[]) => Promise.all(notes.map((note) => notePrint({
+const notePrints = (kind: ShareLinkRecord['kind'], notes: readonly ShareNote[], print = notePrint) => Promise.all(notes.map((note) => print({
   ...(kind === 'folder' ? { path: note.path } : {}), type: note.type, file: note.file?.hash, text: noteText(note), strokes: inkMarks(note),
 })))
 
-type SharePage = { paths: ReadonlySet<string>; prints: readonly string[] }
+/** `prints`: what tells its notes from others; `all`: exactly what is on it. */
+type SharePage = { paths: ReadonlySet<string>; prints: readonly string[]; all: readonly string[] }
 /** What the pages of the links held when they were last asked for. Only this app changes them (an upload forgets its page). */
 const knownPages = new Map<string, { at: number; page: SharePage }>()
 /** What the server found too large: the same is not uploaded again by itself. */
@@ -1299,7 +1305,7 @@ const askSharePage = async (share: ShareLinkRecord, port: SharePort, origin: str
   if (!payload || payload.id !== share.id || !payload.notes.length) throw new Error(`The page of the share could not be read (${response.status}).`)
   endedPages.delete(share.id)
   const { notes } = payload
-  const page = { paths: new Set(notes.map((note) => note.path)), prints: await notePrints(share.kind, notes) }
+  const page = { paths: new Set(notes.map((note) => note.path)), prints: await notePrints(share.kind, notes), all: await notePrints(share.kind, notes, exactPrint) }
   knownPages.set(share.id, { at: Date.now(), page })
   return page
 }
@@ -1373,12 +1379,49 @@ export const restoreShareSources = (directory: ShareDirectory, ids: readonly str
 /** The same for a path of the tree, before it is read. */
 export const chooseShareSource = async (path: string, tree: readonly ShareVaultNode[]) => chosenShareSource(path, pickedShareSource(tree, path).archive)
 
-const stillChosen = async (path: string, chosen: ChosenShareSource) => {
+const judgeChosen = async (path: string, chosen: ChosenShareSource) => {
   const answer = await shareSourceLookup()?.(path, chosen.source.archive, chosen.source.held).catch(() => null)
-  if (!answer) return false
-  const verdict = judgeShareSource(chosen.source, answer)
-  return answer.vaultId === chosen.vaultId && verdict.go === 'send'
+  if (!answer || answer.vaultId !== chosen.vaultId) return null
+  return answer.stale ? 'stale' : judgeShareSource(chosen.source, answer).go
 }
+const stillChosen = async (path: string, chosen: ChosenShareSource) => await judgeChosen(path, chosen) === 'send'
+
+/** How often, and after how long, a note is looked at again whose open copy is still the one from before the replacement. */
+const RENEWAL_TRIES = 8
+const RENEWAL_PAUSE_MS = 500
+
+/** What lies at the place of a link that stands still, as the person sees it before it goes out (`notes`: how many would). */
+export type ShareRenewal = { id: string; path: string; notes: number; source: ShareSource; seen: string }
+
+/**
+ * What a link that stands still would show if the person said so. Null when there is nothing to say yes to: another vault is open,
+ * nothing (readable) is there, or a folder where the note was.
+ */
+export const offerShareRenewal = async (share: ShareLinkRecord, loadEntries: LiveShareLoader): Promise<ShareRenewal | null> => {
+  const vaultId = await currentShareVaultId()
+  if (share.stopped || share.mode !== 'live' || vaultId === null || !shareInVault(share, vaultId)) return null
+  for (let tries = RENEWAL_TRIES; ; tries -= 1) {
+    shareFileHooks?.forget?.()
+    const tree = await window.fanotes.getTree()
+    const chosen = await chooseShareSource(share.rootPath, tree)
+    const nodes = shareScopeNodes(tree, share.rootPath).filter((node) => normalizePath(node.relativePath) === normalizePath(share.rootPath))
+    if (!chosen || chosen.vaultId !== vaultId || !nodes.length || (nodes[0].kind === 'folder') !== (share.kind === 'folder')) return null
+    const { notes } = collectShareNotes(await loadEntries(nodes, () => undefined), share.rootPath)
+    const go = await judgeChosen(share.rootPath, chosen)
+    if (go === 'send' && notes.length) {
+      return { id: share.id, path: share.rootPath, notes: notes.length, source: chosen.source, seen: JSON.stringify([chosen.source, notes.map((note) => note.path)]) }
+    }
+    // The app still reads the note from before the replacement: its working copy is reloaded within seconds.
+    if (go !== 'stale' || tries <= 1) return null
+    await new Promise((resolve) => setTimeout(resolve, RENEWAL_PAUSE_MS))
+  }
+}
+
+/** The person said yes: the link means what is there now, and it goes out with the next upload. It counts like a rename in the app. */
+export const renewShare = (directory: ShareDirectory, offer: ShareRenewal): ShareDirectory => ({
+  shares: directory.shares.map((share) => (share.id === offer.id && !share.stopped && share.mode === 'live' && share.rootPath === offer.path
+    ? withNote(share, { rootPath: share.rootPath, source: offer.source, unsent: true }, shareMoveId()) : share)),
+})
 
 type LiveRefresh = {
   /** What the notes are, read beforehand: only without the desktop's lookup (the web app). */
@@ -1446,7 +1489,17 @@ const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaul
       if (share.kind !== 'folder' && !collected.notes.length) throw new ShareIncompleteError('unreadable')
       return collected
     },
-    proof: { mine: (collected) => notePrints(share.kind, collected.notes), page: async () => (await onServer()).prints },
+    proof: {
+      mine: (collected) => notePrints(share.kind, collected.notes),
+      page: async () => (await onServer()).prints,
+      folder: {
+        mine: async (collected, own) => {
+          const prints = await notePrints(share.kind, collected.notes, exactPrint)
+          return collected.notes.map((note, index) => (own.has(note.path.normalize('NFC')) ? '' : prints[index]))
+        },
+        page: async () => (await onServer()).all,
+      },
+    },
   })
   if (outcome.ok) change({ id: share.id, before: share.source, source: outcome.source, paused: undefined })
   else if (outcome.why === 'wait') change({ id: share.id, before: share.source, source: outcome.source, paused: share.paused, unsent: true })
@@ -1566,7 +1619,8 @@ export async function settleShareSources(input: Pick<LiveRefresh, 'directory' | 
     // The vault was changed, or the note moved while it was read: the next look finds out.
     const change = found as ShareSourceChange | null
     if (!change) continue
-    if (!change.paused && verdict.go !== 'wait' && (share.paused || share.unsent)) {
+    // (`unsent`: notes just went away, it waits.)
+    if (!change.paused && verdict.go !== 'wait' && change.unsent === undefined && (share.paused || share.unsent)) {
       if (!refused) behind.push(share.id)
       change.unsent = true
       // The server may find it too large as well: that notice goes with an upload it takes.

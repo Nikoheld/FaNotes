@@ -218,6 +218,20 @@ try {
   await typeElsewhere(' acht')
   await until(async () => (await folder()).paused === 'other', 'the folder stands still', 90_000).catch(() => undefined)
   ok('other notes in the place of the shared folder: nothing is sent, the share says so', (await folder()).paused === 'other' && !(await onPage()).includes('GEHEIM') && (await onPage()).includes('Notiz Kern'), `${(await folder()).paused} ${await onPage()}`)
+  // The person says that the link means what is there now.
+  await page.keyboard.press('Control+,')
+  await page.waitForSelector('.settings-nav', { timeout: 15_000 })
+  await page.locator('.settings-nav nav button[aria-label="Teilen"]').first().click()
+  const { id: folderId } = await folder()
+  await page.locator(`[data-share-renew="${folderId}"]`).click({ timeout: 15_000 })
+  const question = page.locator(`[data-share-renewal="${folderId}"]`)
+  await question.waitFor({ timeout: 15_000 })
+  const asked = (await question.innerText()).replace(/\s+/gu, ' ')
+  ok('"Wieder aktualisieren" names the folder and how many notes go out, and sends nothing yet', /Bio \(1 Notiz\)/u.test(asked) && !(await onPage()).includes('GEHEIM'), asked)
+  await page.locator(`[data-share-renew-yes="${folderId}"]`).click()
+  await until(async () => (await onPage()).includes('GEHEIM drei'), 'the page shows the new folder', 30_000).catch(() => undefined)
+  ok('yes: the same link shows the notes that are there now', (await onPage()).includes('GEHEIM drei') && !(await onPage()).includes('Notiz Kern') && !(await folder()).paused && (await folder()).id === folderId, `${(await folder()).paused} ${await onPage()}`)
+  for (let count = 0; count < 2; count += 1) { await page.keyboard.press('Escape'); await sleep(200) }
   await quit(app, page)
   app = null
 } catch (error) {

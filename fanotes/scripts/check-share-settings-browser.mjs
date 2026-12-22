@@ -1,5 +1,5 @@
 // Browser check of the share settings page: the list of editors is fetched once, not on every re-render of the parent, and a
-// link that is not updated any more says so.
+// link that is not updated any more says so, and can be taken up again by a yes to what is there now.
 // Usage: node scripts/check-share-settings-browser.mjs   Env: FANOTES_PLAYWRIGHT, FANOTES_CHROMIUM, FANOTES_CHECK_PORT.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
@@ -27,8 +27,63 @@ try {
   const after = await page.evaluate(() => window.__requests)
   // StrictMode may run the first effect twice; re-rendering the parent must add nothing.
   assert.ok(after <= first, `re-rendering the parent refetched the shares: ${first} -> ${after} requests`)
-  const lines = await page.locator('[data-share-paused]').evaluateAll((nodes) => nodes.map((node) => `${node.parentElement.querySelector('b').textContent}: ${node.textContent}`))
-  assert.deepEqual(lines.sort(), ['Anderswo: Wird nicht aktualisiert: gehört nicht zum geöffneten Vault.', 'Verschwunden: Wird nicht aktualisiert: nicht mehr gefunden. Der letzte Stand bleibt geteilt.'])
+  const other = 'Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'
+  const lines = async () => (await page.locator('[data-share-paused]').evaluateAll((nodes) => nodes.map((node) => `${node.parentElement.querySelector('b').textContent}: ${node.textContent}`))).sort()
+  const paused = await lines()
+  for (const line of ['Anderswo: Wird nicht aktualisiert: gehört nicht zum geöffneten Vault.', 'Verschwunden: Wird nicht aktualisiert: nicht mehr gefunden. Der letzte Stand bleibt geteilt.', `Ordner: ${other}`, `Einzeln: ${other}`]) assert.ok(paused.includes(line), `${line} | ${paused.join(' | ')}`)
+  assert.ok(!paused.some((line) => /^(?:Aktuell|Alte Kopie|Beendet):/u.test(line)), paused.join(' | '))
+
+  // "Wieder aktualisieren": only a live link of the open vault that stands still because of a doubt.
+  const FOLDER = 'live000000000005'
+  const NOTE = 'live000000000006'
+  const buttons = () => page.locator('[data-share-renew]').evaluateAll((nodes) => nodes.map((node) => node.dataset.shareRenew).sort())
+  const button = (id) => page.locator(`[data-share-renew="${id}"]`)
+  const question = (id) => page.locator(`[data-share-renewal="${id}"]`)
+  const yes = (id) => page.locator(`[data-share-renew-yes="${id}"]`)
+  const plan = (next) => page.evaluate((value) => Object.assign(window.__renewal, value), next)
+  const accepted = () => page.evaluate(() => window.__renewal.accepted)
+  assert.deepEqual(await buttons(), [FOLDER, NOTE])
+  // The page of the app is at least 940 px wide; the list in the settings is not.
+  const narrow = async () => { await page.setViewportSize({ width: 420, height: 800 }); await page.evaluate(() => { document.body.style.minWidth = '0' }) }
+  await button(FOLDER).click()
+  await question(FOLDER).waitFor()
+  assert.match((await question(FOLDER).textContent()).replace(/\s+/gu, ' '), /Dort liegt jetzt: Schule\/Bio \(3 Notizen\).*Soll der Link ab jetzt das zeigen\?/u)
+  if (process.env.FANOTES_SHOT) {
+    await question(FOLDER).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: `${process.env.FANOTES_SHOT}-wide.png` })
+    await narrow()
+    await question(FOLDER).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: `${process.env.FANOTES_SHOT}-narrow.png` })
+  }
+  await narrow()
+  const outside = await question(FOLDER).evaluate((node) => { const row = node.closest('li').getBoundingClientRect(); return [...node.closest('li').querySelectorAll('button, small')].filter((item) => { const box = item.getBoundingClientRect(); return box.right > row.right + 1 || box.left < row.left - 1 }).length })
+  assert.equal(outside, 0, 'the question fits into a narrow window')
+  await page.setViewportSize({ width: 1000, height: 800 })
+  await question(FOLDER).getByRole('button', { name: 'Abbrechen' }).click()
+  assert.equal(await question(FOLDER).count(), 0)
+  assert.deepEqual(await accepted(), [], 'asking and cancelling sends nothing')
+
+  await plan({ found: null })
+  await button(NOTE).click()
+  await page.getByText('Dort liegt gerade nichts, was sich teilen lässt.').waitFor()
+  await plan({ found: 1, answer: 'changed' })
+  await button(FOLDER).click()
+  await plan({ found: 4 })
+  await yes(FOLDER).click()
+  await page.getByText('Dort hat sich inzwischen etwas geändert. Bitte prüfe es noch einmal.').waitFor()
+  assert.match((await question(FOLDER).textContent()).replace(/\s+/gu, ' '), /\(4 Notizen\)/u, 'the question shows what is there now')
+  assert.deepEqual(await accepted(), [], 'something else than what was shown is not sent')
+  await plan({ answer: 'ok' })
+  await yes(FOLDER).click()
+  await question(FOLDER).waitFor({ state: 'detached' })
+  assert.deepEqual([await accepted(), await buttons()], [[FOLDER], [NOTE]])
+  assert.ok(!(await lines()).some((line) => line.startsWith('Ordner:')), 'the link is no longer shown as standing still')
+  await plan({ answer: 'later' })
+  await button(NOTE).click()
+  assert.doesNotMatch(await question(NOTE).textContent(), /Notizen/u, 'a single note is not counted')
+  await yes(NOTE).click()
+  await page.getByText('Der Freigabe-Server ist nicht erreichbar. Der Link wird aktualisiert, sobald er antwortet.').waitFor()
+  assert.deepEqual([await accepted(), await buttons()], [[FOLDER, NOTE], []])
   assert.deepEqual(errors, [])
   console.log('share-settings-browser: ok')
 } finally {

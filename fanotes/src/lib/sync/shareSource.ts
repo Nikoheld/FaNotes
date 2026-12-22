@@ -15,9 +15,10 @@ import { hashText } from '../diagnostics.mjs'
  * that lay next to that file when it was last known to be the right one. `past`: the conversions of earlier files of this path that
  * were known then; one more means that the shared file itself may be the archive now, and the file another note. `gone`: the note was deleted, moved away or missing
  * since, so whatever has its name now must prove itself. `held`: which notes were in a shared folder (short hashes, no names; '' for an
- * empty one), `lost`: since when some of them are missing (`left`: how many were there then); see `judgeFolder`. `maybe`: see ShareCandidate.
+ * empty one), `of`: how many notes and pictures there were, `lost`: since when some are missing (`left`: how many of `held` were there then,
+ * `sent`: the page has gone out without them, `most`: enough were left); see `judgeFolder`. `maybe`: see ShareCandidate.
  */
-export type ShareSource = { archive?: string; created?: string; file?: true; held?: string; lost?: { at: number; left: number }; beside?: string; past?: string; gone?: true; maybe?: ShareCandidate }
+export type ShareSource = { archive?: string; created?: string; file?: true; held?: string; of?: number; lost?: { at: number; left: number; sent?: true; most?: true }; beside?: string; past?: string; gone?: true; maybe?: ShareCandidate }
 
 /**
  * The archive a share found when the server did not answer, and what was in it then (`print`). Never proof by itself: once the
@@ -69,11 +70,12 @@ export const parseShareSource = (value: unknown): ShareSource | undefined => {
   const past = text(raw.past, 64)
   const held = typeof raw.held === 'string' && raw.held.length <= 4096 && /^(?:[0-9a-f]{12}(?:\.[0-9a-f]{12})?(?: |$))*$/u.test(raw.held) ? raw.held : undefined
   const missing = (raw.lost && typeof raw.lost === 'object' ? raw.lost : {}) as Record<string, unknown>
-  const lost = held && Number.isFinite(missing.at) && Number.isFinite(missing.left) ? { at: missing.at as number, left: missing.left as number } : undefined
+  const lost = held && Number.isFinite(missing.at) && Number.isFinite(missing.left) ? { at: missing.at as number, left: missing.left as number, ...(missing.sent === true ? { sent: true as const } : {}), ...(missing.most === true ? { most: true as const } : {}) } : undefined
+  const of = held && Number.isInteger(raw.of) ? raw.of as number : undefined
   const maybe = (raw.maybe && typeof raw.maybe === 'object' ? raw.maybe : {}) as Record<string, unknown>
   const [maybeArchive, maybeCreated, print] = [text(maybe.archive, 1024), text(maybe.created, 64), text(maybe.print, 64)]
   const source: ShareSource = {
-    ...(archive && /\.fanote$/iu.test(archive) ? { archive, ...(created !== undefined ? { created } : {}) } : raw.file === true ? { file: true as const, ...(held !== undefined ? { held } : {}), ...(lost ? { lost } : {}), ...(beside !== undefined ? { beside } : {}), ...(past !== undefined ? { past } : {}) } : {}),
+    ...(archive && /\.fanote$/iu.test(archive) ? { archive, ...(created !== undefined ? { created } : {}) } : raw.file === true ? { file: true as const, ...(held !== undefined ? { held } : {}), ...(of !== undefined ? { of } : {}), ...(lost ? { lost } : {}), ...(beside !== undefined ? { beside } : {}), ...(past !== undefined ? { past } : {}) } : {}),
     ...(raw.gone === true ? { gone: true as const } : {}),
     ...(maybeArchive && /\.fanote$/iu.test(maybeArchive) && maybeCreated && print ? { maybe: { archive: maybeArchive, created: maybeCreated, print } } : {}),
   }
@@ -82,9 +84,13 @@ export const parseShareSource = (value: unknown): ShareSource | undefined => {
 
 export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' || value === 'large' || value === 'unchecked' ? value : undefined)
 
-type Verdict = { go: 'send' | 'ask' | 'wait'; readPath: string; source: ShareSource } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
+/**
+ * `tidied`, with `ask` for a folder: most of its notes are gone, and this is what the share remembers when nothing new is in it.
+ * `settled`: it has been so for a while. `own`: see ShareSourceAnswer.
+ */
+type Verdict = { go: 'send' | 'ask' | 'wait'; readPath: string; source: ShareSource; tidied?: { source: ShareSource; settled: boolean; own: NonNullable<ShareSourceAnswer['own']> } } | { go: 'stop'; why: SharePause; source: ShareSource | undefined }
 
-const looseSource = (answer: ShareSourceAnswer): ShareSource => ({ file: true, ...(answer.held !== undefined ? { held: answer.held } : {}), ...(answer.rival !== undefined ? { beside: answer.rival } : {}), ...(answer.past !== undefined ? { past: answer.past } : {}) })
+const looseSource = (answer: ShareSourceAnswer): ShareSource => ({ file: true, ...(answer.held !== undefined ? { held: answer.held, ...(answer.held && answer.count !== undefined ? { of: answer.count } : {}) } : {}), ...(answer.rival !== undefined ? { beside: answer.rival } : {}), ...(answer.past !== undefined ? { past: answer.past } : {}) })
 
 const notesIn = (held: string | undefined) => (held ? held.split(' ') : [])
 /** Notes went away: as long as this it can still be the sync, which empties a folder note by note before it fills it with others. */
@@ -96,23 +102,32 @@ const FOLDER_FORGETS_MS = 60 * 60_000
  * Whether the folder at the path is the shared one: it is while it holds more than half of the notes the share remembers. An
  * archive is known by its identity, wherever it is in the folder. A loose file has only its place; edits, here or on another device,
  * change everything else. With an archive among them half is enough: one of two notes was deleted on another device. What the app
- * itself renames or deletes is taken along at once (`movedInFolder`). Too few: what the server has decides.
+ * itself renames or deletes is taken along at once (`movedInFolder`).
+ * Too few: it goes on when the page of the server proves the folder, or when nothing new is in it, only remembered archives and what
+ * is on the page exactly like that (`proveShareSource`). Then nothing becomes public that is not. Else only the person can say so.
+ * While notes are missing they still count, for an hour, so that nothing takes the folder over step by step.
  * Nothing remembered: a share made before this, or while the folder was empty. The folder at its path is taken, as a loose file is:
  * the version before sent it with every save, and it is remembered from now on.
  */
 const judgeFolder = (known: ShareSource | undefined, answer: ShareSourceAnswer, readPath: string, now: number): Verdict => {
   const before = notesIn(known?.held).length
-  const held = answer.held ?? known?.held
-  const fresh: ShareSource = { file: true, ...(held !== undefined ? { held } : {}) }
+  const fresh: ShareSource = answer.held !== undefined ? looseSource(answer) : { file: true, ...(known?.held !== undefined ? { held: known.held } : {}), ...(known?.of !== undefined ? { of: known.of } : {}) }
   if (!before) return { go: known?.gone ? 'ask' : 'send', readPath, source: fresh }
   const { archives = 0, files = 0 } = answer.kept ?? {}
   const left = archives + files
   if (left >= before) return { go: 'send', readPath, source: fresh }
-  if (archives ? left * 2 < before : left * 2 <= before) return { go: 'ask', readPath, source: fresh }
-  const lost = known?.lost && known.lost.left <= left && known.lost.at <= now ? known.lost : { at: now, left }
-  if (now - lost.at >= FOLDER_FORGETS_MS) return { go: 'send', readPath, source: fresh }
-  return { go: now - lost.at < FOLDER_SETTLES_MS ? 'wait' : 'send', readPath, source: { file: true, held: known?.held, lost } }
+  // `most` stays through what the app itself deletes: a loss that was small enough does not count again because less is left.
+  const most = (archives ? left * 2 >= before : left * 2 > before) || Boolean(known?.lost?.most && left >= known.lost.left)
+  const lost = known?.lost && known.lost.left === left && known.lost.at <= now ? known.lost : { at: now, left, ...(known?.lost?.sent ? { sent: true as const } : {}), ...(most ? { most: true as const } : {}) }
+  const forgotten = now - lost.at >= FOLDER_FORGETS_MS
+  const settled = now - lost.at >= FOLDER_SETTLES_MS
+  const source = forgotten ? fresh : { file: true as const, held: known?.held, ...(known?.of !== undefined ? { of: known.of } : {}), lost }
+  if (!most) return { go: 'ask', readPath, source: fresh, tidied: { source, settled, own: answer.own ?? [] } }
+  return { go: settled ? 'send' : 'wait', readPath, source }
 }
+
+/** A folder goes out without the notes that are missing: from now on its page does not hold them either. */
+export const sentWithout = (source: ShareSource): ShareSource => (source.lost && !source.lost.sent ? { ...source, lost: { ...source.lost, sent: true } } : source)
 
 /** The rule. `ask`: the name is right but the note is not certain; only what the server has can prove it (`proveShareSource`). */
 export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSourceAnswer, now = Date.now()): Verdict => {
@@ -172,24 +187,35 @@ export async function lookAtShareSource(input: { path: string; known: ShareSourc
 /** The server says that the page has ended. The share stands still as for another note, but the candidate stays: the page may be back. */
 export class SharePageGone extends Error {}
 
+/** Everything that would go out of a folder, and everything that is on its page: exact prints, '' for an archive that is `own`. */
+export type FolderProof = { mine: readonly string[]; page: () => Promise<readonly string[]> }
+
 /**
  * The proof of a note that is not certain. `mine`: the fingerprints of what lies there now (one, or one per note of a folder);
  * `page`: those of what the server has; '' where the content cannot tell the note from others. It must throw when the server gives no answer:
- * that is not "another note", and the archive found now is kept as a candidate. So it is with a SharePageGone. More than half of a folder's notes must be the same.
+ * that is not "another note", and the archive found now is kept as a candidate. So it is with a SharePageGone. More than half of a
+ * folder's notes must be the same. Of those the share remembers, once its page went out without some of them: one note that is left on
+ * it would prove any folder. `folder`: for a folder with too few of its notes; nothing new in it is enough.
  */
-export async function proveShareSource(known: ShareSource | undefined, found: ShareSource, mine: readonly string[], page: () => Promise<readonly string[]>): Promise<{ ok: true } | { ok: false; why: 'other' | 'unchecked'; source: ShareSource | undefined }> {
+export async function proveShareSource(known: ShareSource | undefined, found: ShareSource, mine: readonly string[], page: () => Promise<readonly string[]>, folder?: FolderProof & { tidied: ShareSource }): Promise<{ ok: true; source: ShareSource; tidied?: true } | { ok: false; why: 'other' | 'unchecked'; source: ShareSource | undefined }> {
   const { maybe: before, ...rest } = known ?? {}
   const settled = Object.keys(rest).length ? rest : undefined
+  if (folder?.mine.length && folder.mine.every((print) => !print)) return { ok: true, source: folder.tidied, tidied: true }
   const maybe = before && before.archive === found.archive && before.created === found.created ? before
     : found.archive && found.created && mine.length === 1 && mine[0] ? { archive: found.archive, created: found.created, print: mine[0] } : undefined
   let theirs: readonly string[]
+  let all: readonly string[] = []
   try {
     theirs = (await page()).filter(Boolean)
+    if (folder) all = await folder.page()
   } catch (error) {
     return { ok: false, why: error instanceof SharePageGone ? 'other' : 'unchecked', source: maybe ? { ...rest, maybe } : settled }
   }
-  const same = (here: readonly string[]) => theirs.filter((print) => here.includes(print)).length * 2 > theirs.length
-  return same(mine) || (maybe && same([maybe.print])) ? { ok: true } : { ok: false, why: 'other', source: settled }
+  const needed = known?.lost?.sent ? Math.max(theirs.length, known.of ?? Infinity) : theirs.length
+  const same = (here: readonly string[]) => theirs.filter((print) => here.includes(print)).length * 2 > needed
+  if (same(mine) || (maybe && same([maybe.print]))) return { ok: true, source: found }
+  if (folder?.mine.length && folder.mine.every((print) => !print || all.includes(print))) return { ok: true, source: folder.tidied, tidied: true }
+  return { ok: false, why: 'other', source: settled }
 }
 
 /**
@@ -203,13 +229,18 @@ export async function readShareSource<T>(input: {
   /** The share's vault; null: the web app, which has one. */
   vaultId: string | null
   read: (readPath: string, doubt?: boolean) => Promise<T>
-  proof?: { mine: (value: T) => Promise<readonly string[]>; page: () => Promise<readonly string[]> }
+  proof?: {
+    mine: (value: T) => Promise<readonly string[]>
+    page: () => Promise<readonly string[]>
+    /** See FolderProof. `own`: the paths of the archives that certainly are remembered ones. */
+    folder?: { mine: (value: T, own: ReadonlySet<string>) => Promise<readonly string[]>; page: () => Promise<readonly string[]> }
+  }
   /** The caller reads the archive itself by its path (shares with a person): loose files of its name do not matter. */
   rawArchive?: boolean
 }): Promise<ShareSourceOutcome<T>> {
   const lookUp = shareSourceLookup()
   if (!lookUp) return { ok: true, value: await input.read(input.path), source: input.known ?? {}, readPath: input.path }
-  const look = async (held = input.known?.held) => {
+  const look = async (held: string | undefined = input.known?.held) => {
     const answer = await lookUp(input.path, input.known?.archive, held)
     return input.rawArchive && answer.source === 'archive' ? { ...answer, hidden: false } : answer
   }
@@ -223,16 +254,22 @@ export async function readShareSource<T>(input: {
   let failed: SharePause | null = null
   try { value = await input.read(verdict.readPath, verdict.go === 'ask') } catch (error) { failed = pauseOfError(error) }
   // The note may have been swapped, or the vault changed, while it was read.
-  const after = await look(verdict.source.held).catch(() => null)
-  if (!after || !sameAnswer(before, after) || (after.source === 'folder' && judgeShareSource(verdict.source, after).go !== 'send')) return { ok: false, why: 'moved' }
+  const after = await look(verdict.tidied ? undefined : verdict.source.held).catch(() => null)
+  if (!after || !sameAnswer(before, after)) return { ok: false, why: 'moved' }
+  if (after.source === 'folder' && (verdict.tidied ? JSON.stringify([before.held, before.own]) !== JSON.stringify([after.held, after.own]) : judgeShareSource(verdict.source, after).go !== 'send')) return { ok: false, why: 'moved' }
   if (failed) return { ok: false, why: failed, source: input.known }
   if (verdict.go === 'ask') {
     const mine = await Promise.resolve(input.proof?.mine(value as T) ?? []).catch(() => null)
-    if (!mine) return { ok: false, why: 'unreadable', source: input.known }
-    const proven = await proveShareSource(input.known, verdict.source, mine, input.proof?.page ?? (async () => []))
+    const { tidied } = verdict
+    const folder = input.proof?.folder
+    const whole = tidied && folder ? await folder.mine(value as T, new Set(tidied.own.map(({ path }) => path.normalize('NFC')))).catch(() => null) : []
+    if (!mine || !whole) return { ok: false, why: 'unreadable', source: input.known }
+    const proven = await proveShareSource(input.known, verdict.source, mine, input.proof?.page ?? (async () => []), tidied && folder ? { mine: whole, page: folder.page, tidied: tidied.source } : undefined)
     if (!proven.ok) return proven
+    if (proven.tidied && !tidied?.settled) return { ok: false, why: 'wait', source: proven.source }
+    return { ok: true, value: value as T, source: sentWithout(proven.source), readPath: verdict.readPath }
   }
-  return { ok: true, value: value as T, source: verdict.source, readPath: verdict.readPath }
+  return { ok: true, value: value as T, source: sentWithout(verdict.source), readPath: verdict.readPath }
 }
 
 type TreeEntry = { relativePath: string; kind: 'file' | 'folder'; archivePath?: string; children?: readonly TreeEntry[] }
@@ -294,7 +331,7 @@ export const movedSource = (sharePath: string, source: ShareSource | undefined, 
   // Not checked yet: the archive it may be goes along, and still has to be proven.
   if (source?.maybe && isAt(source.maybe.archive, file)) return { path: source.maybe.archive === file ? to : movedPath(sharePath, from, to), source: { ...source, maybe: { ...source.maybe, archive: movedArchive(source.maybe.archive) } } }
   // A share that remembers nothing may mean the archive of that name just as well: at the new path the note proves itself.
-  if (!source?.archive) return { path: movedPath(sharePath, from, to), source: source?.file ? { file: true, ...(source.held !== undefined ? { held: source.held } : {}), ...(source.lost ? { lost: source.lost } : {}) } : { gone: true } }
+  if (!source?.archive) return { path: movedPath(sharePath, from, to), source: source?.file ? { file: true, ...(source.held !== undefined ? { held: source.held } : {}), ...(source.of !== undefined ? { of: source.of } : {}), ...(source.lost ? { lost: source.lost } : {}) } : { gone: true } }
   return { path: source.archive === file ? to : movedPath(sharePath, from, to), source: { archive: movedArchive(source.archive), ...(source.created !== undefined ? { created: source.created } : {}) } }
 }
 
@@ -314,7 +351,11 @@ export const movedInFolder = (root: string, source: ShareSource | undefined, cha
     const next = places.get(at)
     return next === undefined ? [entry] : next ? [note ? `${next}.${note}` : next] : []
   }).join(' ')
-  return held === source.held ? source : { ...source, held }
+  const gone = notesIn(source.held).length - notesIn(held).length
+  return held === source.held ? source : {
+    ...source, held, ...(source.of !== undefined ? { of: Math.max(0, source.of - gone) } : {}),
+    ...(source.lost ? { lost: { ...source.lost, left: Math.max(0, source.lost.left - gone) } } : {}),
+  }
 }
 
 /** The files on disk below the folder `path` of the tree. */

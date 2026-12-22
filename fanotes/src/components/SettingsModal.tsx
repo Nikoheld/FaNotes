@@ -96,12 +96,17 @@ import {
   INCOMPLETE_NOTES_MESSAGE,
   liveShareLoader,
   loadNewShare,
+  offerShareRenewal,
   parseShareDirectory,
   rebaseShareDirectory,
   publishShare,
+  refreshLiveShares,
   refreshSharesOpenedInSettings,
+  renewShare,
   resolveShareOrigin,
   serializeShareDirectory,
+  type ShareRenewal,
+  type ShareSourceChange,
 } from '../lib/sync/share'
 import { createFetchProfilePort, resolveProfileOrigin } from '../lib/sync/profile'
 import { keyOf } from '../lib/shortcutGuards'
@@ -750,21 +755,41 @@ export function SettingsModal({
   const update = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     onChange({ ...settings, [key]: value })
   }
+  const loadLiveShares = () => liveShareLoader(() => window.fanotes.getTree(), () => ({
+    fontSize: settings.editorFontSize,
+    lineHeight: settings.lineHeight,
+    contentWidth: settings.contentWidth,
+    readable: settings.readableLineLength,
+  }))
+  const noteShareSources = (changes: ShareSourceChange[]) => {
+    const before = parseShareDirectory(settingsRef.current.shareRecent)
+    const next = applyShareSources(before, changes)
+    if (next !== before) onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(next) })
+  }
+  /** A link that stands still: what is there now, and "yes, show that" (ShareSettingsPage). */
+  const lookAtStandingShare = async (id: string) => {
+    const share = parseShareDirectory(settingsRef.current.shareRecent).shares.find((item) => item.id === id)
+    return share ? offerShareRenewal(share, loadLiveShares()) : null
+  }
+  const shareRenewal = {
+    look: lookAtStandingShare,
+    accept: async (offer: ShareRenewal) => {
+      // Only what the person was shown goes out.
+      if ((await lookAtStandingShare(offer.id))?.seen !== offer.seen) return 'changed' as const
+      const directory = renewShare(parseShareDirectory(settingsRef.current.shareRecent), offer)
+      const shareRecent = serializeShareDirectory(directory)
+      settingsRef.current = { ...settingsRef.current, shareRecent }
+      onChange(settingsRef.current)
+      const sent = await refreshLiveShares({ directory, only: new Set([offer.id]), loadEntries: loadLiveShares(), port: sharePort, origin: shareOrigin, onSources: noteShareSources }).then(() => true, () => false)
+      return sent ? 'ok' as const : 'later' as const
+    },
+  }
   useEffect(() => {
     if (active !== 'share' || typeof window === 'undefined' || !window.fanotes?.getTree || !window.fanotes.readFile) return
     let cancelled = false
     void refreshSharesOpenedInSettings({
-      loadEntries: liveShareLoader(() => window.fanotes.getTree(), () => ({
-        fontSize: settings.editorFontSize,
-        lineHeight: settings.lineHeight,
-        contentWidth: settings.contentWidth,
-        readable: settings.readableLineLength,
-      })),
-      onSources: (changes) => {
-        const before = parseShareDirectory(settingsRef.current.shareRecent)
-        const next = applyShareSources(before, changes)
-        if (next !== before) onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(next) })
-      },
+      loadEntries: loadLiveShares(),
+      onSources: noteShareSources,
       readDirectory: () => settings.shareRecent,
       port: sharePort,
       origin: shareOrigin,
@@ -1641,6 +1666,7 @@ export function SettingsModal({
                   ...settingsRef.current,
                   shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), base, next)),
                 })}
+                renewal={typeof window !== 'undefined' && window.fanotes?.shareSource ? shareRenewal : undefined}
                 port={sharePort}
                 origin={shareOrigin}
               />

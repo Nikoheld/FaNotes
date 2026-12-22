@@ -893,6 +893,10 @@ export type ShareSourceAnswer = {
   pasts?: string[]
   /** What a folder holds, to be remembered; absent when not all of it could be looked at. */
   held?: string
+  /** How many notes and pictures there are in it, with `held`. */
+  count?: number
+  /** When most of the remembered notes are gone: the archives in it that certainly are remembered ones. */
+  own?: { path: string; archive: string }[]
   /** How many of the remembered notes of a folder are still in it: by their identity, or by their place alone. */
   kept?: { archives: number; files: number }
   /** The app still has another note open for this archive, which was just replaced. */
