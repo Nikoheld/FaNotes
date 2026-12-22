@@ -14,7 +14,7 @@ FaNotes writes down what happens in the desktop app: start, saving, opening, syn
 |---|---|
 | `t` | Time in ms since 1970 |
 | `s`, `q` | Id of this start, number of the line in it. A gap in `q` means lost lines |
-| `l` | `error`, `warn`, `info` |
+| `l` | `error`, `warn`, `info`; `debug` only while a program with the audit access asked for more (`log_level`, at most 30 minutes) |
 | `a`, `e` | Area (`AREAS` in `journal.cjs`) and event |
 | `n` | The note as a pseudonym `n-…` |
 | `ms`, `b`, `c` | Duration, size, error code |

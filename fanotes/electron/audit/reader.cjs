@@ -3,11 +3,13 @@
 // Runs one tool after the other on one profile. It lives in the worker of runner.cjs and keeps what it has read, so a
 // second call on a big vault is quick.
 
-const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope } = require('./core.cjs')
+const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope, sealOf } = require('./core.cjs')
+const { rootOf } = require('./readonly.cjs')
 const { version } = require('./own-words.cjs')
 const { secretsOf } = require('./settings-classes.cjs')
 const { toolOf } = require('./tools.cjs')
 const { createPicture } = require('./vault-audit.cjs')
+const { askApp, readEndpoint } = require('./live-client.cjs')
 const { readAliases, readConversions } = require('./readers/conversions.cjs')
 const { createJournalReader } = require('./readers/journal.cjs')
 const { readConfig, readEnvironment, readLeftBehind, readLinkedFolders, readSyncState, readUpdates } = require('./readers/profile.cjs')
@@ -43,7 +45,20 @@ function createReader({ userData, now: clock = Date.now }) {
     return vault
   }
 
-  async function run(name, given, { budgetMs = 25_000, stopped = () => false } = {}) {
+  /** What a tool wants to leave (kept.cjs): bytes, always with names in them, or text, one line per row, everything cleaned once more. The first line says what it is, the last one of a snapshot is its seal (report-tools.cjs). */
+  const fileOf = ({ kind, rows, bytes }, names, redactor, wanted) => {
+    if (bytes) return { kind, names: true, bytes }
+    const body = rows.map((row) => JSON.stringify(redactor.value(row)))
+    if (wanted) body.push(JSON.stringify({ names: Object.fromEntries(Object.entries(names.listFor(body.join('\n'))).map(([id, value]) => [id, redactor.text(value, 1100)])) }))
+    const text = `${body.join('\n')}\n`
+    return { kind, names: wanted, text: kind === 'snapshot' ? text + sealOf(text, names) : text }
+  }
+
+  /**
+   * `onLogged()`: the app has written this call into the access log. `onFile(file)`: what the tool wants to leave for
+   * later; nothing here writes it.
+   */
+  async function run(name, given, { budgetMs = 25_000, stopped = () => false, via, who, onLogged = () => {}, onFile = () => {} } = {}) {
     const tool = toolOf(name)
     if (!tool) throw new AuditError('not-found', 'No such tool.', 'help lists them')
     const args = checkArgs(tool, given)
@@ -56,7 +71,8 @@ function createReader({ userData, now: clock = Date.now }) {
     const names = createNames(userData, (id) => ids?.get(id))
     const redactor = createCleaner(secretsOf(config.settings), names.pseudonyms)
     const once = (work) => { let value; let done = false; return () => { if (!done) { value = work(); done = true } return value } }
-    const journal = once(() => journalReader.read())
+    let read = null
+    const journal = () => (read ??= journalReader.read())
     /** Every start of the app the journal knows, with its version. */
     const starts = once(() => journal().events.filter((item) => item.a === 'app' && item.e === 'start').map((item) => ({ t: item.t, s: item.s, version: version(item.d?.version) })))
 
@@ -97,7 +113,18 @@ function createReader({ userData, now: clock = Date.now }) {
       return at
     }
     const ctx = {
-      args, names, redactor, now, late, config, journal, starts, picture, timeOf,
+      args, names, redactor, now, late, config, journal, starts, profile: rootOf(userData),
+      /** The same after new lines came. */
+      journalAgain: () => { read = null; return journal() },
+      appListens: () => readEndpoint(userData) !== null,
+      /** Asks the running app for this tool, once. `more`: what the tool itself has to say beside the options. */
+      live: async (more) => {
+        try {
+          const value = await askApp({ userData, tool: name, args, more, via, who, stopped })
+          onLogged()
+          return value
+        } catch (error) { if (error?.logged === true) onLogged(); throw error }
+      }, picture, timeOf,
       /** Reads the list of notes so that ids of the journal turn into those of the vault. */
       known: () => look(false),
       range: ({ since, until: end }) => [since === undefined ? -Infinity : timeOf(since), end === undefined ? now : timeOf(end, true)].map((value) => Math.max(value, 0)),
@@ -124,7 +151,9 @@ function createReader({ userData, now: clock = Date.now }) {
       },
     }
     const result = await tool.run(ctx)
-    return envelope({ tool: name, result, args, names, redactor, now })
+    const answer = envelope({ tool: name, result, args, names, redactor, now })
+    if (result.file) onFile(fileOf(result.file, names, redactor, args.names === true))
+    return answer
   }
   return { run }
 }

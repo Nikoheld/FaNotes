@@ -98,6 +98,22 @@ export const conflictBusyMessage = (path: string, reason: ConflictBusyReason) =>
 export type SyncFailure = { path: string; reason: string }
 export type SyncLogEntry = { at: string; level: 'info' | 'warn' | 'error'; text: string }
 
+/** One file where this device and the server differ (`compareWithServer`). `here` and `there` are revisions. */
+export type SyncDifference = {
+  path: string | null
+  state: 'missing-there' | 'missing-here' | 'newer-there' | 'older-there' | 'deleted-there' | 'delete-waiting' | 'held' | 'kept-away' | 'other-name' | 'name-unreadable'
+  id?: string
+  here?: number
+  there?: number
+  deviceId?: string | null
+  bytes?: number
+  /** The name the server has, where it is another one. */
+  name?: string
+}
+export type SyncComparison =
+  | { ok: false; why: 'signed-out' | 'sync-off' | 'offline' | 'server' | 'stopped' | 'changed'; status?: number }
+  | { ok: true; complete: boolean; during: SyncStatus; cursor: number; newest: number; ownDevice: string; entries: number; deleted: number; tracked: number; same: number; /** Files the sync touched meanwhile: nothing is said about them. */ moved: number; /** Some of their names: one that stands here again and again hides a difference. */ movedPaths: string[]; rows: SyncDifference[] }
+
 export type SyncPublicState = {
   status: SyncStatus
   /** `email` is empty for an account without one. `credential`: 'device-key' means no password, the account is bound to this device's key. */
@@ -137,7 +153,8 @@ export type SyncPublicState = {
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** CRC-32 of the `preview.pdf` of a `.fanote` at the last sync: a changed preview alone is uploaded, a changed statistic is not. */ previewCrc?: number; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
+type UnsupportedRemote = { id: string; path: string }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -429,6 +446,9 @@ const defaultDeviceName = (platform: string) => {
 
 const emptyState = (accountId: string): PersistedState => ({ version: 1, accountId, cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: [], skipped: [] })
 
+const MAX_UNSUPPORTED = 500
+const WINDOWS_NAME_REASON = 'Der Name ist unter Windows nicht erlaubt; die Datei bleibt auf den anderen Geräten und wird hier nicht synchronisiert.'
+
 /** Bases for optional paths stay saved while that setting is off, and when a folder is excluded. Trash and caches still drop. */
 const PERSISTED_SYNC_PATHS: SyncPathOptions = { includeRecognitionModel: true, includeHistory: true, includeAttachments: true }
 
@@ -468,6 +488,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })).slice(-500) : [],
       ...(typeof parsed.withoutAttachments === 'boolean' ? { withoutAttachments: parsed.withoutAttachments } : {}),
       ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
+      ...(Array.isArray(parsed.unsupported) ? { unsupported: parsed.unsupported.filter((item): item is UnsupportedRemote => Boolean(item) && typeof item.id === 'string' && typeof item.path === 'string' && item.path.length > 0 && item.path.length <= 1024).map(({ id, path }) => ({ id, path })).slice(-MAX_UNSUPPORTED) } : {}),
       ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
       ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
       ...parsePendingUploads(parsed.uploads),
@@ -1417,6 +1438,7 @@ export class SyncEngine {
         this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
         this.unreadableLogged.clear()
         this.publishCounts()
+        this.publishFailures()
         this.setState({ vaultId: this.vaultId, lastSyncAt: this.state.lastSyncAt })
       } else {
         this.setState({ vaultId: this.vaultId })
@@ -1474,6 +1496,7 @@ export class SyncEngine {
       heldRemote: heldCount(this.state),
       foreignVault: this.state.foreignVault ?? null,
     })
+    this.publishFailures()
   }
 
   private async persistSecrets(secrets: Secrets | null) {
@@ -2831,6 +2854,8 @@ export class SyncEngine {
     const knownPath = idIndex.get(entry.id) ?? null
 
     if (entry.deleted) {
+      // Deleted, or renamed (the new name is another entry): nothing is waiting under this one any more.
+      this.forgetUnsupported(entry.id)
       if (!knownPath) return { result: 'noop', path: null }
       const base = this.state.files[knownPath]
       if (!base || entry.revision <= base.revision) return { result: 'noop', path: knownPath }
@@ -2885,11 +2910,7 @@ export class SyncEngine {
     const path = meta.path
     if (!this.acceptsPath(path)) {
       if (this.pathOptions().windowsNames && path.split('/').some(isWindowsUnsafeSyncName)) {
-        if (!this.unsupportedNames.has(path)) {
-          this.unsupportedNames.set(path, 'Der Name ist unter Windows nicht erlaubt; die Datei bleibt auf den anderen Geräten und wird hier nicht synchronisiert.')
-          this.log('warn', `„${path}“ hat einen Namen, den Windows nicht speichern kann, und wird auf diesem Gerät nicht synchronisiert.`)
-          this.publishFailures()
-        }
+        this.rememberUnsupported(entry.id, path)
         // Final, not "skipped": a skipped entry stays on the retry list and would be pulled and logged every cycle.
         return { result: 'noop', path: null }
       }
@@ -4150,7 +4171,40 @@ export class SyncEngine {
    */
   /** Publishes the files that did not upload in this cycle (status line and Settings → Sync). */
   private publishFailures() {
-    this.setState({ failed: [...this.failures, ...this.unsupportedNames].map(([path, reason]) => ({ path, reason })).sort((a, b) => a.path.localeCompare(b.path, 'de')) })
+    // Saved names count only where the rule that skipped them still holds.
+    const saved = this.pathOptions().windowsNames ? (this.state?.unsupported ?? []).map(({ path }): [string, string] => [path, WINDOWS_NAME_REASON]) : []
+    this.setState({ failed: [...this.failures, ...this.unsupportedNames, ...saved].map(([path, reason]) => ({ path, reason })).sort((a, b) => a.path.localeCompare(b.path, 'de')) })
+  }
+
+  private rememberUnsupported(id: string, path: string) {
+    if (!this.state || this.state.unsupported?.some((item) => item.id === id && item.path === path)) return
+    this.state.unsupported = [...(this.state.unsupported ?? []).filter((item) => item.id !== id), { id, path }].slice(-MAX_UNSUPPORTED)
+    this.log('warn', `„${path}“ hat einen Namen, den Windows nicht speichern kann, und wird auf diesem Gerät nicht synchronisiert.`)
+    this.publishFailures()
+  }
+
+  private forgetUnsupported(id: string) {
+    if (!this.state?.unsupported?.some((item) => item.id === id)) return
+    this.state.unsupported = this.state.unsupported.filter((item) => item.id !== id)
+    this.publishFailures()
+  }
+
+  /**
+   * Brings the saved list in line with the server's whole file table. It also finds names that were skipped before
+   * the list was saved: the pull is past them and does not list them again.
+   */
+  private async reconcileUnsupported(server: ReadonlyMap<string, SyncRemoteEntry>) {
+    const { state, keys } = this
+    if (!state || !keys || !this.pathOptions().windowsNames) return
+    for (const { id } of state.unsupported ?? []) if (server.get(id)?.deleted !== false) this.forgetUnsupported(id)
+    const settled = new Set([...Object.values(state.files).map((base) => base.id), ...(state.unsupported ?? []).map((item) => item.id)])
+    for (const entry of server.values()) {
+      if (entry.deleted || !entry.meta || settled.has(entry.id)) continue
+      const path = await decryptMeta(keys, entry.id, entry.meta).then((meta) => meta.path, () => null)
+      this.checkStop()
+      if (this.state !== state) return
+      if (path && !this.acceptsPath(path) && path.split('/').some(isWindowsUnsafeSyncName)) this.rememberUnsupported(entry.id, path)
+    }
   }
 
   /** The user asks for another attempt at the files that did not upload (also runs a full cycle). */
@@ -4167,12 +4221,12 @@ export class SyncEngine {
    */
   private async reconcileWithServer() {
     if (!this.session || !this.state) return
-    const server = new Map<string, { revision: number; deleted: boolean }>()
+    const server = new Map<string, SyncRemoteEntry>()
     let since = 0
     for (let page = 0; page < 500; page += 1) {
       this.checkStop()
       const changes = await this.api.changes(this.session, since)
-      for (const entry of changes.entries) server.set(entry.id, { revision: entry.revision, deleted: entry.deleted })
+      for (const entry of changes.entries) server.set(entry.id, entry)
       since = changes.nextSince
       if (!changes.more) break
     }
@@ -4192,7 +4246,80 @@ export class SyncEngine {
       reset += 1
     }
     if (reset) this.log('info', reset === 1 ? 'Abgleich mit dem Server: 1 Datei fehlt dort und wird erneut hochgeladen.' : `Abgleich mit dem Server: ${reset} Dateien fehlen dort und werden erneut hochgeladen.`)
+    await this.reconcileUnsupported(server)
   }
+
+  /**
+   * For the audit access (lib/audit/answers.ts): how this device and the server differ. It only looks. The list is fetched
+   * with an own cursor, and nothing is written: not the state, not the log, not a file, and an error is only an answer.
+   * `full` also opens the encrypted name of every entry; otherwise only of those this device does not have.
+   */
+  async compareWithServer({ full = false, signal }: { full?: boolean; signal?: AbortSignal } = {}): Promise<SyncComparison> {
+    const { session, state, keys } = this
+    if (!session || !state || !keys) return { ok: false, why: 'signed-out' }
+    if (!this.vaultSyncOn()) return { ok: false, why: 'sync-off' }
+    // The sync goes on meanwhile. What it settles while the list is on its way is not in the list, and no difference.
+    const revisions = () => new Map(Object.values(state.files).map((base) => [base.id, base.revision]))
+    const [before, cursorBefore] = [revisions(), state.cursor]
+    const remote = new Map<string, SyncRemoteEntry>()
+    let since = 0
+    let complete = false
+    try {
+      for (let page = 0; page < 500 && !complete; page += 1) {
+        if (signal?.aborted) return { ok: false, why: 'stopped' }
+        const changes = await this.api.changes(session, since)
+        for (const entry of changes.entries) remote.set(entry.id, entry)
+        since = changes.nextSince
+        complete = !changes.more
+      }
+    } catch (error) {
+      return error instanceof SyncApiError && error.status > 0 ? { ok: false, why: 'server', status: error.status } : { ok: false, why: 'offline' }
+    }
+    const found: { id: string; row: SyncDifference }[] = []
+    let same = 0
+    const known = new Set<string>()
+    const nameOf = (entry: SyncRemoteEntry) => (entry.meta ? decryptMeta(keys, entry.id, entry.meta).then((meta) => meta.path, () => null) : Promise.resolve(null))
+    let opened = 0
+    /** Many names in a row leave the window room for typing. */
+    const breathe = async () => { if ((opened += 1) % 100 === 0) await new Promise((resolve) => setTimeout(resolve, 0)) }
+    for (const [path, base] of Object.entries({ ...state.files })) {
+      known.add(base.id)
+      const entry = remote.get(base.id)
+      const add = (row: SyncDifference) => { found.push({ id: base.id, row }) }
+      const row = { path, here: base.revision, ...(entry ? { there: entry.revision, deviceId: entry.deviceId ?? null } : {}) }
+      if (!entry) { if (complete) add({ ...row, state: 'missing-there' }) } else if (this.isPendingDelete(path)) add({ ...row, state: 'delete-waiting' })
+      else if (entry.revision < base.revision) add({ ...row, state: 'older-there' })
+      else if (entry.deleted) add({ ...row, state: 'deleted-there' })
+      else if (entry.revision > base.revision) add({ ...row, state: 'newer-there' })
+      else if (!full) same += 1
+      else {
+        await breathe()
+        if (signal?.aborted) return { ok: false, why: 'stopped' }
+        const name = await nameOf(entry)
+        if (name !== null && name.normalize('NFC') === path.normalize('NFC')) same += 1
+        else add({ ...row, state: name === null ? 'name-unreadable' : 'other-name', ...(name ? { name } : {}) })
+      }
+    }
+    const held = new Map(state.skipped.map((entry) => [entry.id, entry.held === true]))
+    for (const entry of remote.values()) {
+      if (entry.deleted || known.has(entry.id)) continue
+      await breathe()
+      if (signal?.aborted) return { ok: false, why: 'stopped' }
+      const path = await nameOf(entry)
+      found.push({ id: entry.id, row: { path, id: entry.id.slice(0, 12), there: entry.revision, deviceId: entry.deviceId ?? null, bytes: Number(entry.size) || 0, state: path === null ? 'name-unreadable' : !this.acceptsPath(path) ? 'kept-away' : held.get(entry.id) ? 'held' : 'missing-here' } })
+    }
+    const after = revisions()
+    // Also a file that came and went again meanwhile: only the cursor of the sync has seen that one.
+    const touched = (id: string) => before.get(id) !== after.get(id) || (!after.has(id) && !held.has(id) && (remote.get(id)?.revision ?? 0) > cursorBefore && (remote.get(id)?.revision ?? 0) <= state.cursor)
+    const [moved, rows]: SyncDifference[][] = [[], []]
+    for (const { id, row } of found) (touched(id) ? moved : rows).push(row)
+    // Signed out, or another vault or account meanwhile: this says nothing about the one that is open now.
+    if (this.session !== session || this.state !== state) return { ok: false, why: 'changed' }
+    return { ok: true, complete, during: this.snapshot.status, cursor: state.cursor, newest: since, ownDevice: session.deviceId, entries: remote.size, deleted: [...remote.values()].filter((entry) => entry.deleted).length, tracked: known.size, same, moved: moved.length, movedPaths: moved.flatMap(({ path }) => path ?? []).slice(0, 50), rows }
+  }
+
+  /** For the audit access: what the app still holds of a file that is open here, null when nothing. */
+  openWork(path: string) { return this.conflictBusy(path) }
 
   private async settlePendingDeletes(considered: ReadonlySet<string>) {
     if (!this.host || !this.state || !this.state.pendingDeletes.length) return

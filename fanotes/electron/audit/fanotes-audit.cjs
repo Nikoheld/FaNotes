@@ -1,6 +1,7 @@
 'use strict'
 
-// The door for an agent: a command line and an MCP server over stdin and stdout. It opens no port and no socket.
+// The door for an agent: a command line and an MCP server over stdin and stdout. It opens no port and listens nowhere; a
+// few tools ask the running app (live-client.cjs).
 //
 //   fanotes-audit <tool> [--option value]… [--json]     fanotes-audit mcp     fanotes-audit status | off | help [tool]
 //
@@ -11,15 +12,18 @@
 const os = require('node:os')
 const { SUPPORTED_VERSIONS, rpcError } = require('../local-mcp.cjs')
 const { defaultUserDataDir, runStdio } = require('../local-mcp-transport.cjs')
-const { createAccessLog } = require('./access-log.cjs')
+const { createAccessLog, nameOf } = require('./access-log.cjs')
 const { NOTICE, failure, reasonOf, schemaOf } = require('./core.cjs')
+const { endKept, writeKept } = require('./kept.cjs')
 const { createPermission, ownVersion } = require('./permission.cjs')
-const { createRunner } = require('./runner.cjs')
+const { createLanes, fileOf, loggedByApp } = require('./runner.cjs')
 const { endSession, readSession } = require('./session.cjs')
 const { TOOLS, toolOf } = require('./tools.cjs')
 
 const CLI_BUDGET_MS = 10 * 60_000
 const MCP_BUDGET_MS = 25_000
+/** For calls that wait for the app: for its server, or for a recording of a minute. */
+const LIVE_BUDGET_MS = 90_000
 const MAX_BATCH = 10
 /** How often the permission is asked for while a call waits or runs. */
 const WATCH_MS = 500
@@ -36,8 +40,11 @@ const INSTRUCTIONS = [
  * No answer without a permission: asked for before the call, while it waits or runs, and once more before the answer goes
  * out. Taken away, the call ends and what it found is dropped. And no answer without a line in the log: `log` throws when
  * it cannot write one.
+ *
+ * `files(file)` writes the file a tool wants to leave (kept.cjs). Only here: the permission was asked for a moment before,
+ * and the file counts only once the call is written down.
  */
-const gated = (access, runner, { watchMs = WATCH_MS, log, via }) => async (name, args, signal, client) => {
+const gated = (access, runner, { watchMs = WATCH_MS, log, via, files }) => async (name, args, signal, client) => {
   let session
   const no = async () => { try { const state = await access(); if (state?.ok === true) { session = state.session; return null } return reasonOf(state?.code) } catch { return 'audit-off' } }
   const before = await no()
@@ -45,15 +52,33 @@ const gated = (access, runner, { watchMs = WATCH_MS, log, via }) => async (name,
   const began = performance.now()
   // The one the call began with: another one switched on meanwhile did not allow it.
   const allowed = session
-  const noted = (answer) => {
+  /** `told`: what the app or the runner gave, when this says something else about it. */
+  const noted = (answer, told = answer) => {
+    // The app writes its own answers down before it gives them: one call is one line. It can say more than was handed on.
+    if (loggedByApp(told)) return answer
     try { log?.({ session: allowed, tool: toolOf(name), args, answer, ms: performance.now() - began, via, client }); return answer } catch { return failure('no-log') }
   }
   const revoked = new AbortController()
   const watch = setInterval(async () => { const code = await no(); if (code) revoked.abort(code) }, watchMs)
   try {
-    const answer = await runner.call(name, args, { signal: signal ? AbortSignal.any([revoked.signal, signal]) : revoked.signal })
+    const answer = await runner.call(name, args, { signal: signal ? AbortSignal.any([revoked.signal, signal]) : revoked.signal, via, who: nameOf(client) })
     const after = await no() ?? (session?.id === allowed?.id ? null : 'audit-off')
-    return noted(after ? failure(after) : answer)
+    const file = after ? undefined : fileOf(answer)
+    if (!file) return noted(after ? failure(after) : answer, answer)
+    let left
+    try { left = files(file) } catch (error) { return noted(error?.code === 'too-large' ? failure('too-large') : failure('failed', 'The file could not be written.', 'Tell the owner: the disk may be full.'), answer) }
+    // Ended while it was written: whoever ended it cleared the folder, maybe before this file had its name.
+    const ended = async () => await no() ?? (session?.id === allowed?.id ? null : 'audit-off')
+    const late = await ended()
+    const full = { ...answer, data: { file: left.id, ...answer.data } }
+    const said = noted(late ? failure(late) : full, answer)
+    if (!said.ok) { left.drop(); return said }
+    // The line is there already, and it says more than happened: one call is one line.
+    try { left.keep() } catch { return failure('failed', 'The file could not be written.') }
+    const over = await ended()
+    if (!over) return said
+    left.drop()
+    return failure(over)
   } finally { clearInterval(watch) }
 }
 
@@ -75,7 +100,7 @@ function createMcpServer({ call, version = '1.0.0' }) {
     if (method === 'initialize') client = params.clientInfo
     if (method === 'initialize') return result(id, { protocolVersion: SUPPORTED_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : SUPPORTED_VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'fanotes-audit', title: 'FaNotes audit', version }, instructions: INSTRUCTIONS })
     if (method === 'ping') return result(id, {})
-    if (method === 'tools/list') return result(id, { tools: TOOLS.map((tool) => ({ name: tool.name, description: tool.about, inputSchema: schemaOf(tool), annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } })) })
+    if (method === 'tools/list') return result(id, { tools: TOOLS.map((tool) => ({ name: tool.name, description: tool.about, inputSchema: schemaOf(tool), annotations: { readOnlyHint: tool.changes !== true, destructiveHint: false, idempotentHint: true, openWorldHint: false } })) })
     if (method === 'tools/call') {
       if (!toolOf(params.name)) return rpcError(id, -32602, 'Unknown tool.')
       if (calls.has(id)) return rpcError(id, -32600, 'This request id is in use.')
@@ -158,19 +183,38 @@ async function serve({ call, input, output, lastMs }) {
   input.destroy?.()
 }
 
+/** One entry per line, as they come. */
+async function follow({ call, args, json, output, print }) {
+  let after = args.after
+  let gone = false
+  output.on?.('error', () => { gone = true })
+  output.on?.('close', () => { gone = true })
+  for (;;) {
+    const answer = await call('log_follow', { ...args, ...(after ? { after } : {}) })
+    if (!answer.ok) { await print(JSON.stringify(answer)); return 1 }
+    const { entries, userContent } = answer.data
+    if (json) { if (entries.length) await print(JSON.stringify(answer)) } else for (const entry of entries) await print(JSON.stringify(entry))
+    if (!json && userContent?.names) await print(JSON.stringify({ userContent }))
+    if (gone) return 0
+    if (answer.data.journal === false) { await print(JSON.stringify(failure('failed', 'The journal is switched off, so nothing new comes.'))); return 1 }
+    after = answer.next ?? after
+  }
+}
+
 /** The end can always be asked for. */
 const switchOff = (userData) => {
   const found = readSession(userData)
   if (!found?.session.on) return
   endSession(userData, found.session, 'off', Date.now())
   try { createAccessLog({ userData }).ended(found.session, 'off') } catch { /* the access is off all the same */ }
+  endKept(userData)
 }
 
 /**
  * Resolves to the exit code: 0 an answer, 1 an error, 2 a wrong command line. `access` and `log` are for tests, and
  * nothing outside this process can set them. `runner`: one to use again, which stays open.
  */
-async function runCli(argv, { userData = defaultUserDataDir(), access = createPermission({ userData }), log = createAccessLog({ userData }).call, input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS } = {}) {
+async function runCli(argv, { userData = defaultUserDataDir(), files = (file) => writeKept(userData, file), access = createPermission({ userData }), log = createAccessLog({ userData }).call, input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS } = {}) {
   const [command = 'help', ...rest] = argv
   // Whoever reads may be gone (`fanotes-audit help | head -1`): no reason to fail.
   output.on?.('error', () => {})
@@ -187,14 +231,16 @@ async function runCli(argv, { userData = defaultUserDataDir(), access = createPe
     return 0
   }
   if (command === 'on') { await print(JSON.stringify(failure('refused', 'This program cannot switch the access on.', failure('audit-off').error.do))); return 1 }
-  const runner = given ?? createRunner({ userData, budgetMs: budgetMs ?? (command === 'mcp' ? MCP_BUDGET_MS : CLI_BUDGET_MS) })
-  const call = gated(access, runner, { watchMs, log, via: command === 'mcp' ? 'mcp' : 'cli' })
+  const runner = given ?? createLanes({ userData, laneOf: (name) => toolOf(name)?.lane ?? 'files', budgetMs: budgetMs ?? (command === 'mcp' ? MCP_BUDGET_MS : CLI_BUDGET_MS), budgets: { live: LIVE_BUDGET_MS, follow: LIVE_BUDGET_MS } })
+  const call = gated(access, runner, { watchMs, log, via: command === 'mcp' ? 'mcp' : 'cli', files })
   try {
     if (command === 'mcp') { await serve({ call, input, output, lastMs }); return 0 }
     const tool = toolOf(command.replace(/-/gu, '_'))
     if (!tool) { await print(JSON.stringify(failure('not-found', 'No such command.', 'fanotes-audit help'))); return 2 }
     const { args, json, error } = parseOptions(tool, rest)
     if (error) { await print(JSON.stringify(failure('bad-request', error))); return 2 }
+    // Goes on until the access ends, the app is closed or nobody reads any more; one call that says how long it waits is one call.
+    if (tool.name === 'log_follow' && args.wait === undefined) return await follow({ call, args, json, output, print })
     const answer = await call(tool.name, args)
     await print(json || !answer.ok ? JSON.stringify(answer) : readable(answer))
     return answer.ok ? 0 : 1
@@ -206,5 +252,8 @@ module.exports = { createMcpServer, helpText, runCli }
 if (require.main === module) {
   // The app and its pen come first.
   try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* as it is */ }
-  runCli(process.argv.slice(2)).then((code) => { process.exitCode = code }, () => { process.exitCode = 1 })
+  // On Windows a connection to an app that hangs is given up only after half a minute, although nobody waits for it any
+  // more (live-client.cjs), and `exit()` would wait for it as well. Its answer is an error, and so is the code of `kill`.
+  const end = (code) => { process.exitCode = code; process.stdout.write('', () => { setTimeout(() => (process.platform === 'win32' && code ? process.kill(process.pid, 'SIGKILL') : process.exit()), 500).unref() }) }
+  runCli(process.argv.slice(2)).then(end, () => end(1))
 }

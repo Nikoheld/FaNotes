@@ -373,6 +373,8 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       if (!fs.existsSync(path.join(config.stateDir, 'sync', 'account.secret'))) { settle(engine.getState()); return Math.min(poll, 10_000) }
       await engine.start()
       if (!engine.getState().account) { settle(engine.getState()); return poll }
+      // Signed in: not "signed out" for as long as the first round takes (`syncing` while it moves files).
+      setState('starting')
     }
     try {
       newRound()

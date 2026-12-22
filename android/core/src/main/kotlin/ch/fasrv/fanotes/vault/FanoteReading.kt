@@ -141,30 +141,47 @@ class FanoteParts(
 
 /** Reads the small parts of the note at [path] by offset; never the PDF or the preview. Null when unreadable. */
 fun readFanoteParts(io: VaultIo, path: String, maxEntryBytes: Long = 8L * 1024 * 1024): FanoteParts? {
-    val archive = openVaultFanote(io, path) ?: return null
-    archive.use {
-        var complete = true
-        fun part(name: String): ByteArray? {
-            val size = archive.sizeOf(name)
-            if (size < 0) return null
-            if (size > maxEntryBytes) {
-                complete = false
-                return null
-            }
-            return runCatching { archive.read(name) }.getOrElse { complete = false; null }
-        }
-        return FanoteParts(
-            manifest = archive.manifest,
-            kind = archive.kind,
-            markdown = part(ENTRY_NOTE_MD),
-            famd = part(ENTRY_NOTE_FAMD),
-            sidePages = part(ENTRY_SIDE_PAGES),
-            pdfRange = archive.storedRange(ENTRY_DOCUMENT_PDF),
-            pdfSize = archive.sizeOf(ENTRY_DOCUMENT_PDF),
-            complete = complete,
-        )
-    }
+    return openVaultFanote(io, path)?.use { partsOf(it, maxEntryBytes) }
 }
+
+private fun partsOf(archive: FanoteArchive, maxEntryBytes: Long): FanoteParts {
+    var complete = true
+    fun part(name: String): ByteArray? {
+        val size = archive.sizeOf(name)
+        if (size < 0) return null
+        if (size > maxEntryBytes) {
+            complete = false
+            return null
+        }
+        return runCatching { archive.read(name) }.getOrElse { complete = false; null }
+    }
+    return FanoteParts(
+        manifest = archive.manifest,
+        kind = archive.kind,
+        markdown = part(ENTRY_NOTE_MD),
+        famd = part(ENTRY_NOTE_FAMD),
+        sidePages = part(ENTRY_SIDE_PAGES),
+        pdfRange = archive.storedRange(ENTRY_DOCUMENT_PDF),
+        pdfSize = archive.sizeOf(ENTRY_DOCUMENT_PDF),
+        complete = complete,
+    )
+}
+
+/** An archive's note and what says which note it is. */
+class SharedArchiveNote(
+    val note: OpenNote,
+    /** The manifest's `created`, or null when it has none. */
+    val identity: String?,
+    /** [archiveContentProof] of the same content, when asked for. */
+    val proof: String?,
+)
+
+/** The snapshot, identity and proof of the archive at [path], all from one open of it; null when it cannot be read so. */
+internal fun sharedSnapshot(io: VaultIo, path: String, maxEntryBytes: Long, wantProof: Boolean): SharedArchiveNote? =
+    openVaultFanote(io, path)?.use { archive ->
+        val note = snapshotOf(partsOf(archive, maxEntryBytes), path, exact = true) ?: return null
+        SharedArchiveNote(note, archive.manifest.created.takeIf(String::isNotEmpty), if (wantProof) runCatching { contentProofOf(archive) }.getOrNull() else null)
+    }
 
 /** The note text of the archive at [path] (prose of note.md, else the Markdown part of note.famd), or null. */
 fun fanoteNoteText(io: VaultIo, path: String, maxEntryBytes: Long = 8L * 1024 * 1024): String? {
@@ -193,7 +210,11 @@ fun copyFanotePdf(io: VaultIo, path: String, out: java.io.OutputStream): Boolean
  * notes; an editor opens the note through [NoteStore.readNote]. Null when the archive cannot be read.
  */
 fun readFanoteNoteSnapshot(io: VaultIo, path: String, maxEntryBytes: Long = 8L * 1024 * 1024, exact: Boolean = false): OpenNote? {
-    val parts = readFanoteParts(io, path, maxEntryBytes) ?: return null
+    return snapshotOf(readFanoteParts(io, path, maxEntryBytes) ?: return null, path, exact)
+}
+
+/** [readFanoteNoteSnapshot] from parts already read, so that a caller can ask more of the same open archive. */
+internal fun snapshotOf(parts: FanoteParts, path: String, exact: Boolean): OpenNote? {
     val kind = parts.kind?.takeIf { it.editable } ?: return null
     val scratch = java.nio.file.Files.createTempDirectory("fanote-peek")
     try {

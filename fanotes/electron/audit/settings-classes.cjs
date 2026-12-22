@@ -12,7 +12,7 @@
 const { SETTINGS_SCHEMA } = require('../settings-sanitize.cjs')
 
 const PLAIN = [
-  'uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'uiFont', 'editorFont', 'editorFontSize',
+  'uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'editorFontSize',
   'previewFontSize', 'lineHeight', 'readableLineLength', 'contentWidth', 'showLineNumbers', 'spellcheck', 'autocorrect',
   'vimMode', 'autosaveDelay', 'sidebarWidth', 'rightPanelWidth', 'compactMode', 'glassEffects', 'reduceMotion',
   'viewZoomSpeed', 'viewZoomMax', 'viewZoomMaxMigrated', 'addonsAutoUpdate', 'syncAutomatic', 'syncVaultEnabled',
@@ -37,7 +37,7 @@ const NAME = [
   'addonSource', 'syncDeviceName', 'syncExcludedFolders', 'mcpExcludedFolders', 'deviceUsername',
   'profileUsername', 'defaultFolder', 'dateFormat', 'lastOpenNotePath', 'dashboardLayout', 'lmStudioBaseUrl', 'lmStudioModel',
   'ollamaBaseUrl', 'ollamaModel', 'openAiModel', 'geminiModel', 'anthropicModel', 'grokModel', 'openCodeBaseUrl',
-  'openCodeModel', 'openCodeUsername', 'customCss',
+  'openCodeModel', 'openCodeUsername', 'customCss', 'uiFont', 'editorFont',
 ]
 
 // profileOwnerId works like a password for the public profile.

@@ -103,7 +103,7 @@ test('without a vault, without a journal, with damaged files: an answer that say
   fs.rmSync(path.join(area.profile, 'config.json'))
   const run = (name, args) => createReader({ userData: area.profile }).run(name, args)
   const missing = (answer) => Object.fromEntries(answer.data.missing.map((item) => [item.what, item.why]))
-  assert.deepEqual(missing(await run('overview')), { journal: 'empty', settings: 'missing', vault: 'none-chosen', 'live-state': 'read-from-files-only' })
+  assert.deepEqual(missing(await run('overview')), { journal: 'empty', settings: 'missing', vault: 'none-chosen', 'live-state': 'app-not-running' })
   assert.equal((await run('audit')).ok, true)
   await assert.rejects(run('vault_list'), { code: 'not-found' })
   area.own('config.json', JSON.stringify({ version: 3, vaultPath: path.join(area.base, 'weg'), settings: {} }))
@@ -114,7 +114,11 @@ test('without a vault, without a journal, with damaged files: an answer that say
   await assert.rejects(run('settings'), { code: 'failed' })
   assert.equal(fs.readFileSync(path.join(area.profile, 'config.json'), 'utf8'), '{"vers')
   area.config(); area.own('sync/state-x.json', '{')
-  for (const { name } of TOOLS) if (!['note_info', 'note_content', 'vault_search', 'sync_files'].includes(name)) assert.equal((await run(name)).ok, true, name)
+  for (const { name, live } of TOOLS) if (!live && !['note_info', 'note_content', 'render_note', 'vault_search', 'sync_files', 'snapshot_save', 'compare'].includes(name)) assert.equal((await run(name)).ok, true, name)
+  // Pseudonyms of one session are of no use to the next.
+  await assert.rejects(run('snapshot_save'), { code: 'refused' })
+  await assert.rejects(run('compare'), { code: 'not-found' })
+  for (const { name } of TOOLS.filter((tool) => tool.live)) await assert.rejects(run(name, name === 'log_follow' ? { wait: 0 } : {}), { code: 'app-not-running' }, name)
   await assert.rejects(createReader({ userData: path.join(area.base, 'nirgends') }).run('vault_list'), { code: 'not-found' })
   assert.equal(fs.existsSync(path.join(area.base, 'nirgends')), false)
 })
@@ -186,7 +190,8 @@ test('MCP: the protocol, and requests that are none', { timeout: 10_000 }, async
   assert.equal((await server.handle(Array(11).fill({ jsonrpc: '2.0', id: 1, method: 'ping' }))).error.code, -32600)
   assert.equal((await server.handle([{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'x' }])).length, 1)
   const { result: { tools } } = await ask({ method: 'tools/list' })
-  assert.ok(tools.every((tool) => tool.annotations.readOnlyHint === true && tool.inputSchema.type === 'object'))
+  assert.ok(tools.every((tool) => tool.inputSchema.type === 'object'))
+  assert.deepEqual(tools.filter((tool) => tool.annotations.readOnlyHint !== true).map((tool) => tool.name), ['log_level', 'window_snapshot', 'snapshot_save', 'report_export', 'render_note'], 'only the detail of the journal and those that leave a file are anything but a question')
 })
 
 test('the command line: help, wrong options, and text that cannot steer the terminal', { timeout: 10_000 }, async (context) => {
