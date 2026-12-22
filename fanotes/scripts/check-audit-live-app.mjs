@@ -40,7 +40,7 @@ const open = () => {
     sockets: rows('unix').filter((row) => inodes.has(row[6]) && /\.audit\/live\/|\/fanotes-audit-/u.test(row[7] ?? '')).length,
   }
 }
-const start = async () => { app = launch(profile, []); ({ browser, page } = await connect(app)); await dismissNotices(page) }
+const start = async (...more) => { app = launch(profile, more); ({ browser, page } = await connect(app)); await dismissNotices(page) }
 const barShown = (shown) => until(async () => await page.evaluate(() => Boolean(document.querySelector('.audit-bar'))) === shown, shown ? 'the bar' : 'no bar')
 const switchOn = async () => {
   profile.answerDialogs({ message: [...Array(questions()).fill(0), 1] })
@@ -190,42 +190,65 @@ try {
   // Closed in the moment of the look, on a page that takes long to draw: what `capturePage` gives first still shows it. The
   // layers are glass on glass, a few hundred milliseconds of work without a graphics card.
   const held = async (work) => { await page.evaluate(() => { window.slowest = 0; window.asking = true; void (async () => { while (window.asking) { const from = performance.now(); await window.fanotes.audit.access.state(); window.slowest = Math.max(window.slowest, performance.now() - from) } })() }); const done = await work(); return [done, await page.evaluate(() => { window.asking = false; return Math.round(window.slowest) })] }
-  const rounds = []
-  for (let turn = 0; turn < 5; turn += 1) {
-    await page.evaluate(() => {
+  /** How much of a picture is red, in percent. */
+  const redIn = async (asked) => (asked.ok ? page.evaluate(async (base64) => {
+    const image = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))]))
+    const pen = new OffscreenCanvas(image.width, image.height).getContext('2d')
+    pen.drawImage(image, 0, 0)
+    const { data } = pen.getImageData(0, 0, image.width, image.height)
+    let count = 0
+    for (let at = 0; at < data.length; at += 4) if (data[at] > 200 && data[at + 1] < 60 && data[at + 2] < 60) count += 1
+    return Math.round(count / (data.length / 400))
+  }, fs.readFileSync(path.join(kept, `${asked.data.file}.png`)).toString('base64')) : 0)
+  const helpers = () => page.evaluate(() => {
+    window.redLayer = () => {
       const layer = Object.assign(document.createElement('div'), { id: 'probe', textContent: 'Probewort' })
       layer.setAttribute('role', 'dialog')
       layer.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#f00'
       document.body.append(layer)
-      const end = window.fanotes.audit.requests.onAsk(({ what }) => {
-        if (what !== 'before-picture') return
-        end()
-        layer.remove()
-        const load = Object.assign(document.createElement('div'), { id: 'load' })
-        load.innerHTML = Array.from({ length: 16 }, (_, index) => `<b style="position:absolute;left:${(index * 37) % 800}px;top:${(index * 53) % 500}px;width:300px;height:200px;filter:blur(${6 + index % 9}px);backdrop-filter:blur(9px);background:rgba(20,${index * 9},200,.2);mix-blend-mode:multiply"></b>`).join('')
-        document.querySelector('.editor-split').append(load)
-      })
-    })
+      return layer
+    }
+    window.glass = () => {
+      const load = Object.assign(document.createElement('div'), { id: 'load' })
+      load.innerHTML = Array.from({ length: 16 }, (_, index) => `<b style="position:absolute;left:${(index * 37) % 800}px;top:${(index * 53) % 500}px;width:300px;height:200px;filter:blur(${6 + index % 9}px);backdrop-filter:blur(9px);background:rgba(20,${index * 9},200,.2);mix-blend-mode:multiply"></b>`).join('')
+      document.querySelector('.editor-split').append(load)
+    }
+    /** `work` in the moment the app asks the window `what`, once. */
+    window.whenAsked = (what, work) => { const end = window.fanotes.audit.requests.onAsk((asked) => { if (asked.what === what) { end(); work() } }) }
+  })
+  const markGone = () => page.evaluate(() => document.querySelector('#audit-bar-root').childElementCount === 1)
+  await helpers()
+  const rounds = []
+  for (let turn = 0; turn < 5; turn += 1) {
+    await page.evaluate(() => { const layer = window.redLayer(); window.whenAsked('before-picture', () => { layer.remove(); window.glass() }) })
     await sleep(300)
     // Without this the check would pass also when the layer lies behind the app.
     const front = await page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.id === 'probe')
     const [asked, slow] = await held(() => say('window-snapshot', '--mode', 'picture', '--text', '--json'))
-    const red = asked.ok ? await page.evaluate(async (base64) => {
-      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))]))
-      const pen = new OffscreenCanvas(image.width, image.height).getContext('2d')
-      pen.drawImage(image, 0, 0)
-      const { data } = pen.getImageData(0, 0, image.width, image.height)
-      let count = 0
-      for (let at = 0; at < data.length; at += 4) if (data[at] > 200 && data[at + 1] < 60 && data[at + 2] < 60) count += 1
-      return count / (data.length / 4)
-    }, fs.readFileSync(path.join(kept, `${asked.data.file}.png`)).toString('base64')) : 0
-    rounds.push({ front, got: asked.ok ? 'a picture' : asked.error?.message, red: Math.round(red * 100), ms: Math.round(asked.ms), slow })
+    const red = await redIn(asked)
+    rounds.push({ front, got: asked.ok ? 'a picture' : asked.error?.message, red, ms: Math.round(asked.ms), slow })
     await page.evaluate(() => document.querySelector('#load')?.remove())
     await sleep(300)
   }
   // On a machine that is slower than that there is none, and it says so.
   ok('what was closed just before is in no picture, also on a slow page', rounds.every(({ front, got, red }) => front && red < 5 && (got === 'a picture' || /still drawing/u.test(got ?? ''))), JSON.stringify(rounds))
-  ok('and the mark is gone from the access bar', await page.evaluate(() => document.querySelector('#audit-bar-root').childElementCount) === 1)
+  ok('and the mark is gone from the access bar', await markGone())
+  // Opened after the look, at different moments, and closed again at once or not: in no picture either.
+  const later = []
+  for (const slow of [false, true]) for (const stays of [false, true]) for (const wait of [10, 40, 90]) {
+    await page.evaluate(({ slow, stays, wait }) => { if (slow) window.glass(); window.whenAsked('before-picture', () => setTimeout(() => { const layer = window.redLayer(); window.shown = true; if (!stays) setTimeout(() => layer.remove(), 60) }, wait)) }, { slow, stays, wait })
+    const asked = await say('window-snapshot', '--mode', 'picture', '--text', '--json')
+    // Also when the picture was there first: the layer must not come into the next round.
+    await until(() => page.evaluate(() => window.shown === true), 'the layer')
+    later.push({ slow, stays, wait, got: asked.ok ? 'a picture' : asked.error?.message, red: await redIn(asked) })
+    await page.evaluate(() => { window.shown = false; for (const one of document.querySelectorAll('#load, #probe')) one.remove() })
+    await sleep(150)
+  }
+  ok('what is opened after the look is in no picture', later.every(({ got, red }) => red < 5 && (got === 'a picture' || /still drawing|Something is open|changes all the time/u.test(got ?? ''))) && later.some(({ got }) => got !== 'a picture'), JSON.stringify(later))
+  // The second look fails: no picture, and the mark goes all the same.
+  await page.evaluate(() => { const real = window.getComputedStyle; window.whenAsked('after-picture', () => { window.getComputedStyle = () => { window.getComputedStyle = real; throw new Error('probe') } }) })
+  const broken = await say('window-snapshot', '--mode', 'picture', '--text', '--json')
+  ok('a look that fails gives no picture and leaves no mark', broken.error?.code === 'timeout' && await markGone(), JSON.stringify(broken).slice(0, 300))
 
   // One click in the middle of a recording.
   const cut = say('performance-trace', '--seconds', '60', '--json')
@@ -252,10 +275,22 @@ try {
   await browser.close().catch(() => {})
   await sleep(300)
   ok('with the app killed, the tools that read files answer and the others say so', (await say('overview')).error === undefined && (await say('live-state')).error?.code === 'app-not-running')
-  await start()
+  // And on another monitor: wide colours, two pixels for one.
+  await start('--force-color-profile=display-p3-d65', '--force-device-scale-factor=2')
   await barShown(true)
   await until(() => fs.existsSync(path.join(folder, 'live.json')) && fs.readFileSync(path.join(folder, 'live.json'), 'utf8') !== old, 'the app listens again')
   ok('the next start listens again, with another key', (await say('live-state', '--json')).data?.window.answers === true && open().sockets === 1)
+  await openFile(page, 'Geheimplan')
+  await until(async () => await page.locator('.toast').count() === 0, 'no message on the screen', 20_000).catch(() => {})
+  const sizes = []
+  for (const [action, times] of [['reset', 1], ['out', 5], ['in', 3], ['reset', 1], ['in', 4], ['in', 4], ['reset', 1]]) {
+    let zoom
+    for (let time = 0; time < times; time += 1) zoom = await page.evaluate((action) => window.fanotes.uiZoom(action), action)
+    await sleep(400)
+    const asked = await say('window-snapshot', '--mode', 'picture', '--text', '--json')
+    sizes.push({ zoom, ratio: await page.evaluate(() => devicePixelRatio), got: asked.ok ? 'a picture' : asked.error?.message, ms: Math.round(asked.ms), gone: await markGone() })
+  }
+  ok('a picture with wide colours, two pixels for one, and every zoom', sizes.every(({ got, gone }) => got === 'a picture' && gone) && new Set(sizes.map(({ zoom }) => zoom)).size > 3, JSON.stringify(sizes))
   await quit(app, page)
   await stop(app, browser)
   ok('closing FaNotes leaves nothing', left().length === 0, left().join(' '))

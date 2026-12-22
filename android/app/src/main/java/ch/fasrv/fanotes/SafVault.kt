@@ -10,6 +10,7 @@ import ch.fasrv.fanotes.vault.DocumentTree
 import ch.fasrv.fanotes.vault.VaultEntry
 import ch.fasrv.fanotes.vault.VaultHead
 import ch.fasrv.fanotes.vault.VaultIo
+import ch.fasrv.fanotes.vault.moveUnderName
 import ch.fasrv.fanotes.vault.holdsSameDataFile
 import ch.fasrv.fanotes.vault.WriteJournal
 import ch.fasrv.fanotes.vault.normalize
@@ -375,15 +376,23 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
             if (source.name != targetName && !source.renameTo(targetName)) error("Umbenennen ist fehlgeschlagen.")
             return
         }
-        DocumentsContract.moveDocument(
-            context.contentResolver,
-            source.uri,
-            sourceParent.uri,
-            targetParent.uri,
-        ) ?: error("Verschieben ist fehlgeschlagen.")
-        if (source.name == targetName) return
-        val moved = targetParent.findFile(source.name ?: return) ?: error("Verschieben ist fehlgeschlagen.")
-        if (!moved.renameTo(targetName)) error("Umbenennen ist fehlgeschlagen.")
+        val name = source.name ?: error("Verschieben ist fehlgeschlagen.")
+        moveUnderName(
+            name = name,
+            newName = targetName,
+            sourceHas = { sourceParent.findFile(it) != null },
+            targetHas = { targetParent.findFile(it) != null },
+            renameInSource = { source.renameTo(it) },
+            move = {
+                DocumentsContract.moveDocument(
+                    context.contentResolver,
+                    source.uri,
+                    sourceParent.uri,
+                    targetParent.uri,
+                ) ?: error("Verschieben ist fehlgeschlagen.")
+            },
+            renameInTarget = { from, to -> targetParent.findFile(from)?.renameTo(to) == true },
+        )
     }
 
     override fun mkdir(path: String) = synchronized(createLock) {

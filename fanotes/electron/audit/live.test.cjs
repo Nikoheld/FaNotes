@@ -710,20 +710,23 @@ test('a picture of the window: only on request, only of what may be seen, only o
   after = [{ same: true }]
   const old = imageOf(mark)
   const marks = () => app.asked.filter((question) => question.what === 'after-picture').length
-  for (const [name, made] of [['the one before', async () => old], ['a field that is another colour', async () => imageOf(mark.with(2, mark[2].map((part) => (part + 60) % 256)))], ['half as large', async () => ({ ...imageOf(mark), getSize: () => ({ width: 2, height: 1 }) })]]) {
+  for (const [name, made] of [['the one before', async () => old], ['a field that is another grey', async () => imageOf(mark.with(2, (mark[2] + 60) % 256))], ['a field that is no grey', async () => { const image = imageOf(mark); const pixels = image.toBitmap(); pixels[9] = (pixels[9] + 60) % 256; return { ...image, crop: () => ({ toBitmap: () => pixels }) } }], ['half as large', async () => ({ ...imageOf(mark), getSize: () => ({ width: 4, height: 1 }) })]]) {
     image = made; taken = 0
     const ended = marks()
     const { error } = await say('--text')
     assert.deepEqual([error.code, error.message, taken >= 2 && taken <= 4, listKept(area.profile).length, marks() - ended], ['refused', 'The window is still drawing.', true, 0, 1], name)
   }
-  before = [{ words: 'Text' }]
-  assert.equal((await say('--text')).error.message, 'The window is still drawing.', 'a window that does not say where')
+  image = drawn
+  for (const at of [undefined, 'x', PLACES.slice(1), PLACES.with(3, null), PLACES.with(3, [2, 0.5]), PLACES.with(3, [Number.NaN, 0.5])]) {
+    before = [{ words: 'Text', at }]
+    assert.equal((await say('--text')).error.message, 'The window is still drawing.', 'a window that does not say where')
+  }
   before = [{ words: 'Text', at: PLACES }]
   const seen = new Set()
-  image = async () => { seen.add(JSON.stringify(mark)); return taken === 1 ? old : taken === 2 ? imageOf(mark.map((colour) => colour.map((part) => part + 9))) : drawn() }
+  image = async () => { seen.add(JSON.stringify(mark)); return taken === 1 ? old : taken === 2 ? imageOf(mark.map((grey) => grey + (grey > 100 ? -6 : 6))) : drawn() }
   after = [{ same: false }, { same: true }]; taken = 0
   const { ok, data } = await say('--text')
-  assert.deepEqual([ok, taken, data.width, data.height, data.bytes], [true, 3, 4, 1, PNG.length])
+  assert.deepEqual([ok, taken, data.width, data.height, data.bytes], [true, 3, 8, 1, PNG.length])
   assert.equal(seen.size, 2, 'every turn has its own mark')
   assert.deepEqual(listKept(area.profile).map(({ id, kind, names }) => [id, kind, names]), [[data.file, 'picture', true]])
   assert.deepEqual(fs.readFileSync(path.join(keptFolder(area.profile), `${data.file}.png`)), PNG)
@@ -750,7 +753,7 @@ test('a picture of the window: only on request, only of what may be seen, only o
 
 test('the access ends while the window still draws: the mark goes, and the call too', { timeout: 20_000 }, async (context) => {
   const area = space(context)
-  const app = await standIn(area, { mainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, capturePage: async () => imageOf([[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]) } }) })
+  const app = await standIn(area, { mainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, capturePage: async () => imageOf([0, 0, 0, 0, 0, 0, 0, 0]) } }) })
   context.after(app.close)
   const asked = ask(area, 'window_snapshot', { mode: 'picture', text: true }).then(() => 'answered', () => 'ended')
   await until(() => app.asked.some((question) => question.what === 'before-picture'), 'the window is asked')
@@ -758,6 +761,16 @@ test('the access ends while the window still draws: the mark goes, and the call 
   app.close()
   assert.equal(await asked, 'ended')
   await until(() => app.asked.at(-1).what === 'after-picture', 'the mark is taken away', 3000)
+})
+
+test('a window that is closed while it still draws: a clean answer, whatever is left of it', { timeout: 20_000 }, async (context) => {
+  for (const left of [null, { isDestroyed: () => true }, { isDestroyed: () => false, webContents: { isDestroyed: () => true } }]) {
+    const area = space(context)
+    let window = { isDestroyed: () => false, webContents: { isDestroyed: () => false, capturePage: async () => { setTimeout(() => { window = left }, 20); return imageOf([0, 0, 0, 0, 0, 0, 0, 0]) } } }
+    const app = await standIn(area, { mainWindow: () => window })
+    context.after(app.close)
+    await assert.rejects(ask(area, 'window_snapshot', { mode: 'picture', text: true }), { code: 'timeout' })
+  }
 })
 
 test('pictures and pages go with the access, however it ends; snapshots and reports stay', { timeout: 30_000 }, async (context) => {

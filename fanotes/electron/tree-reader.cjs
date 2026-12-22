@@ -76,7 +76,7 @@ const unreadableFolder = (tolerateOthers) => (error) => {
  * The two vault tree walks. `readTreeDirectory` stats every entry (sizes, times); `readFastTreeDirectory` only lists
  * names for the first paint. Both follow the folder locations a user linked into a folder and never leave `containRoot`.
  */
-function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, isListedTreeFile, isInsideRoot, mergeTreeEntries, mapFanoteTreeEntries, maxDepth }) {
+function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, isListedTreeFile, isInsideRoot, mergeTreeEntries, mapFanoteTreeEntries, maxDepth, onLinkedListing = async () => {} }) {
   const MAX_TREE_DEPTH = maxDepth
 
   // containRoot: the real directory subfolders must stay inside (the vault, or the linked location the walk is in).
@@ -96,6 +96,7 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
         if (!mapped) throw error
         continue
       }
+      if (mapped) await onLinkedListing(scan, directoryEntries)
       const scanReal = mapped ? await withTreeIoSlot(() => fsp.realpath(scan)).catch(() => null) : containRoot
       if (mapped && !scanReal) continue
       // Every lstat of this directory starts at once (the shared I/O limiter keeps the real parallelism
@@ -191,6 +192,7 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
         if (!mapped) throw error
         continue
       }
+      if (mapped) await onLinkedListing(scan, directoryEntries)
       const scanReal = mapped ? await withTreeIoSlot(() => fsp.realpath(scan)).catch(() => null) : containRoot
       if (mapped && !scanReal) continue
       for (const directoryEntry of directoryEntries) {

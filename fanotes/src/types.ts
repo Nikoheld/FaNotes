@@ -936,7 +936,9 @@ export type FaNotesApi = {
    * `fromWatcher`: reuse the vault walk the file watcher just did (desktop). `shown`: the caller puts this tree in the
    * sidebar. Without it a file that is new in the answer is still reported to the sidebar by the watcher.
    */
-  getTree: (options?: { fromWatcher?: boolean; shown?: boolean }) => Promise<VaultEntry[]>
+  getTree: (options?: { fromWatcher?: boolean; shown?: boolean; fresh?: boolean }) => Promise<VaultEntry[]>
+  /** True only when the file is certainly gone: its folder (and every linked location above it) answers and does not list it. An unreachable drive or share is never "missing". */
+  entryMissing: (relativePath: string) => Promise<boolean>
   readFile: (relativePath: string) => Promise<string>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
