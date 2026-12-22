@@ -2175,4 +2175,16 @@
     <string name="tam_password_none_body">Nessuna password salvata. Se accedi con nome utente e password, Kanti+ ti chiede se può conservarla per riconnetterti da solo.</string>
     <string name="tam_password_remove">Rimuovi la password salvata</string>
     <string name="tam_password_remove_failed">Al momento non è possibile rimuovere la password. Riprova.</string>
+    <string name="grades_stay_in_account">I voti che un docente ha modificato o cancellato restano nel tuo account FaNotes. Puoi eliminarli in Account e sincronizzazione → Cronologia dei voti.</string>
+    <string name="kept_grades_title">Cronologia dei voti</string>
+    <string name="kept_grades_row">Voti modificati e cancellati</string>
+    <string name="kept_grades_intro">I voti che un docente ha modificato o cancellato. Restano nel tuo account FaNotes, anche dopo aver scollegato la scuola, finché non li elimini qui o elimini l\'account.</string>
+    <string name="kept_grades_empty">Nessun voto modificato o cancellato</string>
+    <string name="kept_grades_empty_body">Le modifiche appaiono qui quando Kanti+ le ha viste.</string>
+    <string name="delete_grade_history">Elimina la cronologia dei voti</string>
+    <string name="delete_grade_history_title">Eliminare la cronologia dei voti?</string>
+    <string name="delete_grade_history_body">Tutte le versioni precedenti e i voti cancellati vengono rimossi dal tuo account FaNotes. L\'operazione è definitiva. I voti attuali restano.</string>
+    <string name="grade_history_deleted">Cronologia dei voti eliminata.</string>
+    <string name="could_not_delete_grade_history">Impossibile eliminare la cronologia dei voti. Riprova.</string>
+    <string name="could_not_load_grade_history">Impossibile caricare la cronologia dei voti.</string>
 </resources>

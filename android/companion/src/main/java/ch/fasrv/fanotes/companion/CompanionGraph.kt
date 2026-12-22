@@ -860,6 +860,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun debugHtml(): String = current().debugHtml()
     fun schoolDisconnected(): Boolean = current().schoolDisconnected()
     fun disconnectSchool() = current().disconnectSchool()
+    fun unlinkOnServer(auth: SchoolAuth) = current().unlinkOnServer(auth)
+    /** Whether disconnecting the shown connection, or removing the connection [id], keeps its grade changes. */
+    fun keepsGradeHistory(id: String? = null): Boolean =
+        if (id == null) current().keepsGradeHistory() else connections.value.byId(id)?.let { sessionFor(it.slot).keepsGradeHistory() } == true
+    /** The changed and deleted grades the FaNotes account keeps (the account belongs to the first connection). */
+    suspend fun keptGrades(): List<ch.fasrv.fanotes.schulnetz.GradeTrack> = sessionFor(PRIMARY_SLOT).keptGrades()
+    suspend fun deleteGradeHistory() = sessionFor(PRIMARY_SLOT).deleteGradeHistory()
     fun clearLoginPrompt() = current().clearLoginPrompt()
     suspend fun schoolAuth(): SchoolAuth = withContext(Dispatchers.IO) { current().schoolAuth() }
     /** The Alte Kanti's identity for its class and room plans, also when another school is the active one of the common view. */
@@ -1636,6 +1643,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val SETTINGS_AT_PREF = "notify-settings-server-at"
         /** Grades revealed on this phone that the server ledger does not list as revealed yet. */
         const val REVEALED_PENDING_PREF = "revealed-pending"
+        /** The server said it can keep this account's grade changes after a disconnect. */
+        const val KEEPS_HISTORY_PREF = "grade-history-kept"
         /** A TAM connection shared with a browser: it has a device link and uploads its reads. */
         const val TAM_DEVICE_LINK_PREF = "tam-device-linked"
         const val TAM_DEVICE_LINK_AT_PREF = "tam-device-linked-at"
@@ -1758,12 +1767,44 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (connection.provider == SchoolProvider.SCHULNETZ || prefs.getBoolean(TAM_DEVICE_LINK_PREF, false) || readGuestFile() != null) {
                 val auth = runCatching { if (slot == PRIMARY_SLOT && engine.currentSession() != null) schoolAuth() else readGuestFile() }.getOrNull()
                 if (auth != null) withContext(Dispatchers.IO) {
-                    runCatching { client.unlink(auth) }.onFailure { schulnetzLog.error(it) }
+                    runCatching { unlinkOnServer(auth) }.onFailure { schulnetzLog.error(it) }
                     if (auth.guest) runCatching { client.deleteGuest(auth) }.onFailure { schulnetzLog.error(it) }
                 }
             }
             CompanionAlerts.forgetAll(alerts, context)
             wipeStorage()
+        }
+
+        /** Disconnects this connection on the server, telling it first what this phone hides and has revealed. */
+        internal fun unlinkOnServer(auth: SchoolAuth) {
+            val hides = notifySettings().guessGrades
+            if (!auth.guest && hides) {
+                val revealed = prefs.getStringSet(REVEALED_PENDING_PREF, emptySet()).orEmpty().toSet()
+                runCatching { client.saveReveals(auth, unrevealedGradeIds(), revealed) }.onFailure { schulnetzLog.error(it) }
+            }
+            client.unlink(auth, hideGrades = hides)
+        }
+
+        /** True when disconnecting this connection leaves its changed and deleted grades in the FaNotes account. */
+        fun keepsGradeHistory(): Boolean = slot == PRIMARY_SLOT && connection.provider == SchoolProvider.SCHULNETZ &&
+            prefs.getBoolean(KEEPS_HISTORY_PREF, false)
+
+        // Only an account keeps grades. Without one there is nothing to ask for, and no guest may be made for it.
+        suspend fun keptGrades(): List<ch.fasrv.fanotes.schulnetz.GradeTrack> = withContext(Dispatchers.IO) {
+            if (demoActive() || engine.currentSession() == null) emptyList() else client.keptGrades(schoolAuth())
+        }
+
+        suspend fun deleteGradeHistory() = withContext(Dispatchers.IO) {
+            awaitBoot()
+            gate.exclusive("grade-history") {
+                if (demoActive() || engine.currentSession() == null) return@exclusive
+                client.deleteGradeHistory(schoolAuth())
+                // The phone's saved copy goes too, or the next read would keep showing it. A TAM history is the phone's own.
+                if (connection.provider == SchoolProvider.SCHULNETZ && snapshot.value.gradeHistory.isNotEmpty()) {
+                    snapshot.value = snapshot.value.copy(gradeHistory = emptyList())
+                    writeCache(snapshot.value)
+                }
+            }
         }
 
         fun notifySettings(): NotifySettings = notifySettingsFromPrefs(
@@ -2002,7 +2043,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 }
             }
             if (statusOk) {
-                prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, remote.linked && remote.needsReauth).putString(SERVER_LAST_ERROR_PREF, remote.lastError).apply()
+                prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, remote.linked && remote.needsReauth).putString(SERVER_LAST_ERROR_PREF, remote.lastError)
+                    .putBoolean(KEEPS_HISTORY_PREF, remote.keepsGradeHistory).apply()
             }
             link.value = remote.copy(needsReauth = false)
             if (remote.linked) syncShared(session, remote)

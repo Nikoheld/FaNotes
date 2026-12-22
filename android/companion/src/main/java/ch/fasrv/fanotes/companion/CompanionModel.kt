@@ -1299,12 +1299,41 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             try {
                 graph.gate.exclusive("disconnect") {
                     val auth = runCatching { graph.schoolAuth() }.getOrNull()
-                    if (auth != null) runCatching { withContext(Dispatchers.IO) { graph.client.unlink(auth) } }
+                    if (auth != null) runCatching { withContext(Dispatchers.IO) { graph.unlinkOnServer(auth) } }
                     withContext(Dispatchers.IO) { graph.disconnectSchool() }
                 }
                 message = t(R.string.schulnetz_disconnected)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) { message = error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_disconnect) }
+            finally { busy = false }
+        }
+    }
+
+    /** The changed and deleted grades the FaNotes account keeps, as the server lists them. Null while loading. */
+    var keptGrades by mutableStateOf<List<ch.fasrv.fanotes.schulnetz.GradeTrack>?>(null)
+    var keptGradesFailed by mutableStateOf(false)
+
+    fun loadKeptGrades() {
+        keptGrades = null
+        keptGradesFailed = false
+        viewModelScope.launch {
+            try { keptGrades = graph.keptGrades() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { graph.schulnetzLog.error(error); keptGradesFailed = true }
+        }
+    }
+
+    fun deleteGradeHistory() {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                graph.deleteGradeHistory()
+                keptGrades = emptyList()
+                snapshot = graph.snapshot.value
+                message = t(R.string.grade_history_deleted)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { graph.schulnetzLog.error(error); message = t(R.string.could_not_delete_grade_history) }
             finally { busy = false }
         }
     }

@@ -14,7 +14,7 @@ import { credentialOr } from './credentials.mjs'
 import { CLASS_CODE, isAksaBase } from './class-timetables.mjs'
 import { createCommute } from './commute.mjs'
 import { localizeSchulnetzPayload, schulnetzLanguage } from './i18n.mjs'
-import { GRADE_PARSER_VERSION, keepServerTermine, unreleasedOf, cleanUnreleasedList, isUnreleasedChange, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, signInRetryDue, healAskDue, READ_NOW_FRESH_MS, READ_NOW_CONCURRENCY, READ_NOW_WAIT_MS, createReadGate } from './schulnetz-logic.mjs'
+import { GRADE_PARSER_VERSION, keepServerTermine, unreleasedOf, cleanUnreleasedList, isUnreleasedChange, ownExams, SNAPSHOT_BODY_LIMIT, decodeRequestJson, gradeDiffBase, keepServerLessons, uploadDiffBase, legacySnapshotView, TIMETABLE_WEEKS_HEADER, GRADES_HEADER, updateGradeHistory, ABSENCES_HEADER, ABSENCE_PARSER_VERSION, POLL_SCHOOL_DEFAULT_MS, POLL_SPACING_MS, GRADE_SLA_MS, createPollScheduler, tagErrorStage, latencyPercentile, describePollError, FETCH_TIMEOUT_MS, TRANSIENT_HTTP, retryBackoffMs, keepAbsenceRead, legacyAbsenceView, readAbsenceStatement, mergeRevealLedger, newGradeTargetIds, teacherAbsenceField, newerTeacherAbsences, tamSchoolRoot, changedGradeTracks, gradeTrackTargetIds, sealGradeTracks, unsealedGradeTracks, keepGradeTracks, combineGradeHistories, mergeGradeHistories, recordSchoolGrades, appendGradeTracks, unrevealedGradeIds, webGradeHistoryView, signInRetryDue, healAskDue, READ_NOW_FRESH_MS, READ_NOW_CONCURRENCY, READ_NOW_WAIT_MS, createReadGate } from './schulnetz-logic.mjs'
 import {
   alertAllowed,
   applyEventWindow,
@@ -224,6 +224,19 @@ export const renewedSsoCookies = (stored, jar) => {
   // The same cap a sign-in from the phone has.
   if (!changed || bytes > 16_000) return null
   return next
+}
+
+/**
+ * What goes with a deleted FaNotes account outside the sync data: the public profile, everything Kanti+
+ * stores for it (a kept grade history too) and its browser sessions. Every step runs, also after one
+ * failed; the failures are reported together.
+ */
+export const accountDeletionHook = ({ removeProfile, schulnetz, webStore }) => async (accountId) => {
+  const failed = []
+  for (const step of [removeProfile, schulnetz.forgetAccount, webStore.forgetAccount]) {
+    try { await step(accountId) } catch (error) { failed.push(error) }
+  }
+  if (failed.length) throw new AggregateError(failed, 'account deletion incomplete')
 }
 
 const changeLogs = new Map()
@@ -437,6 +450,7 @@ export const createSchulnetzRuntime = (options = {}) => {
   }
 
   const linkAccount = (accountId, body) => withAccount(accountId, async () => {
+    await nameHistorySchool(accountId, (await readLink(accountId))?.baseUrl)
     if (body?.mode === 'device') return linkDeviceAccount(accountId, body)
     const material = await requireKey()
     const baseUrl = normalizeSchoolBase(body?.baseUrl)
@@ -556,24 +570,75 @@ export const createSchulnetzRuntime = (options = {}) => {
     return kept ? { teacherAbsences: kept } : {}
   }
 
-  /** Version history of every grade, next to snapshot.json: { version: 1, tracks }. Never breaks a poll. */
-  const readGradeHistory = async (accountId) => {
-    const stored = await readJson(resolve(accountDir(accountId), 'grade-history.json'))
-    return Array.isArray(stored?.tracks) ? stored.tracks : []
+  const historyPath = (accountId) => resolve(accountDir(accountId), 'grade-history.json')
+  /**
+   * Version history of every grade, next to snapshot.json: { version: 1, baseUrl, tracks, kept? }
+   * (recordSchoolGrades). A file of an older server has `tracks` only.
+   */
+  const readHistoryFile = async (accountId) => {
+    const stored = await readJson(historyPath(accountId))
+    return {
+      baseUrl: typeof stored?.baseUrl === 'string' ? stored.baseUrl : '',
+      tracks: Array.isArray(stored?.tracks) ? stored.tracks : [],
+      kept: (Array.isArray(stored?.kept) ? stored.kept : []).filter((item) => typeof item?.baseUrl === 'string' && Array.isArray(item.tracks)),
+    }
   }
+  const writeHistoryFile = (accountId, { baseUrl, tracks, kept }) =>
+    writeJson(historyPath(accountId), { version: 1, ...(baseUrl ? { baseUrl } : {}), tracks, ...(kept.length ? { kept } : {}) })
+  const hasHistory = (file) => file.tracks.length > 0 || file.kept.length > 0
+
+  const unsealed = async (accountId, tracks) =>
+    (tracks.some((track) => track.sealed) ? unsealedGradeTracks(tracks, (await readReveals(accountId)).revealed) : tracks)
+
+  /** The history of the linked school, as it may be sent out. */
+  const readGradeHistory = async (accountId) => {
+    const file = await readHistoryFile(accountId)
+    const school = (await readLink(accountId))?.baseUrl
+    if (file.baseUrl && school && file.baseUrl !== school) return []
+    return unsealed(accountId, file.tracks)
+  }
+
+  /** The changed and deleted grades of an account, of the linked school and of disconnected ones. */
+  const changedGrades = async (accountId) => {
+    const file = await readHistoryFile(accountId)
+    const tracks = changedGradeTracks([...file.kept.flatMap((item) => item.tracks), ...file.tracks])
+    if (!tracks.length) return []
+    const hides = (await readLink(accountId))?.settings?.guessGrades === true
+    const hidden = hides ? unrevealedGradeIds(await readReveals(accountId)) : []
+    return appendGradeTracks([], webGradeHistoryView(await unsealed(accountId, tracks), hidden, hides))
+  }
+
+  const deleteGradeHistory = (accountId) => withAccount(accountId, async () => {
+    await fs.rm(historyPath(accountId), { force: true })
+    // A disconnected account that kept nothing else leaves no empty folder.
+    await fs.rmdir(accountDir(accountId)).catch((error) => { if (error?.code !== 'ENOENT' && error?.code !== 'ENOTEMPTY') throw error })
+    return { deleted: true }
+  })
 
   /**
    * Called under the account lock with the lists the grade diff used. [trusted]: the read was complete
    * and its grade list was taken over (keepLoadedGrades did not fall back to the old one).
    */
-  const recordGradeHistory = async (accountId, previousGrades, nextGrades, trusted) => {
+  const recordGradeHistory = async (accountId, school, previousGrades, nextGrades, trusted) => {
     try {
-      const before = await readGradeHistory(accountId)
-      const after = updateGradeHistory(before, previousGrades, nextGrades, { at: now().toISOString(), trusted })
-      if (JSON.stringify(after) === JSON.stringify(before)) return
-      await writeJson(resolve(accountDir(accountId), 'grade-history.json'), { version: 1, tracks: after })
+      const before = await readHistoryFile(accountId)
+      const { file: after, returned } = recordSchoolGrades(before, school, previousGrades, nextGrades, { at: now().toISOString(), trusted })
+      if (JSON.stringify(after) === JSON.stringify(before) || (!hasHistory(before) && !hasHistory(after))) return
+      // A grade that came back still hidden goes into the new ledger, so it can be revealed again.
+      await addHiddenGrades(accountId, returned.flatMap((track) => track.sealed || []))
+      await writeHistoryFile(accountId, after)
     } catch {
       // The history is an extra; a failed write must not lose the snapshot that is being saved.
+    }
+  }
+
+  /** A history an older server wrote names no school: it is the one of the link being replaced. */
+  const nameHistorySchool = async (accountId, school) => {
+    try {
+      const file = await readHistoryFile(accountId)
+      if (school && !file.baseUrl && file.tracks.length) await writeHistoryFile(accountId, { ...file, baseUrl: school })
+    } catch {
+      // As above: the history never stops a sign-in.
     }
   }
 
@@ -630,7 +695,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     // A device link's changes were already announced on the phone that read them: feed only, no push.
     const changes = await publishChanges(accountId, link, await agendaDiff(accountId, uploadDiffBase(gradeDiffBase(previous, snapshot), snapshot), snapshot, link.settings || DEFAULT_SETTINGS), snapshot.revision, gradePool(previous, snapshot), { push: link.mode !== 'device' })
     // The server keeps the history of every link, so the browser can show a device link (TAM) too.
-    await recordGradeHistory(accountId, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, gradesTaken)
+    await recordGradeHistory(accountId, link.baseUrl, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, gradesTaken)
     link.revision = snapshot.revision
     link.lastPollAt = snapshot.fetchedAt
     // The phone's own read says nothing about the server's web sign-in: only new cookies (PUT /link)
@@ -703,7 +768,29 @@ export const createSchulnetzRuntime = (options = {}) => {
     return publicStatus(link)
   })
 
-  const unlink = (accountId) => withAccount(accountId, async () => {
+  /**
+   * What a disconnect leaves when the client asks to keep it: per school the changed and deleted
+   * grades, nothing of TAM. A hidden grade is sealed, because the reveal ledger goes.
+   */
+  const historyToKeep = async (accountId, hideGrades) => {
+    const link = await readLink(accountId)
+    const file = await readHistoryFile(accountId)
+    const kept = keepGradeTracks(file.kept, file.baseUrl || link?.baseUrl || '', file.tracks)
+    if (!kept.length) return kept
+    let ledger = null
+    try { ledger = await readReveals(accountId) } catch { /* a ledger that cannot be read: every mark counts as hidden */ }
+    const hides = hideGrades || link?.settings?.guessGrades === true
+    return kept.map((section) => {
+      const hidden = ledger ? (hides ? unrevealedGradeIds(ledger) : []) : section.tracks.flatMap(gradeTrackTargetIds)
+      return { ...section, tracks: sealGradeTracks(section.tracks, hidden, ledger?.revealed) }
+    })
+  }
+
+  /**
+   * Disconnects the school. [keepHistory] (a FaNotes account whose app says so): the changed and
+   * deleted grades stay, everything else goes as without it. A guest never keeps anything.
+   */
+  const unlink = (accountId, { keepHistory = false, hideGrades = false } = {}) => withAccount(accountId, async () => {
     const guest = await readGuestRecord(accountId)
     if (guest) {
       for (const name of SCHOOL_FILES) await fs.rm(resolve(accountDir(accountId), name), { force: true })
@@ -711,8 +798,19 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     // A broken guest file reads like "not a guest". The directory still belongs to that account.
     if (await guestFilePresent(accountId)) throw refuseGuestFile()
-    await fs.rm(accountDir(accountId), { recursive: true, force: true })
+    const kept = keepHistory ? await historyToKeep(accountId, hideGrades) : []
+    if (!kept.length) {
+      await fs.rm(accountDir(accountId), { recursive: true, force: true })
+      return
+    }
+    await writeHistoryFile(accountId, { baseUrl: '', tracks: [], kept })
+    for (const name of await fs.readdir(accountDir(accountId))) {
+      if (name !== 'grade-history.json') await fs.rm(resolve(accountDir(accountId), name), { recursive: true, force: true })
+    }
   })
+
+  /** The FaNotes account was deleted: everything stored for it goes, a kept grade history too. */
+  const forgetAccount = (accountId) => withAccount(accountId, () => fs.rm(accountDir(accountId), { recursive: true, force: true }))
 
   const guestHits = new Map()
   const guestAllowed = (address) => {
@@ -824,6 +922,54 @@ export const createSchulnetzRuntime = (options = {}) => {
     return merged.slice(-8)
   }
 
+  /** The hidden and revealed ids of both, so a hidden grade stays hidden. Null when there is none to write. */
+  const adoptedReveals = async (faAccountId, guestId) => {
+    try {
+      const mine = await readRevealFile(faAccountId)
+      const theirs = await readRevealFile(guestId)
+      return mine || theirs ? mergeRevealLedger(mine, theirs || {}) : null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * The account's history file after taking the guest's, or null when the guest has none. The school
+   * the account is linked to afterwards: both histories become one. Another school: its changed and
+   * deleted grades are set aside under it. Nothing is matched across schools.
+   */
+  const adoptedHistory = async (faAccountId, guestId, targetLink, guestLink) => {
+    const theirs = await readHistoryFile(guestId)
+    const school = (targetLink || guestLink)?.baseUrl
+    if (!school || !hasHistory(theirs)) return null
+    const mine = await readHistoryFile(faAccountId)
+    let { tracks, kept } = mine
+    const mineSchool = mine.baseUrl || targetLink?.baseUrl || ''
+    if (mineSchool && mineSchool !== school) {
+      kept = keepGradeTracks(kept, mineSchool, tracks)
+      tracks = []
+    }
+    let ledger = null
+    try { ledger = await readReveals(guestId) } catch { /* every mark of another school counts as hidden */ }
+    for (const section of [{ baseUrl: theirs.baseUrl || guestLink?.baseUrl || '', tracks: theirs.tracks }, ...theirs.kept]) {
+      if (section.baseUrl === school) {
+        tracks = combineGradeHistories(tracks, section.tracks)
+        continue
+      }
+      const hidden = ledger ? (guestLink?.settings?.guessGrades === true ? unrevealedGradeIds(ledger) : []) : section.tracks.flatMap(gradeTrackTargetIds)
+      kept = keepGradeTracks(kept, section.baseUrl, sealGradeTracks(section.tracks, hidden, ledger?.revealed))
+    }
+    // What was set aside for this school joins again; a changed grade that is not listed yet keeps waiting.
+    const aside = kept.find((item) => item.baseUrl === school)
+    if (aside) {
+      const merged = mergeGradeHistories(tracks, aside.tracks)
+      tracks = appendGradeTracks(merged.tracks, merged.unmatched.filter((track) => track.removedAt))
+      const waiting = merged.unmatched.filter((track) => !track.removedAt)
+      kept = kept.flatMap((item) => (item !== aside ? [item] : waiting.length ? [{ baseUrl: school, tracks: waiting }] : []))
+    }
+    return { baseUrl: school, tracks, kept }
+  }
+
   /** Move a guest's school files onto a FaNotes account. Never publishes. */
   const adoptGuest = (faAccountId, body) => withAccounts([faAccountId, body?.guestAccountId], async () => {
     const guestId = String(body?.guestAccountId || '')
@@ -832,6 +978,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     if (guestId === faAccountId) return { adopted: false, revision: 0 }
     const targetLink = await readLink(faAccountId)
     const guestLink = await readLink(guestId)
+    // Both read before the guest's files are copied over the account's.
+    const reveals = await adoptedReveals(faAccountId, guestId)
+    const history = await adoptedHistory(faAccountId, guestId, targetLink, guestLink)
     if (!targetLink && guestLink) await copySchoolFiles(guestId, faAccountId)
     else if (targetLink && guestLink) {
       await unionLedger(faAccountId, guestId)
@@ -840,6 +989,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       if (plainObject(guestLink.agendaPending) && guestLink.baseUrl === targetLink.baseUrl) targetLink.agendaPending = { ...guestLink.agendaPending, ...(targetLink.agendaPending || {}) }
       await saveLink(faAccountId, targetLink)
     }
+    if (reveals) await writeJson(revealsPath(faAccountId), reveals)
+    if (history) await writeHistoryFile(faAccountId, history)
     await copyCommuteFiles(guestId, faAccountId)
     await fs.rm(accountDir(guestId), { recursive: true, force: true })
     const revision = (await readLink(faAccountId))?.revision || 0
@@ -861,6 +1012,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     await copyCommuteFiles(faAccountId, guestId)
     if (faLink) {
       await copySchoolFiles(faAccountId, guestId)
+      // A guest never holds a kept history: what the account set aside stays with the account.
+      const copied = await readHistoryFile(guestId)
+      if (copied.kept.length) await writeHistoryFile(guestId, { ...copied, kept: [] })
       const guestLink = await readLink(guestId)
       if (guestLink) {
         guestLink.fcmTokens = isValidFcmToken(fcmToken) ? [fcmToken] : []
@@ -1453,7 +1607,7 @@ export const createSchulnetzRuntime = (options = {}) => {
   const pollAccount = async (accountId, { gradesOnly = false, freshWithinMs = 0 } = {}) => withAccount(accountId, async () => {
     const pollStarted = now().getTime()
     if (options.pruneOrphans === true && !(await ownerStillExists(accountId))) {
-      await unlink(accountId)
+      await forgetAccount(accountId)
       return { skipped: true }
     }
     const material = await key()
@@ -1631,7 +1785,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     snapshot.gradeParser = GRADE_PARSER_VERSION
     snapshot.revision = (link.revision || 0) + 1
     const changes = await publishChanges(accountId, link, await agendaDiff(accountId, gradeDiffBase(previous, snapshot), snapshot, link.settings || DEFAULT_SETTINGS), snapshot.revision, gradePool(previous, snapshot), { detectedAt: now().getTime() })
-    await recordGradeHistory(accountId, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, gradesTaken)
+    await recordGradeHistory(accountId, link.baseUrl, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, gradesTaken)
     link.revision = snapshot.revision
     link.lastPollAt = snapshot.fetchedAt
     link.lastError = ''
@@ -1866,7 +2020,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     const detectedAt = now().getTime()
     const changes = await publishChanges(accountId, link, await agendaDiff(accountId, gradeDiffBase(previous, snapshot), snapshot, link.settings || DEFAULT_SETTINGS), snapshot.revision, gradePool(previous, snapshot), { detectedAt })
-    await recordGradeHistory(accountId, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, keptWebGrades === scrapedGrades && Boolean(scraped.gradesRead) && trustedGradeRead(snapshot))
+    await recordGradeHistory(accountId, link.baseUrl, gradeDiffBase(previous, snapshot)?.grades || [], snapshot.grades, keptWebGrades === scrapedGrades && Boolean(scraped.gradesRead) && trustedGradeRead(snapshot))
     link.revision = snapshot.revision
     if (!failed) link.lastPollAt = snapshot.fetchedAt
     if (failed) {
@@ -2191,7 +2345,8 @@ export const createSchulnetzRuntime = (options = {}) => {
         return true
       }
       if (route === '/status' && method === 'GET') {
-        const status = publicStatus(await readLink(accountId))
+        // keepsGradeHistory: this server can keep a FaNotes account's changed grades after a disconnect.
+        const status = { ...publicStatus(await readLink(accountId)), ...(guestAuth ? {} : { keepsGradeHistory: true }) }
         send(response, 200, web ? { ...status, webSessions: await web.countFor(accountId) } : status)
         return true
       }
@@ -2309,7 +2464,17 @@ export const createSchulnetzRuntime = (options = {}) => {
         send(response, 200, await readNow(accountId))
         return true
       }
-      if (route === '/link' && method === 'DELETE') { await unlink(accountId); send(response, 200, { linked: false }); return true }
+      if (route === '/link' && method === 'DELETE') {
+        // Only an app that says so keeps the history (?history=keep); an older one is told everything is deleted.
+        await unlink(accountId, { keepHistory: url.searchParams.get('history') === 'keep', hideGrades: url.searchParams.get('hidden') === '1' })
+        send(response, 200, { linked: false })
+        return true
+      }
+      if (route === '/grade-history' && (method === 'GET' || method === 'DELETE')) {
+        if (guestAuth) fail(403, 'Diese Anfrage braucht ein FaNotes-Konto.')
+        send(response, 200, method === 'GET' ? { tracks: await changedGrades(accountId) } : await deleteGradeHistory(accountId))
+        return true
+      }
       if (route === '/snapshot' && method === 'PUT') {
         accountRate(accountId, 'snapshot', SNAPSHOT_LIMIT)
         const body = await readBody(request, { limit: SNAPSHOT_BODY_LIMIT, inflate: true })
@@ -2463,6 +2628,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     detachGuest,
     deleteGuestAccount,
     unlink,
+    forgetAccount,
     claimPoller: acquireLock,
     queuedAccounts: () => tails.size,
     publicStatusOf: async (accountId) => publicStatus(await readLink(accountId)),

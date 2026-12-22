@@ -193,6 +193,8 @@ data class SchulnetzLinkState(
     val webSessions: Int = 0,
     /** When the server's web sign-in ends (ISO time); blank when unknown or not a web sign-in. */
     val signInExpiresAt: String = "",
+    /** The server can keep a FaNotes account's changed and deleted grades after a disconnect. */
+    val keepsGradeHistory: Boolean = false,
 )
 
 /** The answer of POST /refresh: the server read Schulnetz for this connection now (or its copy was fresh already). */
@@ -1155,8 +1157,27 @@ class SchulnetzClient(
         return parseStatus(body)
     }
 
-    fun unlink(session: SchoolAuth) {
-        val (code, body) = fanotes("DELETE", "/link", session, null)
+    /**
+     * Disconnects the school on the server. A FaNotes account keeps the changed and deleted grades, which the server
+     * does only when asked; with [hideGrades] (this phone hides new marks) the hidden ones stay hidden there.
+     */
+    fun unlink(session: SchoolAuth, hideGrades: Boolean = false) {
+        val keep = if (session.guest) "" else "?history=keep" + if (hideGrades) "&hidden=1" else ""
+        val (code, body) = fanotes("DELETE", "/link$keep", session, null)
+        if (code !in 200..299 && code != 404) throw SchulnetzHttpException(code, errorMessage(body, code))
+    }
+
+    /** The changed and deleted grades the FaNotes account holds; none on an older server. */
+    fun keptGrades(session: SchoolAuth): List<ch.fasrv.fanotes.schulnetz.GradeTrack> {
+        val (code, body) = fanotes("GET", "/grade-history", session, null, client = interactiveHttp)
+        if (code == 404) return emptyList()
+        if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
+        return ch.fasrv.fanotes.schulnetz.parseGradeTracks((parseJson(body) as? JsonValue.Obj)?.array("tracks"))
+    }
+
+    /** Deletes the account's grade history on the server, connected or not. */
+    fun deleteGradeHistory(session: SchoolAuth) {
+        val (code, body) = fanotes("DELETE", "/grade-history", session, null, client = interactiveHttp)
         if (code !in 200..299 && code != 404) throw SchulnetzHttpException(code, errorMessage(body, code))
     }
 
@@ -1565,6 +1586,7 @@ class SchulnetzClient(
             settingsUpdatedAt = obj.string("settingsUpdatedAt").orEmpty(),
             webSessions = obj.double("webSessions")?.toInt() ?: 0,
             signInExpiresAt = obj.string("signInExpiresAt").orEmpty(),
+            keepsGradeHistory = obj.bool("keepsGradeHistory") == true,
         )
     }
 

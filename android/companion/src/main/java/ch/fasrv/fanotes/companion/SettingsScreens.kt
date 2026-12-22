@@ -274,6 +274,11 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                         FineDivider()
                         SettingRow(Icons.Outlined.School, t(R.string.demo_view), t(R.string.demo_view_body)) { model.startDemo() }
                     }
+                    // Also while no school is connected: the account may still keep grades from before.
+                    if (model.notesAccount && !model.demo) {
+                        FineDivider()
+                        SettingRow(Icons.Outlined.History, t(R.string.kept_grades_title), t(R.string.kept_grades_row)) { model.navigate(Page.GradeHistory) }
+                    }
                     if (!model.demo && (model.activeLink.linked || !model.notesAccount)) FineDivider()
                     if (model.activeLink.linked && !model.demo) SettingRow(Icons.Outlined.LinkOff, t(R.string.disconnect_school), "", chevron = false) { confirm = "unlink" }
                     if (!model.notesAccount && !model.demo) {
@@ -285,6 +290,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
             }
         }
         Page.WebAccess -> WebAccessSettings(model)
+        Page.GradeHistory -> KeptGradesScreen(model)
         Page.Appearance -> AppearanceSettings(model)
         Page.Navigation -> NavigationBarSettings(model)
         Page.Planning -> ScreenList {
@@ -540,7 +546,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
         val id = confirm.removePrefix("remove:")
         ConfirmDialog(
             model.connections.byId(id)?.label ?: t(R.string.remove_connection),
-            t(R.string.remove_connection_body),
+            withKeptGradesNote(t(R.string.remove_connection_body), model.notesAccount && model.graph.keepsGradeHistory(id)),
             t(R.string.remove_connection),
             { confirm = "" },
         ) {
@@ -562,7 +568,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                 "delete-kanti" -> t(R.string.school_data_stored_for_this_device_is_removed_fr)
                 "logs-captures" -> t(R.string.these_pages_contain_grades_absences_and_names)
                 "diagnostic-reset" -> t(R.string.diagnostic_stop_body)
-                else -> t(R.string.your_last_school_snapshot_stays_available_you_ca)
+                else -> withKeptGradesNote(t(R.string.your_last_school_snapshot_stays_available_you_ca), model.notesAccount && model.graph.keepsGradeHistory())
             },
             when (confirm) {
                 "logout" -> t(R.string.sign_out)
@@ -701,6 +707,10 @@ private fun AppearanceSettings(model: CompanionModel) {
         item(key = "icon") { ChoiceRow(listOf("standard" to t(R.string.kanti), "schule" to t(R.string.school), "notiz" to t(R.string.notebook)), model.iconChoice, { model.chooseIcon(context, it) }) }
     }
 }
+
+/** The disconnect and remove dialogs say so when changed and deleted grades stay in the FaNotes account. */
+private fun withKeptGradesNote(body: String, keeps: Boolean): String =
+    if (keeps) "$body\n\n${t(R.string.grades_stay_in_account)}" else body
 
 /** Accent swatches from the shared core palette. The chosen swatch gets a ring, no check mark. */
 @Composable
