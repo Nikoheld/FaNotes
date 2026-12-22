@@ -41,7 +41,9 @@ internal class NoteTextBoxHandle(context: Context, val moves: Boolean) : View(co
         val x = width / 2f
         val y = height / 2f
         if (icon == null) {
-            canvas.drawRoundRect(x - 3 * dp, y - 14 * dp, x + 3 * dp, y + 14 * dp, 3 * dp, 3 * dp, fill)
+            // On the edge of the box, which lies [INSIDE_DP] from the left of the target.
+            val line = INSIDE_DP * dp
+            canvas.drawRoundRect(line - 3 * dp, y - 14 * dp, line + 3 * dp, y + 14 * dp, 3 * dp, 3 * dp, fill)
             return
         }
         edge.strokeWidth = dp
@@ -64,5 +66,7 @@ internal class NoteTextBoxHandle(context: Context, val moves: Boolean) : View(co
         const val TOUCH_DP = 44
         /** How far the target reaches into the box; the rest lies beside it, so the words stay free. */
         const val INSIDE_DP = 8
+        /** Empty margin around the drawn circle of the move handle. */
+        const val CIRCLE_MARGIN_DP = 8
     }
 }

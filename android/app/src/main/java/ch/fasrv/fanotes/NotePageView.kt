@@ -3739,7 +3739,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         noteBar.layout(x, y, x + barWidth, y + barHeight)
     }
 
-    /** The handles beside the open box, level with its first lines; they stay on screen while the box is. */
+    /**
+     * The handles beside the open box, level with its first lines; they stay on screen while the box is. A box at the left
+     * edge leaves no room beside it: its move handle then goes below it (above, when the style bar is there).
+     */
     private fun placeNoteBoxHandles(left: Int, top: Int, right: Int, bottom: Int) {
         val size = dp(NoteTextBoxHandle.TOUCH_DP)
         val inside = dp(NoteTextBoxHandle.INSIDE_DP)
@@ -3750,9 +3753,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
         for (handle in listOf(noteMove, noteWiden)) {
             handle.applyColors(penKit.colors)
             val beside = if (handle.moves) left + inside - size else right - inside
-            val x = if (turned) beside else beside.coerceIn(0, (width - size).coerceAtLeast(0))
+            val noRoom = handle.moves && !turned && beside < -dp(NoteTextBoxHandle.CIRCLE_MARGIN_DP)
+            val x = if (turned || (handle.moves && !noRoom)) beside else beside.coerceIn(0, (width - size).coerceAtLeast(0))
+            val at = if (!noRoom) y else if (noteBar.top < top) bottom else top - size
             handle.measure(MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY))
-            pinToSheet(handle, x, y, x + size, y + size)
+            pinToSheet(handle, x, at, x + size, at + size)
         }
     }
 

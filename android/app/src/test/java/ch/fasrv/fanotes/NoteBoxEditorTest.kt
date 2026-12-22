@@ -273,6 +273,22 @@ class NoteBoxEditorTest {
     }
 
     @Test
+    fun theMoveHandleOfABoxAtTheLeftEdgeDoesNotCoverItsWords() {
+        val page = Page("a" to "am Rand")
+        val got = Moves(page)
+        page.fields = page.fields.map { it.copy(x = 0.0) }
+        page.view.ink.noteTextFields = page.fields
+        page.open("a")
+        val handle = page.handle(moves = true)
+        val host = page.host
+        assertTrue("box at ${host.left}", host.left < 30)
+        assertTrue("on screen: ${handle.left}", handle.left >= 0)
+        assertTrue("beside its lines: ${handle.top}..${handle.bottom}, box ${host.top}..${host.bottom}", handle.top >= host.bottom || handle.bottom <= host.top)
+        page.drag(moves = true, 50f to 0f)
+        assertEquals(1, got.moved.size)
+    }
+
+    @Test
     fun aTapOnAHandleOrATakenAwayDragChangesNothing() {
         val page = Page("a" to "eins")
         val got = Moves(page)
