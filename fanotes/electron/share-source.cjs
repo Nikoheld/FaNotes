@@ -9,8 +9,10 @@
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { showsEntries } = require('./entry-presence.cjs')
 const layout = require('./fanote-layout.cjs')
 const store = require('./fanote-store.cjs')
+const folderLocations = require('./folder-locations.cjs')
 const { hashText } = require('./diagnostics.cjs')
 
 const ALIASES_FILE = 'fanote-aliases.json'
@@ -37,6 +39,55 @@ const readInternal = async (root, name) => {
   }
 }
 
+// ── Folders that lie elsewhere ───────────────────────────────────────────────────────────────────────────────────────
+/** Out of reach, which is not "gone". `gone`: the place answers, but as the empty folder a drive leaves behind. */
+const outOfReach = (gone) => Object.assign(new Error('Der verknüpfte Ordner ist gerade nicht erreichbar.'), { code: 'EUNAVAILABLE', ...(gone ? { gone: true } : {}) })
+/** Not there. `unsure`: it can be on a drive that is away, because the place is not the folder it was, or is empty. */
+const notThere = (unsure) => Object.assign(new Error('ENOENT: no such file in the linked folder'), { code: 'ENOENT', ...(unsure ? { unsure: true } : {}) })
+
+/**
+ * `locate` for a vault with linked folders: `links` is `{ folder: [places] }`, null when the list of them could not be read. As in the
+ * tree, the places of one folder lie over each other, and the first that has a name decides what it is. The normal lookup
+ * (resolveLocated) takes the linked folder itself for a file, says ENOENT for a folder in it when a file is asked for, and goes on
+ * to the next place when one does not answer: then another note of the same name would stand for the shared one.
+ * `samePlace(place)`: whether it is the folder the app listed before; undefined when it never did.
+ * Answers `targets`, of a directory all that lie over each other.
+ */
+const locateLinked = ({ links, root, locate, samePlace }) => async (logical, expected) => {
+  if (!links) throw outOfReach()
+  const folder = folderLocations.longestPrefix(links, logical)
+  if (!folder) return locate(logical, expected)
+  const { roots: targets } = folderLocations.contentRoots(links, root, logical)
+  const found = []
+  let unsure = false
+  for (const [index, place] of links[folder].entries()) {
+    const target = targets[index]
+    const [home, info, error] = await Promise.all([
+      fsp.lstat(place).catch(() => null),
+      fsp.lstat(target).catch(() => null),
+      folderLocations.resolveLocated({ vault: root, logical, map: { [folder]: [place] }, asContent: true }).then(() => null, (reason) => reason),
+    ])
+    if (!home?.isDirectory()) throw outOfReach()
+    const empty = async () => !showsEntries(await fsp.readdir(place).catch(() => []))
+    if (error?.code === 'ENOENT') {
+      const [same, bare] = [await samePlace?.(place), await empty()]
+      if (same === false && bare) throw outOfReach(true)
+      unsure ||= same === false || (same === undefined && bare)
+      continue
+    }
+    if (error) throw error
+    if (!(expected === 'file' ? info?.isFile() : info?.isDirectory())) {
+      if (found.length) continue
+      throw new Error('Die gewählte Datei ist keine reguläre Datei.')
+    }
+    if (expected === 'file') return { target }
+    if (logical === folder && await samePlace?.(place) === false && await empty()) throw outOfReach(true)
+    found.push(target)
+  }
+  if (found.length) return { target: found[0], targets: found }
+  throw notThere(unsure)
+}
+
 // ── What is in a shared folder ───────────────────────────────────────────────────────────────────────────────────────
 // A share remembers which notes were in its folder, because a path is not a folder: the sync empties and refills the same one, and
 // the file system gives its number to the next. One entry per note, `<place>` for a loose file and `<place>.<note>` for an archive:
@@ -52,21 +103,27 @@ const PICTURE_FILE = /\.(?:png|jpe?g|webp|gif)$/iu
 const placeOf = (relative) => hashText(relative.normalize('NFC'))
 const nameOf = (relative) => relative.normalize('NFC').toLowerCase()
 
-/** What is below a folder, place -> path in it: `places` of notes, `others` of pictures and folders. `names`: of every file. `whole`: every folder in it could be listed. */
-const listFolder = async (target, logical, locate) => {
+/** What is below a folder, place -> path in it: `places` of notes, `others` of pictures and folders. `names`: of every file. `closed`: the places of folders in it that could not be listed. */
+const listFolder = async (targets, logical, locate) => {
   const places = new Map()
   const others = new Map()
   const all = new Set()
-  let whole = true
-  const walk = async (directory, prefix) => {
-    const entries = (await fsp.readdir(directory, { withFileTypes: true })).filter((entry) => !entry.name.startsWith('.'))
+  const closed = []
+  const walk = async (directories, prefix) => {
+    // Of a name that is in several places of a linked folder the first counts.
+    const byName = new Map()
+    for (const directory of directories) for (const entry of await fsp.readdir(directory, { withFileTypes: true })) if (!entry.name.startsWith('.') && !byName.has(entry.name)) byName.set(entry.name, entry)
+    const entries = [...byName.values()]
     const names = new Set(entries.map((entry) => entry.name.toLowerCase()))
     for (const entry of entries) {
       const relative = `${prefix}${entry.name}`
       if (entry.isDirectory() && !/\.story$/iu.test(entry.name)) {
         others.set(placeOf(relative), relative)
         // Asked by its vault path: it can be linked to another place.
-        try { await walk((await locate(`${logical}/${relative}`, 'directory')).target, `${relative}/`) } catch { whole = false; places.set(placeOf(relative), relative) }
+        try {
+          const { target, targets: all = [target] } = await locate(`${logical}/${relative}`, 'directory')
+          await walk(all, `${relative}/`)
+        } catch { closed.push(placeOf(relative)); places.set(placeOf(relative), relative) }
         continue
       }
       all.add(nameOf(relative))
@@ -77,8 +134,8 @@ const listFolder = async (target, logical, locate) => {
       } else if (entry.isFile() && PICTURE_FILE.test(entry.name)) others.set(placeOf(relative), relative)
     }
   }
-  await walk(target, '')
-  return { places, others, all, whole }
+  await walk(targets, '')
+  return { places, others, all, closed }
 }
 
 /** How many files of a shared folder are read at once: a network drive answers each only after a while, and a few at a time do not flood it. */
@@ -106,12 +163,15 @@ const repeated = (values) => {
  * `back`: archives the app wrote back after their file was gone, and conflict copies, that the share does not remember as such (the paths
  * the app reads them under). They have the `created` of a shared note and often its text, in whatever folder is there now: no proof.
  * `stale`: then, the app still has another note open for one of the archives.
+ * `away`: a folder in it cannot be looked into now (its drive is away) and could when the share remembered the folder: its notes are
+ * not gone, but what the app would read now has them no more.
  *
  * Notes converted, copied or unpacked in one go share their `created`. One that is known to be on another note too says nothing about an
  * archive at another place than it was remembered at, or than this device's conversion put it.
  */
-const lookIntoFolder = async ({ target, logical, known, locate, journal, openIdentity, roots }) => {
-  const { places, others, all, whole } = await listFolder(target, logical, locate)
+const lookIntoFolder = async ({ targets, logical, known, locate, journal, openIdentity, roots }) => {
+  const { places, others, all, closed } = await listFolder(targets, logical, locate)
+  const whole = !closed.length
   const remembered = new Map(known.map((entry) => entry.split('.')))
   const archives = new Map()
   const readArchive = async (relative) => {
@@ -180,7 +240,7 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
       const mine = new Set(remembered.values())
       const createds = new Set([...archives.values()].flatMap(({ created, note, made }) => (mine.has(note) || mine.has(made) ? [created] : [])))
       const elsewhere = []
-      for (const { file, created } of store.knownWithCreated(createds, target, roots)) if ((await store.peekFanote(file)).created === created) elsewhere.push(hashText(created))
+      for (const { file, created } of store.knownWithCreated(createds, targets, roots)) if ((await store.peekFanote(file)).created === created) elsewhere.push(hashText(created))
       const shared = new Set([...repeated(here), ...elsewhere, ...[...madeAt].flatMap(([created, paths]) => (paths.size > 1 ? [hashText(created)] : []))])
       const common = new Set([...repeated([...remembered.values()]), ...shared, ...[...archives.values()].flatMap(({ made, note }) => (shared.has(made) ? [note] : []))])
       const sure = new Set([...archives].flatMap(([relative, { note }]) => (note && !common.has(note) && !CONFLICT_COPY.test(relative) ? [note] : [])))
@@ -215,12 +275,12 @@ const lookIntoFolder = async ({ target, logical, known, locate, journal, openIde
   }
   const notes = new Set(remembered.values())
   const back = known.length ? [...archives].flatMap(([relative, { note, back: mark, summary }]) => ((mark && !notes.has(note)) || (CONFLICT_COPY.test(relative) && !remembered.has(placeOf(relative))) ? [`${logical}/${layout.logicalPathFor(relative, summary.kind, summary.legacyExtension)}`] : [])) : []
-  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}), ...(back.length ? { back } : {}), ...(stale ? { stale } : {}) }
+  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}), ...(back.length ? { back } : {}), ...(stale ? { stale } : {}), ...(closed.some((place) => !remembered.has(place)) ? { away: true } : {}) }
 }
 
 // ── Right before the app itself renames or deletes something in a shared folder ───────────────────────────────────────
-// Only the files that change are looked at, and of one that was read already only whether it is still the very same: of thirty notes
-// that are deleted in one go each costs one call of the file system, however large the folder is.
+// Only the files that change are looked at, and of one that was read already only whether it is still the very same, at the place the app
+// would find it at now: of thirty notes that are deleted in one go each costs a few calls of the file system, however large the folder is.
 const lastLooks = new Map()
 const LAST_LOOKS = 500
 const versionOf = async (target) => {
@@ -236,10 +296,10 @@ const lookAtFiles = async ({ logical, files, locate, root, folders }) => {
   await inParallel(new Set(files.filter((file) => typeof file === 'string' && file.startsWith(`${logical}/`)).slice(0, HELD_NOTES)), async (file) => {
     const key = [root, ...folders, file].join('\n')
     const last = lastLooks.get(key)
-    if (last && await versionOf(last.target).catch(() => '') === last.version) { there.push(...last.entries); return }
-    lastLooks.delete(key)
     try {
-      const { target } = await locate(file, /\.story$/iu.test(file) ? 'directory' : 'file')
+      const [{ target }, now] = await Promise.all([locate(file, /\.story$/iu.test(file) ? 'directory' : 'file'), last ? versionOf(last.target).catch(() => '') : ''])
+      if (last && last.target === target && last.version === now) { there.push(...last.entries); return }
+      lastLooks.delete(key)
       const version = await versionOf(target)
       const place = placeOf(file.slice(logical.length + 1))
       const entries = [place]
@@ -301,8 +361,8 @@ const savingSeenFile = async (root, logical, write) => {
  *   'archive'          `archive`, `created` (the manifest's: it stays with a note for life and tells two notes of one name
  *                      apart), `readPath` (the path the app reads this note under), `proven` (this device's conversion
  *                      says that a file of the old path became this very archive; an alias never does);
- *   'none'             `reason`: 'missing' or 'unreadable'.
- * `folders`: folders of this vault that lie elsewhere on the computer (`folderLocations`).
+ *   'none'             `reason`: 'missing' or 'unreadable' (`gone`: nothing is there, but perhaps only because a drive is away).
+ * `links`: the folders of this vault that lie elsewhere on the computer (folder-locations.cjs), `samePlace`: see locateLinked.
  * `stale`: the archive was just replaced and the app still has the previous note open: a read now would give that one's text.
  * `held`, `kept`, `own`: what is in the folder, and how much of what was (lookIntoFolder).
  * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
@@ -312,8 +372,13 @@ const savingSeenFile = async (root, logical, write) => {
  * archive, a loose file has the share's path beside the remembered archive, or an archive's handwriting would be read for a
  * loose note: a read would mix two notes, or take the wrong one.
  */
-const lookUpShareSource = async ({ logical, archive: remembered, held = '', files, root, folders = [], vaultId, locate, openIdentity }) => {
+const lookUpShareSource = async ({ logical, archive: remembered, held = '', files, root, links = {}, samePlace, vaultId, locate: locateInVault, openIdentity }) => {
+  const place = locateLinked({ links, root, locate: locateInVault, samePlace })
+  let unsure = false
+  const locate = (relativePath, expected) => place(relativePath, expected).catch((error) => { unsure ||= Boolean(error?.unsure); throw error })
+  const folders = Object.values(links ?? {}).flat()
   const answer = (value) => ({ vaultId, ...value })
+  const none = (reason, gone) => answer({ source: 'none', ...(reason === 'missing' && unsure ? { reason: 'unreadable', gone: true } : { reason, ...(gone ? { gone } : {}) }) })
   if (files) return answer({ source: 'folder', readPath: logical, there: await lookAtFiles({ logical, files, locate, root, folders }) })
   const present = async (relativePath) => {
     try {
@@ -356,15 +421,15 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
 
   try {
     if (remembered) {
-      if (!layout.isFanotePath(remembered)) return answer({ source: 'none', reason: 'missing' })
+      if (!layout.isFanotePath(remembered)) return none('missing')
       const found = await openArchive(remembered)
       if (!found) {
         // "Convert back" made it the old file again: the journal says so, the name alone would not.
         const { items = [] } = await readInternal(root, JOURNAL_FILE) ?? {}
         const reverted = Array.isArray(items) && items.some((item) => item?.mainPath === logical && item.target === remembered && item.state === 'reverted')
-        return reverted && await present(logical) ? answer({ source: 'file', readPath: logical, proven: true, ...await pastOf() }) : answer({ source: 'none', reason: 'missing' })
+        return reverted && await present(logical) ? answer({ source: 'file', readPath: logical, proven: true, ...await pastOf() }) : none('missing')
       }
-      if (found.unreadable) return answer({ source: 'none', reason: 'unreadable' })
+      if (found.unreadable) return none('unreadable')
       // An old file has the share's path again beside the remembered archive: which of the two is meant is not certain.
       const old = remembered !== logical && await present(logical)
       return await archived(found, { proven: true, ...(old ? { hidden: true } : {}) })
@@ -380,7 +445,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
         const folder = await locate(logical, 'directory').catch(() => null)
         if (folder) {
           const known = held.split(' ').filter(Boolean).slice(0, HELD_NOTES)
-          return answer({ source: 'folder', readPath: logical, ...await lookIntoFolder({ target: folder.target, logical, known, locate, openIdentity, roots: [root, ...folders], journal: () => readInternal(root, JOURNAL_FILE) }) })
+          return answer({ source: 'folder', readPath: logical, ...await lookIntoFolder({ targets: folder.targets ?? [folder.target], logical, known, locate, openIdentity, roots: [root, ...folders], journal: () => readInternal(root, JOURNAL_FILE) }) })
         }
         throw error
       }
@@ -391,7 +456,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
       const past = await pastOf()
       return answer({ source: 'file', readPath: logical, ...past, pasts: await seenWith(root, logical, exact.target, past.past ?? ''), ...(sameKind ? { rival: fitting.created } : {}), ...(foreignInk ? { hidden: true } : {}) })
     }
-    if (!candidate) return answer({ source: 'none', reason: 'missing' })
+    if (!candidate) return none('missing')
     const matching = (found) => Boolean(found && !found.unreadable && layout.candidateMatches(candidate, found.kind, found.legacyExtension))
     const rivalOf = (found) => (sameKind && fitting.archive !== found.archive ? { rival: fitting.created } : {})
 
@@ -414,15 +479,15 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
       // It names an archive beside the old file. One that is gone or something else is no licence to take X.fanote.
       const beside = typeof alias === 'string' && layout.isFanotePath(alias) && layout.splitPath(alias).dir === layout.splitPath(candidate.archive).dir
       const found = beside ? await openArchive(alias) : null
-      if (!found) return answer({ source: 'none', reason: 'missing' })
-      if (found.unreadable) return answer({ source: 'none', reason: 'unreadable' })
-      return matching(found) ? await archived(found, { proven: false, ...await pastOf(), ...rivalOf(found) }) : answer({ source: 'none', reason: 'missing' })
+      if (!found) return none('missing')
+      if (found.unreadable) return none('unreadable')
+      return matching(found) ? await archived(found, { proven: false, ...await pastOf(), ...rivalOf(found) }) : none('missing')
     }
-    if (fitting?.unreadable) return answer({ source: 'none', reason: 'unreadable' })
-    return sameKind ? await archived(fitting, { proven: false, ...await pastOf() }) : answer({ source: 'none', reason: 'missing' })
+    if (fitting?.unreadable) return none('unreadable')
+    return sameKind ? await archived(fitting, { proven: false, ...await pastOf() }) : none('missing')
   } catch (error) {
     // A linked folder that is not reachable, a permission, a link: not "gone", only not readable now.
-    return answer({ source: 'none', reason: error?.code === 'ENOENT' ? 'missing' : 'unreadable' })
+    return none(error?.code === 'ENOENT' ? 'missing' : 'unreadable', error?.gone)
   }
 }
 

@@ -126,6 +126,8 @@ const judgeFolder = (known: ShareSource | undefined, answer: ShareSourceAnswer, 
   const all = notesIn(known?.held).length
   const before = all - unsure
   const fresh: ShareSource = answer.held !== undefined ? looseSource(answer) : { file: true, ...(known?.held !== undefined ? { held: known.held } : {}) }
+  // The drive of a linked folder in it is away: the page would lose its notes.
+  if (answer.away) return { go: 'stop', why: 'unreadable', source: known }
   if (!all) return { go: known?.gone ? 'ask' : 'send', readPath, source: fresh }
   const left = archives + files
   if (before && left >= before) return { go: 'send', readPath, source: fresh }
@@ -152,9 +154,9 @@ export const shrunkTo = (source: ShareSource): ShareSource => (source.lost ? { .
 export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSourceAnswer, now = Date.now()): Verdict => {
   const stop = (why: SharePause, source = known): Verdict => ({ go: 'stop', why, source })
   if (answer.source === 'none') {
-    if (answer.reason === 'unreadable') return stop('unreadable')
+    if (answer.reason === 'unreadable' && !answer.gone) return stop('unreadable')
     // An archive is recognised when it is back, and a folder by its notes; a loose file has nothing to recognise it by.
-    return stop('missing', known?.archive || known?.held ? known : { ...known, gone: true })
+    return stop(answer.gone ? 'unreadable' : 'missing', known?.archive || known?.held ? known : { ...known, gone: true })
   }
   const readPath = answer.readPath ?? ''
   if (!readPath) return stop('unreadable')

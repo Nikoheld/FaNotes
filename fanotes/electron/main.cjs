@@ -85,7 +85,7 @@ const { isTransientConfigReadError, preserveUnreadableConfig } = require('./conf
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
-const { createMountMemory, folderIdentity, sameFolder, showsEntries } = require('./entry-presence.cjs')
+const { createMountMemory, folderIdentity, isStillFolder, sameFolder, showsEntries } = require('./entry-presence.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
@@ -6161,7 +6161,8 @@ function registerIpcHandlers() {
       logical, archive, held: typeof held === 'string' && held.length <= 4096 ? held : '', ...(Array.isArray(files) ? { files } : {}), root, vaultId: vaultIdOf(root),
       locate: (candidate, expected) => resolveVaultPathPhysical(candidate, { expected }),
       openIdentity: (target) => fanoteVault().openIdentity(root, target),
-      folders: Object.values(folderLocationMap(root)).flat(),
+      links: folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(root),
+      samePlace: async (place) => (linkedPlaceIdentities.has(place) ? isStillFolder(linkedPlaceIdentities.get(place), place) : undefined),
     })
     if (root !== currentVaultPath) throw new Error('Der Tresor wurde gewechselt.')
     return answer

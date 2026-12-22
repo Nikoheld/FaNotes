@@ -222,8 +222,13 @@ read its contents through the format core.
   - A shared folder is known by the notes in it, because its path stays when the sync empties and refills it and the file system gives its
     number to the next folder. `source.held` has one entry per note: 12 digits of a hash of its path in the folder, for an archive also of its
     `created`; no names, and at most 64 entries (those with the smallest hash, 1.7 KB), however big the folder is. The places of pictures are remembered only where there is no note.
-    - A note that cannot be read keeps the entry it had, or is remembered by its place alone. A linked folder that is offline is one place, and what
-      is remembered already stays as it is.
+    - A note that cannot be read keeps the entry it had, or is remembered by its place alone. A linked folder in it that is offline is one place, and what
+      is remembered already stays as it is. While one is away that was there when the folder was remembered, nothing is sent (`away`, the link
+      says `unreadable`): the page would lose its notes.
+    - Linked folders (`folder-locations.cjs`) are looked up as the tree shows them (`locateLinked`): the linked folder itself and folders in it are
+      folders like any other, several places lie over each other, and the first that has a name counts. A place that is away, or was replaced by
+      the empty folder of its mount point, decides nothing: `unreadable`, never "gone", and no other place speaks for it. A loose note that was not there then
+      has to prove itself when it is back (`gone`). When a drive comes back as another device, a note that is deleted there is `unreadable`, not `missing`, until the app is started again.
     - An archive that cannot be read (locked, empty, cut off) is a missing one: another folder can have an archive at the same place. When the
       folder would be the shared one only with such archives, nothing is sent, the memory stays and the link says `unreadable`. When enough others
       are there, the link goes on after the 50 seconds, and the page keeps the version it has of the unreadable note, if the link remembers that archive (asked for at every
@@ -236,7 +241,7 @@ read its contents through the format core.
     - Another folder can have the path since the last look. Right before the app renames or deletes something in a shared folder it asks what lies there
       (`lookIntoFolders`), and only an entry that is there exactly as remembered moves or goes (`movedInFolder`). Without an answer within 2 seconds the
       memory stays: at worst the share waits or asks. A loose file has only its path to compare. Only the files that change are asked about. Several in one
-      go read theirs at once (`ahead` in `src/lib/entryChange.ts`), share the 2 seconds, and each then only asks whether its files are still the same.
+      go read theirs at once (`ahead` in `src/lib/entryChange.ts`), share the 2 seconds, and each then only asks whether its files are still the same, at the place where the app would find them now.
       With a rename inside the folder an entry also moves when the archive there is the remembered note written back by the app (its `created` alone
       fits): it only gets the new place and still proves nothing. A deletion, or a move out of the folder, never takes such an entry along.
     - What is renamed or deleted in the app in a folder of that name does not change what a link or a share with a person remembers while it stands

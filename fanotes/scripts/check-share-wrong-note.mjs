@@ -27,6 +27,12 @@ const { createImporter } = require('../electron/fanote-import.cjs')
 const layout = require('../electron/fanote-layout.cjs')
 const store = require('../electron/fanote-store.cjs')
 const { FanoteVault, mapTreeEntries } = require('../electron/fanote-mount.cjs')
+const folderLocations = require('../electron/folder-locations.cjs')
+const presence = require('../electron/entry-presence.cjs')
+const { createSyncHost } = require('../electron/sync.cjs')
+const { isListedTreeFile } = require('../electron/tree-files.cjs')
+const { createTreeReader } = require('../electron/tree-reader.cjs')
+const { mergeTreeEntries } = require('../electron/tree-scan.cjs')
 const shareList = existsSync(path.join(appRoot, 'electron', 'share-list.cjs')) ? require('../electron/share-list.cjs') : null
 const shareSource = existsSync(path.join(appRoot, 'electron', 'share-source.cjs')) ? require('../electron/share-source.cjs') : null
 
@@ -66,8 +72,23 @@ class Vault {
     /** Paths whose bytes cannot be read right now (an offline cloud file, a locked file). */
     this.unreadable = new Set()
     this.minutes = 0
+    /** Folders that lie elsewhere on the computer, as folder-locations.json has them: `{ folder: [places] }`. */
+    this.links = {}
+    /** main.cjs linkedPlaceIdentities: the places as the tree listed them. */
+    this.places = new Map()
   }
-  abs(relative) { return path.join(this.root, ...relative.split('/')) }
+  /** "Ordner verknüpfen": `folder` lies in `count` other places from now on. Returns them. */
+  async link(folder, count = 1) {
+    const places = Array.from({ length: count }, (_, index) => path.join(scratch, `place-${vaultCount}-${folder.replaceAll('/', '-')}-${index + 1}`))
+    for (const directory of [this.abs(folder), ...places]) await fsp.mkdir(directory, { recursive: true })
+    this.links = { ...this.links, [folder]: places }
+    return places
+  }
+  /** Where a path lies: in the first place of a linked folder that has it. */
+  abs(relative) {
+    const { roots, primary } = folderLocations.contentRoots(this.links, this.root, relative === '.' ? '' : relative)
+    return roots.find((target) => existsSync(target)) ?? primary
+  }
   /** An old-format note, written some days ago (a note saved a moment ago is left alone by the converter). */
   async put(relative, text, ageDays = 5) {
     await fsp.mkdir(path.dirname(this.abs(relative)), { recursive: true })
@@ -92,6 +113,7 @@ class Vault {
   }
   async names(dir = '') { return (await fsp.readdir(this.abs(dir || '.'))).filter((name) => !name.startsWith('.')).sort() }
   async tree(dir = '') {
+    if (Object.keys(this.links).length) return this.linkedTree()
     const entries = []
     for (const item of await fsp.readdir(dir ? this.abs(dir) : this.root, { withFileTypes: true })) {
       if (item.name.startsWith('.')) continue
@@ -101,7 +123,22 @@ class Vault {
     }
     return mapTreeEntries(entries, async (entry) => this.abs(entry.relativePath))
   }
+  /** The app's own walk (tree-reader.cjs), which follows the links. */
+  linkedTree() {
+    return createTreeReader({
+      folderLocations, folderLocationMap: () => this.links, withTreeIoSlot: (work) => work(), isListedTreeFile, isInsideRoot: folderLocations.isInsideRoot, mergeTreeEntries, mapFanoteTreeEntries: mapTreeEntries, maxDepth: 80,
+      onLinkedListing: async (place, entries) => {
+        if (this.places.has(place) || !presence.showsEntries(entries.map((entry) => entry.name))) return
+        const identity = await presence.folderIdentity(place)
+        if (identity) this.places.set(place, identity)
+      },
+    }).readTreeDirectory(this.root, this.root)
+  }
+  /** main.cjs resolveVaultPathPhysical for a path in a linked folder; null elsewhere. */
+  linked(logical, options) { return folderLocations.resolveLocated({ vault: this.root, logical, map: this.links, ...options }) }
   async physical(relative) {
+    const located = await this.linked(relative, { expected: 'file' })
+    if (located) return { root: this.root, target: located.target, relativePath: relative }
     const target = this.abs(relative)
     if (!(await fsp.lstat(target)).isFile()) throw new Error('Die gewählte Datei ist keine reguläre Datei.')
     return { root: this.root, target, relativePath: relative }
@@ -146,11 +183,16 @@ class Vault {
   }
   source(logical, archive, held, files) {
     return shareSource.lookUpShareSource({
-      logical, archive, held, files, root: this.root, folders: this.folders ?? [], vaultId: this.id, openIdentity: (target) => this.mount.openIdentity?.(this.root, target),
+      logical, archive, held, files, root: this.root, vaultId: this.id, openIdentity: (target) => this.mount.openIdentity?.(this.root, target),
+      links: this.links, folders: Object.values(this.links).flat(),
+      samePlace: async (place) => (this.places.has(place) ? presence.isStillFolder(this.places.get(place), place) : undefined),
       locate: async (relative, expected) => {
-        const info = await fsp.lstat(this.abs(relative))
+        const located = await this.linked(relative, { expected })
+        if (located) return located
+        const target = path.join(this.root, ...relative.split('/'))
+        const info = await fsp.lstat(target)
         if (expected === 'file' ? !info.isFile() : !info.isDirectory()) throw new Error('Falsche Art von Pfad.')
-        return { target: this.abs(relative) }
+        return { target }
       },
     })
   }
@@ -302,7 +344,8 @@ class App {
     const ready = await change.before(file, inside)
     if (!ready) return false
     const { there } = ready
-    await fsp.rename(current.abs(file), current.abs(target))
+    // A new name in the same folder stays in the same place of a linked folder.
+    await fsp.rename(current.abs(file), path.dirname(file) === path.dirname(target) ? path.join(path.dirname(current.abs(file)), path.basename(target)) : current.abs(target))
     if (share.moveShareSources) this.shareRecent = share.serializeShareDirectory(share.moveShareSources(share.parseShareDirectory(this.shareRecent), { from, file, to, vaultId: current.id, inside, there }))
     return true
   }
@@ -2307,7 +2350,7 @@ try {
     for (const [where, year] of [['another vault', 2017], ['a linked folder', 2018], ['this vault', 2019]]) {
       const left = await folderOf('archives', ['A', 'B', 'C'], { year })
       const place = where === 'this vault' ? left.vault : new Vault()
-      if (where === 'a linked folder') left.vault.folders = [place.root]
+      if (where === 'a linked folder') left.vault.links = { Fremd: [place.root] }
       await place.create('Kopie/C.fanote', `${SHARED}Notiz C\n`, new Date(Date.UTC(year, 2, 4, 8)).toISOString())
       await place.tree('Kopie')
       for (const name of ['A', 'B']) await left.remove(name)
@@ -2600,13 +2643,14 @@ try {
 
   /** Every file call of a look takes `ms`, as on a network drive: `calls` and the most of them at once. */
   const slowDrive = async (ms, work) => {
-    const state = { calls: 0, most: 0 }
+    const state = { calls: 0, opened: 0, most: 0 }
     let running = 0
     const own = {}
-    for (const key of ['lstat', 'open', 'readdir']) {
+    for (const key of ['lstat', 'open', 'readdir', 'realpath']) {
       own[key] = fsp[key]
       fsp[key] = async (...args) => {
         state.calls += 1
+        if (key === 'open') state.opened += 1
         running += 1
         state.most = Math.max(state.most, running)
         try { await sleep(ms); return await own[key].apply(fsp, args) } finally { running -= 1 }
@@ -2626,13 +2670,13 @@ try {
     const change = test.app.begin()
     const { before } = change
     let waited = 0
-    let calls = 0
-    const slow = async (work) => { const at = performance.now(); const drive = await slowDrive(20, work); waited += performance.now() - at; calls += drive.calls; return drive.result }
+    let [calls, opened] = [0, 0]
+    const slow = async (work) => { const at = performance.now(); const drive = await slowDrive(20, work); waited += performance.now() - at; calls += drive.calls; opened += drive.opened; return drive.result }
     change.before = (...args) => slow(() => before(...args))
     change.ahead(gone.map((name) => ({ file: `Bio/${name}.fanote` })))
     for (const name of gone) await test.app.trash(`Bio/${name}.md`, change)
     ok('20 of 64 deleted in one go on a slow drive: the looks take less than 2 s for all of them', waited < 2_200, `${Math.round(waited)} ms`)
-    ok('and what has been read is not read again', calls <= gone.length * 3, calls)
+    ok('and what has been read is not read again', opened <= gone.length && calls <= gone.length * 4, `${opened} ${calls}`)
     ok('and the share knows about every one of them', test.app.record(test.id).source.held.split(' ').length === 44, test.state())
     await test.vault.edit('Bio/N63.md', `${SHARED}Ribosom\n`)
     await test.app.catchUp()
@@ -2824,9 +2868,12 @@ try {
       const info = await fsp.stat(vault.abs(relative))
       return [{ path: relative, size: info.size, mtimeMs: info.mtimeMs }]
     }))).flat()
+    // The app's own scan follows the links (sync.cjs).
+    const desktop = createSyncHost({ vaultRoot: async () => vault.root, userDataDirectory: path.join(scratch, `sync-${username}`), safeStorage: { isEncryptionAvailable: () => false }, folderLocations: () => vault.links })
     const host = {
       vaultId: async () => vault.id,
-      scan: async () => files(),
+      scan: async () => (Object.keys(vault.links).length ? (await desktop.scan()).filter((file) => !file.path.startsWith('.')) : files()),
+      unavailable: async () => (Object.keys(vault.links).length ? desktop.unavailable() : []),
       read: async (relative) => new Uint8Array(await fsp.readFile(vault.abs(relative))),
       write: async (relative, bytes, mtimeMs) => {
         await fsp.mkdir(path.dirname(vault.abs(relative)), { recursive: true })
@@ -3452,6 +3499,265 @@ try {
       },
     }
   }
+
+  // ── Folders that lie elsewhere on the computer (folder-locations.cjs, as the app looks them up) ─────────────────────
+  const day = (index) => new Date(Date.UTC(2026, 2, index + 1, 8)).toISOString()
+  /** What is shared, the folder that is linked, and the notes: the first is edited, `beside` keeps the place from being empty. */
+  const LINKED = [
+    { what: 'the linked folder', folder: 'Link', link: 'Link', notes: ['Link/A', 'Link/B', 'Link/Tief/C'] },
+    { what: 'a folder in a linked one', folder: 'Link/Bio', link: 'Link', notes: ['Link/Bio/A', 'Link/Bio/B'], beside: 'Link/Neben' },
+    { what: 'a folder with a linked one in it', folder: 'Bio', link: 'Bio/Link', notes: ['Bio/A', 'Bio/Link/B', 'Bio/Link/C'] },
+  ]
+  /** Everything below a folder, as its reader has it. */
+  const allText = async (directory) => (await Promise.all((await fsp.readdir(directory, { withFileTypes: true }).catch(() => [])).map(async (entry) => {
+    const target = path.join(directory, entry.name)
+    if (entry.isDirectory()) return allText(target)
+    return entry.name.endsWith('.fanote') ? new TextDecoder().decode(await (await store.readFanoteFile(target)).archive.read('note.md')) : fsp.readFile(target, 'utf8')
+  }))).join('\n---\n')
+  /** One shared folder, for a link or for a person, with the same words for both. */
+  const linkedShare = async (to, shape, { kind = 'archives', links = true, places = 1 } = {}) => {
+    const people_ = to === 'a person' ? await pair() : null
+    const vault = people_ ? people_.anna.vault : new Vault()
+    const app = people_ ? null : new App(vault)
+    if (links) await vault.link(shape.link, places)
+    const file = (note) => `${note}.${kind === 'archives' ? 'fanote' : 'md'}`
+    const write = async (note, text, created) => {
+      if (kind === 'files') { await vault.put(file(note), text, Math.random() * 5); return }
+      await vault.create(file(note), text, created)
+      await vault.mount.archiveChanged(vault.root, vault.abs(file(note)))
+    }
+    for (const [index, note] of [...shape.notes, ...(shape.beside ? [shape.beside] : [])].entries()) await write(note, `${SHARED}Notiz ${note}\n`, day(index))
+    const test = { vault, write, file }
+    test.share = async () => { test.id = people_ ? await people_.give(shape.folder) : await app.shareLive(shape.folder); return test.id }
+    test.look = async (...waits) => {
+      for (const minutes of [0, ...waits]) {
+        if (minutes) later(minutes)
+        if (people_) await people_.sync(test.id); else { await app.catchUp(); await app.save() }
+      }
+    }
+    test.shown = async () => (people_ ? allText(people_.ben.vault.abs(people_.ben.shares.getState().shares.find((item) => item.id === test.id)?.localRoot ?? 'nichts')) : shown(test.id))
+    test.source = () => (people_ ? people_.anna.shares.persisted?.shares?.[test.id]?.source : app.record(test.id)?.source)
+    /** '' while it goes on. */
+    test.problem = () => (people_ ? people_.problem(test.id) : app.record(test.id)?.paused ? gate.sharePauseLabel(app.record(test.id).paused) : '')
+    /** As a version before this change left the share. */
+    test.forget = () => {
+      if (!people_) { app.forget(test.id); return }
+      for (const item of Object.values(people_.anna.shares.persisted?.shares ?? {})) delete item.source
+      people_.anna.shares.picked?.clear()
+    }
+    test.edit = async (word) => { await write(shape.notes[0], `${SHARED}Notiz ${shape.notes[0]}\n${word}\n`, day(0)); await test.look() }
+    test.state = async () => `${test.problem()} ${JSON.stringify(test.source())} ${(await test.shown()).slice(0, 300)}`
+    test.end = () => { Date.now = realNow; people_?.end() }
+    return test
+  }
+  /** The drive is there again; `other`: over an empty mount point, and as another device than before. */
+  const comesBack = async (place, other) => {
+    if (!other) { await fsp.rename(`${place}-weg`, place); return }
+    await fsp.rmdir(place)
+    await fsp.cp(`${place}-weg`, place, { recursive: true, preserveTimestamps: true })
+    await fsp.rm(`${place}-weg`, { recursive: true })
+  }
+  const isMissing = (problem) => problem.includes('nicht mehr gefunden')
+  const isUnreadable = (problem) => problem.includes('nicht vollständig lesbar')
+  const isOther = (problem) => problem.includes('andere Notiz')
+
+  for (const to of ['a link', 'a person']) for (const kind of ['archives', 'files']) {
+    await scene(`linked folder, ${to}, ${kind}`, async () => {
+      for (const shape of LINKED) {
+        const name = `${to}, ${shape.what}, ${kind}`
+        for (const when of ['made now', 'made before the update']) {
+          sceneCount += 1
+          const test = await linkedShare(to, shape, { kind })
+          await test.share()
+          if (when !== 'made now') test.forget()
+          await test.look()
+          await test.edit('Ribosom')
+          const all = await test.shown()
+          ok(`${name}, ${when}: goes on, with every note, and remembers them`, all.includes('Ribosom') && shape.notes.every((note) => all.includes(`Notiz ${note}`)) && test.source()?.held?.split(' ').length === shape.notes.length && !test.problem(), await test.state())
+          // Another folder lies there now, with other notes of the same names or not.
+          const [place] = test.vault.links[shape.link]
+          const names = when === 'made now' ? ['Q', 'Tagebuch'] : ['A', 'Q']
+          const gone = shape.folder === 'Link/Bio' ? path.join(place, 'Bio') : place
+          await fsp.rename(gone, `${place}-alt`)
+          await fsp.mkdir(gone, { recursive: true })
+          if (shape.folder === 'Bio') for (const note of shape.notes.filter((item) => !item.startsWith('Bio/Link/'))) await fsp.rm(test.vault.abs(test.file(note)))
+          for (const [index, note] of names.entries()) await test.write(`${shape.folder === 'Bio' ? 'Bio/Link' : shape.folder}/${note}`, SECRET, day(20 + index))
+          const seen = []
+          for (const wait of [0, 3, 100]) { if (wait) later(wait); await test.look(); seen.push(isSafe(await test.shown())) }
+          ok(`${name}, ${when}, another folder lies there: nothing of it is sent, the share says so`, seen.every(Boolean) && (await test.shown()).includes('Ribosom') && isOther(test.problem()), `${seen} ${await test.state()}`)
+          test.end()
+        }
+      }
+    })
+    await scene(`linked folder away, ${to}, ${kind}`, async () => {
+      for (const shape of LINKED) {
+        const name = `${to}, ${shape.what}, ${kind}`
+        sceneCount += 1
+        const test = await linkedShare(to, shape, { kind })
+        await test.share()
+        await test.look()
+        const [place] = test.vault.links[shape.link]
+        const { held } = test.source() ?? {}
+        for (const leaves of ['nothing', 'its empty mount point']) {
+          await fsp.rename(place, `${place}-weg`)
+          if (leaves !== 'nothing') await fsp.mkdir(place)
+          if (shape.folder === 'Bio') await test.write('Bio/A', `${SHARED}Notiz Bio/A\nwährenddessen ${leaves}\n`, day(0))
+          await test.look(3, 100)
+          const all = await test.shown()
+          ok(`${name}, the drive is away and leaves ${leaves}: waits, and nothing is taken away`, isUnreadable(test.problem()) && test.source()?.held === held && Boolean(held) && shape.notes.every((note) => all.includes(`Notiz ${note}`)), await test.state())
+          await comesBack(place, leaves !== 'nothing')
+          await test.look()
+          await test.edit(`wieder da ${leaves}`)
+          ok(`${name}, the drive is back: goes on`, (await test.shown()).includes(`wieder da ${leaves}`) && !test.problem(), await test.state())
+        }
+        test.end()
+      }
+    })
+  }
+
+  await scene('linked folder, one note', async () => {
+    const shape = { folder: 'Link/X.md', link: 'Link', notes: ['Link/X'], beside: 'Link/Neben' }
+    for (const to of ['a link', 'a person']) {
+      const test = await linkedShare(to, shape, { kind: 'files' })
+      await test.share()
+      await test.edit('Ribosom')
+      const [place] = test.vault.links.Link
+      for (const leaves of ['nothing', 'its empty mount point']) {
+        await fsp.rename(place, `${place}-weg`)
+        if (leaves !== 'nothing') await fsp.mkdir(place)
+        await test.look()
+        ok(`${to}, a note in a linked folder, the drive is away and leaves ${leaves}: waits, not "gone", and nothing is written there`, isUnreadable(test.problem()) && (await fsp.readdir(place).catch(() => [])).length === 0, `${await test.state()} ${await fsp.readdir(place).catch(() => [])}`)
+        await comesBack(place, leaves !== 'nothing')
+        await test.look()
+        await test.edit(`wieder da ${leaves}`)
+        ok(`${to}, a note in a linked folder, the drive is back: goes on`, (await test.shown()).includes(`wieder da ${leaves}`) && !test.problem(), await test.state())
+      }
+      // Really gone, then another one of its name. (A person's text is written back, so only a link is told.)
+      if (to === 'a link') {
+        // (The app was started again since the drive came back as another device: before that it waits.)
+        test.vault.places.clear()
+        await test.look()
+        await fsp.rm(test.vault.abs('Link/X.md'))
+        await test.look()
+        ok(`${to}, a note in a linked folder, really gone: the share says so`, isMissing(test.problem()), await test.state())
+        await test.write('Link/X', SECRET)
+        await test.look()
+        ok(`${to}, a note in a linked folder, really gone, then another of its name: nothing of it is sent`, isSafe(await test.shown()) && isOther(test.problem()), await test.state())
+      }
+      test.end()
+    }
+    // The empty folder a drive leaves behind gets a note of the shared name before the drive is back.
+    const test = await linkedShare('a link', shape, { kind: 'files' })
+    await test.share()
+    const [place] = test.vault.links.Link
+    await fsp.rename(place, `${place}-weg`)
+    await fsp.mkdir(place)
+    await test.look()
+    await test.write('Link/X', SECRET)
+    await test.look()
+    ok('the empty folder a drive left behind gets another note of that name: nothing of it is sent', isSafe(await test.shown()) && isOther(test.problem()), await test.state())
+    // The list of linked folders cannot be read.
+    const { links } = test.vault
+    const answer = (value) => shareSource.lookUpShareSource({ logical: 'Link/Y.md', root: test.vault.root, links: value, folders: [], vaultId: 'v', locate: async (relative) => { await fsp.lstat(path.join(test.vault.root, relative)); return {} } })
+    ok('the list of linked folders cannot be read: nothing is known', (await answer(null)).reason === 'unreadable', JSON.stringify(await answer(null)))
+    ok('it can: a note that is not there is gone', (await answer(links)).reason === 'missing', JSON.stringify(await answer(links)))
+    test.end()
+    // The desktop hands them over, and what it knows of the places.
+    const handler = (await fsp.readFile(path.join(appRoot, 'electron/main.cjs'), 'utf8')).split('handle(IPC.shareSource,')[1].slice(0, 1_200)
+    ok('the desktop: its linked folders are looked up by the gate, and none are known while their list cannot be read', handler.includes('links: folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(root),') && handler.includes('isStillFolder(linkedPlaceIdentities.get(place), place)'))
+  })
+
+  await scene('linked folder, a note and a folder of one name', async () => {
+    const vault = new Vault()
+    await vault.link('Link')
+    await vault.create('Link/Bio/A.fanote', SHARED, day(1))
+    await vault.create('Link/Bio.fanote', SECRET, day(2))
+    const app = new App(vault)
+    const id = await app.shareLive('Link/Bio')
+    await app.save()
+    ok('a folder beside a note of its name: the folder is shared', (await shown(id)).includes('Zellkern') && isSafe(await shown(id)) && app.record(id).source?.held?.split(' ').length === 1 && !app.record(id).paused, JSON.stringify(app.record(id)))
+    await fsp.rename(vault.abs('Link/Bio'), vault.abs('Link/Weg'))
+    for (const minutes of [0, 3, 100]) { later(minutes); await app.catchUp(); await app.save() }
+    ok('and the folder is gone: the note does not take its place, the share says so', isSafe(await shown(id)) && (await shown(id)).includes('Zellkern') && app.record(id).paused === 'missing', JSON.stringify(app.record(id)))
+    Date.now = realNow
+    const other = new App(vault)
+    const note = await other.shareLive('Link/Bio.md')
+    await vault.create('Link/Bio/Q.fanote', '# Q\n\nfremd\n', day(3))
+    await other.save()
+    ok('a note beside a folder of its name: the note is shared', (await shown(note)).includes('zweite Zeile') && !(await shown(note)).includes('fremd') && other.record(note).source?.archive === 'Link/Bio.fanote' && !other.record(note).paused, JSON.stringify(other.record(note)))
+  })
+
+  await scene('linked folder in several places', async () => {
+    // Both places lie over each other; the first that has a name counts, as in the tree.
+    const vault = new Vault()
+    const [first, second] = await vault.link('Link', 2)
+    const into = async (place, relative, text, created) => { const { links } = vault; vault.links = { Link: [place] }; await vault.create(`Link/${relative}`, text, created); vault.links = links; await vault.mount.archiveChanged(vault.root, path.join(place, relative)) }
+    await into(first, 'Bio/A.fanote', `${SHARED}erste\n`, day(1))
+    await into(second, 'Bio/B.fanote', `${SHARED}zweite\n`, day(2))
+    await into(second, 'Bio/A.fanote', `${SHARED}verdeckt\n`, day(3))
+    const app = new App(vault)
+    const [whole, inner] = [await app.shareLive('Link'), await app.shareLive('Link/Bio')]
+    const round = async (...waits) => { for (const minutes of [0, ...waits]) { later(minutes); await app.catchUp(); await app.save() } }
+    await round()
+    for (const id of [whole, inner]) ok(`two places, ${app.record(id).rootPath}: the notes of both are shared and remembered`, (await shown(id)).includes('erste') && (await shown(id)).includes('zweite') && !(await shown(id)).includes('verdeckt') && app.record(id).source?.held?.split(' ').length === 2 && !app.record(id).paused, `${JSON.stringify(app.record(id))} ${await shown(id)}`)
+    for (const [which, place] of [['first', first], ['second', second]]) {
+      await fsp.rename(place, `${place}-weg`)
+      await round(3, 100)
+      for (const id of [whole, inner]) ok(`the ${which} of two places is away, ${app.record(id).rootPath}: waits`, app.record(id).paused === 'unreadable' && (await shown(id)).includes('erste') && (await shown(id)).includes('zweite') && !(await shown(id)).includes('verdeckt'), `${JSON.stringify(app.record(id))} ${await shown(id)}`)
+      await fsp.rename(`${place}-weg`, place)
+      await round()
+      for (const id of [whole, inner]) ok(`and back, ${app.record(id).rootPath}: goes on`, !app.record(id).paused, JSON.stringify(app.record(id)))
+    }
+    Date.now = realNow
+
+    // A look is kept for the next one, but the file has to be the one the app would find now.
+    for (const way of ['deleted', 'renamed']) for (const when of ['before', 'between two of them']) {
+      const next = new Vault()
+      const [one, two] = await next.link('Link', 2)
+      const put = async (place, name, text, created) => { const { links } = next; next.links = { Link: [place] }; await next.create(`Link/Bio/${name}.fanote`, text, created); next.links = links }
+      for (const [index, name] of ['A', 'B'].entries()) await put(two, name, `${SHARED}${name}\n`, day(index))
+      const window_ = new App(next)
+      const id = await window_.shareLive('Link/Bio')
+      await window_.look()
+      const { held } = window_.record(id).source
+      const change = window_.begin()
+      const files = ['Link/Bio/A.fanote', 'Link/Bio/B.fanote']
+      if (when === 'before') await next.source('Link/Bio', undefined, undefined, files)
+      change.ahead(files.map((file) => ({ file })))
+      const over = async () => { for (const [index, name] of ['A', 'B', 'Q'].entries()) await put(one, name, SECRET, day(20 + index)) }
+      if (when === 'before') await over()
+      const seen = await next.source('Link/Bio', undefined, undefined, files)
+      if (when === 'before') ok(`${way}, the first place comes back ${when}: a kept look does not speak for the file that lies there now`, !seen.there.split(' ').some((entry) => held.split(' ').includes(entry)), `${seen.there} | ${held}`)
+      for (const name of ['A', 'B']) {
+        if (name === 'B' && when !== 'before') await over()
+        await (way === 'deleted' ? window_.trash(`Link/Bio/${name}.md`, change) : window_.rename(`Link/Bio/${name}.md`, `Link/Bio/Neu ${name}.md`, change))
+      }
+      // What lay below is gone too: nothing of the shared folder is left.
+      await fsp.rm(path.join(two, 'Bio'), { recursive: true })
+      const safe = []
+      for (const minutes of [0, 3, 100]) { later(minutes); await window_.catchUp(); await window_.save(); safe.push(isSafe(await shown(id))) }
+      ok(`${way}, the first place comes back ${when}: nothing private is sent, the share says so`, safe.every(Boolean) && Boolean(window_.record(id).paused), `${safe} ${JSON.stringify(window_.record(id))}`)
+      Date.now = realNow
+    }
+
+    // Thirty notes in one go on a slow drive.
+    const many = new Vault()
+    await many.link('Link')
+    const names = Array.from({ length: 31 }, (_, index) => `N${index}`)
+    for (const [index, name] of names.entries()) await many.create(`Link/Bio/${name}.fanote`, `${SHARED}${name}\n`, day(index))
+    const busy = new App(many)
+    const id = await busy.shareLive('Link/Bio')
+    await busy.look()
+    const change = busy.begin()
+    const { before } = change
+    let waited = 0
+    change.before = async (...args) => { const at = performance.now(); const drive = await slowDrive(5, () => before(...args)); waited += performance.now() - at; return drive.result }
+    change.ahead(names.slice(0, 30).map((name) => ({ file: `Link/Bio/${name}.fanote` })))
+    for (const name of names.slice(0, 30)) await busy.trash(`Link/Bio/${name}.md`, change)
+    await busy.look()
+    ok('30 of 31 deleted in one go in a linked folder: quick, and the share goes on', waited < 1_200 && !busy.record(id).paused && busy.record(id).source.held.split(' ').length === 1, `${Math.round(waited)} ms ${JSON.stringify(busy.record(id))}`)
+    if (process.env.TIMES) console.log(`# 30 of 31 in a linked folder, 5 ms a call: ${Math.round(waited)} ms`)
+  })
 
   await scene('editable link, converted', async () => {
     const vault = new Vault()

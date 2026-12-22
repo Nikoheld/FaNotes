@@ -905,7 +905,11 @@ export type ShareSourceAnswer = {
   kept?: { archives: number; files: number; unreadable?: number; unsure?: number }
   /** The app still has another note open for this archive, which was just replaced. */
   stale?: boolean
+  /** A folder in the shared one cannot be looked into now and could before: its notes are not gone. */
+  away?: boolean
   reason?: 'missing' | 'unreadable'
+  /** With 'unreadable': nothing is there, but perhaps only because a drive is away. */
+  gone?: boolean
   readPath?: string
   archive?: string
   created?: string
