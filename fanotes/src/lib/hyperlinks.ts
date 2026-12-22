@@ -223,7 +223,7 @@ export const bareUrlsIn = (text: string): HyperlinkAt[] => (
 )
 
 // The destination may hold one level of brackets, as many web addresses do.
-const MARKDOWN_LINK = /(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*(<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*(?:\s+(?:[^()\s"']|\([^()\s]*\))+)*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/gu
+export const MARKDOWN_LINK = /(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*(<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*(?:\s+(?:[^()\s"']|\([^()\s]*\))+)*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/gu
 
 /** The link of one source line that covers `offset`, in any of the four notations; null elsewhere and in inline code. */
 export const hyperlinkAt = (line: string, offset: number): HyperlinkAt | null => {
