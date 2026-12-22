@@ -16,11 +16,11 @@ const profileOf = (root) => ({
   samples: [2, 3, 3, 4, 5, 2], timeDeltas: [0, 4000, 3000, 2000, 1000, 500], startTime: 0, endTime: 10_500,
 })
 
-/** What `capturePage` gives, four pixels large: the fields of the mark the app has asked the window to draw. */
+/** What `capturePage` gives, one pixel for each field of the mark the app has asked the window to draw. */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
-const imageOf = (colours) => ({ getSize: () => ({ width: 4, height: 1 }), getScaleFactors: () => [1], toBitmap: () => Buffer.from(colours.flatMap(([red, green, blue]) => [blue, green, red, 255])), toPNG: () => PNG })
+const imageOf = (greys) => ({ getSize: () => ({ width: greys.length, height: 1 }), crop: ({ width }) => imageOf(greys.slice(0, width)), toBitmap: () => Buffer.from(greys.flatMap((grey) => [grey, grey, grey, 255])), toPNG: () => PNG })
 /** Where the window says it has drawn them. */
-const PLACES = [0.125, 0.375, 0.625, 0.875].map((x) => [x, 0.5])
+const PLACES = Array.from({ length: 8 }, (_, index) => [(index + 0.5) / 8, 0.5])
 
 /** What the main window says, as src/lib/audit/answers.ts gives it. */
 const WINDOW = {

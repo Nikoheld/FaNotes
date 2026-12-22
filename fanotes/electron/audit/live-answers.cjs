@@ -27,8 +27,8 @@ const TURNS = 4
 /** How long a window may take to draw what it says it shows, and the pause between two looks. */
 const MARK_MS = 5000
 const MARK_PAUSE_MS = 100
-/** Four fields: neither the page nor an earlier mark has these colours there by chance. */
-const newMark = () => { const bytes = randomBytes(12); return [0, 3, 6, 9].map((from) => [0, 1, 2].map((part) => 40 + (bytes[from + part] % 176))) }
+/** Eight greys from 0 to 255, compared to within 6: what stands there by chance fits at most once in (256 / 13) ** 8, 23 thousand million. */
+const newMark = () => [...randomBytes(8)]
 /** Why there is no picture now. */
 const NO_PICTURE = {
   other: 'Something is open that a picture does not show: settings, a dialog, a menu, or a page that is not a note.',
@@ -110,16 +110,19 @@ function createLiveAnswers(options) {
   const refused = (why) => new AuditError('refused', NO_PICTURE[why] ?? NO_PICTURE.other, why === 'drawing' ? 'Try again in a moment.' : 'mode tree says what is open. Only the owner can close it.')
   const silent = () => new AuditError('timeout', 'The window did not answer.', 'live_state says whether it hangs.')
   /** The first picture that shows the mark. What `capturePage` gives can be older than what the window has just said. */
-  const markedPicture = async (colours, places, signal) => {
+  const markedPicture = async (greys, places, signal) => {
     for (const until = performance.now() + (options.markMs ?? MARK_MS); ;) {
       const began = performance.now()
+      const window = options.window()
+      // Closed in the pause.
+      if (!window || window.isDestroyed() || window.webContents.isDestroyed()) throw silent()
       let limit
-      const image = await Promise.race([options.window().webContents.capturePage(), new Promise((resolve) => { limit = setTimeout(resolve, LOOK_MS, null) })]).catch(() => null)
+      const image = await Promise.race([window.webContents.capturePage(), new Promise((resolve) => { limit = setTimeout(resolve, LOOK_MS, null) })]).catch(() => null)
       clearTimeout(limit)
       if (signal.aborted) throw new AuditError('stopped')
       if (!image) throw silent()
       if (!image.getSize().width) throw new AuditError('failed', 'The picture could not be taken.')
-      if (showsMark(image, colours, places)) return image
+      if (showsMark(image, greys, places)) return image
       if (performance.now() >= until) throw refused('drawing')
       // As long as it took, so that the app is free in between.
       await new Promise((resolve) => { setTimeout(resolve, Math.min(1000, Math.max(MARK_PAUSE_MS, performance.now() - began))) })
@@ -133,14 +136,14 @@ function createLiveAnswers(options) {
    */
   const pictureOf = async (signal) => {
     for (let turn = 0; turn < TURNS; turn += 1) {
-      const colours = newMark()
-      const before = await askWindow('before-picture', { mark: colours }, LOOK_MS, signal)
+      const greys = newMark()
+      const before = await askWindow('before-picture', { mark: greys }, LOOK_MS, signal)
       if (before && typeof before.words !== 'string') throw refused(before.why)
       let image
       let after
       try {
         if (!before) throw signal.aborted ? new AuditError('stopped') : silent()
-        image = await markedPicture(colours, before.at, signal)
+        image = await markedPicture(greys, before.at, signal)
       } finally {
         // Without `signal`: the mark goes also when the access has ended, and then nobody waits for it.
         const gone = askWindow('after-picture', {}, LOOK_MS)
