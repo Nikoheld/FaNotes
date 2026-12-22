@@ -10,8 +10,8 @@ const path = require('node:path')
 const { PassThrough } = require('node:stream')
 const { test } = require('node:test')
 const { archive, space, writeJournal } = require('../../scripts/lib/audit-fixture.cjs')
-const { ERRORS, MAX_RESULT_CHARS, checkArgs, failureOf, schemaOf } = require('./core.cjs')
-const { createMcpServer, helpText, locked, runCli } = require('./fanotes-audit.cjs')
+const { ERRORS, MAX_RESULT_CHARS, checkArgs, failure, failureOf, schemaOf } = require('./core.cjs')
+const { createMcpServer, helpText, runCli } = require('./fanotes-audit.cjs')
 const { createReader } = require('./reader.cjs')
 const { createRunner } = require('./runner.cjs')
 const { TOOLS, toolOf } = require('./tools.cjs')
@@ -146,7 +146,6 @@ test('one call at a time, a full queue, a call that hangs, and an end in the mid
 
 test('the door is shut: no tool answers without a permission', { timeout: 30_000 }, async (context) => {
   const area = small(context)
-  assert.deepEqual(await locked(), { code: 'audit-off' })
   const script = path.join(__dirname, 'fanotes-audit.cjs')
   // The real program, and everything somebody could try from outside.
   const env = { ...process.env, FANOTES_AUDIT: '1', FANOTES_AUDIT_ACCESS: 'on', FANOTES_USER_DATA: area.profile, XDG_CONFIG_HOME: area.base, HOME: area.base }
@@ -161,7 +160,7 @@ test('the door is shut: no tool answers without a permission', { timeout: 30_000
   const replies = stdout.trim().split('\n').map((line) => JSON.parse(line))
   assert.deepEqual([status, stderr, replies.length], [0, '', requests.length - 1])
   assert.equal(replies.find((item) => item.id === 2).result.tools.length, TOOLS.length)
-  for (const reply of replies.filter((item) => item.id >= 10)) assert.deepEqual([reply.result.isError, JSON.parse(reply.result.content[0].text)], [true, { ok: false, error: { code: 'audit-off', message: ERRORS['audit-off'][0] } }])
+  for (const reply of replies.filter((item) => item.id >= 10)) assert.deepEqual([reply.result.isError, JSON.parse(reply.result.content[0].text)], [true, failure('audit-off')])
   // A permission is asked for before every call: taken back, the next one is refused. One that throws is a no.
   let state = { ok: true }
   const say = async (argv, access) => { const { output, text } = collect(); const exit = await runCli(argv, { access, userData: area.profile, output }); return [exit, text()] }

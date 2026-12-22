@@ -888,6 +888,15 @@ export type UnsavedRestoreResult = {
 /** `since`: the oldest day kept (YYYY-MM-DD). `failure`: why nothing can be written at the moment. */
 export type AuditJournalStatus = { on: boolean; bytes: number; files: number; since: string | null; failure: string | null }
 
+/** Whether an agent may look (electron/audit/session.cjs), in ms since 1970. */
+export type AuditAccessState = { on: false } | { on: true; from: number; until: number }
+/** One line of the list (electron/audit/access-log.cjs): `n` equal calls together, `more`: older ones without note text. */
+export type AuditAccessEntry = { t: number; s: string; k: 'start' | 'end' | 'call' | 'more'; reason?: string; tool?: string; names?: boolean; ok?: boolean; b?: number; n?: number; who?: string }
+/** `blocked`: why it cannot be switched on here. `failed`: why it was not switched on just now. `tool`: how an agent starts it, null when that is not possible. */
+export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked: 'in-vault' | 'no-vault' | 'no-watch' | 'portable' | null; failed?: string; tool: McpLaunchInfo | null; entries: AuditAccessEntry[] }
+/** How a program starts one of the tools of the app over stdin and stdout. */
+export type McpLaunchInfo = { packaged: boolean; appImage: string; execPath: string; entryPath: string; platform: string }
+
 export type FaNotesApi = {
   bootstrap: () => Promise<BootstrapData>
   reportRendererReady: () => void
@@ -902,6 +911,14 @@ export type FaNotesApi = {
   audit?: {
     record: (event: Record<string, unknown>) => void
     journal: (action: 'status' | 'on' | 'off' | 'clear' | 'folder') => Promise<AuditJournalStatus>
+    access: {
+      state: () => Promise<AuditAccessState>
+      status: () => Promise<AuditAccessStatus>
+      /** Asks the owner in a dialog of the system; the answer is how it stands afterwards. */
+      ask: (minutes: number) => Promise<AuditAccessStatus>
+      stop: () => Promise<AuditAccessState>
+      onChange: (callback: (state: AuditAccessState) => void) => () => void
+    }
   }
   completeOnboarding: (subjects: string[]) => Promise<BootstrapData>
   selectVault: () => Promise<BootstrapData | null>

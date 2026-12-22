@@ -153,6 +153,14 @@ const updateSigningMaterial = () => {
   return updateSigningMaterialPromise
 }
 
+/** A release that is not there: answered with 404, like any page that is not there. */
+const notThere = (message) => Object.assign(new Error(message), { missing: true })
+/** Only what is missing from the release folder: a missing key or store elsewhere stays a server fault. */
+const isMissingRelease = (error) => error?.missing === true || (
+  ['ENOENT', 'ENOTDIR'].includes(error?.code) && typeof error.path === 'string' &&
+  (error.path === RELEASE_DIR || error.path.startsWith(`${RELEASE_DIR}${sep}`))
+)
+
 const checksumMapFromText = (text) => new Map(String(text).split(/\r?\n/u).flatMap((line) => {
   const match = /^([a-f0-9]{64})\s+\*?(.+)$/iu.exec(line.trim())
   return match ? [[match[2], match[1].toLowerCase()]] : []
@@ -322,7 +330,7 @@ const discoverReleases = async (channel = 'stable') => {
     discoverPlatformRelease('linux', entries, checksums, channel),
     discoverPlatformRelease('windows', entries, checksums, channel),
   ])
-  if (!linux) throw new Error('Kein vollständiger FaNotes-Linux-Release gefunden.')
+  if (!linux) throw notThere('Kein vollständiger FaNotes-Linux-Release gefunden.')
   return { linux, windows }
 }
 
@@ -521,7 +529,7 @@ const signedUpdateManifest = async (release, currentVersion, language, channel =
 const deltaDownload = async (request, response, platform, currentVersion, channel = 'stable') => {
   const releases = await releaseCache.get(channel)
   const delta = await deltaForRelease(releases[platform], currentVersion, channel)
-  if (!delta) throw new Error('Für diese Basisversion ist kein differentielles Update verfügbar.')
+  if (!delta) throw notThere('Für diese Basisversion ist kein differentielles Update verfügbar.')
   await assertTrustedPackage(delta.fileName, delta.sha256)
   response.statusCode = 200
   response.setHeader('Content-Disposition', `attachment; filename="${delta.fileName}"`)
@@ -542,7 +550,23 @@ const countDownload = async (request, artifact, version) => {
   })
 }
 
+// The install guides come with the site (guides/, equal to fanotes/packaging/: release-guides.test.mjs), not from
+// the release folder.
+const GUIDES = { 'install-guide': 'INSTALL_ARCH.md', 'windows-guide': 'INSTALL_WINDOWS.md' }
+
+const guideDownload = async (request, response, fileName) => {
+  const body = await fs.readFile(join(ROOT, 'guides', fileName))
+  response.writeHead(200, {
+    'Content-Disposition': `attachment; filename="${fileName}"`,
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+  })
+  response.end(request.method === 'HEAD' ? undefined : body)
+}
+
 const releaseDownload = async (request, response, kind, channel = 'stable') => {
+  if (Object.hasOwn(GUIDES, kind)) return guideDownload(request, response, GUIDES[kind])
   if (PACKAGE_DOWNLOAD_KINDS.has(kind) || kind === 'checksums') {
     let redirect = null
     try {
@@ -570,16 +594,12 @@ const releaseDownload = async (request, response, kind, channel = 'stable') => {
         ? releases.windows?.packages.installer
         : kind === 'windows-portable'
           ? releases.windows?.packages.portable
-          : kind === 'checksums'
-            ? { fileName: 'SHA256SUMS', label: 'Prüfsummen' }
-            : kind === 'windows-guide'
-              ? { fileName: 'INSTALL_WINDOWS.md', label: 'Windows-Installationsanleitung' }
-              : { fileName: 'INSTALL_ARCH.md', label: 'Linux-Installationsanleitung' }
-  if (!target) throw new Error('Für diese Plattform ist noch kein vollständiger Release verfügbar.')
+          : { fileName: 'SHA256SUMS', label: 'Prüfsummen' }
+  if (!target) throw notThere('Für diese Plattform ist noch kein vollständiger Release verfügbar.')
   assertReleaseFileName(target.fileName)
   const fullPath = join(RELEASE_DIR, target.fileName)
   const stats = await fs.lstat(fullPath)
-  if (!stats.isFile() || stats.isSymbolicLink()) throw new Error('Download nicht gefunden.')
+  if (!stats.isFile() || stats.isSymbolicLink()) throw notThere('Download nicht gefunden.')
   if (PACKAGE_DOWNLOAD_KINDS.has(kind)) {
     await assertTrustedPackage(target.fileName, target.sha256)
   } else if (kind === 'checksums') {
@@ -855,6 +875,10 @@ const server = createServer(async (request, response) => {
     if (await serveNotFoundPage(request, response)) return
     json(response, 404, { error: 'Nicht gefunden.' })
   } catch (error) {
+    if (isMissingRelease(error) && !response.headersSent) {
+      if (!await serveNotFoundPage(request, response)) json(response, 404, { error: 'Nicht gefunden.' })
+      return
+    }
     // A fault with an HTTP status keeps it; anything else is a server fault: 500 with a generic message, details in the log only.
     const failure = publicFailure(error, `${request.method} ${request.url?.split('?')[0]}`)
     if (!response.headersSent) json(response, failure.status, { error: failure.message })

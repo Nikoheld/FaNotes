@@ -279,6 +279,8 @@ function createAuditHost(options) {
         if (freeze) { clearTimeout(freeze.timer); freezes.delete(freeze) }
       }
     }),
+    /** The access for an agent began or ended (access-host.cjs). */
+    access: safely((event, d) => journal.record('info', 'audit', event, { d })),
     power: safely((event) => journal.record('info', 'app', event)),
     update: safely((outcome, reason) => journal.record(/fail/u.test(outcome) ? 'warn' : 'info', 'update', outcome, { d: { reason } })),
     /** The end of the app. After it nothing is written. */

@@ -29,6 +29,7 @@ import { constructionBoard } from '../lib/aiConstruct/bridge'
 import { fitScale } from '../lib/aiConstruct/ink'
 import { constructRetryPrompt } from '../lib/aiConstruct/prompt'
 import { AiConstructionPreview } from './AiConstructionPreview'
+import { windowTop } from '../lib/windowTop'
 
 type Anchor = { left: number; top: number; bottom: number }
 type Target = {
@@ -145,7 +146,7 @@ const place = (anchor: Anchor, width: number, height: number) => {
   const below = anchor.bottom + 8
   const top = below + height + margin <= window.innerHeight ? below : anchor.top - height - 8
   // The anchor can be scrolled out of view (a long note); the box must still open inside the window.
-  return { left, top: Math.max(margin, Math.min(window.innerHeight - height - margin, top)) }
+  return { left, top: Math.max(margin + windowTop(), Math.min(window.innerHeight - height - margin, top)) }
 }
 
 const overlapsAny = (box: { left: number; top: number; width: number; height: number }, rects: DOMRect[]) => rects.some((rect) => box.left < rect.right && rect.left < box.left + box.width && box.top < rect.bottom && rect.top < box.top + box.height)
@@ -158,7 +159,7 @@ const placeClear = (anchor: Anchor, width: number, height: number): { left: numb
   const margin = 10
   const left = first.left
   for (const top of [anchor.top - height - 8, anchor.bottom + 8]) {
-    if (top < margin || top + height + margin > window.innerHeight) continue
+    if (top < margin + windowTop() || top + height + margin > window.innerHeight) continue
     if (!overlapsAny({ left, top, width, height }, avoid)) return { left, top }
   }
   return null

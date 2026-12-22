@@ -10,6 +10,8 @@ const CHANNELS = Object.freeze({
   diagnosticsDeleteRemote: 'fanotes:diagnostics-delete-remote',
   auditRecord: 'fanotes:audit-record',
   auditJournal: 'fanotes:audit-journal',
+  auditAccess: 'fanotes:audit-access',
+  auditAccessChanged: 'fanotes:audit-access-changed',
   handwritingLearning: 'fanotes:handwriting-learning',
   bootstrap: 'fanotes:bootstrap',
   rendererReady: 'fanotes:renderer-ready',
@@ -266,6 +268,19 @@ const api = Object.freeze({
   audit: Object.freeze({
     record: (event) => ipcRenderer.send(CHANNELS.auditRecord, event),
     journal: (action) => invoke(CHANNELS.auditJournal, action),
+    // `ask` only asks: the answer is the owner's, in a dialog of the system.
+    access: Object.freeze({
+      state: () => invoke(CHANNELS.auditAccess, 'state'),
+      status: () => invoke(CHANNELS.auditAccess, 'status'),
+      ask: (minutes) => invoke(CHANNELS.auditAccess, 'ask', minutes),
+      stop: () => invoke(CHANNELS.auditAccess, 'stop'),
+      onChange: (callback) => {
+        if (typeof callback !== 'function') return () => {}
+        const listener = (_event, state) => callback(state)
+        ipcRenderer.on(CHANNELS.auditAccessChanged, listener)
+        return () => ipcRenderer.removeListener(CHANNELS.auditAccessChanged, listener)
+      },
+    }),
   }),
   completeOnboarding: (subjects) => invoke(CHANNELS.completeOnboarding, subjects),
   selectVault: () => invoke(CHANNELS.selectVault),
