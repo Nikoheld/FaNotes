@@ -19,6 +19,7 @@ const zlib = require('node:zlib')
 const { randomBytes } = require('node:crypto')
 const { promisify } = require('node:util')
 const { safeErrorMessage } = require('../diagnostics.cjs')
+const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('../fs-retry.cjs')
 const { createMetrics } = require('./metrics.cjs')
 const { auditFolder, createPseudonyms, loadKey, removeKey } = require('./pseudonyms.cjs')
 const { createRedactor } = require('./redact.cjs')
@@ -97,9 +98,12 @@ function writeChoice(userData, on) {
   }
 }
 
+/** What a late write brought back after "Löschen" must not stay: tried for some minutes more. */
+const LATE_DELAYS_MS = Object.freeze([...DEFAULT_DELAYS_MS, 5000, 15_000, 60_000, 180_000])
+
 /**
  * options: userData() -> profile folder, secrets() -> strings held in memory that must never appear, appRoots,
- * version, and for tests: now, mono, setTimer, clearTimer, limits, io (appendFile, appendFileSync, statfs).
+ * version, and for tests: now, mono, setTimer, clearTimer, limits, io (appendFile, appendFileSync, statfs, unlink), platform.
  */
 function createJournal(options) {
   const limits = { ...LIMITS, ...options.limits }
@@ -107,7 +111,9 @@ function createJournal(options) {
   const mono = options.mono ?? (() => performance.now())
   const setTimer = options.setTimer ?? ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer })
   const clearTimer = options.clearTimer ?? clearTimeout
-  const io = { appendFile: fsp.appendFile, appendFileSync: fs.appendFileSync, statfs: fsp.statfs, ...options.io }
+  const io = { appendFile: fsp.appendFile, appendFileSync: fs.appendFileSync, statfs: fsp.statfs, unlink: fsp.unlink, ...options.io }
+  /** Never rejects. On Windows a file that a virus scanner or a backup reads just now cannot be deleted: tried again. */
+  const remove = (target, delays = DEFAULT_DELAYS_MS) => retryWhileBusy(() => io.unlink(target), { delays, platform: options.platform }).catch(() => {})
   const start = randomBytes(4).toString('hex')
   const metrics = createMetrics()
 
@@ -408,8 +414,8 @@ function createJournal(options) {
     const clearing = clearings
     /** Appends, unless everything was deleted meanwhile: then the file goes that this write may have brought back. */
     const append = async (target, text) => {
-      await io.appendFile(target, text, { mode: 0o600 })
-      if (clearing !== clearings) await fsp.unlink(target).catch(() => {})
+      // Also after a write that failed half way.
+      try { await io.appendFile(target, text, { mode: 0o600 }) } finally { if (clearing !== clearings) await remove(target, LATE_DELAYS_MS) }
     }
     let began = -1
     try {
@@ -523,12 +529,12 @@ function createJournal(options) {
       try {
         await fsp.writeFile(temporary, await promisify(zlib.gzip)(await fsp.readFile(item.path)), { mode: 0o600 })
         const after = await fsp.stat(item.path)
-        if (gone() || after.size !== item.size) { await fsp.unlink(temporary).catch(() => {}); continue }
+        if (gone() || after.size !== item.size) { await remove(temporary); continue }
         await fsp.rename(temporary, packed)
-        if (clearing !== clearings) { await fsp.unlink(packed).catch(() => {}); return }
+        if (clearing !== clearings) { await remove(packed, LATE_DELAYS_MS); return }
         await fsp.unlink(item.path)
       } catch {
-        await fsp.unlink(temporary).catch(() => {})
+        await remove(temporary)
       }
     }
     if (gone()) return
@@ -624,7 +630,7 @@ function createJournal(options) {
     }
     writing = null
     file = null
-    for (const item of await listed()) if (item.path !== file?.path) await fsp.unlink(item.path).catch(() => {})
+    await Promise.all((await listed()).filter((item) => item.path !== file?.path).map((item) => remove(item.path)))
     const left = (await listed()).filter((item) => item.path !== file?.path)
     // With `names` set, the key is already a new one.
     if (!names) keyless = removeKey(options.userData())

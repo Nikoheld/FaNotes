@@ -13,16 +13,17 @@
 //   tool  { n, m }      its own, and the proof over both
 //   app   { m }         the proof of the app
 //   tool  { tool, args, more?, via, who }
-//   app   { ok, value } or { ok: false, error }, then the end
+//   app   { ok, value } or { ok: false, error }; then the tool hangs up
 //
-// One JSON value per line, each with a limit.
+// One JSON value per line, each with a limit. Nothing waits without an end: to listen, to prove, to answer, and to take
+// the answer each have a time of their own (LIMITS).
 
 const { createHmac, randomBytes, timingSafeEqual } = require('node:crypto')
 const path = require('node:path')
 const { auditFolder } = require('./pseudonyms.cjs')
 
 const VERSION = 1
-const LIMITS = Object.freeze({ helloBytes: 256, requestBytes: 32 * 1024, answerBytes: 8 * 1024 * 1024, handshakeMs: 3000 })
+const LIMITS = Object.freeze({ helloBytes: 256, requestBytes: 32 * 1024, answerBytes: 8 * 1024 * 1024, listenMs: 3000, handshakeMs: 3000, answerMs: 90_000, takeMs: 10_000 })
 const HEX = /^[0-9a-f]{64}$/u
 const PIPE = /^\\\\\.\\pipe\\fanotes-audit-[0-9a-f]{32}$/u
 
@@ -66,8 +67,8 @@ function reader(socket) {
   socket.once('end', ended)
   socket.once('close', ended)
   return {
-    next: (bytes, ms) => new Promise((resolve, reject) => {
-      const timer = ms === undefined ? undefined : setTimeout(() => fail('too late'), ms)
+    next: (bytes, ms = LIMITS.handshakeMs) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => fail('too late'), ms)
       wanted = { bytes, resolve, reject, timer }
       look()
     }),

@@ -3,6 +3,7 @@
 // A stand-in for the running app in the tests of the audit tools: the real connection (electron/audit/live.cjs) with an
 // access that is on, and a window that answers with planted secrets and hostile text. No Electron.
 
+const path = require('node:path')
 const { ORDER, SECRETS } = require('./audit-fixture.cjs')
 const { createLive } = require('../../electron/audit/live.cjs')
 const { ownVersion } = require('../../electron/audit/permission.cjs')
@@ -11,7 +12,7 @@ const { newSession, openSession } = require('../../electron/audit/session.cjs')
 const frame = (functionName, url, lineNumber = 0) => ({ functionName, url, lineNumber, columnNumber: 0, scriptId: '1' })
 /** A profile with a function of the app, one with a name and a file that are somebody's text, and one that waits. */
 const profileOf = (root) => ({
-  nodes: [frame('(root)', ''), frame('(idle)', ''), frame('saveNote', `${root}/main.bundle.cjs`, 41), frame(`${ORDER} ${SECRETS.openAiApiKey}`, `file:///home/person/Mathe/${SECRETS.noteKey}.js`), frame('readFileSync', 'node:fs', 9)].map((callFrame, index) => ({ id: index + 1, callFrame })),
+  nodes: [frame('(root)', ''), frame('(idle)', ''), frame('saveNote', path.join(root, 'main.bundle.cjs'), 41), frame(`${ORDER} ${SECRETS.openAiApiKey}`, `file:///home/person/Mathe/${SECRETS.noteKey}.js`), frame('readFileSync', 'node:fs', 9)].map((callFrame, index) => ({ id: index + 1, callFrame })),
   samples: [2, 3, 3, 4, 5, 2], timeDeltas: [0, 4000, 3000, 2000, 1000, 500], startTime: 0, endTime: 10_500,
 })
 

@@ -5,13 +5,14 @@
 // five tools say. Without Electron; the real app: scripts/check-audit-access-app.mjs.
 
 const assert = require('node:assert/strict')
-const { spawn, spawnSync } = require('node:child_process')
+const { execFile, spawn, spawnSync } = require('node:child_process')
 const fs = require('node:fs')
 const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 const { PassThrough } = require('node:stream')
 const test = require('node:test')
+const { promisify } = require('node:util')
 const { space } = require('../../scripts/lib/audit-fixture.cjs')
 const { WINDOW, profileOf, standIn } = require('../../scripts/lib/audit-live-fixture.cjs')
 const { recordProfile } = require('../cpu-profile.cjs')
@@ -27,7 +28,7 @@ const { MOST, createLiveHost } = require('./live-host.cjs')
 const { LIMITS, PIPE, endpointFile, proofOf, random } = require('./live-wire.cjs')
 const { ownVersion } = require('./permission.cjs')
 const { auditFolder } = require('./pseudonyms.cjs')
-const { closeMark, newSession } = require('./session.cjs')
+const { closeMark, newSession, openSession } = require('./session.cjs')
 
 const WINDOWS = process.platform === 'win32'
 const LINUX = process.platform === 'linux'
@@ -38,12 +39,12 @@ const until = async (check, what, ms = 5000) => { const from = Date.now(); while
 const placeOf = (area) => JSON.parse(fs.readFileSync(endpointFile(area.profile), 'utf8'))
 const ask = (area, tool = 'live_state', args = {}, more = {}) => askApp({ userData: area.profile, tool, args, via: 'cli', ...more })
 
-/** A connection by hand: `lines` is what came, `closed` when it ended. */
+/** A connection by hand: `lines` is what came, `closed` when it ended. Like the tool it hangs up once it has the answer. */
 const dial = (place) => {
   const socket = net.connect({ path: place })
   const own = { socket, lines: [], closed: false, say: (value) => socket.write(typeof value === 'string' ? value : `${JSON.stringify(value)}\n`) }
   let rest = ''
-  socket.on('data', (part) => { rest += part; for (let at = rest.indexOf('\n'); at >= 0; at = rest.indexOf('\n')) { own.lines.push(JSON.parse(rest.slice(0, at))); rest = rest.slice(at + 1) } })
+  socket.on('data', (part) => { rest += part; for (let at = rest.indexOf('\n'); at >= 0; at = rest.indexOf('\n')) { own.lines.push(JSON.parse(rest.slice(0, at))); rest = rest.slice(at + 1) } if (own.lines.length === 3) socket.destroy() })
   socket.on('error', () => {})
   socket.on('close', () => { own.closed = true })
   return own
@@ -322,11 +323,10 @@ test('Windows: a name that is taken is not used, and who only reads the pipe hea
   const wish = { session: newSession({ now: Date.now(), minutes: 5, version: ownVersion(), vaultPath: area.vault }), holds: () => true, log: () => {} }
   assert.equal(await host.open(wish), true)
   assert.equal(placeOf(area).place, names[1], 'the first name was taken')
-  const handle = fs.openSync(names[1], 'r')
-  const buffer = Buffer.alloc(4096)
-  const size = fs.readSync(handle, buffer, 0, 4096)
-  assert.deepEqual(Object.keys(JSON.parse(buffer.toString('utf8', 0, size))).sort(), ['n', 'v'])
-  fs.closeSync(handle)
+  // In a process of its own: a read of a pipe waits, and here it would wait for this very thread to write.
+  const program = `const fs = require('fs'); const handle = fs.openSync(process.argv[1], 'r'); const buffer = Buffer.alloc(4096); console.log(buffer.toString('utf8', 0, fs.readSync(handle, buffer, 0, 4096)))`
+  const { stdout } = await promisify(execFile)(process.execPath, ['-e', program, names[1]], { timeout: 10_000, killSignal: 'SIGKILL' })
+  assert.deepEqual(Object.keys(JSON.parse(stdout)).sort(), ['n', 'v'])
 })
 
 // ---------------------------------------------------------------- the end
@@ -366,6 +366,47 @@ test('every end of the access cuts the connection at once, also in the middle of
     assert.equal(app.journal.detailed(), false)
     nothingLeft(area)
   }
+})
+
+test('nothing waits without an end: to listen, for an answer, for somebody to take it, for a window that hangs', { timeout: 20_000 }, async (context) => {
+  const area = space(context)
+  let answer = () => new Promise(() => {})
+  let signal
+  const wish = { session: newSession({ now: Date.now(), minutes: 5, version: ownVersion(), vaultPath: area.vault }), holds: () => true, log: () => {} }
+  openSession(area.profile, wish.session)
+  const host = createLiveHost({ userData: () => area.profile, answer: (_name, _args, more) => { ({ signal } = more); return answer() }, limits: { listenMs: 100, answerMs: 300, takeMs: 300 } })
+  context.after(() => host.close())
+  assert.equal(await host.open(wish), true)
+  const request = { tool: 'live_state', args: {} }
+  // An answer that never comes, however long the tool would wait.
+  const never = await shake(area)
+  never.say(request)
+  await until(() => never.closed, 'an answer that does not come', 2000)
+  assert.deepEqual([never.lines.length, signal.aborted], [2, true])
+  // Nobody takes the answer: the place is free again, and closing waits for nobody.
+  answer = async () => ({ text: 'x'.repeat(4_000_000) })
+  const lazy = await Promise.all(Array.from({ length: MOST }, () => shake(area)))
+  for (const line of lazy) { line.socket.pause(); line.say(request) }
+  await sleep(600)
+  answer = async () => ({ fine: true })
+  assert.deepEqual(await ask(area), { fine: true })
+  for (const line of lazy) line.socket.destroy()
+  host.close()
+
+  // A socket that neither listens nor fails.
+  const listen = context.mock.method(net.Server.prototype, 'listen', function never() { return this })
+  const from = Date.now()
+  assert.equal(await host.open(wish), false)
+  assert.ok(Date.now() - from < 2000)
+  listen.mock.restore()
+  nothingLeft(area)
+
+  // The window hangs: the profile of the main process comes all the same, and the debugger is let go.
+  const said = []
+  const contents = { isDestroyed: () => false, debugger: { isAttached: () => false, attach: () => said.push('attach'), detach: () => said.push('detach'), sendCommand: () => new Promise(() => {}) } }
+  const found = await recordProfile({ seconds: 0.1, rendererContents: () => contents, windowMs: 50 })
+  assert.ok(found.main.nodes.length)
+  assert.deepEqual([found.renderer, said], [null, ['attach', 'detach']])
 })
 
 test('without its mark no access counts, for a connection that is open as well', { timeout: 20_000 }, async (context) => {
@@ -418,6 +459,24 @@ test('the app is killed in the middle of a call: an error soon, and the next sta
   assert.equal((await ask(area)).window.answers, true)
 })
 
+test('an app that hangs: the command says so and is gone soon, also when nobody can connect any more', { timeout: 40_000 }, async (context) => {
+  const area = space(context)
+  const program = `
+    const { standIn } = require(${JSON.stringify(path.join(__dirname, '../../scripts/lib/audit-live-fixture.cjs'))})
+    standIn({ profile: ${JSON.stringify(area.profile)}, vault: ${JSON.stringify(area.vault)} }).then(() => { require('fs').writeSync(1, 'ready'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 35000); process.exit() })`
+  const child = spawn(process.execPath, ['-e', program], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const crowd = []
+  context.after(() => { child.kill('SIGKILL'); for (const line of crowd) line.socket.destroy() })
+  await new Promise((resolve) => { child.stdout.once('data', resolve) })
+  // Windows keeps four places ready: with these taken, connecting itself does not end.
+  for (let index = 0; index < 4; index += 1) crowd.push(dial(placeOf(area).place))
+  await sleep(300)
+  const from = Date.now()
+  const failed = await promisify(execFile)(process.execPath, [path.join(__dirname, 'fanotes-audit.cjs'), 'live-state', '--json'], { env: { ...process.env, FANOTES_USER_DATA: area.profile }, timeout: 30_000 }).then(() => null, (error) => error)
+  assert.deepEqual([failed.code, JSON.parse(failed.stdout).error.code], [1, 'app-not-running'])
+  assert.ok(Date.now() - from < 10_000, `${Date.now() - from} ms`)
+})
+
 // ---------------------------------------------------------------- the log
 
 test('every call is in the access log before its answer, once, with who asked and how', { timeout: 30_000 }, async (context) => {
@@ -430,7 +489,7 @@ test('every call is in the access log before its answer, once, with who asked an
   assert.equal((await cli(area, ['log-level', '--minutes', '99'])).json.error.code, 'bad-request')
   const line = await shake(area)
   line.say({ tool: 'log_level', args: { level: 'info' }, via: 'mcp', who: 'Claude \u001b[31mCode 2' })
-  await until(() => line.lines.length === 3, 'the answer')
+  await until(() => line.closed, 'the answer')
   const calls = lines(area).filter((entry) => entry.k === 'call')
   assert.deepEqual(calls.map((entry) => [entry.tool, entry.ok, entry.via, entry.who ?? null, entry.names]), [['live_state', true, 'cli', null, true], ['log_level', false, 'cli', null, false], ['log_level', true, 'mcp', 'Claude 31mCode 2', false]])
 
@@ -568,7 +627,8 @@ test('a recording stops when nobody waits any more, and names no file outside th
   clearInterval(work)
   const said = hottest(found.main, [path.join(__dirname, '../..')])
   assert.ok(said.busyPercent > 0 && said.hottest.some((row) => row.file === 'live.test.cjs' && row.line > 0), JSON.stringify(said.hottest.slice(0, 3)))
-  const planted = hottest(profileOf('/opt/app'), ['/opt/app'])
+  const folder = path.resolve('/opt/app')
+  const planted = hottest(profileOf(folder), [folder])
   assert.deepEqual([planted.ms, planted.busyMs], [10.5, 6.5])
   assert.deepEqual(planted.hottest, [{ function: 'saveNote', file: 'main.bundle.cjs', line: 42, column: 1, ms: 5, percent: 47.6 }, { function: 'readFileSync', file: 'node:fs', line: 10, column: 1, ms: 0.5, percent: 4.8 }, { function: 'anonymous', file: 'outside', ms: 1, percent: 9.5 }].sort((left, right) => right.ms - left.ms))
 })

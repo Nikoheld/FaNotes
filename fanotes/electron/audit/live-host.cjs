@@ -26,10 +26,11 @@ const removeQuietly = (work) => { try { work() } catch { /* not there */ } }
 
 /**
  * `options`: userData(), answer(name, args, { signal, session, more }) -> value, and for tests
- * platform, temporary (the folder for a profile whose path is too long), nameOf (the name of a pipe).
+ * platform, temporary (the folder for a profile whose path is too long), nameOf (the name of a pipe), limits.
  */
 function createLiveHost(options) {
   const windows = (options.platform ?? process.platform) === 'win32'
+  const limits = { ...LIMITS, ...options.limits }
   let current = null
 
   /** Folders for the socket, the best first. The second one is for a long path or a disk that has no sockets. */
@@ -43,8 +44,9 @@ function createLiveHost(options) {
   ]
 
   const listen = (server, place) => new Promise((resolve, reject) => {
-    const failed = (error) => { server.removeListener('listening', ready); reject(error) }
-    const ready = () => { server.removeListener('error', failed); resolve() }
+    const failed = (error) => { clearTimeout(timer); server.removeListener('listening', ready); reject(error) }
+    const ready = () => { clearTimeout(timer); server.removeListener('error', failed); resolve() }
+    const timer = setTimeout(() => { server.on('error', () => {}); server.removeListener('error', failed); failed(new Error('It does not begin to listen.')) }, limits.listenMs)
     server.once('error', failed)
     server.once('listening', ready)
     // Never a number or an address: this is a path or the name of a pipe.
@@ -55,11 +57,14 @@ function createLiveHost(options) {
     const control = new AbortController()
     own.sockets.set(socket, control)
     socket.on('error', () => {})
-    socket.once('close', () => { own.sockets.delete(socket); control.abort('gone') })
+    let limit
+    /** From now on the connection lasts this long at most, whatever the other side does or leaves. */
+    const atMost = (ms) => { clearTimeout(limit); if (!control.signal.aborted) limit = setTimeout(() => socket.destroy(), ms) }
+    socket.once('close', () => { clearTimeout(limit); own.sockets.delete(socket); control.abort('gone') })
     if (own !== current || own.sockets.size > MOST) { socket.destroy(); return }
     const read = reader(socket)
     // The proof counts only against this limit in all, however slowly it comes.
-    const late = setTimeout(() => socket.destroy(), LIMITS.handshakeMs)
+    atMost(limits.handshakeMs)
     try {
       const mine = random()
       send(socket, { v: VERSION, n: mine })
@@ -67,7 +72,7 @@ function createLiveHost(options) {
       if (!isNumber(theirs) || !same(m, proofOf(own.key, 'tool', own.place, mine, theirs))) { socket.destroy(); return }
       send(socket, { m: proofOf(own.key, 'app', own.place, mine, theirs) })
       const request = await read.next(LIMITS.requestBytes)
-      clearTimeout(late)
+      atMost(limits.answerMs)
       if (own !== current || !own.holds()) { socket.destroy(); return }
       const began = performance.now()
       const { toolOf } = require('./tools.cjs')
@@ -84,8 +89,11 @@ function createLiveHost(options) {
       if (tool) {
         try { own.log({ session: own.session, tool, args, answer, ms: performance.now() - began, via: request.via === 'mcp' ? 'mcp' : 'cli', client: { name: request.who } }) } catch { answer = failure('no-log') }
       }
-      socket.end(`${JSON.stringify(answer)}\n`)
-    } catch { socket.destroy() } finally { clearTimeout(late) }
+      // The tool hangs up once it has the answer; who does not take it keeps no place. No `end()` here: on Windows that
+      // waits until the other side has read everything, and then neither `destroy()` nor the end of the app gets past it.
+      atMost(limits.takeMs)
+      send(socket, answer)
+    } catch { socket.destroy() }
   }
 
   const clean = (own) => {
