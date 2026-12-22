@@ -66,7 +66,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lookupInput.name, nameProblem])
 
-  const existing = state.shares.filter((share) => share.role === 'owner' && share.sourcePath === target.path)
+  const existing = state.shares.filter((share) => share.role === 'owner' && share.sourcePath === target.path && share.vault !== 'other')
 
   // While the dialog is open, the answers of the other people show up by themselves.
   useEffect(() => userShares.watch(), [])
