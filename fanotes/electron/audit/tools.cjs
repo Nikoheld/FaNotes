@@ -701,7 +701,8 @@ const TOOLS = [
     },
   },
 ]
-TOOLS.push(...require('./live-tools.cjs')({ NAMES, LIMIT, CURSOR, FILTERS, filterOf, rowOf, placeOf, page }))
+const shared = { NAMES, LIMIT, CURSOR, SINCE, FILTERS, count, iso, filterOf, rowOf, placeOf, page, isPlain, kindWord, unseen, whole, cutShort }
+TOOLS.push(...require('./live-tools.cjs')(shared), ...require('./old-files-tools.cjs')(shared), ...require('./report-tools.cjs')(shared, (name) => byName.get(name)))
 const byName = new Map(TOOLS.map((tool) => [tool.name, tool]))
 
 module.exports = { TOOLS, toolOf: (name) => byName.get(name) }

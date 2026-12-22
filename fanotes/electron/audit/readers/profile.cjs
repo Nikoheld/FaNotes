@@ -26,7 +26,7 @@ function readConfig(userData) {
   let root = ''
   // As the app does it. It decides the sync state's name, and it is the folder links are kept under.
   try { root = chosen && fs.statSync(chosen).isDirectory() ? fs.realpathSync.native(chosen) : '' } catch { /* not there now */ }
-  return { settings, chosen, root, missing: Boolean(missing), error: error ?? (value !== undefined && !isObject(value) ? 'damaged' : null) }
+  return { settings, chosen, root, missing: Boolean(missing), error: error ?? (value !== undefined && !isObject(value) ? 'damaged' : null), damaged: value !== undefined && (!isObject(value) || (value.settings !== undefined && !isObject(value.settings))) }
 }
 
 /** The folders linked to other places, without the repair of folder-locations.cjs. */

@@ -110,6 +110,7 @@ const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitiz
 const diagnostics = require('./diagnostics.cjs')
 const { createAuditHost, memoryFigures } = require('./audit/host.cjs')
 const { createAccessHost } = require('./audit/access-host.cjs')
+const { keptFolder } = require('./audit/kept.cjs')
 const { createLive } = require('./audit/live.cjs')
 const { createTitles } = require('./audit/titles.cjs')
 const { createAccessibilityGuard, createKeyringGuard } = require('./linux-bus-guard.cjs')
@@ -430,9 +431,10 @@ const auditAccess = createAccessHost({
       title: say('Prüfzugriff'),
       message: say({ 15: 'Prüfzugriff für 15 Minuten einschalten?', 60: 'Prüfzugriff für 1 Stunde einschalten?', 240: 'Prüfzugriff für 4 Stunden einschalten?', 480: 'Prüfzugriff für 8 Stunden einschalten?' }[minutes]),
       detail: [
-        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text. Ändern kann es nichts.'),
+        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text. An Notizen und Einstellungen ändert es nichts.'),
         say('Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.'),
         say('Was es liest, kann es an seinen Anbieter senden.'),
+        say('Berichte ohne Notiztext bleiben auch nach dem Zugriff auf diesem Gerät, etwa 90 Tage.'),
         say('Er endet um {time}, oder wenn du FaNotes schließt.').replace('{time}', clockTime(until, language)),
       ].join('\n\n'),
       buttons: [say('Abbrechen'), say('Einschalten')],
@@ -5780,8 +5782,10 @@ function registerIpcHandlers() {
     if (action === 'state') return auditAccess.state()
     if (action === 'stop') return auditAccess.stop()
     if (action === 'status') return auditAccess.status()
-    if (action !== 'ask') throw new TypeError('Unknown action.')
+    if (!['ask', 'open-files', 'clear-files'].includes(action)) throw new TypeError('Unknown action.')
     if (!mainWindow || mainWindow.isDestroyed() || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Nicht vertrauenswürdiger IPC-Aufruf wurde blockiert.')
+    if (action === 'clear-files') return auditAccess.clearFiles()
+    if (action === 'open-files') { if (await shell.openPath(keptFolder(app.getPath('userData')))) throw new Error('Der Ordner ließ sich nicht öffnen.'); return undefined }
     try { await auditAccess.begin(minutes) } catch (error) { return { ...await auditAccess.status(), failed: typeof error?.code === 'string' && /^[a-z-]{1,20}$/u.test(error.code) ? error.code : 'error' } }
     return auditAccess.status()
   })
