@@ -1410,6 +1410,10 @@ class NoteStore(
     @Synchronized
     fun listTrash(): List<TrashItem> = listTrashItems(io)
 
+    /** How many entries [emptyTrash] deletes that [listTrash] does not show, because they look empty or cannot be read. */
+    @Synchronized
+    fun hiddenTrash(): Int = listTrashItems(io).size.let { shown -> (readTrashItems(io).size - shown).coerceAtLeast(0) }
+
     /** Read before anything moves: a restore proves by it which files a killed trash left behind are the entry's own. */
     private fun trashProof(path: String, folder: Boolean, files: List<String>, assets: List<String>, all: List<String>): TrashProof {
         val ink = if (folder) emptyList() else files
@@ -1436,6 +1440,7 @@ class NoteStore(
         if (outcome.leftBehind || !outcome.complete) {
             // The rest keeps its place in the trash and stays listed (what looks empty is hidden until it can be read).
             addToTrashIndex(io, item)
+            if (!io.exists(outcome.path)) throw IllegalStateException("Wiederherstellen ist fehlgeschlagen.")
             return outcome.path
         }
         val bundle = trashBundle(id)

@@ -44,10 +44,14 @@ fun trashRestoredNotice(name: String) = "„$name“ wiederhergestellt."
 fun trashPurgeMessage(name: String) =
     "„$name“ endgültig löschen? Das kann nicht rückgängig gemacht werden."
 
-fun trashEmptyMessage(count: Int): String = when {
-    count <= 0 -> "Der Papierkorb ist leer."
-    count == 1 -> "1 Eintrag endgültig löschen?"
-    else -> "$count Einträge endgültig löschen?"
+/** [hidden]: entries that are deleted too, though the list cannot show them. */
+fun trashEmptyMessage(count: Int, hidden: Int = 0, ui: (String) -> String = { it }): String {
+    val question = when {
+        count <= 0 -> return ui("Der Papierkorb ist leer.")
+        count == 1 -> ui("1 Eintrag endgültig löschen?")
+        else -> ch.fasrv.fanotes.desk.chromeFormat("{1} Einträge endgültig löschen?", count.toString(), translate = ui)
+    }
+    return if (hidden <= 0) question else question + " " + ui("Einträge, die gerade nicht angezeigt werden können, werden dabei auch gelöscht.")
 }
 
 /**

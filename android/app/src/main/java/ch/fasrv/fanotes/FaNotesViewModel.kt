@@ -2521,14 +2521,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             message.value = "Der Papierkorb ist leer."
             return
         }
-        askConfirm(
-            ch.fasrv.fanotes.desk.PendingConfirm("Papierkorb leeren", ch.fasrv.fanotes.vault.trashEmptyMessage(count), "Löschen"),
-        ) {
-            viewModelScope.launch {
-                withContext(Dispatchers.IO) { graph.store.emptyTrash() }
-                trashItems.value = emptyList()
-                undoTrash.value = null
-                message.value = ch.fasrv.fanotes.vault.TRASH_EMPTY_NOTICE
+        viewModelScope.launch {
+            val hidden = withContext(Dispatchers.IO) { graph.store.hiddenTrash() }
+            val question = ch.fasrv.fanotes.vault.trashEmptyMessage(count, hidden) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }
+            askConfirm(ch.fasrv.fanotes.desk.PendingConfirm("Papierkorb leeren", question, "Löschen")) {
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) { graph.store.emptyTrash() }
+                    trashItems.value = emptyList()
+                    undoTrash.value = null
+                    message.value = ch.fasrv.fanotes.vault.TRASH_EMPTY_NOTICE
+                }
             }
         }
     }
