@@ -457,6 +457,23 @@ class ShareIdentityTest {
     }
 
     @Test
+    fun aNoteThatDoesNotAnswerForAWhileKeepsItsProof() {
+        file("S/Plan.md").writeText("SHARED\n")
+        shareLive("S/Plan.md")
+        val proof = record.source
+        assertTrue(proof.isNotEmpty())
+        // A drive that is there but does not give the file's bytes.
+        assertTrue(file("S/Plan.md").setLastModified(file("S/Plan.md").lastModified() + 3_600_000))
+        assertTrue(file("S/Plan.md").setReadable(false))
+        service.checkLinks()
+        Thread.sleep(700)
+        assertTrue(file("S/Plan.md").setReadable(true))
+        assertEquals(proof, record.source)
+        convertElsewhere()
+        assertEquals(listOf("S/Plan.md=SHARED"), saved("S/Plan.fanote"))
+    }
+
+    @Test
     fun theLabelGoesAwayWhenTheNoteIsFoundAgain() {
         file("S/Plan.md").writeText("SHARED\n")
         shareLive("S/Plan.md")
@@ -572,11 +589,14 @@ class ShareIdentityTest {
     @Test
     fun aMatchingTitleOrTextUnderOtherHandwritingOrBoxesIsNoProof() {
         val words = "# Plan\nsame words\n"
+        val form = "# Form\n" + (1..40).joinToString("") { "field $it\n" }
         val cases = listOf<Pair<(String) -> Unit, (String) -> Unit>>(
             { p: String -> marked(p, "# Plan\nmy words\n") } to { p: String -> marked(p, "# Plan\nother words\n") },
             { p: String -> marked(p, words, height = 0.1) } to { p: String -> marked(p, words, height = 0.6) },
             { p: String -> marked(p, words, box = "MY BOX") } to { p: String -> marked(p, words, box = "PRIVATE BOX") },
             { p: String -> marked(p, words) } to { p: String -> marked(p, words, height = 0.6) },
+            // The same form filled in twice: nearly every line is equal, and that is not the same note.
+            { p: String -> marked(p, form) } to { p: String -> marked(p, form + "private 1\nprivate 2\nprivate 3\n") },
         )
         cases.forEachIndexed { at, (shared, other) ->
             val path = "S$at/Plan.md"
@@ -596,6 +616,6 @@ class ShareIdentityTest {
             service.forget(record.id)
         }
         assertTrue(server.bodies.any { "MY BOX" in it })
-        assertTrue(server.bodies.none { "PRIVATE BOX" in it })
+        assertTrue(server.bodies.none { "PRIVATE BOX" in it || "private 1" in it })
     }
 }

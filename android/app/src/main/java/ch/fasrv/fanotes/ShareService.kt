@@ -150,20 +150,21 @@ private fun cachedSha256(vault: ch.fasrv.fanotes.vault.VaultIo, path: String): S
 
 /**
  * The proof and stamp of the loose note at [file], to be taken before [note] is read: a change in between is then seen
- * next time. A stamp [record] already has is not hashed again.
+ * next time. A stamp [record] already has is not hashed again. The second value is null when the files cannot be
+ * hashed now: that says nothing about the note.
  */
 private fun looseSource(
     vault: ch.fasrv.fanotes.vault.VaultIo,
     file: String,
     record: ShareLinkRecord?,
     note: () -> ShareNote,
-): Pair<ShareNote?, Pair<String, String>> {
+): Pair<ShareNote?, Pair<String, String>?> {
     val files = ch.fasrv.fanotes.vault.looseContentFiles(vault, file)
     val stamp = ch.fasrv.fanotes.vault.contentStamp(vault, files)
     if (stamp.isNotEmpty() && stamp == record?.sourceStamp) return null to (record.source to stamp)
     val proof = ch.fasrv.fanotes.vault.looseContentProof(vault, files) { cachedSha256(vault, it) }
     val read = note()
-    return read to ((proof?.takeIf { tellsNoteApart(read) } ?: "") to stamp)
+    return read to proof?.let { (if (tellsNoteApart(read)) it else "") to stamp }
 }
 
 /**
@@ -195,7 +196,7 @@ internal fun shareContentOf(
             ch.fasrv.fanotes.vault.archiveIdentity(vault, file) ?: throw unreadable(file)
         }
         if (identity.isNotEmpty() && record?.isNoteOf(identity) { ch.fasrv.fanotes.vault.archiveContentProof(vault, file) } == false) return ShareContent(emptyList())
-        return ShareContent(listOf(note), file, other, identity, source.first, source.second)
+        return ShareContent(listOf(note), file, other, identity, source?.first.orEmpty(), source?.second.orEmpty())
     }
     val prefix = rootPath.trim('/') + "/"
     val below = vault.walkFiles().filter { it.path.startsWith(prefix) }
@@ -412,11 +413,11 @@ class ShareService(
     }
 
     private fun rememberSource(open: AppGraph.BoundVault, share: ShareLinkRecord, file: String) {
-        val source = runCatching {
+        // A note that cannot be read now (a drive that does not answer) keeps what is known: it is read again next
+        // time, and an upload renews the proof before a newer text goes out.
+        val (proof, stamp) = runCatching {
             looseSource(open.io, file, share) { shareNoteOf(open.store, file, file) }.second
-        }
-        // A note that cannot be read now proves nothing, and neither does what it held before.
-        val (proof, stamp) = source.getOrDefault("" to "")
+        }.getOrNull() ?: return
         changeShare(share.id) { if (it.archive.isEmpty()) it.copy(source = proof, sourceStamp = stamp) else it }
     }
 
