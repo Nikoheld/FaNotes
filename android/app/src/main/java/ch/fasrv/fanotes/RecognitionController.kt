@@ -306,18 +306,23 @@ class RecognitionController(
         // Not [job]: closing the card or another run must not stop between the text and the ink.
         scope.launch {
             val gone = if (removeInk) current.replaced else emptyList()
-            val known = withContext(Dispatchers.IO) {
-                pending.blockFor(note.path, current.replaced).also { if (gone.isNotEmpty()) pending.begin(note.path, block, gone) }
+            val known = withContext(Dispatchers.IO) { pending.blockFor(note.path, current.replaced) }
+            var marked = false
+            if (shows(note.path, generation)) {
+                marked = gone.isNotEmpty() && ConversionPlacement(model.markdown.value, block, known).unique
+                withContext(Dispatchers.IO) { if (marked) pending.begin(note.path, block, gone) else if (known != null) pending.finished() }
             }
             if (!shows(note.path, generation)) {
                 // The note was read again: nothing was inserted, and the card can be used or closed.
+                if (marked) pending.finished()
                 conversion.value = conversion.value?.copy(inserting = false)
                 return@launch
             }
             val before = model.markdown.value
-            val stands = known?.let { conversionBlockAt(before, it, before.lastIndexOf(it)) } ?: -1
-            // The app was killed while this ink was being replaced: its text is here already.
-            val after = if (stands >= 0) before.replaceRange(stands, stands + known!!.length, block) else appendMarkdownBlock(before, block)
+            // The app was killed while this ink was being replaced: its text is here already and gives way to the new one.
+            val place = ConversionPlacement(before, block, known)
+            if (marked && !place.unique) pending.finished()
+            val conflicts = model.conflictCopies
             val transcriptBefore = model.session.document.extras.string("searchTranscript").orEmpty()
             val y = current.rect?.y ?: 0.0
             val transcript = mergeTranscript(
@@ -325,13 +330,14 @@ class RecognitionController(
                 current.value.trim().trim('$').split('\n').filter { it.isNotBlank() }.map { TranscriptEntry(y, it, current.mode) },
                 replace = current.scope == "page",
             )
-            val step = ConversionStep(before, after, block, transcriptBefore, transcript)
+            val step = ConversionStep(before, place.after, block, transcriptBefore, transcript, place.at, gone)
             history().record(step, model.session.undoStamp)
             model.session.setSearchTranscript(transcript)
-            model.updateMarkdown(after, typed = false)
-            val left = gone.isEmpty() || removeAfterSave(note.path, generation) {
+            model.updateMarkdown(place.after, typed = false)
+            val ink = if (gone.isEmpty()) ReplacedInk.GONE else removeAfterSave(note.path, generation, conflicts) {
                 // Taken back meanwhile: the handwriting stays.
                 if (!history().holds(step)) return@removeAfterSave true
+                if (!stillThere(step)) return@removeAfterSave false
                 model.session.selectStrokes(gone)
                 if (model.session.selection.isEmpty()) return@removeAfterSave false
                 model.session.deleteSelection(ch.fasrv.fanotes.famd.isoNow())
@@ -340,9 +346,11 @@ class RecognitionController(
             }
             if (conversion.value?.inserting == true) conversion.value = null
             learnWords(current)
+            // The message about the copy says where the text and the handwriting are.
+            if (ink == ReplacedInk.ELSEWHERE) return@launch
             notice(
                 when {
-                    !left -> "Text in die Notiz eingefügt. Die Handschrift ist noch da."
+                    ink == ReplacedInk.KEPT -> "Text in die Notiz eingefügt. Die Handschrift ist noch da."
                     current.mode == "math" -> "Formel in die Notiz eingefügt."
                     else -> "Text in die Notiz eingefügt."
                 },
@@ -359,25 +367,34 @@ class RecognitionController(
 
     private fun shows(path: String, generation: Long) = model.open.value?.path == path && model.session.generation == generation
 
+    /** What became of the handwriting a text replaces. [ELSEWHERE]: the note had changed on disk, text and ink are in a copy. */
+    private enum class ReplacedInk { GONE, KEPT, ELSEWHERE }
+
+    /** The text of [step] is in the note; if the user has changed or deleted it since, the handwriting is all there is of it. */
+    private fun stillThere(step: ConversionStep): Boolean {
+        if (step.without(model.markdown.value) != null) return true
+        pending.finished()
+        return false
+    }
+
     /**
      * Saves the note with its new text and only then lets [remove] take the handwriting away, so the app can be killed at any
-     * moment and the note on disk has the text, the ink or both. False when the ink stays.
+     * moment and the note on disk has the text, the ink or both. [conflicts] is the model's count from before the text was put in.
      */
-    private suspend fun removeAfterSave(path: String, generation: Long, remove: () -> Boolean): Boolean {
-        try {
-            model.saveNow()
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            return false
-        }
+    private suspend fun removeAfterSave(path: String, generation: Long, conflicts: Int, remove: () -> Boolean): ReplacedInk {
+        fun elsewhere() = (model.conflictCopies != conflicts).also { if (it) pending.finished() }
+        val stored = runCatching { model.saveNow() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.isSuccess
+        // Also when the autosave was first and made the copy.
+        if (elsewhere()) return ReplacedInk.ELSEWHERE
+        if (!stored) return ReplacedInk.KEPT
         // Another note, or this one was read again because its file changed: its strokes are not the ones that were read.
-        if (!shows(path, generation) || !remove()) return false
+        if (!shows(path, generation) || !remove()) return ReplacedInk.KEPT
         model.noteChanged()
         // When this fails the autosave tries again, and says so.
         val saved = runCatching { model.saveNow() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.isSuccess
+        if (elsewhere()) return ReplacedInk.ELSEWHERE
         if (saved) pending.finished()
-        return true
+        return ReplacedInk.GONE
     }
 
     private fun history(): ConversionHistory {
@@ -395,7 +412,13 @@ class RecognitionController(
         val session = model.session
         val step = history().nextUndo() ?: return false
         val text = step.without(model.markdown.value)
-        if (step.ink) session.undo()
+        if (step.replaced.isNotEmpty()) pending.finished()
+        if (step.ink && !session.undo()) {
+            // Never expected. The text is then all there is of the handwriting.
+            history().dropUndo()
+            notice("Die Handschrift liess sich nicht zurückholen. Der Text bleibt stehen.")
+            return true
+        }
         if (text == null) {
             // The user has edited it: their text stays.
             history().dropUndo()
@@ -418,21 +441,25 @@ class RecognitionController(
         val (stamp, changes) = session.undoStamp to session.changeCount
         history().redone()
         restoreTranscript(step.transcriptBefore, step.transcriptAfter)
-        model.updateMarkdown(step.again(model.markdown.value), typed = false)
+        val before = model.markdown.value
+        val conflicts = model.conflictCopies
+        model.updateMarkdown(step.again(before), typed = false)
         if (!step.ink) return true
         // The text is in, the ink not yet: until then this is a conversion that kept its ink.
         val inkStamp = step.inkStamp
         step.ink = false
         step.inkStamp = stamp
         scope.launch {
-            val left = removeAfterSave(path, generation) {
+            if (!hasConversionBlock(before, step.block)) withContext(Dispatchers.IO) { pending.begin(path, step.block, step.replaced) }
+            val ink = removeAfterSave(path, generation, conflicts) {
                 if (!history().holds(step)) return@removeAfterSave true
+                if (!stillThere(step)) return@removeAfterSave false
                 // A stroke meanwhile ended the ink's redo.
                 if (session.undoStamp != stamp || session.changeCount != changes || !session.redo()) return@removeAfterSave false
                 history().inkRemoved(step, inkStamp)
                 true
             }
-            if (!left) notice("Text in die Notiz eingefügt. Die Handschrift ist noch da.")
+            if (ink == ReplacedInk.KEPT) notice("Text in die Notiz eingefügt. Die Handschrift ist noch da.")
         }
         return true
     }

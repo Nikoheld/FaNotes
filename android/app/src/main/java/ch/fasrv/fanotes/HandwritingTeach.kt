@@ -71,7 +71,11 @@ internal fun parseTeachOutcome(value: JsonValue): TeachOutcome {
 
 /** The app's private copy of what was taught. The new file is complete on disk before it takes the place of the old one. */
 internal class TaughtCopy(private val file: File) {
-    @Synchronized fun read(): String = runCatching { android.util.AtomicFile(file).readFully().decodeToString() }.getOrDefault("")
+    /** '' when there is none. One that cannot be read now is not "none": the page must not write over it. */
+    @Synchronized fun read(): String {
+        if (!file.exists() && !File(file.path + ".bak").exists()) return ""
+        return runCatching { android.util.AtomicFile(file).readFully().decodeToString() }.getOrDefault(UNREADABLE)
+    }
 
     @Synchronized fun write(json: String) {
         if (json.length > MAX_LENGTH) return
@@ -88,7 +92,11 @@ internal class TaughtCopy(private val file: File) {
         }
     }
 
-    private companion object { const val MAX_LENGTH = 2_000_000 }
+    companion object {
+        /** No JSON, so `unpackTaught` refuses it. */
+        const val UNREADABLE = "unreadable"
+        private const val MAX_LENGTH = 2_000_000
+    }
 }
 
 /** The sheet a line is written on, the same as the desktop's; the pad has its shape at every size. */

@@ -122,6 +122,8 @@ class HandwritingTeachTest {
         copy.write("x".repeat(2_000_001))
         assertEquals("too long: the old one stays", "eins ü", copy.read())
         assertFalse(File(folder, "recognition/taught.json.new").exists())
+        val locked = File(folder, "locked").apply { mkdirs() }
+        assertEquals("there, but not readable: not the same as none", TaughtCopy.UNREADABLE, TaughtCopy(locked).read())
         folder.deleteRecursively()
     }
 }

@@ -117,17 +117,41 @@ type Personalization = typeof import('../lib/inkPersonalization')
 /** True when the database holds what the app's copy has, so the copy may be written again. */
 let restored: Promise<boolean> | null = null
 
-/** Fills an empty database from the app's copy. A writer who took every line back still has a profile: that is not empty. */
+/** Errors of a database that is damaged; not one from a newer version of the app or from a full disk. */
+const DAMAGED = new Set(['UnknownError', 'NotFoundError', 'DataError'])
+
+/**
+ * Fills a new database from the app's copy, once: a mark in the database says that it is done, so a restore that was cut off
+ * runs again (lines that are there already are skipped) and lines the writer took back do not return. A copy that cannot be read
+ * now is tried again at the next start and never written over. A damaged database is made anew, but only with a good copy at hand.
+ */
 const restoreTaught = async (module: Personalization) => {
   try {
-    const { getInkPersonalProfile, countInkLineSamples } = await import('../lib/inkPersonalStore')
-    if (await getInkPersonalProfile() || await countInkLineSamples()) return true
-    const copy = native?.taught?.()
-    if (!copy) return true
+    const store = await import('../lib/inkPersonalStore')
     const { unpackTaught } = await import('./taughtBackup')
-    const { bundle, enabled } = unpackTaught(copy)
-    await module.importInkPersonalBundle(bundle)
-    if (!enabled) await module.setInkPersonalizationEnabled(false)
+    const usable = async () => {
+      await Promise.all([store.getInkPersonalProfile(), store.countInkLineSamples()])
+      return store.hasRestoredInkCopy()
+    }
+    const copied = () => {
+      const copy = native?.taught?.()
+      return copy ? unpackTaught(copy) : null
+    }
+    let taught: ReturnType<typeof copied> = null
+    try {
+      if (await usable()) return true
+      taught = copied()
+    } catch (error) {
+      if (!DAMAGED.has((error as Error)?.name)) throw error
+      taught = copied()
+      if (!taught) throw error
+      await store.deleteInkPersonalDatabase()
+    }
+    if (taught) {
+      await module.importInkPersonalBundle(taught.bundle)
+      if (!taught.enabled) await module.setInkPersonalizationEnabled(false)
+    }
+    await store.markInkCopyRestored()
     return true
   } catch {
     return false
@@ -211,7 +235,9 @@ const recognize = async (page: Page & { mode: Preference; lastMode: Mode; includ
       value = reading.text
       confidence = reading.confidence
       engineName = 'fanotes-ink'
-      leftOut = { words: reading.leftOut.words.length, drawing: reading.leftOut.drawing }
+      // Also a dash, a dot or an arrow that is no drawing for the reader but gave no text: "Ersetzen" must not take it away.
+      const read = new Set([...reading.lines.flatMap((line) => line.strokeIndexes), ...reading.leftOut.words.flat()])
+      leftOut = { words: reading.leftOut.words.length, drawing: strokes.map((_, at) => at).filter((at) => !read.has(at)) }
       reason = reading.personalized
         ? 'lokale Stifterkennung mit persönlicher Anpassung'
         : 'lokale Stifterkennung (Zeilenmodell mit Sprachmodell)'

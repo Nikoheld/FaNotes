@@ -29,20 +29,43 @@ internal fun conversionBlockAt(markdown: String, block: String, near: Int): Int 
     return found
 }
 
-/** One inserted conversion: the text before it, the block it put there and, once [ink] is set, the ink step that goes with it. */
-internal class ConversionStep(val before: String, val after: String, val block: String, val transcriptBefore: String, val transcriptAfter: String) {
+/** [block] stands somewhere in [markdown] as lines of its own. */
+internal fun hasConversionBlock(markdown: String, block: String) = "\n$markdown\n".contains("\n$block\n")
+
+/** Where an accepted text goes in the note. [known] is the text an unfinished replacement of the same ink left there. */
+internal class ConversionPlacement(before: String, block: String, known: String?) {
+    private val stands = known?.let { conversionBlockAt(before, it, near = -1) } ?: -1
+    private val end = stands + known.orEmpty().length
+    val after = if (stands >= 0) before.replaceRange(stands, end, block) else appendMarkdownBlock(before, block)
+    val at = if (stands >= 0) stands else after.lastIndexOf(block)
+
+    /** The note has no other line like this, so a later look for it cannot find one the user wrote. */
+    val unique = !hasConversionBlock(if (stands >= 0) before.removeRange(stands, end) else before, block)
+}
+
+/**
+ * One inserted conversion: the text before it, the block it put there (at [at]) and, once [ink] is set, the ink step that goes
+ * with it. [replaced] is the handwriting it takes the place of.
+ */
+internal class ConversionStep(
+    val before: String, val after: String, val block: String, val transcriptBefore: String, val transcriptAfter: String,
+    private val at: Int = after.lastIndexOf(block), val replaced: List<InkStroke> = emptyList(),
+) {
     internal var inkStamp = 0L
     internal var redoStamp = 0L
     internal var redoChanges = 0L
     /** The handwriting was replaced: its removal is the ink step [inkStamp]. */
     var ink = false
         internal set
-    private val at = after.lastIndexOf(block)
 
     /** [current] without the block; what was typed since stays. Null when the block was changed or its place is not clear. */
     fun without(current: String): String? {
         if (current == after) return before
-        val start = conversionBlockAt(current, block, at)
+        val start = if (hasConversionBlock(before, block)) {
+            // The user has lines like these: only the exact place of the insertion is not theirs.
+            val same = at >= 0 && current.startsWith(after.substring(0, at + block.length)) && conversionBlockAt(current, block, at) == at
+            if (same) at else -1
+        } else conversionBlockAt(current, block, at)
         if (start < 0) return null
         val rest = current.substring(start + block.length)
         // Behind it a line follows directly: the empty line in front now belongs to that one.

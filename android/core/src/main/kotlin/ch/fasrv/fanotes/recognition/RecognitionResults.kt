@@ -82,11 +82,9 @@ data class ConversionResult(
 )
 
 /** `ConversionLeftOut.tsx`: one line for crossed-out words or drawings, [read] when the conversion contains them. */
-fun leftOutWordsNote(count: Int, read: Boolean): String {
-    val end = if (read) "mitgelesen" else "ausgelassen"
-    return if (count == 1) recognitionUi("1 durchgestrichenes Wort $end")
-    else chromeFormat("{1} durchgestrichene Wörter $end", count.toString()) { recognitionUi(it) }
-}
+fun leftOutWordsNote(count: Int, read: Boolean): String =
+    if (count == 1) recognitionUi(if (read) "1 durchgestrichenes Wort mitgelesen" else "1 durchgestrichenes Wort ausgelassen")
+    else chromeFormat(if (read) "{1} durchgestrichene Wörter mitgelesen" else "{1} durchgestrichene Wörter ausgelassen", count.toString()) { recognitionUi(it) }
 
 fun leftOutDrawingNote(read: Boolean): String = recognitionUi(if (read) "Zeichnung mitgelesen" else "Zeichnung ausgelassen")
 

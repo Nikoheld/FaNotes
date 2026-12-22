@@ -301,4 +301,77 @@ class ConversionTabletTest {
         model.recognition.closeConversion()
         assertNull(model.recognition.conversion.value)
     }
+
+    /** From here on the note cannot be saved, until [action] is through. */
+    private fun withoutStorage(action: () -> Unit) {
+        val gated = GatedVault(DirectoryVault(graph.defaultRoot.toPath()))
+        gated.failWrites = { true }
+        graph.vault = gated
+        graph.store = NoteStore(gated, graph::noteSaved)
+        action()
+        graph.vault = DirectoryVault(graph.defaultRoot.toPath())
+        graph.store = NoteStore(graph.vault, graph::noteSaved)
+    }
+
+    @Test
+    fun anUnfinishedReplacementNeverOverwritesTheUsersOwnLine() {
+        val model = withInk(text("Hallo"), stroke(0.1), stroke(0.3))
+        model.updateMarkdown("# A\n\nHallo\n")
+        convert(model, 0, 1)
+        withoutStorage { insert(model, replace = true) }
+        assertEquals("# A\n\nHallo\n\nHallo\n", model.markdown.value)
+        assertEquals(2, model.session.document.strokes.size)
+        // The user deletes the inserted one and converts the same ink again.
+        model.updateMarkdown("# A\n\nHallo\n")
+        convert(model, 0, 1)
+        model.recognition.editConversion("Hallo Welt")
+        insert(model, replace = true)
+        assertEquals("# A\n\nHallo\n\nHallo Welt\n", model.markdown.value)
+    }
+
+    @Test
+    fun undoEndsAnUnfinishedReplacement() {
+        val model = withInk(text("Hallo"), stroke(0.1), stroke(0.3))
+        convert(model, 0, 1)
+        withoutStorage { insert(model, replace = true) }
+        model.undo()
+        assertEquals("# A", model.markdown.value)
+        model.updateMarkdown("# A\n\nHallo\n")
+        convert(model, 0, 1)
+        model.recognition.editConversion("Hallo Welt")
+        insert(model, replace = true)
+        assertEquals("# A\n\nHallo\n\nHallo Welt\n", model.markdown.value)
+    }
+
+    @Test
+    fun aNoteChangedOnDiskMakesOneCopyWithTextAndInk() {
+        val model = withInk(text("Hallo Welt"), stroke(0.1), stroke(0.3))
+        convert(model, 0, 1)
+        file("A.md").writeText(file("A.md").readText().replace("# A", "# A von anderswo"))
+        insert(model, replace = true)
+        settle("the reload") { "anderswo" in model.markdown.value && !model.unsaved.value }
+        val copies = graph.defaultRoot.listFiles()!!.filter { "(Konflikt" in it.name && it.extension == "md" }
+        assertEquals(1, copies.size)
+        val copy = NoteStore(DirectoryVault(graph.defaultRoot.toPath())).readNote(copies.single().name)
+        assertEquals(2, copy.document.strokes.size)
+        assertTrue("Hallo Welt" in copy.markdown)
+        assertTrue(model.message.value.orEmpty(), model.message.value.orEmpty().contains("anderswo"))
+    }
+
+    @Test
+    fun theHandwritingStaysWhenItsTextIsChangedDuringTheSave() {
+        val model = withInk(text("Hallo Welt"), stroke(0.1), stroke(0.3))
+        convert(model, 0, 1)
+        val gated = GatedVault(DirectoryVault(graph.defaultRoot.toPath()))
+        gated.holdWrite = "A.md"
+        graph.vault = gated
+        graph.store = NoteStore(gated, graph::noteSaved)
+        model.recognition.insertConversion(removeInk = true)
+        settle("the save") { gated.entered.count == 0L }
+        model.updateMarkdown("# A\n\nHal\n")
+        gated.release.countDown()
+        settle("the insertion") { model.recognition.conversion.value == null }
+        assertEquals("# A\n\nHal\n", model.markdown.value)
+        assertEquals(2, model.session.document.strokes.size)
+    }
 }

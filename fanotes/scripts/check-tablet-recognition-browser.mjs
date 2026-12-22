@@ -100,6 +100,15 @@ const features = async () => {
   // Text for a caller that cannot say it: everything is read.
   assert.equal((await convert(page, { include: { words: true, drawing: true } })).leftOut.words, 0)
 
+  // A dash gives no text and is no drawing for the reader: it is named, so "Ersetzen" leaves it on the page.
+  const dashed = writerPage('Morgen kein Turnen', 3)
+  dashed.strokes.push({ baseWidth: 3, pressureEnabled: true, points: Array.from({ length: 20 }, (_, at) => ({ x: 0.05 + at * 0.002, y: 0.95, t: 90_000 + at * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) })
+  const beside = await convert(dashed)
+  assert.ok(beside.value && !beside.value.includes('\n'), beside.value)
+  assert.deepEqual(beside.leftOut.drawing, [dashed.strokes.length - 1])
+  assert.deepEqual((await convert(dashed, { include: { words: true, drawing: true } })).leftOut.drawing, [dashed.strokes.length - 1], 'read too, and still no text')
+  assert.deepEqual((await convert(writerPage('Morgen kein Turnen', 3))).leftOut.drawing, [])
+
   // A word the user accepted is known at the next reading.
   const [word, seed, writer] = TAUGHT_WORD
   const strange = writerPage(word, seed, BENCH_WRITERS.tune[writer])
@@ -155,6 +164,47 @@ const features = async () => {
   await host.open()
   await host.ask('learnWords', { text: 'Hallo', language: 'de' })
   assert.equal(host.file.taught, '{"format":"fanotes-taught-v9"}')
+  // Nor one the app cannot read just now; when it can again, both are there.
+  host.file.taught = 'unreadable'
+  await host.open()
+  await host.ask('learnWords', { text: 'Quarzuhr', language: 'de' })
+  assert.equal(host.file.taught, 'unreadable')
+  host.file.taught = copy
+  await host.open()
+  const joined = await host.ask('teachState')
+  assert.equal(joined.lines, nine.lines)
+  assert.ok(joined.words > nine.words, `${joined.words} words, ${nine.words} in the copy`)
+  // Killed while the copy was put back, after the lines: the words follow at the next start.
+  host.file.taught = copy
+  await host.page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('fanotes-ink-personal')
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const change = request.result.transaction('meta', 'readwrite')
+      change.objectStore('meta').clear()
+      change.oncomplete = () => { request.result.close(); resolve() }
+    }
+  }))
+  await host.open()
+  assert.deepEqual(await host.ask('teachState'), nine)
+  // A damaged database is made anew from the copy, and stays as it is without one.
+  const damage = () => host.page.evaluate(() => new Promise((resolve, reject) => {
+    const gone = indexedDB.deleteDatabase('fanotes-ink-personal')
+    gone.onerror = () => reject(gone.error)
+    gone.onsuccess = () => {
+      const request = indexedDB.open('fanotes-ink-personal', 1)
+      request.onerror = () => reject(request.error)
+      request.onsuccess = () => { request.result.close(); resolve() }
+    }
+  }))
+  await damage()
+  host.file.taught = 'unreadable'
+  await host.open()
+  await assert.rejects(host.ask('teachState'))
+  assert.ok((await convert(strange)).value, 'a conversion still works')
+  host.file.taught = copy
+  await host.open()
+  assert.deepEqual(await host.ask('teachState'), nine)
   // Everything taken back is not an empty database: nothing returns from the copy.
   host.file.taught = copy
   await host.clearDatabase()

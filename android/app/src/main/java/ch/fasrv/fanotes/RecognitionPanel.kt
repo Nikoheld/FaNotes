@@ -190,9 +190,10 @@ private fun ConversionContent(controller: RecognitionController, ui: ConversionU
                     Muted(t("Für Fliesstext liest das Zeilenmodell der Desktop-App deutlich besser. Du kannst es in den Einstellungen unter Handschrifterkennung laden."))
                 }
             }
-            if (result != null && ui.mode == "text") {
+            if (result != null) {
                 val on = ui.included
                 if (ui.struckWords > 0) LeftOutRow(leftOutWordsNote(ui.struckWords, on.words), on.words) { controller.includeLeftOut(!on.words, on.drawing) }
+                if (ui.struckWords > 0 && !on.words && ui.scope == "selection") Muted(t("„Ersetzen“ entfernt auch die durchgestrichenen Wörter."))
                 if (ui.drawing) LeftOutRow(leftOutDrawingNote(on.drawing), on.drawing) { controller.includeLeftOut(on.words, !on.drawing) }
             }
             Segmented(listOf("text" to "Als Text", "math" to "Als Formel"), ui.mode) { controller.setConversionMode(it) }
