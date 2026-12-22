@@ -1292,6 +1292,7 @@ export const FileTree = memo(function FileTree({
           className={`file-tree__row ${
             isFolder && dropFolder === entry.relativePath ? 'is-drop-target' : ''
           } ${selected.has(entry.relativePath) ? 'is-selected' : ''}`.trim()}
+          data-renaming={entry.relativePath}
           aria-selected={multiSelect && selected.size ? selected.has(entry.relativePath) : undefined}
           data-kind={entry.kind}
           data-new={newPaths?.has(entry.relativePath) ? '' : undefined}

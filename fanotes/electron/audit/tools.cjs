@@ -27,6 +27,7 @@ const SEARCHED = 1_000_000
 const RANK = { high: 0, medium: 1, low: 2, info: 3 }
 
 const NAMES = { type: 'boolean', about: 'Also give the names behind the pseudonyms (under userContent.names).' }
+const TEXT = { type: 'boolean', about: 'Also names and the text of notes, as they are.' }
 const LIMIT = (def, max = 500) => ({ type: 'integer', min: 1, max, default: def, about: 'Rows at most.' })
 const CURSOR = { type: 'string', max: 80, pattern: /^[A-Za-z0-9._:-]+$/u, hint: 'the "next" of the answer before', about: 'Go on where the last answer ended: its "next".' }
 const SINCE = (def) => ({ type: 'string', max: 40, ...(def ? { default: def } : {}), about: 'From when: ISO time, or 30m, 2h, 3d, 2w, last-start, last-update.' })
@@ -701,7 +702,7 @@ const TOOLS = [
     },
   },
 ]
-const shared = { NAMES, LIMIT, CURSOR, SINCE, FILTERS, count, iso, filterOf, rowOf, placeOf, page, isPlain, kindWord, unseen, whole, cutShort }
+const shared = { NAMES, NOTE, TEXT, recognised, LIMIT, CURSOR, SINCE, FILTERS, count, iso, filterOf, rowOf, placeOf, page, isPlain, kindWord, unseen, whole, cutShort }
 TOOLS.push(...require('./live-tools.cjs')(shared), ...require('./old-files-tools.cjs')(shared), ...require('./report-tools.cjs')(shared, (name) => byName.get(name)))
 const byName = new Map(TOOLS.map((tool) => [tool.name, tool]))
 
