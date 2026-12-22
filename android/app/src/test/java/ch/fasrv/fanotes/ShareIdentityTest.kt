@@ -241,9 +241,10 @@ class ShareIdentityTest {
         server.down = false
         convert()
         convert()
-        assertEquals("S/Plan (2).fanote", record.archive)
-        assertEquals(emptyList<String>(), saved("S/Plan.fanote"))
-        assertEquals(listOf("S/Plan.md=VERSION 2"), saved("S/Plan (2).fanote"))
+        // The archive of the killed run is known as its own and takes the new text: the older one is in no note any more.
+        assertTrue(!file("S/Plan.md").exists() && !file("S/Plan (2).fanote").exists())
+        assertEquals("S/Plan.fanote", record.archive)
+        assertEquals(listOf("S/Plan.md=VERSION 2"), saved("S/Plan.fanote"))
     }
 
     @Test
@@ -550,7 +551,7 @@ class ShareIdentityTest {
 
     /** Stopped just before the removal; the archive is renamed and another note takes its place; then it goes on. */
     @Test
-    fun aConversionResumedOntoAnotherNoteDoesNotTellTheLink() {
+    fun aConversionResumedOntoAnotherNoteLeadsTheLinkToItsOwnTextOnly() {
         file("S/Plan.md").writeText("SHARED\n")
         shareLive("S/Plan.md")
         // The list of old names cannot be written (a full storage): the note stays verified, the file stays.
@@ -569,9 +570,11 @@ class ShareIdentityTest {
         assertTrue(file("S/Plan.fanote").renameTo(file("S/Mein Plan.fanote")))
         converted("S/Plan.fanote", "PRIVATE NOTE")
         convert()
+        // No archive at its place holds the text, so it is written again, and the link goes there.
         assertTrue(!file("S/Plan.md").exists())
-        assertEquals("", record.archive)
-        nothingFrom("S/Plan.fanote")
+        assertEquals("S/Plan (2).fanote", record.archive)
+        assertEquals(emptyList<String>(), saved("S/Plan.fanote"))
+        assertEquals(listOf("S/Plan.md=SHARED"), saved("S/Plan (2).fanote"))
     }
 
     /** `[path]` as a file of its own with [text] and, beside it, a stroke at [height] or a text box saying [box]. */
