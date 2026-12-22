@@ -307,14 +307,15 @@ class NoteTrashTest {
         directory.write("Algebra.famd", "ink".encodeToByteArray())
         val item = plain.trashEntry(path, "res-1", "2026-12-21T10:00:00.000Z")
         var moves = 0
-        // The restore dies after its first move (the process is killed).
+        // The restore dies after the ink asset and the .famd (the process is killed): the note itself is still in the trash.
         val dying = object : VaultIo by directory {
             override fun move(from: String, to: String) {
-                if (moves++ >= 1) throw java.io.IOException("Test: killed")
+                if (moves++ >= 2) throw java.io.IOException("Test: killed")
                 directory.move(from, to)
             }
         }
         assertFailsWith<java.io.IOException> { NoteStore(dying).restoreTrash("res-1") }
+        assertTrue(directory.exists("Algebra.famd") && !directory.exists("Algebra.md"), "half restored")
         val restored = NoteStore(directory).restoreTrash("res-1")
         assertEquals(item.path, restored, "the restore resumes under its own name, not as a second note")
         assertFalse(directory.walkFiles().any { it.path.contains("Algebra 2") }, "no split note")
@@ -373,7 +374,7 @@ class NoteTrashTest {
     fun anEmptyFolderThatCannotGoBackStaysInTheTrash() {
         val directory = DirectoryVault(Files.createTempDirectory("fanotes-trash-empty"))
         val plain = NoteStore(directory)
-        plain.createFolder("", "Leer")
+        directory.mkdir("Leer") // no file in it at all (createFolder writes a .keep)
         var moves = 0
         val failing = object : VaultIo by directory {
             override fun write(path: String, bytes: ByteArray) {
