@@ -75,17 +75,15 @@ export const usePageReading = (revision: string, editedRef: RefObject<boolean>, 
           const text = lines.map((line) => formatTranscriptLine(line.y, line.text))
           await window.fanotes.saveInkReading?.(key, text.join('\n'))
           // Nothing read: the note keeps the text it has.
-          if (!lines.length || !hostRef.current.keepInNote) return
-          const prose = readsAsProse(ink.text, ink)
-          if (prose && !edited) return
+          if (!edited || !lines.length || !hostRef.current.keepInNote) return
           await waitForBlur(stopped)
           if (ended) return
-          if (edited && whole) {
+          if (whole) {
             const before = hostRef.current.transcript()
             const next = mergeReadLines(before, lines, strokes.map(centreY), personalWords())
             if (next && next !== before) hostRef.current.store(next)
           }
-          if (prose) return
+          if (readsAsProse(ink.text, ink)) return
           const formulas = await hostRef.current.formulas(strokes, () => ended || document.hasFocus())
           if (!ended && formulas.length) await window.fanotes.saveInkReading?.(key, [...text, ...formulas.map((line) => formatTranscriptLine(line.y, line.text))].join('\n'))
           return

@@ -72,7 +72,8 @@ class InkBacklogTest {
         return PageReading(listOf(ReadLine(0.3, 0.02, word(ink))), emptyList())
     }
 
-    private fun quiet() = QuietInput().also { it.shown(true) }
+    /** Robolectric's own clock stands still. */
+    private fun quiet() = QuietInput { System.nanoTime() / 1_000_000 }.also { it.shown(true) }
 
     private fun backlog(quiet: QuietInput = quiet(), awaitModel: suspend () -> Unit = {}, read: suspend (NoteInk) -> PageReading = ::read) = InkBacklog(
         graph.docIndex.sources, graph.inkReadings, DoneFiles(File(graph.defaultRoot.parentFile, "recognition/readings/done")), quiet,
@@ -193,8 +194,8 @@ class InkBacklogTest {
         // The next start tries the same three once more, then only the fourth page is left.
         withTimeout(20_000) { backlog(read = broken).run() }
         assertEquals(6, tries.get())
-        running(backlog()) { until("the fourth") { reads.get() == 1 } }
-        assertTrue(hits("Birnbaum").isNotEmpty())
+        running(backlog()) { until("the fourth") { hits("Birnbaum").isNotEmpty() } }
+        assertEquals(1, reads.get())
         assertTrue(hits("Schmetterling").isEmpty())
     }
 

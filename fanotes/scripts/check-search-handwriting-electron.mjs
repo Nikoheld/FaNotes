@@ -12,7 +12,7 @@ import { buildConvertPage } from './lib/convert-page-fixture.mjs'
 import { benchPages } from './lib/recognition-bench-pages.mjs'
 
 const require = createRequire(import.meta.url)
-const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
+const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const reporter = createReporter()
 const check = reporter.ok
 const at = '2026-12-01T00:00:00.000Z'
@@ -98,7 +98,13 @@ try {
   check('after a restart the words are found at once', enough(await found(page)))
   await sleep(50_000)
   check('and nothing is read again', JSON.stringify(readingFiles()) === read)
-  check('the notes are still the same', JSON.stringify(vaultFiles()) === JSON.stringify(before))
+  // The note on screen gets its page statistics, read or not.
+  const kept = (files) => files.map(([name, , bytes]) => { const { markdown, payload } = parseFamd(Buffer.from(bytes, 'latin1').toString('utf8')); return [name, markdown, { ...payload, pageStats: null }] })
+  const flat = ([name, markdown, payload]) => ({ name, markdown, ...payload, ...payload.ink, ink: null })
+  const [was, is] = [kept(before), kept(vaultFiles())].map((files) => files.map(flat))
+  const changed = is.flatMap((file, index) => Object.keys({ ...file, ...was[index] }).filter((key) => JSON.stringify(file[key]) !== JSON.stringify(was[index]?.[key]))
+    .map((key) => `${file.name} ${key}: ${JSON.stringify(was[index]?.[key])?.slice(0, 80)} > ${JSON.stringify(file[key])?.slice(0, 80)}`))
+  check('the notes keep their ink and text', is.length === was.length && !changed.length, changed.join('; ').slice(0, 900))
 } finally {
   await stop(app, browser)
   profile.dispose()

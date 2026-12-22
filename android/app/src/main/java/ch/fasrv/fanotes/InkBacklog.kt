@@ -70,7 +70,7 @@ class InkBacklog(
                 }
                 delay(((System.nanoTime() - started) / 1_000_000).coerceIn(shortestRestMs, 30_000))
             }
-            if (sources.value === files) sources.first { it !== files }
+            if (failures < FAILURES && !readings.full) sources.first { it !== files }
         }
     }
 

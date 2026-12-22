@@ -219,9 +219,7 @@ class AppGraph(context: Context) {
             awaitModel = inkModels::awaitForSearch,
             read = { ink ->
                 val language = ch.fasrv.fanotes.recognition.recognitionLanguage(readDesk()[SETTING_RECOGNITION_LANGUAGE])
-                // The glyph recognizer's formulas cost most of the time and belong to "Handwriting to text".
-                val formulas = readDesk()[SETTING_HANDWRITING_TO_TEXT] == "on"
-                inkRecognizer.readPage(ch.fasrv.fanotes.recognition.RecognitionPage(ink.strokes, ink.width, ink.height, language, neural = true), formulas)
+                inkRecognizer.readPage(ch.fasrv.fanotes.recognition.RecognitionPage(ink.strokes, ink.width, ink.height, language, neural = true), formulas = false)
             },
             publish = docIndex::putHandwriting,
         ).run()

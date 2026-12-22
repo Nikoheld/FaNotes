@@ -472,7 +472,7 @@ class RecognitionController(
                 return@launch
             }
             if (key == keptKey || (!edited && withContext(Dispatchers.IO) { graph.inkReadings.has(key) })) return@launch
-            val read = reading { graph.quiet.whileQuiet(TRANSCRIPT_IDLE_MS) { graph.inkRecognizer.readPage(page(strokes), formulas = enabled) } } ?: return@launch
+            val read = reading { graph.quiet.whileQuiet(TRANSCRIPT_IDLE_MS) { graph.inkRecognizer.readPage(page(strokes), formulas = forNote) } } ?: return@launch
             withContext(Dispatchers.IO) { graph.inkReadings.save(key, read.transcript()) }
             graph.docIndex.readAgain(path)
             keptKey = key
