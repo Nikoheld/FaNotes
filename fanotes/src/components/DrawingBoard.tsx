@@ -170,6 +170,7 @@ import { inspectMathInputSyntax } from '../lib/mathSolverInput'
 import {
   assessNeuralTextModeCandidate,
   hasDecisiveMathLayout,
+  readsAsProse,
 } from '../lib/recognitionModeSelection'
 import type { MathSolverAction, MathSolverResult } from '../lib/mathSolver'
 import { polishRecognizedText } from '../lib/recognitionPolish'
@@ -2955,6 +2956,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const updateHistoryState = useCallback(() => {
     // Undo, redo, and clear stay on the keyboard. The bar no longer shows them.
   }, [])
+
+  // Ends a running conversion at once: the run counter changes, so the gates stop the work and nothing it still produces is
+  // shown. The ink of the page is never touched by a conversion.
+  const endRecognition = useCallback(() => {
+    recognitionRunRef.current += 1
+    setIsRecognizing(false)
+    setRecognitionProgress(null)
+  }, [])
+
+  /** Closes the card. A conversion that is still running ends with it: its result would open the card again. */
+  const closeConversion = useCallback(() => {
+    endRecognition()
+    setConversionOpen(false)
+  }, [endRecognition])
 
   const clearRecognitionScope = useCallback(() => {
     selectionStartRef.current = null
@@ -6506,7 +6521,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const runId = ++mathCorrectionRunRef.current
     const groups = groupMathInkLines(selectedStrokes, { width: sourceWidth, height: sourceHeight })
     setMathCorrectionSession({ rect, lines: [], status: 'recognizing' })
-    setConversionOpen(false)
+    closeConversion()
     setNotice(null)
     try {
       if (groups.length < 2) {
@@ -6566,7 +6581,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setMathCorrectionSession({ rect, lines: [], status: 'error', error: message })
       setNotice({ kind: 'error', text: message })
     }
-  }, [recognitionLanguage, sourceHeight, sourceWidth, verifyMathCorrectionLines])
+  }, [closeConversion, recognitionLanguage, sourceHeight, sourceWidth, verifyMathCorrectionLines])
 
   const openMathSolverAtPoint = useCallback(async (point: Pick<StrokePoint, 'x' | 'y'>) => {
     const selection = selectMathInkAtPoint(handwritingStrokes(strokesRef.current), point, {
@@ -6576,7 +6591,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!selection) return
     const runId = ++mathSolverRunRef.current
     clearRecognitionScope()
-    setConversionOpen(false)
+    closeConversion()
     setMathSolverInput('')
     setMathSolverVariable('')
     setMathSolverSelection({
@@ -6644,7 +6659,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         error: message,
       })
     }
-  }, [clearRecognitionScope, recognitionLanguage, sourceHeight, sourceWidth])
+  }, [clearRecognitionScope, closeConversion, recognitionLanguage, sourceHeight, sourceWidth])
 
   // ── Collapsible sections ──────────────────────────────────────────────────
   // A section is a title band (typed or handwritten) with a body below it. Collapsing lifts
@@ -7756,7 +7771,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         gestureToolRef.current = 'pen'
         activeStrokeRef.current = null
         clearRecognitionScope()
-        setConversionOpen(false)
+        closeConversion()
         return
       }
       commitPendingSolverTap()
@@ -7900,7 +7915,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // inputActive is a dependency: a board mounted inert (keyboard mode showing
   // saved ink) kept a handler that still saw inputActive=false after the pen
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
-  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
+  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // Only the buffered pen or mouse is held back: a finger (pan, palm) or another pointer keeps working.
@@ -10143,13 +10158,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         setRecognitionProgress({ done, total })
       }
       const qwenVisionPlanned = Boolean(settings.qwenVisionRecognition && settings.qwenVisionLicenseAccepted && window.fanotes.recognizeQwenVision)
-      // In text mode the line model's reading wins whenever it has text, so the glyph recognizer (the part whose cost grows
-      // faster than the page) only runs when the line model is missing or reads nothing.
-      const inkFirst = requestedMode === 'text' && !qwenVisionPlanned && typeof window.fanotes.recognizeInkLine === 'function'
+      // The line model reads first. In text mode its reading wins whenever it has text, in automatic mode when it is clearly
+      // prose, so the glyph recognizer (the part whose cost grows faster than the page) only runs for the rest.
+      const inkFirst = requestedMode !== 'math' && !qwenVisionPlanned && typeof window.fanotes.recognizeInkLine === 'function'
       let resolvedMode: RecognitionMode = requestedMode === 'math' ? 'math' : 'text'
       let recognized: RecognitionToken[] = []
       let value = ''
       let automaticDetection = null as AutomaticRecognitionResult | null
+      let proseDetection = null as Pick<AutomaticRecognitionResult, 'confidence' | 'reason' | 'textScore' | 'mathScore'> | null
       const runClassic = async () => {
         if (!await ensureClassic()) return false
         const { recognizeClassicPage } = await import('../lib/pageRecognition')
@@ -10243,13 +10259,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // Stored only together with the text on the card: a run that fails or is cancelled leaves both as they were.
       let read = shown
       if (requestedMode !== 'math' && !qwenVisionUsed) {
+        let ink: InkRecognitionResult | null = null
         try {
           const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([
             import('../lib/inkRecognition'),
             import('../lib/inkPersonalization'),
           ])
           await activateInkPersonalization(recognitionLanguage).catch(() => null)
-          const ink = await recognizeInk(
+          ink = await recognizeInk(
             engineStrokes,
             recognitionLanguage,
             sourceWidth,
@@ -10264,7 +10281,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
             },
           )
-          if (runId !== recognitionRunRef.current) return
+        } catch (error) {
+          if (error instanceof RecognitionCancelled) throw error
+          // The classic glyph result stays; the diagnostics panel shows why.
+          console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
+        }
+        if (runId !== recognitionRunRef.current) return
+        // Automatic mode and not clearly prose: the glyph recognizer reads too, and both readings are compared below.
+        if (inkFirst && requestedMode === 'auto' && !(ink && readsAsProse(ink.text, ink)) && !await runClassic()) return
+        if (ink) {
           logInkRecognitionDiagnostics(ink)
           const compact = ink.text.replace(/\s/gu, '')
           const inkModeAssessment = assessNeuralTextModeCandidate(
@@ -10280,29 +10305,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             resolvedMode = 'text'
             value = ink.text
             read = { result: ink, strokes: engineStrokes }
-            if (automaticDetection) {
+            if (requestedMode === 'auto') {
               const inkTextScore = 1.1 + ink.confidence / 45 + Math.min(1.4, letters * 0.08)
-              automaticDetection = {
-                ...automaticDetection,
-                mode: 'text',
-                tokens: recognized,
-                value,
+              proseDetection = {
                 confidence: ink.confidence,
                 reason: ink.personalized
                   ? 'lokale Stifterkennung mit persönlicher Anpassung'
                   : 'lokale Stifterkennung (Zeilenmodell mit Sprachmodell)',
-                textScore: Math.max(automaticDetection.textScore, inkTextScore),
+                textScore: Math.max(automaticDetection?.textScore ?? 0, inkTextScore),
+                mathScore: automaticDetection?.mathScore ?? 0,
               }
             }
           }
-        } catch (error) {
-          if (error instanceof RecognitionCancelled) throw error
-          // The classic glyph result stays; the diagnostics panel shows why.
-          console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
         }
       }
       // The line model gave nothing for a text conversion: the glyph recognizer reads the page after all.
-      if (inkFirst && !read && !await runClassic()) return
+      if (inkFirst && requestedMode === 'text' && !read && !await runClassic()) return
 
       if (
         resolvedMode === 'math'
@@ -10351,11 +10369,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         value = merged
       }
       inkConversionRef.current = read
-      setAutomaticResult(automaticDetection ? {
-        confidence: automaticDetection.confidence,
-        reason: automaticDetection.reason,
-        textScore: automaticDetection.textScore,
-        mathScore: automaticDetection.mathScore,
+      const detection = proseDetection ?? automaticDetection
+      setAutomaticResult(detection ? {
+        confidence: detection.confidence,
+        reason: detection.reason,
+        textScore: detection.textScore,
+        mathScore: detection.mathScore,
       } : null)
       onSettingsChange?.({
         recognitionMode: requestedMode,
@@ -10388,14 +10407,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     recognizeLatestRef.current = recognize
   }, [recognize])
 
-  // Pressing Cancel ends the run at once: the run counter changes, so the gates stop the work and nothing it still
-  // produces is shown. The ink of the page is never touched by a conversion.
   const cancelRecognition = useCallback(() => {
-    recognitionRunRef.current += 1
-    setIsRecognizing(false)
-    setRecognitionProgress(null)
+    endRecognition()
     setNotice({ kind: 'info', text: 'Konvertierung abgebrochen.' })
-  }, [])
+  }, [endRecognition])
 
   // Closing the board (note switch, app close) ends a running conversion: its result belongs to this note only.
   useEffect(() => () => { recognitionRunRef.current += 1 }, [])
@@ -10757,7 +10772,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathSolverSelection()
     closeMathCorrectionSession()
     setMathCorrectorEnabled(false)
-    setConversionOpen(false)
+    closeConversion()
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
     setTapTool(null)
@@ -10768,7 +10783,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionMode(true)
     setSelectionPurpose('edit')
     setSelectionRect(null)
-  }, [closeMathCorrectionSession, closeMathSolverSelection, restoreUnmovedSelection])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, restoreUnmovedSelection])
 
   const aiAskOn = useSyncExternalStore(subscribeAiAskAvailable, aiAskAvailable, aiAskAvailable)
   /** "Mit AI beantworten": the selected strokes go to the AI provider as one picture. */
@@ -11220,18 +11235,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathSolverSelection()
     closeMathCorrectionSession()
     setMathCorrectorEnabled(false)
-    recognitionRunRef.current += 1
     recognitionStrokesRef.current = null
     setRecognitionScope('selection')
     setSelectionMode(true)
     setSelectionPurpose('conversion')
     setSelectionRect(null)
-    setConversionOpen(false)
+    closeConversion()
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
     requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [closeMathCorrectionSession, closeMathSolverSelection, settings.experimentalHandwritingToText])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, settings.experimentalHandwritingToText])
 
   const updateHiddenTranscript = useCallback(async () => {
     if (exportingCanvasRef.current) return
@@ -11479,9 +11493,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ? { recognitionMode: 'auto' }
       : { recognitionMode: nextMode, lastRecognitionMode: nextMode })
     const scopedStrokes = handwritingStrokes(recognitionStrokesRef.current ?? strokesRef.current)
-    if (scopedStrokes.length && resourcesRef.current?.model.length) {
-      void recognize(nextMode, scopedStrokes)
-    }
+    // The glyph model may not be loaded yet (the line model read the page alone): `recognize` loads it when it needs it.
+    if (scopedStrokes.length) void recognize(nextMode, scopedStrokes)
   }, [mode, onSettingsChange, recognize])
 
   const updateToken = useCallback((tokenId: string, labelId: string) => {
@@ -11846,19 +11859,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       bumpRevision()
       setDirty(true)
     }
-    recognitionRunRef.current += 1
     recognitionStrokesRef.current = null
     setMathCorrectorEnabled(true)
     setSelectionPurpose('math-correction')
     setSelectionMode(true)
     setSelectionRect(null)
     setRecognitionScope('selection')
-    setConversionOpen(false)
+    closeConversion()
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
     requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [bumpRevision, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, mathSolverEnabled, setDirty])
+  }, [bumpRevision, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, mathSolverEnabled, setDirty])
 
   const toggleMathCorrector = useCallback(() => {
     if (!settings.experimentalHandwritingToText) {
@@ -11876,13 +11888,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (settings.experimentalHandwritingToText) return
-    setConversionOpen(false)
+    closeConversion()
     setMathSolverEnabled(false)
     setMathCorrectorEnabled(false)
     setSelectionMode((current) => current && selectionPurpose === 'edit' ? current : false)
     closeMathSolverSelection()
     closeMathCorrectionSession()
-  }, [closeMathCorrectionSession, closeMathSolverSelection, selectionPurpose, settings.experimentalHandwritingToText])
+  }, [closeConversion, closeMathCorrectionSession, closeMathSolverSelection, selectionPurpose, settings.experimentalHandwritingToText])
 
   const updateMathCorrectionLine = useCallback((lineId: string, input: string) => {
     setMathCorrectionSession((current) => current ? {
@@ -11941,7 +11953,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     clearRecognitionScope()
     closeMathSolverSelection()
     closeMathCorrectionSession()
-    setConversionOpen(false)
+    closeConversion()
     setNotice(null)
   }
 
@@ -12529,7 +12541,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.clearTimeout(timer)
       if (idle && typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(idle)
     }
-  }, [inline])
+  }, [closeConversion, inline])
 
   const graphPreview = useMemo(() => {
     try {
@@ -14224,7 +14236,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           <div className="lw-conversion-head">
             <span className="lw-spark"><Sparkles size={17} /></span>
             <div><strong>Intelligente Konvertierung</strong><small>{recognitionScope === 'selection' ? `${recognitionStrokesRef.current?.length ?? 0} Striche im ausgewählten Bereich` : 'Ganze Seite'} · vollständig lokal</small></div>
-            <button type="button" className="lw-draw-icon" aria-label="Konvertierung schließen" onClick={() => { setConversionOpen(false); clearRecognitionScope() }}><X size={17} /></button>
+            <button type="button" className="lw-draw-icon" aria-label="Konvertierung schließen" onClick={() => { closeConversion(); clearRecognitionScope() }}><X size={17} /></button>
           </div>
 
           <div className="lw-mode-switch">

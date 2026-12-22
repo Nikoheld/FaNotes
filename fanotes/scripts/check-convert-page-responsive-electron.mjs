@@ -14,6 +14,7 @@
 //   CONVERT_MEASURE=1      only measure and print (CONVERT_REPORT=<file> writes the numbers), no assertions (baseline runs)
 //   CONVERT_LIMIT_MS=250   limit for the longest block on a reference-speed machine
 //  4. The same page again reads nothing twice.  5. Crossed-out words that were left out are named, and one press reads them.
+//  6. In automatic mode a page of sentences becomes text and a page of formulas a formula (CONVERT_AUTO_ONLY=1: only this).
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -23,6 +24,7 @@ import { connect, createProfile, createReporter, dismissNotices, electronBinary,
 import { buildConvertPage } from './lib/convert-page-fixture.mjs'
 import { installBlockMonitor, readBlockMonitor, referenceLoopMs, resetBlockMonitor } from './lib/convert-page-probe.mjs'
 import { markedPages } from './lib/ink-marks-pages.mjs'
+import { benchPages, Page } from './lib/recognition-bench-pages.mjs'
 import { diffProcesses, snapshotProcesses } from './lib/process-cpu.mjs'
 
 const require = createRequire(import.meta.url)
@@ -40,6 +42,7 @@ const reporter = createReporter()
 const measureOnly = process.env.CONVERT_MEASURE === '1'
 // CONVERT_FULL_ONLY=1: only the whole-page conversion (also runs on a build without progress and Cancel).
 const fullOnly = process.env.CONVERT_FULL_ONLY === '1'
+const autoOnly = process.env.CONVERT_AUTO_ONLY === '1'
 const check = (name, pass, detail = '') => { if (measureOnly) console.log(`${pass ? 'ok  ' : 'note'} ${name}${detail !== '' ? ` -> ${String(detail).slice(0, 200)}` : ''}`); else reporter.ok(name, pass, detail) }
 const at = '2026-12-01T00:00:00.000Z'
 const target = Number(process.env.CONVERT_STROKES) || 600
@@ -51,7 +54,7 @@ const profile = createProfile('convert-page-', {
   experimentalHandwritingToText: true,
   experimentalHandwritingToTextSeenVersion: JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version,
   recognitionLanguage: 'de',
-  recognitionMode: process.env.CONVERT_MODE || 'text',
+  recognitionMode: process.env.CONVERT_MODE || (autoOnly ? 'auto' : 'text'),
 })
 const writeNote = (name, strokes, width, height) => {
   const file = path.join(profile.vault, `${name}.famd`)
@@ -69,6 +72,14 @@ const otherPath = writeNote('Zweite', small.strokes, small.sourceWidth, small.so
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'fixtures', name), 'utf8'))
 const struck = markedPages(fixture('recognition-bench-ink.json'), fixture('ink-recognition-cases.json')).find((entry) => entry.id === STRUCK_PAGE)
 const struckPath = writeNote('Gestrichen', struck.strokes.map((stroke) => ({ ...small.strokes[0], ...stroke })), struck.width, struck.height)
+const benchInk = fixture('recognition-bench-ink.json')
+const full = (strokes) => strokes.map((stroke) => ({ ...small.strokes[0], ...stroke, points: stroke.points.map((point) => ({ ...small.strokes[0].points[0], ...point })) }))
+const sentences = benchPages('held', benchInk, fixture('ink-recognition-cases.json')).find((entry) => entry.id === 'held-german-0')
+const sentencesPath = writeNote('Klartext', full(sentences.strokes), sentences.width, sentences.height)
+const equations = new Page(77)
+for (const [index, line] of ['3x + 5 = 20', '3x = 15', 'x = 5'].entries()) equations.write(benchInk.writers.tst_UJI_W12, line, { x: 90, y: 160 + index * 70, size: 15 })
+const formulas = equations.done('formulas', 'formula', 'de')
+writeNote('Gleichung', full(formulas.strokes), formulas.width, formulas.height)
 const { parseFamd } = require('../electron/famd.cjs')
 // The app may rewrite the file when it opens it; what must never change is the ink.
 const inkOf = () => JSON.stringify(parseFamd(fs.readFileSync(notePath, 'utf8')).payload.ink.strokes)
@@ -110,6 +121,7 @@ try {
   await installBlockMonitor(page)
   await sleep(1500)
 
+  if (!autoOnly) {
   // ── 1. Cancel ──
   if (!fullOnly) {
   await startConversion({ measure: true })
@@ -131,9 +143,25 @@ try {
   report.cancelBlock = cancelBlock
   check(`the app was not blocked while converting and cancelling (longest ${cancelBlock.max} ms, limit ${limit} ms)`, cancelBlock.max <= limit, JSON.stringify(cancelBlock.worst) + JSON.stringify(cancelBlock.loaf))
 
+  // ── 1b. Closing the card ends the conversion too ──
+  const cardShown = () => page.evaluate(() => Boolean(document.querySelector('.lw-conversion-panel')))
+  await startConversion()
+  for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
+  const during = await progress()
+  await page.locator('.lw-conversion-panel button[aria-label="Konvertierung schließen"]').click({ timeout: 20_000 })
+  await sleep(300)
+  const closed = !(await cardShown())
+  // Longer than the whole page takes to read.
+  let reopened = false
+  for (let tries = 0; tries < 100 * slowdown && !reopened; tries += 1) { await sleep(100); reopened = await cardShown() }
+  check('the card closed during the reading stays closed', Boolean(during) && closed && !reopened, JSON.stringify({ during, closed, reopened }))
+  check('and the ink is unchanged', inkOf() === originalInk)
+  if (reopened) await page.locator('.lw-conversion-panel button[aria-label="Konvertierung schließen"]').click()
+
   // ── 2. Leaving the note ends the conversion ──
   await startConversion()
   for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
+  check('a new conversion starts right after the card was closed', Boolean(await progress()))
   await page.locator('.file-tree__row', { hasText: 'Zweite' }).first().click()
   await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 10_000 }).catch(() => {})
   await sleep(5_000)
@@ -291,6 +319,56 @@ try {
   check('and a notice says to convert again', notice)
   for (let tries = 0; tries < 50 && parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length !== JSON.parse(inkBefore).length + 1; tries += 1) await sleep(200)
   check('and the stroke is on the page', parseFamd(fs.readFileSync(struckPath, 'utf8')).payload.ink.strokes.length === JSON.parse(inkBefore).length + 1)
+  }
+  }
+
+  // ── 6. Automatic mode: sentences stay text, formulas stay formulas ──
+  if (!fullOnly) {
+  const inkIds = () => JSON.stringify(parseFamd(fs.readFileSync(sentencesPath, 'utf8')).payload.ink.strokes.map((stroke) => [stroke.id, stroke.points.length]))
+  const sentencesInk = inkIds()
+  const result = async () => {
+    await page.waitForFunction(() => document.querySelector('.lw-conversion-panel textarea')?.value && !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 300_000 }).catch(() => {})
+    return { text: await panelText(), kind: await page.evaluate(() => document.querySelector('.lw-auto-detection strong')?.textContent ?? '') }
+  }
+  const mode = (name) => page.locator('.lw-conversion-panel .lw-mode-switch button', { hasText: name }).click()
+  const shot = async (name) => {
+    if (!process.env.CONVERT_SHOTS) return
+    // The note opens in the middle of its sheet: show the top of the ink.
+    await page.evaluate(() => {
+      const view = document.querySelector('.paper-view')
+      view.scrollTop += document.querySelector('.unified-paper canvas').getBoundingClientRect().top - view.getBoundingClientRect().top
+    })
+    await sleep(700)
+    await page.screenshot({ path: path.join(process.env.CONVERT_SHOTS, name) })
+  }
+  await openNote('Klartext')
+  await shot('page.png')
+  await startConversion()
+  await page.locator('.lw-conversion-panel').waitFor({ timeout: 30_000 })
+  const autoStarted = Date.now()
+  // Started in text mode (the profile of this check): changing the mode converts again, also before the glyph recognizer was ever loaded.
+  if (!autoOnly) { await result(); await mode('Automatisch') }
+  const prose = await result()
+  report.autoMs = Date.now() - autoStarted
+  await shot('automatic-sentences.png')
+  const words = sentences.truth.match(/\p{L}{3,}/gu)
+  const found = words.filter((word) => prose.text.toLowerCase().includes(word.toLowerCase())).length
+  check('automatic mode reads a page of sentences as text', /Text$/u.test(prose.kind) && found >= words.length * 0.8, JSON.stringify({ kind: prose.kind, words: `${found}/${words.length}`, ms: report.autoMs, text: prose.text.slice(0, 90) }))
+  await mode('Mathematik')
+  const forced = await result()
+  check('choosing Mathematik by hand still reads the page as a formula', forced.text.length > 0 && forced.text !== prose.text, JSON.stringify(forced.text.slice(0, 80)))
+  await mode('Text')
+  const chosen = await result()
+  check('choosing Text by hand gives the text', words.filter((word) => chosen.text.toLowerCase().includes(word.toLowerCase())).length >= words.length * 0.8, JSON.stringify(chosen.text.slice(0, 80)))
+  check('the ink of the page of sentences did not change', inkIds() === sentencesInk)
+  await openNote('Gleichung')
+  await startConversion()
+  await page.locator('.lw-conversion-panel').waitFor({ timeout: 30_000 })
+  await result()
+  await mode('Automatisch')
+  const formula = await result()
+  await shot('automatic-formulas.png')
+  check('automatic mode still reads a page of formulas as a formula', /Mathematik$/u.test(formula.kind) && formula.text.length > 0, JSON.stringify(formula))
   }
 } finally {
   await stop(app, browser)
