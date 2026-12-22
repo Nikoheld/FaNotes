@@ -766,38 +766,37 @@ class InkSurfaceView @JvmOverloads constructor(
     /** False for a box a collapsed section holds: it is neither drawn nor edited until the section opens. */
     fun noteTextFieldShown(id: String): Boolean = shownNoteTextFields.any { it.id == id }
 
-    /** Screen rect of a note text field on show. Null until the sheet has a size, and for a folded box. */
-    fun noteTextFieldScreenRect(id: String, liveText: String? = null, contentHeightPx: Float? = null): ch.fasrv.fanotes.desk.WorksheetFieldRect? {
+    /**
+     * Screen rect of a note text field on show, [contentHeightPx] tall (but never lower than an empty box). Null until the
+     * sheet has a size, and for a folded box. It is where the box is drawn at rest: a box taller than the rest of its
+     * sheet runs over the edge instead of being pushed up or cut, so its editor never hides the line that is typed.
+     */
+    fun noteTextFieldScreenRect(id: String, contentHeightPx: Float): ch.fasrv.fanotes.desk.WorksheetFieldRect? {
         if (width <= 0 || height <= 0) return null
         val field = shownNoteTextFields.firstOrNull { it.id == id } ?: return null
         val scale = pixelsPerPageUnit()
         val sheetWidth = sessionWidth()
         val sheetHeight = sessionHeight()
+        if (sheetWidth <= 0.0 || sheetHeight <= 0.0) return null
         val origin = ch.fasrv.fanotes.desk.noteTextFieldOrigin(field, pageFrames, sheetWidth, sheetHeight)
         val (sx, sy) = normToScreen(origin.first, origin.second)
         val span = ch.fasrv.fanotes.desk.noteTextFieldWidthFraction(field, pageFrames, sheetWidth)
         val density = resources.displayMetrics.density
         val boxWidth = max(96f * density, (span * sheetWidth * scale).toFloat())
-        val fontSize = (field.fontSize * scale).toFloat().coerceAtLeast(12f)
-        val canvasHeight = max(38f * density, contentHeightPx ?: run {
-            val shown = liveText ?: field.text
-            val chars = ch.fasrv.fanotes.desk.worksheetCharsPerLine(boxWidth, fontSize, scale)
-            val lines = ch.fasrv.fanotes.desk.wrapBoxLines(shown.ifEmpty { " " }, chars)
-            lines.size * fontSize * 1.35f + 12f * density
-        })
-        val pageWidth = (sheetWidth * scale).toFloat()
-        val pageHeight = (sheetHeight * scale).toFloat()
-        return ch.fasrv.fanotes.desk.worksheetFieldFrame(
-            anchorX = sx,
-            anchorY = sy,
-            widthPx = boxWidth,
-            canvasHeightPx = canvasHeight,
-            pageLeft = pageLeft,
-            pageTop = pageTop,
-            pageRight = pageLeft + pageWidth,
-            pageBottom = pageTop + pageHeight,
-            desktopMinPx = 38f * density,
-        )
+        if (!sx.isFinite() || !sy.isFinite() || !boxWidth.isFinite()) return null
+        return ch.fasrv.fanotes.desk.WorksheetFieldRect(sx, sy, boxWidth, max(38f * density, contentHeightPx))
+    }
+
+    /** Moves the page by px of the screen, as a finger would. */
+    fun panBy(dx: Float, dy: Float) {
+        if (dx == 0f && dy == 0f) return
+        stopFling()
+        val (x, y) = unrotate(width / 2f + dx, height / 2f + dy)
+        pageLeft += x - width / 2f
+        pageTop += y - height / 2f
+        clampPan()
+        invalidate()
+        publishCamera()
     }
 
     /** Where the text boxes sit on this note: its sheet, or its PDF pages. */

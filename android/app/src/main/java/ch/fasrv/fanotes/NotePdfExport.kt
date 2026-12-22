@@ -14,6 +14,7 @@ import android.text.TextPaint
 import ch.fasrv.fanotes.desk.AnchoredBox
 import ch.fasrv.fanotes.desk.AnchoredHighlight
 import ch.fasrv.fanotes.desk.NoteLinkMark
+import ch.fasrv.fanotes.desk.PDF_EXPORT_MAX_PAGES
 import ch.fasrv.fanotes.desk.PDF_PAGE_HEIGHT_PT
 import ch.fasrv.fanotes.desk.PDF_PAGE_MARGIN_PT
 import ch.fasrv.fanotes.desk.PDF_PAGE_WIDTH_PT
@@ -31,6 +32,7 @@ import ch.fasrv.fanotes.desk.noteLinkAppearanceToken
 import ch.fasrv.fanotes.desk.noteLinkToSheet
 import ch.fasrv.fanotes.desk.noteTextFieldOrigin
 import ch.fasrv.fanotes.desk.noteTextFieldWidthFraction
+import ch.fasrv.fanotes.desk.PdfPageSlice
 import ch.fasrv.fanotes.desk.pdfPageSlices
 import ch.fasrv.fanotes.desk.pdfPaperText
 import ch.fasrv.fanotes.ink.InkDocument
@@ -64,12 +66,58 @@ internal fun layoutSheetTextBoxes(
     }
 }
 
-/** Draws the boxes that touch the sheet between [from] and [to]; the words stay text in the PDF. */
+/**
+ * The pages of the PDF, ended a little earlier where the lower edge would cut a line of a text box in two: the whole line
+ * then stands on the next page. A line that would leave more than a quarter of the page empty is cut as before.
+ */
+internal fun slicesBetweenLines(slices: List<PdfPageSlice>, boxes: List<SheetTextBox>): List<PdfPageSlice> {
+    val tall = slices.firstOrNull()?.sourceHeight ?: return slices
+    val end = slices.last().run { sourceTop + sourceHeight }
+    if (slices.size < 2 || boxes.isEmpty()) return slices
+    val pages = ArrayList<PdfPageSlice>()
+    var top = 0.0
+    while (end - top > 0.01 && pages.size < PDF_EXPORT_MAX_PAGES) {
+        val full = minOf(top + tall, end)
+        val least = top + tall * 0.75
+        fun above(y: Double) = if (y >= end) null else boxes.mapNotNull { it.lineTopAt(y) }.minOrNull()
+        val first = above(full)?.takeIf { it >= least } ?: full
+        // A box beside it may have a line there: further up, until no line is cut. Without such a place the first one is kept.
+        var cut = first
+        while (true) {
+            cut = above(cut) ?: break
+            if (cut < least) {
+                cut = first
+                break
+            }
+        }
+        pages += PdfPageSlice(pages.size, top, cut - top)
+        top = cut
+    }
+    return pages
+}
+
+/** The upper edge of the line of this box that [y] of the sheet goes through; null between two lines and outside the box. */
+private fun SheetTextBox.lineTopAt(y: Double): Double? {
+    val text = layout.text
+    val first = (top + layout.padY).toDouble()
+    val at = y - first
+    // The last line is the painter's own empty one.
+    if (at <= 0.0 || at >= text.getLineTop(text.lineCount - 1)) return null
+    val line = text.getLineForVertical(at.toInt())
+    val upper = text.getLineTop(line)
+    // Below its letters a line has a gap, which may be cut.
+    val letters = text.getLineBottom(line) - text.spacingAdd
+    return if (at - upper < 0.5 || at >= letters) null else first + upper
+}
+
+/** Draws the boxes that touch the sheet between [from] and [to] on their paper; the words stay text in the PDF. */
 internal fun drawSheetTextBoxes(canvas: Canvas, boxes: List<SheetTextBox>, scale: Float, from: Double, to: Double) {
+    val painter = NoteTextBoxPainter()
     for (box in boxes) {
         if (box.top > to || box.top + box.layout.height < from) continue
         canvas.save()
         canvas.scale(scale, scale)
+        painter.drawCard(canvas, box.layout, empty = false, box.left, box.top, 1f)
         canvas.translate(box.left + box.layout.padX, box.top + box.layout.padY)
         box.layout.text.draw(canvas)
         canvas.restore()
@@ -127,7 +175,7 @@ fun writeNotePdf(
         placements.maxOfOrNull { it.top + it.height + 36.0 } ?: 0.0,
         sheetBoxes.maxOfOrNull { (it.top + it.layout.height).toDouble() } ?: 0.0,
     )
-    val slices = pdfPageSlices(sourceWidth, virtualHeight)
+    val slices = slicesBetweenLines(pdfPageSlices(sourceWidth, virtualHeight), sheetBoxes)
     val pageHeight = (virtualHeight * scale).toFloat()
     val paper = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
     val ruling = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }

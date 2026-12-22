@@ -1471,7 +1471,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
         noteHost.visibility = GONE
         // Extra characters are stopped at the source; otherwise the field shows text that is never stored.
         noteField.maxChars = ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS
-        noteField.onVisibleEdit = { _, _ -> sendNoteFieldText() }
+        noteField.onVisibleEdit = { _, _ ->
+            sendNoteFieldText()
+            noteCaretMoved()
+        }
+        noteField.onCaret = { noteCaretMoved() }
+        noteHost.tables.onReveal = { noteCaretMoved() }
         noteField.onFollowLink = { target, web, anchor -> onFollowLink(target, web, anchor) }
         noteField.onEscape = { onNoteTextFieldClosed() }
         noteHost.tables.barCeiling = { noteBarCeiling() }
@@ -3031,6 +3036,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        noteCaretMoved()
         if (compareId != null) post { applyCompare() }
         post { fitBars() }
     }
@@ -3648,8 +3654,59 @@ class NotePageView(context: Context) : FrameLayout(context) {
         pinToSheet(noteHost, left, top, right, bottom)
         placeNoteTextFieldBar(field, left, top, bottom)
         placeNoteBoxHandles(left, top, right, bottom)
-        if (opening) focusNoteField(id)
+        if (opening) {
+            focusNoteField(id)
+            noteCaretMoved()
+        }
         ink.invalidate()
+    }
+
+    private val followNoteCaret = Runnable { keepNoteCaretInSight() }
+
+    /**
+     * The caret of the open box was moved here (a key, a tap, the keyboard that takes a part of the page): the page goes
+     * after it. A page the user scrolls or zooms stays where it was put, and so does one that another device types into.
+     */
+    private fun noteCaretMoved() {
+        if (openNoteFieldId == null) return
+        removeCallbacks(followNoteCaret)
+        post(followNoteCaret)
+    }
+
+    private fun keepNoteCaretInSight() {
+        if (openNoteFieldId == null || noteDrag != null || penDown || !noteHost.hasFocus()) return
+        val inBox = noteHost.caretRect() ?: return
+        // Where the box and the caret are on a turned page: as the box itself is turned, around the middle of the sheet view.
+        val turn = android.graphics.Matrix().apply { setRotate(ink.sheetRotation(), ink.width / 2f, ink.height / 2f) }
+        val box = android.graphics.RectF(noteHost.left.toFloat(), noteHost.top.toFloat(), noteHost.right.toFloat(), noteHost.bottom.toFloat())
+        val caret = android.graphics.RectF(inBox).apply { offset(box.left, box.top) }
+        turn.mapRect(box)
+        turn.mapRect(caret)
+        val margin = dp(8).toFloat()
+        // A toolbar the user dragged to the middle of the page or lower is not its upper edge.
+        val ceiling = maxOf(noteBarCeiling().takeIf { it <= height / 3 } ?: 0, ink.topInsetPx, dp(8)).toFloat()
+        val floor = minOf(height, ink.height) - margin
+        val cell = noteHost.tables.active
+        val barHeight = if (cell) noteHost.tables.barHeight else noteBar.height
+        fun shift(limit: Float): Float {
+            val low = limit.coerceAtLeast(ceiling + caret.height())
+            return if (caret.bottom > low) low - caret.bottom else if (caret.top < ceiling) ceiling - caret.top else 0f
+        }
+        var dy = shift(floor)
+        // The bar of a tall box stands at the lower edge of the page, over the box: the caret stays above it.
+        val barTop = noteBarTop((box.top + dy).toInt(), (box.bottom + dy).toInt(), barHeight)
+        if (cell || (barTop < caret.bottom + dy && barTop + barHeight > caret.top + dy)) dy = shift(floor - barHeight - margin)
+        val (minX, maxX) = noteFreeX()
+        val step = (maxX - minX) / 4f
+        // Sideways a quarter of the page at a time, or a long line would move with every letter; not past the box's own edge.
+        val dx = when {
+            caret.left < minX -> minOf(minX - caret.left + step, maxOf(minX - caret.left, minX - box.left))
+            caret.right > maxX -> maxOf(maxX - caret.right - step, minOf(maxX - caret.right, maxX - box.right))
+            else -> 0f
+        }
+        if (dx == 0f && dy == 0f) return
+        ink.panBy(dx, dy)
+        noteHost.tables.onDrawn()
     }
 
     private fun styleNoteField(field: ch.fasrv.fanotes.desk.NoteTextField) {
@@ -3727,16 +3784,25 @@ class NotePageView(context: Context) : FrameLayout(context) {
         noteBar.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val barWidth = noteBar.measuredWidth
         val barHeight = noteBar.measuredHeight
+        val y = noteBarTop(top, bottom, barHeight)
+        val (minX, freeRight) = noteFreeX()
+        val x = left.coerceIn(minX, (freeRight - barWidth).coerceAtLeast(minX))
+        noteBar.layout(x, y, x + barWidth, y + barHeight)
+    }
+
+    private fun noteBarTop(top: Int, bottom: Int, barHeight: Int): Int {
         val margin = dp(8)
-        val ceiling = noteBarCeiling()
         val above = top - margin - barHeight
-        val y = if (above >= ceiling) above else (bottom + margin).coerceAtMost(height - barHeight - margin)
-        // A side rail covers one edge of the page: keep the bar beside it, not under it.
+        return if (above >= noteBarCeiling()) above else (bottom + margin).coerceAtMost(height - barHeight - margin)
+    }
+
+    /** Left and right end of the page beside a side rail, which covers one edge of it. */
+    private fun noteFreeX(): Pair<Int, Int> {
+        val margin = dp(8)
         val railOpen = rail.visibility == VISIBLE
         val minX = if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE) (rail.translationX + rail.width).toInt() + margin else margin
-        val maxX = (if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT) rail.translationX.toInt() - margin else width - margin) - barWidth
-        val x = left.coerceIn(minX, maxX.coerceAtLeast(minX))
-        noteBar.layout(x, y, x + barWidth, y + barHeight)
+        val maxX = if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT) rail.translationX.toInt() - margin else width - margin
+        return minX to maxX
     }
 
     /**

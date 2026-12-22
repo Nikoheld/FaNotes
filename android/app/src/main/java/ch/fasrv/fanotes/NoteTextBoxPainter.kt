@@ -172,15 +172,8 @@ internal class NoteTextBoxPainter {
         layout.hits.filter { it.rect.contains(x, y) }.minByOrNull { kotlin.math.abs(it.rect.centerY() - y) }
 
     fun draw(canvas: Canvas, layout: BoxLayout, field: NoteTextField, left: Float, top: Float, density: Float, placeholder: String, fontPx: Float) {
-        val radius = 6f * density
         val empty = field.text.isEmpty()
-        fill.color = Color.argb(if (empty) 150 else 224, 255, 255, 255)
-        canvas.drawRoundRect(left, top, left + layout.width, top + layout.height, radius, radius, fill)
-        edge.strokeWidth = max(1f, density)
-        edge.color = Color.argb(if (empty) 140 else 64, 32, 34, 43)
-        edge.pathEffect = if (empty) dashed else null
-        canvas.drawRoundRect(left, top, left + layout.width, top + layout.height, radius, radius, edge)
-        edge.pathEffect = null
+        drawCard(canvas, layout, empty, left, top, density)
         if (empty) {
             paint.color = PLACEHOLDER
             paint.textSize = fontPx
@@ -192,6 +185,18 @@ internal class NoteTextBoxPainter {
         canvas.translate(left + layout.padX, top + layout.padY)
         layout.text.draw(canvas)
         canvas.restore()
+    }
+
+    /** The paper of a box and its fine edge, on screen and in the PDF: what lies under the box does not run into its words. */
+    fun drawCard(canvas: Canvas, layout: BoxLayout, empty: Boolean, left: Float, top: Float, density: Float) {
+        val radius = 6f * density
+        fill.color = Color.argb(if (empty) 150 else 224, 255, 255, 255)
+        canvas.drawRoundRect(left, top, left + layout.width, top + layout.height, radius, radius, fill)
+        edge.strokeWidth = max(1f, density)
+        edge.color = Color.argb(if (empty) 140 else 64, 32, 34, 43)
+        edge.pathEffect = if (empty) dashed else null
+        canvas.drawRoundRect(left, top, left + layout.width, top + layout.height, radius, radius, edge)
+        edge.pathEffect = null
     }
 
     companion object {

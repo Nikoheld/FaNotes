@@ -6,6 +6,8 @@ import android.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.desk.NoteTextField
 import ch.fasrv.fanotes.desk.PageFrame
+import ch.fasrv.fanotes.desk.PdfPageSlice
+import ch.fasrv.fanotes.desk.pdfPageSlices
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,5 +70,38 @@ class NotePdfTextBoxTest {
         val shown = box.layout.text.text as android.text.Spanned
         assertEquals(1, shown.getSpans(0, shown.length, TableBlockSpan::class.java).size)
         assertEquals(NoteTextBoxPainter.Cell(0, 0, 0), box.layout.cellAt(20f, 20f))
+    }
+
+    @Test
+    fun aBoxHasItsPaperUnderItsWordsAsOnScreen() {
+        val boxes = layoutSheetTextBoxes(listOf(box("a", 0.1, 0.5, "Ein Kasten")), emptyList(), 1000.0, 1400.0, 0)
+        val bitmap = Bitmap.createBitmap(1000, 1400, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.BLACK)
+        drawSheetTextBoxes(canvas, boxes, 1f, 0.0, 1400.0)
+        assertEquals("the paper lets a little through, as on screen", 224, Color.red(bitmap.getPixel(590, 720)))
+        assertEquals("beside the box", Color.BLACK, bitmap.getPixel(620, 720))
+    }
+
+    @Test
+    fun aPageOfThePdfEndsBetweenTheLinesOfABox() {
+        val slices = pdfPageSlices(1000.0, 4000.0)
+        val lines = (1..90).joinToString("\n") { "Zeile $it" }
+        val boxes = layoutSheetTextBoxes(listOf(box("a", 0.0, 0.0, lines), box("b", 0.5, 0.0021, lines)), emptyList(), 1000.0, 4000.0, 0)
+        /** Pages that begin in the letters of a line of this box. */
+        fun cutLines(pages: List<PdfPageSlice>, box: SheetTextBox) = pages.drop(1).count { page ->
+            val text = box.layout.text
+            (0 until text.lineCount - 1).any {
+                val top = box.top + box.layout.padY + text.getLineTop(it)
+                page.sourceTop > top + 0.6 && page.sourceTop < top + text.getLineBottom(it) - text.getLineTop(it) - text.spacingAdd - 0.6
+            }
+        }
+        assertTrue("the plain pages cut a line", boxes.any { cutLines(slices, it) > 0 })
+        for (box in boxes) assertEquals(0, cutLines(slicesBetweenLines(slices, listOf(box)), box))
+        val pages = slicesBetweenLines(slices, boxes)
+        assertEquals("nothing is left out", 4000.0, pages.sumOf { it.sourceHeight }, 0.01)
+        pages.zipWithNext().forEach { (one, next) -> assertEquals(one.sourceTop + one.sourceHeight, next.sourceTop, 0.001) }
+        assertTrue("no page is taller than the paper", pages.all { it.sourceHeight <= slices[0].sourceHeight + 0.001 })
+        assertEquals("without a box nothing changes", slices, slicesBetweenLines(slices, emptyList()))
     }
 }

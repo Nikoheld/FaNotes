@@ -3,6 +3,7 @@ package ch.fasrv.fanotes
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
@@ -35,6 +36,9 @@ import kotlin.math.min
 class SplitEditorHost(context: Context, barStage: FrameLayout? = null) : FrameLayout(context) {
     val editor = SplitEditorView(context, embedded = barStage != null)
     internal val tables = TableCellEditor(this, editor, barStage)
+
+    /** The line of the caret, or the open table cell, in px of this view; null while the text is not laid out. */
+    internal fun caretRect(): RectF? = if (tables.active) tables.cellRect() else editor.caretRect()
 
     /** The keyboard left the text and every table cell. */
     var onLeave: () -> Unit = {}
@@ -88,6 +92,18 @@ internal class TableCellEditor(
     /** A cell opened or closed. */
     var onActive: (Boolean) -> Unit = {}
     internal var onFocusLeft: () -> Unit = {}
+
+    /** In a box: a cell was opened and has its place; the page brings it into sight. */
+    var onReveal: () -> Unit = {}
+
+    val barHeight: Int get() = bar.measuredHeight
+
+    /** The open cell in px of the host; null until its table is drawn, which gives the cell its place. */
+    fun cellRect(): RectF? {
+        if (reveal) return null
+        val params = cell.layoutParams
+        return RectF(cell.translationX, cell.translationY, cell.translationX + params.width, cell.translationY + params.height)
+    }
 
     /** The highest place the toolbar may take on [barStage], below the page's own toolbar. */
     var barCeiling: () -> Int = { 0 }
@@ -414,7 +430,7 @@ internal class TableCellEditor(
         bar.translationY = barTop
         if (reveal) {
             reveal = false
-            if (stage != null) return
+            if (stage != null) return onReveal()
             val viewHeight = editor.height
             if (rect.top + offsetY < dp(56)) {
                 editor.scrollBy(0, (rect.top + offsetY - dp(56)).toInt())
@@ -430,16 +446,27 @@ internal class TableCellEditor(
     private fun commitCell() {
         val found = block() ?: return close()
         val next = found.table.withCell(row, column, escapePipeCell(cell.text.toString()))
-        if (next == found.table) return
-        write(found, next)
+        if (next == found.table || write(found, next)) return
+        // The text is full: the cell shows what is stored, never letters that are not.
+        val shown = cell.text.toString()
+        val change = ch.fasrv.fanotes.desk.minimalReplacement(shown, found.table.cell(row, column))
+        suppress = true
+        try {
+            cell.text.replace(change.from, change.to.coerceAtMost(cell.length()), change.insert)
+            cell.setSelection((change.from + change.insert.length).coerceAtMost(cell.length()))
+        } finally {
+            suppress = false
+        }
     }
 
-    private fun write(found: PipeTableBlock, next: PipeTable) {
+    /** False when the text has no room for it; nothing is changed then. */
+    private fun write(found: PipeTableBlock, next: PipeTable): Boolean {
         val text = editor.text?.toString().orEmpty()
         val replaced = text.substring(0, found.from) + next.serialize() + text.substring(found.to)
+        if (replaced == text) return true
         selfEdit = true
         try {
-            editor.applyTableEdit(replaced)
+            return editor.applyTableEdit(replaced)
         } finally {
             selfEdit = false
         }
@@ -448,8 +475,7 @@ internal class TableCellEditor(
     /** A structural edit: rewrites the table and moves the cell editor to [targetRow]/[targetColumn]. */
     private fun change(next: PipeTable, targetRow: Int, targetColumn: Int) {
         val found = block() ?: return close()
-        write(found, next)
-        open(startLine, targetRow, targetColumn, selectAll = true)
+        if (write(found, next)) open(startLine, targetRow, targetColumn, selectAll = true)
     }
 
     private fun align(value: TableAlign) {

@@ -62,6 +62,8 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
     private var touchX = 0f
     private var touchY = 0f
     var onVisibleEdit: (String, String) -> Unit = { _, _ -> }
+    /** The caret was moved here, not by text that came from elsewhere ([show]). */
+    internal var onCaret: () -> Unit = {}
     var onFollowLink: (String, Boolean, String?) -> Unit = { _, _, _ -> }
     var paperImages: Map<String, Bitmap> = emptyMap()
         set(value) {
@@ -105,6 +107,13 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
     private var writing = false
     private var tags: HtmlTagAssist? = null
     private var painting = false
+    private var previewHeld = 0
+    private var previewDue = false
+    /** Counts the changes of the text, so a caret report that follows one does not draw the same preview again. */
+    private var revision = 0
+    private var painted: Painted? = null
+
+    private data class Painted(val revision: Int, val start: Int, val end: Int, val focused: Boolean)
     private var ready = false
     private var downX = 0f
     private var downY = 0f
@@ -161,77 +170,88 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
             override fun afterTextChanged(s: Editable?) {
                 spelling.schedule(360)
                 if (!ready) return
-                paintPreview()
-                tables?.onDocumentChanged()
-                if (writing) {
-                    closedBrackets.clear()
-                } else {
-                    val next = s?.toString().orEmpty()
-                    val bracket = bracketTyping(editBefore, changeStart, changeDeleted, next, closedBrackets)
-                        ?: ch.fasrv.fanotes.desk.htmlAutoClose(editBefore, changeStart, changeDeleted, next)?.let {
-                            ch.fasrv.fanotes.desk.BracketEdit(it.text, it.selectionStart, it.selectionEnd, emptySet())
-                        }
-                    if (bracket != null && fits(bracket.text)) {
-                        writing = true
-                        replaceText(next, bracket.text)
-                        setSelection(bracket.selectionStart, bracket.selectionEnd)
-                        writing = false
-                        closedBrackets.clear()
-                        closedBrackets.addAll(bracket.closedAt)
-                        val origin = editBefore
-                        editBefore = bracket.text
-                        rememberChange(origin, bracket.text)
-                        onVisibleEdit(origin, bracket.text)
-                    } else {
-                        val replacement = ch.fasrv.fanotes.desk.markdownEnterReplacement(editBefore, next)
-                            ?: ch.fasrv.fanotes.desk.markdownBackspaceReplacement(editBefore, next)
-                        if (replacement != null && fits(replacement.text)) {
-                            writing = true
-                            replaceText(next, replacement.text)
-                            setSelection(replacement.cursor.coerceIn(0, replacement.text.length))
-                            writing = false
-                            closedBrackets.clear()
-                            val origin = editBefore
-                            editBefore = replacement.text
-                            rememberChange(origin, replacement.text)
-                            onVisibleEdit(origin, replacement.text)
-                        } else {
-                            val inserted = next.length - editBefore.length + changeDeleted
-                            val shifted = ch.fasrv.fanotes.desk.shiftClosedBrackets(
-                                closedBrackets,
-                                changeStart,
-                                changeDeleted,
-                                inserted.coerceAtLeast(0),
-                            )
-                            closedBrackets.clear()
-                            closedBrackets.addAll(bracketsOnCursorLine(next, selectionStart, shifted))
-                            val corrected = spelling.autocorrectEdit(editBefore, next, changeStart, changeDeleted)
-                            if (corrected != null && fits(corrected.text)) {
-                                writing = true
-                                replaceText(next, corrected.text)
-                                setSelection(corrected.cursor.coerceIn(0, corrected.text.length))
-                                writing = false
-                                val origin = editBefore
-                                editBefore = corrected.text
-                                val boundaryCursor = (changeStart + 1).coerceIn(0, next.length)
-                                if (corrected.splitHistory) {
-                                    rememberChange(origin, next, cursorAfter = boundaryCursor)
-                                    rememberChange(next, corrected.text, boundaryCursor, corrected.cursor)
-                                } else {
-                                    rememberChange(origin, corrected.text, cursorAfter = corrected.cursor)
-                                }
-                                onVisibleEdit(origin, corrected.text)
-                            } else {
-                                rememberChange(editBefore, next)
-                                onVisibleEdit(editBefore, next)
-                            }
-                        }
-                    }
+                revision += 1
+                // The edits this key brings along (a bracket, a list mark, a correction) are drawn with it, not after it.
+                val typed = onePreview {
+                    paintPreview()
+                    applyTyped(s)
                 }
+                tables?.onDocumentChanged()
+                if (typed != null) onVisibleEdit(typed.first, typed.second)
                 if (!writing) tags?.onUserEdit()
             }
         })
         ready = true
+    }
+
+    /** What this key adds by itself, and the change of the text to report; null for a change that this editor makes. */
+    private fun applyTyped(s: Editable?): Pair<String, String>? {
+        if (writing) {
+            closedBrackets.clear()
+            return null
+        } else {
+            val next = s?.toString().orEmpty()
+            val bracket = bracketTyping(editBefore, changeStart, changeDeleted, next, closedBrackets)
+                ?: ch.fasrv.fanotes.desk.htmlAutoClose(editBefore, changeStart, changeDeleted, next)?.let {
+                    ch.fasrv.fanotes.desk.BracketEdit(it.text, it.selectionStart, it.selectionEnd, emptySet())
+                }
+            if (bracket != null && fits(bracket.text)) {
+                writing = true
+                replaceText(next, bracket.text)
+                setSelection(bracket.selectionStart, bracket.selectionEnd)
+                writing = false
+                closedBrackets.clear()
+                closedBrackets.addAll(bracket.closedAt)
+                val origin = editBefore
+                editBefore = bracket.text
+                rememberChange(origin, bracket.text)
+                return origin to bracket.text
+            } else {
+                val replacement = ch.fasrv.fanotes.desk.markdownEnterReplacement(editBefore, next)
+                    ?: ch.fasrv.fanotes.desk.markdownBackspaceReplacement(editBefore, next)
+                if (replacement != null && fits(replacement.text)) {
+                    writing = true
+                    replaceText(next, replacement.text)
+                    setSelection(replacement.cursor.coerceIn(0, replacement.text.length))
+                    writing = false
+                    closedBrackets.clear()
+                    val origin = editBefore
+                    editBefore = replacement.text
+                    rememberChange(origin, replacement.text)
+                    return origin to replacement.text
+                } else {
+                    val inserted = next.length - editBefore.length + changeDeleted
+                    val shifted = ch.fasrv.fanotes.desk.shiftClosedBrackets(
+                        closedBrackets,
+                        changeStart,
+                        changeDeleted,
+                        inserted.coerceAtLeast(0),
+                    )
+                    closedBrackets.clear()
+                    closedBrackets.addAll(bracketsOnCursorLine(next, selectionStart, shifted))
+                    val corrected = spelling.autocorrectEdit(editBefore, next, changeStart, changeDeleted)
+                    if (corrected != null && fits(corrected.text)) {
+                        writing = true
+                        replaceText(next, corrected.text)
+                        setSelection(corrected.cursor.coerceIn(0, corrected.text.length))
+                        writing = false
+                        val origin = editBefore
+                        editBefore = corrected.text
+                        val boundaryCursor = (changeStart + 1).coerceIn(0, next.length)
+                        if (corrected.splitHistory) {
+                            rememberChange(origin, next, cursorAfter = boundaryCursor)
+                            rememberChange(next, corrected.text, boundaryCursor, corrected.cursor)
+                        } else {
+                            rememberChange(origin, corrected.text, cursorAfter = corrected.cursor)
+                        }
+                        return origin to corrected.text
+                    } else {
+                        rememberChange(editBefore, next)
+                        return editBefore to next
+                    }
+                }
+            }
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -274,16 +294,18 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
         val origin = text?.toString().orEmpty()
         writing = true
         applyingHistory = true
-        setText(edit.text)
-        setSelection(
-            edit.selectionStart.coerceIn(0, edit.text.length),
-            edit.selectionEnd.coerceIn(0, edit.text.length),
-        )
+        onePreview {
+            setText(edit.text)
+            setSelection(
+                edit.selectionStart.coerceIn(0, edit.text.length),
+                edit.selectionEnd.coerceIn(0, edit.text.length),
+            )
+            paintPreview()
+        }
         applyingHistory = false
         writing = false
         editBefore = edit.text
         onVisibleEdit(origin, edit.text)
-        paintPreview()
         return true
     }
 
@@ -323,13 +345,15 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
         }
         pendingCursor = null
         writing = true
-        val change = ch.fasrv.fanotes.desk.minimalReplacement(current, markdown)
-        if (change.from == 0 && change.to == current.length) setText(markdown)
-        else text?.replace(change.from, change.to.coerceAtMost(text?.length ?: 0), change.insert)
-        setSelection(selection.first, selection.second)
+        onePreview {
+            val change = ch.fasrv.fanotes.desk.minimalReplacement(current, markdown)
+            if (change.from == 0 && change.to == current.length) setText(markdown)
+            else text?.replace(change.from, change.to.coerceAtMost(text?.length ?: 0), change.insert)
+            setSelection(selection.first, selection.second)
+            paintPreview()
+        }
         writing = false
         editBefore = markdown
-        paintPreview()
     }
 
     fun selectNext() {
@@ -354,8 +378,9 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
         if (!applyingHistory) history.noteSelection(selStart, selEnd, text?.length ?: 0, System.currentTimeMillis())
         spelling.schedule(220)
         invalidate()
-        if (ready && !painting) paintPreview()
+        if (!painting && painted != previewState()) paintPreview()
         tags?.onCaretMoved()
+        if (!writing) onCaret()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -902,8 +927,26 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
         if (ready && textSize != before) paintPreview()
     }
 
+    private fun previewState() = Painted(revision, selectionStart, selectionEnd, isFocused)
+
+    /** Runs [edit], which may change text and caret several times, and draws the preview once, at its end. */
+    private inline fun <T> onePreview(edit: () -> T): T {
+        previewHeld += 1
+        try {
+            return edit()
+        } finally {
+            previewHeld -= 1
+            if (previewHeld == 0 && previewDue) paintPreview()
+        }
+    }
+
     private fun paintPreview() {
         if (painting) return
+        if (previewHeld > 0) {
+            previewDue = true
+            return
+        }
+        previewDue = false
         val editable = text ?: return
         painting = true
         try {
@@ -924,6 +967,8 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
                 lineSpacing = if (embedded) 1f else EDITOR_LINE_SPACING_MULT,
             )
             editable.bindPreviewLinkPointer(linkPointer)
+            // While a word is composed nothing is drawn, so the next report has to draw it.
+            painted = if (android.view.inputmethod.BaseInputConnection.getComposingSpanStart(editable) >= 0) null else previewState()
         } finally {
             painting = false
         }
@@ -935,6 +980,15 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
 
     /** A box is as tall as its text, so nothing in it may scroll (the caret keys would push the first lines out). */
     override fun scrollTo(x: Int, y: Int) = if (embedded) super.scrollTo(0, 0) else super.scrollTo(x, y)
+
+    /** The line of the caret in this view's own pixels; null while the text is not laid out. */
+    internal fun caretRect(): android.graphics.RectF? {
+        val layout = layout ?: return null
+        val at = selectionEnd.coerceIn(0, layout.text.length)
+        val line = layout.getLineForOffset(at)
+        val x = layout.getPrimaryHorizontal(at) + totalPaddingLeft
+        return android.graphics.RectF(x, (layout.getLineTop(line) + totalPaddingTop).toFloat(), x, (layout.getLineBottom(line) + totalPaddingTop).toFloat())
+    }
 
     /** Puts the caret where a tap on the drawn box was, in this view's own pixels. */
     internal fun placeCaretAt(x: Float, y: Float) {
@@ -1017,14 +1071,16 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
         val caretBefore = selectionEnd.coerceAtLeast(0)
         writing = true
         try {
-            editable.replace(change.from, change.to.coerceAtMost(editable.length), change.insert)
+            onePreview {
+                editable.replace(change.from, change.to.coerceAtMost(editable.length), change.insert)
+                paintPreview()
+            }
         } finally {
             writing = false
         }
         editBefore = next
         rememberChange(before, next, caretBefore, selectionEnd.coerceAtLeast(0))
         onVisibleEdit(before, next)
-        paintPreview()
         return true
     }
 
