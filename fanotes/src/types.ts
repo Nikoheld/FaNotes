@@ -881,6 +881,9 @@ export type UnsavedRestoreResult = {
   stories: Array<{ batch: string; key: string; path: string; content: string }>
 }
 
+/** `since`: the oldest day kept (YYYY-MM-DD). `failure`: why nothing can be written at the moment. */
+export type AuditJournalStatus = { on: boolean; bytes: number; files: number; since: string | null; failure: string | null }
+
 export type FaNotesApi = {
   bootstrap: () => Promise<BootstrapData>
   reportRendererReady: () => void
@@ -890,6 +893,11 @@ export type FaNotesApi = {
     preview: () => Promise<unknown>
     resetInstallId: () => Promise<string>
     deleteRemote: () => Promise<boolean>
+  }
+  /** Desktop only: the journal on this device (electron/audit). */
+  audit?: {
+    record: (event: Record<string, unknown>) => void
+    journal: (action: 'status' | 'on' | 'off' | 'clear' | 'folder') => Promise<AuditJournalStatus>
   }
   completeOnboarding: (subjects: string[]) => Promise<BootstrapData>
   selectVault: () => Promise<BootstrapData | null>
