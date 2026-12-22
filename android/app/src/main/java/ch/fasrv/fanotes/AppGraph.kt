@@ -231,11 +231,14 @@ class AppGraph(context: Context) {
         shares.synced()
         if (touchesReminderFiles(written + removed) && reminders.settings.value.enabled) reminders.requestReplan()
     }
+    /** Insertions of notes whose files are not all written yet (see PendingInserts). */
+    var pendingInserts: ch.fasrv.fanotes.vault.PendingInserts = pendingInsertsFor(baseVault, fingerprint(defaultRoot.absolutePath))
+        private set
     /** The share links follow what the store does with the user's files (made on first use: the service needs the graph). */
     private val noteChanges = object : ch.fasrv.fanotes.vault.NoteChanges {
         override fun moving(from: String, to: String?, move: () -> Unit) = shares.noteChanges.moving(from, to, move)
     }
-    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, changes = noteChanges)
+    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
     /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
@@ -365,6 +368,8 @@ class AppGraph(context: Context) {
     private val fanoteRolloutLock = kotlinx.coroutines.sync.Mutex()
     /** How long the conversion waits before trying notes open in an editor again (tests shorten it). */
     @Volatile internal var fanoteBusyWaitMs = 10_000L
+    /** A note saved more recently than this waits too (0 in tests, which convert what they just wrote). */
+    @Volatile internal var fanoteQuietMs = ch.fasrv.fanotes.vault.MIGRATION_QUIET_MS
 
     /**
      * Converts the vault when it is due (FANOTE-SERVER-API.md 4): a local vault at once, a synced one only as the
@@ -397,6 +402,7 @@ class AppGraph(context: Context) {
                         hooks = shares.rememberingConversion(boundVaultId, io, ch.fasrv.fanotes.sync.syncHooksFor(engine)),
                         inUse = { path -> path in openNotes || path in busy },
                         busyWaitMs = fanoteBusyWaitMs,
+                        quietMs = fanoteQuietMs,
                     )
                 },
                 syncCycle = {
@@ -439,8 +445,9 @@ class AppGraph(context: Context) {
         baseVault = io
         vaultId = id
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
+        pendingInserts = pendingInsertsFor(io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
-        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, changes = noteChanges)
+        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges)
     }
 
     private fun bindSafVault(io: VaultIo, treeUri: String) {
@@ -455,6 +462,14 @@ class AppGraph(context: Context) {
             )
         }
     }
+
+    /**
+     * Puts an insertion right that a killed app left half written, before anything opens, packs or syncs a note.
+     */
+    private fun pendingInsertsFor(io: VaultIo, id: String) =
+        ch.fasrv.fanotes.vault.PendingInserts(File(appContext.noBackupFilesDir, "pending-inserts/$id")).also { pending ->
+            pending.repair(io)
+        }
 
     /**
      * The generator for a note created now as an archive, or null (flag off, account not converted, share): the store

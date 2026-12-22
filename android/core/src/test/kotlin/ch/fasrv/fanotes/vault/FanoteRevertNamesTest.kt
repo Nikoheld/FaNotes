@@ -32,6 +32,7 @@ class FanoteRevertNamesTest {
         override fun write(path: String, bytes: ByteArray) = disk.write(at(path), bytes)
         override fun writeStream(path: String, input: InputStream, maxBytes: Long) = disk.writeStream(at(path), input, maxBytes)
         override fun writeVerified(path: String, open: () -> InputStream, size: Long, sha256: String) = disk.writeVerified(at(path), open, size, sha256)
+        override fun createVerified(path: String, open: () -> InputStream, size: Long, sha256: String) = disk.createVerified(at(path), open, size, sha256)
         override fun delete(path: String) = disk.delete(at(path))
         override fun move(from: String, to: String) = disk.move(at(from), at(to))
         override fun exists(path: String) = disk.exists(at(path))
@@ -51,6 +52,7 @@ class FanoteRevertNamesTest {
         override fun write(path: String, bytes: ByteArray) { step(); base.write(path, bytes) }
         override fun writeStream(path: String, input: InputStream, maxBytes: Long): Long { step(); return base.writeStream(path, input, maxBytes) }
         override fun writeVerified(path: String, open: () -> InputStream, size: Long, sha256: String) { step(); base.writeVerified(path, open, size, sha256) }
+        override fun createVerified(path: String, open: () -> InputStream, size: Long, sha256: String): Boolean { step(); return base.createVerified(path, open, size, sha256) }
         override fun delete(path: String) { step(); base.delete(path) }
         override fun move(from: String, to: String) { step(); base.move(from, to) }
     }
@@ -233,6 +235,44 @@ class FanoteRevertNamesTest {
         assertEquals("# Skript\nviel neuer\n", after["S/Skript.md"])
         assertEquals(famd("NEWER", "# Skript\nviel neuer\n"), after["S/Skript.famd"])
         assertAllBack(before, after)
+    }
+
+    /** After a kill the files of one note are back already; those of another of the same letters must not send it on. */
+    @Test
+    fun aKillNeverBringsANoteBackTwice() {
+        val first = "# N\nder erste\n"
+        val third = "# N\nder dritte\n"
+        // Which of the two was edited since decides which comes back first, and whether its archive is kept.
+        for (edits in listOf(listOf("der erste"), listOf("der dritte"), listOf("der erste", "der dritte"))) {
+            for (at in 1..60) {
+                val context = "edited $edits, kill before change $at"
+                val root = Files.createTempDirectory("revert-names")
+                val io = DirectoryVault(root)
+                val work = work()
+                put(root, "S/A.md", first)
+                put(root, "S/A.famd", famd("FIRST", first))
+                put(root, "S/A.pdf", "%PDF-1.7\n% the script\n")
+                put(root, "S/a.md", third)
+                put(root, "S/a.famd", famd("THIRD", third))
+                assertTrue(migration(io, work).run().finished)
+                for (text in edits) {
+                    val archive = io.walkFiles().map { it.path }.single { isFanotePath(it) && text in fanoteNoteText(io, it).orEmpty() }
+                    val edited = mapOf("note.md" to "# N\n$text, neu\n".toByteArray())
+                    io.write(archive, replaceFanoteEntries(io.read(archive)!!, edited, FanoteTestVault.generator, "2026-12-22T08:00:00.000Z")!!)
+                }
+                val killed = runCatching { migration(Killing(io, at), work).revert() }
+                killed.exceptionOrNull()?.let { assertTrue(it is MigrationKilled, it.toString()) }
+                assertEquals(emptyList(), migration(io, work).revert().failed, context)
+                val after = files(root)
+                for ((text, mark) in listOf("der erste" to "FIRST", "der dritte" to "THIRD")) {
+                    val notes = after.entries.filter { !it.key.endsWith(".famd") && text in it.value }
+                    assertEquals(1, notes.size, "$context: $text in ${after.keys}")
+                    val ink = after[notes.single().key.substringBeforeLast('.') + ".famd"]
+                    assertTrue(ink != null && mark in ink, "$context: the handwriting of $text in ${after.keys}")
+                }
+                if (killed.isSuccess) break
+            }
+        }
     }
 
     @Test

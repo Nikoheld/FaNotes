@@ -177,6 +177,16 @@ interface VaultIo {
     }
 
     /**
+     * [writeVerified] for a path that must be free: false, and nothing written, when there is a file. A directory vault
+     * finds out in the same step that puts the file there; the default asks right before.
+     */
+    fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+        if (exists(path)) return false
+        writeVerified(path, open, size, sha256)
+        return true
+    }
+
+    /**
      * [writeVerified] for a sync download, whose complete bytes stay in the app's download cache until this returns
      * (so a failed write is simply tried again from there). A vault that cannot stream its notes' writes (SAF, which
      * journals the bytes in memory) streams these through a staging document instead ([writeStaged]).
@@ -409,6 +419,8 @@ class NoteStore(
      * A legacy file created while the account uses `.fanote` is a leftover every device converts again.
      */
     private val newArchiveGenerator: () -> ch.fasrv.fanotes.fanote.FanoteGenerator? = { null },
+    /** Insertions of a note that are not on the disk yet: the save that carries one is completed after a kill. */
+    private val pendingInserts: PendingInserts? = null,
     /** Told around what this device does with the user's own files (see [NoteChanges]). */
     private val changes: NoteChanges = object : NoteChanges {},
 ) {
@@ -633,7 +645,33 @@ class NoteStore(
         guardDisk: Boolean = false,
         payloadPatch: ((JsonValue.Obj) -> Unit)? = null,
     ): OpenNote {
-        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch)
+        val inserts = pendingInserts
+        val expected = inserts?.expected(note.path) ?: return saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, before = null)
+        return try {
+            // A try that failed between its files (a full disk) has changed them itself: that is no edit from elsewhere.
+            val own = { file: String, sha: String? -> inserts.wrote(note.path, file, sha) }
+            saveFiles(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, own) { root, files -> inserts.saving(note.path, root, files) }
+                .also { inserts.settled(note.path, expected) }
+        } catch (changed: NoteChangedOnDiskException) {
+            // The insertion is in the conflict copy, with its pictures.
+            inserts.settled(note.path, expected)
+            throw changed
+        }
+    }
+
+    /** [before] hears of the files right before the first one is replaced, with the working copy they are in. */
+    private fun saveFiles(
+        note: OpenNote,
+        document: InkDocument,
+        markdown: String,
+        now: String,
+        textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
+        guardDisk: Boolean,
+        payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        own: (String, String?) -> Boolean = { _, _ -> false },
+        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
+    ): OpenNote {
+        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, own, before)
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
         if (note.inkPending && !io.exists(famdPath)) throw IllegalStateException(INK_PENDING_MESSAGE)
@@ -646,7 +684,7 @@ class NoteStore(
                 payloadPatch?.let { patch -> (note.payload.deepCopy() as JsonValue.Obj).also(patch) } ?: note.payload,
                 markdown, document.strokes.isNotEmpty(), document.paperStyle,
             )
-        if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk)
+        if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk, before)
         val withMarker = attachNoteInk(markdown, note.inkId)
         // The ink as written: the document's strokes, the note's title and this save's time.
         val ink = document.copy(title = note.title, updatedAt = now)
@@ -664,11 +702,13 @@ class NoteStore(
             // Boxes written unchanged keep their stored JSON (desktop side-page boxes stay byte for byte).
             ch.fasrv.fanotes.desk.keepStoredTextFieldItems(payload, note.payload.array("textFields"))
         }
-        var mergeBase = textFieldBase
+        // The sidecar of an own failed try holds this device's boxes already: nothing there to merge in.
+        var mergeBase = textFieldBase.takeUnless { own(famdPath, famdOnDiskSha) }
         val stamp = note.diskStamp
         if (guardDisk && stamp != null) {
-            val famdChanged = famdOnDiskSha != stamp.famd
-            val mdChanged = markdownNote && sha256OrNull(mdOnDisk) != stamp.markdown
+            val famdChanged = famdOnDiskSha != stamp.famd && !own(famdPath, famdOnDiskSha)
+            val mdSha = sha256OrNull(mdOnDisk)
+            val mdChanged = markdownNote && mdSha != stamp.markdown && !own(note.path, mdSha)
             if (mdChanged || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
                 throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ink, now))
             }
@@ -692,6 +732,14 @@ class NoteStore(
         val historyCompanion = if (historyPath == famdPath) null else famdOnDisk
         if (previous != null || (historyCompanion != null && !blankBytes(historyCompanion))) {
             runCatching { recordNoteHistoryBytes(io, historyPath, previous ?: ByteArray(0), companion = historyCompanion) }
+        }
+        if (before != null) {
+            val assetPath = ".fanotes/assets/${note.inkId}.json"
+            before(null, listOfNotNull(
+                NoteFileChange(famdPath, famdOnDisk, famdBytes),
+                mdBytes?.let { NoteFileChange(note.path, mdOnDisk, it) },
+                assetBytes?.let { NoteFileChange(assetPath, io.read(assetPath), it, soft = true) },
+            ))
         }
         // The sidecar first: it holds the ink. The Markdown file then, and the asset (a copy for the desktop) last.
         io.write(famdPath, famdBytes)
@@ -741,6 +789,8 @@ class NoteStore(
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
         guardDisk: Boolean,
         payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        own: (String, String?) -> Boolean,
+        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
         val workspace = workspaceFor()
         // Under the note's lock: no pack can replace the working copy while this save writes into it.
@@ -748,7 +798,7 @@ class NoteStore(
             if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
             val inner = note.copy(path = session.mainTreePath)
             val saved = try {
-                session.store.save(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch)
+                session.store.saveFiles(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, own, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } })
             } catch (changed: NoteChangedOnDiskException) {
                 throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
             }
@@ -881,7 +931,7 @@ class NoteStore(
         return applyLineEnding(text, if (existing != null) detectLineEnding(existing.decodeToString()) else "lf")
     }
 
-    private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean): OpenNote {
+    private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean, before: ((java.io.File?, List<NoteFileChange>) -> Unit)?): OpenNote {
         // Same rule as the sidecar path: a temp-file replace would bypass a read-only flag.
         if (io.isReadOnly(note.path)) throw java.nio.file.ReadOnlyFileSystemException()
         val body = if (markdown.contains("fanotes-famd")) stripFamdPayload(markdown) else markdown
@@ -897,6 +947,7 @@ class NoteStore(
         val bytes = markdownFileText(onDisk, body).encodeToByteArray()
         val previous = onDisk?.decodeToString()
         if (previous != null) runCatching { recordNoteHistory(io, note.path, previous, companion = null) }
+        before?.invoke(null, listOf(NoteFileChange(note.path, onDisk, bytes)))
         io.write(note.path, bytes)
         onSaved(note.path)
         return note.copy(
@@ -1359,6 +1410,10 @@ class NoteStore(
     @Synchronized
     fun listTrash(): List<TrashItem> = listTrashItems(io)
 
+    /** How many entries [emptyTrash] deletes that [listTrash] does not show, because they look empty or cannot be read. */
+    @Synchronized
+    fun hiddenTrash(): Int = listTrashItems(io).size.let { shown -> (readTrashItems(io).size - shown).coerceAtLeast(0) }
+
     /** Read before anything moves: a restore proves by it which files a killed trash left behind are the entry's own. */
     private fun trashProof(path: String, folder: Boolean, files: List<String>, assets: List<String>, all: List<String>): TrashProof {
         val ink = if (folder) emptyList() else files
@@ -1385,6 +1440,7 @@ class NoteStore(
         if (outcome.leftBehind || !outcome.complete) {
             // The rest keeps its place in the trash and stays listed (what looks empty is hidden until it can be read).
             addToTrashIndex(io, item)
+            if (!io.exists(outcome.path)) throw IllegalStateException("Wiederherstellen ist fehlgeschlagen.")
             return outcome.path
         }
         val bundle = trashBundle(id)
@@ -1499,6 +1555,11 @@ class NoteStore(
             if (io.exists(asset)) found += asset
         }
         return found.toList()
+    }
+
+    /** Brings the archive at [path] up to date with its working copy, for a reader of the file itself. */
+    internal fun packForReading(path: String) {
+        fanote?.let { workspace -> if (workspace.writable) workspace.pack(path) }
     }
 
     /**
@@ -1837,7 +1898,31 @@ class DirectoryVault(val root: Path) : VaultIo {
     /** The local file behind a vault path (for readers that need a real file, such as the PDF renderer). */
     fun fileOf(path: String): java.io.File = resolve(path).toFile()
 
-    override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
+    override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) =
+        placeVerified(path, open, size, sha256, ::replaceWithTemp)
+
+    override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+        if (exists(path)) return false
+        try {
+            placeVerified(path, open, size, sha256) { temp, target ->
+                try {
+                    Files.createLink(target, temp)
+                    runCatching { Files.delete(temp) }
+                } catch (error: java.nio.file.FileAlreadyExistsException) {
+                    throw error
+                } catch (_: Exception) {
+                    // Shared storage has no links. A move without REPLACE_EXISTING looks once more itself.
+                    Files.move(temp, target)
+                }
+                syncDirectory(target.parent)
+            }
+        } catch (_: java.nio.file.FileAlreadyExistsException) {
+            return false
+        }
+        return true
+    }
+
+    private fun placeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, place: (Path, Path) -> Unit) {
         val target = resolve(path)
         Files.createDirectories(target.parent)
         val temp = target.resolveSibling(".${UUID.randomUUID()}.tmp")
@@ -1850,7 +1935,7 @@ class DirectoryVault(val root: Path) : VaultIo {
             afterTempWrite?.invoke(temp)
             val actual = Files.newInputStream(temp).use { streamSha256(it) }
             if (actual.first != sha256 || actual.second != size) throw java.io.IOException("The new version of $path did not read back intact")
-            replaceWithTemp(temp, target)
+            place(temp, target)
         } catch (error: Throwable) {
             runCatching { Files.deleteIfExists(temp) }
             throw error

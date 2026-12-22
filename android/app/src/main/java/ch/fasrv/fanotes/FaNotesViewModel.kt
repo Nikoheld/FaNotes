@@ -1990,11 +1990,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val conflictCopies = HashMap<String, Int>()
+
+    /** How many saves of the note [path] went to a copy because it had changed on disk: [saveNow] returns normally then. */
+    internal fun conflictCopies(path: String) = conflictCopies[path] ?: 0
+
     /**
      * The open note changed on disk since the editor read it, so the save went to [conflictPath] instead (nothing was
      * lost). The editor then shows the note as it is on disk, or the copy when the note itself is gone.
      */
     private suspend fun noteChangedElsewhere(path: String, conflictPath: String, revision: Int) {
+        conflictCopies[path] = conflictCopies(path) + 1
         // Edits made while the copy was written are not in it: they stay unsaved and their save makes the next copy.
         dirty = revision != editRevision
         unsaved.value = dirty
@@ -2521,14 +2527,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             message.value = "Der Papierkorb ist leer."
             return
         }
-        askConfirm(
-            ch.fasrv.fanotes.desk.PendingConfirm("Papierkorb leeren", ch.fasrv.fanotes.vault.trashEmptyMessage(count), "Löschen"),
-        ) {
-            viewModelScope.launch {
-                withContext(Dispatchers.IO) { graph.store.emptyTrash() }
-                trashItems.value = emptyList()
-                undoTrash.value = null
-                message.value = ch.fasrv.fanotes.vault.TRASH_EMPTY_NOTICE
+        viewModelScope.launch {
+            val hidden = withContext(Dispatchers.IO) { graph.store.hiddenTrash() }
+            val question = ch.fasrv.fanotes.vault.trashEmptyMessage(count, hidden) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }
+            askConfirm(ch.fasrv.fanotes.desk.PendingConfirm("Papierkorb leeren", question, "Löschen")) {
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) { graph.store.emptyTrash() }
+                    trashItems.value = emptyList()
+                    undoTrash.value = null
+                    message.value = ch.fasrv.fanotes.vault.TRASH_EMPTY_NOTICE
+                }
             }
         }
     }
@@ -2954,6 +2962,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun undo() {
+        if (recognition.undoConversion()) return
         val sheets = sheetImageHistory()
         if (sheets.canUndo(session.undoStamp)) {
             sheets.undo(session.changeCount)?.let { step -> updateWorksheetPlacement(step.worksheetId, record = false) { step.before } }
@@ -2965,7 +2974,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val stamp = session.undoStamp
+        val bare = try { noteInsert.beforeUndo(stamp, markdown.value, open.value?.payload ?: return, session.document) } catch (problem: ch.fasrv.fanotes.desk.NoteInsertProblem) {
+            message.value = problem.message
+            return
+        }
         if (session.undo()) {
+            if (bare != null) {
+                noteInsert.history.undone()
+                showNoteParts(bare.first, bare.second)
+                return
+            }
             // An undone section edit (insert, fold, unfold) puts the text boxes it moved back as well.
             sectionBoxHistory().undo(stamp)?.let(::restoreTextBoxPlaces)
             sectionPictureHistory().undo(stamp)?.let(::restoreSheetPlacements)
@@ -2974,6 +2992,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun redo() {
+        if (recognition.redoConversion()) return
         val sheets = sheetImageHistory()
         if (sheets.canRedo(session.undoStamp, session.changeCount)) {
             sheets.redo()?.let { step -> updateWorksheetPlacement(step.worksheetId, record = false) { step.after } }
@@ -2984,11 +3003,80 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             marks.redo(readPdfMarks(markdown.value))?.let { updateMarkdown(writePdfMarks(markdown.value, it)) }
             return
         }
+        val beforeRedo = session.document
         if (session.redo()) {
+            val joined = try { noteInsert.afterRedo(session.undoStamp, markdown.value, open.value?.payload ?: return, beforeRedo, session.document) } catch (problem: ch.fasrv.fanotes.desk.NoteInsertProblem) {
+                session.undo()
+                message.value = problem.message
+                return
+            }
+            if (joined != null) {
+                noteInsert.history.redone()
+                showNoteParts(joined.first, joined.second)
+                return
+            }
             sectionBoxHistory().redo(session.undoStamp)?.let(::restoreTextBoxPlaces)
             sectionPictureHistory().redo(session.undoStamp)?.let(::restoreSheetPlacements)
             noteChanged()
         }
+    }
+
+    /** "Insert a note into this note" (NoteInsertFlow.kt); its undo is the ink step the insertion made. */
+    val noteInsert: NoteInsertFlow = NoteInsertFlow(object : NoteInsertHost {
+        override val scope get() = viewModelScope
+        override val graph get() = this@FaNotesViewModel.graph
+        override val insertTarget: InsertTarget? get() = open.value?.let { note ->
+            InsertTarget(note.path, note.kind, note.inkPending || note.inkTooLarge, Triple(note.path, session.generation, editRevision)) {
+                insertNoteOf(markdown.value, session.document, note.payload)
+            }
+        }
+        override suspend fun saveForInsert(): Boolean {
+            runCatching { saveNow() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            return !dirty
+        }
+        override fun showInserted(stamp: InsertTarget, result: ch.fasrv.fanotes.desk.InsertedNote): Boolean {
+            if (insertTarget?.revision != stamp.revision) return false
+            session.updateDocument(result.document)
+            noteInsert.history.let { history ->
+                val key = "${stamp.path}#${session.generation}"
+                if (history.key != key) history.reset(key)
+                history.record(session.undoStamp, result.placed)
+            }
+            showNoteParts(result.markdown, result.payload)
+            graph.engine.notifyLocalChange()
+            return true
+        }
+        override suspend fun readPicked(uri: Uri): ByteArray? {
+            var tooLarge = false
+            val bytes = withContext(Dispatchers.IO) {
+                try { readUriCapped(uri, ch.fasrv.fanotes.vault.INSERT_MAX_SOURCE_BYTES.toInt()) } catch (_: StudyImageTooLarge) { tooLarge = true; null } catch (_: Exception) { null }
+            }
+            if (tooLarge) throw ch.fasrv.fanotes.desk.NoteInsertProblem("source-too-big")
+            if (bytes == null) throw ch.fasrv.fanotes.desk.NoteInsertProblem("unreadable")
+            return bytes
+        }
+        override fun say(text: String) { message.value = text }
+    })
+
+    /** The open note with another text and payload beside the ink the session already shows; saved like any edit. */
+    private fun showNoteParts(text: String, payload: ch.fasrv.fanotes.json.JsonValue.Obj) {
+        val note = open.value ?: return
+        val next = note.copy(markdown = text, payload = payload, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(text))
+        // Text and ink change together: the save that writes both is completed at the next start if the app is killed in it.
+        graph.pendingInserts.expect(note.path)
+        markdown.value = text
+        open.value = next
+        // In this turn, not with the overlays read below: an edit of a box right now must already know the new ones.
+        noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(payload.array("textFields"))
+        noteLinks.value = ch.fasrv.fanotes.desk.parseNoteLinkMarks(payload)
+        // The study marks too. Their undo steps hold lists of the other sheet: one would take the inserted marks out, or
+        // shift the note's own.
+        studyAnnotations.value = ch.fasrv.fanotes.study.readStudyAnnotations(payload)
+        studyHistory.value = ch.fasrv.fanotes.study.AnnotationHistory()
+        rememberTags(note.path, text)
+        refreshOverlays()
+        noteChanged()
+        if (next.worksheets != note.worksheets) viewModelScope.launch { if (open.value?.path == next.path) loadBackdrop(next) }
     }
 
     /** Undo in the split pane: its ink, and the places of the text boxes a section edit there moved. */
@@ -3083,8 +3171,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Ink undo plus the PDF text marks ([ch.fasrv.fanotes.desk.PdfMarkHistory]). */
-    val canUndo: Boolean get() = session.canUndo || sheetImageHistory().canUndo(session.undoStamp) || pdfMarkHistory().canUndo(session.undoStamp)
-    val canRedo: Boolean get() = session.canRedo || sheetImageHistory().canRedo(session.undoStamp, session.changeCount) || pdfMarkHistory().canRedo(session.undoStamp, session.changeCount)
+    val canUndo: Boolean get() = session.canUndo || sheetImageHistory().canUndo(session.undoStamp) || pdfMarkHistory().canUndo(session.undoStamp) || recognition.canUndoConversion
+    val canRedo: Boolean get() = session.canRedo || sheetImageHistory().canRedo(session.undoStamp, session.changeCount) || pdfMarkHistory().canRedo(session.undoStamp, session.changeCount) || recognition.canRedoConversion
 
     private val markHistory = ch.fasrv.fanotes.desk.PdfMarkHistory()
     private val sheetHistory = ch.fasrv.fanotes.desk.SheetImageHistory()
@@ -3369,10 +3457,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val bookPane = MutableStateFlow<BookPaneState?>(null)
     val bookOpen = MutableStateFlow(false)
 
+    private var overlayRead = 0
+
     fun refreshOverlays() {
         val note = open.value
+        // In this turn: until then the lists are those of the note shown before, and an edit would write them into this one.
+        noteLinks.value = ch.fasrv.fanotes.desk.parseNoteLinkMarks(note?.payload)
+        noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(note?.payload?.array("textFields"))
+        loadStudyAnnotations(note)
+        val read = ++overlayRead
         viewModelScope.launch {
-            val links = ch.fasrv.fanotes.desk.parseNoteLinkMarks(note?.payload)
             val overlay = withContext(Dispatchers.IO) {
                 val boxes = mutableListOf<ch.fasrv.fanotes.desk.AnchoredBox>()
                 val marks = mutableListOf<ch.fasrv.fanotes.desk.AnchoredHighlight>()
@@ -3383,9 +3477,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 boxes to marks
             }
-            noteLinks.value = links
-            noteTextFields.value = ch.fasrv.fanotes.desk.parseNoteTextFields(note?.payload?.array("textFields"))
-            loadStudyAnnotations(note)
+            // A newer read (another note, other sheets) has the say. A rename in between changes nothing here.
+            if (read != overlayRead) return@launch
             worksheetBoxes.value = overlay.first
             worksheetHighlights.value = overlay.second
         }
@@ -4633,6 +4726,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         selectAiArea = null
         aiAreaSelecting.value = false
         pageToolAction = null
+        noteInsert.textHeight = null
     }
     val aiActions = AiActionsController(
         scope = viewModelScope,
@@ -6807,6 +6901,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             val resolved = messageText.startsWith("Konflikt gelöst.")
             if (resolved) {
+                // An insertion that was not saved yet is in the kept copy now, with its pictures.
+                if (keptCopy != null) graph.pendingInserts.settled(conflict.path)
                 if (conflictReview.value?.copyPath == conflict.copyPath) conflictReview.value = null
                 graph.engine.dismissConflict(conflict.copyPath)
                 graph.engine.notifyLocalChange()
@@ -7393,6 +7489,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             "new-folder" -> createFolderIn("")
             "new-story" -> createStory(currentFolder())
             "import-story" -> importStory(currentFolder())
+            "insert-note" -> noteInsert.open()
             "new-subfolder" -> createFolderIn(currentFolder())
             "note-here" -> createNoteIn(currentFolder())
             "save" -> saveFromShortcut()
