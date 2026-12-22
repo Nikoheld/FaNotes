@@ -76,7 +76,8 @@ const cleanOf = (line) => {
  */
 function summaryOf(entries, newest) {
   const rows = []
-  const add = (row, entry) => { row.n += 1; row.b += entry.b }
+  // A name that is not that of all of them is left out.
+  const add = (row, entry) => { row.n += 1; row.b += entry.b; if (row.who !== entry.who) delete row.who }
   let buckets = new Map()
   for (const entry of entries) {
     if (entry.k !== 'call') { rows.push(entry); buckets = new Map(); continue }
@@ -85,7 +86,8 @@ function summaryOf(entries, newest) {
     const last = rows.at(-1)
     if (last?.key === key) { add(last, entry); continue }
     if (rows.length < newest) { rows.push({ ...entry, key }); continue }
-    const bucket = isText ? key : 'more'
+    // Without the name: a program can call itself something else at every call.
+    const bucket = isText ? JSON.stringify([entry.s, entry.tool, entry.names]) : 'more'
     if (buckets.has(bucket)) { add(buckets.get(bucket), entry); continue }
     const row = isText ? { ...entry, key } : { t: entry.t, s: entry.s, k: 'more', b: entry.b, n: 1 }
     buckets.set(bucket, row)
