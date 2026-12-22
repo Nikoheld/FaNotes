@@ -87,7 +87,7 @@ class AuditJournal(
     @Volatile private var retryAt = Long.MIN_VALUE
 
     // Only used on the thread of the journal. One thread for all of it, so a deletion never races a write.
-    private val start = hex(4)
+    private val start by lazy { hex(4) }
     private val place = File(folder, "journal")
     private val keyFile = File(folder, "key")
     private val choiceFile = File(folder, "choice.json")
@@ -105,7 +105,7 @@ class AuditJournal(
     }
 
     /** For whatever else goes out, a bundle for example. Its pseudonyms need the thread of the journal: use [onOwnThread]. */
-    val redactor = AuditRedactor({ pseudonyms() }, secrets)
+    val redactor by lazy { AuditRedactor({ pseudonyms() }, secrets) }
 
     /**
      * One event, from any thread. [area] and [event]: fixed words of the program. [note]: the path of a note, which becomes a
