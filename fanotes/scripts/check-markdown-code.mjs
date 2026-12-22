@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'vite'
 
 const server = await createServer({
@@ -10,7 +11,7 @@ const server = await createServer({
 
 try {
   const { maskMarkdownCode } = await server.ssrLoadModule('/src/lib/markdownCode.ts')
-  const { backlinksFor, wikilinkTargets } = await server.ssrLoadModule('/src/lib/backlinks.ts')
+  const { backlinksFor, wikilinkTargets, wikiTargetMatchesNote } = await server.ssrLoadModule('/src/lib/backlinks.ts')
   const { parseHashtags } = await server.ssrLoadModule('/src/lib/noteTags.ts')
 
   const note = [
@@ -45,6 +46,9 @@ try {
   const dottedLinks = backlinksFor('Mathe/Algebra.md', [{ path: 'Deutsch/Text.md', content: dotted }])
   assert.equal(dottedLinks.length, 1)
   assert.match(dottedLinks[0].excerpt, /\[\[Algebra\]\]/)
+  // The tablet reads the same file (BacklinksTest.kt): a link names the same note on both.
+  const { matches } = JSON.parse(readFileSync(new URL('./fixtures/wiki-link-vectors.json', import.meta.url), 'utf8'))
+  for (const { target, path, expected } of matches) assert.equal(wikiTargetMatchesNote(target, path), expected, `${target} -> ${path}`)
   console.log('markdown-code ok')
 } finally {
   await server.close()

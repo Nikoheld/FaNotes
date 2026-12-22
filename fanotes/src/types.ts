@@ -47,6 +47,8 @@ export type VaultEntry = {
   /** Desktop: an old-format file with the name of a note that is an archive already; the other mark is on that archive. */
   oldFile?: boolean
   besideOldFile?: boolean
+  /** Desktop: old paths of a note that got a numbered name in the conversion (electron/note-aliases.cjs); a link may still name them. */
+  formerPaths?: string[]
 }
 
 export type DesktopThemeState = {

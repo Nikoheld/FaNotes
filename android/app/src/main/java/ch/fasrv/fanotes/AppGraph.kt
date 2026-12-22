@@ -248,8 +248,9 @@ class AppGraph(context: Context) {
     }
 
     /** Files arrived or went away through sync. */
-    private fun remoteApplied(written: List<String>, removed: List<String>) {
+    internal fun remoteApplied(written: List<String>, removed: List<String>) {
         docIndex.changed()
+        shares.synced()
         if (touchesReminderFiles(written + removed) && reminders.settings.value.enabled) reminders.requestReplan()
     }
     var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator)
@@ -397,6 +398,7 @@ class AppGraph(context: Context) {
         try {
             packFanotes()
             val io = baseVault
+            val boundVaultId = vaultId
             val signedIn = engine.currentSession() != null
             val rollout = ch.fasrv.fanotes.sync.FanoteRollout(
                 api = if (signedIn) syncApi else null,
@@ -409,7 +411,8 @@ class AppGraph(context: Context) {
                         deviceName = { deviceName().ifBlank { Build.MODEL.ifBlank { "Android tablet" } } },
                         lease = lease,
                         // The sync learns every file the conversion removes or writes back (FANOTE-REVIEW-1 blocker 1).
-                        hooks = ch.fasrv.fanotes.sync.syncHooksFor(engine),
+                        // This device's live links learn it too, before the old file goes.
+                        hooks = shares.rememberingConversion(boundVaultId, io, ch.fasrv.fanotes.sync.syncHooksFor(engine)),
                         inUse = { path -> path in openNotes || path in busy },
                         busyWaitMs = fanoteBusyWaitMs,
                     )
@@ -445,6 +448,7 @@ class AppGraph(context: Context) {
      * Makes [io] the vault: its edits of open `.fanote` notes are packed first, then sync, the store and the working
      * copies follow the new vault, and sessions a killed process left behind are recovered.
      */
+    @Synchronized
     private fun bindVault(io: VaultIo, id: String) {
         // A leftover belongs to the vault it was found for; whatever vault comes now, it does not.
         legacyLeftover = null
@@ -557,7 +561,15 @@ class AppGraph(context: Context) {
         ),
     )
 
+    /** The open vault with its id, as one: a switch cannot come between them. */
+    class BoundVault(val id: String, val io: VaultIo, val store: NoteStore)
+
+    @Synchronized
+    fun boundVault() = BoundVault(vaultId, vault, store)
+
     fun useDirectory(root: File) {
+        // The links of the vault being left are tied to it first (see ShareService).
+        shares
         bindVault(DirectoryVault(root.toPath()), ch.fasrv.fanotes.vault.directoryVaultId(root.absolutePath))
         engine.attach(host())
         handwritingLearning.attach()
@@ -572,6 +584,7 @@ class AppGraph(context: Context) {
 
     /** A folder chosen through the picker: its id is the one the next start gives it ([safVaultId]). */
     fun useSaf(io: VaultIo, treeUri: String) {
+        shares
         bindSafVault(io, treeUri)
         engine.attach(host())
         handwritingLearning.attach()

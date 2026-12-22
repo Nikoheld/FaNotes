@@ -1,0 +1,23 @@
+{
+  "about": "Which note a wiki link names, whatever form the note is stored in. Read by check-markdown-code.mjs (desktop) and BacklinksTest.kt (tablet): both must agree.",
+  "matches": [
+    { "target": "Algebra", "path": "Mathe/Algebra.md", "expected": true },
+    { "target": "Algebra", "path": "Mathe/Algebra.markdown", "expected": true },
+    { "target": "Algebra", "path": "Mathe/Algebra.famd", "expected": true },
+    { "target": "Algebra", "path": "Mathe/Algebra.pdf", "expected": true },
+    { "target": "Algebra", "path": "Mathe/Algebra.fanote", "expected": true },
+    { "target": "Algebra.md", "path": "Mathe/Algebra.fanote", "expected": true },
+    { "target": "Algebra.famd", "path": "Mathe/Algebra.fanote", "expected": true },
+    { "target": "Algebra.fanote", "path": "Mathe/Algebra.fanote", "expected": true },
+    { "target": "Algebra.fanote", "path": "Mathe/Algebra.md", "expected": true },
+    { "target": "algebra.FANOTE", "path": "Mathe/Algebra.md", "expected": true },
+    { "target": "Mathe/Algebra", "path": "Mathe/Algebra.fanote", "expected": true },
+    { "target": "Mathe/Algebra.md", "path": "Mathe/Algebra.fanote", "expected": true },
+    { "target": "Mathe/Algebra.fanote", "path": "Mathe/Algebra.md", "expected": true },
+    { "target": "Kapitel 1.2", "path": "Mathe/Kapitel 1.2.fanote", "expected": true },
+    { "target": "Kapitel 1", "path": "Mathe/Kapitel 1.2.fanote", "expected": false },
+    { "target": "Physik/Algebra", "path": "Mathe/Algebra.fanote", "expected": false },
+    { "target": "Physik/Algebra.fanote", "path": "Mathe/Algebra.fanote", "expected": false },
+    { "target": "Geometrie", "path": "Mathe/Algebra.fanote", "expected": false }
+  ]
+}

@@ -387,7 +387,7 @@ fun aiActNoteNames(notes: List<Pair<String, String>>): Set<String> {
     val names = HashSet<String>()
     for ((title, path) in notes) {
         names.add(title.trim().lowercase())
-        val clean = path.removeSuffix(".md").lowercase()
+        val clean = ch.fasrv.fanotes.vault.withoutNoteEnding(path).lowercase()
         names.add(clean)
         names.add(clean.substringAfterLast('/'))
     }
@@ -396,7 +396,7 @@ fun aiActNoteNames(notes: List<Pair<String, String>>): Set<String> {
 
 fun aiActDropUnknownLinks(text: String, known: Set<String>): String =
     Regex("\\[\\[([^\\]|#\\n]+)(#[^\\]|\\n]*)?(?:\\|([^\\]\\n]*))?\\]\\]").replace(text) { m ->
-        val key = m.groupValues[1].trim().removeSuffix(".md").lowercase()
+        val key = ch.fasrv.fanotes.vault.withoutNoteEnding(m.groupValues[1].trim()).lowercase()
         if (key in known || key.substringAfterLast('/') in known) m.value else (m.groups[3]?.value ?: m.groupValues[1]).trim()
     }
 
