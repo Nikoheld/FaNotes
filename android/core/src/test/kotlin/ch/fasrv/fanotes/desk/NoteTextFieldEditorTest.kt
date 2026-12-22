@@ -206,7 +206,7 @@ class NoteTextFieldEditorTest {
     @Test
     fun aBoxOnASheetThatHasGrownIsDraggedFromWhereItIsDrawn() {
         // Written on a sheet as high as wide; the sheet is three times as high now.
-        val field = NoteTextField(id = "a", page = 1, x = 0.1, y = 0.6, width = 0.3, text = "Text", aspect = 1.0)
+        val field = NoteTextField(id = "a", page = 1, x = 0.1, y = 0.6, width = 0.3, text = "Text", fontSize = 16, aspect = 1.0)
         val surface = NoteTextFieldSurface.sheet(1000.0, 3000.0)
         val box = assertNotNull(surface.box(field))
         assertEquals(600.0, box.top, 1e-6)

@@ -1948,6 +1948,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     if (revision != editRevision) {
                         // The next round writes the newer edit over this save: it must know what this save left on disk.
                         open.value = open.value?.copy(diskStamp = saved.first.diskStamp)
+                        keepNewerTextFields(note, saved.first)
                         continue
                     }
                     open.value = saved.first
@@ -4774,6 +4775,22 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         noteChanged()
     }
 
+    /** The box was dragged to [point]; [sheetAspect] is the height over width of a note sheet, null on a PDF page. */
+    fun moveNoteTextField(id: String, point: ch.fasrv.fanotes.desk.NoteLinkPoint, sheetAspect: Double?) = placeNoteTextField(
+        ch.fasrv.fanotes.desk.patchNoteTextField(noteTextFields.value, id, page = point.page, x = point.x, y = point.y, sheetAspect = sheetAspect),
+    )
+
+    fun widenNoteTextField(id: String, width: Double) =
+        placeNoteTextField(ch.fasrv.fanotes.desk.patchNoteTextField(noteTextFields.value, id, width = width))
+
+    private fun placeNoteTextField(next: List<ch.fasrv.fanotes.desk.NoteTextField>) {
+        val source = open.value ?: return
+        if (next == noteTextFields.value) return
+        open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, next))
+        noteTextFields.value = next
+        noteChanged()
+    }
+
     fun removeNoteTextField(id: String) {
         val source = open.value ?: return
         if (noteTextFields.value.none { it.id == id }) return
@@ -4825,6 +4842,24 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleNoteTextFieldFold(id: String, at: Int) {
         val field = noteTextFields.value.firstOrNull { it.id == id } ?: return
         ch.fasrv.fanotes.desk.toggleDetailsOpen(field.text, at)?.let { updateNoteTextFieldText(id, it) }
+    }
+
+    /**
+     * The boxes were edited on while [sent] was written: those edits stay on top of what the save left on disk ([saved]),
+     * and the next save compares with that. Compared with the boxes from before the save, a box deleted meanwhile (or a
+     * text taken back) looked like one the disk had newly, and came back.
+     */
+    private fun keepNewerTextFields(sent: OpenNote, saved: OpenNote) {
+        val live = open.value ?: return
+        fun boxes(note: OpenNote) = ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
+        val sentBoxes = boxes(sent)
+        val stored = boxes(saved)
+        val now = boxes(live)
+        val next = ch.fasrv.fanotes.desk.mergeNoteTextFields(sentBoxes, now, stored)
+        noteTextFieldBase = saved.path to ch.fasrv.fanotes.desk.noteTextFieldsKnown(sentBoxes, next, stored)
+        if (next == now) return
+        open.value = live.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(live.payload, next))
+        noteTextFields.value = next
     }
 
     /** After a save that merged boxes from disk, the open note shows the merged list. */

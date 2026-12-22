@@ -1,12 +1,16 @@
 package ch.fasrv.fanotes
 
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.desk.NoteLinkPoint
 import ch.fasrv.fanotes.desk.NoteTextField
+import ch.fasrv.fanotes.desk.PageFrame
 import ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS
+import ch.fasrv.fanotes.desk.patchNoteTextField
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -192,5 +196,120 @@ class NoteBoxEditorTest {
         page.layout()
         assertTrue("the text grew: $size -> ${page.editor.textSize}", page.editor.textSize > size * 1.2f)
         assertEquals("the rows grew with it", before * page.editor.textSize / size, rowHeight(), 1f)
+    }
+
+    private fun Page.handle(moves: Boolean) = (0 until view.childCount).map { view.getChildAt(it) }.filterIsInstance<NoteTextBoxHandle>().single { it.moves == moves }
+
+    /** A finger on a handle: down, over [steps] (screen px from where it began), and up (or taken away by the system). */
+    private fun Page.drag(moves: Boolean, vararg steps: Pair<Float, Float>, last: Int = MotionEvent.ACTION_UP) {
+        val handle = handle(moves)
+        val x = handle.left + handle.width / 2f
+        val y = handle.top + handle.height / 2f
+        fun touch(action: Int, dx: Float, dy: Float) {
+            val event = MotionEvent.obtain(0L, 0L, action, x + dx, y + dy, 0)
+            handle.onTouchEvent(event)
+            event.recycle()
+        }
+        touch(MotionEvent.ACTION_DOWN, 0f, 0f)
+        for ((dx, dy) in steps) touch(MotionEvent.ACTION_MOVE, dx, dy)
+        val (dx, dy) = steps.lastOrNull() ?: (0f to 0f)
+        touch(last, dx, dy)
+        layout()
+    }
+
+    private class Moves(page: Page) {
+        val moved = ArrayList<Pair<NoteLinkPoint, Double?>>()
+        val widths = ArrayList<Double>()
+
+        init {
+            page.view.onNoteTextFieldMove = { id, point, sheetAspect ->
+                moved += point to sheetAspect
+                page.fields = patchNoteTextField(page.fields, id, page = point.page, x = point.x, y = point.y, sheetAspect = sheetAspect)
+                page.view.ink.noteTextFields = page.fields
+            }
+            page.view.onNoteTextFieldWidth = { id, width ->
+                widths += width
+                page.fields = patchNoteTextField(page.fields, id, width = width)
+                page.view.ink.noteTextFields = page.fields
+            }
+        }
+    }
+
+    private fun Page.place() = view.ink.noteTextFieldScreenRect("a", contentHeightPx = 60f)!!
+
+    @Test
+    fun theOpenBoxIsMovedByItsLeftHandleAndTheNoteGetsItOnce() {
+        val page = Page("a" to "eins")
+        val got = Moves(page)
+        page.open("a")
+        val before = page.place()
+        page.drag(moves = true, 30f to 40f, 90f to 160f)
+        val after = page.place()
+        assertEquals(before.left + 90f, after.left, 1f)
+        assertEquals(before.top + 160f, after.top, 1f)
+        assertEquals(1, got.moved.size)
+        assertTrue("the sheet it was placed on is stored with it", got.moved.single().second!! > 0)
+        assertEquals("the editor went along", after.left.toInt(), page.host.left)
+        page.editor.text!!.append(" zwei")
+        assertEquals("the box stays open and typed in", "eins zwei", page.text("a"))
+        assertEquals(0, page.closed)
+    }
+
+    @Test
+    fun theRightHandleMakesTheBoxWiderAndNarrowerButNeverTooSmall() {
+        val page = Page("a" to "eins")
+        val got = Moves(page)
+        page.open("a")
+        val before = page.place()
+        page.drag(moves = false, 120f to 5f)
+        assertEquals(before.width + 120f, page.place().width, 1f)
+        assertEquals(before.left, page.place().left, 0.5f)
+        page.drag(moves = false, -5000f to 0f)
+        assertEquals(0.12, got.widths.last(), 1e-9)
+        assertEquals(2, got.widths.size)
+        assertTrue(got.moved.isEmpty())
+    }
+
+    @Test
+    fun aTapOnAHandleOrATakenAwayDragChangesNothing() {
+        val page = Page("a" to "eins")
+        val got = Moves(page)
+        page.open("a")
+        val before = page.place()
+        page.drag(moves = true)
+        page.drag(moves = true, 2f to 1f)
+        page.drag(moves = false)
+        page.drag(moves = true, 200f to 200f, last = MotionEvent.ACTION_CANCEL)
+        assertEquals(before, page.place())
+        assertTrue(got.moved.isEmpty() && got.widths.isEmpty())
+    }
+
+    @Test
+    fun aBoxOnASheetThatHasGrownMovesFromWhereItIsDrawn() {
+        val page = Page("a" to "eins")
+        val got = Moves(page)
+        // Written on a sheet as high as wide; this one is taller.
+        page.fields = page.fields.map { it.copy(y = 0.4, aspect = 1.0) }
+        page.view.ink.noteTextFields = page.fields
+        page.open("a")
+        val before = page.place()
+        page.drag(moves = true, 60f to 80f)
+        assertEquals(before.top + 80f, page.place().top, 1f)
+        assertTrue(got.moved.single().second!! != 1.0)
+    }
+
+    @Test
+    fun aBoxOfAPdfNoteGoesToThePageItIsDraggedOver() {
+        val page = Page("a" to "eins")
+        val got = Moves(page)
+        page.view.ink.pageFrames = listOf(PageFrame(1, 0.0, 400.0, 900.0), PageFrame(2, 420.0, 400.0, 900.0))
+        page.open("a")
+        val before = page.place()
+        val down = page.view.ink.noteTextFieldScreenRect("a", contentHeightPx = 60f)!!.width / 0.5f * (420f / 900f)
+        page.drag(moves = true, 0f to down)
+        assertEquals(2, got.moved.single().first.page)
+        assertEquals("the same place of the next page", 0.2, got.moved.single().first.y, 0.01)
+        assertEquals("a PDF page has no sheet height to store", null, got.moved.single().second)
+        assertEquals(before.top + down, page.place().top, 2f)
     }
 }

@@ -3953,6 +3953,8 @@ private fun PageSurface(
             page.syncNoteTextField(noteFieldFocus)
             page.onNoteTextFieldText = { id, text -> model.updateNoteTextFieldText(id, text) }
             page.onNoteTextFieldRemove = { model.removeNoteTextField(it) }
+            page.onNoteTextFieldMove = { id, point, sheetAspect -> model.moveNoteTextField(id, point, sheetAspect) }
+            page.onNoteTextFieldWidth = { id, width -> model.widenNoteTextField(id, width) }
             page.onNoteTextFieldClosed = { model.focusNoteTextField(null) }
             page.onNoteTextFieldStyle = { id, size, setColor, color, bold -> model.styleNoteTextField(id, size, setColor, color, bold) }
             page.ink.onToggleNoteTextTask = { id, line -> model.toggleNoteTextFieldTask(id, line) }

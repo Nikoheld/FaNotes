@@ -97,6 +97,7 @@ fun restyleNoteTextField(
             fontSize = noteTextFieldFontSizeOrNull(fontSize) ?: field.fontSize,
             color = if (setColor) color?.lowercase()?.takeIf { Regex("^#[0-9a-f]{6}$").matches(it) } else field.color,
             bold = bold ?: field.bold,
+            form = movedNoteTextFieldForm(field, fontSize = noteTextFieldFontSizeOrNull(fontSize)),
         )
         if (sameNoteTextFieldContent(styled, field)) field else {
             changed = true
@@ -117,7 +118,8 @@ fun sameNoteTextFieldContent(left: NoteTextField, right: NoteTextField): Boolean
         left.fontSize == right.fontSize &&
         left.text == right.text &&
         left.color == right.color &&
-        left.bold == right.bold
+        left.bold == right.bold &&
+        left.form == right.form
 
 private fun stampOf(field: NoteTextField?): Long = field?.updatedAt ?: 0L
 
@@ -130,6 +132,7 @@ private fun sameNoteTextFieldPlace(left: NoteTextField, right: NoteTextField): B
         left.x == right.x &&
         left.y == right.y &&
         left.width == right.width &&
+        left.form == right.form &&
         (if (leftAspect == null || rightAspect == null) leftAspect == null && rightAspect == null else leftAspect == rightAspect)
 }
 
@@ -169,7 +172,7 @@ fun mergeNoteTextFieldTexts(base: String, local: String, remote: String): String
 
 /**
  * Three-way merge of one box both sides changed since [base], part by part, as on the desktop
- * (`combineNoteTextFields`): the place (page, side, x, y with its aspect, width), the text, the size, the colour and
+ * (`combineNoteTextFields`): the place (page, side, x, y with its aspect, width, form), the text, the size, the colour and
  * bold. A part only one side changed comes from that side, so a section move on one device and typing on another both
  * survive; a part both changed comes from the newer edit (a tie keeps [local]), except a text changed in different
  * places: it keeps both edits ([mergeNoteTextFieldTexts]) and is newer than each of them. The result carries the newer stamp.
@@ -201,6 +204,7 @@ fun combineNoteTextFields(
         y = place.y,
         aspect = place.aspect,
         width = place.width,
+        form = place.form,
         text = joined ?: part { a, b -> a.text == b.text }.text,
         fontSize = part { a, b -> a.fontSize == b.fontSize }.fontSize,
         color = part { a, b -> a.color == b.color }.color,

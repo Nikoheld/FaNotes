@@ -291,6 +291,10 @@ class InkSurfaceView @JvmOverloads constructor(
     var noteTextFields: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList()
     private var shownFieldsSource: List<ch.fasrv.fanotes.desk.NoteTextField>? = null
     private var shownFieldsSections: Any? = null
+    private var shownFieldsPreview: ch.fasrv.fanotes.desk.NoteTextField? = null
+
+    /** The box whose handle is being dragged, at its new place or width; the note gets it once, when the finger or pen lifts. */
+    var noteTextFieldPreview: ch.fasrv.fanotes.desk.NoteTextField? = null
     private var shownFieldsList: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList()
 
     /**
@@ -301,11 +305,14 @@ class InkSurfaceView @JvmOverloads constructor(
         get() {
             val source = noteTextFields
             val sections = session?.document?.extras?.get("sections")
-            if (shownFieldsSource === source && shownFieldsSections === sections) return shownFieldsList
+            val preview = noteTextFieldPreview
+            if (shownFieldsSource === source && shownFieldsSections === sections && shownFieldsPreview === preview) return shownFieldsList
+            shownFieldsPreview = preview
             shownFieldsSource = source
             shownFieldsSections = sections
             val folded = if (sections == null || source.isEmpty()) emptySet() else session?.document?.let(::hiddenSectionTextBoxIds).orEmpty()
-            shownFieldsList = if (folded.isEmpty()) source else source.filter { it.id !in folded }
+            val shown = if (folded.isEmpty()) source else source.filter { it.id !in folded }
+            shownFieldsList = if (preview == null) shown else shown.map { if (it.id == preview.id) preview else it }
             return shownFieldsList
         }
     var activeNoteTextFieldId: String? = null
@@ -791,6 +798,47 @@ class InkSurfaceView @JvmOverloads constructor(
             pageBottom = pageTop + pageHeight,
             desktopMinPx = 38f * density,
         )
+    }
+
+    /** Where the text boxes sit on this note: its sheet, or its PDF pages. */
+    private fun noteTextSurface(): ch.fasrv.fanotes.desk.NoteTextFieldSurface? {
+        val sheetWidth = sessionWidth()
+        val sheetHeight = sessionHeight()
+        if (sheetWidth <= 0.0 || sheetHeight <= 0.0) return null
+        if (pageFrames.isEmpty()) return ch.fasrv.fanotes.desk.NoteTextFieldSurface.sheet(sheetWidth, sheetHeight)
+        val pages = pageFrames.map { ch.fasrv.fanotes.ink.PdfInkPage(it.page - 1, it.top, it.width, it.height, it.left) }
+        return ch.fasrv.fanotes.desk.NoteTextFieldSurface.pdf(pages, sheetWidth, sheetHeight, 0.0)
+    }
+
+    /** The box as stored, on the page it is shown on: a box of a desktop side page is shown on the PDF page itself. */
+    private fun draggedField(id: String) = noteTextFields.firstOrNull { it.id == id }?.copy(side = false)
+
+    /** Takes hold of a box at a point of this view, see [dragNoteTextField]. */
+    fun grabNoteTextField(id: String, x: Float, y: Float): ch.fasrv.fanotes.desk.NoteTextFieldGrab? {
+        val field = draggedField(id) ?: return null
+        val (nx, ny) = pageNorm(x, y)
+        return noteTextSurface()?.grab(field, nx * sessionWidth(), ny * sessionHeight())
+    }
+
+    /** Shows the box held at [grab] under a point of this view; it stays on its sheet, or on the page it is over. */
+    fun dragNoteTextField(id: String, grab: ch.fasrv.fanotes.desk.NoteTextFieldGrab, x: Float, y: Float) {
+        val field = draggedField(id) ?: return
+        val surface = noteTextSurface() ?: return
+        val (nx, ny) = pageNorm(x, y)
+        val target = surface.moveTarget(grab, nx * sessionWidth(), ny * sessionHeight()) ?: return
+        noteTextFieldPreview = field.copy(page = target.page, x = target.x, y = target.y, aspect = surface.sheetAspect)
+    }
+
+    /** Shows the box as wide as a drag of its right edge from [fromX], [fromY] to [x], [y] makes it. */
+    fun widenNoteTextField(id: String, fromX: Float, fromY: Float, x: Float, y: Float) {
+        val stored = noteTextFields.firstOrNull { it.id == id } ?: return
+        val field = stored.copy(side = false)
+        val surface = noteTextSurface() ?: return
+        val pageWidth = surface.box(field)?.pageWidth ?: return
+        // From the width on screen: a narrow box is drawn wider than it is stored.
+        val shown = 96.0 * resources.displayMetrics.density / (pageWidth * pixelsPerPageUnit()).coerceAtLeast(1.0)
+        val moved = (pageNorm(x, y).first - pageNorm(fromX, fromY).first) * sessionWidth()
+        noteTextFieldPreview = stored.copy(width = surface.resizedWidth(field, max(field.width, shown), moved).coerceIn(0.12, 0.92))
     }
 
     private fun noteTextFieldHit(x: Double, y: Double): ch.fasrv.fanotes.desk.NoteTextField? {
