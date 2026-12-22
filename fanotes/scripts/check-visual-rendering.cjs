@@ -634,7 +634,7 @@ void (async () => {
     }
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: handX, y: handBottom, button: 'left', buttons: 0, clickCount: 1 })
     await cdp.evaluate(`document.querySelector('#fanotes-ink-toolbar-slot .lw-convert-action')?.click()`)
-    await waitFor(cdp, `Boolean(document.querySelector('.lw-conversion-panel .lw-model-card > span.is-ready'))`, 'Das erst bei Bedarf geladene Handschriftmodell')
+    await waitFor(cdp, `Boolean(document.querySelector('.lw-conversion-panel .lw-model-dot.is-ready'))`, 'Das erst bei Bedarf geladene Handschriftmodell')
     await waitFor(cdp, `Boolean(document.querySelector('.lw-conversion-panel textarea'))`, 'Die Handschriftkonvertierung nach dem Lazy-Load')
     await cdp.evaluate(`document.querySelector('.lw-conversion-head button[aria-label="Konvertierung schließen"]')?.click()`)
     await cdp.evaluate(`document.querySelector('.mode-switch button[aria-label="Tastatur"]').click()`)
@@ -649,7 +649,10 @@ void (async () => {
     await waitFor(cdp, `Boolean(document.querySelector('button[title="GlyphenWerk"]'))`, 'GlyphenWerk unter Weitere Werkzeuge')
     await cdp.evaluate(`document.querySelector('button[title="GlyphenWerk"]').click()`)
     await waitFor(cdp, `Boolean(document.querySelector('.glyphenwerk-frame'))`, 'Der GlyphenWerk-Arbeitsbereich')
-    await waitFor(cdp, `Boolean(document.querySelector('.glyphenwerk-frame').contentDocument?.querySelector('#root'))`, 'Der eingebettete GlyphenWerk-Renderer')
+    await waitFor(cdp, `Boolean(document.querySelector('.hand-teach-text')?.textContent.trim()) && getComputedStyle(document.querySelector('.glyphenwerk-frame')).display === 'none'`, 'Das Lehren mit ganzen Zeilen als Startansicht')
+    await capture(cdp, 'glyphenwerk-teach')
+    await cdp.evaluate(`[...document.querySelectorAll('.glyphenwerk-sidebar-nav button')].find((button) => button.textContent.includes('Training')).click()`)
+    await waitFor(cdp, `!document.querySelector('.hand-teach') && Boolean(document.querySelector('.glyphenwerk-frame').contentDocument?.querySelector('#root .panel'))`, 'Der eingebettete GlyphenWerk-Renderer')
     await waitFor(cdp, `document.querySelector('.glyphenwerk-frame').contentDocument?.documentElement?.dataset.fanotesTheme === 'dark'`, 'Die GlyphenWerk-Theme-Brücke')
     const glyphenWerkAppearance = await cdp.evaluate(`(() => {
       const host = document.querySelector('.app-shell')

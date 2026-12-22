@@ -188,16 +188,20 @@ const mergeAligned = (before: string[], after: string[], shown: string[], read: 
   return result.join('\n')
 }
 
+/** Lines, and words in one line: every one is compared with every other, so a huge text would block the window. */
+const MOST = 400
+
 /**
  * `shown` with the changes that turn `before` (the reading it came from) into `after` (the new reading). Every word of the
  * result stands exactly so in `shown` or in `after`. A line the user deleted takes nothing new. Null when both changed the
- * same place, or when more than one place fits: then the user's text stays.
+ * same place, when more than one place fits, or when the text is huge: then the user's text stays.
  */
 export const mergeReading = (before: string, after: string, shown: string): string | null => {
   if (shown === before) return after
   if (after === before || shown === after) return shown
   if (!shown.trim()) return null
   const [was, now, typed] = [before, after, shown].map((text) => text.split('\n'))
+  if ([was, now, typed].some((lines) => lines.length > MOST || lines.some((line) => wordsOf(line).length > MOST))) return null
   const [readScores, ownScores] = [lineScores(was, now), lineScores(was, typed)]
   const guesses = (['first', 'last', 'inPlace'] as const).map((guess) => ({
     guess,

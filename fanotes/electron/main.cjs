@@ -108,6 +108,8 @@ const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitiz
 const diagnostics = require('./diagnostics.cjs')
 const { createAuditHost, memoryFigures } = require('./audit/host.cjs')
 const { createAccessibilityGuard, createKeyringGuard } = require('./linux-bus-guard.cjs')
+const shareList = require('./share-list.cjs')
+const { scrubConfigLeftovers } = require('./config-leftovers.cjs')
 const { channelForPackagedVersion } = require('./releaseVersion.cjs')
 const { migrateBetaToStable, keepChannelMarker } = require('./channel-migration.cjs')
 const { localizeDialogOptions, localizeText, resolveLanguage } = require('./i18n.cjs')
@@ -808,6 +810,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   customCss: '',
 })
 
+// The share list (links and their owner keys) is stored like the secrets; share-list.cjs says how it is merged.
+const SECRET_LIST_SETTING_KEYS = Object.freeze(['shareRecent'])
 const SECRET_SETTING_KEYS = Object.freeze([
   'lmStudioApiToken',
   'ollamaApiToken',
@@ -819,6 +823,7 @@ const SECRET_SETTING_KEYS = Object.freeze([
   'grokBuildRefreshToken',
   'openCodePassword',
   'homeworkApiSecret',
+  ...SECRET_LIST_SETTING_KEYS,
 ])
 // API keys survive restarts, updates and a settings reset: system keyring first, a private-file fallback otherwise
 // (secret-settings.cjs). The AI provider setup is what a full reset keeps.
@@ -829,7 +834,7 @@ const AI_KEPT_SETTING_KEYS = Object.freeze([
 ])
 let secretSettingsInstance = null
 function secretSettings() {
-  secretSettingsInstance ??= require('./secret-settings.cjs').createSecretSettings({ safeStorage, blocked: () => keyringGuard.blocked(), keys: SECRET_SETTING_KEYS, warn: (message) => console.warn(message) })
+  secretSettingsInstance ??= require('./secret-settings.cjs').createSecretSettings({ safeStorage, blocked: () => keyringGuard.blocked(), keys: SECRET_SETTING_KEYS, lists: { shareRecent: shareList.SHARE_LIST_SETTING }, warn: (message) => console.warn(message) })
   return secretSettingsInstance
 }
 
@@ -1370,14 +1375,17 @@ function secureSettingsSnapshot() {
 // settings, the AI actions) and not during ordinary note startup. A save before that keeps the stored values.
 async function loadSecureSettings() {
   await readConfig()
-  protectedSettingsLoadPromise ??= (secretSettings().needsKeyring() ? keyringReady() : Promise.resolve()).then(() => {
+  // In the config queue: a save or a vault switch that is writing must not put its older, blank copy over what is read here.
+  protectedSettingsLoadPromise ??= (secretSettings().needsKeyring() ? keyringReady() : Promise.resolve()).then(() => queueConfigMutation(async () => {
     const { secrets } = secretSettings().load()
     // A value typed or saved in this session wins over the stored one.
     const fresh = Object.fromEntries(Object.entries(secrets).filter(([key]) => !currentSettings[key]))
     currentSettings = { ...currentSettings, ...fresh }
+    // A share published before the stored list was read joins it.
+    if (secrets.shareRecent) currentSettings.shareRecent = shareList.mergeShareLists(secrets.shareRecent, currentSettings.shareRecent)
     protectedSettingsLoadPromise = null
     return secureSettingsSnapshot()
-  }).catch((error) => {
+  })).catch((error) => {
     protectedSettingsLoadPromise = null
     throw error
   })
@@ -2039,8 +2047,10 @@ function readConfig() {
             || currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
             || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
             || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
-          if (secretSettings().takeNeedsRewrite() || migrated) {
-            void persistConfig().catch((error) => console.warn('FaNotes-Konfiguration konnte nicht geschrieben werden:', error?.message ?? error))
+          const plaintext = secretSettings().takeNeedsRewrite()
+          if (plaintext || migrated) {
+            // Values an earlier version stored in the clear are encrypted by this write: ask the keyring first.
+            void (plaintext ? keyringReady() : Promise.resolve()).then(() => persistConfig()).catch((error) => console.warn('FaNotes-Konfiguration konnte nicht geschrieben werden:', error?.message ?? error))
           }
         }
       } catch (error) {
@@ -2069,6 +2079,14 @@ function readConfig() {
       diagnosticsService()?.applySettings(currentSettings)
       audit.open()
       void sweepTrashUndo()
+      void scrubConfigLeftovers({
+        directory: app.getPath('userData'),
+        keys: SECRET_SETTING_KEYS,
+        seal: async (value) => { await keyringReady(); return secretSettings().seal(value) },
+        isSecret: (key, value) => key !== 'shareRecent' || shareList.SHARE_LIST_SETTING.isSecret(value),
+        before: Date.now() - process.uptime() * 1000,
+        warn: (message) => console.warn(message),
+      })
     })()
   }
   return configLoadPromise
@@ -2364,6 +2382,8 @@ function bootstrapData() {
     vaultPath: currentVaultPath,
     vaultName: path.basename(currentVaultPath),
     settings: { ...currentSettings },
+    // The share list is stored like the API keys: the window loads it when there is one.
+    protectedShares: secretSettings().sealed('shareRecent'),
     onboardingRequired: currentOnboardingRequired,
     starterSubjects: starterSubjectsForLanguage(currentUiLanguage()).map((subject) => ({ ...subject })),
     linuxRuntime: {
@@ -8668,11 +8688,13 @@ function registerIpcHandlers() {
     return queueConfigMutation(async () => {
       const previousSettings = { ...currentSettings }
       let nextSettings = keepChannelMarker(diagnostics.keepDiagnosticsVersion(sanitizeSettings(settings, previousSettings), previousSettings), previousSettings)
+      // No save drops an open share, and a window that has not loaded the list only adds to it.
+      nextSettings = { ...nextSettings, shareRecent: shareList.shareListForSave(previousSettings.shareRecent, nextSettings.shareRecent, options?.secretsLoaded === true) }
       const clearProtectedSecrets = options?.clearProtectedSecrets === true
       if (clearProtectedSecrets) {
         // "Standard wiederherstellen" wipes the other protected secrets but never the AI provider setup and its keys.
         nextSettings = { ...nextSettings, ...Object.fromEntries(AI_KEPT_SETTING_KEYS.map((key) => [key, previousSettings[key]]).filter(([, value]) => value !== undefined)) }
-        secretSettings().clear(AI_SECRET_SETTING_KEYS)
+        secretSettings().clear([...AI_SECRET_SETTING_KEYS, ...SECRET_LIST_SETTING_KEYS])
       } else if (options?.secretsLoaded !== true) {
         // The renderer had not read the secrets yet (its copy is blank): a blank value is not a request to delete.
         for (const key of SECRET_SETTING_KEYS) if (nextSettings[key] === '' && previousSettings[key]) nextSettings[key] = previousSettings[key]

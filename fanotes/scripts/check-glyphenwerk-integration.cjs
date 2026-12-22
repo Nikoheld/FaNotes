@@ -32,7 +32,7 @@ assert.match(app, /GlyphenWerkWorkspace/u)
 assert.match(app, /Ctrl ⇧ G/u)
 assert.match(app, /title="GlyphenWerk"/u)
 assert.match(app, /glyphenwerk-sidebar-nav/u)
-for (const sidebarEntry of ['Training', 'Erkennung testen', 'Sammlung', 'Exportieren']) {
+for (const sidebarEntry of ['Handschrift lehren', 'Training', 'Erkennung testen', 'Sammlung', 'Exportieren']) {
   assert.match(app, new RegExp(sidebarEntry))
 }
 assert.match(styles, /\.sidebar\.is-glyphenwerk/u)
@@ -43,6 +43,7 @@ assert.match(panel, /event\.source !== iframeRef\.current\?\.contentWindow/u)
 assert.match(panel, /schemaVersion !== 1/u)
 assert.match(panel, /sandbox="allow-scripts allow-same-origin allow-downloads allow-modals"/u)
 assert.match(panel, /glyphenwerk:navigate/u)
+assert.match(panel, /activeView === 'teach' && <HandwritingTeach/u, 'Das Lehren mit ganzen Zeilen fehlt.')
 assert.match(panel, /glyphenwerk:view-changed/u)
 assert.match(panel, /glyphenwerk:appearance/u)
 assert.match(panel, /glyphenwerk:ready/u)
@@ -66,6 +67,12 @@ assert.match(app, /onImportTraining=\{importTrainingFromSettings\}/u)
 assert.match(glyphenWerkApp, /glyphenwerk:navigate/u)
 assert.match(glyphenWerkApp, /glyphenwerk:view-changed/u)
 assert.match(glyphenWerkApp, /glyphenwerk:appearance/u)
+// The character pages must follow every theme of the app: an unknown name would keep the colours of the theme before.
+const themeMode = /export type ThemeMode = ([^\n]+)/u.exec(read('src/types.ts'))[1]
+const knownThemes = /FANOTES_THEMES = new Set\(\[([^\]]+)\]/u.exec(glyphenWerkApp)[1]
+for (const [theme] of themeMode.matchAll(/'[a-z]+'/gu)) if (theme !== "'system'") assert.ok(knownThemes.includes(theme), `GlyphenWerk does not know the theme ${theme}`)
+assert.match(panel, /dark: !computed\.colorScheme/u)
+assert.match(glyphenWerkApp, /fanotesScheme = message\.dark === true/u)
 assert.match(glyphenWerkApp, /glyphenwerk:ready/u)
 assert.match(glyphenWerkApp, /glyphenwerk:recognize-neural/u)
 assert.match(glyphenWerkApp, /glyphenwerk:neural-result/u)

@@ -477,6 +477,8 @@ export type BootstrapData = {
   vaultPath: string
   vaultName: string
   settings: AppSettings
+  /** Desktop: the share list is stored protected and not in `settings` yet; `loadSecureSettings` returns it. */
+  protectedShares?: boolean
   onboardingRequired: boolean
   starterSubjects: StarterSubject[]
   linuxRuntime?: SendDataLinuxRuntime | null
