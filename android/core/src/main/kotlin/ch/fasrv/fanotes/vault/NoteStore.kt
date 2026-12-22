@@ -77,6 +77,15 @@ private fun readStoredFamd(bytes: ByteArray, title: String, sha256: String?): Ed
     return parsed
 }
 
+/**
+ * Told around what the user does with a note or folder of its own, so that a folder link can follow the user's rename,
+ * move or deletion (which the files themselves do not announce).
+ */
+interface NoteChanges {
+    /** [move] takes the note or folder at [from] to [to], or trashes or deletes it (null). */
+    fun moving(from: String, to: String?, move: () -> Unit) = move()
+}
+
 interface VaultIo {
     fun read(path: String): ByteArray?
     fun write(path: String, bytes: ByteArray)
@@ -400,6 +409,8 @@ class NoteStore(
      * A legacy file created while the account uses `.fanote` is a leftover every device converts again.
      */
     private val newArchiveGenerator: () -> ch.fasrv.fanotes.fanote.FanoteGenerator? = { null },
+    /** Told around what this device does with the user's own files (see [NoteChanges]). */
+    private val changes: NoteChanges = object : NoteChanges {},
 ) {
     /** [includeFiles] also lists images, audio and video as [NoteKind.IMAGE], [NoteKind.AUDIO] and [NoteKind.VIDEO]. */
     fun tree(includeFiles: Boolean = false): List<VaultNode> = buildTree("", includeFiles)
@@ -471,6 +482,28 @@ class NoteStore(
         val note = snapshot ?: readNote(normalized, limit, exact = true)
         if (note.inkTooLarge || note.inkPending) throw java.io.IOException("$normalized was not read completely")
         return note
+    }
+
+    /**
+     * [peekExactNote] of an archive for an upload, with what says which note it is: text, identity and proof come from
+     * one open of the file (or from the one working copy of an open note), so that a swap in between cannot mix them.
+     */
+    fun peekSharedArchive(path: String, wantProof: Boolean): SharedArchiveNote {
+        val normalized = normalize(path)
+        if (!io.exists(normalized)) throw java.io.IOException("$normalized is gone")
+        val limit = noteReadLimit()
+        val workspace = fanote
+        val read = (if (workspace == null || workspace.sessionIfOpen(normalized) == null) sharedSnapshot(io, normalized, limit, wantProof) else null)
+            ?: (workspace ?: throw java.io.IOException("$normalized was not read completely")).editing(normalized) { session ->
+                val opened = session.store.readNote(session.mainTreePath, limit, exact = true)
+                SharedArchiveNote(
+                    opened.copy(path = normalized, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN),
+                    session.meta.created.takeIf(String::isNotEmpty),
+                    if (wantProof && !session.readOnly) contentProofOf(session) else null,
+                )
+            }
+        if (read.note.inkTooLarge || read.note.inkPending) throw java.io.IOException("$normalized was not read completely")
+        return read
     }
 
     internal fun readNote(path: String, limit: Long, exact: Boolean): OpenNote {
@@ -1169,7 +1202,7 @@ class NoteStore(
         if (io.exists(next) || (!folder && companionDestinationTaken(path, next))) {
             throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
         }
-        if (folder) io.move(path, next) else moveNoteFiles(path, next)
+        changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else moveNoteFiles(path, next) }
         relocatePdfSide(path, next, folder)
         return next
     }
@@ -1191,7 +1224,7 @@ class NoteStore(
         val folder = isDirectory(path)
         val next = movedVaultPath(path, dest) { io.exists(it) }
         if (next == path) return path
-        if (folder) io.move(path, next) else moveNoteFiles(path, next)
+        changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else moveNoteFiles(path, next) }
         relocatePdfSide(path, next, folder)
         return next
     }
@@ -1259,8 +1292,10 @@ class NoteStore(
     fun delete(path: String) {
         fanote?.closeUnder(normalize(path))
         val folder = isDirectory(path)
-        io.delete(path)
-        for (companion in companionFiles(path)) if (io.exists(companion)) io.delete(companion)
+        changes.moving(normalize(path), null) {
+            io.delete(path)
+            for (companion in companionFiles(path)) if (io.exists(companion)) io.delete(companion)
+        }
         pdfSidePath(path, folder)?.takeIf { io.exists(it) }?.let { io.delete(it) }
     }
 
@@ -1280,18 +1315,20 @@ class NoteStore(
         }
         val folder = isDirectory(normalized)
         io.mkdir(bundle)
-        if (folder) {
-            val inside = io.walkFiles().map { it.path }.filter { it == normalized || it.startsWith("$normalized/") }
-            if (inside.isEmpty() && !io.exists(normalized)) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-            val assets = referencedAssets(inside)
-            val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
-            if (destParent != bundle) io.mkdir(destParent)
-            io.move(normalized, "$bundle/$normalized")
-            moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle)
-        } else {
-            val files = noteFiles(normalized)
-            if (files.isEmpty()) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-            moveAside(files + referencedAssets(files) + listOfNotNull(pdfSidePath(normalized, false)), bundle)
+        changes.moving(normalized, null) {
+            if (folder) {
+                val inside = io.walkFiles().map { it.path }.filter { it == normalized || it.startsWith("$normalized/") }
+                if (inside.isEmpty() && !io.exists(normalized)) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
+                val assets = referencedAssets(inside)
+                val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
+                if (destParent != bundle) io.mkdir(destParent)
+                io.move(normalized, "$bundle/$normalized")
+                moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle)
+            } else {
+                val files = noteFiles(normalized)
+                if (files.isEmpty()) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
+                moveAside(files + referencedAssets(files) + listOfNotNull(pdfSidePath(normalized, false)), bundle)
+            }
         }
         val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
         writeTrashIndex(io, readTrashIndex(io) + item)
