@@ -233,8 +233,7 @@ class AppGraph(context: Context) {
     }
     /** The share links follow what the store does with the user's files (made on first use: the service needs the graph). */
     private val noteChanges = object : ch.fasrv.fanotes.vault.NoteChanges {
-        override fun writing(path: String, write: () -> Unit) = shares.noteChanges.writing(path, write)
-        override fun leaving(path: String, into: String?) = shares.noteChanges.leaving(path, into)
+        override fun moving(from: String, to: String?, move: () -> Unit) = shares.noteChanges.moving(from, to, move)
     }
     var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, changes = noteChanges)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)

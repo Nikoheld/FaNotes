@@ -93,6 +93,7 @@ private const val SHARE_LINE_HEIGHT = 1.72
 private const val SHARE_TEXT_SLACK = 144
 private const val SHEET_MAX_HEIGHT = 80_000
 
+private val HELD_ENTRY = Regex("^[0-9a-f]{12}(\\.[0-9a-f]{12})?$")
 private val HEX_COLOR = Regex("^#[0-9a-fA-F]{6}$")
 private val HTML_COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
 private const val SHARE_TEXT_FIELD_CHARS = 8000
@@ -406,10 +407,10 @@ data class ShareLinkRecord(
     /** The link shows only a part of the handwriting or of the text boxes. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
-    /** A folder link's notes; a one-note link: the one note found while the server could not be asked. */
-    val holds: List<ShareHeld> = emptyList(),
-    /** [holds] are only what was found: the server's page has not been compared with them yet. */
-    val unproven: Boolean = false,
+    /** A folder link's notes, so that another folder under the old name is told apart. */
+    val folder: ShareFolderMemory = ShareFolderMemory(),
+    /** A one-note link from before identities: the note found while the server could not be asked. */
+    val candidate: ShareCandidate? = null,
 )
 
 /** What a link leaves out, as the lines the share screens show (German catalog keys). */
@@ -453,11 +454,15 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             targetUnknown = obj.bool("targetUnknown") == true,
             inkCut = obj.bool("inkCut") == true,
             textCut = obj.bool("textCut") == true,
-            holds = obj.array("holds")?.items.orEmpty().mapNotNull { raw ->
-                val held = raw as? JsonValue.Obj ?: return@mapNotNull null
-                ShareHeld(held.string("mark")?.takeIf(String::isNotEmpty) ?: return@mapNotNull null, held.string("print").orEmpty())
+            folder = ShareFolderMemory(
+                held = obj.string("held").orEmpty().split(' ').filter(HELD_ENTRY::matches).take(SHARE_HELD_NOTES),
+                lostAt = obj.double("lostAt")?.toLong() ?: 0,
+                lostLeft = obj.double("lostLeft")?.toInt() ?: 0,
+                gone = obj.bool("gone") == true,
+            ),
+            candidate = obj.obj("candidate")?.let { found ->
+                ShareCandidate(found.string("identity") ?: return@let null, found.string("print") ?: return@let null)
             },
-            unproven = obj.bool("unproven") == true,
         )
     }.take(200)
 }
@@ -492,9 +497,13 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "targetUnknown" to JsonValue.Bool(it.targetUnknown),
                 "inkCut" to JsonValue.Bool(it.inkCut),
                 "textCut" to JsonValue.Bool(it.textCut),
-                "holds" to JsonValue.Arr(it.holds.map { held -> jsonObject("mark" to jsonString(held.mark), "print" to jsonString(held.print)) as JsonValue }.toMutableList()),
-                "unproven" to JsonValue.Bool(it.unproven),
-            ) as JsonValue
+                "held" to jsonString(it.folder.held.joinToString(" ")),
+                "lostAt" to jsonNumber(it.folder.lostAt.toDouble()),
+                "lostLeft" to jsonNumber(it.folder.lostLeft.toDouble()),
+                "gone" to JsonValue.Bool(it.folder.gone),
+            ).also { json ->
+                it.candidate?.let { found -> json.put("candidate", jsonObject("identity" to jsonString(found.identity), "print" to jsonString(found.print))) }
+            } as JsonValue
         }.toMutableList(),
     ),
 ).stringify()

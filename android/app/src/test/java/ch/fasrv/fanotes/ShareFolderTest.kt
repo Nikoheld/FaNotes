@@ -12,6 +12,7 @@ import ch.fasrv.fanotes.vault.FanoteMigration
 import ch.fasrv.fanotes.vault.MigrationSyncHooks
 import ch.fasrv.fanotes.vault.NoteStore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -21,7 +22,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.file.Files
 
-/** What this device itself does with a shared folder's notes is never taken for another folder. */
+/** A shared folder under the desktop's rule, with no page to ask: only what the link remembers decides. */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = TestFaNotesApplication::class)
 class ShareFolderTest {
@@ -29,7 +30,6 @@ class ShareFolderTest {
     private val graph get() = app.graph
     private val generator = FanoteGenerator("FaNotes", "2026.12.3", "linux")
 
-    /** Takes uploads; has no page to show, so only what is kept here can tell the folder. */
     private class Server : ShareTransport {
         val uploads: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
 
@@ -41,11 +41,10 @@ class ShareFolderTest {
     }
 
     private val server = Server()
-    private val service by lazy { ShareService(app, graph, server, liveDelayMs = 20) }
+    @Volatile private var later = 0L
+    private val service by lazy { ShareService(app, graph, server, liveDelayMs = 20, clock = { System.currentTimeMillis() + later }) }
     private val record get() = service.shares.value.single()
-    private val store by lazy {
-        NoteStore(graph.vault, fanote = graph.fanoteWorkspace, changes = service.noteChanges)
-    }
+    private val store by lazy { NoteStore(graph.vault, fanote = graph.fanoteWorkspace, changes = service.noteChanges) }
 
     @Before
     fun loose() {
@@ -65,20 +64,14 @@ class ShareFolderTest {
         assertTrue(until())
     }
 
-    private fun sharedFolder() {
-        for ((name, text) in listOf("Eins" to "Zelle", "Zwei" to "Kern", "Drei" to "Wand")) file("Bio/$name.md").writeText("# $name\n$text\n")
-        file("Bio/Leer.md").writeText("")
+    private fun sharedFolder(vararg names: String) {
+        for (name in names) file("Bio/$name.md").writeText("# $name\nText $name\n")
         service.openDialog("Bio", true)
         service.publish(ShareMode.LIVE)
         settle { service.dialog.value?.created != null || service.dialog.value?.error != null }
         assertEquals(null, service.dialog.value?.error)
         service.closeDialog()
-        assertEquals(4, record.holds.size)
-    }
-
-    private fun edit(path: String, text: String) {
-        val note = store.readNote(path)
-        store.save(note, note.document, "$text\n")
+        assertEquals(names.size, record.folder.held.size)
     }
 
     private fun sends(path: String): Int {
@@ -90,48 +83,58 @@ class ShareFolderTest {
     }
 
     @Test
-    fun editingEveryNoteHereKeepsTheFolder() {
-        sharedFolder()
-        for (name in listOf("Eins", "Zwei", "Drei", "Leer")) edit("Bio/$name.md", "# $name\nganz neu $name")
+    fun notesInTheOldFormatEditedElsewhereKeepTheFolder() {
+        sharedFolder("Eins", "Zwei", "Drei", "Vier", "Fuenf")
+        for (name in listOf("Eins", "Zwei", "Drei")) file("Bio/$name.md").writeText("ganz anderer Text $name\n")
         assertEquals(1, sends("Bio/Eins.md"))
-        settle { !record.notUpdated }
     }
 
     @Test
-    fun deletingAndMovingNotesOutHereKeepsTheFolder() {
-        sharedFolder()
-        store.trashEntry("Bio/Eins.md", "folder-1", "2026-12-22T00:00:00.000Z")
+    fun notesThatWentAwayElsewhereAreWaitedForAndStillCount() {
+        sharedFolder("Eins", "Zwei", "Drei")
+        val held = record.folder.held
+        assertTrue(file("Bio/Drei.md").delete())
+        file("Bio/Neu.md").writeText("neu\n")
+        assertEquals(0, sends("Bio/Neu.md"))
+        assertFalse(record.notUpdated)
+        later = 60_000
+        assertEquals(1, sends("Bio/Neu.md"))
+        assertEquals(held, record.folder.held)
+        // The next one goes too: of the three that were shared one is left, and there is no page to say more.
+        assertTrue(file("Bio/Zwei.md").delete())
+        file("Bio/Privat.md").writeText("privat\n")
+        later = 120_000
+        assertEquals(0, sends("Bio/Privat.md"))
+        settle { record.notUpdated }
+    }
+
+    @Test
+    fun renamingMovingAndDeletingHereIsTakenAlongAtOnce() {
+        sharedFolder("Eins", "Zwei", "Drei", "Vier")
         file("Anderswo").mkdirs()
+        store.rename("Bio/Eins.md", "Anders")
         store.moveEntry("Bio/Zwei.md", "Anderswo")
-        store.delete("Bio/Leer.md")
-        file("Bio/Vier.md").writeText("# Vier\nneu\n")
+        store.trashEntry("Bio/Drei.md", "folder-1", "2026-12-22T00:00:00.000Z")
         assertEquals(1, sends("Bio/Vier.md"))
+        store.delete("Bio/Vier.md")
+        assertEquals(1, sends("Bio/Anders.md"))
     }
 
     @Test
-    fun convertingTheFolderHereKeepsIt() {
-        sharedFolder()
+    fun convertingHereIsTakenAlongAtOnce() {
+        sharedFolder("Eins", "Zwei", "Drei")
         val hooks = service.rememberingConversion(graph.vaultId, graph.vault, object : MigrationSyncHooks {})
         assertTrue(FanoteMigration(graph.vault, Files.createTempDirectory("folder-work").toFile(), generator, hooks = hooks).run().finished)
-        edit("Bio/Eins.fanote", "# Eins\nnach der Umwandlung")
-        edit("Bio/Zwei.fanote", "# Zwei\nnach der Umwandlung")
-        edit("Bio/Drei.fanote", "# Drei\nnach der Umwandlung")
         assertEquals(1, sends("Bio/Eins.fanote"))
-    }
-
-    @Test
-    fun convertedElsewhereKeepsTheFolderByItsBytes() {
-        sharedFolder()
-        assertTrue(FanoteMigration(graph.vault, Files.createTempDirectory("folder-else").toFile(), generator).run().finished)
-        assertEquals(1, sends("Bio/Eins.fanote"))
+        assertTrue(record.folder.held.all { '.' in it })
     }
 
     /** The store the app really saves with tells the app's own share service. */
     @Test
     fun theAppsStoreTellsTheAppsShares() {
-        sharedFolder()
+        sharedFolder("Eins", "Zwei", "Drei")
         graph.shares.shares.value = listOf(record)
         graph.store.trashEntry("Bio/Drei.md", "folder-2", "2026-12-22T00:00:00.000Z")
-        assertEquals(3, graph.shares.shares.value.single().holds.size)
+        assertEquals(2, graph.shares.shares.value.single().folder.held.size)
     }
 }

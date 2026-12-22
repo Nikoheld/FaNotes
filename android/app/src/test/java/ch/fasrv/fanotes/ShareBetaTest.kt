@@ -100,12 +100,11 @@ class ShareBetaTest {
         settle { record.notUpdated }
     }
 
-    /** The app starts again with the stored records as [change] makes them. */
-    private fun restart(change: (ShareLinkRecord) -> ShareLinkRecord = { it }) {
+    /** The app starts again with the stored records as [change] makes them; [before]: as a version before wrote them. */
+    private fun restart(before: Boolean = true, change: (ShareLinkRecord) -> ShareLinkRecord = { it }) {
         val directory = JSONObject(serializeShareDirectory(service.shares.value.map(change)))
         val stored = directory.getJSONArray("shares")
-        // As a version before wrote them.
-        for (at in 0 until stored.length()) stored.getJSONObject(at).apply { remove("holds"); remove("unproven") }
+        if (before) for (at in 0 until stored.length()) stored.getJSONObject(at).apply { listOf("held", "lostAt", "lostLeft", "gone", "candidate").forEach(::remove) }
         app.getSharedPreferences("fanotes-share", android.content.Context.MODE_PRIVATE).edit().putString("directory", directory.toString()).commit()
         made = null
         service
@@ -133,7 +132,7 @@ class ShareBetaTest {
     fun anOlderNoteRenamedToThePathOfALinkWithoutIdentityNeverGoesOut() {
         sharedArchive()
         another("PRIVATE OLDER NOTE")
-        restart(::fromRelease)
+        restart(change = ::fromRelease)
         nothingFrom("Q/Plan.fanote")
         assertEquals("", record.identity)
     }
@@ -142,7 +141,7 @@ class ShareBetaTest {
     fun aBlankOrTitleOnlyPageIsNoProofForALinkWithoutIdentity() {
         sharedArchive("# Plan")
         another("# Plan")
-        restart(::fromRelease)
+        restart(change = ::fromRelease)
         nothingFrom("Q/Plan.fanote")
         assertEquals("", record.identity)
     }
@@ -150,7 +149,7 @@ class ShareBetaTest {
     @Test
     fun aLinkWithoutIdentityTakesItsOwnNoteAndKeepsIt() {
         sharedArchive("SHARED\nmore")
-        restart(::fromRelease)
+        restart(change = ::fromRelease)
         service.checkLinks()
         settle { record.identity == "2020-01-01T08:00:00.000Z" }
         converted("Q/Plan.fanote", "SHARED, edited")
@@ -161,7 +160,7 @@ class ShareBetaTest {
     fun whileThePageCannotBeReadNothingGoesOutAndItIsTriedAgain() {
         sharedArchive()
         server.down = true
-        restart(::fromRelease)
+        restart(change = ::fromRelease)
         nothingFrom("Q/Plan.fanote")
         assertEquals("", record.identity)
         server.down = false
@@ -173,7 +172,7 @@ class ShareBetaTest {
     fun anEditMadeWhileThePageCouldNotBeReadStillGoesOut() {
         sharedArchive()
         server.down = true
-        restart(::fromRelease)
+        restart(change = ::fromRelease)
         nothingFrom("Q/Plan.fanote")
         converted("Q/Plan.fanote", "SHARED, edited offline")
         server.down = false
@@ -235,40 +234,23 @@ class ShareBetaTest {
         sharedFolder()
         anotherFolderTakesTheName()
         nothingFrom("Bio/Tagebuch.md")
-        restart()
+        restart(before = false)
         nothingFrom("Bio/Eins.fanote")
-    }
-
-    @Test
-    fun aNewFolderUnderTheNameOfALinkFromBeforeNeverGoesOut() {
-        sharedFolder()
-        anotherFolderTakesTheName()
-        restart()
-        nothingFrom("Bio/Tagebuch.md")
         // And the folder it was, back under its name, goes on.
         assertTrue(file("Bio").deleteRecursively() && file("Bio 2025").renameTo(file("Bio")))
-        assertEquals(1, saved("Bio/Zwei.md").size)
-    }
-
-    @Test
-    fun aFolderLinkFromBeforeSendsNothingWhileItsPageCannotBeRead() {
-        sharedFolder()
-        server.down = true
-        restart()
-        nothingFrom("Bio/Zwei.md")
-        file("Bio/Zwei.md").writeText("# Zwei\nKern, neu\n")
-        server.down = false
         assertEquals(1, saved("Bio/Zwei.md").size)
         settle { !record.notUpdated }
     }
 
+    /** A link from before remembers nothing: its folder is taken as it is, unless it was seen to be gone. */
     @Test
-    fun notesComingAndGoingDoNotStopAFolderLink() {
+    fun aLinkFromBeforeWhoseFolderWasGoneNeedsItsPageForTheNextOne() {
         sharedFolder()
-        folderNote("Bio/Vier.md", "# Vier\nneu", "")
-        assertEquals(1, saved("Bio/Vier.md").size)
-        assertTrue(file("Bio/Drei.fanote").delete())
-        converted("Bio/Eins.fanote", "# Eins\nZelle, edited")
-        assertEquals(1, saved("Bio/Eins.fanote").size)
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        restart()
+        service.checkLinks()
+        settle { record.folder.gone }
+        folderNote("Bio/Tagebuch.md", "PRIVATE", "")
+        nothingFrom("Bio/Tagebuch.md")
     }
 }

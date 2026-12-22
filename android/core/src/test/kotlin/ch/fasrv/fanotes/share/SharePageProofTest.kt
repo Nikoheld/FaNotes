@@ -77,16 +77,4 @@ class SharePageProofTest {
         assertEquals(shownPrint(notes[0], placed = true), shownPrint(notes[0].copy(path = "B/1.fanote"), placed = true))
         assertFalse(pageShowsFolder(page(note(content = "# leer\n")), emptySet()))
     }
-
-    @Test
-    fun aFolderStaysWhileMoreThanHalfOfWhatItHeldIsThere() {
-        val holds = listOf(ShareHeld("@a"), ShareHeld("#b"), ShareHeld("~blank"), ShareHeld("@c"))
-        assertTrue(stillHolds(holds, setOf("@a", "@c")))
-        assertTrue(stillHolds(holds, setOf("@a")) { it == "#b" })
-        assertFalse(stillHolds(holds, setOf("@a", "~blank")))
-        // Blank notes only: every one of the very files.
-        assertTrue(stillHolds(listOf(ShareHeld("~a"), ShareHeld("~b")), setOf("~a", "~b", "#new")))
-        assertFalse(stillHolds(listOf(ShareHeld("~a"), ShareHeld("~b")), setOf("~a", "#new")))
-        assertFalse(stillHolds(emptyList(), setOf("@a")))
-    }
 }

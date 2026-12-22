@@ -8,9 +8,8 @@ import ch.fasrv.fanotes.json.stringify
 import java.security.MessageDigest
 
 /*
- * Proof for a link whose note this device cannot name (the desktop's rule): what the server's page shows is exactly
- * what would be sent now. The page is data only: it is compared and thrown away. And what a folder link remembers of
- * its notes, so that another folder under the old name is told apart.
+ * Proof for a link whose note or folder this device cannot name (the desktop's rule): what the server's page shows is
+ * exactly what would be sent now. The page is data only: it is compared and thrown away.
  */
 
 /** The notes of a link's page as the server answers it, or null when [body] is no page. */
@@ -89,22 +88,7 @@ fun pageShowsFolder(page: List<ShareNote>, prints: Set<String>): Boolean {
 }
 
 /**
- * What a link remembers of one of its notes, on this device only. [mark]: `@<created>` of a note file, which stays
- * through edits and renames; `#<proof>` of the bytes of a note in the old format; `~<size and time>` of one in the old
- * format that says nothing of its own: its bytes prove nothing, only that this very file still lies there untouched.
- * [print]: what the note showed when it was found, kept until the server's page has been compared with it.
+ * The note a one-note link found while the server could not be asked: its identity and what it showed then
+ * ([shownPrint]). No proof by itself: the page has to show exactly that, and the note may have been edited since.
  */
-data class ShareHeld(val mark: String, val print: String = "") {
-    val proves: Boolean get() = !mark.startsWith("~")
-}
-
-/**
- * Whether a folder still is the one the link remembers: more than half of the notes it held are among [marks], wherever
- * they lie in it. [other] answers for a mark that is not listed (a note converted since). A folder of notes that say
- * nothing of their own needs every one of those files untouched. Nothing remembered: unknown.
- */
-fun stillHolds(holds: List<ShareHeld>, marks: Set<String>, other: (String) -> Boolean = { false }): Boolean {
-    val known = holds.filter { it.proves }.map { it.mark }.distinct()
-    if (known.isEmpty()) return holds.isNotEmpty() && holds.all { it.mark in marks }
-    return known.count { it in marks || other(it) } * 2 > known.size
-}
+data class ShareCandidate(val identity: String, val print: String)
