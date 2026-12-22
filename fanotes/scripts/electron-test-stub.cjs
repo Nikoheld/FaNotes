@@ -104,6 +104,20 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     display: () => fs.writeFileSync(`${process.env.FANOTES_TEST_DIALOGS}.display`, JSON.stringify({ DISPLAY: process.env.DISPLAY ?? '', XAUTHORITY: process.env.XAUTHORITY ?? '' })),
     cursor: ([x, y]) => { require('electron').screen.getCursorScreenPoint = () => ({ x: Number(x), y: Number(y) }) },
   }
+  // `ink-reader slow|hang|fail|` makes the handwriting model answer after 2 s, never, with an error, or as usual again.
+  const { ipcMain } = require('electron')
+  const register = ipcMain.handle.bind(ipcMain)
+  let inkReader = ''
+  // Every call and answer is noted in `<FANOTES_TEST_DIALOGS>.ink-reader`.
+  const note = (what) => fs.appendFileSync(`${process.env.FANOTES_TEST_DIALOGS}.ink-reader`, `${Date.now()} ${what}\n`)
+  ipcMain.handle = (channel, listener) => register(channel, channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {
+    note('called')
+    if (inkReader === 'hang') return new Promise(() => {})
+    if (inkReader === 'fail') throw new Error('test: the reader failed')
+    if (inkReader === 'slow') await new Promise((resolve) => { setTimeout(resolve, 2_000) })
+    try { return await listener(...args) } finally { note('answered') }
+  })
+  withWords['ink-reader'] = ([mode]) => { inkReader = mode ?? '' }
   let done = 0
   setInterval(() => {
     let lines = []
