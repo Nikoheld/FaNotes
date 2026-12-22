@@ -65,6 +65,10 @@ const back = (page, name) => yes(until(async () => (await rowCount(page, name)) 
 // The row goes before the trash call returns; the Undo offer says it has finished.
 const offered = (page) => yes(until(async () => (await page.locator('.toast-action', { hasText: 'Rückgängig' }).count()) > 0, 'undo offered', 8000))
 const done = async (page, name) => (await gone(page, name)) && offered(page)
+/** "Zuletzt geöffnet" holds a trashed note's row, marked as deleted, until the pointer has left the sidebar. */
+const recent = (page, name) => page.evaluate((text) => [...document.querySelectorAll('.quick-access__list li')].filter((row) => row.textContent.includes(text)).map((row) => (row.classList.contains('is-deleted') && row.querySelector('.quick-access__note').getAttribute('aria-disabled') === 'true' ? 'deleted' : 'normal')).join(), name)
+const treeHas = (page, name) => page.evaluate((text) => [...document.querySelectorAll('.file-tree')].some((node) => node.textContent.includes(text)), name)
+const crossSidebar = async (page) => { await page.mouse.move(60, 500); await sleep(200); await page.mouse.move(700, 500, { steps: 4 }); await sleep(300) }
 const undo = (page) => page.locator('.toast-action', { hasText: 'Rückgängig' }).first().click({ timeout: 8000 })
 
 let app = launch(profile)
@@ -94,10 +98,11 @@ try {
   await page.waitForSelector('.cm-content', { timeout: 30_000 }).catch(() => {})
   await trashOne(page, 'Altnotiz')
   ok('legacy note: row leaves the tree', await done(page, 'Altnotiz'))
-  ok('legacy note: tab closed and nothing in the sidebar names it', !(await tabOpen(page, 'Altnotiz')) && !(await sidebarHas(page, 'Altnotiz')))
+  ok('legacy note: tab closed, only "recent" names it, marked as deleted', !(await tabOpen(page, 'Altnotiz')) && !(await treeHas(page, 'Altnotiz')) && (await recent(page, 'Altnotiz')) === 'deleted', await recent(page, 'Altnotiz'))
   ok('legacy note: file is in the system trash', fs.existsSync(path.join(trashFiles, 'Altnotiz.md')) && !fs.existsSync(path.join(profile.vault, 'Altnotiz.md')))
   await undo(page)
   ok('legacy note: undo brings the row back', await back(page, 'Altnotiz'))
+  ok('legacy note: undo makes the recent row an ordinary one', (await recent(page, 'Altnotiz')) === 'normal', await recent(page, 'Altnotiz'))
   await page.locator('.file-tree__row', { hasText: 'Altnotiz' }).first().click()
   ok('legacy note: it opens again after undo', await yes(until(async () => /alt/u.test(await page.locator('.cm-content').innerText().catch(() => '')), 'opens', 10_000)))
 
@@ -107,6 +112,8 @@ try {
     await sleep(800)
     await trashOne(page, name)
     ok(`${name} (.fanote): row leaves the tree`, await done(page, name))
+    ok(`${name} (.fanote): the recent row is marked as deleted`, (await recent(page, name)) === 'deleted', await recent(page, name))
+    await crossSidebar(page)
     ok(`${name} (.fanote): no archive left in the vault, nothing in the sidebar`, !fs.readdirSync(profile.vault, { recursive: true }).some((file) => String(file).includes(name) && String(file).endsWith('.fanote')) && !(await sidebarHas(page, name)))
     await undo(page)
     ok(`${name} (.fanote): undo brings the row back`, await back(page, name))

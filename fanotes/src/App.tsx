@@ -1461,7 +1461,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Handwriting that was not written because its note is gone from disk: a close keeps it. */
   const heldInkRef = useRef(new Map<string, Record<string, unknown>>())
   const mutatingEntryPathsRef = useRef(new Set<string>())
-  // What the person moved to the trash. Only asked about paths that are gone, so a failed trash needs no removal.
+  // What the person moved to the trash. A path the tree lists again (undo, a failed trash, a new note) is taken out.
   const trashedPathsRef = useRef(new Set<string>())
   const vaultSessionGenerationRef = useRef(0)
   const vaultStructureRevisionRef = useRef(0)
@@ -1469,6 +1469,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const treeSyncRef = useRef<TreeSync<VaultEntry[]> | null>(null)
   if (!treeSyncRef.current) treeSyncRef.current = createTreeSync<VaultEntry[]>((next) => {
     treeRef.current = next; setTree(next)
+    for (const path of trashedPathsRef.current) if (treeHasPath(next, path)) trashedPathsRef.current.delete(path)
     // Folded-heading memory of notes that no longer exist goes away.
     if (next.length) pruneHeadingFolds(headingFoldScopeRef.current, new Set(collectNotePaths(next)))
   }, (tree, touch: { path: string; modifiedAt: string }) => touchTreeEntry(tree, touch.path, touch.modifiedAt))
@@ -6213,8 +6214,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // The row goes at once: listing a large vault again takes a second or more. It comes back when the call fails.
       const shown = treeRef.current
       const without = pruneTreePath(shown, path)
-      trashedPathsRef.current.add(path)
       treeSyncRef.current!.patch(without)
+      trashedPathsRef.current.add(path)
       const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
       try {
@@ -6251,6 +6252,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // The file is in the trash for good now. A scan from before may have listed the row again, and a tree that cannot
       // be read right now must neither keep it nor lose the undo.
       treeSyncRef.current!.patch(pruneTreePath(treeRef.current, path))
+      trashedPathsRef.current.add(path)
       try {
         await refreshTree()
       } catch {
