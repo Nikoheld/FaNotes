@@ -166,13 +166,16 @@ test('error(): class, code and places of the program, never the message', () => 
 })
 
 test('hostile input does not hang the patterns', () => {
-  const started = performance.now()
+  // CPU time, so that a busy machine does not fail this.
+  const from = process.cpuUsage()
   for (const bad of ['a'.repeat(200_000), '"'.repeat(100_000), 'key '.repeat(50_000), '/a'.repeat(100_000), 'password'.repeat(20_000), 'a.'.repeat(100_000), 'https://'.repeat(20_000), 'token: '.repeat(20_000), '\u200b'.repeat(100_000), 'eyJ'.repeat(50_000)]) {
     redactor.text(bad)
     redactor.log(bad)
   }
   redactor.error({ name: 'Error', message: 'x', stack: `at ${' '.repeat(1_000_000)}` })
-  assert.ok(performance.now() - started < 5000, `${Math.round(performance.now() - started)} ms`)
+  const used = process.cpuUsage(from)
+  const ms = Math.round((used.user + used.system) / 1000)
+  assert.ok(ms < 5000, `${ms} ms`)
 })
 
 test('a very long text is cut without leaving half a secret', () => {
