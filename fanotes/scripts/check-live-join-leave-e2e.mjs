@@ -1,6 +1,7 @@
 // Leaving a shared note while it is still being joined, with keys waiting (lib/heldTyping.ts): closing its tab, quitting the app
 // and changing the vault keep what was typed, in the right note (real desktop app, Electron under Xvfb, two temp profiles,
-// fanotes-site run locally).
+// fanotes-site run locally). And a person who loses the right to write meanwhile, while the copy cannot be written: the vault does
+// not change and the window does not close until it is there, once.
 // Run: npx vite build && node scripts/check-live-join-leave-e2e.mjs (needs Xvfb)
 import fs from 'node:fs'
 import path from 'node:path'
@@ -21,6 +22,9 @@ const otherFile = path.join(otherVault, 'Vektoren.md')
 const OTHER = '# Vektoren\n\nanderer Tresor\n'
 fs.mkdirSync(otherVault)
 fs.writeFileSync(otherFile, OTHER)
+const friendOther = path.join(friend.home, 'Andere')
+fs.mkdirSync(friendOther)
+friend.answerDialogs({ open: [friendOther], message: [0] })
 owner.answerDialogs({ open: [otherVault], message: [0] })
 const apps = []
 const registerAccount = async (page, name) => {
@@ -48,6 +52,11 @@ const contextOn = async (page, name) => {
 }
 const text = (page) => page.locator('.cm-content').first().innerText({ timeout: 1000 }).catch(() => '')
 const locked = (page) => page.locator('.cm-content').first().getAttribute('contenteditable', { timeout: 1000 }).then((value) => value !== 'true', () => true)
+const openVaultSettings = async (page) => {
+  await page.keyboard.press('Control+,')
+  await page.waitForSelector('.settings-nav', { timeout: 15_000 })
+  await page.locator('.settings-nav nav button', { hasText: 'Dateien' }).first().click().catch(() => undefined)
+}
 const written = (what) => until(() => fs.readFileSync(file, 'utf8').includes(what), `${what} in the file`, 10_000).then(() => true, () => false)
 
 try {
@@ -72,7 +81,40 @@ try {
   await until(async () => (await pageF.locator('.shared-with-me__request').count()) > 0, 'request', 90_000)
   await pageF.locator('.shared-with-me__request .primary-button').first().click()
   await sleep(3000)
-  await quit(appF, pageF)
+
+  // ---- the friend types during the join, the owner takes the right to write away, and the folder takes no copy ----
+  const friendDir = path.join(friend.vault, 'Mit mir geteilt', 'anna.f', 'Vektoren')
+  const friendCopies = () => fs.readdirSync(friendDir).filter((name) => /Konflikt/u.test(name))
+  frontF.setRoomDelay(25_000)
+  await pageF.locator('.shared-with-me__item').first().click()
+  await until(async () => /Skalarprodukt/u.test(await text(pageF)) && await locked(pageF), 'the friend waits for the join', 15_000, 50)
+  await pageF.locator('.cm-content .cm-line', { hasText: 'Skalarprodukt' }).first().click()
+  await pageF.keyboard.press('End')
+  await pageF.keyboard.type(' LESER')
+  fs.chmodSync(friendDir, 0o555)
+  await page.keyboard.press('Control+,')
+  await page.waitForSelector('.settings-nav', { timeout: 15_000 })
+  await page.locator('.settings-nav nav button[aria-label="Konto & Sync"]').first().click()
+  await page.locator('button', { hasText: /^Nur lesen$/u }).first().click()
+  await page.keyboard.press('Escape')
+  const says = (pattern) => until(async () => pattern.test((await pageF.locator('.toast').allInnerTexts()).join(' ')), String(pattern), 20_000).then(() => true, () => false)
+  ok('a copy that cannot be written is said', await says(/konnten nicht gesichert werden/u))
+  await openVaultSettings(pageF)
+  for (const time of ['first', 'second']) {
+    await pageF.locator('.vault-path button').first().click()
+    await sleep(2500)
+    ok(`the vault does not change without the copy (${time} try)`, (await pageF.locator('.vault-path code').innerText()) === friend.vault, await pageF.locator('.vault-path code').innerText().catch(() => 'closed'))
+  }
+  await pageF.keyboard.press('Escape')
+  await pageF.evaluate(() => { void window.fanotes.requestClose?.() })
+  const dialog = pageF.locator('.unsaved-dialog__quit').first()
+  ok('the window stays open and asks', await dialog.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true, () => false) && appF.child.exitCode === null)
+  ok('nothing was written yet, and the shared note is as it was', friendCopies().length === 0 && !fs.readFileSync(path.join(friendDir, 'Vektoren.md'), 'utf8').includes('LESER'))
+  fs.chmodSync(friendDir, 0o755)
+  appF.ending = true
+  await pageF.locator('[role="dialog"] .primary-button, [role="alertdialog"] .primary-button').first().click({ timeout: 5000 }).catch(() => undefined)
+  ok('with the copy written the window closes', await until(() => appF.child.exitCode !== null, 'closed', 20_000).then(() => true, () => false))
+  ok('one copy, with what was typed', friendCopies().length === 1 && fs.readFileSync(path.join(friendDir, friendCopies()[0]), 'utf8').includes('Skalarprodukt LESER'), friendCopies().join(','))
 
   /** Opens the shared note again, stops its join and types into the locked note. */
   const typeDuringJoin = async (what) => {
@@ -105,9 +147,7 @@ try {
   page = (await connect(appO)).page
   await dismissNotices(page)
   await typeDuringJoin(' TRESOR')
-  await page.keyboard.press('Control+,')
-  await page.waitForSelector('.settings-nav', { timeout: 15_000 })
-  await page.locator('.settings-nav nav button', { hasText: 'Dateien' }).first().click().catch(() => undefined)
+  await openVaultSettings(page)
   await page.locator('.vault-path button').first().click()
   await until(async () => /anderer Tresor/u.test(await text(page)) || !fs.readFileSync(otherFile, 'utf8').includes('anderer Tresor'), 'the other vault is open', 30_000).catch(() => undefined)
   await sleep(6000)

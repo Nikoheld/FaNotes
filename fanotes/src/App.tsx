@@ -149,6 +149,7 @@ import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
 import { SharedWithMePanel } from './components/SharedWithMePanel'
 import { DialogFrame } from './components/DialogFrame'
 import { ShareWithUserDialog, type ShareWithUserTarget } from './components/ShareWithUserDialog'
+import { AsideCopies } from './lib/asideCopies'
 import { LivePeople } from './components/LivePeople'
 import { useLiveNote } from './components/useLiveNote'
 import { useLiveTextFields } from './components/useLiveTextFields'
@@ -3548,19 +3549,15 @@ export default function App({ startupBootstrap }: AppProps) {
     return window.fanotes.convertFamdNotes()
   }, [])
 
-  /** Copies of typed text that could not go into a shared note, still being written (true: kept). */
-  const asideCopiesRef = useRef(new Set<Promise<boolean>>())
-  const keepTypedAside = useCallback((text: string, path: string) => {
-    const copying: Promise<boolean> = userShares.keepDivergedCopy(path, text).then((copy) => {
-      if (!copy) throw new Error('no copy')
-      toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info')
-      return true
-    }).catch(() => {
-      toast('Deine Änderungen aus der Zeit ohne Verbindung konnten nicht gesichert werden.', 'error')
-      return false
-    }).finally(() => { asideCopiesRef.current.delete(copying) })
-    asideCopiesRef.current.add(copying)
-  }, [toast])
+  /** Copies of typed text that could not go into a shared note. One that cannot be written is kept and holds the close. */
+  const [asideCopies] = useState(() => new AsideCopies({
+    write: (path, text, name) => userShares.keepDivergedCopy(path, text, name),
+    onKept: (copy) => toastRef.current(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info'),
+    onFailed: () => toastRef.current('Deine Änderungen aus der Zeit ohne Verbindung konnten nicht gesichert werden.', 'error'),
+  }))
+  const toastRef = useRef(toast)
+  toastRef.current = toast
+  const keepTypedAside = useCallback((text: string, path: string) => asideCopies.add(path, text), [asideCopies])
 
   const flushPendingWrites = useCallback(async (options?: { keepHeld?: boolean }): Promise<boolean> => {
     editorRef.current?.settleHeldTyping()
@@ -3568,7 +3565,8 @@ export default function App({ startupBootstrap }: AppProps) {
     saveTimers.current.forEach((timer) => window.clearTimeout(timer))
     saveTimers.current.clear()
     // What a reader typed while the note was being joined becomes a copy: it is on the disk before anything closes.
-    if ((await Promise.all(asideCopiesRef.current)).includes(false)) return false
+    // One that cannot be written keeps nothing else from being saved, but the answer is no.
+    const asideKept = await asideCopies.settle()
     // Paused tabs (their file was deleted or edited outside FaNotes) are not written. Whoever closes the
     // app or the vault gets their unsaved text kept as conflict copies instead, so that neither side is lost.
     if (!options?.keepHeld) {
@@ -3587,12 +3585,12 @@ export default function App({ startupBootstrap }: AppProps) {
     for (const tab of tabsRef.current) queuePageStatsWrite(tab.path)
     for (let pass = 0; pass < 8; pass += 1) {
       const pending = [...pendingWrites.current.entries()].filter(([path]) => !tabHoldsRef.current[path])
-      if (!pending.length) return true
+      if (!pending.length) return asideKept
       const results = await Promise.all(pending.map(([path, content]) => saveContent(path, content, { untyped: true })))
       if (results.some((saved) => !saved)) return false
     }
-    return [...pendingWrites.current.keys()].every((path) => tabHoldsRef.current[path])
-  }, [queuePageStatsWrite, saveContent, tabHoldsRef])
+    return asideKept && [...pendingWrites.current.keys()].every((path) => tabHoldsRef.current[path])
+  }, [asideCopies, queuePageStatsWrite, saveContent, tabHoldsRef])
 
   const saveCurrentWork = useCallback(async (announce = false): Promise<boolean> => {
     if (!activePathRef.current) {
@@ -7419,8 +7417,10 @@ export default function App({ startupBootstrap }: AppProps) {
       const unsaved = (pendingWrites.current.has(path) || held.includes(path)) && (base === undefined || !sameNoteText(content, base))
       notes.push({ path, content, base, unsaved })
     }
+    // Under the name of the copy: the shared note itself is not this text's place.
+    for (const copy of asideCopies.unwritten()) notes.push({ path: copy.name, content: copy.text, unsaved: true })
     return { activePath: activePathRef.current, notes, stories: unsavedStoryFiles() }
-  }, [tabHoldsRef])
+  }, [asideCopies, tabHoldsRef])
 
   // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
   // copy in memory, in case this window hangs before the app is closed.
@@ -7536,7 +7536,7 @@ export default function App({ startupBootstrap }: AppProps) {
       splitEditorRef.current?.settleHeldTyping()
       // A text box is unsaved while it waits for its debounce and while a write is still running.
       const boxesUnsaved = rescueBoxes()
-      const unsaved = pendingWrites.current.size > 0 || drawingDirtyRef.current || worksheetDirtyIdsRef.current.size > 0 || boxesUnsaved
+      const unsaved = pendingWrites.current.size > 0 || asideCopies.unwritten().length > 0 || drawingDirtyRef.current || worksheetDirtyIdsRef.current.size > 0 || boxesUnsaved
       if (!unsaved) return
       void flushDocumentLayers().then(() => flushPendingWrites()).catch(() => undefined)
       event.preventDefault()
@@ -7560,7 +7560,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('pagehide', saveBoxesOnPageHide)
       document.removeEventListener('visibilitychange', saveBoxesOnHide)
     }
-  }, [flushDocumentLayers, flushPendingWrites, isWeb])
+  }, [asideCopies, flushDocumentLayers, flushPendingWrites, isWeb])
 
   /**
    * "In FaNotes übernehmen": the text of a Markdown file outside the vault becomes a note in the vault root (a free name,

@@ -234,11 +234,17 @@ try {
     ['openNoteUntracked', 'if (!await flushDocumentLayers()) return false', 'a note switch books pending keystrokes under the leaving note'],
     ['closeTab', 'await saveContent(', 'closing a tab books its keystrokes first'],
     ['flushPendingWrites', 'pendingWrites.current.entries()', 'save and quit flush both panes before they decide nothing is pending'],
+    ['renameEntry', 'vaultStructureRevisionRef.current += 1', 'renaming books the keystrokes first'],
+    ['moveEntry', 'vaultStructureRevisionRef.current += 1', 'moving books the keystrokes first'],
     ['flushPendingEntry', 'pendingWrites.current.entries()', 'deleting an entry books its keystrokes first'],
   ]) {
     const part = partOf(name, end)
     assert.match(part, MAIN, `${what} (main pane)`)
     assert.match(part, SPLIT, `${what} (second pane)`)
+  }
+  const closing = partOf('closeTab', 'tabsRef.current = stillOpen')
+  for (const [pattern, pane] of [[MAIN, 'main'], [SPLIT, 'second']]) {
+    assert.equal(closing.match(new RegExp(pattern.source, 'gu'))?.length, 2, `closing a tab books what was typed while it was being saved too (${pane} pane)`)
   }
   assert.match(app, /ref=\{splitEditorRef\}/, 'the second pane exposes its editor so save can flush it')
   assert.match(app, /commandEditor\(\)\?\.format/, 'the format toolbar follows the focused pane')
