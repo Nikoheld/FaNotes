@@ -43,6 +43,8 @@ function createAccessHost(options) {
   let watched = false
   /** Which folder is watched; null when that is not known, which is no answer of idOf. */
   let watchedId = null
+  /** When the last try to watch began. */
+  let began = 0
   let opened = false
   let timer = null
   let soon = null
@@ -83,7 +85,7 @@ function createAccessHost(options) {
     timer = null
     if (closed || !opened) return
     const left = current ? Math.max(atLeast, current.session.until - now()) : Infinity
-    timer = setTimeout(look, Math.min(left, watched ? folderMs : Math.min(BLIND_MS, folderMs)))
+    timer = setTimeout(look, Math.min(left, watched && watchedId !== null ? folderMs : Math.min(folderMs, Math.max(SETTLE_MS, BLIND_MS - (performance.now() - began)))))
     timer.unref?.()
   }
 
@@ -143,7 +145,9 @@ function createAccessHost(options) {
     watcher = null
     watched = false
     watchedId = null
-    const began = performance.now()
+    began = performance.now()
+    // One that says so or fails right after every start waits its second, or the app would do nothing else.
+    const again = () => { if (performance.now() - began >= BLIND_MS) lookSoon(); else wait() }
     quiet(() => {
       const folder = auditFolder(userData())
       // Only this folder: the profile itself may be on its way back from a backup.
@@ -155,8 +159,9 @@ function createAccessHost(options) {
         // one, also with the same number.
         const what = changed ? path.basename(String(changed)) : name
         if (closed || ![name, path.basename(markFile(userData())), path.basename(folder)].includes(what)) return
-        if (what === path.basename(folder)) watchedId = null
-        lookSoon()
+        if (what !== path.basename(folder)) { lookSoon(); return }
+        watchedId = null
+        again()
       })
       watcher = mine
       watched = true
@@ -167,9 +172,8 @@ function createAccessHost(options) {
         watched = false
         watchedId = null
         watcher = null
-        // Windows can say this way that the folder was deleted. One that fails again and again waits its second.
-        if (performance.now() - began >= BLIND_MS) lookSoon()
-        else wait()
+        // Windows can say this way that the folder was deleted.
+        again()
       })
     })
   }
