@@ -234,7 +234,11 @@ class AppGraph(context: Context) {
     /** Insertions of notes whose files are not all written yet (see PendingInserts). */
     var pendingInserts: ch.fasrv.fanotes.vault.PendingInserts = pendingInsertsFor(baseVault, fingerprint(defaultRoot.absolutePath))
         private set
-    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts)
+    /** The share links follow what the store does with the user's files (made on first use: the service needs the graph). */
+    private val noteChanges = object : ch.fasrv.fanotes.vault.NoteChanges {
+        override fun moving(from: String, to: String?, move: () -> Unit) = shares.noteChanges.moving(from, to, move)
+    }
+    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
     /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
@@ -440,7 +444,7 @@ class AppGraph(context: Context) {
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
         pendingInserts = pendingInsertsFor(io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
-        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts)
+        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges)
     }
 
     private fun bindSafVault(io: VaultIo, treeUri: String) {

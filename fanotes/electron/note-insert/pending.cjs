@@ -29,9 +29,8 @@ const isText = (value) => typeof value === 'string' && value.length > 0
  * @param {() => string} options.directory        the records' folder in the app's profile
  * @param {(target: string, bytes: Uint8Array) => Promise<void>} options.write   replaces a file whole and syncs it
  * @param {(target: string) => Promise<void>} options.remove
- * @param {(id: string, vault: string, notePath: string) => Promise<void>} options.forgetPicture   hands a picture that may be unused to the journal, which deletes it only when its note does not show it
  */
-function createPendingInserts({ directory, write, remove, forgetPicture, log = () => {} }) {
+function createPendingInserts({ directory, write, remove, log = () => {} }) {
   /** Records of steps this process is still writing: a vault that is chosen again meanwhile must not repair them. */
   const running = new Set()
   let waiting = []
@@ -67,9 +66,9 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
    * Writes the record. `files`: `{ target, before, after, kept, soft }` with bytes (`before` null: the file is new);
    * `kept` names a file that already holds `before` (a PDF), so it is not copied again; `soft` files follow the others and
    * never decide. `still`: files the step does not write and that tell whether the note was moved or merged since (the
-   * `note.famd` of an archive whose ink lies beside it): when one changed, nothing is touched. `pictures`: `{ id, files, packed }` and `created`: `{ target, sha256 }` are the files the step creates. Returns `done()`, to call after the last write.
+   * `note.famd` of an archive whose ink lies beside it): when one changed, nothing is touched. `pictures`: `{ id, files, packed }` are the files the step creates. Returns `done()`, to call after the last write.
    */
-  const begin = async ({ vault, notePath, op, files, still = [], pictures = [], created = [] }) => {
+  const begin = async ({ vault, notePath, op, files, still = [], pictures = [] }) => {
     const id = crypto.randomUUID()
     running.add(id)
     const copies = []
@@ -88,7 +87,7 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
         }
         entries.push({ target: file.target, before, after, copy, soft: file.soft === true })
       }
-      await write(path.join(directory(), `${id}.json`), Buffer.from(`${JSON.stringify({ v: VERSION, at: Date.now(), vault, notePath, op, files: entries, still: await Promise.all(still.map(async (target) => ({ target, sha256: await hashOf(target) }))), pictures, created })}\n`, 'utf8'))
+      await write(path.join(directory(), `${id}.json`), Buffer.from(`${JSON.stringify({ v: VERSION, at: Date.now(), vault, notePath, op, files: entries, still: await Promise.all(still.map(async (target) => ({ target, sha256: await hashOf(target) }))), pictures })}\n`, 'utf8'))
     } catch (error) {
       await drop(id, copies).catch(() => {})
       ended(id)
@@ -145,24 +144,23 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
   }
 
   /**
-   * Pictures the step created and nobody shows any more: whole ones go through the journal, halves are removed here, and
-   * so is the copy (`packed`) an archive's working copy took when it was packed in the middle of the step.
+   * What an interrupted insertion leaves of its sheet pictures. A whole one stays: the half written note may have been
+   * copied by a sync, and a picture without use does no harm. Removed: halves, which no note can name yet (both files are
+   * written before the first file of the note), and the copy (`packed`) an archive's working copy took when it was packed
+   * in the middle of the step, as long as the vault holds the original.
    */
   const clearPictures = async (record, result) => {
+    if (result !== 'back') return
     for (const picture of Array.isArray(record.pictures) ? record.pictures : []) {
       if (!WORKSHEET_ID.test(picture?.id ?? '')) continue
-      await forgetPicture(picture.id, record.vault, record.notePath)
-      const files = (Array.isArray(picture.files) ? picture.files : []).filter((file) => isText(file) && path.isAbsolute(file) && path.basename(file).startsWith(`${picture.id}.`))
+      const own = (list) => (Array.isArray(list) ? list : []).filter((file) => isText(file) && path.isAbsolute(file) && path.basename(file).startsWith(`${picture.id}.`))
+      const files = own(picture.files)
+      for (const copy of own(picture.packed)) {
+        const original = files.find((file) => path.basename(file) === path.basename(copy))
+        if (original && await exists(original)) await remove(copy)
+      }
       const data = files.find((file) => file.endsWith('.json'))
-      // The journal finds a picture by its data file. Killed between the two, only the picture is there.
-      if (result === 'back' && data && await readOr(data, null) === null) for (const file of files) await remove(file)
-      if (result === 'back') for (const file of Array.isArray(picture.packed) ? picture.packed : []) if (isText(file) && path.isAbsolute(file) && path.basename(file).startsWith(`${picture.id}.`)) await remove(file)
-    }
-    if (result !== 'back') return
-    for (const file of Array.isArray(record.created) ? record.created : []) {
-      if (!isText(file?.target) || !path.isAbsolute(file.target)) continue
-      const bytes = await readOr(file.target, null)
-      if (bytes && sha256(bytes) === file.sha256) await remove(file.target)
+      if (data && await readOr(data, null) === null) for (const file of files) await remove(file)
     }
   }
 
@@ -202,7 +200,6 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
       files: record.files.map((file) => ({ ...file, target: here(file.target), copy: isText(file.copy) && path.isAbsolute(file.copy) ? here(file.copy) : file.copy })),
       still: all(record.still).map((file) => ({ ...file, target: here(file.target) })),
       pictures: all(record.pictures).map((picture) => ({ ...picture, files: all(picture?.files).map(here), packed: all(picture?.packed).map(here) })),
-      created: all(record.created).map((file) => ({ ...file, target: here(file?.target) })),
     }
   }
 
@@ -239,9 +236,7 @@ function createPendingInserts({ directory, write, remove, forgetPicture, log = (
         results.push({ op: record.op, notePath: record.notePath, result })
       } catch (error) {
         // A file that is locked or a disk that is full right now: the record stays for the next start.
-        // What it stored for this note may be used by another one until then, so that is no longer removed.
         log('interrupted note insert could not be put right', error)
-        if (record?.created?.length) await write(path.join(directory(), `${id}.json`), Buffer.from(`${JSON.stringify({ ...record, created: [] })}\n`, 'utf8')).catch(() => {})
         results.push({ result: 'failed' })
       }
     }
