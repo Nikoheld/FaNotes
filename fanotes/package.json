@@ -560,6 +560,7 @@
     "check:import-subject-book": "node scripts/check-import-subject-book.mjs",
     "check:sync": "node scripts/check-sync.mjs",
     "check:folder-sync": "node scripts/check-folder-sync.mjs",
+    "check:audit-server": "node --test ../fanotes-site/site-audit.test.mjs folder-sync/rounds.test.mjs",
     "build:folder-sync": "node folder-sync/build.mjs",
     "check:sync-chunked": "node scripts/check-sync-chunked.mjs",
     "check:sync-arrival": "node scripts/check-sync-arrival.mjs",
