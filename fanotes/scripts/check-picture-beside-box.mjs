@@ -37,6 +37,10 @@ try {
   const view = { left: 0, top: 400, right: 200, bottom: 600 }
   const seen = rectOf(pictureBesideBox({ left: 0, top: 100, right: 110, bottom: 900 }, size, tall, [], 2, false, view))
   assert.ok(seen.top >= 400 && seen.bottom <= 600 && seen.left >= 110, 'on screen, beside the box')
+  // A box that hangs out of the writing column on the left, as in a wide window: the free room below it starts at the edge of the column.
+  const column = { left: 50, top: 0, right: 130, bottom: 1000 }
+  const outside = rectOf(pictureBesideBox({ left: 20, top: 100, right: 110, bottom: 120 }, size, column, [{ left: 85, top: 122, right: 130, bottom: 400 }], 2))
+  assert.deepEqual(outside, { left: 50, top: 122, right: 80, bottom: 142 }, 'right below the box, at the edge of the column')
   console.log('picture beside box: ok')
 } finally {
   await server.close()
