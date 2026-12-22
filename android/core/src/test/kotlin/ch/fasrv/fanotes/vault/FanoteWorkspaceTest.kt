@@ -160,6 +160,28 @@ class FanoteWorkspaceTest {
         assertContentEquals(FanoteTestVault.pdfBytes, merged.read(ENTRY_DOCUMENT_PDF))
     }
 
+    /** Another note took the file while this device had an edit in an entry of its own: it stays that other note. */
+    @Test
+    fun aMergeKeepsTheDateOfTheFileOnDisk() {
+        val f = fixture()
+        fun pdf(mark: String, created: String) = writeFanote(
+            FanoteWriteInput(
+                kind = FanoteKind.PDF.id, title = "Neu", created = created, modified = created, generator = FanoteTestVault.generator,
+                entries = mapOf(ENTRY_DOCUMENT_PDF to (placeholderPreviewPdf() + "\n%$mark\n".toByteArray()), ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+                preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
+            ),
+        ).bytes
+        f.io.write("Neu.fanote", pdf("first", "2026-03-02T08:00:00.000Z"))
+        f.store.readNote("Neu.fanote")
+        val side = "synthetic side page\n".toByteArray()
+        FanoteOverlayIo(f.io) { f.workspace }.write(".fanotes/pdf-side/Neu.fanote.famd", side)
+        f.io.write("Neu.fanote", pdf("another", "2026-05-02T08:00:00.000Z"))
+        assertIs<FanotePackResult.Merged>(f.workspace.pack("Neu.fanote"))
+        val merged = openFanote(bytes(f, "Neu.fanote"))
+        assertContentEquals(side, merged.read(ENTRY_SIDE_PAGES))
+        assertEquals("2026-05-02T08:00:00.000Z", merged.manifest.created)
+    }
+
     /** The archive is replaced after it was hashed but before the working copy is extracted: the pack must still see a newer remote. */
     @Test
     fun anArchiveReplacedWhileTheWorkingCopyUnpacksIsMergedNotOverwritten() {

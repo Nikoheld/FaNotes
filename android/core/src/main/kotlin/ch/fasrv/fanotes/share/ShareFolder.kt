@@ -1,5 +1,7 @@
 package ch.fasrv.fanotes.share
 
+import ch.fasrv.fanotes.sync.parseConflictCopyName
+
 /*
  * A shared folder is known by the notes in it, not by its path: a renamed folder leaves its name free for another one.
  * The desktop's rule (`judgeFolder` in shareSource.ts, `lookIntoFolder` in share-source.cjs), kept on this device only.
@@ -81,8 +83,8 @@ fun shareFolderNotes(entries: List<Pair<String, Boolean>>): List<String> {
  * Whether the folder that holds [notes] is the one [known] remembers. It is while more than half of the remembered
  * notes are there, or half when an archive is among them. An archive counts by its identity ([created]), wherever it
  * is in the folder, unless that is not its alone: converted, copied and unpacked notes can share it, and then it counts
- * at its own place only, and so does the only one that would be found. A note in the old format has only its place, edits
- * change everything else. When some are missing,
+ * at its own place only, and so does the only one that would be found. A conflict copy never counts away from where it
+ * was remembered. A note in the old format has only its place, edits change everything else. When some are missing,
  * nothing goes out for [SHARE_FOLDER_SETTLES_MS] and they still count for [SHARE_FOLDER_FORGETS_MS]: the memory is not
  * renewed by looking. Nothing remembered: the folder at the path is taken, as a note's own file is.
  */
@@ -111,7 +113,9 @@ fun judgeShareFolder(known: ShareFolderMemory, notes: List<String>, created: (St
     val alone = HashSet<String>()
     if (missing.isNotEmpty() && (archives + files) * 2 <= before) {
         val once = known.held.map { it.substringAfter('.', "") }.filter { it.isNotEmpty() }.once()
-        alone += places.values.map(::noteAt).filter { it.isNotEmpty() }.once().intersect(once)
+        // A conflict copy is what the app kept of a note that had gone, with that note's date: it is not the note.
+        val copies = places.values.filter { parseConflictCopyName(it) != null }.mapTo(HashSet(), ::noteAt)
+        alone += places.values.map(::noteAt).filter { it.isNotEmpty() }.once().intersect(once) - copies
         // A single date at another place, and nothing else of the folder: it can be another note's, so the page has to
         // decide.
         val found = missing.count { it in alone }

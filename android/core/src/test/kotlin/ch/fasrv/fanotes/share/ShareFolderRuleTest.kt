@@ -122,6 +122,23 @@ class ShareFolderRuleTest {
         assertEquals(null, line("<!-- fanotes-ink:a -->\n\n---\n"))
     }
 
+    /** A pack that finds its note gone keeps the edits in a copy with the note's date, also in another folder of the name. */
+    @Test
+    fun aConflictCopyNeverCountsForTheNoteItIsACopyOf() {
+        for (name in listOf("a", "b", "c")) created["$name.fanote"] = name
+        val copies = listOf("a", "b", "c").associateWith { "$it (Konflikt Tablet 2026-12-22 06-24).fanote" }
+        for ((name, copy) in copies) created[copy] = name
+        created["q.fanote"] = "q"
+        val two = remembered("a.fanote", "b.fanote")
+        assertEquals(ShareFolderStep.ASK, judge(two, copies.getValue("a"), copies.getValue("b"), "q.fanote").step)
+        val three = remembered("a.fanote", "b.fanote", "c.fanote")
+        assertEquals(ShareFolderStep.ASK, judge(three, "a.fanote", copies.getValue("b"), copies.getValue("c"), "q.fanote").step)
+        // Beside enough that stayed it changes nothing, and a copy that was shared counts where it was.
+        assertEquals(ShareFolderStep.SEND, judge(two, "a.fanote", "b.fanote", copies.getValue("a")).step)
+        val kept = remembered("a.fanote", copies.getValue("a"))
+        assertEquals(ShareFolderStep.SEND, judge(kept, "a.fanote", copies.getValue("a")).step)
+    }
+
     @Test
     fun halfIsEnoughOnlyWithAnArchiveAmongThem() {
         assertEquals(ShareFolderStep.ASK, judge(remembered("a.md", "b.md"), "a.md", "x.md").step)

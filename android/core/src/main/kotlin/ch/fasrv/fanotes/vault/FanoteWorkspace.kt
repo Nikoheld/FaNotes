@@ -738,6 +738,7 @@ class FanoteWorkspace(
         hashes: Map<String, String>,
         previewFrom: FanoteArchive? = null,
         useCurrentPreview: Boolean = true,
+        created: String = session.meta.created,
     ): Pair<String, Long> {
         val current = if (previewFrom == null && useCurrentPreview && io.exists(session.path)) runCatching { openArchive(session.path) }.getOrNull() else null
         try {
@@ -748,7 +749,7 @@ class FanoteWorkspace(
             fun input(preview: FanoteEntryData, input: FanotePreviewInput) = FanoteStreamInput(
                 kind = session.kind.id,
                 title = title,
-                created = session.meta.created,
+                created = created,
                 modified = now,
                 generator = options.generator,
                 entries = entries + (ENTRY_PREVIEW_PDF to preview),
@@ -835,7 +836,9 @@ class FanoteWorkspace(
             }
             if (!conflict) {
                 // Lossless: every entry changed on one side only. The remote preview is kept (stale).
-                val (hash, _) = writeArchive(session, session.path, merged, mergedHashes, previewFrom = remoteArchive)
+                // The file stays the note it is (as on the desktop): the working copy may be of one that had this name
+                // before, and a folder link knows its notes by this date.
+                val (hash, _) = writeArchive(session, session.path, merged, mergedHashes, previewFrom = remoteArchive, created = remoteArchive.manifest.created)
                 options.onPacked(session.path)
                 discard(session)
                 return FanotePackResult.Merged(hash)
