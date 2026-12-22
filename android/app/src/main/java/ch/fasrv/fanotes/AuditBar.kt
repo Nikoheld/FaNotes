@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,11 +25,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.desk.ChromeText
 import java.text.DateFormat
 import java.util.Date
@@ -49,6 +53,8 @@ internal class AuditBar(private val activity: Activity, private val graph: AppGr
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var bar: View? = null
     private var margin = 0
+    private var darkIcons = false
+    private val icons get() = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
 
     /** One waiting call while the window is on the screen; when the time is over it wakes once and takes the bar away. */
     fun shown(): Job = scope.launch {
@@ -115,6 +121,9 @@ internal class AuditBar(private val activity: Activity, private val graph: AppGr
             app.layoutParams = (app.layoutParams as FrameLayout.LayoutParams).apply { topMargin = margin }
         }
         content.addView(row)
+        // The clock lies on the bar's amber now.
+        darkIcons = icons.isAppearanceLightStatusBars
+        icons.isAppearanceLightStatusBars = true
         place(ViewCompat.getRootWindowInsets(content))
         // What is above the app is no concern of its own any more: it begins below the bar.
         ViewCompat.setOnApplyWindowInsetsListener(content) { _, insets -> place(insets); insets.inset(0, margin, 0, 0) }
@@ -124,6 +133,7 @@ internal class AuditBar(private val activity: Activity, private val graph: AppGr
     private fun hide() {
         val row = bar ?: return
         bar = null
+        icons.isAppearanceLightStatusBars = darkIcons
         val content = row.parent as? FrameLayout ?: return
         content.removeView(row)
         ViewCompat.setOnApplyWindowInsetsListener(content, null)
@@ -142,17 +152,23 @@ internal class AuditBar(private val activity: Activity, private val graph: AppGr
     }
 }
 
-/** The same bar in the settings, which are a window of their own over the app's. */
+/**
+ * The same bar for a dialog that fills the screen: it is a window of its own and covers the app's. Draws nothing while the
+ * access is off. The dialog begins below what this returns; a test finds one that does not ask.
+ */
 @Composable
-internal fun AuditBarRow(session: AuditAccess.Session, onStop: () -> Unit) {
+internal fun auditBarOver(graph: AppGraph): Dp {
+    val session by graph.auditAccess.session.collectAsStateWithLifecycle()
+    val until = session?.until ?: return 0.dp
     Row(
         Modifier.fillMaxWidth().height(AuditBar.BAR_DP.dp).background(Color(AuditBar.AMBER)).padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(AuditBar.words(session.until), Modifier.weight(1f), color = Color(AuditBar.INK), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(AuditBar.words(until), Modifier.weight(1f), color = Color(AuditBar.INK), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Box(
-            Modifier.height(48.dp).clip(RoundedCornerShape(8.dp)).background(Color(AuditBar.INK)).clickable(role = Role.Button, onClick = onStop).padding(horizontal = 16.dp),
+            Modifier.height(48.dp).clip(RoundedCornerShape(8.dp)).background(Color(AuditBar.INK)).clickable(role = Role.Button, onClick = { graph.auditAccess.end("stopped-by-owner") }).padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center,
         ) { Text(ChromeText.ui("Zugriff beenden"), color = Color(AuditBar.PAPER), fontSize = 14.sp, fontWeight = FontWeight.Bold) }
     }
+    return AuditBar.BAR_DP.dp
 }

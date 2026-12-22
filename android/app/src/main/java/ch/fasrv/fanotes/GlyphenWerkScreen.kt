@@ -111,7 +111,8 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        val top = auditBarOver(model.journalGraph)
+        Surface(Modifier.fillMaxSize().padding(top = top), color = MaterialTheme.colorScheme.surface) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val wide = maxWidth > maxHeight && maxWidth > 760.dp
                 val padSide = if (wide) minOf(maxHeight - 120.dp, maxWidth * 0.5f) else minOf(maxWidth - 32.dp, maxHeight * 0.48f)

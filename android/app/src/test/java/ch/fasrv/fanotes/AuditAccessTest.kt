@@ -214,6 +214,25 @@ class AuditAccessTest {
         bar.gone()
     }
 
+    /** A dialog is a window of its own over the bar. One that fills the screen shows the bar itself; the others are a card on a scrim. */
+    @Test
+    fun aDialogThatFillsTheScreenShowsTheBar() {
+        val sources = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, "src/main/java/ch/fasrv/fanotes") }.first { it.isDirectory }
+        // The whole window in one colour, or a size that is the whole window when that is small.
+        val filling = Regex("fillMaxSize\\(\\)[^\\n]*(?:background\\(|color = )MaterialTheme|settingsModalSize\\(|aiPanelSize\\(")
+        val card = Regex("SCRIM|widthIn\\(max")
+        val found = sources.walkTopDown().filter { it.extension == "kt" }.flatMap { file ->
+            val text = file.readText()
+            Regex("DialogProperties\\([^)]*usePlatformDefaultWidth = false").findAll(text)
+                .filter { "AlertDialog(" !in text.substring(maxOf(0, it.range.first - 400), it.range.first) }
+                .map { file to text.substring(it.range.first).lineSequence().take(26).joinToString("\n") }.toList()
+        }.toList()
+        assertTrue("${found.size}", found.size > 10)
+        val without = found.filter { (_, body) -> "auditBarOver(" !in body && (filling.containsMatchIn(body) || !card.containsMatchIn(body)) }.map { (file, body) -> file.name + if ("firstRunDraft" in body || "FIRST_RUN" in body) " first run" else "" }
+        // Before the first setup nobody has been in the settings, so there is no access yet.
+        assertEquals(listOf("DesktopScreens.kt first run"), without)
+    }
+
     /** One place asks the owner; anything else that began an access would be found here. */
     @Test
     fun onlyTheSettingsCardBeginsIt() {

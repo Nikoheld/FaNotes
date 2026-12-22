@@ -6023,7 +6023,8 @@ fun AiScreen(model: FaNotesViewModel) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
         val card = remember { MutableInteractionSource() }
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val top = auditBarOver(model.journalGraph)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(top = top)) {
             val viewportWidth = maxWidth.value.toInt().coerceAtLeast(0)
             val viewportHeight = maxHeight.value.toInt().coerceAtLeast(0)
             val panel = ch.fasrv.fanotes.desk.aiPanelSize(viewportWidth, viewportHeight)
@@ -7748,11 +7749,8 @@ fun SettingsScreen(model: FaNotesViewModel, onSync: () -> Unit, onOpenVault: () 
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
         val card = remember { MutableInteractionSource() }
-        // The settings lie over the window and its bar: as long as a program may look, they say so themselves.
-        val access = model.journalGraph.auditAccess
-        val audit by access.session.collectAsStateWithLifecycle()
-        audit?.let { AuditBarRow(it) { access.end("stopped-by-owner") } }
-        BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (audit == null) 0.dp else AuditBar.BAR_DP.dp)) {
+        val top = auditBarOver(model.journalGraph)
+        BoxWithConstraints(Modifier.fillMaxSize().padding(top = top)) {
             val viewportWidth = maxWidth.value.roundToInt()
             val panel = ch.fasrv.fanotes.desk.settingsModalSize(viewportWidth, maxHeight.value.roundToInt())
             val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(panel.radiusDp).dp)
