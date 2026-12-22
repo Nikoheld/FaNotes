@@ -37,6 +37,8 @@ const SESSION_VERSION = 1
 const REQUIRED_ENTRIES = Object.freeze({ markdown: [ENTRY.noteMd], famd: [ENTRY.noteFamd], pdf: [ENTRY.documentPdf], story: [ENTRY.storyJson] })
 const BASE_MAX_BYTES = 8 * 1024 * 1024
 const LARGE_STORED_BYTES = 32 * 1024 * 1024
+// How often one pack starts again when another program replaces the archive while it is being written.
+const PACK_ATTEMPTS = 3
 
 const DEFAULT_TIMINGS = Object.freeze({
   tickMs: 2_000,
@@ -752,9 +754,22 @@ class FanoteSessions {
   /**
    * The archive is read and replaced inside `serializeWrite` (the app's per-path write queue, which the sync uses for
    * its own writes of the archive), so a sync write never lands between our read of the disk and our rename.
+   * A program outside the app (Syncthing, a cloud folder, another computer on a network drive) does not know that queue:
+   * when it replaced the archive meanwhile, its version stays and the pack starts again from it, which merges or keeps both.
    */
   packLocked(archivePath, options = {}) {
-    return this.serializeWrite(archivePath, () => this.packSerialized(archivePath, options))
+    return this.serializeWrite(archivePath, async () => {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await this.packSerialized(archivePath, options)
+        } catch (error) {
+          if (error?.code !== 'fanote-archive-changed') throw error
+          this.log('fanote: the archive was changed by another program while packing', { archivePath, attempt })
+          // The working copy stays as it is, still dirty; the next pack tries again.
+          if (attempt >= PACK_ATTEMPTS) return { written: false, reason: 'archive-changed' }
+        }
+      }
+    })
   }
 
   async packSerialized(archivePath, { preview = null, previewFor = null, force = false, reason = 'idle' } = {}) {
@@ -878,6 +893,7 @@ class FanoteSessions {
     const written = await store.writeFanoteFile(archivePath, bytes, {
       exclusive: !onDisk,
       expectedEntries: entries,
+      replaces: onDisk,
       beforeReplace: onDisk && this.snapshotPrevious
         ? async () => {
           try {

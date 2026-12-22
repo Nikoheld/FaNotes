@@ -562,6 +562,11 @@ re-uploads of large archives (risk 0.2).
   `main.cjs` as it is; Android `DirectoryVault` already does the same.
 - **Verify.** Before the rename, the new archive is read back (`openFanote` + CRC of every entry). A writer bug
   cannot replace a good note with a bad one.
+- **Another program wrote meanwhile** (desktop). The app's own writes and its sync share a queue per path; Syncthing, a
+  cloud folder, the folder sync service or another computer on a network drive do not. Right before every attempt to
+  rename, the archive is compared with the one the pack was made from (size, time and inode, then SHA-256). When it is a
+  different one, it stays, and the pack starts again from it (7.5 step 3), at most three times; after that the
+  working copy stays dirty for the next pack.
 - **Previous version.** The replaced archive goes to the local history
   (`.fanotes/history/<sha1(archive path)>/<id>.fanote-snapshot`, the last 30, listed in `fanote-index.json`) as a
   **thin snapshot**: every entry except `document.pdf` and `preview.pdf`. `document.pdf` is included only when its

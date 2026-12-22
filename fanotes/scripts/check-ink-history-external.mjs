@@ -1,7 +1,8 @@
 // The history of an open handwritten note while another device changes it: strokes that arrive while the pen is down wait
 // for the lift and are then taken in place; undo and redo only ever touch my own strokes (the arrived ones stay, never
 // come back, never doubled); the board after all that equals a fresh load of the file point by point; a stroke removed
-// or recolored by the other device loads the page again and ends equal to the file.
+// or recolored by the other device loads the page again and ends equal to the file. A program outside the app that replaces
+// the file at the very moment the app writes it is not overwritten: its version stays, mine is kept in a conflict copy.
 // The other device is injected below the sync layer: the file is written into the vault (what sync does on arrival).
 //   INK_HISTORY_POINTS=20000  size of the note   INK_HISTORY_HOLD=4000  ms the pen stays down while the change arrives
 // Real Electron under Xvfb, temp profile. Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
@@ -68,26 +69,42 @@ const onDisk = (file) => path.join(profile.vault, file)
 const model = { title: 'Heft', text: '# Heft\n\nZeile eins', strokes: strokes(Math.round(POINTS / POINTS_PER_STROKE), 'basis') }
 /** The other device writes the file: whole archive into a temporary name, then renamed over (what the sync layer does). */
 let reportToApp = async () => undefined
-const writeNote = async (next, report = true) => {
+const noteWith = async (next) => {
   // The page as it is on disk, only its strokes replaced: what a device that took the page and added to it writes.
   const { archive } = await store.readFanoteFile(onDisk(NOTE))
   const parsed = famd.parseFamd(Buffer.from(await archive.read('note.famd')).toString('utf8'))
   const source = famd.serializeFamd(parsed.markdown, { ...parsed.payload, updatedAt: new Date().toISOString(), ink: { ...parsed.payload.ink, strokes: next } }, 'v2')
-  const bytes = await packed('famd', model.title, { 'note.famd': enc(source) })
+  return packed('famd', model.title, { 'note.famd': enc(source) })
+}
+const writeNote = async (next, report = true) => {
   const target = onDisk(NOTE)
-  fs.writeFileSync(`${target}.part`, bytes)
+  fs.writeFileSync(`${target}.part`, await noteWith(next))
   fs.renameSync(`${target}.part`, target)
   // The app's file watcher refreshes what it keeps of the file (the sync layer writes through the app, which does it itself).
   await sleep(2500)
   if (report) await reportToApp()
 }
+/**
+ * The other program puts its file in place while the app is saving the note: after the app read the archive, before it puts
+ * its own there. The save is held at that moment (electron-test-stub.cjs), so it is met every time.
+ */
+const writeNoteDuringSave = async (next) => {
+  const target = onDisk(NOTE)
+  fs.writeFileSync(`${target}.part`, await noteWith(next))
+  fs.writeFileSync(`${profile.dialogs}.hold-pack.new`, path.dirname(target))
+  fs.renameSync(`${profile.dialogs}.hold-pack.new`, `${profile.dialogs}.hold-pack`)
+  await until(() => fs.existsSync(`${profile.dialogs}.held-pack`), 'the app saves the note', 60_000, 50)
+  fs.renameSync(`${target}.part`, target)
+  fs.rmSync(`${profile.dialogs}.held-pack`)
+}
+const conflictCopies = () => fs.readdirSync(path.dirname(onDisk(NOTE))).filter((name) => name.startsWith('Heft gross (')).map((name) => `Handschrift/${name}`)
 fs.mkdirSync(path.dirname(onDisk(NOTE)), { recursive: true })
 fs.writeFileSync(onDisk(NOTE), await bytesOf({ model }))
 fs.writeFileSync(onDisk(OTHER), await bytesOf({ markdown: true, model: { title: 'Andere Notiz', text: '# Andere Notiz\n\nNur Text' } }))
 
 const plain = (stroke) => ({ id: stroke.id, color: stroke.color, n: stroke.points.length, p: stroke.points.map((point) => [point.x, point.y, point.pressure ?? 0.5, point.t ?? 0, point.tiltX ?? 0, point.tiltY ?? 0]) })
-const diskRaw = async () => {
-  const { archive } = await store.readFanoteFile(onDisk(NOTE))
+const diskRaw = async (file = NOTE) => {
+  const { archive } = await store.readFanoteFile(onDisk(file))
   const parsed = famd.parseFamd(Buffer.from(await archive.read('note.famd')).toString('utf8'))
   return parsed.payload?.ink?.strokes ?? []
 }
@@ -115,7 +132,7 @@ try {
   reportToApp = () => page.evaluate((file) => window.__injectRemoteChange({ written: [file], removed: [] }), NOTE)
   const trace = () => page.evaluate(() => window.__inkExternalTrace.slice())
   const waitIds = (what, test, timeout = 60_000) => until(async () => test(await boardIds()), what, timeout, 150).catch(async (error) => { console.log(`${what}: board ${(await boardIds()).length} strokes, disk ${(await savedIds()).length}, trace ${JSON.stringify((await trace()).slice(-6))}`); throw error })
-  const savedIds = async () => { let own = 0; return (await diskRaw().catch(() => [])).map((stroke) => stroke.id ?? `own#${own++}`) }
+  const savedIds = async (file = NOTE) => { let own = 0; return (await diskRaw(file).catch(() => [])).map((stroke) => stroke.id ?? `own#${own++}`) }
   const once = (ids, list) => list.every((id) => ids.filter((x) => x === id).length === 1)
   const sameSet = (list, expected) => list.length === expected.length && once(list, expected)
   const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: 0.4, tangentialPressure: 0, tiltX: 0, tiltY: 0 })
@@ -127,7 +144,10 @@ try {
       console.log(`${what}: not there yet, trace ${JSON.stringify((await trace()).slice(-3))}`)
       await page.evaluate(() => window.__injectRemoteInk())
     }
-    await until(async () => test(await boardIds()), what, 20_000, 200)
+    await until(async () => test(await boardIds()), what, 20_000, 200).catch(async (error) => {
+      console.log(`${what}: the file ${test(await savedIds()) ? 'has it' : 'does not have it either'}; conflict copies ${JSON.stringify(conflictCopies())}; the app: ${app.output().split('\n').filter((line) => line.includes('fanote')).slice(-12).join(' | ')}`)
+      throw error
+    })
   }
   const reopen = async () => {
     await openFile(page, 'Andere Notiz', 'Handschrift'); await sleep(1500)
@@ -243,6 +263,23 @@ try {
   const reloaded2 = await board()
   check('after the recolor the board equals a fresh load of the file, point by point (1e-4)', sameInk(afterRecolor, reloaded2, 1e-4) === '', sameInk(afterRecolor, reloaded2, 1e-4))
   check('the recolor and the removal are both there', reloaded2.find((s) => s.id === recolor)?.color === '#e63946' && !reloaded2.some((s) => s.id === victim))
+
+  // ── 7. another program replaces the file while the app is writing it ──
+  const gone = openingIds[30]
+  const T2 = makeStroke('tablet')
+  const known = await boardIds()
+  if (await page.locator('.lw-drawing-board.is-input-active').count() === 0) { await page.locator('button[aria-label="Stift"]').first().click(); await sleep(800) }
+  await draw()
+  await waitIds('my last stroke', (ids) => ids.length === known.length + 1)
+  const last = (await boardIds()).find((id) => !known.includes(id))
+  await writeNoteDuringSave([...(await diskRaw()).filter((stroke) => stroke.id !== gone), T2])
+  await arrive((ids) => ids.includes(T2.id) && !ids.includes(gone), 'what the other program wrote')
+  await sleep(3000)
+  const afterMoment = await savedIds()
+  check('its stroke is in the file and the one it removed is not', afterMoment.includes(T2.id) && !afterMoment.includes(gone), `${afterMoment.length} strokes`)
+  check('the board shows the file', sameSet(await boardIds(), afterMoment))
+  const copies = await Promise.all(conflictCopies().map((file) => savedIds(file)))
+  check('my stroke is not lost: in the note or in a conflict copy', [afterMoment, ...copies].some((ids) => ids.includes(last)), `${copies.length} conflict copies`)
   console.log(`trace: ${JSON.stringify((await trace()).slice(-12))}`)
 } finally {
   await stop(app, browser)

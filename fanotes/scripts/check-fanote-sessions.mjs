@@ -624,6 +624,116 @@ await test('a pack reads and replaces the archive inside the per-path write queu
   sessions.stop()
 })
 
+// A program outside the app (Syncthing, a cloud folder, another computer on a network drive) does not know the app's write
+// queue: it can replace the archive after a pack read it and before the pack puts its own in place.
+const inkOf = (...ids) => ({ strokes: ids.map((id) => ({ id })), sourceWidth: 100, sourceHeight: 100 })
+const strokeIds = (source) => famdModule.parseFamd(source).payload.ink.strokes.map((stroke) => stroke.id)
+/** An open ink note with one stroke of our own (`mine`) not packed yet; `during` runs once a pack is about to replace the archive. */
+const packWhile = async (name, during, { local = inkOf('a', 'b', 'mine'), extra = {} } = {}) => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, `${name}.fanote`)
+  const archive = (ink, more = {}) => ({ kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Ink\n', { opens: 1 }, ink)), ...more } })
+  await makeArchive(file, archive(inkOf('a', 'b')))
+  let calls = 0
+  // The history hook is the last thing before the rename: the new archive is written, read back and verified.
+  const sessions = manager(work, { snapshotPrevious: async () => { calls += 1; await during({ calls, file, outside: async (ink, more) => { const next = path.join(vault, 'outside.part'); await makeArchive(next, archive(ink, more)); await fsp.rename(next, file) } }) } })
+  const session = await sessions.open(file)
+  if (local) await fsp.writeFile(sessions.entryPath(session, 'note.famd'), famdWith('# Ink\n', { opens: 2 }, local))
+  for (const [entry, value] of Object.entries(extra)) { await fsp.mkdir(path.dirname(sessions.entryPath(session, entry)), { recursive: true }); await fsp.writeFile(sessions.entryPath(session, entry), value) }
+  await sessions.markEdited(file)
+  const result = await sessions.pack(file)
+  const onDisk = async (target = file) => strokeIds(await (await readArchive(target)).readText('note.famd'))
+  const leftovers = (await fsp.readdir(vault)).filter((entry) => entry.endsWith('.tmp'))
+  assert.deepEqual(leftovers, [], 'no temp file stays')
+  return { file, sessions, session, result, onDisk, calls: () => calls }
+}
+
+await test('ink written by another program while a pack writes is not lost: both versions are kept', async () => {
+  const { sessions, session, result, onDisk, file } = await packWhile('Fremde Tinte', async ({ calls, outside }) => { if (calls === 1) await outside(inkOf('a', 'b', 'tablet')) })
+  assert.deepEqual(await onDisk(), ['a', 'b', 'tablet'], 'the stroke of the other device is in the note')
+  assert.ok(result.conflictPath, 'ours is in a conflict copy')
+  assert.deepEqual(await onDisk(result.conflictPath), ['a', 'b', 'mine'])
+  assert.deepEqual(strokeIds(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.famd'), 'utf8')), ['a', 'b', 'tablet'], 'and the open note shows the file')
+  assert.equal(session.dirty, false)
+  sessions.stop()
+})
+
+await test('a stroke another program removed while a pack writes stays removed, ours is kept', async () => {
+  const { sessions, result, onDisk } = await packWhile('Geloescht', async ({ calls, outside }) => { if (calls === 1) await outside(inkOf('a')) })
+  assert.deepEqual(await onDisk(), ['a'])
+  assert.deepEqual(await onDisk(result.conflictPath), ['a', 'b', 'mine'])
+  sessions.stop()
+})
+
+await test('changes to different parts by another program while a pack writes are merged without a conflict copy', async () => {
+  const { sessions, session, result, onDisk, file } = await packWhile('Teile', async ({ calls, outside }) => { if (calls === 1) await outside(inkOf('a', 'b', 'tablet')) }, { local: null, extra: { 'pictures/ws1.json': '{"id":"ws1"}' } })
+  assert.equal(result.written, true)
+  assert.equal(result.conflictPath, undefined)
+  assert.deepEqual(await onDisk(), ['a', 'b', 'tablet'])
+  assert.equal(await (await readArchive(file)).readText('pictures/ws1.json'), '{"id":"ws1"}')
+  assert.deepEqual(strokeIds(await fsp.readFile(sessions.entryPath(session, 'note.famd'), 'utf8')), ['a', 'b', 'tablet'])
+  sessions.stop()
+})
+
+await test('the same bytes put in place again while a pack writes are no change', async () => {
+  const { sessions, result, onDisk, calls } = await packWhile('Gleich', async ({ file }) => { const bytes = await fsp.readFile(file); await fsp.writeFile(`${file}.part`, bytes); await fsp.rename(`${file}.part`, file); await fsp.utimes(file, new Date(), new Date(Date.now() + 5000)) })
+  assert.equal(result.written, true)
+  assert.equal(calls(), 1, 'one attempt')
+  assert.deepEqual(await onDisk(), ['a', 'b', 'mine'])
+  sessions.stop()
+})
+
+await test('an archive another program deletes while a pack writes comes back with our edit', async () => {
+  const { sessions, result, onDisk } = await packWhile('Weg', async ({ file }) => { await fsp.rm(file, { force: true }) })
+  assert.equal(result.written, true)
+  assert.deepEqual(await onDisk(), ['a', 'b', 'mine'])
+  sessions.stop()
+})
+
+await test('an archive that changes at every attempt is left alone; the edit stays and is packed later', async () => {
+  let busyFile = true
+  const { sessions, session, result, onDisk, file } = await packWhile('Unruhig', async ({ calls, outside }) => { if (busyFile) await outside(inkOf('a', 'b'), { 'pictures/ws1.json': utf8(`{"n":${calls}}`) }) })
+  assert.equal(result.written, false)
+  assert.equal(result.reason, 'archive-changed')
+  assert.deepEqual(await onDisk(), ['a', 'b'], 'the other program keeps its version')
+  assert.equal(session.dirty, true)
+  assert.deepEqual(strokeIds(await fsp.readFile(sessions.entryPath(session, 'note.famd'), 'utf8')), ['a', 'b', 'mine'])
+  busyFile = false
+  assert.equal((await sessions.pack(file)).written, true)
+  assert.deepEqual(await onDisk(), ['a', 'b', 'mine'])
+  assert.ok((await readArchive(file)).has('pictures/ws1.json'))
+  assert.equal(session.dirty, false)
+  sessions.stop()
+})
+
+await test('an archive replaced while a busy rename is retried (Windows) is not overwritten', async () => {
+  const { vault } = await fresh()
+  const file = path.join(vault, 'Belegt.fanote')
+  await makeArchive(file, { entries: { 'note.md': utf8('basis') } })
+  const read = await store.readFanoteFile(file)
+  const ours = (await core.writeFanote({ kind: 'markdown', title: 'Belegt', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z', generator: GENERATOR, entries: new Map([['note.md', utf8('lokal')]]) })).bytes
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const realRename = fsp.rename
+  let attempts = 0
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  require('node:fs/promises').rename = async (from, to) => {
+    if (to !== file) return realRename(from, to)
+    attempts += 1
+    if (attempts > 1) return realRename(from, to)
+    // Busy because the other program is just putting its own version there.
+    await makeArchive(file, { entries: { 'note.md': utf8('von aussen') } })
+    throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+  }
+  try {
+    await assert.rejects(store.writeFanoteFile(file, ours, { replaces: read }), { code: 'fanote-archive-changed' })
+  } finally {
+    require('node:fs/promises').rename = realRename
+    Object.defineProperty(process, 'platform', platform)
+  }
+  assert.equal(await (await readArchive(file)).readText('note.md'), 'von aussen')
+  assert.deepEqual(await fsp.readdir(vault), ['Belegt.fanote'])
+})
+
 await test('hostile archive: a zip-slip entry never leaves the working copy', async () => {
   const { vault, work } = await fresh()
   const file = path.join(vault, 'Slip.fanote')
