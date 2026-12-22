@@ -684,11 +684,73 @@ await test('the same bytes put in place again while a pack writes are no change'
 })
 
 await test('an archive another program deletes while a pack writes comes back with our edit', async () => {
-  const { sessions, result, onDisk } = await packWhile('Weg', async ({ file }) => { await fsp.rm(file, { force: true }) })
+  const real = store.writeFanoteFile
+  const writes = []
+  store.writeFanoteFile = (target, bytes, options) => { writes.push({ exclusive: options.exclusive, made: options.replaces ? 'from the file' : 'without one' }); return real(target, bytes, options) }
+  const { sessions, result, onDisk } = await packWhile('Weg', async ({ file }) => { await fsp.rm(file, { force: true }) }).finally(() => { store.writeFanoteFile = real })
   assert.equal(result.written, true)
   assert.deepEqual(await onDisk(), ['a', 'b', 'mine'])
+  // The pack knows that it writes a file that is gone: it never takes the place of the one it read.
+  assert.deepEqual(writes, [{ exclusive: false, made: 'from the file' }, { exclusive: true, made: 'without one' }])
   sessions.stop()
 })
+
+await test('an archive that turns unreadable while a pack writes is left alone; the edit stays and is packed later', async () => {
+  let good = null
+  const { sessions, session, result, onDisk, file } = await packWhile('Unlesbar', async ({ calls, file: target }) => { if (calls > 1) return; good = await fsp.readFile(target); await fsp.writeFile(`${target}.part`, 'half a file'); await fsp.rename(`${target}.part`, target) })
+  assert.equal(result.written, false)
+  assert.equal(result.reason, 'archive-unreadable')
+  assert.equal(await fsp.readFile(file, 'utf8'), 'half a file', 'nothing is written over it')
+  assert.equal(session.dirty, true)
+  await fsp.writeFile(file, good)
+  assert.equal((await sessions.pack(file)).written, true)
+  assert.deepEqual(await onDisk(), ['a', 'b', 'mine'])
+  assert.equal(session.dirty, false)
+  sessions.stop()
+})
+
+// Killed after our archive was put in place and before the working copy took what it had from the other device: the copy still
+// has the old text, `pending` knows it. The next save finishes that first, whatever happens to it.
+for (const [what, trouble] of [
+  ['meets another program', async ({ outside }) => { await outside({ 'note.md': utf8('remote text'), 'pictures/a.json': utf8('2'), 'pictures/b.json': utf8('9') }) }],
+  ['fails', async () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }) }],
+]) {
+  await test(`text taken from another device before a kill is not turned back by a save that ${what}`, async () => {
+    const { vault, work } = await fresh()
+    const file = path.join(vault, 'Pending.fanote')
+    await makeArchive(file, { entries: { 'note.md': utf8('alt'), 'pictures/a.json': utf8('1'), 'pictures/b.json': utf8('1') } })
+    const outside = async (entries) => { const next = path.join(vault, 'outside.part'); await makeArchive(next, { entries }); await fsp.rename(next, file) }
+    let armed = false
+    const real = store.writeFanoteFile
+    const sessions = manager(work)
+    const session = await sessions.open(file)
+    await fsp.writeFile(sessions.entryPath(session, 'pictures/a.json'), '2')
+    await outside({ 'note.md': utf8('remote text'), 'pictures/a.json': utf8('2'), 'pictures/b.json': utf8('1') })
+    const hashOf = (text) => createHash('sha256').update(text).digest('hex')
+    session.pending = {
+      archiveSha256: createHash('sha256').update(await fsp.readFile(file)).digest('hex'),
+      baseEntries: { 'note.md': hashOf('remote text'), 'pictures/a.json': hashOf('2'), 'pictures/b.json': hashOf('1') },
+      taken: { 'note.md': hashOf('alt') },
+    }
+    await fsp.writeFile(sessions.entryPath(session, 'pictures/a.json'), '3') // edited after the kill
+    await sessions.markEdited(file)
+    armed = true
+    store.writeFanoteFile = async (...args) => { if (armed) { armed = false; await trouble({ outside }) } return real(...args) }
+    try {
+      await sessions.pack(file).catch((error) => assert.equal(error.code, 'ENOSPC'))
+      await sessions.pack(file)
+    } finally {
+      store.writeFanoteFile = real
+    }
+    const { archive } = await store.readFanoteFile(file)
+    assert.equal(await archive.readText('note.md'), 'remote text')
+    assert.equal(await archive.readText('pictures/a.json'), '3')
+    assert.equal(await archive.readText('pictures/b.json'), what === 'fails' ? '1' : '9')
+    assert.equal(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'remote text', 'the open note shows it')
+    assert.equal(sessions.get(file).dirty, false)
+    sessions.stop()
+  })
+}
 
 await test('an archive that changes at every attempt is left alone; the edit stays and is packed later', async () => {
   let busyFile = true

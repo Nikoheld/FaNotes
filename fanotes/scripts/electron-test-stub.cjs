@@ -90,9 +90,8 @@ if (process.env.FANOTES_TEST_DIALOGS) {
   }
   // Before the main process loads it: it takes the function out of the module once.
   const pool = require('../electron/famdOpenPool.cjs')
-  const composeFile = pool.composeFile
-  pool.composeFile = async (...args) => {
-    const composed = await composeFile(...args)
+  const holdCompose = (compose) => async (...args) => {
+    const composed = await compose(...args)
     const [composeWish, composeHeld] = ['hold', 'held'].map((word) => `${process.env.FANOTES_TEST_DIALOGS}.${word}-compose`)
     if (fs.existsSync(composeWish)) {
       fs.renameSync(composeWish, composeHeld)
@@ -100,6 +99,8 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     }
     return composed
   }
+  pool.composeFile = holdCompose(pool.composeFile)
+  if (pool.composeInk) pool.composeInk = holdCompose(pool.composeInk)
 }
 
 const answers = () => {

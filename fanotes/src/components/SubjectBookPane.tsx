@@ -62,6 +62,7 @@ export function SubjectBookPane({
       imageRelativePath: asset.imageRelativePath,
       dataRelativePath: asset.dataRelativePath,
       drawingJson: payload.drawingJson,
+      ...(asset.inkVersion ? { inkVersion: asset.inkVersion } : {}),
     })
     return { ...asset, markdown: '' }
   }, [book.bookPath])
@@ -113,6 +114,7 @@ export function SubjectBookPane({
               settings={settings}
               drawingId={drawing?.id}
               initialDrawingJson={drawing?.drawingJson}
+              inkVersion={drawing ? drawing.inkVersion : null}
               title={`Buchnotiz · ${title}`}
               inline
               inputActive={inking}

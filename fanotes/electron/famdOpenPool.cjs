@@ -67,9 +67,14 @@ function openFile(filePath, maxChars) {
   return ask({ op: 'open', filePath, maxChars })
 }
 
-/** `inkJson` replaces the ink; without it the stored ink is kept. */
-function composeFile(filePath, markdown, paperStyle, maxChars, inkJson) {
-  return ask({ op: 'compose', filePath, markdown, paperStyle, maxChars, ...(typeof inkJson === 'string' ? { inkJson } : {}) })
+/** A new text or new statistics beside the stored ink. `expect` as for `composeMarkdown`. */
+function composeFile(filePath, markdown, paperStyle, maxChars, expect = null) {
+  return ask({ op: 'compose', filePath, markdown, paperStyle, maxChars, ...(expect ? { expect } : {}) })
+}
+
+/** New ink; `markdown` and `known` as for `composeInkSave` (ink-arrival.cjs), whose result comes back. */
+function composeInk(filePath, markdown, paperStyle, maxChars, inkJson, known) {
+  return ask({ op: 'composeInk', filePath, markdown, paperStyle, maxChars, inkJson, ...(known === undefined ? {} : { known }) })
 }
 
 /** `expect`: the versions a guarded save may replace (note-save-guard.cjs); the worker refuses others with NOTE_STALE. */
@@ -89,6 +94,7 @@ function inspectDrawing(drawingJson) {
 module.exports = {
   close,
   composeFile,
+  composeInk,
   inspectDrawing,
   openFile,
   rewriteText,

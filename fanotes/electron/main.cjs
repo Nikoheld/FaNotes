@@ -156,7 +156,9 @@ const {
 const { createLocalPageStats } = require('./page-stats-local.cjs')
 const { createExcerpt } = require('./search-ink.cjs')
 const { toLf, stripBom } = require('./line-endings.cjs')
-const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError } = require('./note-save-guard.cjs')
+const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError, unchangedFile } = require('./note-save-guard.cjs')
+const { composeInkSave } = require('./ink-arrival.cjs')
+const { createInkVersions } = require('./ink-versions.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { listLmStudioModels, transformWithLmStudio } = require('./lm-studio.cjs')
@@ -183,6 +185,7 @@ const dataFileWrite = lazyModule(() => require('./data-file-write.cjs'))
 const { composeMarkdownSave, incomingPayload } = require('./markdown-save.cjs')
 const {
   composeFile: composeFamdOffThread,
+  composeInk: composeInkOffThread,
   composeMarkdown: composeMarkdownOffThread,
   inspectDrawing: inspectDrawingOffThread,
   openFile: openFamdOffThread,
@@ -1684,11 +1687,16 @@ async function atomicWriteFile(targetPath, data, options = {}) {
       }
     }
     await handle.sync()
+    // A rename keeps size, time and inode: this names the file now in place, never one another program puts there next.
+    const written = await handle.stat()
     await handle.close()
     handle = null
-    // A save that expects the file as it was read: nothing may have replaced it since (a working copy reloaded with
-    // another device's version waits for this write's lock, but may have run just before it).
-    if (options.unchangedSince && !sameFileIdentity(await fsp.lstat(targetPath).catch(() => null), options.unchangedSince)) throw staleNoteError(targetPath)
+    // A save that expects the file as it was read (null: none): nothing may have replaced it since (a working copy reloaded
+    // with another device's version waits for this write's lock, but may have run just before it).
+    if (options.unchangedSince !== undefined) {
+      const now = await fsp.lstat(targetPath).catch(() => null)
+      if (options.unchangedSince ? !await unchangedFile(now, options.unchangedSince, () => fsp.readFile(targetPath)) : now) throw staleNoteError(targetPath)
+    }
     if (options.exclusive) await publishNewFile(temporaryPath, targetPath)
     else await renameWithRetry(temporaryPath, targetPath)
 
@@ -1703,6 +1711,7 @@ async function atomicWriteFile(targetPath, data, options = {}) {
         // Some filesystems do not support syncing directory handles.
       }
     }
+    return written
   } catch (error) {
     if (handle) await handle.close().catch(() => {})
     await fsp.rm(temporaryPath, { force: true }).catch(() => {})
@@ -3790,7 +3799,7 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
   if (!target) await writableNoteInkFile(markdownRelativePath)
-  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions })
+  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase })
   if (options.heldQueueTarget === target) return write()
   return queueFileWrite(target, write)
 }
@@ -3812,7 +3821,54 @@ async function mutateFamdCompanion(notePath, mutate) {
 const holdingNote = (relativePath, save) => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, save)
 
 /** The `.famd` as it is before it is read for a rewrite (`rewriteAsRead`), or null when there is none yet. */
-const famdFileState = (target) => fsp.lstat(target).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+const famdFileState = async (target, withBytes = false) => {
+  try {
+    const info = await fsp.lstat(target)
+    return withBytes ? { ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, bytes: await readRegularFileNoFollow(target, MAX_FAMD_BYTES) } : info
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+/** The pages the window's boards were given: an ink save says which one its strokes come from (`inkBase`). */
+const inkVersions = createInkVersions()
+
+/**
+ * Reads the ink of a note for the window (`load`) and names the version it got. Only a file that did not change meanwhile gets a
+ * name; without one a save only sees what arrives while it runs.
+ */
+async function withInkVersion(notePath, load) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const { target } = await noteInkFile(notePath)
+    const before = target ? await famdFileState(target) : null
+    const document = await load()
+    if (!document || !before) return document
+    if (!sameFileIdentity(before, await famdFileState(target))) continue
+    const known = inkVersions.find(target, before)
+    if (known) return { ...document, inkVersion: known }
+    const source = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).toString('utf8')
+    if (sameFileIdentity(before, await famdFileState(target))) return { ...document, inkVersion: inkVersions.add(target, before, source) }
+  }
+  return load()
+}
+
+/** Keeps the version in the file as a note of its own, before an ink save that cannot be put together with it replaces it. */
+async function keepArrivedVersion(target, source) {
+  if (fanoteVaultInstance?.isWorkPath(target)) return fanoteVaultInstance.keepVersion(target, source)
+  const { conflictCopyPath } = require('./fanote-sessions.cjs')
+  const first = conflictCopyPath(target, require('node:os').hostname())
+  for (let count = 1; count < 100; count += 1) {
+    const copy = count === 1 ? first : `${first.slice(0, -').famd'.length)} ${count}).famd`
+    try {
+      await atomicWriteFile(copy, source, { encoding: 'utf8', mode: 0o600, exclusive: true })
+      return copy
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+    }
+  }
+  throw new Error('No free name for the other version of the handwriting.')
+}
 
 async function mutateFamdCompanionNow(notePath, mutate) {
   const markdownPath = noteMarkdownSourcePath(notePath)
@@ -3821,7 +3877,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
   return queueFileWrite(target, async () => {
     invalidateFamdCompanion(famdRelative)
     await snapshotNoteHistory(markdownPath)
-    return rewriteAsRead(() => famdFileState(target), async (since) => {
+    return rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
       const markdown = (await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''
       const existingSource = await readNoteInkFile(notePath)
       // Written back with the same encoding, so v2 ink can stay packed.
@@ -3843,14 +3899,20 @@ async function mutateFamdCompanionNow(notePath, mutate) {
       const sameInk = JSON.stringify(nextPayload.ink ?? null) === JSON.stringify(existing.payload?.ink ?? null)
       const sameText = nextBody === stripFamdPayload(existing.markdown || '')
       if (sameInk && sameText && existing.payload?.updatedAt) nextPayload.updatedAt = existing.payload.updatedAt
-      await atomicWrite(target, serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource)), { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(since ? { unchangedSince: since } : {}) })
+      const written = await atomicWrite(target, serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource)), { encoding: 'utf8', mode: 0o600, keepAttributes: true, unchangedSince: since })
+      if (sameInk) inkVersions.sameInk(target, since, written)
       await foreignInk.wrote(notePath)
       return next.result
     })
   })
 }
 
-async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null } = {}) {
+/**
+ * `markdown` null: the text in the `.famd` stays (it is the note's own text there). A function reads the text of the note again
+ * at every attempt. Returns, for an ink save, `inkVersion` (the version the window's page is now) and whether `arrivedInk` of
+ * another device was put into the file beside it.
+ */
+async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined } = {}) {
   invalidateFamdCompanion(famdRelativePath)
   const paper = unedited ? null : currentSettings.paperStyle
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
@@ -3872,37 +3934,60 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     }
   }
   await snapshotNoteHistory(historyPath)
-  const body = await rewriteAsRead(() => famdFileState(target), async (since, attempt) => {
-    // Replaced since the note's text was checked (`versions`, when the text is in this very file): checked again.
-    if (attempt > 1 && versions) assertHeldVersion(await readNoteInkFile(markdownRelativePath), versions, target)
+  const { body, saved } = ink === undefined ? await rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
+    // `versions`: the note's text is in this very file and was checked in it. It is checked again in the text read here.
     let text = null
     // Rewriting a heavy companion (a statistics tick, a text save) used to unpack
     // every sample on the main thread and freeze the window. The worker reads
-    // the file and returns the next text. An ink save still carries the new
-    // strokes, so it stays here where that object already is.
-    if (ink === undefined) {
-      try {
-        const info = await statRegularFileNoFollow(target, MAX_FAMD_BYTES)
-        // A large companion, or a large note text going into a small one (QA D-36).
-        if (info.size >= FAMD_ASYNC_CHARS || (typeof markdown === 'string' && markdown.length >= FAMD_ASYNC_CHARS)) {
-          text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', paper, MAX_FAMD_BYTES)
-        }
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error
+    // the file and returns the next text.
+    try {
+      const info = await statRegularFileNoFollow(target, MAX_FAMD_BYTES)
+      // A large companion, or a large note text going into a small one (QA D-36).
+      if (info.size >= FAMD_ASYNC_CHARS || (typeof markdown === 'string' && markdown.length >= FAMD_ASYNC_CHARS)) {
+        text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', paper, MAX_FAMD_BYTES, versions)
       }
-    }
-    if (text == null && inkJson !== undefined) {
-      // A large drawing: the worker parses the new ink, packs it, and returns
-      // the file. Packing 320k samples here took about 0.3 s after each pause.
-      text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', paper, MAX_FAMD_BYTES, inkJson)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
     }
     if (text == null) {
-      text = composeFamdCompanion(await readNoteInkFile(markdownRelativePath), markdown, ink, paper)
+      text = composeFamdCompanion(assertHeldVersion(await readNoteInkFile(markdownRelativePath), versions, target), markdown, undefined, paper)
     }
-    const save = () => atomicWrite(target, text, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly, ...(since ? { unchangedSince: since } : {}) })
+    const save = async () => inkVersions.sameInk(target, since, await atomicWrite(target, text, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly, unchangedSince: since }))
     await (statisticsOnly ? savingStatistics(famdRelativePath, target, save) : save())
-    return stripFamdPayload(text)
-  })
+    return { body: stripFamdPayload(text) }
+  }) : await saveInk()
+
+  /**
+   * New ink. What the file holds is compared with the page the window started from; strokes that came from elsewhere stay
+   * (ink-arrival.cjs). Without a version from the window, the file as the first attempt read it stands for that page.
+   */
+  async function saveInk() {
+    let known = inkVersions.get(inkBase, target)
+    let kept = null
+    return rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
+      const compare = known && !(known.identity && sameFileIdentity(known.identity, since))
+      if (!known) known = { source: (await readNoteInkFile(markdownRelativePath)) ?? '', identity: null }
+      const text = typeof markdown === 'function' ? await markdown() : markdown
+      const base = compare ? known.source : undefined
+      // A large drawing: the worker parses the new ink, packs it, and returns
+      // the file. Packing 320k samples here took about 0.3 s after each pause.
+      // A page that has to be compared goes there too when what is stored is large.
+      const large = inkJson !== undefined || (compare && Math.max(since?.size ?? 0, base.length) >= FAMD_ASYNC_CHARS)
+      const next = large
+        ? await composeInkOffThread(target, text, paper, MAX_FAMD_BYTES, inkJson ?? JSON.stringify(ink), base)
+        : composeInkSave({ existing: await readNoteInkFile(markdownRelativePath), markdown: text, ink, paperStyle: paper, known: base })
+      if (next.theirs !== undefined && next.theirs !== kept) {
+        const copy = await keepArrivedVersion(target, next.theirs)
+        kept = next.theirs
+        console.warn('FaNotes: handwriting that arrived meanwhile could not be put together with the open page; kept beside it:', JSON.stringify({ copy, reason: next.reason }))
+      }
+      const written = await atomicWrite(target, next.text, { encoding: 'utf8', mode: 0o600, keepAttributes: true, unchangedSince: since })
+      // With strokes the window has not seen, the file is not the window's page: the next save compares again.
+      const arrivedInk = next.seen !== undefined
+      if (arrivedInk) console.warn('FaNotes: handwriting of another device was put together with the page being saved:', JSON.stringify({ added: next.added, removed: next.removed }))
+      return { body: stripFamdPayload(next.text), saved: { inkVersion: inkVersions.saved(inkBase, target, arrivedInk ? null : written, next.seen ?? next.text), ...(arrivedInk ? { arrivedInk } : {}) } }
+    })
+  }
   await foreignInk.wrote(markdownRelativePath)
   if (extension === '.famd') {
     const prose = body.endsWith('\n') ? body : `${body}\n`
@@ -3910,6 +3995,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
       await atomicWrite(proseTarget, prose, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly })
     }
   }
+  return saved
 }
 
 async function readRegularFileNoFollow(target, maxBytes, tooLargeMessage = 'Die Datei ist zu groß.') {
@@ -6284,7 +6370,8 @@ function registerIpcHandlers() {
             unchanged = statisticsOnly && sameText
             // Whatever the window calls it: a save that changes the text is an edit, also one that took in what was typed since.
             if (!unchanged) {
-              await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(since ? { unchangedSince: since } : {}) })
+              const info = await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(since || isFamdFile ? { unchangedSince: since } : {}) })
+              if (isFamdFile) inkVersions.sameInk(target, since, info)
               rememberNoteWrite(normalizedRelativePath)
               lastTextSaveAt = Date.now()
             }
@@ -6292,7 +6379,7 @@ function registerIpcHandlers() {
           // A guarded save (`expect`) goes back to the window when the file was replaced since; any other one that rewrites the
           // text of a `.famd` starts again, so it never puts back the handwriting it read before.
           if (expect || !isFamdFile) await rewrite(expect ? existing : null)
-          else await rewriteAsRead(() => famdFileState(target), rewrite)
+          else await rewriteAsRead((withBytes) => famdFileState(target, withBytes), rewrite)
           // A failed companion write has to fail the save. The markdown is
           // already on disk; the renderer stays dirty and writes it again.
           // A page-stats save carries ink:null and must leave the companion
@@ -7177,6 +7264,7 @@ function registerIpcHandlers() {
     }
     if (png) await queueFileWrite(imagePath, async () => atomicWrite(imagePath, png, { mode: 0o600 }))
     await queueFileWrite(dataPath, async () => atomicWrite(dataPath, payload.drawingJson, { encoding: 'utf8', mode: 0o600 }))
+    let inkSaved = {}
     if (typeof payload.noteRelativePath === 'string' && payload.noteRelativePath.trim()) {
       // The note opens its ink from the .famd first, so a failed embed is a
       // failed save: the renderer keeps the page dirty and writes it again.
@@ -7186,17 +7274,17 @@ function registerIpcHandlers() {
         const famdRelativePath = companionNotePath(notePath, '.famd')
         await holdingNote(famdRelativePath, async () => {
           const { target: famdTarget } = await writableNoteInkFile(notePath)
-          // Read the note text inside the companion queue. A snapshot taken
-          // before this slot runs is already stale once a text save lands first,
-          // and writing it back would drop that text from the only PDF copy.
-          await queueFileWrite(famdTarget, async () => {
-            const markdownPath = noteMarkdownSourcePath(notePath)
-            const noteMarkdown = (await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''
-            await writeFamdCompanion(notePath, stripFamdPayload(noteMarkdown), drawingDocument, {
-              heldQueueTarget: famdTarget,
-              ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
-            })
-          })
+          // Read the note text inside the companion queue, at every attempt. A snapshot
+          // taken before is already stale once a text save or the sync lands first,
+          // and writing it back would drop that text. Of a PDF or a `.famd` it is the
+          // text in the very file that is rewritten: that one simply stays.
+          const markdownPath = noteMarkdownSourcePath(notePath)
+          const ownText = markdownPath === famdRelativePath
+          inkSaved = await queueFileWrite(famdTarget, () => writeFamdCompanion(notePath, ownText ? null : async () => stripFamdPayload((await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''), drawingDocument, {
+            heldQueueTarget: famdTarget,
+            ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
+            ...(typeof payload.inkBase === 'string' ? { inkBase: payload.inkBase } : {}),
+          }))
         })
       } catch (error) {
         throw new Error(`Handschrift konnte nicht in die Notiz geschrieben werden: ${error?.message ?? error}`)
@@ -7205,7 +7293,7 @@ function registerIpcHandlers() {
     if (['linux', 'win32'].includes(process.platform) && typeof payload.noteRelativePath === 'string') {
       void require('./handwriting-learning.cjs').request(root, app.getPath('userData'), 'changed', payload.noteRelativePath).catch(() => {})
     }
-    return savedResult()
+    return { ...savedResult(), ...inkSaved }
   })
 
   handle(IPC.listDrawings, async () => {
@@ -7336,16 +7424,18 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const famdRelative = companionNotePath(notePath, '.famd')
-    const loaded = await loadFamdCompanion(notePath)
-    if (!loaded?.ink) return null
-    // The embedded ink is the note's own page. Report it under the library id
-    // the note's ink marker points at, so the renderer's next save updates
-    // that record instead of a `famd-ink` record shared by every note.
-    const parsed = { markdown: loaded.markdown, payload: loaded }
-    const markerId = noteInkMarkerId(parsed.markdown)
-    const fromRecord = await recordInkForEmptyCompanion(loaded, markerId)
-    if (fromRecord) return fromRecord
-    return readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
+    return withInkVersion(notePath, async () => {
+      const loaded = await loadFamdCompanion(notePath)
+      if (!loaded?.ink) return null
+      // The embedded ink is the note's own page. Report it under the library id
+      // the note's ink marker points at, so the renderer's next save updates
+      // that record instead of a `famd-ink` record shared by every note.
+      const parsed = { markdown: loaded.markdown, payload: loaded }
+      const markerId = noteInkMarkerId(parsed.markdown)
+      const fromRecord = await recordInkForEmptyCompanion(loaded, markerId)
+      if (fromRecord) return fromRecord
+      return readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
+    })
   })
 
   // Account statistics: one file per device in `.fanotes/stats/` (see src/lib/accountStats.ts). Synced like any vault file.
@@ -7508,22 +7598,22 @@ function registerIpcHandlers() {
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
-    const loaded = await loadFamdCompanion(notePath)
+    let loaded = null
+    const ink = await withInkVersion(notePath, async () => {
+      loaded = await loadFamdCompanion(notePath)
+      if (!loaded?.ink) return null
+      try {
+        return await recordInkForEmptyCompanion(loaded, noteInkMarkerId(loaded.markdown))
+          ?? readCompanionInkDocument(loaded, companionNotePath(notePath, '.famd'))
+      } catch {
+        return null
+      }
+    })
     if (!loaded) {
       const localStats = currentVaultPath ? localPageStats().get(currentVaultPath, notePath) : null
       return localStats
         ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: [], textFields: [], annotations: [] }
         : null
-    }
-    const famdRelative = companionNotePath(notePath, '.famd')
-    let ink = null
-    if (loaded.ink) {
-      try {
-        ink = await recordInkForEmptyCompanion(loaded, noteInkMarkerId(loaded.markdown))
-          ?? readCompanionInkDocument(loaded, famdRelative)
-      } catch {
-        ink = null
-      }
     }
     return {
       ink,

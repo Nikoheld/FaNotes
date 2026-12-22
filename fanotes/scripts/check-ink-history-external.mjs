@@ -309,6 +309,32 @@ try {
   const afterStatistics = await savedIds()
   check('the stroke that came meanwhile is still in the file and on the board', afterStatistics.includes(T3.id) && sameSet(await boardIds(), afterStatistics), `${afterStatistics.length} strokes`)
   check('and there is no new conflict copy', conflictCopies().length === copiesBefore, `${conflictCopies().length} against ${copiesBefore}`)
+
+  // ── 9. a stroke arrives while the drawing itself is being saved: the save read the file before it. With and without the app being told ──
+  if (await page.locator('.lw-drawing-board.is-input-active').count() === 0) { await page.locator('button[aria-label="Stift"]').first().click(); await sleep(800) }
+  for (const report of [false, true]) {
+    const label = `ink save (${report ? 'the app is told' : 'the app is not told'})`
+    const T4 = makeStroke('tablet')
+    const before = await boardIds()
+    await sleep(3000)
+    fs.writeFileSync(hold, '1')
+    await draw()
+    await until(() => fs.existsSync(heldCompose), 'the ink save is held', 30_000, 20)
+    const takenThen = taken()
+    await writeNote([...(await diskRaw()), T4], report)
+    const reloaded = await until(() => taken() > takenThen, 'the open copy took the file', 15_000, 100).then(() => true, () => false)
+    if (report) await sleep(3000)
+    console.log(`${label}: open copy reloaded ${reloaded}, on the board before the save goes on ${(await boardIds()).includes(T4.id)}`)
+    fs.rmSync(heldCompose)
+    await sleep(20_000)
+    const now = await boardIds()
+    const drawn = now.find((id) => !before.includes(id) && id !== T4.id)
+    const inFile = await savedIds()
+    const kept = await Promise.all(conflictCopies().map((file) => savedIds(file)))
+    check(`${label}: the tablet stroke is in the file`, inFile.includes(T4.id), `on the board ${now.includes(T4.id)}, conflict copies ${kept.map((ids) => ids.includes(T4.id))}`)
+    check(`${label}: my stroke is in the file or a conflict copy`, Boolean(drawn) && (inFile.includes(drawn) || kept.some((ids) => ids.includes(drawn))))
+    check(`${label}: the board shows the file, every stroke once`, sameSet(now, inFile) && now.length === before.length + 2, `${now.length} strokes, ${inFile.length} in the file, ${before.length} before`)
+  }
   console.log(`trace: ${JSON.stringify((await trace()).slice(-12))}`)
 } finally {
   await stop(app, browser)

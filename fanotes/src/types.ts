@@ -546,6 +546,10 @@ export type DrawingAsset = {
   dataRelativePath: string
   title?: string
   updatedAt?: string
+  /** The version of the note's page the saved strokes are now (see `inkBase` of `saveDrawing`). */
+  inkVersion?: string
+  /** The file held strokes of another device that this page did not have: they are in the file beside the saved ones. */
+  arrivedInk?: boolean
 }
 
 export type DrawingLibraryItem = {
@@ -568,6 +572,8 @@ export type PackedInk = {
 export type DrawingLibraryDocument = DrawingLibraryItem & {
   drawingJson: string
   packedInk?: PackedInk | null
+  /** Names this version of the page; the board gives it back with its saves (`inkBase`). */
+  inkVersion?: string
 }
 
 export type WorksheetTextBox = {
@@ -1053,7 +1059,8 @@ export type FaNotesApi = {
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
   search: (query: string, options?: { supersede?: string }) => Promise<SearchHit[]>
-  saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; noteRelativePath?: string }) => Promise<DrawingAsset>
+  /** `inkBase`: the version of the page the strokes come from ('' for none), so strokes that reached the file since are kept. */
+  saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; inkBase?: string; noteRelativePath?: string }) => Promise<DrawingAsset>
   listDrawings: () => Promise<DrawingLibraryItem[]>
   readDrawing: (id: string) => Promise<DrawingLibraryDocument>
   readFamdInk: (relativePath: string) => Promise<DrawingLibraryDocument | null>

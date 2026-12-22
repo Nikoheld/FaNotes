@@ -287,8 +287,8 @@ await test('main checks a guarded save on the very text it rewrites (in the famd
   // A file identity remembered after the write (outside the session lock) let a reload pass as "ours" (review 2026-12-15).
   const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
   assert.ok(!/textWriteIdentity/u.test(main), 'no remembered identity lets a save skip the check')
-  assert.equal(main.match(/assertHeldVersion\(/gu)?.length, 3, 'both in-thread rewrites (.famd, .md) and a companion write that starts again check the text they read')
-  assert.equal(main.match(/rewriteAsRead\(\(\) => famdFileState\(target\), /gu)?.length, 3, 'every rewrite that keeps the stored handwriting only replaces the file it read')
+  assert.equal(main.match(/assertHeldVersion\(/gu)?.length, 3, 'both in-thread rewrites (.famd, .md) and every companion write check the text they read')
+  assert.equal(main.match(/rewriteAsRead\(\(withBytes\) => famdFileState\(target, withBytes\), /gu)?.length, 4, 'every rewrite of a companion only replaces the file it read')
   assert.match(main, /rewriteFamdTextOffThread\(target, markdownBody, MAX_FAMD_BYTES, guardOf\)/u)
   assert.match(main, /composeMarkdownOffThread\(existingMd, content, guardOf, target\)/u)
 })

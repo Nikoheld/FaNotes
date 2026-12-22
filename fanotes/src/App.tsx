@@ -388,6 +388,7 @@ import {
 import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
+import { externalInkRetryDelay } from './lib/inkExternalReload'
 import { syncPrefixesFromSetting, toggleSyncPrefix, RECOGNITION_MODEL_SYNC_PATH } from './lib/sync/folderSync'
 import { parseRecognitionBundle, serializeRecognitionBundle, emptyRecognitionBundle } from './lib/sync/recognitionModelBundle'
 import { polishRecognizedText } from './lib/recognitionPolish'
@@ -1448,6 +1449,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const drawingSessionRef = useRef(drawingSession)
   /** Counts the ink pages that arrived from a change of the file under the open note: the board takes them in place. */
   const [externalInkSeq, setExternalInkSeq] = useState(0)
+  const arrivedInkTurnRef = useRef(0)
   const drawingSessionKeyRef = useRef(0)
   const drawingLoadRequestRef = useRef(0)
   const worksheetLoadRequestRef = useRef(0)
@@ -7967,6 +7969,26 @@ export default function App({ startupBootstrap }: AppProps) {
     return true
   }, [toast, updateContent])
 
+  /**
+   * A save found strokes of another device in the file and kept them beside ours: the open board takes them in too, once it has
+   * nothing unsaved and knows its own save (`savedJson`). Whatever it saves until then keeps them as well.
+   */
+  const takeArrivedInk = useCallback(async (path: string, savedJson: string) => {
+    const turn = ++arrivedInkTurnRef.current
+    const waiting = () => turn === arrivedInkTurnRef.current && activePathRef.current === path
+    for (let attempt = 0; waiting(); attempt += 1) {
+      await new Promise((resolve) => { window.setTimeout(resolve, externalInkRetryDelay(attempt)) })
+      if (!waiting()) return
+      if (drawingDirtyRef.current || drawingSessionRef.current.path !== path || drawingSessionRef.current.document?.drawingJson !== savedJson) continue
+      const requestId = ++drawingLoadRequestRef.current
+      const document = await readNoteInk(path, latestNoteContent(path) ?? '').catch(() => null)
+      if (!waiting() || requestId !== drawingLoadRequestRef.current) return
+      if (!document || drawingDirtyRef.current) continue
+      showArrivedInk(path, document, requestId)
+      return
+    }
+  }, [latestNoteContent, showArrivedInk])
+
   const saveDrawingAssetUntracked = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null) => {
     const session = vaultSessionGenerationRef.current
     const notePath = notePathOverride ?? activePath
@@ -8013,6 +8035,7 @@ export default function App({ startupBootstrap }: AppProps) {
       imageRelativePath: asset.imageRelativePath,
       dataRelativePath: asset.dataRelativePath,
       drawingJson: payload.drawingJson,
+      ...(asset.inkVersion ? { inkVersion: asset.inkVersion } : {}),
     }
     const imagePath = activePath ? relativeVaultPath(activePath, asset.imageRelativePath) : asset.imageRelativePath
     const safeTitle = payload.title.replace(/[\[\]]/g, '') || 'Handschrift'
@@ -8034,8 +8057,9 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (activePathRef.current !== notePath) return result
     setDrawingSession((current) => current.path === notePath ? { ...current, document } : current)
+    if (asset.arrivedInk && notePath) void takeArrivedInk(notePath, payload.drawingJson)
     return result
-  }, [activePath, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
+  }, [activePath, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef, takeArrivedInk])
   const saveDrawingAsset = useCallback((payload: DrawingSavePayload, notePathOverride?: string | null) => trackActivity('save', saveDrawingAssetUntracked(payload, notePathOverride)), [saveDrawingAssetUntracked])
 
   // "Leere Seiten daneben" on PDF notes (desktop): while on, the ink board covers the side pages too.
@@ -9274,6 +9298,7 @@ export default function App({ startupBootstrap }: AppProps) {
         id: current?.id,
         title: current?.title || 'Handschrift',
         drawingJson,
+        inkBase: current ? current.inkVersion : '',
         noteRelativePath: path,
       })
       return true
@@ -10682,6 +10707,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         drawingId={inkBoard.document?.id}
                         initialDrawingJson={inkBoard.document?.drawingJson}
                         packedInk={inkBoard.document?.packedInk}
+                        inkVersion={pdfSide.board ? undefined : inkBoard.document ? inkBoard.document.inkVersion : null}
                         externalInkSeq={externalInkSeq}
                         onExternalInkRefused={reloadOpenBoardInk}
                         inkPending={!pdfSide.board && noteDrawingPending}

@@ -256,12 +256,16 @@ const syncDirectory = async (directory) => {
   }
 }
 
-/** Whether `target` no longer holds the archive that was read (`readFanoteFile`). A file that is gone is no change. */
+/**
+ * Whether `target` no longer holds the archive that was read (`readFanoteFile`). A file that is gone or cannot be read counts
+ * as changed: the save starts again and finds out what is there, so an archive that is written back is written as such.
+ */
 const archiveReplacedSince = async (target, read) => {
   const info = await fsp.lstat(target).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
-  if (!info || fileIdentity(info) === fileIdentity(read.info)) return false
+  if (!info) return true
+  if (fileIdentity(info) === fileIdentity(read.info)) return false
   // Another time or inode with the same bytes (copied back, a network drive that rounds times) is the same archive.
-  return readFanoteFile(target).then((now) => now.sha256 !== read.sha256, (error) => error?.code !== 'ENOENT')
+  return readFanoteFile(target).then((now) => now.sha256 !== read.sha256, () => true)
 }
 
 /**
@@ -269,7 +273,7 @@ const archiveReplacedSince = async (target, read) => {
  * `expectedEntries` (name -> bytes) is compared with what was read back from disk. `beforeReplace()` runs
  * before the rename while the previous archive is still in place (history snapshot).
  * `replaces` (what `readFanoteFile` returned) is the version the new one was made from. It is looked at right before every
- * attempt to rename: when another program put a different one there, that one stays and `fanote-archive-changed` is thrown.
+ * attempt to rename: when another program put a different one there or removed it, that stays and `fanote-archive-changed` is thrown.
  */
 const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedEntries = null, mode = 0o600, beforeReplace = null, replaces = null } = {}) => {
   const directory = path.dirname(targetPath)
