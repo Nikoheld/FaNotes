@@ -1473,12 +1473,12 @@ try {
     try { return await work() } finally { port.exchange = exchange }
   }
   /** A shared folder of notes: `kind` 'archives' or 'files'. */
-  const folderOf = async (kind, names, { text = (name) => `${SHARED}Notiz ${name}\n`, folder = 'Bio' } = {}) => {
+  const folderOf = async (kind, names, { text = (name) => `${SHARED}Notiz ${name}\n`, folder = 'Bio', year = 2026 } = {}) => {
     const vault = new Vault()
     const app = new App(vault)
     const file = (name) => `${folder}/${name}.${kind === 'archives' ? 'fanote' : 'md'}`
     let day = 1
-    const add = (name, content = text(name)) => { day += 1; return kind === 'archives' ? vault.create(file(name), content, new Date(Date.UTC(2026, 2, day, 8)).toISOString()) : vault.put(file(name), content) }
+    const add = (name, content = text(name)) => { day += 1; return kind === 'archives' ? vault.create(file(name), content, new Date(Date.UTC(year, 2, day, 8)).toISOString()) : vault.put(file(name), content) }
     for (const name of names) await add(name)
     const id = await app.shareLive(folder)
     await app.look()
@@ -1889,10 +1889,11 @@ try {
     ok('one of its notes in another folder of the name: nothing private is sent, also not later', await stands(moved), moved.state())
     Date.now = realNow
     // One date says too little: the only note of another folder has the `created` of a remembered one, at another place.
-    for (const count of [3, 5]) {
-      const dated = await folderOf('archives', ['A', 'B', 'C', 'D', 'E'].slice(0, count))
+    // Dates of their own: the app must not know another note with them (it would not count then anyway).
+    for (const [count, year] of [[3, 2024], [5, 2025]]) {
+      const dated = await folderOf('archives', ['A', 'B', 'C', 'D', 'E'].slice(0, count), { year })
       await fsp.rename(dated.vault.abs('Bio'), path.join(scratch, `away-${Math.random().toString(36).slice(2)}`))
-      await dated.vault.create('Bio/Privat.fanote', SECRET, new Date(Date.UTC(2026, 2, 2, 8)).toISOString())
+      await dated.vault.create('Bio/Privat.fanote', SECRET, new Date(Date.UTC(year, 2, 2, 8)).toISOString())
       await settle(dated, [3, 100, 1440])
       ok(`folder of ${count} replaced by one private note with a remembered date: nothing private is sent`, await stands(dated), dated.state())
       Date.now = realNow
