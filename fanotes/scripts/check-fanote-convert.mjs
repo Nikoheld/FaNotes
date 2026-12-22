@@ -6,7 +6,7 @@
 // Child mode (internal): node scripts/check-fanote-convert.mjs --child <vault> <faultJson>
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -732,6 +732,61 @@ const unreadable = async (isBad, body, code = 'EIO') => {
   }
   try { return await body() } finally { Object.assign(fsp, originals) }
 }
+
+await test('handwriting on a PDF that is not here waits beside its text: the conversion ends without it, keeps its picture, and the PDF takes it in', async () => {
+  const id = '0f9a1c2e-1111-4222-8333-944455556699'
+  const marker = `<!-- fanotes-worksheet:${id} -->\n`
+  const onPdf = famdFor('', { ink: ink(8), pdfFrame: 2, worksheets: [id] })
+  const picture = `.fanotes/worksheets/${id}.png`
+  const make = async (name, files) => { const root = path.join(scratch, `waits-${name}`); for (const [file, data] of Object.entries(files)) await write(root, file, data); return root }
+  const notes = async (root) => Object.keys(await snapshot(root)).filter((file) => !file.startsWith('.')).sort()
+  const entriesOf = async (root, file) => (await store.readFanoteFile(path.join(root, file))).archive.names.filter((name) => name !== 'preview.pdf').sort()
+  const root = await make('alone', { 'S/A.md': `# A\n${marker}`, 'S/A.famd': onPdf, [picture]: noise(300, 1), 'B.md': '# B\n' })
+  const result = await converterFor().convertVault(root)
+  assert.deepEqual([result.finished, result.failed, result.pending], [true, 0, 0], 'a PDF that never comes holds up nothing')
+  assert.deepEqual(await notes(root), ['B.fanote', 'S/A.famd', 'S/A.fanote'])
+  assert.ok(!(await entriesOf(root, 'S/A.fanote')).includes('note.famd'))
+  assert.ok((await snapshot(root))[picture], 'the picture it shows stays with it')
+  assert.equal((await converterFor().convertStragglers(root)).converted, 0, 'and it does not become a page of its own later')
+  await write(root, 'S/A.pdf', fakePdf(900, 5))
+  await converterFor().convertStragglers(root)
+  const pdf = (await notes(root)).find((file) => file !== 'B.fanote' && file !== 'S/A.fanote')
+  assert.deepEqual(await entriesOf(root, pdf), ['document.pdf', 'note.famd', `pictures/${id}.png`])
+  assert.deepEqual(await notes(root), ['B.fanote', 'S/A.fanote', pdf].sort())
+  // Drawn on the text itself, or the PDF is here: as before.
+  const mirrored = await make('mirrored', { 'A.md': '# A\n', 'A.famd': famdFor('# A\n', { ink: ink(8), pdfFrame: 2 }) })
+  await converterFor().convertVault(mirrored)
+  assert.deepEqual([await notes(mirrored), await entriesOf(mirrored, 'A.fanote')], [['A.fanote'], ['note.famd', 'note.md']])
+})
+
+await test('a note is planned again while its backup cannot be reached: its archive, the only one with all of it, stays in the vault', async () => {
+  const make = async (name) => { const root = path.join(scratch, `backup-away-${name}`); await write(root, 'S/A.pdf', fakePdf(900, 5)); await write(root, 'S/A.famd', famdFor('', { ink: ink(8) })); await write(root, '.fanotes/pdf-side/S/A.pdf.famd', famdFor('', { ink: ink(9) })); return root }
+  const functions = ['lstat', 'stat', 'readFile', 'readdir', 'open', 'rename', 'unlink', 'link', 'mkdir', 'rm']
+  const awayAt = async (root, at, act) => {
+    const internal = path.join(root, '.fanotes')
+    const originals = Object.fromEntries(functions.map((fn) => [fn, fsp[fn]]))
+    let calls = 0
+    let away = false
+    const back = () => { if (!away) return; away = false; rmSync(internal, { recursive: true, force: true }); renameSync(`${internal}.weg`, internal) }
+    for (const fn of functions) fsp[fn] = (...args) => {
+      calls += 1
+      if (calls === at && existsSync(internal)) { renameSync(internal, `${internal}.weg`); away = true } else if (calls === at + 12) back()
+      return originals[fn].apply(fsp, args)
+    }
+    try { await act().catch(() => {}) } finally { Object.assign(fsp, originals); back() }
+    return calls
+  }
+  const total = await awayAt(await make('count'), Infinity, async () => converterFor().convertVault(path.join(scratch, 'backup-away-count')))
+  assert.ok(total > 50)
+  for (let at = 1; at <= total; at += 1) {
+    const root = await make(at)
+    await awayAt(root, at, () => converterFor().convertVault(root))
+    await converterFor().convertVault(root, { explicit: true })
+    const held = new Set()
+    for (const file of (await walkFiles(root)).filter((name) => name.endsWith('.fanote') && !name.startsWith('.'))) for (const [name] of await (await store.readFanoteFile(path.join(root, file))).archive.readAll()) held.add(name)
+    assert.ok(held.has('document.pdf') && held.has('note.famd'), `call ${at} of ${total}: ${[...held]}`)
+  }
+})
 
 await test('a file that cannot be read holds up its own note only, in the conversion and in the undo; nothing is decided without it', async () => {
   for (const code of ['EIO', 'EBUSY', 'EACCES']) {

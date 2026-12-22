@@ -16,6 +16,7 @@ const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')
 const { FanoteSessions } = require('../electron/fanote-sessions.cjs')
 const famd = require('../electron/famd.cjs')
+const { judgeOlderEntry } = require('../electron/fanote-damage.cjs')
 const { core } = store
 
 const results = []
@@ -593,6 +594,17 @@ for (const [what, [name, data]] of Object.entries(LIKE_DAMAGE)) {
     }
   }
 }
+
+await test('older session.json, the time put back in whole milliseconds, a little below it by rounding: still the same file', async () => {
+  const from = 1_797_927_948_970
+  const original = CONTENT[PICTURE]
+  const verdict = (mtimeMs) => judgeOlderEntry({
+    name: PICTURE, data: original.subarray(0, 6_000), recorded: { size: original.length, mtimeMs: from + 11.999, ino: 7 }, current: { size: 6_000, mtimeMs, ino: 7 },
+    unpacking: { from, to: from + 20 }, required: false, original: async () => original,
+  })
+  assert.equal(await verdict(from + 10.999), 'lost')
+  assert.equal(await verdict(from + 10.9), 'edit')
+})
 
 // File times in whole seconds, the inode used again: two saves in the second in which the note was opened. The first one,
 // as long as the original, is written down; the second one is the text without its end. It looks like a cut off file.
