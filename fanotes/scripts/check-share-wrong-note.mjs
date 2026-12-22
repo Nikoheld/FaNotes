@@ -132,13 +132,17 @@ class Vault {
     await this.put(relative.replace(/\.[^.]+$/u, '.famd'), famd.serializeFamd('', { updatedAt: NATIVE, ...(ink ? { ink } : {}), ...extra }))
   }
   /** The user types into the note the tree shows at `logical`; an archive note is packed afterwards. */
-  async edit(logical, text) {
+  async edit(logical, text, again = true) {
     const target = await this.locate(logical)
     // main.cjs atomicWrite: the file is replaced, in a working copy under its lock (else closing the copy can cut in).
     const temporary = path.join(path.dirname(target), `.fanotes-${process.pid}.${randomBytes(10).toString('hex')}.tmp`)
     const replace = async () => { await fsp.writeFile(temporary, text); await fsp.rename(temporary, target) }
     const write = () => (this.mount.isWorkPath(target) ? this.mount.guardWrite(target, replace) : replace())
-    await (shareSource?.savingSeenFile ? shareSource.savingSeenFile(this.root, logical, write) : write())
+    try { await (shareSource?.savingSeenFile ? shareSource.savingSeenFile(this.root, logical, write) : write()) } catch (error) {
+      // The clock of the test jumped: the idle copy was closed between the lookup and the lock. The next save opens it again.
+      if (!again || error?.code !== 'ENOENT') throw error
+      await this.edit(logical, text, false)
+    }
   }
   source(logical, archive, held) {
     return shareSource.lookUpShareSource({
