@@ -11,7 +11,7 @@ import { folder, root } from './read.mjs'
 const seconds = { type: 'integer', min: 1, max: 3600, default: 120, about: 'Time the check may take; what it did not reach is marked.' }
 const limit = { type: 'integer', min: 1, max: 500, default: 50, about: 'Rows in one answer.' }
 const cursor = { type: 'integer', min: 0, max: 10_000_000, about: 'Where to go on: "next" of the answer before.' }
-const days = { type: 'integer', min: 1, max: 400, default: 30, about: 'How far back.' }
+const days = { type: 'integer', min: 1, max: 400, default: 30, about: 'How far back; rounded up to 7, 30, 90 or 400.' }
 const hours = { type: 'integer', min: 1, max: 2160, default: 24, about: 'How far back.' }
 
 // ---------------------------------------------------------------- findings
@@ -147,9 +147,9 @@ export const TOOLS = [
   { name: 'disk', about: 'Sizes per store, free space, the reserve below which uploads are refused, growth.', params: { seconds }, run: disk },
   { name: 'stores', about: 'Every store: files, bytes, ages, leftovers, links.', params: { seconds }, run: storeTables },
   { name: 'integrity', about: 'Do the files parse, does every row have its blob? --verify also hashes every blob (slow, gentle).', params: { verify: { type: 'boolean', about: 'Also compare the SHA-256 of every blob.' }, seconds, limit, cursor }, run: integrity },
-  { name: 'sync', about: 'Sync accounts as pseudonyms: files, bytes, devices, ages, quarantine, unfinished uploads, client versions.', params: { seconds, limit, cursor }, run: syncStore },
+  { name: 'sync', about: 'Sync store: totals, client versions, and rows (pseudonyms) for accounts that need a look.', params: { seconds, limit, cursor }, run: syncStore },
   { name: 'shares', about: 'Share links and shares between accounts, as counts.', params: { seconds }, run: shareStores },
-  { name: 'log', about: 'The service log: requests, sync rounds, conflicts, refused uploads and why, errors, durations.', params: { hours, section: { type: 'enum', values: ['all', 'requests', 'conflicts', 'uploads', 'errors'], default: 'all', about: 'One part only.' }, limit, cursor }, run: logReport },
+  { name: 'log', about: 'The service log: errors, refused uploads and why, conflicts; requests and durations from hours with three or more accounts.', params: { hours, section: { type: 'enum', values: ['all', 'requests', 'conflicts', 'uploads', 'errors'], default: 'all', about: 'One part only.' }, limit, cursor }, run: logReport },
   { name: 'errors', about: 'Errors, crashes and failed updates the apps reported; numbers of bug reports.', params: { days, seconds }, run: errorReport },
   { name: 'performance', about: 'Start time, pen delay, freezes and memory from the diagnostics data.', params: { days, seconds }, run: performanceReport },
   { name: 'usage', about: 'Visits, opens and downloads as the site counts them.', params: { days }, run: usageReport },

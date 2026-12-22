@@ -22,9 +22,9 @@ sudo journalctl -u fanotes-site -o cat --since -24h | sudo -u www-data node /opt
 | `disk` | files and bytes per store, free space, the reserve below which uploads are refused (5 %, at most 20 GiB), growth and an estimate of the days left |
 | `stores` | each store folder: files, bytes, newest and oldest, leftovers, links |
 | `integrity [--verify]` | does every JSON file and line parse, does every row of a file table have its blob of the right size; `--verify` also compares SHA-256 |
-| `sync` | per account (pseudonym) files, bytes, history, devices, ages, quarantine, held bodies, unfinished uploads; client versions |
+| `sync` | totals, client versions, and a row (pseudonym) for each account that needs a look: damaged, quarantine, held bodies, unfinished uploads |
 | `shares` | share links and shares between accounts as counts |
-| `log` | the service log: routes, statuses, durations, sync rounds, conflicts by reason, refused uploads and why, errors, warnings, per hour and per account |
+| `log` | the service log: errors, warnings, refused uploads and why, conflicts by reason; requests, sync rounds, accepted uploads and durations from hours with three or more accounts |
 | `errors` | errors, crashes, failed syncs and updates the apps reported; numbers of bug reports |
 | `performance` | start time, pen delay, freezes, memory from the diagnostics data |
 | `usage` | visits, opens, downloads as the site counts them |
@@ -38,9 +38,21 @@ A copy of the data: `--root <dir>` with `<dir>/fanotes-sync`, `<dir>/fanotes-sha
 
 ## Privacy
 
-Other people have accounts on the server, so there is no option for names. An answer holds numbers, times, fixed words of the program, versions and pseudonyms. Everything read from a file or a log is mapped onto a list of known words (the rest becomes `other`); a last check (`site-audit/frame.mjs`, `gate`) drops any string that is not declared or of a fixed shape, and the desktop's redactor runs after it. Account pseudonyms are keyed with a random key per run; `--key-file` (32 or more hex characters) keeps them the same over time. Groups that fewer than three installations share are counted together. Comments of reports are only counted.
+Other people have accounts on the server, so there is no option for names. An answer holds numbers, times, fixed words of the program, versions and pseudonyms. Everything read from a file or a log is mapped onto a list of known words (the rest becomes `other`); a last check (`site-audit/frame.mjs`, `gate`) drops any string that is not declared or of a fixed shape, and the desktop's redactor runs after it. Account pseudonyms are keyed with a random key per run; `--key-file` (32 or more hex characters) keeps them the same over time.
 
-Never opened: `server-secret`, the e-mail and user name indexes (only counted), `/etc/fanotes`, the folder sync's sign-in, sync state and list of names. Files are opened for reading only, links are not followed, nothing is locked. The process runs at low priority and `--verify` rests between blocks.
+Exact numbers can point at a person as well as a name: they find an account again under the next pseudonym, and two answers subtracted from each other show what one of them did. So faults stay visible with counts, and use of the app is shown only in the mass:
+
+- Rows per account exist only for accounts with trouble. Their sizes are powers of two, "last seen" is within 1, 7, 30 or 90 days, and rows are ordered by pseudonym.
+- A group of fewer than three accounts, owners or installations gets no number (`few`, or `null`). Group counts are rounded down to multiples of three, so that a total less the shown groups does not give the small ones.
+- `log`: requests, rounds, accepted uploads and durations come from finished clock hours with three or more accounts; other hours show only errors and no-room. The rows per account always cover the same seven days, whatever `--hours` says.
+- `errors` and `performance` take windows of 7, 30, 90 or 400 days. `performance` takes one value per installation.
+- `usage`: the breakdowns (countries, downloads, systems, versions) always cover 90 days.
+- A reading cut short by `--seconds` gives its sizes as powers of two.
+- Numbers out of other computers' records are rounded and capped.
+
+On a small server this leaves many hours and groups empty. That is intended.
+
+Never opened: `server-secret`, the e-mail and user name indexes (only counted), `/etc/fanotes`, the folder sync's sign-in, sync state and list of names. Files are opened for reading only, nothing is locked, and no link below a store folder is followed; a store folder that is itself a link is followed. `systemctl` and `journalctl` are run from `/usr/bin` with an empty environment but the locale. The process runs at low priority and `--verify` rests between blocks.
 
 ## Not included
 

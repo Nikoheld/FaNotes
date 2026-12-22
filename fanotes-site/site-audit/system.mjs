@@ -17,7 +17,7 @@ const sub = oneOf(['running', 'dead', 'exited', 'failed', 'waiting', 'listening'
 const outcome = oneOf(['success', 'exit-code', 'signal', 'core-dump', 'timeout', 'watchdog', 'oom-kill', 'protocol', 'resources', 'start-limit-hit'])
 
 const run = (program, args) => new Promise((resolve) => {
-  execFile(program, args, { timeout: 5000, maxBuffer: 256 * 1024, env: { PATH: process.env.PATH, LC_ALL: 'C' } }, (error, stdout) => resolve(error ? null : String(stdout)))
+  execFile(program, args, { timeout: 5000, maxBuffer: 256 * 1024, env: { LC_ALL: 'C' } }, (error, stdout) => resolve(error ? null : String(stdout)))
 })
 
 const PROPERTIES = ['LoadState', 'ActiveState', 'SubState', 'Result', 'NRestarts', 'ExecMainStatus', 'MemoryCurrent', 'MemoryPeak', 'CPUUsageNSec', 'TasksCurrent', 'ActiveEnterTimestampMonotonic', 'NeedDaemonReload', 'Environment']
@@ -117,10 +117,10 @@ export const drift = async (ctx) => {
   let unreadable = 0
   for (const [name, hash] of wanted) {
     const found = hashOf(below(installed, name))
-    if (found.state === 'missing') missing.push(say(name))
+    if (found.state === 'missing') missing.push(name)
     else if (found.state !== 'ok') unreadable += 1
     else if (found.hash === hash) same += 1
-    else changed.push(say(name))
+    else changed.push(name)
   }
   const known = new Set(wanted.map(([name]) => name))
   let extra = 0
@@ -131,6 +131,7 @@ export const drift = async (ctx) => {
   }
   return {
     complete: unreadable === 0 && wanted.length > 0,
+    words: new Set([...changed, ...missing]),
     data: {
       state: wanted.length ? 'ok' : 'damaged', commit: typeof manifest.commit === 'string' && /^[0-9a-f]{40}$/u.test(manifest.commit) ? manifest.commit : null,
       listed: wanted.length, same, unreadable, extraProgramFiles: extra, changed: changed.slice(0, 200), missing: missing.slice(0, 200), changedCount: changed.length, missingCount: missing.length,

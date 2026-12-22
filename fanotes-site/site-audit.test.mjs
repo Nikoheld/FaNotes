@@ -160,6 +160,10 @@ const plant = (account) => {
     `{"time":"${now()}","msg":"sync","route":"${'a'.repeat(30_000)}"}`,
     '{'.repeat(10_000),
   )
+  // Use of the app is only counted from finished hours in which three accounts were there.
+  const earlier = new Date(Date.now() - 2 * 3_600_000).toISOString()
+  for (let index = 0; index < logLines.length; index += 1) if (logLines[index].includes('"msg":"sync"')) logLines[index] = logLines[index].replace(/"time":"20[^"]*"/u, `"time":"${earlier}"`)
+  for (const other of [hex(16), hex(16)]) logLines.push(JSON.stringify({ time: earlier, level: 'info', msg: 'sync', route: '/changes', method: 'GET', status: 200, durationMs: 5, account: other }))
   write(join(scratch, 'service.log'), logLines.join('\n'))
 
   const state = join(data, 'fanotes-folder-sync')
@@ -204,8 +208,8 @@ const assertClean = (output, what) => {
   assert.equal(/[0-9a-f]{64}|[0-9a-f]{32}(?![0-9a-f]{8})|@|\/var\/|\/tmp\/|\/home\//u.test(text.replace(/"commit":\s*"[0-9a-f]{40}"/u, '')), false, `${what} holds something shaped like an id, an address or a path`)
 }
 
-/** Path, size, time and mode of everything below a folder. */
-const picture = (folder) => readdirSync(folder, { recursive: true }).sort().map((name) => { const stat = lstatSync(join(folder, name)); return `${name}|${stat.size}|${stat.mtimeMs}|${stat.atimeMs}|${stat.mode}` })
+/** Path, size, times and mode of everything below a folder. Listing it may move the access time of a folder or a link: of files only. */
+const picture = (folder) => readdirSync(folder, { recursive: true }).sort().map((name) => { const stat = lstatSync(join(folder, name)); return `${name}|${stat.size}|${stat.mtimeMs}|${stat.isFile() ? stat.atimeMs : ''}|${stat.mode}` })
 
 const OPTIONS = {
   integrity: [{}, { verify: true }],
@@ -249,10 +253,10 @@ test('the answers are right about what the real server stored', { skip }, async 
   const ctx = context()
   const sync = (await answerOf(ctx, 'sync', { limit: 500 })).data
   assert.equal(sync.totals.accounts, 5)
-  const real = sync.accounts.find((row) => row.files === 2 && row.state === 'ok' && row.devices === 1 && row.activeSessions === 1)
-  assert.ok(real, JSON.stringify(sync.accounts))
-  assert.ok(real.bytes > 400 && real.lastChangeSeconds < 3600 && real.createdSeconds < 3600)
-  assert.equal(sync.emailIndex >= 1, true)
+  // Rows only for accounts that need a look, and nothing exact in them.
+  assert.ok(sync.accounts.some((row) => row.quarantine === 1 && row.unfinishedUploads === 1), JSON.stringify(sync.accounts))
+  assert.equal(sync.accounts.some((row) => row.account === ctx.aliases.account(account.accountId)), false, 'the healthy account has no row')
+  assert.equal(sync.emailIndex === null || sync.emailIndex >= 0, true)
 
   const integrity = (await answerOf(ctx, 'integrity', { verify: true })).data
   assert.equal(integrity.totals.missing, 1)
@@ -269,7 +273,7 @@ test('the answers are right about what the real server stored', { skip }, async 
   assert.ok(log.routes.some((row) => row.route === '/files/:id' && row.method === 'PUT'))
   assert.ok(log.routes.some((row) => row.route === '/users/:name'))
   assert.ok(log.lines.notJson >= 2)
-  assert.ok(log.accounts.some((row) => row.account === real.account), 'one account has the same pseudonym everywhere')
+  assert.ok(log.accounts.some((row) => row.account === ctx.aliases.account(account.accountId)), 'one account has the same pseudonym everywhere')
 
   const backups = (await answerOf(ctx, 'backups', { hash: true })).data
   assert.equal(backups.count, 1)
@@ -410,6 +414,138 @@ test('an installed copy works on a read-only copy of the data, writes nothing an
   assert.equal(run('log').data.source.state, 'not-asked')
   assert.deepEqual(picture(copy), before)
   assert.equal(existsSync(join(copy, 'fanotes-sync', 'probe.tmp')), false)
+})
+
+// ---------------------------------------------------------------- exact numbers must not point at a person
+
+/** A small made-up server: accounts with chosen devices and damage, nothing planted. */
+const world = (name) => {
+  const base = join(scratch, name)
+  const iso = (seconds) => new Date(Date.now() - seconds * 1000).toISOString()
+  const add = ({ files = 3, devices = 1, client = {}, seen = 60, ownerName } = {}) => {
+    const id = randomBytes(16).toString('hex')
+    const directory = join(base, 'fanotes-sync', 'accounts', id)
+    const entries = {}
+    for (let index = 0; index < files; index += 1) {
+      const file = randomBytes(32).toString('hex')
+      const body = Buffer.from(`${index} `.repeat(30))
+      entries[file] = { id: file, revision: index + 1, size: body.length, sha256: createHash('sha256').update(body).digest('hex'), updatedAt: iso(seen) }
+      write(join(directory, 'blobs', file), body)
+    }
+    write(join(directory, 'index.json'), { revision: files, entries })
+    write(join(directory, 'account.json'), { id, username: ownerName, createdAt: iso(86_400 * 13), devices: Object.fromEntries(Array.from({ length: devices }, () => [randomBytes(12).toString('hex'), { lastSeenAt: iso(seen), client }])), sessions: {} })
+    return { id, directory }
+  }
+  return { base, add, iso, ctx: (options = {}) => audit.createContext({ options: { root: base, ...options }, env: {} }) }
+}
+const dataOf = async (ctx, name, args = {}) => {
+  const answer = await audit.callTool(ctx, name, args)
+  assert.equal(answer.ok, true, `${name}: ${JSON.stringify(answer)}`)
+  return answer.data
+}
+const dayBack = (back) => new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10)
+
+test('one person with several devices is not a group, and a healthy account is not a row', { skip }, async () => {
+  const { add, ctx } = world('person')
+  add({ devices: 3, client: { product: 'kantiplus', platform: 'android', version: '2026.11.7' }, seen: 40, ownerName: 'a' })
+  add({ devices: 1, client: { product: 'desktop', platform: 'linux', version: '2026.12.2' } })
+  const sync = await dataOf(ctx(), 'sync')
+  for (const list of [sync.clientProducts, sync.clientPlatforms, sync.clientVersions]) assert.deepEqual(list, [{ what: 'few', count: null }])
+  assert.deepEqual(sync.accounts, [])
+  assert.deepEqual([sync.totals.withUsername, sync.usernameIndex, sync.bytesPerFile.aboutP50, sync.bytesPerAccount.aboutP95], [null, null, null, null])
+})
+
+test('the hours of the log do not add up to the diary of one account', { skip }, async () => {
+  const { base, ctx } = world('timeline')
+  const [one, other] = [randomBytes(16).toString('hex'), randomBytes(16).toString('hex')]
+  const lines = []
+  const line = (account, hoursAgo, more = {}) => lines.push(JSON.stringify({ time: new Date(Date.now() - hoursAgo * 3_600_000 - 1000).toISOString(), level: 'info', msg: 'sync', route: '/changes', method: 'GET', status: 200, durationMs: 5, account, ...more }))
+  for (const hoursAgo of [7, 7, 8, 21, 22, 22, 22]) line(one, hoursAgo)
+  for (let hoursAgo = 0; hoursAgo < 24; hoursAgo += 1) line(other, hoursAgo)
+  line(one, 3, { route: '/files/:id', method: 'PUT', status: 507, reason: 'quota' })
+  write(join(base, 'log'), lines.join('\n'))
+  const context = ctx({ log: join(base, 'log') })
+  const seen = new Set()
+  for (let hours = 1; hours <= 48; hours += 1) {
+    const found = await dataOf(context, 'log', { hours })
+    // The rows never follow the window, and use of the app by one or two people is nowhere.
+    seen.add(JSON.stringify(found.accounts))
+    assert.deepEqual([found.lines.syncRequests, found.rounds.count, found.uploads.accepted, found.byStatus.filter((row) => row.what === '2xx')], [0, 0, 0, []], `${hours} hours`)
+    assert.ok(found.series.every((hour) => hour.few && Object.keys(hour).join() === 'hour,errors,noRoom,few'), JSON.stringify(found.series))
+    assert.equal(found.accountsSeen, null)
+  }
+  // The refused upload stays visible, its account only as a size of trouble.
+  assert.deepEqual([...seen].map((rows) => JSON.parse(rows)), [[{ account: context.aliases.account(one), aboutConflicts: 0, aboutRefused: 1, aboutErrors: 1 }]])
+  assert.deepEqual((await dataOf(context, 'log')).uploads.refused, [{ status: 507, why: 'quota', count: 1 }])
+})
+
+test('asking for other windows shows no single visit, and one share stays one share', { skip }, async () => {
+  const { base, ctx } = world('usage')
+  const days = {}
+  for (let back = 0; back < 20; back += 1) days[dayBack(back)] = { websiteViews: 5, countries: { CH: { websiteViews: 5 }, ...(back === 3 ? { LI: { websiteViews: 1, desktopAppOpens: 1, downloads: 1 } } : {}), ...(back === 9 ? { LI: { websiteViews: 1 } } : {}) } }
+  write(join(base, 'fanotes-analytics', 'aggregates.json'), { days })
+  const answers = new Set()
+  for (let back = 1; back <= 15; back += 1) answers.add(JSON.stringify((await dataOf(ctx(), 'usage', { days: back })).countries))
+  assert.deepEqual([...answers].map((text) => JSON.parse(text)), [[{ what: 'CH', count: 99 }, { what: 'few', count: null }]])
+
+  write(join(base, 'fanotes-shares', 'a.json'), { mode: 'live', kind: 'folder', notes: [{}], updatedAt: new Date(Date.now() - 90_000).toISOString() })
+  const { links } = await dataOf(ctx(), 'shares')
+  assert.deepEqual([links.total, links.notes, links.bytes, links.byMode, links.byKind, links.lastChange.newestWithinSeconds], [1, null, null, [{ what: 'few', count: null }], [{ what: 'few', count: null }], null])
+})
+
+test('a number out of somebody else\'s record carries nothing, and fewer than three installations have no value', { skip }, async () => {
+  const { base, ctx } = world('numbers')
+  const record = (installId) => JSON.stringify({ installId, receivedAt: Date.now(), app: {}, perf: { startup: { medianMs: 41_791_234_567 }, penLatency: { p50: 41.791234567 }, stalls: { count: 1, maxMs: 41_791_234_567 } }, sync: { days: [{ cycles: 41_791_234_567, errors: { offline: 1 } }] }, updates: { days: [{ failed: { checksum: 1 } }] } })
+  const file = join(base, 'fanotes-diagnostics', `${dayBack(0)}.jsonl`)
+  write(file, [record('a'), record('a'), record('b')].join('\n'))
+  const few = await dataOf(ctx(), 'performance')
+  assert.deepEqual([few.startupMs.p50, few.penP50Ms.p95, few.stalls.worstMs, few.builds.fewCount], [null, null, null, null])
+  const errors = await dataOf(ctx(), 'errors')
+  assert.deepEqual([errors.syncOnDevices.cycles, errors.syncOnDevices.failed, errors.updateFailures, errors.diagnostics.installsSeenOnce], [null, [{ what: 'few', count: null }], [{ what: 'few', count: null }], null])
+  write(file, [record('a'), record('b'), record('c')].join('\n'))
+  const enough = JSON.stringify([await dataOf(ctx(), 'performance'), await dataOf(ctx(), 'errors')])
+  assert.equal(/41791234567|41\.791234567/u.test(enough), false)
+  assert.ok(enough.includes('"startupMs":{"installs":3,"p50":600000,"p95":600000}'), enough)
+  assert.equal((await dataOf(ctx(), 'errors', { days: 1 })).days, 7)
+})
+
+test('one damaged account does not stop the others', { skip }, async () => {
+  const { add, ctx } = world('hostile')
+  add({ files: 2 })
+  const big = add({ files: 1 })
+  write(join(big.directory, 'account.json'), `{"sessions":{${Array.from({ length: 150_000 }, (_, index) => `"${index.toString(36)}":{"lastSeenAt":1}`).join(',')}}}`)
+  const sync = await dataOf(ctx(), 'sync')
+  assert.deepEqual([sync.totals.accounts, sync.totals.accountsRead, sync.totals.files], [2, 2, 3])
+  assert.deepEqual((await dataOf(ctx(), 'audit')).notChecked.filter((item) => item.area === 'accounts'), [])
+})
+
+test('programs come from fixed paths, and words of the round log from a fixed list', { skip }, async () => {
+  const context = audit.createContext({ env: { PATH: join(scratch, 'bin') } })
+  assert.deepEqual([context.systemctl, context.journalctl], ['/usr/bin/systemctl', '/usr/bin/journalctl'])
+  const { createRounds, WORDS } = await import('../fanotes/folder-sync/src/rounds.mjs')
+  const stateDir = join(scratch, 'words')
+  mkdirSync(stateDir)
+  const rounds = createRounds({ stateDir })
+  for (const error of ['max-muster', 'zeugnis', 'geheimplan-lena-2026', 'EMAXMUSTER', 'MusterError', 'Max Muster']) rounds.event('turn-failed', { error })
+  assert.deepEqual(readFileSync(join(stateDir, 'rounds.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line).error), Array(6).fill('other'))
+  const { ROUND_WORDS } = await import('./site-audit/folder.mjs')
+  assert.deepEqual([...WORDS].sort(), [...ROUND_WORDS].sort())
+})
+
+test('a missing module of an installation gives the usual answer and no path', { skip }, async () => {
+  const { buildSiteAudit } = await import('../fanotes/scripts/build-site-audit.mjs')
+  const installed = join(scratch, 'broken')
+  buildSiteAudit(installed)
+  rmSync(join(installed, 'audit-lib', 'main-lag.cjs'))
+  const found = spawnSync(process.execPath, [join(installed, 'scripts', 'site-audit.mjs'), 'overview', '--json'], { encoding: 'utf8', timeout: 60_000 })
+  assert.deepEqual([found.status, found.stderr, JSON.parse(found.stdout).error.code], [1, '', 'failed'])
+  assert.equal(found.stdout.includes(scratch), false)
+})
+
+test('names from the operator\'s list are said once and not remembered', { skip }, async () => {
+  const { gate } = await import('./site-audit/frame.mjs')
+  assert.deepEqual(gate(['zzz.mjs'], new Set(['zzz.mjs'])), ['zzz.mjs'])
+  assert.deepEqual(gate(['zzz.mjs']), ['other'])
 })
 
 test('the source has no way to listen, to write or to delete', () => {

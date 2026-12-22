@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { ageOf, ages, bump, count, list, object, oneOf, readonly, rows, say, spread, versionWord } from './frame.mjs'
+import { FLOOR, about, ageOf, agesWithin, count, crowd, join1, list, object, oneOf, peopleRows, readonly, say, spread, versionWord, within } from './frame.mjs'
 import { appended, below, folder, info, json, parse, root, walk } from './read.mjs'
 
 const ACCOUNT_ID = /^[a-f0-9]{32}$/u
@@ -111,7 +111,7 @@ const accountFacts = async (sync, id, now) => {
       devices: devices.length,
       sessions: sessions.length,
       activeSessions: sessions.filter((session) => Date.parse(session.expiresAt) > now).length,
-      lastSeenSeconds: seen.length ? Math.min(...seen) : null,
+      lastSeenSeconds: seen.length ? seen.reduce((a, b) => Math.min(a, b)) : null,
       lastChangeSeconds: changed.length ? changed.reduce((a, b) => Math.min(a, b)) : null,
       createdSeconds: ageOf(account.createdAt, now),
       quarantine: quarantine.files,
@@ -126,14 +126,6 @@ const accountFacts = async (sync, id, now) => {
 
 const product = oneOf(['desktop', 'tablet', 'android', 'kantiplus', 'web', 'kanti-web'])
 const platform = oneOf(['linux', 'windows', 'win32', 'macos', 'darwin', 'android', 'ios', 'web'])
-say('few')
-/** A group of fewer than three is counted together: a single device is a person. */
-export const grouped = (map, limit = 30) => {
-  const out = new Map()
-  for (const [key, times] of map) bump(out, times < 3 ? 'few' : key, times)
-  return rows(out, limit)
-}
-
 export const syncStore = async (ctx) => {
   const { folders, now, aliases, deadline } = ctx
   const found = accountNames(folders.sync)
@@ -146,7 +138,14 @@ export const syncStore = async (ctx) => {
   const files = []
   for (const id of found.names) {
     if (late(deadline)) break
-    const one = await accountFacts(folders.sync, id, now)
+    let one
+    // One account that breaks the reading must not take the others with it.
+    try { one = await accountFacts(folders.sync, id, now) } catch {
+      totals.accountsRead += 1
+      totals.damagedAccounts += 1
+      accounts.push({ account: aliases.account(id), state: 'unreadable' })
+      continue
+    }
     totals.accountsRead += 1
     if (one.state !== 'ok') totals.damagedAccounts += 1
     totals.damagedLogLines += one.table.badLines
@@ -159,25 +158,35 @@ export const syncStore = async (ctx) => {
     if (idle !== null && idle < 7 * DAY) totals.activeInLastWeek += 1
     if (idle !== null && idle > 90 * DAY) totals.idleOver90Days += 1
     for (const device of one.devices) {
-      if (!readonly.isObject(device.client)) { bump(products, 'other'); continue }
-      bump(products, product(device.client.product))
-      bump(platforms, platform(device.client.platform))
-      bump(versions, versionWord(device.client.version))
+      if (!readonly.isObject(device.client)) { join1(products, 'other', id); continue }
+      join1(products, product(device.client.product), id)
+      join1(platforms, platform(device.client.platform), id)
+      join1(versions, versionWord(device.client.version), id)
     }
     for (const entry of one.live) files.push(count(entry.size))
     sizes.push(one.facts.bytes)
-    accounts.push({ account: aliases.account(id), state: one.state, ...one.facts })
+    const { facts } = one
+    // Rows only for accounts that need a look, and nothing about how much or when they use it.
+    if (one.state !== 'ok' || facts.quarantine || facts.held || facts.unfinishedUploads) accounts.push({ account: aliases.account(id), state: one.state, aboutFiles: about(facts.files), aboutBytes: about(facts.bytes), seenWithinSeconds: within(facts.lastSeenSeconds), quarantine: facts.quarantine, held: facts.held, unfinishedUploads: facts.unfinishedUploads })
   }
-  accounts.sort((a, b) => b.bytes - a.bytes || a.account.localeCompare(b.account))
+  // By pseudonym: the order of the folders would be the same in every run.
+  accounts.sort((a, b) => a.account.localeCompare(b.account))
+  const read = totals.accountsRead
+  // A reading cut short by the time limit would, subtracted from another, show single accounts.
+  if (read !== totals.accounts) for (const key of ['files', 'tombstones', 'bytes', 'historyBytes', 'devices', 'activeSessions']) totals[key] = about(totals[key])
+  totals.unfinishedBytes = about(totals.unfinishedBytes)
+  for (const key of ['activeInLastDay', 'activeInLastWeek', 'idleOver90Days', 'withEmail', 'withUsername']) totals[key] = crowd(totals[key], read)
+  const indexed = (name) => crowd(folder(below(root(folders.sync), name)).entries.length, totals.accounts)
+  const sized = (values, people) => (people < FLOOR ? { count: values.length, aboutP50: null, aboutP95: null } : { count: values.length, aboutP50: about(spread(values).p50), aboutP95: about(spread(values).p95) })
   return {
     complete: totals.accountsRead === totals.accounts,
     rows: 'accounts',
     data: {
       state: found.state, totals, otherEntriesInAccounts: found.foreign,
-      emailIndex: folder(below(root(folders.sync), 'emails')).entries.length,
-      usernameIndex: folder(below(root(folders.sync), 'usernames')).entries.length,
-      bytesPerAccount: spread(sizes), bytesPerFile: spread(files),
-      clientProducts: grouped(products), clientPlatforms: grouped(platforms), clientVersions: grouped(versions),
+      emailIndex: indexed('emails'),
+      usernameIndex: indexed('usernames'),
+      bytesPerAccount: sized(sizes, sizes.length), bytesPerFile: sized(files, sizes.filter((size) => size > 0).length),
+      clientProducts: peopleRows(products), clientPlatforms: peopleRows(platforms), clientVersions: peopleRows(versions),
       accounts,
     },
   }
@@ -190,10 +199,11 @@ const kind = oneOf(['note', 'folder'])
 const shareStatus = oneOf(['pending', 'accepted', 'declined', 'revoked'])
 const permission = oneOf(['view', 'edit', 'read', 'write'])
 
-/** Share links and shares between accounts, as counts. */
+/** Share links and shares between accounts, as counts. What fewer than three owners have is not broken down. */
 export const shareStores = async (ctx) => {
   const { folders, now, deadline } = ctx
   const links = { state: 'ok', total: 0, damaged: 0, stopped: 0, notes: 0, bytes: 0 }
+  const owners = new Set()
   const byMode = new Map()
   const byKind = new Map()
   const changed = []
@@ -208,13 +218,17 @@ export const shareStores = async (ctx) => {
     const record = json(place, 64 * 1024 * 1024)
     if (record.state !== 'ok' || !readonly.isObject(record.value)) { links.damaged += 1; continue }
     const share = record.value
+    // Links without an owner key count as one person's.
+    const owner = typeof share.ownerHash === 'string' ? share.ownerHash.slice(0, 64) : ''
+    owners.add(owner)
     if (share.stopped) links.stopped += 1
     links.notes += list(share.notes).length
-    bump(byMode, mode(share.mode))
-    bump(byKind, kind(share.kind))
+    join1(byMode, mode(share.mode), owner)
+    join1(byKind, kind(share.kind), owner)
     changed.push(ageOf(share.updatedAt, now))
   }
   const between = { state: 'ok', total: 0, damaged: 0, files: 0, bytes: 0 }
+  const sharers = new Set()
   const byStatus = new Map()
   const byPermission = new Map()
   const createdAges = []
@@ -227,24 +241,33 @@ export const shareStores = async (ctx) => {
     const record = json(below(directory, 'share.json'), 4 * 1024 * 1024)
     between.total += 1
     if (record.state !== 'ok' || !readonly.isObject(record.value)) { between.damaged += 1; continue }
-    bump(byStatus, shareStatus(record.value.status))
-    bump(byPermission, permission(record.value.permission))
+    const owner = typeof record.value.ownerId === 'string' ? record.value.ownerId.slice(0, 64) : ''
+    sharers.add(owner)
+    join1(byStatus, shareStatus(record.value.status), owner)
+    join1(byPermission, permission(record.value.permission), owner)
     createdAges.push(ageOf(record.value.createdAt, now))
     const table = json(below(directory, 'files.json'), 64 * 1024 * 1024)
     between.files += Object.values(object(object(table.value).entries)).filter((item) => !object(item).deleted).length
     between.bytes += walk(below(directory, 'blobs')).bytes
   }
+  const sizes = (value, keys, people) => { for (const key of keys) value[key] = people.size < FLOOR ? null : about(value[key]) }
+  sizes(links, ['notes', 'bytes'], owners)
+  sizes(between, ['files', 'bytes'], sharers)
+  links.stopped = crowd(links.stopped, links.total - links.damaged)
+  const age = (values, people) => agesWithin(people.size < FLOOR ? [] : values)
   return {
     complete: !late(deadline),
     data: {
-      links: { ...links, byMode: rows(byMode), byKind: rows(byKind), lastChange: ages(changed) },
-      betweenAccounts: { ...between, byStatus: rows(byStatus), byPermission: rows(byPermission), created: ages(createdAges) },
+      links: { ...links, byMode: peopleRows(byMode), byKind: peopleRows(byKind), lastChange: age(changed, owners) },
+      betweenAccounts: { ...between, byStatus: peopleRows(byStatus), byPermission: peopleRows(byPermission), created: age(createdAges, sharers) },
     },
   }
 }
 
 // ---------------------------------------------------------------- every store, as a "table"
 
+/** The size of a store of one or two files is the size of somebody's one thing. */
+const storeBytes = (found) => (found.files < FLOOR ? about(found.bytes) : found.bytes)
 const LEFTOVER = /\.(?:tmp|part|partial|upload)$/u
 
 export const storeTables = async (ctx) => {
@@ -255,10 +278,10 @@ export const storeTables = async (ctx) => {
     let oldLeftovers = 0
     const found = walk(root(folders[name]), { each: (_size, mtimeMs, parts) => { if (LEFTOVER.test(parts.at(-1))) { leftovers += 1; if (now - mtimeMs > DAY * 1000) oldLeftovers += 1 } } })
     tables.push({
-      store: name, state: found.state, files: found.files, folders: found.folders, bytes: found.bytes, links: found.links,
+      store: name, state: found.state, files: found.files, folders: found.folders, bytes: storeBytes(found), links: found.links,
       unreadableFolders: found.unreadableFolders, leftovers, leftoversOverOneDay: oldLeftovers,
-      newestSeconds: found.files ? Math.max(0, Math.round((now - found.newestMs) / 1000)) : null,
-      oldestSeconds: found.files ? Math.max(0, Math.round((now - found.oldestMs) / 1000)) : null,
+      newestWithinSeconds: found.files ? within(Math.max(0, Math.round((now - found.newestMs) / 1000))) : null,
+      oldestWithinSeconds: found.files ? within(Math.max(0, Math.round((now - found.oldestMs) / 1000))) : null,
       counted: found.complete,
     })
     if (late(deadline)) break
@@ -346,6 +369,7 @@ const parseStores = async (ctx) => {
         else if (read.state !== 'ok' && read.state !== 'missing') result.unreadable += 1
       }
     }
+    if (late(ctx.deadline)) for (const key of ['files', 'lines']) result[key] = about(result[key])
     results.push(result)
   }
   return results
@@ -358,7 +382,13 @@ export const integrity = async (ctx) => {
   const accounts = []
   for (const id of found.names) {
     if (late(ctx.deadline)) break
-    const one = await checkBlobs(folders.sync, id, ctx, { hash: args.verify === true })
+    let one
+    try { one = await checkBlobs(folders.sync, id, ctx, { hash: args.verify === true }) } catch {
+      totals.accountsChecked += 1
+      totals.damagedTables += 1
+      accounts.push({ account: aliases.account(id), state: 'unreadable' })
+      continue
+    }
     totals.accountsChecked += 1
     totals.filesChecked += one.checked
     for (const key of ['missing', 'wrongSize', 'wrongContent', 'unreadable', 'orphans', 'badLogLines']) totals[key] += one[key]
@@ -366,6 +396,8 @@ export const integrity = async (ctx) => {
     if (one.stopped) totals.accountsChecked -= 1
     if (one.state !== 'ok' || one.missing || one.wrongSize || one.wrongContent || one.unreadable || one.orphans || one.badLogLines) accounts.push({ account: aliases.account(id), state: one.state, missing: one.missing, wrongSize: one.wrongSize, wrongContent: one.wrongContent, unreadable: one.unreadable, orphans: one.orphans, badLogLines: one.badLogLines })
   }
+  accounts.sort((a, b) => a.account.localeCompare(b.account))
+  if (totals.accountsChecked !== totals.accounts) totals.filesChecked = about(totals.filesChecked)
   const stores = await parseStores(ctx)
   return {
     complete: totals.accountsChecked === totals.accounts && !late(ctx.deadline),
@@ -414,7 +446,7 @@ export const backups = async (ctx) => {
     data: {
       state: found.state, count: stamps.length, unfinished: partial, newestAgeSeconds: age, late: age === null ? null : age > 26 * 3600, copies,
       ...(check ? { check } : {}),
-      deviceBackups: { state: device.state, files: device.files, bytes: device.bytes, newestSeconds: device.files ? Math.max(0, Math.round((now - device.newestMs) / 1000)) : null },
+      deviceBackups: { state: device.state, files: device.files, bytes: storeBytes(device), newestWithinSeconds: device.files ? within(Math.max(0, Math.round((now - device.newestMs) / 1000))) : null },
     },
   }
 }
@@ -447,7 +479,7 @@ export const disk = async (ctx) => {
     } })
     const space = await spaceOf(folders[name])
     const reserve = space ? minimumFree(space.total, env) : null
-    stores.push({ store: name, state: found.state, files: found.files, bytes: found.bytes, diskFreeBytes: space?.free ?? null, diskTotalBytes: space?.total ?? null, reserveBytes: reserve, roomForUploadsBytes: space ? Math.max(0, space.free - reserve) : null, refusingUploads: space ? space.free < reserve : null })
+    stores.push({ store: name, state: found.state, files: found.files, bytes: storeBytes(found), diskFreeBytes: space?.free ?? null, diskTotalBytes: space?.total ?? null, reserveBytes: reserve, roomForUploadsBytes: space ? Math.max(0, space.free - reserve) : null, refusingUploads: space ? space.free < reserve : null })
   }
   const sync = stores.find((item) => item.store === 'sync')
   const perDay = Math.round(added30 / 30)

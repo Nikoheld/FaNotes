@@ -9,10 +9,15 @@ export const DEFAULT_STATE_DIR = '/var/lib/fanotes-folder-sync'
 
 const STATE_WORDS = ['starting', 'syncing', 'ok', 'paused', 'waiting', 'attention', 'error', 'signed-out', 'stopped']
 const stateWord = oneOf(STATE_WORDS)
-const reasonWord = oneOf(['folder-missing', 'not-mounted', 'wrong-file-system', 'marker-missing', 'marker-mismatch', 'folder-taken-over', 'io-error', 'not-answering', 'listing-incomplete', 'not-writable', 'folder-full', 'state-full', 'state-not-writable', 'too-many-files', 'too-deep', 'session-ended', 'not-signed-in', 'folder-of-another-account', 'update-required', 'server-busy', 'offline', 'deletions-need-confirmation', 'no-room-in-account', 'server-full', 'sync-failed'])
+const REASON_WORDS = ['folder-missing', 'not-mounted', 'wrong-file-system', 'marker-missing', 'marker-mismatch', 'folder-taken-over', 'io-error', 'not-answering', 'listing-incomplete', 'not-writable', 'folder-full', 'state-full', 'state-not-writable', 'too-many-files', 'too-deep', 'session-ended', 'not-signed-in', 'folder-of-another-account', 'update-required', 'server-busy', 'offline', 'deletions-need-confirmation', 'no-room-in-account', 'server-full', 'sync-failed']
+const reasonWord = oneOf(REASON_WORDS)
 const notSynced = oneOf(['name', 'incomplete', 'open-elsewhere', 'link', 'no-room', 'too-large', 'damaged', 'unreadable', 'refused'])
 const phase = oneOf(['scan', 'upload', 'download', 'merge', 'delete', 'check'])
-const errorWord = oneOf(['offline', 'timeout', 'folder', 'stopping', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'EACCES', 'EPERM', 'EMFILE', 'ENOMEM', 'ENOENT', 'EEXIST', 'EBUSY', 'ENOTDIR', 'ENAMETOOLONG', 'EHOSTDOWN', 'ESTALE', 'ETIMEDOUT', 'http-401', 'http-403', 'http-404', 'http-409', 'http-413', 'http-426', 'http-429', 'http-500', 'http-502', 'http-503', 'http-507', 'io-error', 'not-answering', 'not-writable', 'folder-full', 'state-full', 'state-not-writable'])
+const ERROR_WORDS = ['offline', 'timeout', 'folder', 'stopping', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'EACCES', 'EPERM', 'EMFILE', 'ENOMEM', 'ENOENT', 'EEXIST', 'EBUSY', 'ENOTDIR', 'ENAMETOOLONG', 'EHOSTDOWN', 'ESTALE', 'ETIMEDOUT', 'http-401', 'http-403', 'http-404', 'http-409', 'http-413', 'http-426', 'http-429', 'http-500', 'http-502', 'http-503', 'http-507', 'io-error', 'not-answering', 'not-writable', 'folder-full', 'state-full', 'state-not-writable']
+// The service also names a trouble with the folder as its error.
+const errorWord = oneOf([...new Set([...ERROR_WORDS, ...REASON_WORDS])])
+/** Every word the round log may hold; rounds.mjs of the folder sync has the same. */
+export const ROUND_WORDS = [...new Set([...STATE_WORDS, ...REASON_WORDS, ...ERROR_WORDS])]
 const kind = oneOf(['round', 'quiet', 'state', 'start', 'converted', 'conversion-failed', 'turn-failed'])
 const MOVED = ['uploads', 'uploadedBytes', 'downloads', 'downloadedBytes', 'deletes', 'written', 'removed']
 say('signed-in', 'signed-out', 'unknown')

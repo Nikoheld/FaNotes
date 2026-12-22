@@ -14,11 +14,15 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 
-import { core, createAliases, envelope } from '../site-audit/frame.mjs'
-import { DEFAULT_STATE_DIR } from '../site-audit/folder.mjs'
-import { programFiles } from '../site-audit/manifest.mjs'
-import { storeFolders } from '../site-audit/stores.mjs'
-import { toolOf, TOOLS } from '../site-audit/tools.mjs'
+
+/** The modules are loaded here and not by import lines: a missing one would end in an error of Node that names paths. */
+const load = () => Promise.all(['frame', 'folder', 'manifest', 'stores', 'tools'].map((name) => import(`../site-audit/${name}.mjs`)))
+const loaded = await load().catch(() => null)
+if (!loaded) {
+  process.stdout.write(`${JSON.stringify({ ok: false, error: { code: 'failed', message: 'A file of this program is missing or broken. Install it again.' } })}\n`)
+  process.exit(1)
+}
+const [{ core, createAliases, envelope }, { DEFAULT_STATE_DIR }, { programFiles }, { storeFolders }, { toolOf, TOOLS }] = loaded
 
 const SITE = fileURLToPath(new URL('..', import.meta.url))
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
@@ -84,7 +88,7 @@ const keyOf = (file) => {
 }
 
 /** What one process keeps: where to look, and one key, so the pseudonyms of its answers belong together. */
-export const createContext = ({ options = {}, env = process.env, input = process.stdin, systemctl = 'systemctl', journalctl = 'journalctl' } = {}) => {
+export const createContext = ({ options = {}, env = process.env, input = process.stdin, systemctl = '/usr/bin/systemctl', journalctl = '/usr/bin/journalctl' } = {}) => {
   const copy = options.root
   return {
     env, input, systemctl, journalctl,

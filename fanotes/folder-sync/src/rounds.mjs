@@ -10,9 +10,17 @@ export const ROUNDS_FILE = 'rounds.jsonl'
 export const ROUNDS_OLD = 'rounds.old.jsonl'
 export const ROUNDS_MAX_BYTES = 256 * 1024
 
-/** A state, a reason, an error code or class; anything else (a message, a path) is "other". */
-const WORD = /^(?:[a-z][a-z0-9]{0,15}(?:-[a-z0-9]{1,15}){0,5}|E[A-Z0-9_]{1,30}|[A-Z][A-Za-z]{0,30}Error)$/u
-const word = (value) => (value === null || value === undefined ? null : typeof value === 'string' && WORD.test(value) ? value : 'other')
+/**
+ * The states, reasons and errors the service knows. Anything else is "other": a pattern would let a name through that
+ * looks like a word. fanotes-site/site-audit/folder.mjs reads with the same list.
+ */
+export const WORDS = new Set([
+  'starting', 'syncing', 'ok', 'paused', 'waiting', 'attention', 'error', 'signed-out', 'stopped',
+  'folder-missing', 'not-mounted', 'wrong-file-system', 'marker-missing', 'marker-mismatch', 'folder-taken-over', 'io-error', 'not-answering', 'listing-incomplete', 'not-writable', 'folder-full', 'state-full', 'state-not-writable', 'too-many-files', 'too-deep', 'session-ended', 'not-signed-in', 'folder-of-another-account', 'update-required', 'server-busy', 'offline', 'deletions-need-confirmation', 'no-room-in-account', 'server-full', 'sync-failed',
+  'timeout', 'folder', 'stopping', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'EACCES', 'EPERM', 'EMFILE', 'ENOMEM', 'ENOENT', 'EEXIST', 'EBUSY', 'ENOTDIR', 'ENAMETOOLONG', 'EHOSTDOWN', 'ESTALE', 'ETIMEDOUT',
+  'http-401', 'http-403', 'http-404', 'http-409', 'http-413', 'http-426', 'http-429', 'http-500', 'http-502', 'http-503', 'http-507',
+])
+const word = (value) => (value === null || value === undefined ? null : WORDS.has(value) ? value : 'other')
 const MOVED = ['uploads', 'uploadedBytes', 'downloads', 'downloadedBytes', 'deletes', 'written', 'removed']
 const whole = (value) => (Number.isFinite(value) && value > 0 ? Math.round(value) : 0)
 

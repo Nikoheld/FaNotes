@@ -30,7 +30,7 @@ export const say = (...words) => {
   for (const word of words) VOCABULARY.add(word)
   return words[0]
 }
-say('other')
+say('other', 'few')
 
 /** `value` when it is one of `list`, else "other". */
 export const oneOf = (list) => {
@@ -56,13 +56,13 @@ const KEY = /^[a-z][A-Za-z0-9]{0,40}$/u
 const MAX_DEPTH = 8
 
 /** The last check of an answer: a string that is neither declared nor of a fixed shape does not leave, nor does an odd key. */
-export const gate = (value, depth = 0) => {
+export const gate = (value, words, depth = 0) => {
   if (value === null || typeof value === 'boolean') return value
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (typeof value === 'string') return VOCABULARY.has(value) || SHAPES.some((shape) => shape.test(value)) ? value : 'other'
+  if (typeof value === 'string') return VOCABULARY.has(value) || words?.has(value) || SHAPES.some((shape) => shape.test(value)) ? value : 'other'
   if (depth >= MAX_DEPTH || typeof value !== 'object') return null
-  if (Array.isArray(value)) return value.map((item) => gate(item, depth + 1))
-  return Object.fromEntries(Object.entries(value).filter(([key, item]) => KEY.test(key) && item !== undefined).map(([key, item]) => [key, gate(item, depth + 1)]))
+  if (Array.isArray(value)) return value.map((item) => gate(item, words, depth + 1))
+  return Object.fromEntries(Object.entries(value).filter(([key, item]) => KEY.test(key) && item !== undefined).map(([key, item]) => [key, gate(item, words, depth + 1)]))
 }
 
 // ---------------------------------------------------------------- pseudonyms
@@ -95,6 +95,34 @@ export const ages = (values) => {
   return { newestSeconds: known.length ? known.reduce((a, b) => Math.min(a, b)) : null, oldestSeconds: known.length ? known.reduce((a, b) => Math.max(a, b)) : null }
 }
 export const bump = (map, key, by = 1) => { map.set(key, (map.get(key) ?? 0) + by) }
+
+// ---------------------------------------------------------------- numbers about people
+// Other people have accounts here. An exact number finds its account again under the next pseudonym, and two answers
+// subtracted from each other show what one of them did. So: nothing about fewer than FLOOR people, and no exact size.
+
+export const FLOOR = 3
+/** A size or count as its order of size (a power of two). */
+export const about = (value) => (value > 0 ? 2 ** Math.round(Math.log2(value)) : 0)
+/** An age as "within a day, a week, 30 or 90 days", in seconds; null when older or unknown. */
+export const within = (age) => (age === null ? null : [1, 7, 30, 90].map((days) => days * 86_400).find((limit) => age <= limit) ?? null)
+export const agesWithin = (values) => {
+  const { newestSeconds, oldestSeconds } = ages(values)
+  return { newestWithinSeconds: within(newestSeconds), oldestWithinSeconds: within(oldestSeconds) }
+}
+/** A number of people who have something: null when it, or the rest beside it, is one or two of them. */
+export const crowd = (number, of) => ((number > 0 && number < FLOOR) || (of - number > 0 && of - number < FLOOR) ? null : number)
+/** Rounded down to a multiple of FLOOR, so that a known total less the shown groups does not give the small ones. */
+export const coarse = (number) => Math.floor(number / FLOOR) * FLOOR
+export const join1 = (map, key, person) => { if (!map.has(key)) map.set(key, new Set()); map.get(key).add(person) }
+/** `map`: word -> set of people. Groups below the floor are one row "few" without a number. */
+export const peopleRows = (map, limit = 30) => {
+  const enough = new Map([...map].filter(([, people]) => people.size >= FLOOR).map(([word, people]) => [word, coarse(people.size)]))
+  return [...rows(enough, limit), ...([...map.values()].some((people) => people.size < FLOOR) ? [{ what: 'few', count: null }] : [])]
+}
+/** A measurement or count out of somebody's file: two digits and a ceiling, so that it cannot carry another number. */
+export const bounded = (value, max) => (Number.isFinite(value) && value > 0 ? Math.min(max, Number(value.toPrecision(2))) : 0)
+/** A window of days out of a few fixed ones: windows a day apart would show one day by subtraction. */
+export const windowOf = (days) => [7, 30, 90, 400].find((size) => days <= size) ?? 400
 /** A map of counts as rows, largest first. Its keys must be declared words or of a fixed shape. */
 export const rows = (map, limit = 40) => [...map].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))).slice(0, limit).map(([what, times]) => ({ what, count: times }))
 
@@ -106,7 +134,8 @@ const redactor = createRedactor()
 
 /** The answer of a tool in the envelope of the desktop audit. `result.rows` names a list in `data` that may be shortened. */
 export const envelope = ({ tool, result, args, now }) => {
-  const data = gate(result.data)
+  // `words`: what this one answer may also say (names from the operator's own list). They are not remembered.
+  const data = gate(result.data, result.words)
   const shortened = result.rows && Array.isArray(data[result.rows])
   const from = args.cursor ?? 0
   if (shortened) data[result.rows] = data[result.rows].slice(from, from + (args.limit ?? 50))
