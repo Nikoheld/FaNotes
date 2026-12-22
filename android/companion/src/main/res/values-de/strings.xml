@@ -843,6 +843,7 @@
     <string name="calendar_file_unreadable">Deine Kalenderdatei konnte nicht gelesen werden. Sie blieb unverändert.</string>
     <string name="collapse">Einklappen</string>
     <string name="collapsed">Eingeklappt</string>
+    <string name="could_not_change_icon">Das Symbol konnte nicht geändert werden. Versuch es noch einmal.</string>
     <string name="could_not_create_note">Notiz konnte nicht erstellt werden</string>
     <string name="could_not_delete_kanti">Kanti+-Daten konnten nicht gelöscht werden.</string>
     <string name="could_not_disconnect">Die Schule konnte nicht getrennt werden.</string>
