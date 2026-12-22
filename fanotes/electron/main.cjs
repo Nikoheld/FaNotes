@@ -107,6 +107,7 @@ const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
 const diagnostics = require('./diagnostics.cjs')
+const { createAuditHost, memoryFigures } = require('./audit/host.cjs')
 const { createAccessibilityGuard, createKeyringGuard } = require('./linux-bus-guard.cjs')
 const shareList = require('./share-list.cjs')
 const { scrubConfigLeftovers } = require('./config-leftovers.cjs')
@@ -384,13 +385,25 @@ if (singletonCleanup.removed.length) {
   console.info(`FaNotes: verwaiste Start-Locks entfernt (${singletonCleanup.removed.join(', ')}).`)
 }
 
+// The local journal (electron/audit): what happened, on this device only and without names. Nothing it does can throw.
+const audit = createAuditHost({
+  userData: () => app.getPath('userData'),
+  appRoots: [app.getAppPath(), __dirname],
+  version: app.getVersion(),
+  getSettings: () => currentSettings,
+  gauges: () => memoryFigures(app.getAppMetrics()),
+  onExit: (quit) => process.once('exit', quit),
+  onSwitch: (on) => diagnosticsService()?.watchFreezes(on),
+})
 process.on('unhandledRejection', (reason) => {
   console.error('FaNotes: unbehandelte Promise:', reason instanceof Error ? reason.stack ?? reason.message : reason)
   diagnosticsService()?.recordMainException('unhandledRejection', reason)
+  audit.crashed('rejection', reason)
 })
 process.on('uncaughtException', (error) => {
   console.error('FaNotes: unbehandelte Ausnahme:', error?.stack ?? error)
   diagnosticsService()?.recordMainException('uncaughtException', error)
+  audit.crashed('exception', error)
 })
 let appQuitting = false
 // An automated run (checks, CI, remote control) never sends anything, whatever the settings say.
@@ -400,6 +413,7 @@ const startPhases = {}
 const markStartPhase = (phase) => {
   if (startPhases[phase] !== undefined) return
   startPhases[phase] = process.uptime() * 1000
+  audit.startPhase(phase, startPhases[phase])
   if (startupMeasured) diagnosticsServiceInstance?.startPhase(phase, startPhases[phase])
 }
 // Chromium asks the accessibility bus and the keyring with blocking calls; a service that hangs would freeze the app.
@@ -419,6 +433,7 @@ const testDiag = (...parts) => { if (process.env.FANOTES_TEST_DIAG) console.erro
 app.on('child-process-gone', (_event, details) => {
   testDiag('child-process-gone', JSON.stringify(details ?? {}))
   diagnosticsService()?.recordProcessGone('child-process-gone', details)
+  audit.processGone('helper', details, appQuitting)
   if (!details || details.type === 'Utility') return
   console.warn(`FaNotes: Hilfsprozess beendet (${details.type}, ${details.reason}).`)
 })
@@ -437,6 +452,8 @@ function diagnosticsService() {
       // Helpers are killed (SIGTERM, exit 15) on every quit; that is not a crash.
       isQuitting: () => appQuitting,
       testRun,
+      onFreeze: (ms, op) => audit.frozen(ms, op),
+      onNoFreeze: (events) => audit.notFrozen(events),
       isVisible: () => BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isVisible() && !window.isMinimized()),
       isOnline: () => net.isOnline(),
       isIdle: () => {
@@ -479,6 +496,8 @@ const IPC = Object.freeze({
   diagnosticsPreview: 'fanotes:diagnostics-preview',
   diagnosticsResetId: 'fanotes:diagnostics-reset-id',
   diagnosticsDeleteRemote: 'fanotes:diagnostics-delete-remote',
+  auditRecord: 'fanotes:audit-record',
+  auditJournal: 'fanotes:audit-journal',
   handwritingLearning: 'fanotes:handwriting-learning',
   bootstrap: 'fanotes:bootstrap',
   rendererReady: 'fanotes:renderer-ready',
@@ -2061,6 +2080,7 @@ function readConfig() {
         app.getVersion(),
       )
       diagnosticsService()?.applySettings(currentSettings)
+      audit.open()
       void sweepTrashUndo()
       void scrubConfigLeftovers({
         directory: app.getPath('userData'),
@@ -4819,7 +4839,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-)/
+const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -4854,8 +4874,10 @@ function handle(channel, listener) {
     if (mutating) { treeScanCache.bump(); vaultSearchIndex?.markDirty() }
     diagnosticsServiceInstance?.enter(channel)
     const write = writeCapture.started(channel, args)
+    const startedAt = performance.now()
     try {
       const result = await listener(event, ...args)
+      audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
       if (savesNoteLayer(channel, args)) noteLayerSaved(args[0])
@@ -4863,6 +4885,7 @@ function handle(channel, listener) {
       return result
     } catch (error) {
       writeCapture.settled(write, error ?? new Error('unknown'))
+      audit.ipcDone(channel, args, startedAt, undefined, error, true)
       throw error instanceof Error ? error : new Error(String(error ?? 'Unbekannter interner Fehler.'))
     } finally {
       if (mutating) {
@@ -5347,7 +5370,7 @@ function ensureUpdateManager() {
         app,
         getWindow: () => mainWindow,
         getSettings: () => currentSettings,
-        onOutcome: (outcome, reason) => diagnosticsService()?.recordUpdate(outcome, reason),
+        onOutcome: (outcome, reason) => { diagnosticsService()?.recordUpdate(outcome, reason); audit.update(outcome, reason) },
       })
       return updateManager
     }).catch((error) => {
@@ -5555,6 +5578,8 @@ function registerIpcHandlers() {
     if (!isTrustedIpcSender(event)) return
     diagnosticsService()?.recordRenderer(payload)
   })
+  ipcMain.on(IPC.auditRecord, (event, payload) => { if (isTrustedIpcSender(event)) audit.fromWindow(payload) })
+  handle(IPC.auditJournal, (_event, action) => audit.control(action, (folder) => shell.openPath(folder)))
   handle(IPC.diagnosticsStatus, async () => { await ensureBootstrap(); return diagnosticsService()?.status() ?? null })
   handle(IPC.diagnosticsPreview, async () => { await ensureBootstrap(); return diagnosticsService()?.preview() ?? null })
   handle(IPC.diagnosticsResetId, async () => diagnosticsService()?.resetInstallId() ?? '')
@@ -8702,6 +8727,7 @@ function registerIpcHandlers() {
         await persistConfig({ vaultPath: currentVaultPath, settings: nextSettings, preserveProtectedSecrets: true })
         currentSettings = nextSettings
         diagnosticsService()?.applySettings(currentSettings)
+        audit.settingsChanged(previousSettings, currentSettings)
         applyThemeToShell(currentSettings.theme)
         void localMcpHost().apply(currentSettings).catch(() => {})
         void applyOsSearch()
@@ -9420,6 +9446,7 @@ async function createWindow() {
     testDiag('render-process-gone', JSON.stringify(details ?? {}))
     if (!details || details.reason === 'clean-exit') return
     diagnosticsService()?.recordProcessGone('render-process-gone', details)
+    audit.processGone('window', details)
     console.error(`FaNotes: Renderer beendet (${details.reason}, exit=${details.exitCode ?? '?'}).`)
     if (!mainWindow || mainWindow.isDestroyed()) return
     const now = Date.now()
@@ -9441,9 +9468,11 @@ async function createWindow() {
   })
   mainWindow.webContents.on('unresponsive', () => {
     console.warn('FaNotes: Renderer antwortet nicht.')
+    audit.window('unresponsive', 'warn')
   })
   mainWindow.webContents.on('responsive', () => {
     console.info('FaNotes: Renderer antwortet wieder.')
+    audit.window('responsive')
   })
   mainWindow.on('close', (event) => {
     if (allowWindowClose || !mainWindow || mainWindow.webContents.isDestroyed()) return
@@ -9465,6 +9494,7 @@ async function createWindow() {
     // Sleep is no freeze: the lag numbers leave it out.
     powerMonitor.on('suspend', () => diagnosticsServiceInstance?.suspend())
     powerMonitor.on('resume', () => diagnosticsServiceInstance?.resume())
+    for (const event of ['suspend', 'resume']) powerMonitor.on(event, () => audit.power(event))
   }
   if (!sessionShutdownHandlerInstalled && process.platform === 'linux') {
     sessionShutdownHandlerInstalled = true
@@ -9961,6 +9991,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
+    audit.started({ version: app.getVersion(), electron: process.versions.electron, platform: process.platform, arch: process.arch, packaged: app.isPackaged })
     markStartPhase('ready')
     // Linux ends a session with a signal: save and go, without a question nobody is there to answer. Registered only now,
     // because Chromium puts its own handlers (a plain app.quit, which would ask) in place while it starts.
@@ -10097,6 +10128,7 @@ app.on('before-quit', (event) => {
   appQuitting = true
   try { localPageStatsStore?.flushAllSync() } catch { /* best effort */ }
   try { diagnosticsServiceInstance?.flush() } catch { /* best effort */ }
+  audit.quit()
   void localMcpHostInstance?.stop()
   stopNativeOcr(new Error('FaNotes wird beendet.'))
   inkOcr?.stop()

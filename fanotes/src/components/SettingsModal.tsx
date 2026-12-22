@@ -84,6 +84,7 @@ import { MarkdownDefaultSettings } from './MarkdownDefaultSettings'
 import { PersonalDictionarySection } from './PersonalDictionarySection'
 import { StatisticsPage } from './StatisticsPage'
 import { DiagnosticsCard } from './DiagnosticsCard'
+import { AuditSettingsSection } from './AuditSettingsSection'
 import { SyncConflictsPage } from './SyncConflictsPage'
 import { ShareSettingsPage, type ShareTarget } from './ShareSettingsPage'
 import { InkPersonalizationCard } from './InkPersonalizationCard'
@@ -207,6 +208,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'MCP-Server', detail: 'Claude, Cursor und andere KI-Programme', section: 'mcp', target: 'settings-mcp-local', keywords: 'mcp ki ai claude cursor chatgpt grok server stdio http token lokal notizen aufgaben schreibzugriff' },
   { label: 'Statistik', detail: 'Statistik', section: 'statistics', target: 'settings-stat-activity', keywords: 'statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync' },
   { label: 'Daten senden', detail: 'Absturzberichte, Fehler- und Leistungsdaten', section: 'senddata', target: 'settings-diagnostics', keywords: 'diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz' },
+  { label: 'Protokoll auf diesem Gerät', detail: 'Daten senden', section: 'senddata', target: 'settings-audit-journal', keywords: 'protokoll führen gespeichertes log journal fehlersuche ereignisse löschen ordner lokal' },
   { label: 'Konto & Benutzername', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden abmelden registrieren account login benutzername username name profil e-mail geräte nur auf diesem gerät' },
   { label: 'Synchronisierung', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-status', keywords: 'sync synchronisieren jetzt cloud status notizen speicher belegt' },
   { label: 'Sync-Optionen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-options', keywords: 'sync synchronisieren automatisch anhänge bilder ordner ausgeschlossen nur auf diesem gerät versionsverlauf handschriftmodell' },
@@ -1614,7 +1616,10 @@ export function SettingsModal({
             )}
 
             {active === 'senddata' && !isWeb && (
-              <DiagnosticsCard settings={settings} update={update} />
+              <>
+                <DiagnosticsCard settings={settings} update={update} />
+                <AuditSettingsSection />
+              </>
             )}
 
             {active === 'share' && (

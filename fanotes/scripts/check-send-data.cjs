@@ -542,7 +542,7 @@ const { validateDiagnosticsPayload } = await import('../../fanotes-site/diagnost
     'diagnosticsService()?.applySettings(currentSettings)',
     'diagnosticsServiceInstance?.flush()',
     'diagnosticsServiceInstance?.noteSessionEnd()',
-    'onOutcome: (outcome, reason) => diagnosticsService()?.recordUpdate(outcome, reason)',
+    'onOutcome: (outcome, reason) => { diagnosticsService()?.recordUpdate(outcome, reason)',
     "powerMonitor.on('suspend', () => diagnosticsServiceInstance?.suspend())",
     "powerMonitor.on('resume', () => diagnosticsServiceInstance?.resume())",
   ]) assert.ok(mainSource.includes(needle), `main.cjs wires ${needle}`)
