@@ -307,6 +307,12 @@
    "expected": "Fehler bei <quoted> Apostroph<quoted>code<quoted>akut´"
   },
   {
+   "input": "Notiz Tagebuch.fanote konnte nicht gespeichert werden",
+   "context": "desktop",
+   "max": 300,
+   "expected": "Notiz <file> konnte nicht gespeichert werden"
+  },
+  {
    "input": "Datei Bericht.docx, Bild.JPG, Song.m4a, Archiv.zip.",
    "context": "desktop",
    "max": 300,

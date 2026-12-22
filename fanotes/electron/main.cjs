@@ -78,6 +78,7 @@ const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
+const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
@@ -2466,7 +2467,7 @@ function ensureVaultWatch(root) {
   const scanRoot = async () => {
     if (currentVaultPath !== root) throw new Error('vault changed')
     const generation = treeScanCache.begin()
-    const entries = applyFileColors(await readTreeDirectory(root, root, 0, await readFolderColors(root)), await readFileColorsForTree(root))
+    const entries = applyFormerPaths(applyFileColors(await readTreeDirectory(root, root, 0, await readFolderColors(root)), await readFileColorsForTree(root)), await readFormerPaths(root))
     treeScanCache.finish(generation, root, entries)
     treeScanCache.setLive(generation, root, entries)
     return entries
@@ -2476,6 +2477,7 @@ function ensureVaultWatch(root) {
     if (currentVaultPath !== root) throw new Error('vault changed')
     const colors = await readFolderColors(root)
     const fileColors = await readFileColorsForTree(root)
+    const formerPaths = await readFormerPaths(root)
     const listed = new Map()
     for (const folder of folders) {
       const absolute = folder ? path.join(root, ...folder.split('/')) : root
@@ -2483,7 +2485,7 @@ function ensureVaultWatch(root) {
       const real = await fsp.realpath(absolute).catch(() => null)
       if (real !== absolute) return null
       if (folderLocations.exactPaths(folderLocationMap(root), folder)) return null
-      listed.set(folder, applyFileColors(await readTreeDirectory(root, absolute, folder ? folder.split('/').length : 0, colors, folder, root, true), fileColors))
+      listed.set(folder, applyFormerPaths(applyFileColors(await readTreeDirectory(root, absolute, folder ? folder.split('/').length : 0, colors, folder, root, true), fileColors), formerPaths))
     }
     // The live tree follows what the watcher just read (see tree-scan.cjs).
     treeScanCache.patchLive(root, listed)
@@ -3989,6 +3991,7 @@ function cleanCachedTreeEntries(candidate, parentPath = '', depth = 0, state = {
         if (entry.archivePath !== (extension === 'fanote' ? expectedPath : `${stem}.fanote`)) throw new Error('Der Dateibaum-Cache enthält einen ungültigen Notizpfad.')
         cleaned.archivePath = entry.archivePath
         if (extension === 'fanote' && entry.besideOldFile === true) cleaned.besideOldFile = true
+        if (extension !== 'fanote' && Array.isArray(entry.formerPaths) && entry.formerPaths.every(isFormerPath)) cleaned.formerPaths = entry.formerPaths
       }
       if (entry.oldFile === true && !cleaned.archivePath) cleaned.oldFile = true
       if (typeof entry.color === 'string' && /^#[\da-f]{6}$/i.test(entry.color)) cleaned.color = entry.color.toLowerCase()
@@ -5794,7 +5797,7 @@ function registerIpcHandlers() {
     const root = await assertCurrentVaultRoot()
     if (vaultPath !== root) throw new Error('Der Vault wurde während des Ladens verändert.')
     const folderColors = await readFolderColors(root)
-    const entries = applyFileColors(await readFastTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root))
+    const entries = applyFormerPaths(applyFileColors(await readFastTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root)), await readFormerPaths(root))
     setImmediate(() => { void writeTreeCache(root, entries) })
     ensureVaultWatch(root)
     return entries
@@ -5815,7 +5818,7 @@ function registerIpcHandlers() {
     }
     const generation = treeScanCache.begin()
     const folderColors = await readFolderColors(root)
-    const entries = applyFileColors(await readTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root))
+    const entries = applyFormerPaths(applyFileColors(await readTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root)), await readFormerPaths(root))
     treeScanCache.setLive(generation, root, entries)
     // The verified local cache makes subsequent starts independent of a full
     // NAS/disk traversal. Refreshing it must never delay the live tree result.

@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.share.ShareLinkRecord
 import ch.fasrv.fanotes.share.ShareMode
 import ch.fasrv.fanotes.share.normalizeUsername
+import ch.fasrv.fanotes.share.shareCutMessages
 
 private val Target = 48.dp
 
@@ -62,7 +63,7 @@ fun ShareDialogHost(model: FaNotesViewModel) {
         title = { Text(ui(if (current.isFolder) "Ordner teilen" else "Notiz teilen")) },
         text = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(current.rootPath.substringAfterLast('/').ifEmpty { current.rootPath }, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(if (current.isFolder) current.rootPath.substringAfterLast('/').ifEmpty { current.rootPath } else ch.fasrv.fanotes.vault.titleOf(current.rootPath), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 val created = current.created
                 if (created == null) {
                     ModeRow("Kopie", "Der Stand von jetzt. Spätere Änderungen erscheinen nicht im Link.", mode == ShareMode.COPY) { mode = ShareMode.COPY }
@@ -75,6 +76,7 @@ fun ShareDialogHost(model: FaNotesViewModel) {
                 } else {
                     Text(ui(if (created.mode == ShareMode.LIVE) "Live-Link erstellt" else "Link erstellt"), fontSize = 13.sp, color = LocalStatusInk.current.success)
                     SelectionContainer { Text(created.link, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary) }
+                    shareCutMessages(created).forEach { Text(ui(it), color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { clipboard.setText(AnnotatedString(created.link)); model.message.value = "Link kopiert." }, modifier = Modifier.heightIn(min = Target)) { Text(ui("Kopieren")) }
                         OutlinedButton(onClick = { shareChooser(context, created.link) }, modifier = Modifier.heightIn(min = Target)) { Text(ui("Senden …")) }
@@ -137,10 +139,14 @@ fun ShareSettingsCard(model: FaNotesViewModel, modifier: Modifier = Modifier) {
 private fun ShareRow(share: ShareLinkRecord, divider: Boolean, onCopy: () -> Unit, onSend: () -> Unit, onStop: () -> Unit, onForget: () -> Unit) {
     val kind = when {
         share.stopped -> "beendet"
+        share.mode == ShareMode.LIVE && share.notUpdated -> "live, wird nicht aktualisiert"
         share.mode == ShareMode.LIVE -> "live"
         else -> "Kopie"
     }
-    SettingRow(share.title.ifBlank { share.rootPath }, "${if (share.kind == "folder") "Ordner" else "Notiz"} · $kind · ${share.createdAt.take(10)}", divider = divider) {
+    // Each word on its own: the catalog knows the words, not the line with the date in it.
+    val line = "${ui(if (share.kind == "folder") "Ordner" else "Notiz")} · ${ui(kind)} · ${share.createdAt.take(10)}"
+    val cut = if (share.stopped) emptyList() else shareCutMessages(share).map { ui(it) }
+    SettingRow(share.title.ifBlank { share.rootPath }, (listOf(line) + cut).joinToString("\n"), divider = divider) {
         Row {
             if (!share.stopped) {
                 TextButton(onClick = onCopy, modifier = Modifier.heightIn(min = Target)) { Text(ui("Kopieren")) }

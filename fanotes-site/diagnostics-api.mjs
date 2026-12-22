@@ -80,13 +80,22 @@ export const scrubText = (input, context = {}, max = 300) => {
     .replace(/<dir>(?:[\\/][^\n,;<>|?*"]*)?/gu, '<path>')
     .replace(/(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|\/(?:home|Users|mnt|media|srv|var|tmp|root|opt|run|Volumes)\/)[^\n,;<>|?*"]*/gu, '<path>')
     .replace(/(?<![^\s/\\<>])[^\s/\\<>]+(?:[\\/][^\s/\\<>]+)+[\\/]?|[\\/][^\s/\\<>]+[\\/]/gu, '<path>')
-    .replace(/(?<![^\s<>])[^\s<>]+\.(?:md|markdown|famd|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/giu, '<file>')
+    .replace(/(?<![^\s<>])[^\s<>]+\.(?:md|markdown|famd|fanote|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/giu, '<file>')
     .replace(/\b[A-Fa-f0-9]{24,}\b/gu, '<hash>')
     .replace(/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}\b|\b[A-Za-z0-9_-]{40,}\b/gu, '<token>')
   for (const word of words) text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(word)}(?![\\p{L}\\p{N}])`, 'giu'), '<name>')
   return text.replace(/\s+/gu, ' ').trim().slice(0, max)
 }
 // scrub:end
+
+/**
+ * A typed comment names notes with spaces ("Mein Tagebuch.fanote"): nobody can tell where such a name starts, so all
+ * before the ending goes, back to a line break or a character no name can hold (a comma, a dash or an apostrophe it
+ * can), and everything inside [[ ]]. The apps run the same rule before they send.
+ */
+const withoutNoteNames = (comment) => comment
+  .replace(/\[\[[^\n]*?(?:\]\]|$)/gmu, '<name>')
+  .replace(/(?<=^|[\n"?*|<>:])[^\n"?*|<>:]*\.(?:md|markdown|famd|fanote|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/gimu, ' <file>')
 
 const int = (value, max = 1_000_000) => (Number.isFinite(value) && value >= 0 ? Math.min(max, Math.round(value)) : 0)
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
@@ -308,7 +317,7 @@ export const validateDiagnosticsPayload = (body) => {
     const days = cleanUpdateDays(body.updates.days)
     if (days.length) record.updates = { days }
   }
-  if (typeof body.comment === 'string' && body.comment.trim()) record.comment = scrubText(body.comment.slice(0, MAX_COMMENT_INPUT), {}, 1000)
+  if (typeof body.comment === 'string' && body.comment.trim()) record.comment = scrubText(withoutNoteNames(body.comment.slice(0, MAX_COMMENT_INPUT)), {}, 1000)
   if (!record.usage && !record.logs && !record.crashes && !record.perf && !record.sync && !record.updates) return { ok: false, error: 'Leere Nutzlast.' }
   return { ok: true, record }
 }
