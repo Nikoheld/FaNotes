@@ -200,6 +200,11 @@ export class UserShareManager {
   private readonly liveChannels = new Map<string, Set<LiveChannel>>()
   /** Notes being edited live, keyed by share id and vault path. Their files are not pulled over or conflict-copied. */
   private readonly livePaths = new Map<string, number>()
+  /**
+   * The same for a note that is being joined. The file sync leaves it alone: neither side's file is newer yet, so a pull would
+   * keep the local one as a conflict copy, and a push (rebaseLive) would write it over what others saved meanwhile.
+   */
+  private readonly joiningPaths = new Map<string, number>()
   private readonly liveWaiters = new Map<string, Set<() => void>>()
 
   constructor(private readonly engine: SyncEngine, private readonly api: SyncApi = new SyncApi()) {}
@@ -795,7 +800,7 @@ export class UserShareManager {
         }
         continue
       }
-      if (base && this.livePaths.has(`${entry.view.id}\n${this.pathFor(dir, base.rel)}`)) { deferred = true; continue }
+      if (base && this.isLiveOrJoining(entry.view.id, this.pathFor(dir, base.rel))) { deferred = true; continue }
       const download = await this.api.shareDownload(session, entry.view.id, remote.id)
       if ('deleted' in download) { delete local.held?.[remote.id]; delete local.copies?.[remote.id]; continue }
       const meta = await decryptMeta(entry.keys, remote.id, download.meta)
@@ -818,7 +823,7 @@ export class UserShareManager {
       if (this.hooks.isPathBusy?.(path)) { deferred = true; continue }
       // A note that is open for live editing is the live state's to write: the shared file will
       // match it once the session ends, and a pull now would only produce a conflict copy.
-      if (this.livePaths.has(`${entry.view.id}\n${path}`)) { deferred = true; continue }
+      if (this.isLiveOrJoining(entry.view.id, path)) { deferred = true; continue }
       const mtime = meta.mtimeMs || (this.hooks.now?.() ?? Date.now())
       // A file that cannot be written (a name the system refuses, a full disk) does not stop the others: it is kept as held
       // (shown quietly in the share list) and tried again on the next pull.
@@ -928,7 +933,7 @@ export class UserShareManager {
       const base = local.files[fileId]
       if (base && base.size === file.size && base.mtimeMs === file.mtimeMs) continue
       const path = this.pathFor(dir, rel)
-      if (this.hooks.isPathBusy?.(path)) continue
+      if (this.hooks.isPathBusy?.(path) || this.joiningPaths.has(`${entry.view.id}\n${path}`)) continue
       const bytes = await host.read(path)
       const sha = await sha256Hex(bytes)
       // A copy this device wrote for a file whose name was taken under another spelling is not its own file until somebody
@@ -945,6 +950,8 @@ export class UserShareManager {
         local.files[fileId] = { rel, revision, sha256: sha, size: file.size, mtimeMs: file.mtimeMs, own: true }
       } catch (error) {
         if (error instanceof SyncApiError && error.conflict) {
+          // The join began during this upload: it is looked at again when the join has ended.
+          if (this.joiningPaths.has(`${entry.view.id}\n${path}`)) continue
           // Both people write the same merged text while a note is live; the second upload only needs the newer base.
           if (this.livePaths.has(`${entry.view.id}\n${path}`) && await this.rebaseLive(session, entry, fileId, sha, rel, file, local, blob, meta)) continue
           conflicted = true
@@ -1082,6 +1089,24 @@ export class UserShareManager {
     }
   }
 
+  private isLiveOrJoining(shareId: string, path: string) {
+    const key = `${shareId}\n${path}`
+    return this.livePaths.has(key) || this.joiningPaths.has(key)
+  }
+
+  /** Takes the note's files out of the file sync (in `paths`) until the returned function is called. */
+  private guardFiles(paths: Map<string, number>, shareId: string, path: string, archive: string | null) {
+    const guarded = [...noteFamily(path), ...(archive ? [archive] : [])].map((member) => `${shareId}\n${member}`)
+    for (const guard of guarded) paths.set(guard, (paths.get(guard) ?? 0) + 1)
+    return () => {
+      for (const guard of guarded) {
+        const count = (paths.get(guard) ?? 1) - 1
+        if (count <= 0) paths.delete(guard)
+        else paths.set(guard, count)
+      }
+    }
+  }
+
   /** Calls `wake` when the note's share has live traffic or the push channel comes back. Returns the unsubscribe. */
   waitForLive(shareId: string, wake: () => void) {
     const set = this.liveWaiters.get(shareId) ?? new Set<() => void>()
@@ -1101,6 +1126,22 @@ export class UserShareManager {
    * the outbox, the cache or the file, and ends with reason 'aborted': the caller joins again.
    */
   async openLive(path: string, read: (path: string) => string | null, signal?: AbortSignal): Promise<LiveOpenOutcome> {
+    const info = this.liveInfoFor(path)
+    if (!info) return { note: null, reason: 'unavailable' }
+    const release = this.guardFiles(this.joiningPaths, info.shareId, path, this.hooks.archiveOf?.(path) ?? null)
+    let joined = false
+    try {
+      const outcome = await this.joinLive(path, read, signal)
+      joined = outcome.note !== null
+      return outcome
+    } finally {
+      release()
+      // The note stays (or becomes again) a plain synced file: what the file sync left alone meanwhile is looked at now.
+      if (!joined) void this.syncShare(info.shareId)
+    }
+  }
+
+  private async joinLive(path: string, read: (path: string) => string | null, signal?: AbortSignal): Promise<LiveOpenOutcome> {
     const info = this.liveInfoFor(path)
     const session = this.session
     const entry = info ? this.opened.get(info.shareId) : null
@@ -1159,15 +1200,10 @@ export class UserShareManager {
     channels.add(note.channel)
     this.liveChannels.set(info.shareId, channels)
     const archive = this.hooks.archiveOf?.(path) ?? null
-    const guarded = [...noteFamily(path), ...(archive ? [archive] : [])].map((member) => `${info.shareId}\n${member}`)
-    for (const guard of guarded) this.livePaths.set(guard, (this.livePaths.get(guard) ?? 0) + 1)
+    const release = this.guardFiles(this.livePaths, info.shareId, path, archive)
     note.onClosed(() => {
       channels.delete(note.channel)
-      for (const guard of guarded) {
-        const count = (this.livePaths.get(guard) ?? 1) - 1
-        if (count <= 0) this.livePaths.delete(guard)
-        else this.livePaths.set(guard, count)
-      }
+      release()
       // The shared file takes over again: whatever the session wrote is uploaded now.
       this.notifyLocalChange()
       void this.syncShare(info.shareId)

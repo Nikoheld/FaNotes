@@ -604,6 +604,62 @@ try {
     ben.app.archives.clear()
   }
 
+  // ── A slow (re)join: the file sync leaves the note alone until the session is there. Neither a conflict copy, nor the local
+  // file written over what the other person saved meanwhile. When the join is given up, the sync takes over again at once. ──
+  {
+    anna.host.put('Neu/Eins.md', 'eins')
+    const id = await anna.shares.share({ path: 'Neu/Eins.md', kind: 'note', username: 'ben.k', permission: 'edit' })
+    const bpath = 'Mit mir geteilt/Anna_F/Eins/Eins.md'
+    await until(() => ben.host.text(bpath) === 'eins', 'the note to join again arrives')
+    const copies = () => [...anna.host.files.keys()].filter((path) => path.startsWith('Neu/') && /Konflikt/u.test(path))
+    const base = () => Object.values(ben.shares.persisted.shares[id].files)[0].sha256
+    const first = (await anna.shares.openLive('Neu/Eins.md', () => 'eins')).note
+    assert.ok(first)
+    await first.close()
+    await sleep(500)
+    // Held at its first request: nothing in the join cuts that one short.
+    const realRoom = anna.shares.api.liveRoom.bind(anna.shares.api)
+    const rejoin = async (annaText, benText, fails) => {
+      let gate
+      const wait = new Promise((resolve) => { gate = resolve })
+      anna.shares.api.liveRoom = async (...args) => { await wait; return realRoom(...args) }
+      const controller = new AbortController()
+      const joining = anna.shares.openLive('Neu/Eins.md', () => anna.host.text('Neu/Eins.md'), controller.signal)
+      await sleep(100)
+      // Both sides save while the join runs.
+      const before = base()
+      ben.host.put(bpath, benText)
+      ben.engine.notifyLocalChange()
+      await until(() => base() !== before, 'the other person\'s file is on the server')
+      anna.host.put('Neu/Eins.md', annaText)
+      anna.engine.notifyLocalChange()
+      await sleep(900)
+      assert.deepEqual(copies(), [], 'no conflict copy while the note is being joined')
+      assert.equal(anna.host.text('Neu/Eins.md'), annaText, 'the file stays as it is meanwhile')
+      assert.equal(ben.host.text(bpath), benText, 'and is not written over the other one')
+      if (fails) controller.abort()
+      gate()
+      const outcome = await joining
+      anna.shares.api.liveRoom = realRoom
+      return outcome
+    }
+    const again = (await rejoin('eins\nAnna', 'eins\nBen', false)).note
+    assert.ok(again, 'joined')
+    // The session's text goes into the file, as the editor does it.
+    anna.host.put('Neu/Eins.md', 'eins\nAnna\nBen')
+    anna.engine.notifyLocalChange()
+    await until(() => ben.host.text(bpath) === 'eins\nAnna\nBen', 'the session\'s text reaches the other file')
+    await again.close()
+    await sleep(500)
+    assert.deepEqual(copies(), [], 'no conflict copy after a join')
+    const failed = await rejoin('zwei\nAnna', 'zwei\nBen', true)
+    assert.equal(failed.note, null)
+    await until(() => copies().length === 1, 'after a join that was given up the file sync goes on by itself')
+    assert.deepEqual([anna.host.text('Neu/Eins.md'), anna.host.text(copies()[0])].sort(), ['zwei\nAnna', 'zwei\nBen'], 'and keeps both texts')
+    await anna.shares.remove(id)
+    await until(() => ben.shares.getState().shares.length === 0, 'the join-again share is removed')
+  }
+
   // ── A share made by an older version also carried X.pdf next to X.md (another note). The friend's copy of it must
   // never overwrite the owner's own X.pdf, and the owner deleting or renaming X.pdf must not remove the friend's copy. ──
   {
