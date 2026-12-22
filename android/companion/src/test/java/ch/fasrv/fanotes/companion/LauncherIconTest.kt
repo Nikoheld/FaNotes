@@ -5,13 +5,16 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
@@ -64,11 +67,20 @@ class LauncherIconTest {
         StrictComponentShadow.refuse = null
     }
 
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    // A model's state writes leave work on the main looper. Left there, Robolectric drops it, and Compose's global
+    // snapshot notifier then stays stuck: later screen tests no longer recompose.
+    @After fun drain() = idle()
+
     private fun model(): CompanionModel {
         val graph = CompanionGraph(context)
         graph.commuteRequestsAllowed = false
         graph.markOnboardingSeen(); graph.setLocalAccess(true)
-        return CompanionModel(graph)
+        val model = CompanionModel(graph)
+        val start = System.currentTimeMillis()
+        while ((!model.schoolReady || model.loading) && System.currentTimeMillis() - start < 20_000) { idle(); Thread.sleep(10) }
+        return model
     }
 
     /** The alias of an icon choice, found in the merged manifest by the icon it shows. */
