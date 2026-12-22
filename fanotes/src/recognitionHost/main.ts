@@ -23,6 +23,7 @@ import type { MathSolverAction } from '../lib/mathSolver'
 import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from '../lib/spellingResources'
 import { base64ToFloat32, float32ToBase64 } from './codec'
 import { minBy } from '../../../src/lib/extent'
+import type { InkRecognitionOptions } from '../lib/inkRecognition'
 
 type Mode = 'math' | 'text'
 type Preference = Mode | 'auto'
@@ -35,6 +36,9 @@ type Native = {
   payload(id: number): string
   result(id: number, json: string): void
   ready(): void
+  /** The app's copy of what was taught ('' when there is none), and its newest version (`taughtBackup.ts`). */
+  taught?(): string
+  saveTaught?(json: string): void
 }
 
 type Page = {
@@ -97,18 +101,71 @@ const loadAll = async () => {
   return { loaded, recognition }
 }
 
-const recognizeNeural = async (page: Page, strokes: Stroke[]) => {
-  if (!page.neural) return null
-  const { recognizeInk } = await ink()
-  // The tablet does not show yet what a conversion leaves out, so it leaves out nothing.
-  return recognizeInk(strokes, page.language, page.width, page.height, { readEverything: true })
+/**
+ * What the writer taught this tablet. It learns lines and words only: fitting the reading to a writer runs the model hundreds
+ * of times, which on a tablet would run beside the pen and off the battery.
+ */
+const personalization = async () => {
+  const module = await import('../lib/inkPersonalization')
+  module.setAutomaticStyleFit(false)
+  restored ??= restoreTaught(module)
+  await restored
+  return module
 }
 
+type Personalization = typeof import('../lib/inkPersonalization')
+/** True when the database holds what the app's copy has, so the copy may be written again. */
+let restored: Promise<boolean> | null = null
+
+/** Fills an empty database from the app's copy. A writer who took every line back still has a profile: that is not empty. */
+const restoreTaught = async (module: Personalization) => {
+  try {
+    const { getInkPersonalProfile, countInkLineSamples } = await import('../lib/inkPersonalStore')
+    if (await getInkPersonalProfile() || await countInkLineSamples()) return true
+    const copy = native?.taught?.()
+    if (!copy) return true
+    const { unpackTaught } = await import('./taughtBackup')
+    const { bundle, enabled } = unpackTaught(copy)
+    await module.importInkPersonalBundle(bundle)
+    if (!enabled) await module.setInkPersonalizationEnabled(false)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** After every change of what is taught. The copy is a second one: a line that is stored does not fail because of it. */
+const keepTaught = async () => {
+  try {
+    if (!native?.saveTaught || !await restored) return
+    const [{ packTaught }, { listInkLineSamples, getInkPersonalProfile }] = await Promise.all([import('./taughtBackup'), import('../lib/inkPersonalStore')])
+    native.saveTaught(packTaught(await listInkLineSamples(), await getInkPersonalProfile()))
+  } catch {
+    // The next change writes it.
+  }
+}
+
+const recognizeNeural = async (page: Page, strokes: Stroke[], options: InkRecognitionOptions) => {
+  if (!page.neural) return null
+  const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([ink(), personalization()])
+  // The taught words are an extra: without them the line is read as before.
+  await activateInkPersonalization(page.language).catch(() => null)
+  return recognizeInk(strokes, page.language, page.width, page.height, options)
+}
+
+/**
+ * Left-out ink to read too. `shown` is the reading on the card and `edited` what the user made of it: that is kept. Without
+ * them it is a plain reading, for a caller that cannot say what was left out.
+ */
+type Include = { words: boolean; drawing: boolean; shown?: string; edited?: string }
+
 /** `recognize` in `DrawingBoard.tsx`: the conversion of a selection or a page. */
-const recognize = async (page: Page & { mode: Preference; lastMode: Mode }) => {
+const recognize = async (page: Page & { mode: Preference; lastMode: Mode; include?: Include }) => {
   const { loaded, recognition } = await loadAll()
   const strokes = page.strokes
-  let resolvedMode: Mode = page.mode === 'math' ? 'math' : 'text'
+  // More ink for a text that is on the card already: it stays a text, whatever the mode was.
+  const merging = page.include?.shown !== undefined
+  let resolvedMode: Mode = page.mode === 'math' && !merging ? 'math' : 'text'
   let recognized: RecognitionToken[] = []
   let value = ''
   let automatic = null as AutomaticRecognitionResult | null
@@ -124,21 +181,23 @@ const recognize = async (page: Page & { mode: Preference; lastMode: Mode }) => {
     value = classic.value
     automatic = classic.automatic
   }
-  if (page.mode === 'math' || !page.neural) await runClassic()
+  if (!merging && (page.mode === 'math' || !page.neural)) await runClassic()
   let reading: Awaited<ReturnType<typeof recognizeNeural>> = null
   let engineName: 'glyphenwerk' | 'fanotes-ink' = 'glyphenwerk'
   let neuralError = ''
-  if (page.mode !== 'math' && page.neural) {
+  /** What is not in the text; the card says it, and reads it too when asked (`include`). `drawing` are places in `strokes`. */
+  let leftOut = { words: 0, drawing: [] as number[] }
+  if ((page.mode !== 'math' || merging) && page.neural) {
     try {
-      reading = await recognizeNeural(page, strokes)
+      reading = await recognizeNeural(page, strokes, { include: page.include })
     } catch (error) {
       // The classic glyph result stays, as on the desktop.
       neuralError = error instanceof Error ? error.message : String(error)
       // Cancelled by the app (it refuses further model calls): do not start the slow fallback.
-      if (/abgebrochen/u.test(neuralError)) throw error
+      if (merging || /abgebrochen/u.test(neuralError)) throw error
     }
     const enough = page.mode === 'text' ? Boolean(reading?.text.trim()) : Boolean(reading && readsAsProse(reading.text, reading))
-    if (!enough) await runClassic()
+    if (!enough && !merging) await runClassic()
   }
   const detected = automatic as AutomaticRecognitionResult | null
   let confidence = detected?.confidence ?? averageConfidence(recognized)
@@ -146,18 +205,27 @@ const recognize = async (page: Page & { mode: Preference; lastMode: Mode }) => {
   if (reading) {
     const compact = reading.text.replace(/\s/gu, '')
     const assessment = assessNeuralTextModeCandidate(reading.text, page.language, reading, detected)
-    const usableExplicitText = page.mode === 'text' && (compact.length >= 1 || assessment.letters >= 1)
+    const usableExplicitText = (page.mode === 'text' || merging) && (compact.length >= 1 || assessment.letters >= 1)
     if (reading.text && (usableExplicitText || detected?.mode === 'text' || assessment.shouldUseText)) {
       resolvedMode = 'text'
       value = reading.text
       confidence = reading.confidence
       engineName = 'fanotes-ink'
+      leftOut = { words: reading.leftOut.words.length, drawing: reading.leftOut.drawing }
       reason = reading.personalized
         ? 'lokale Stifterkennung mit persönlicher Anpassung'
         : 'lokale Stifterkennung (Zeilenmodell mit Sprachmodell)'
     }
   }
-  return { mode: resolvedMode, value, confidence, reason, engine: engineName, neuralError }
+  let edited = value
+  if (page.include && merging) {
+    if (engineName !== 'fanotes-ink') throw new Error('Das Ausgelassene konnte nicht gelesen werden.')
+    const { mergeReading } = await import('../lib/readingMerge')
+    const merged = mergeReading(page.include.shown ?? '', value, page.include.edited ?? '')
+    if (merged === null) throw new Error('Dein korrigierter Text bleibt, wie er ist: Er liess sich mit dem neu Gelesenen nicht zusammenführen.')
+    edited = merged
+  }
+  return { mode: resolvedMode, value, edited, confidence, reason, engine: engineName, neuralError, leftOut }
 }
 
 const BACKGROUND_RECOGNITION_CHUNK = 24
@@ -212,7 +280,7 @@ const transcribe = async (page: Page & { mode: Preference; lastMode: Mode; lineL
       ))
       let neuralValue = ''
       try {
-        const result = await recognizeNeural(page, chunk.strokes)
+        const result = await recognizeNeural(page, chunk.strokes, { readEverything: true })
         if (result) {
           const assessment = assessNeuralTextModeCandidate(result.text, page.language, result, automatic)
           const minimum = backgroundMode === 'text' ? personalEvidence ? 0 : 32 : 54
@@ -334,6 +402,50 @@ const checkSteps = async (page: Page) => {
   return { lines, result: await verifyLines(lines) }
 }
 
+/** What the GlyphenWerk screen shows: the lines to write, the next one that is not taught yet, and what is taught. */
+const teachState = async () => {
+  const [{ inkPersonalizationSummary }, { lastInkTeaching }, { listInkLineSamples }, { INK_TEACH_PROMPTS }] = await Promise.all([
+    personalization(), import('../lib/inkTeaching'), import('../lib/inkPersonalStore'), import('../lib/inkTeachPrompts'),
+  ])
+  const [summary, last, samples] = await Promise.all([inkPersonalizationSummary(), lastInkTeaching(), listInkLineSamples()])
+  const taught = new Set(samples.map((sample) => `${sample.language}:${sample.text}`))
+  const next = (language: Language) => Math.max(0, INK_TEACH_PROMPTS[language].findIndex((text) => !taught.has(`${language}:${text}`)))
+  return {
+    prompts: INK_TEACH_PROMPTS,
+    next: { de: next('de'), en: next('en') },
+    lines: summary.lines,
+    words: summary.vocabulary,
+    enabled: summary.enabled,
+    last: last && { text: last.text, language: last.language },
+  }
+}
+
+/** `teach` in `HandwritingTeach.tsx`: reads the line first; nothing is kept while there is a question about it. */
+const teach = async (page: Page & { text: string; anyway: 'yes' | 'no' }) => {
+  if (!page.neural) throw new Error('Das Handschriftmodell ist auf diesem Gerät nicht installiert.')
+  const [{ recognizeInk, normalizeInkText }, { activateInkPersonalization }, teaching] = await Promise.all([ink(), personalization(), import('../lib/inkTeaching')])
+  await activateInkPersonalization(page.language).catch(() => null)
+  const read = (await recognizeInk(page.strokes, page.language, page.width, page.height)).text.replace(/\s+/gu, ' ').trim()
+  if (page.anyway !== 'yes') {
+    const missing = teaching.missingWords(page.text, read)
+    if (missing.length) return { kind: 'part', read, missing: missing.join(' ') }
+    if (teaching.looksLikeAnotherText(page.text, read)) return { kind: 'other-text', read }
+  }
+  await teaching.teachInkLine(page.text, page.language, page.strokes, page.width, page.height)
+  await keepTaught()
+  return { kind: 'learned', read, correct: normalizeInkText(read) === normalizeInkText(page.text) }
+}
+
+/** Takes the newest taught line back; null when there is none. */
+const undoTeach = async () => {
+  const [{ lastInkTeaching, undoInkTeaching }] = await Promise.all([import('../lib/inkTeaching'), personalization()])
+  const step = await lastInkTeaching()
+  if (!step) return null
+  await undoInkTeaching(step)
+  await keepTaught()
+  return { text: step.text, language: step.language }
+}
+
 const methods: Record<string, (payload: never) => Promise<unknown>> = {
   recognize,
   transcribe,
@@ -341,6 +453,20 @@ const methods: Record<string, (payload: never) => Promise<unknown>> = {
   solve,
   checkSteps,
   verifyLines: (payload: { lines: CorrectionLine[] }) => verifyLines(payload.lines),
+  teachState,
+  teach,
+  undoTeach,
+  useTaught: async (request: { enabled: boolean }) => {
+    await (await personalization()).setInkPersonalizationEnabled(request.enabled)
+    await keepTaught()
+    return true
+  },
+  /** The words of a text the user inserted. The desktop keeps the written lines too, to fit itself to them; see `personalization`. */
+  learnWords: async (request: { text: string; language: Language }) => {
+    const learned = await (await personalization()).learnInkWords(request.text, request.language)
+    if (learned) await keepTaught()
+    return learned
+  },
   warm: async () => {
     await loadAll()
     return true

@@ -2952,6 +2952,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun undo() {
+        if (recognition.undoConversion()) return
         val sheets = sheetImageHistory()
         if (sheets.canUndo(session.undoStamp)) {
             sheets.undo(session.changeCount)?.let { step -> updateWorksheetPlacement(step.worksheetId, record = false) { step.before } }
@@ -2972,6 +2973,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun redo() {
+        if (recognition.redoConversion()) return
         val sheets = sheetImageHistory()
         if (sheets.canRedo(session.undoStamp, session.changeCount)) {
             sheets.redo()?.let { step -> updateWorksheetPlacement(step.worksheetId, record = false) { step.after } }
@@ -3081,8 +3083,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Ink undo plus the PDF text marks ([ch.fasrv.fanotes.desk.PdfMarkHistory]). */
-    val canUndo: Boolean get() = session.canUndo || sheetImageHistory().canUndo(session.undoStamp) || pdfMarkHistory().canUndo(session.undoStamp)
-    val canRedo: Boolean get() = session.canRedo || sheetImageHistory().canRedo(session.undoStamp, session.changeCount) || pdfMarkHistory().canRedo(session.undoStamp, session.changeCount)
+    val canUndo: Boolean get() = session.canUndo || sheetImageHistory().canUndo(session.undoStamp) || pdfMarkHistory().canUndo(session.undoStamp) || recognition.canUndoConversion
+    val canRedo: Boolean get() = session.canRedo || sheetImageHistory().canRedo(session.undoStamp, session.changeCount) || pdfMarkHistory().canRedo(session.undoStamp, session.changeCount) || recognition.canRedoConversion
 
     private val markHistory = ch.fasrv.fanotes.desk.PdfMarkHistory()
     private val sheetHistory = ch.fasrv.fanotes.desk.SheetImageHistory()

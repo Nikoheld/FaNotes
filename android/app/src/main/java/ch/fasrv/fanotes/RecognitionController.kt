@@ -10,7 +10,9 @@ import ch.fasrv.fanotes.ink.encodeGlyphLibrary
 import ch.fasrv.fanotes.ink.glyphsForSynthesis
 import ch.fasrv.fanotes.ink.synthesizeHandwriting
 import ch.fasrv.fanotes.ink.synthesizeHandwritingToFit
+import ch.fasrv.fanotes.recognition.ConversionInclude
 import ch.fasrv.fanotes.recognition.ConversionResult
+import ch.fasrv.fanotes.recognition.InkRecognitionEngine
 import ch.fasrv.fanotes.recognition.MathCheckResult
 import ch.fasrv.fanotes.recognition.MathInputException
 import ch.fasrv.fanotes.recognition.MathSolverResult
@@ -61,7 +63,21 @@ data class ConversionUi(
     /** The strokes read, kept by identity: the page may change while the card is open, which shifts [strokeIndexes]. */
     val strokes: List<InkStroke> = emptyList(),
     val rect: NormalizedRect? = null,
-)
+    /** Those of [strokes] the recognizer was given, in its order; symbols and other art are never read. */
+    val read: List<InkStroke> = emptyList(),
+    /** The user took the text; it is being written into the note. */
+    val inserting: Boolean = false,
+    /** Crossed-out words and a drawing the line model found, and which of them [result] contains. */
+    val struckWords: Int = 0,
+    val drawing: Boolean = false,
+    val included: ConversionInclude = ConversionInclude(words = false, drawing = false),
+) {
+    /** What "Ersetzen" takes off the page: the ink that became text. A drawing that was left out stays, and so does art. */
+    val replaced: List<InkStroke> get() {
+        val kept = result?.leftOutDrawing.orEmpty()
+        return if (kept.isEmpty()) read else read.filterIndexed { index, _ -> index !in kept }
+    }
+}
 
 data class SolverUi(
     val running: Boolean,
@@ -107,6 +123,16 @@ class RecognitionController(
     private var solutionInkJob: Job? = null
     private val indexed = HashMap<String, Pair<Int, Long>>()
 
+    /** A test puts its own reader here. */
+    internal var reader: InkRecognitionEngine? = null
+    private val engine: InkRecognitionEngine get() = reader ?: graph.inkRecognizer
+    private val inserted = ConversionHistory()
+    /** Teaching lines on the GlyphenWerk screen; it lives as long as the app shows notes, not only the screen. */
+    val teaching by lazy { HandwritingTeachController(scope, { teacher }, { graph.inkModels.installedWhenChecked() }, { recognitionLanguage(settings[SETTING_RECOGNITION_LANGUAGE]) }, ::notice) }
+    internal var teacher: HandwritingTeacher? = null
+        get() = field ?: graph.inkRecognizer
+    private val pending by lazy { PendingReplacement(model.getApplication()) }
+
     init {
         scope.launch {
             model.open.map { it?.path }.distinctUntilChanged().collect { closeAll() }
@@ -132,7 +158,7 @@ class RecognitionController(
     suspend fun readArea(strokes: List<InkStroke>): String {
         val usable = handwritingStrokes(strokes)
         if (!enabled || usable.isEmpty()) return ""
-        return graph.inkRecognizer.recognize(page(usable), preference, lastMode).value.trim()
+        return engine.recognize(page(usable), preference, lastMode, ConversionInclude.EVERYTHING).value.trim()
     }
 
     private fun requireEnabled(): Boolean {
@@ -177,23 +203,34 @@ class RecognitionController(
     // ---- Conversion ("Umwandeln") ----
 
     fun startConversion(selectionOnly: Boolean, requested: RecognitionPreference = preference) {
-        if (!requireEnabled()) return
-        val (strokes, indexes) = scopedStrokes(selectionOnly) ?: return
+        if (!requireEnabled() || conversion.value?.inserting == true) return
+        val onPage = model.session.document.strokes
+        val indexes = if (selectionOnly) model.session.selection else onPage.indices.toSet()
+        val strokes = indexes.sorted().mapNotNull { onPage.getOrNull(it) }
         solver.value = null
         checker.value = null
         cancelRuns()
         val path = model.open.value?.path
-        val onPage = model.session.document.strokes
         conversion.value = ConversionUi(
-            if (selectionOnly) "selection" else "page", running = true, preference = requested,
-            strokeIndexes = indexes, strokes = indexes.sorted().mapNotNull { onPage.getOrNull(it) }, rect = strokesRect(strokes),
+            if (selectionOnly) "selection" else "page", running = true, preference = requested, strokeIndexes = indexes, strokes = strokes,
         )
         job = scope.launch {
             try {
-                val result = graph.inkRecognizer.recognize(page(strokes), requested, lastMode)
+                // A full page is hundreds of thousands of points: not on the main thread.
+                val (read, rect) = withContext(Dispatchers.Default) { handwritingStrokes(strokes).let { it to strokesRect(it) } }
+                if (read.isEmpty()) {
+                    conversion.value = null
+                    notice(if (selectionOnly) "Wähle zuerst Handschrift mit dem Lasso aus." else "Auf dieser Seite gibt es noch keine Handschrift.")
+                    return@launch
+                }
+                conversion.value = conversion.value?.copy(read = read, rect = rect)
+                val result = engine.recognize(page(read), requested, lastMode)
                 if (model.open.value?.path != path) return@launch
                 model.updateDesk(SETTING_RECOGNITION_LAST_MODE, result.mode)
-                conversion.value = conversion.value?.copy(running = false, result = result, value = result.value, mode = result.mode, error = null)
+                conversion.value = conversion.value?.copy(
+                    running = false, result = result, value = result.value, mode = result.mode, error = null,
+                    struckWords = result.leftOutWords, drawing = result.leftOutDrawing.isNotEmpty(),
+                )
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -202,8 +239,44 @@ class RecognitionController(
         }
     }
 
+    /** Reads left-out ink too, or leaves it out again. What the user corrected on the card stays; so does the card when it fails. */
+    fun includeLeftOut(words: Boolean, drawing: Boolean) {
+        val current = conversion.value ?: return
+        val shown = current.result ?: return
+        if (current.running || current.inserting || current.read.isEmpty()) return
+        cancelRuns()
+        val path = model.open.value?.path
+        conversion.value = current.copy(running = true)
+        job = scope.launch {
+            try {
+                val include = ConversionInclude(words, drawing, shown.value, current.value)
+                val result = engine.recognize(page(current.read), current.preference, lastMode, include)
+                if (model.open.value?.path != path) return@launch
+                conversion.value = conversion.value?.copy(
+                    running = false, result = result, value = result.edited, included = include,
+                    struckWords = if (words) current.struckWords else result.leftOutWords,
+                    drawing = if (drawing) current.drawing else result.leftOutDrawing.isNotEmpty(),
+                )
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                conversion.value = conversion.value?.copy(running = false)
+                notice(error.message ?: "Das Ausgelassene konnte nicht gelesen werden.")
+            }
+        }
+    }
+
+    /** Stops [includeLeftOut]: the card shows the reading it had. */
+    fun cancelInclude() {
+        val current = conversion.value ?: return
+        if (!current.running || current.result == null) return
+        job?.cancel()
+        conversion.value = current.copy(running = false)
+    }
+
     fun rerunConversion(requested: RecognitionPreference) {
         val current = conversion.value ?: return
+        if (current.inserting) return
         model.updateDesk(SETTING_RECOGNITION_MODE, requested.id)
         if (current.scope == "selection" && current.strokes.isNotEmpty()) model.session.selectStrokes(current.strokes)
         startConversion(current.scope == "selection", requested)
@@ -217,33 +290,156 @@ class RecognitionController(
         conversion.value = conversion.value?.copy(mode = if (mode == "math") "math" else "text")
     }
 
-    /** `insertConversion`: Markdown at the end of the note, the ink stays unless [removeInk]. */
+    /** `insertConversion`: Markdown at the end of the note, the ink stays unless [removeInk]. One "Rückgängig" takes all of it back. */
     fun insertConversion(removeInk: Boolean) {
         val current = conversion.value ?: return
+        if (current.running || current.inserting) return
         val block = conversionMarkdown(current.value, current.mode)
         if (block.isEmpty()) return
-        if (model.open.value == null) {
+        val note = model.open.value
+        if (note == null) {
             notice("Öffne zuerst eine Notiz, damit die Konvertierung eingefügt werden kann.")
             return
         }
-        model.updateMarkdown(appendMarkdownBlock(model.markdown.value, block), typed = false)
-        val y = current.rect?.y ?: 0.0
-        val transcript = mergeTranscript(
-            model.session.document.extras.string("searchTranscript").orEmpty(),
-            current.value.trim().trim('$').split('\n').filter { it.isNotBlank() }.map { TranscriptEntry(y, it, current.mode) },
-            replace = current.scope == "page",
-        )
-        model.session.setSearchTranscript(transcript)
-        if (removeInk && current.strokes.isNotEmpty()) {
-            model.session.selectStrokes(current.strokes)
-            model.session.deleteSelection(ch.fasrv.fanotes.famd.isoNow())
+        conversion.value = current.copy(inserting = true)
+        val generation = model.session.generation
+        // Not [job]: closing the card or another run must not stop between the text and the ink.
+        scope.launch {
+            val gone = if (removeInk) current.replaced else emptyList()
+            val known = withContext(Dispatchers.IO) {
+                pending.blockFor(note.path, current.replaced).also { if (gone.isNotEmpty()) pending.begin(note.path, block, gone) }
+            }
+            if (!shows(note.path, generation)) return@launch
+            val before = model.markdown.value
+            val stands = known?.let { conversionBlockAt(before, it, before.lastIndexOf(it)) } ?: -1
+            // The app was killed while this ink was being replaced: its text is here already.
+            val after = if (stands >= 0) before.replaceRange(stands, stands + known!!.length, block) else appendMarkdownBlock(before, block)
+            val transcriptBefore = model.session.document.extras.string("searchTranscript").orEmpty()
+            val y = current.rect?.y ?: 0.0
+            val transcript = mergeTranscript(
+                transcriptBefore,
+                current.value.trim().trim('$').split('\n').filter { it.isNotBlank() }.map { TranscriptEntry(y, it, current.mode) },
+                replace = current.scope == "page",
+            )
+            val step = ConversionStep(before, after, block, transcriptBefore, transcript)
+            history().record(step, model.session.undoStamp)
+            model.session.setSearchTranscript(transcript)
+            model.updateMarkdown(after, typed = false)
+            val left = gone.isEmpty() || removeAfterSave(note.path, generation) {
+                // Taken back meanwhile: the handwriting stays.
+                if (!history().holds(step)) return@removeAfterSave true
+                model.session.selectStrokes(gone)
+                if (model.session.selection.isEmpty()) return@removeAfterSave false
+                model.session.deleteSelection(ch.fasrv.fanotes.famd.isoNow())
+                history().inkRemoved(step, model.session.undoStamp)
+                true
+            }
+            if (conversion.value?.inserting == true) conversion.value = null
+            learnWords(current)
+            notice(
+                when {
+                    !left -> "Text in die Notiz eingefügt. Die Handschrift ist noch da."
+                    current.mode == "math" -> "Formel in die Notiz eingefügt."
+                    else -> "Text in die Notiz eingefügt."
+                },
+            )
         }
+    }
+
+    /** The words of a text the user accepted, for the next reading; the desktop learns them the same way. The text is in the note already. */
+    private fun learnWords(accepted: ConversionUi) {
+        if (accepted.mode != "text" || accepted.result?.engine != "fanotes-ink") return
+        val language = language
+        scope.launch { runCatching { teacher?.learnWords(accepted.value, language) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it } }
+    }
+
+    private fun shows(path: String, generation: Long) = model.open.value?.path == path && model.session.generation == generation
+
+    /**
+     * Saves the note with its new text and only then lets [remove] take the handwriting away, so the app can be killed at any
+     * moment and the note on disk has the text, the ink or both. False when the ink stays.
+     */
+    private suspend fun removeAfterSave(path: String, generation: Long, remove: () -> Boolean): Boolean {
+        try {
+            model.saveNow()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return false
+        }
+        // Another note, or this one was read again because its file changed: its strokes are not the ones that were read.
+        if (!shows(path, generation) || !remove()) return false
         model.noteChanged()
-        conversion.value = null
-        notice(if (current.mode == "math") "Formel in die Notiz eingefügt." else "Text in die Notiz eingefügt.")
+        // When this fails the autosave tries again, and says so.
+        val saved = runCatching { model.saveNow() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.isSuccess
+        if (saved) pending.finished()
+        return true
+    }
+
+    private fun history(): ConversionHistory {
+        val key = model.open.value?.let { "${it.path}#${model.session.generation}" }
+        if (inserted.key != key) inserted.reset(key)
+        return inserted
+    }
+
+    val canUndoConversion: Boolean get() = history().canUndo(model.session.undoStamp)
+    val canRedoConversion: Boolean get() = history().canRedo(model.session.undoStamp, model.session.changeCount)
+
+    /** "Rückgängig" when an inserted conversion is the newest change: its text goes, and replaced handwriting comes back. */
+    fun undoConversion(): Boolean {
+        if (!canUndoConversion) return false
+        val session = model.session
+        val step = history().nextUndo() ?: return false
+        val text = step.without(model.markdown.value)
+        if (step.ink) session.undo()
+        if (text == null) {
+            // The user has edited it: their text stays.
+            history().dropUndo()
+            notice("Der eingefügte Text wurde geändert und bleibt stehen.")
+            if (step.ink) model.noteChanged()
+            return true
+        }
+        history().undone(session.undoStamp, session.changeCount)
+        restoreTranscript(step.transcriptAfter, step.transcriptBefore)
+        model.updateMarkdown(text, typed = false)
+        return true
+    }
+
+    fun redoConversion(): Boolean {
+        if (!canRedoConversion) return false
+        val session = model.session
+        val step = history().nextRedo() ?: return false
+        val path = model.open.value?.path ?: return false
+        val generation = session.generation
+        val (stamp, changes) = session.undoStamp to session.changeCount
+        history().redone()
+        restoreTranscript(step.transcriptBefore, step.transcriptAfter)
+        model.updateMarkdown(step.again(model.markdown.value), typed = false)
+        if (!step.ink) return true
+        // The text is in, the ink not yet: until then this is a conversion that kept its ink.
+        val inkStamp = step.inkStamp
+        step.ink = false
+        step.inkStamp = stamp
+        scope.launch {
+            val left = removeAfterSave(path, generation) {
+                if (!history().holds(step)) return@removeAfterSave true
+                // A stroke meanwhile ended the ink's redo.
+                if (session.undoStamp != stamp || session.changeCount != changes || !session.redo()) return@removeAfterSave false
+                history().inkRemoved(step, inkStamp)
+                true
+            }
+            if (!left) notice("Text in die Notiz eingefügt. Die Handschrift ist noch da.")
+        }
+        return true
+    }
+
+    /** The transcript of the other side of the step, unless the page was read again since. */
+    private fun restoreTranscript(from: String, to: String) {
+        if (model.session.document.extras.string("searchTranscript").orEmpty() == from) model.session.setSearchTranscript(to)
     }
 
     fun closeConversion() {
+        if (conversion.value?.inserting == true) return
         job?.cancel()
         conversion.value = null
     }
@@ -260,7 +456,7 @@ class RecognitionController(
         solver.value = SolverUi(running = true, rect = strokesRect(strokes))
         job = scope.launch {
             try {
-                val reading = graph.inkRecognizer.readMath(page(strokes))
+                val reading = engine.readMath(page(strokes))
                 if (model.open.value?.path != path) return@launch
                 solver.value = inspected(solver.value?.copy(running = false, input = reading.input, latex = reading.latex, confidence = reading.confidence) ?: return@launch, keepVariable = false)
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -443,7 +639,7 @@ class RecognitionController(
             val previous = indexed[path]
             val prefixChanged = previous != null && (previous.first > current.size || previous.second != strokePrefixSignature(current, previous.first))
             val plan = transcriptPlan(current.size, previous?.first ?: 0, needsFullRebuild = previous == null || prefixChanged)
-            val entries = runCatching { graph.inkRecognizer.transcribe(page(current.drop(plan.start)), preference, lastMode) }.getOrElse { error ->
+            val entries = runCatching { engine.transcribe(page(current.drop(plan.start)), preference, lastMode) }.getOrElse { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 return@launch
             }

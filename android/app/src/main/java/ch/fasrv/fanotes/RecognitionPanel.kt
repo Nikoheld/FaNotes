@@ -41,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ch.fasrv.fanotes.recognition.leftOutDrawingNote
+import ch.fasrv.fanotes.recognition.leftOutWordsNote
 import ch.fasrv.fanotes.recognition.InkModelState
 import ch.fasrv.fanotes.recognition.MATH_SOLVER_ACTIONS
 import ch.fasrv.fanotes.recognition.RecognitionPreference
@@ -131,7 +133,7 @@ private fun RecognitionError(text: String) {
 
 /** `.segmented.compact` with touch-sized segments. */
 @Composable
-private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, enabled: Boolean = true, onSelect: (T) -> Unit) {
+internal fun <T> Segmented(options: List<Pair<T, String>>, selected: T, enabled: Boolean = true, onSelect: (T) -> Unit) {
     val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)
     Row(
         Modifier.clip(shape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(3.dp),
@@ -161,13 +163,23 @@ private fun Actions(content: @Composable () -> Unit) {
     }
 }
 
+/** What the conversion left out, with one tap to read it too and another to leave it out again. */
+@Composable
+private fun LeftOutRow(text: String, read: Boolean, onToggle: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text, Modifier.weight(1f, fill = false), fontSize = 12.sp, color = LocalStatusInk.current.muted, lineHeight = 17.sp)
+        TextButton(onClick = onToggle) { Text(t(if (read) "Weglassen" else "Mitlesen")) }
+    }
+}
+
 @Composable
 private fun ConversionContent(controller: RecognitionController, ui: ConversionUi) {
     Title("Intelligente Konvertierung")
     Muted(t(if (ui.scope == "page") "Ganze Seite · vollständig lokal" else "${ui.strokeIndexes.size} Striche im ausgewählten Bereich · vollständig lokal"))
-    Segmented(PREFERENCES, ui.preference, enabled = !ui.running) { controller.rerunConversion(it) }
+    Segmented(PREFERENCES, ui.preference, enabled = !ui.running && !ui.inserting) { controller.rerunConversion(it) }
     when {
         ui.running -> Busy("Handschrift wird erkannt …")
+        ui.inserting -> Busy("Wird eingefügt …")
         ui.error != null -> RecognitionError(ui.error)
         else -> {
             val result = ui.result
@@ -177,6 +189,11 @@ private fun ConversionContent(controller: RecognitionController, ui: ConversionU
                 if (result.engine != "fanotes-ink" && result.mode == "text" && !controller.neuralReady) {
                     Muted(t("Für Fliesstext liest das Zeilenmodell der Desktop-App deutlich besser. Du kannst es in den Einstellungen unter Handschrifterkennung laden."))
                 }
+            }
+            if (result != null && ui.mode == "text") {
+                val on = ui.included
+                if (ui.struckWords > 0) LeftOutRow(leftOutWordsNote(ui.struckWords, on.words), on.words) { controller.includeLeftOut(!on.words, on.drawing) }
+                if (ui.drawing) LeftOutRow(leftOutDrawingNote(on.drawing), on.drawing) { controller.includeLeftOut(on.words, !on.drawing) }
             }
             Segmented(listOf("text" to "Als Text", "math" to "Als Formel"), ui.mode) { controller.setConversionMode(it) }
             OutlinedTextField(
@@ -192,12 +209,15 @@ private fun ConversionContent(controller: RecognitionController, ui: ConversionU
 
 @Composable
 private fun ConversionActions(controller: RecognitionController, ui: ConversionUi) {
+    val ready = !ui.running && !ui.inserting && ui.error == null && ui.value.isNotBlank()
     Actions {
-        TextButton(onClick = controller::closeConversion) { Text(t("Schliessen")) }
+        // While left-out ink is read, there is a text to go back to.
+        if (ui.running && ui.result != null) TextButton(onClick = controller::cancelInclude) { Text(t("Abbrechen")) }
+        else TextButton(onClick = controller::closeConversion, enabled = !ui.inserting) { Text(t("Schliessen")) }
         if (ui.scope == "selection" && !ui.running && ui.error == null) {
-            TextButton(onClick = { controller.insertConversion(removeInk = true) }, enabled = ui.value.isNotBlank()) { Text(t("Ersetzen")) }
+            TextButton(onClick = { controller.insertConversion(removeInk = true) }, enabled = ready) { Text(t("Ersetzen")) }
         }
-        Button(onClick = { controller.insertConversion(removeInk = false) }, enabled = !ui.running && ui.error == null && ui.value.isNotBlank()) { Text(t("Einfügen")) }
+        Button(onClick = { controller.insertConversion(removeInk = false) }, enabled = ready) { Text(t("Einfügen")) }
     }
 }
 
