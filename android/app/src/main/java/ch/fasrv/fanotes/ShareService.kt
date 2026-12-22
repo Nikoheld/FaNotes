@@ -16,6 +16,7 @@ import ch.fasrv.fanotes.share.SHARE_FOLDER_SETTLES_MS
 import ch.fasrv.fanotes.share.ShareCandidate
 import ch.fasrv.fanotes.share.ShareFolderMemory
 import ch.fasrv.fanotes.share.ShareFolderStep
+import ch.fasrv.fanotes.share.answered
 import ch.fasrv.fanotes.share.converted
 import ch.fasrv.fanotes.share.follow
 import ch.fasrv.fanotes.share.judgeShareFolder
@@ -46,7 +47,6 @@ import ch.fasrv.fanotes.share.serializeShareDirectory
 import ch.fasrv.fanotes.share.shareNoteFrom
 import ch.fasrv.fanotes.share.pagePrint
 import ch.fasrv.fanotes.share.pageShows
-import ch.fasrv.fanotes.share.pageShowsFolder
 import ch.fasrv.fanotes.share.shownPrint
 import ch.fasrv.fanotes.share.shareStillActive
 import ch.fasrv.fanotes.share.tellsNoteApart
@@ -235,7 +235,8 @@ internal fun shareContentOf(
 /**
  * A folder link goes on while the folder under its path holds enough of the notes the link remembers
  * ([judgeShareFolder]): a path is not a folder, and another one can get the old name. With too few of them the server's
- * page decides: more than half of its notes must be there exactly.
+ * page decides: more than half of its notes must be there exactly. A folder that holds nothing new goes on too
+ * ([answered]).
  */
 private fun folderContentOf(
     vault: ch.fasrv.fanotes.vault.VaultIo,
@@ -252,16 +253,16 @@ private fun folderContentOf(
         ?.let { throw unreadable(it.path) }
     // The identity of each sent archive comes from the open that read its text.
     val identities = HashMap<String, String?>()
-    val notes = ch.fasrv.fanotes.vault.markdownNoteFiles(vault, below)
+    val files = ch.fasrv.fanotes.vault.markdownNoteFiles(vault, below)
         .sortedBy { it.textPath }
         .take(SHARE_MAX_NOTES + 1)
-        .map { file ->
-            if (!ch.fasrv.fanotes.vault.isFanotePath(file.path)) return@map shareNoteOf(store, file.path, file.textPath)
-            val (note, opened) = openShared(store, file.path, file.textPath, wantProof = false)
-            identities[file.path] = opened.identity
-            note
-        }
-    val verdict = judgeShareFolder(record?.folder ?: ShareFolderMemory(), shareFolderNotes(below.map { it.path.removePrefix(prefix) to it.directory }), { relative ->
+    val notes = files.map { file ->
+        if (!ch.fasrv.fanotes.vault.isFanotePath(file.path)) return@map shareNoteOf(store, file.path, file.textPath)
+        val (note, opened) = openShared(store, file.path, file.textPath, wantProof = false)
+        identities[file.path] = opened.identity
+        note
+    }
+    val judged = judgeShareFolder(record?.folder ?: ShareFolderMemory(), shareFolderNotes(below.map { it.path.removePrefix(prefix) to it.directory }), { relative ->
         val path = prefix + relative
         when {
             !ch.fasrv.fanotes.vault.isFanotePath(path) -> null
@@ -269,14 +270,12 @@ private fun folderContentOf(
             else -> ch.fasrv.fanotes.vault.archiveIdentity(vault, path)
         }
     }, now)
+    val verdict = if (judged.step != ShareFolderStep.ASK) judged else judged.answered(files.map { it.path.removePrefix(prefix) }.zip(notes), page(), now)
     val content = ShareContent(notes, folder = verdict.memory)
     return when (verdict.step) {
         ShareFolderStep.SEND -> content
         ShareFolderStep.WAIT -> ShareContent(emptyList(), folder = verdict.memory, retryAt = verdict.memory.lostAt + SHARE_FOLDER_SETTLES_MS)
-        ShareFolderStep.ASK -> {
-            val shown = page()
-            if (shown != null && pageShowsFolder(shown, notes.mapNotNullTo(HashSet()) { shownPrint(it, placed = true) })) content else ShareContent(emptyList())
-        }
+        ShareFolderStep.ASK -> ShareContent(emptyList())
     }
 }
 

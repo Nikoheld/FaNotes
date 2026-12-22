@@ -459,6 +459,7 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
                 lostAt = obj.double("lostAt")?.toLong() ?: 0,
                 lostLeft = obj.double("lostLeft")?.toInt() ?: 0,
                 gone = obj.bool("gone") == true,
+                shrunk = obj.bool("shrunk") == true,
             ),
             candidate = obj.obj("candidate")?.let { found ->
                 ShareCandidate(found.string("identity") ?: return@let null, found.string("print") ?: return@let null)
@@ -501,6 +502,7 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "lostAt" to jsonNumber(it.folder.lostAt.toDouble()),
                 "lostLeft" to jsonNumber(it.folder.lostLeft.toDouble()),
                 "gone" to JsonValue.Bool(it.folder.gone),
+                "shrunk" to JsonValue.Bool(it.folder.shrunk),
             ).also { json ->
                 it.candidate?.let { found -> json.put("candidate", jsonObject("identity" to jsonString(found.identity), "print" to jsonString(found.print))) }
             } as JsonValue

@@ -11,6 +11,7 @@ import ch.fasrv.fanotes.share.ShareTransport
 import ch.fasrv.fanotes.vault.FanoteMigration
 import ch.fasrv.fanotes.vault.MigrationSyncHooks
 import ch.fasrv.fanotes.vault.NoteStore
+import ch.fasrv.fanotes.vault.newMarkdownFanote
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -22,7 +23,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.file.Files
 
-/** A shared folder under the desktop's rule, with no page to ask: only what the link remembers decides. */
+/** A shared folder under the desktop's rule. Unless [Server.pages], there is no page to ask. */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = TestFaNotesApplication::class)
 class ShareFolderTest {
@@ -33,9 +34,15 @@ class ShareFolderTest {
     private class Server : ShareTransport {
         val uploads: MutableList<String> = java.util.Collections.synchronizedList(ArrayList<String>())
 
+        @Volatile var pages = false
+        @Volatile private var page: String? = null
+
         override fun exchange(request: ShareHttpRequest): ShareHttpResponse {
-            if (request.method == "GET") return ShareHttpResponse(503, "")
-            if (request.method == "PUT") uploads += request.body
+            if (request.method == "GET") return page?.takeIf { pages }?.let { ShareHttpResponse(200, it) } ?: ShareHttpResponse(503, "")
+            if (request.method == "PUT") {
+                page = request.body
+                uploads += request.body
+            }
             return ShareHttpResponse(200, "{}")
         }
     }
@@ -127,6 +134,105 @@ class ShareFolderTest {
         assertTrue(FanoteMigration(graph.vault, Files.createTempDirectory("folder-work").toFile(), generator, hooks = hooks).run().finished)
         assertEquals(1, sends("Bio/Eins.fanote"))
         assertTrue(record.folder.held.all { '.' in it })
+    }
+
+    private fun archive(path: String, created: String, text: String = "# $path\nText $path\n") =
+        file(path).writeBytes(newMarkdownFanote("t", text.toByteArray(), generator, created))
+
+    private fun day(day: Int) = "2020-01-0${day}T08:00:00.000Z"
+
+    private fun sharedArchives(vararg names: String, created: (Int) -> String = { day(it + 1) }) {
+        names.forEachIndexed { at, name -> archive("Bio/$name.fanote", created(at)) }
+        service.openDialog("Bio", true)
+        service.publish(ShareMode.LIVE)
+        settle { service.dialog.value?.created != null || service.dialog.value?.error != null }
+        assertEquals(null, service.dialog.value?.error)
+        service.closeDialog()
+    }
+
+    /** A link is not made at all while an archive cannot say what it holds, so none is left without a memory. */
+    @Test
+    fun aFolderWithADamagedArchiveIsNotShared() {
+        archive("Bio/Eins.fanote", day(1))
+        val whole = newMarkdownFanote("t", "# Zwei\nText\n".toByteArray(), generator, day(2))
+        for (damaged in listOf(ByteArray(50_000) { 7 }, whole.copyOf(whole.size / 2))) {
+            file("Bio/Kaputt.fanote").writeBytes(damaged)
+            service.openDialog("Bio", true)
+            service.publish(ShareMode.LIVE)
+            settle { service.dialog.value?.error != null }
+            service.closeDialog()
+            assertTrue(service.shares.value.isEmpty() && server.uploads.isEmpty())
+        }
+    }
+
+    @Test
+    fun anArchiveDamagedLaterOnlyStandsTheLinkStill() {
+        sharedArchives("Eins", "Zwei")
+        val held = record.folder.held
+        val whole = file("Bio/Zwei.fanote").readBytes()
+        file("Bio/Zwei.fanote").writeBytes(whole.copyOf(whole.size / 2))
+        assertEquals(0, sends("Bio/Eins.fanote"))
+        settle { record.notUpdated }
+        assertEquals(held, record.folder.held)
+        file("Bio/Zwei.fanote").writeBytes(whole)
+        assertEquals(1, sends("Bio/Eins.fanote"))
+        settle { !record.notUpdated }
+    }
+
+    /** Converted, copied and unpacked notes can share their date: it alone does not tell a folder. */
+    @Test
+    fun anotherFolderWhoseArchivesShareTheDateNeverGoesOut() {
+        sharedArchives("Eins", "Zwei", "Drei") { day(1) }
+        assertTrue(file("Bio").renameTo(file("Bio 2025")))
+        archive("Bio/Tagebuch.fanote", day(1), "PRIVATE\n")
+        archive("Bio/Brief.fanote", day(1), "PRIVATE TOO\n")
+        assertEquals(0, sends("Bio/Tagebuch.fanote"))
+        later = 2 * 60 * 60_000
+        assertEquals(0, sends("Bio/Brief.fanote"))
+    }
+
+    @Test
+    fun twoOfThreeArchivesDeletedElsewhereTheOneLeftGoesOnAndNothingNewWithIt() {
+        server.pages = true
+        sharedArchives("Eins", "Zwei", "Drei")
+        val held = record.folder.held
+        assertTrue(file("Bio/Zwei.fanote").delete() && file("Bio/Drei.fanote").delete())
+        archive("Bio/Eins.fanote", day(1), "# Eins\nWeiter geschrieben\n")
+        assertEquals(0, sends("Bio/Eins.fanote"))
+        later = 60_000
+        assertEquals(1, sends("Bio/Eins.fanote"))
+        assertFalse(record.notUpdated)
+        assertEquals(held, record.folder.held)
+        // The page now shows one note only; that one must not vouch for a new one beside it.
+        archive("Bio/Privat.fanote", day(4), "PRIVATE\n")
+        later = 2 * 60 * 60_000
+        assertEquals(0, sends("Bio/Privat.fanote"))
+        settle { record.notUpdated }
+    }
+
+    @Test
+    fun oneOfTwoLooseNotesDeletedElsewhereTheUntouchedOneGoesOnAndNothingNewWithIt() {
+        server.pages = true
+        sharedFolder("Eins", "Zwei")
+        assertTrue(file("Bio/Zwei.md").delete())
+        assertEquals(0, sends("Bio/Eins.md"))
+        later = 60_000
+        assertEquals(1, sends("Bio/Eins.md"))
+        file("Bio/Privat.md").writeText("privat\n")
+        later = 120_000
+        assertEquals(0, sends("Bio/Privat.md"))
+    }
+
+    /** A note in the old format that was edited since has nothing to know it by. */
+    @Test
+    fun oneOfTwoLooseNotesDeletedElsewhereTheEditedOneStandsStill() {
+        server.pages = true
+        sharedFolder("Eins", "Zwei")
+        assertTrue(file("Bio/Zwei.md").delete())
+        file("Bio/Eins.md").writeText("# Eins\nWeiter geschrieben\n")
+        later = 60_000
+        assertEquals(0, sends("Bio/Eins.md"))
+        settle { record.notUpdated }
     }
 
     /** The store the app really saves with tells the app's own share service. */

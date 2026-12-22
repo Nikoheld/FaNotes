@@ -30,6 +30,53 @@ class ShareFolderRuleTest {
     }
 
     @Test
+    fun anIdentityThatIsNotOneNotesAloneCountsAtItsOwnPlaceOnly() {
+        for (name in listOf("a", "b", "c", "x", "y")) created["$name.fanote"] = "t"
+        val batch = remembered("a.fanote", "b.fanote", "c.fanote")
+        assertEquals(ShareFolderStep.SEND, judge(batch, "a.fanote", "b.fanote", "c.fanote").step)
+        assertEquals(ShareFolderStep.ASK, judge(batch, "x.fanote", "y.fanote").step)
+        created["d.fanote"] = "d"
+        val one = remembered("d.fanote")
+        created["u/d.fanote"] = "d"
+        created["v/d.fanote"] = "d"
+        assertEquals(ShareFolderStep.SEND, judge(one, "u/d.fanote").step)
+        assertEquals(ShareFolderStep.ASK, judge(one, "u/d.fanote", "v/d.fanote").step)
+    }
+
+    private fun note(path: String, text: String = "Text $path") = ShareNote(path = "Bio/$path", title = path, content = "# $path\n$text")
+
+    private fun answer(known: ShareFolderMemory, page: List<ShareNote>?, vararg sent: ShareNote, after: Long = 0): ShareFolderVerdict {
+        val paths = sent.map { it.path.removePrefix("Bio/") }
+        return judgeShareFolder(known, paths, { created[it] }, start + after).answered(paths.zip(sent), page, start + after)
+    }
+
+    @Test
+    fun belowHalfOnlyAFolderWithNothingNewGoesOutAndTheMemoryStays() {
+        for (name in listOf("a", "b", "c")) created["$name.fanote"] = name
+        val known = remembered("a.fanote", "b.fanote", "c.fanote")
+        val edited = note("a.fanote", "edited")
+        val first = answer(known, null, edited)
+        assertEquals(ShareFolderStep.WAIT, first.step)
+        val later = answer(first.memory, null, edited, after = minute)
+        assertEquals(ShareFolderStep.SEND, later.step)
+        assertEquals(known.held, later.memory.held)
+        created["p.fanote"] = "p"
+        assertEquals(ShareFolderStep.ASK, answer(later.memory, null, edited, note("p.fanote"), after = 61 * minute).step)
+        // The page it left behind holds that one note, which is not most of the folder.
+        assertEquals(ShareFolderStep.ASK, answer(later.memory, listOf(edited), edited, note("p.fanote"), after = 61 * minute).step)
+    }
+
+    @Test
+    fun belowHalfALooseNoteCountsAsNothingNewOnlyAsThePageShowsIt() {
+        val known = remembered("a.md", "b.md")
+        val page = listOf(note("a.md"), note("b.md"))
+        val since = answer(known, page, note("a.md")).memory
+        assertEquals(ShareFolderStep.SEND, answer(since, page, note("a.md"), after = minute).step)
+        assertEquals(ShareFolderStep.ASK, answer(since, page, note("a.md", "edited"), after = minute).step)
+        assertEquals(ShareFolderStep.ASK, answer(since, null, note("a.md"), after = minute).step)
+    }
+
+    @Test
     fun halfIsEnoughOnlyWithAnArchiveAmongThem() {
         assertEquals(ShareFolderStep.ASK, judge(remembered("a.md", "b.md"), "a.md", "x.md").step)
         created["a.fanote"] = "a"

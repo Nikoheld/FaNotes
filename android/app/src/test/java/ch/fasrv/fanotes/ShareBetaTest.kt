@@ -104,7 +104,7 @@ class ShareBetaTest {
     private fun restart(before: Boolean = true, change: (ShareLinkRecord) -> ShareLinkRecord = { it }) {
         val directory = JSONObject(serializeShareDirectory(service.shares.value.map(change)))
         val stored = directory.getJSONArray("shares")
-        if (before) for (at in 0 until stored.length()) stored.getJSONObject(at).apply { listOf("held", "lostAt", "lostLeft", "gone", "candidate").forEach(::remove) }
+        if (before) for (at in 0 until stored.length()) stored.getJSONObject(at).apply { listOf("held", "lostAt", "lostLeft", "gone", "shrunk", "candidate").forEach(::remove) }
         app.getSharedPreferences("fanotes-share", android.content.Context.MODE_PRIVATE).edit().putString("directory", directory.toString()).commit()
         made = null
         service
