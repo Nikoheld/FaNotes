@@ -24,6 +24,11 @@ on:
       - 'fanotes/scripts/check-ink-line-repair.mjs'
       - 'fanotes/scripts/check-handwriting-teach-browser.mjs'
       - 'fanotes/scripts/handwriting-teach-harness/**'
+      - 'fanotes/scripts/check-ink-line-ai.mjs'
+      - 'fanotes/scripts/check-conversion-ai-browser.mjs'
+      - 'fanotes/scripts/conversion-ai-harness/**'
+      - 'fanotes/src/components/ConversionAiLine.tsx'
+      - 'fanotes/src/lib/readingMerge.ts'
       - 'fanotes/src/components/HandwritingTeach.tsx'
       - 'src/components/DrawingCanvas.tsx'
       - 'fanotes/scripts/bench-recognition.mjs'
@@ -68,12 +73,16 @@ jobs:
       - name: Whole pages, also the ones nothing is tuned on
         run: npm run bench:recognition -- --check
       - run: node --experimental-strip-types scripts/check-ink-recognition.mjs
+      - name: The answer of the AI for one line is plain text and keeps corrected and taught words
+        run: npm run check:ink-line-ai
       - run: npm install --no-save --no-audit --no-fund playwright-core@1.65.0
       - name: Browser (the runner's Chrome)
         run: |
           if chrome="$(command -v google-chrome)"; then echo "FANOTES_CHROMIUM=$chrome" >> "$GITHUB_ENV"; else npx playwright-core install chromium; fi
       - name: Teach a line in GlyphenWerk and take it back
         run: npm run check:handwriting-teach-browser
+      - name: One line goes to the AI only on a press, as one picture, and comes back as a suggestion
+        run: npm run check:conversion-ai-browser
       - uses: actions/upload-artifact@v4
         if: always()
         with:
