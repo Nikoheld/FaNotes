@@ -1792,6 +1792,9 @@ try {
       ok(`${gone} of ${count} archives deleted elsewhere, a yes to the new note: goes on as any other folder`, /neue Notiz[^]*Vakuole|Vakuole[^]*neue Notiz/u.test(await shown(test.id)) && !test.app.record(test.id).source.lost, test.state())
       Date.now = realNow
     }
+  })
+
+  await scene('folder tidied, then taken over', async () => {
     // The page is without the deleted notes now, so what is left on it must not prove a folder with something new.
     for (const kind of ['archives', 'files']) for (const steps of [[['A', 'B']], [['A'], ['B']], [['A', 'B'], ['C']]]) {
       const test = await folderOf(kind, ['A', 'B', 'C', 'D'])
@@ -1817,6 +1820,9 @@ try {
       ok(`folder of ${kind}, the strange note is gone again: goes on by itself`, !test.app.record(test.id).paused && (await page(test.id)).length === 1, test.state())
       Date.now = realNow
     }
+  })
+
+  await scene('folder tidied, other cases', async () => {
     // Loose files: what is on the page exactly like that.
     const files = await folderOf('files', ['A', 'Titel'], { text: (name) => (name === 'Titel' ? '# Titel\n' : `${SHARED}${name}\n`) })
     await files.remove('A')
