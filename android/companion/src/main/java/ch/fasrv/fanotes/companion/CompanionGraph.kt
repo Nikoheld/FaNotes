@@ -290,6 +290,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private val fanoteRolloutLock = kotlinx.coroutines.sync.Mutex()
     /** How long the conversion waits before trying notes open in an editor again (tests shorten it). */
     @Volatile internal var fanoteBusyWaitMs = 10_000L
+    /** A note saved more recently than this waits too (0 in tests, which convert what they just wrote). */
+    @Volatile internal var fanoteQuietMs = ch.fasrv.fanotes.vault.MIGRATION_QUIET_MS
 
     /** Kanti+'s notes convert like the tablet's (see FanoteRollout): only with the flag on. */
     suspend fun runFanoteRollout() {
@@ -317,6 +319,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         // that may stay on for good) only keeps the sync away and must not stop the conversion.
                         inUse = { path -> busy.heldByOtherThan(PLANNER_HOLD_OWNER, path) },
                         busyWaitMs = fanoteBusyWaitMs,
+                        quietMs = fanoteQuietMs,
                     )
                 },
                 syncCycle = {
