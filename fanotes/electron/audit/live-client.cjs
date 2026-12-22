@@ -29,7 +29,7 @@ function readEndpoint(userData) {
 }
 
 /** Resolves to the value; throws an AuditError, with `logged` when the app wrote the call down. `stopped()`: nobody waits any more. */
-async function askApp({ userData, tool, args, more, via, who, stopped = () => false, timeoutMs = 90_000 }) {
+async function askApp({ userData, tool, args, more, via, who, stopped = () => false, timeoutMs = LIMITS.answerMs }) {
   const endpoint = readEndpoint(userData)
   if (!endpoint) throw new AuditError('app-not-running')
   const { place, key } = endpoint

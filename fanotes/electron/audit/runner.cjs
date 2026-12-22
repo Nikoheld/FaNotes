@@ -13,6 +13,7 @@ const WAITING = 8
 const GRACE_MS = 5000
 /** The same for a call nobody waits for any more. */
 const STOP_MS = 1000
+const CLOSE_MS = 500
 
 if (!isMainThread && workerData?.fanotesAudit === true) {
   const reader = require('./reader.cjs').createReader({ userData: workerData.userData })
@@ -87,7 +88,10 @@ function createRunner({ userData, budgetMs = 25_000, graceMs = GRACE_MS, stopMs 
       worker = null
       for (const { done } of queue.splice(0)) done(failure('failed'))
       if (running) end(failure('failed'))
-      await own?.terminate()
+      // A thread that hangs in a connection (Windows) does not hold up the one who has the answer.
+      let patience
+      await Promise.race([own?.terminate(), new Promise((resolve) => { patience = setTimeout(resolve, CLOSE_MS) })])
+      clearTimeout(patience)
     },
   }
 }

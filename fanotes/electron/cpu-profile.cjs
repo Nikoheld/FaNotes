@@ -15,6 +15,9 @@ const path = require('node:path')
 
 const DEFAULT_SECONDS = 30
 const MAX_SECONDS = 300
+/** A window that hangs answers nothing: the profile of the main process does not wait longer than this for it (three times
+ * as long for its finished profile, which can be large). */
+const WINDOW_MS = 5000
 
 /** Seconds to profile from the command line and environment, or 0 when no profile was asked for. */
 function requestedSeconds(argv = process.argv, env = process.env) {
@@ -37,16 +40,28 @@ function postAsync(session, method, params) {
   return new Promise((resolve, reject) => session.post(method, params, (error, result) => (error ? reject(error) : resolve(result))))
 }
 
+/** Asks the debugger of the window. Rejects after `ms`, or when `signal` says stop. */
+function askWindow(contents, method, { signal, ms }) {
+  return new Promise((resolve, reject) => {
+    const settle = (work, value) => { clearTimeout(timer); signal?.removeEventListener('abort', stop); work(value) }
+    const stop = () => settle(reject, new Error('stopped'))
+    const timer = setTimeout(() => settle(reject, new Error('The window does not answer.')), ms)
+    if (signal?.aborted) { stop(); return }
+    signal?.addEventListener('abort', stop, { once: true })
+    contents.debugger.sendCommand(method).then((value) => settle(resolve, value), (error) => settle(reject, error))
+  })
+}
+
 /**
  * Records for `seconds`, or until `signal` says stop: then the profilers are stopped at once and it resolves to null.
  * Resolves to `{ seconds, main, renderer, loop }`; `renderer` is null without a window. Throws when the main process cannot
  * be profiled.
  */
-async function recordProfile({ seconds, rendererContents = () => null, signal, interval = 500, log = () => undefined, inspector = require('node:inspector'), perfHooks = require('node:perf_hooks') }) {
+async function recordProfile({ seconds, rendererContents = () => null, signal, interval = 500, windowMs = WINDOW_MS, log = () => undefined, inspector = require('node:inspector'), perfHooks = require('node:perf_hooks') }) {
   const session = new inspector.Session()
   let loop = null
   let contents = null
-  let attached = false
+  let attached = null
   const alive = () => contents && !contents.isDestroyed()
   try {
     session.connect()
@@ -58,9 +73,9 @@ async function recordProfile({ seconds, rendererContents = () => null, signal, i
     try {
       contents = rendererContents()
       if (alive()) {
-        if (!contents.debugger.isAttached()) { contents.debugger.attach('1.3'); attached = true }
-        await contents.debugger.sendCommand('Profiler.enable')
-        await contents.debugger.sendCommand('Profiler.start')
+        if (!contents.debugger.isAttached()) { contents.debugger.attach('1.3'); attached = contents }
+        await askWindow(contents, 'Profiler.enable', { signal, ms: windowMs })
+        await askWindow(contents, 'Profiler.start', { signal, ms: windowMs })
       } else contents = null
     } catch (error) {
       contents = null
@@ -77,12 +92,12 @@ async function recordProfile({ seconds, rendererContents = () => null, signal, i
     loop.disable()
     let renderer = null
     if (alive()) {
-      try { renderer = (await contents.debugger.sendCommand('Profiler.stop')).profile } catch (error) { log('profile: the window profile could not be read', { error: String(error?.message || error) }) }
+      try { renderer = (await askWindow(contents, 'Profiler.stop', { signal, ms: 3 * windowMs })).profile } catch (error) { log('profile: the window profile could not be read', { error: String(error?.message || error) }) }
     }
     return signal?.aborted ? null : { seconds: Math.round((Date.now() - startedAt) / 1000), main, renderer, loop: { p50: loop.percentile(50) / 1e6, p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 } }
   } finally {
     // Ends a profiler that still runs, too. One that was attached before (the developer tools) stays.
-    if (attached && !contents?.isDestroyed()) { try { contents.debugger.detach() } catch { /* already gone */ } }
+    if (attached && !attached.isDestroyed()) { try { attached.debugger.detach() } catch { /* already gone */ } }
     try { session.disconnect() } catch { /* already closed */ }
     try { loop?.disable() } catch { /* already off */ }
   }

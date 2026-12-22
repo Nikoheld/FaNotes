@@ -231,5 +231,8 @@ module.exports = { createMcpServer, helpText, runCli }
 if (require.main === module) {
   // The app and its pen come first.
   try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* as it is */ }
-  runCli(process.argv.slice(2)).then((code) => { process.exitCode = code }, () => { process.exitCode = 1 })
+  // On Windows a connection to an app that hangs is given up only after half a minute, although nobody waits for it any
+  // more (live-client.cjs), and `exit()` would wait for it as well. Its answer is an error, and so is the code of `kill`.
+  const end = (code) => { process.exitCode = code; process.stdout.write('', () => { setTimeout(() => (process.platform === 'win32' && code ? process.kill(process.pid, 'SIGKILL') : process.exit()), 500).unref() }) }
+  runCli(process.argv.slice(2)).then(end, () => end(1))
 }

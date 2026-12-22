@@ -29,7 +29,7 @@
     "check:html-paste": "node scripts/check-html-paste.mjs",
     "check:html-file": "node scripts/check-html-file-convert.mjs && node scripts/check-html-file-electron.mjs",
     "check:diagnostics": "node scripts/check-diagnostics.mjs",
-    "check:audit": "node --test electron/audit/redact.test.cjs electron/audit/pseudonyms.test.cjs electron/audit/settings-classes.test.cjs electron/audit/journal.test.cjs electron/audit/host.test.cjs electron/audit/profile-in-vault.test.cjs electron/audit/core.test.cjs electron/audit/tools.test.cjs electron/audit/vault-audit.test.cjs electron/audit/places.test.cjs electron/audit/moments.test.cjs electron/audit/access.test.cjs electron/audit/live.test.cjs electron/audit/readonly.test.cjs && node scripts/build-audit-rules.mjs --check && node scripts/check-audit-client.mjs",
+    "check:audit": "node --test --test-timeout=240000 electron/audit/redact.test.cjs electron/audit/pseudonyms.test.cjs electron/audit/settings-classes.test.cjs electron/audit/journal.test.cjs electron/audit/host.test.cjs electron/audit/profile-in-vault.test.cjs electron/audit/core.test.cjs electron/audit/tools.test.cjs electron/audit/vault-audit.test.cjs electron/audit/places.test.cjs electron/audit/moments.test.cjs electron/audit/access.test.cjs electron/audit/live.test.cjs electron/audit/readonly.test.cjs && node scripts/build-audit-rules.mjs --check && node scripts/check-audit-client.mjs",
     "check:audit-journal-app": "node scripts/check-audit-journal-app.mjs",
     "check:audit-access-app": "node scripts/check-audit-access-app.mjs",
     "check:audit-live-app": "node scripts/check-audit-live-app.mjs",
