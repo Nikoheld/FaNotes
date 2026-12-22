@@ -2166,6 +2166,7 @@
   "Der Vault-Schlüssel wird nur neu verpackt. Keine Datei muss neu hochgeladen werden.": "Viene solo reincapsulata la chiave del vault. Nessun file va ricaricato.",
   "Der Vergleich ist fehlgeschlagen.": "Il confronto non è riuscito.",
   "Der verknüpfte Ordner dieser Datei ist gerade nicht erreichbar.": "La cartella collegata a questo file al momento non è raggiungibile.",
+  "Der Ordner dieser Notiz ist gerade nicht da.": "La cartella di questa nota al momento non è disponibile.",
   "Der verknüpfte Ordner dieser Notiz ist gerade nicht erreichbar.": "La cartella collegata a questa nota al momento non è raggiungibile.",
   "Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.": "La cartella collegata non è raggiungibile. Le modifiche al suo interno verranno sincronizzate quando sarà di nuovo disponibile.",
   "Der verknüpfte Ordner wurde nicht gefunden.": "Cartella collegata non trovata.",

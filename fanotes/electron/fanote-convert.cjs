@@ -23,9 +23,9 @@ const layout = require('./fanote-layout.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
-  abs, arrivedFile, companionOwnerOf, createLocator, errorOf, exists, famdMirrorsMarkdown, fold, giveUpUndo, hashFileStreaming, idOfFile, importDetails, indexById, insideDir, isDriveError,
-  listDirFiles, markerIds, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
-  sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessDrive, unlessMissing, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  abs, arrivedFile, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, giveUpUndo, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
+  listDirFiles, markerIds, missingWhat, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
+  sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessMissing, vaultsInUse, worksheetsOfFamd, writableDir, writeJsonAtomic,
 } = require('./fanote-import.cjs')
 
 const { core } = store
@@ -74,6 +74,7 @@ const findFamilies = async (root, scan, claimed, loc) => {
   }
   const notes = []
   const skipped = []
+  const sameNames = createSecondListing(scan, loc)
   for (const key of [...groups.keys()].sort()) {
     const g = groups.get(key)
     g.markdown.sort((a, b) => (a.extension === '.md' ? -1 : b.extension === '.md' ? 1 : a.extension < b.extension ? -1 : 1))
@@ -85,13 +86,15 @@ const findFamilies = async (root, scan, claimed, loc) => {
     try {
       const failed = all.find((file) => scan.unreadable.has(file.path))
       if (failed) throw errorOf(scan.unreadable.get(failed.path), `${scan.unreadable.get(failed.path)}: ${failed.path}`)
-      if (g.famd) companionOwner = await companionOwnerOf(loc, mains.map((main) => main.file.path), g.famd.path)
+      if (g.famd) companionOwner = await companionOwnerOf(loc, mains.map((main) => main.file.path), g.famd.path, scan.archives)
+      // Without a PDF or an archive that one listing lacked, the handwriting would be that of the text, or a page of its own.
+      if (g.famd && !await sameNames(g.dir, g.stem)) throw errorOf('EAGAIN', `${g.famd.path}: the files beside it changed`)
       if (g.famd && !mains.length && scan.archives.has(beside)) {
         summary = await store.peekFanote(await loc.physical(beside))
-        if (isDriveError({ code: summary.error })) throw errorOf(summary.error, `${summary.error}: ${beside}`)
+        if (isFileError({ code: summary.error })) throw errorOf(summary.error, `${summary.error}: ${beside}`)
       }
     } catch (error) {
-      if (!isDriveError(error)) throw error
+      if (!isFileError(error)) throw error
       for (const file of all) skipped.push({ path: file.path, reason: String(error.message || error) })
       continue
     }
@@ -387,7 +390,7 @@ const createConverter = (config = {}) => {
       // A linked folder FaNotes cannot write to (a read-only share or drive) is left as it is, before any backup.
       let canWrite = false
       try { canWrite = await writableFor(root, note.main.path) } catch (error) {
-        if (!isDriveError(error)) throw error
+        if (!isFileError(error)) throw error
         skipped.push({ path: note.main.path, reason: String(error.message || error) })
         continue
       }
@@ -609,7 +612,7 @@ const createConverter = (config = {}) => {
       if (names.length !== wanted.length) return false
       return wanted.every((entry) => all.has(entry) && sha256(all.get(entry)) === item.legacy[item.entries[entry]])
     } catch (error) {
-      return unlessDrive(false)(error)
+      return ifDamaged(false)(error)
     }
   }
 
@@ -673,7 +676,7 @@ const createConverter = (config = {}) => {
       await archive.readAll()
       return archive.warnings.length === 0
     } catch (error) {
-      return unlessDrive(false)(error)
+      return ifDamaged(false)(error)
     }
   }
   const resolveTarget = async (root, journal, item) => {
@@ -925,7 +928,7 @@ const createConverter = (config = {}) => {
         }
       } catch (error) {
         // The drive failed at one of its files: this note waits, the others go on.
-        if (!isDriveError(error)) throw error
+        if (!isFileError(error)) throw error
         cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error.message || error) })
         await settleFailure(root, item, error)
         journal.touch()
@@ -987,7 +990,7 @@ const createConverter = (config = {}) => {
       for (const relative of removable) if (!await exists(await at(root, relative, item.mainPath))) partlyRemoved = true
     } catch (problem) {
       // Not known what is there: only an archive that was verified may stand for the files, and nothing is moved.
-      if (!isDriveError(problem)) throw problem
+      if (!isFileError(problem)) throw problem
       unsure = true
       partlyRemoved ||= item.state === 'verified'
     }
@@ -1195,10 +1198,19 @@ const createConverter = (config = {}) => {
   /**
    * Whole or not at all: half a file of a killed undo would be other content for the next one. Never replaces a file.
    * `rightsOf`: the backup of the original, whose permissions it gets back. Only at the end: nothing can be written to
-   * a file that is read-only.
+   * a file that is read-only. `below`: a folder that has to be there; only what is missing inside it is created. The folder
+   * of a share that went away would be made anew on the disk underneath, and the note written there.
    */
-  const writeExclusive = async (target, data, rightsOf = null) => {
-    await fsp.mkdir(path.dirname(target), { recursive: true })
+  const writeExclusive = async (target, data, rightsOf = null, below = null) => {
+    if (below === null) await fsp.mkdir(path.dirname(target), { recursive: true })
+    else {
+      if (!await exists(below)) throw errorOf('ENOENT', `${below} is not there now`)
+      let directory = below
+      for (const name of path.relative(below, path.dirname(target)).split(path.sep).filter(Boolean)) {
+        directory = path.join(directory, name)
+        await fsp.mkdir(directory).catch((error) => { if (error?.code !== 'EEXIST') throw error })
+      }
+    }
     const temporary = temporaryBeside(target)
     try {
       const handle = await fsp.open(temporary, 'wx', 0o600)
@@ -1252,6 +1264,7 @@ const createConverter = (config = {}) => {
     let names
     try { names = await fsp.readdir(abs(root, BACKUP_ROOT), { withFileTypes: true }) } catch { return [] }
     const journal = await loadJournal(root)
+    const returnedRuns = new Set((await returnedOf(root, journal)).map((item) => item.migrationId))
     const result = []
     for (const entry of names) {
       if (!entry.isDirectory() || !/^[a-z0-9-]{8,64}$/u.test(entry.name)) continue
@@ -1270,6 +1283,7 @@ const createConverter = (config = {}) => {
       const createdAt = info.createdAt || (stat ? new Date(stat.mtimeMs).toISOString() : null)
       const ageDays = createdAt ? Math.floor((cfg.now() - Date.parse(createdAt)) / 86_400_000) : 0
       const migration = journal?.data.migrations[entry.name]
+      const returned = Boolean(migration?.revertedAt) && returnedRuns.has(entry.name)
       result.push({
         id: entry.name,
         createdAt,
@@ -1279,10 +1293,10 @@ const createConverter = (config = {}) => {
         bytes,
         ageDays,
         offerDelete: ageDays >= BACKUP_OFFER_DELETE_DAYS,
-        reverted: Boolean(migration?.revertedAt),
+        reverted: Boolean(migration?.revertedAt) && !returned,
         inProgress: Boolean(migration && !migration.finishedAt && !migration.revertedAt),
         // Only a run of this device can be restored from its backup.
-        revertible: Boolean(migration && !migration.revertedAt),
+        revertible: Boolean(migration && (!migration.revertedAt || returned)),
         ...(migration?.revertedAt ? null : await importDetails(directory, (target) => at(root, target))),
       })
     }
@@ -1302,15 +1316,16 @@ const createConverter = (config = {}) => {
   }
 
   const archiveMatchesJournal = async (archivePath, item) => {
-    if (!await exists(archivePath)) return { present: false }
+    if (!await exists(archivePath)) return { present: false, folderMissing: await missingWhat(archivePath) === 'folder' }
     try {
       const { archive } = await store.readFanoteFile(archivePath)
       const all = await archive.readAll()
       const unchanged = await entriesMatch(archivePath, item)
       return { present: true, archive, all, unchanged }
     } catch (error) {
-      // The drive, not the archive: with the backup in its place what was edited since would be gone from the vault.
-      if (isDriveError(error)) throw error
+      // The drive, not the archive (also "not there", right after it was): with the backup in its place what was edited
+      // since would be gone from the vault.
+      if (isFileError(error)) throw error
       return { present: true, unreadable: true, unchanged: false }
     }
   }
@@ -1395,16 +1410,23 @@ const createConverter = (config = {}) => {
    */
   const writePlan = async (root, planned, all, hint, backupOf = () => null) => {
     let whole = true
+    const beside = path.dirname(await at(root, hint))
+    const belowFor = (relative, destination) => (relative.startsWith(`${INTERNAL}/`) ? root : destination.startsWith(`${beside}${path.sep}`) ? beside : null)
     for (const { entry, relative, sharedAsset } of planned) {
       const wanted = sha256(all.get(entry))
       const destination = await at(root, relative, hint)
       if (!await exists(destination)) {
-        await writeExclusive(destination, all.get(entry), backupOf(entry))
+        await writeExclusive(destination, all.get(entry), backupOf(entry), belowFor(relative, destination))
         if (await hashFileStreaming(destination) !== wanted) throw errorOf('verify-failed', `${relative} wurde nicht korrekt geschrieben.`)
       } else if (await hashFileStreaming(destination) !== wanted) {
         if (!isShared({ relative, sharedAsset })) throw errorOf('exists', `${relative} existiert bereits.`)
         whole = false
       }
+    }
+    // The archive goes now. A share that was away for some of the files above has only the others.
+    for (const { entry, relative, sharedAsset } of planned) {
+      const info = await statIfThere(await at(root, relative, hint))
+      if (!info || (!isShared({ relative, sharedAsset }) && info.size !== all.get(entry).byteLength)) throw errorOf('verify-failed', `${relative} wurde nicht korrekt geschrieben.`)
     }
     return whole
   }
@@ -1477,6 +1499,27 @@ const createConverter = (config = {}) => {
     for (const [folder, code] of notAnswering(after)) if (!result.failed.some((entry) => entry.path === folder)) result.failed.push({ path: folder, error: code })
   }
 
+  /** Notes an undo gave up because their folder was not there, whose archive is there now. */
+  const returnedOf = async (root, journal, migrationId = null) => {
+    const found = []
+    for (const item of journal?.items ?? []) {
+      if (item.state !== 'reverted' || item.revertGone !== 'folder' || (migrationId && item.migrationId !== migrationId)) continue
+      // A later run has that archive.
+      if (journal.items.some((other) => other !== item && !['reverted', 'superseded', 'excluded'].includes(other.state) && fold(other.target) === fold(item.target))) continue
+      if (await exists(await at(root, item.target, item.mainPath)).catch(() => false)) found.push(item)
+    }
+    return found
+  }
+
+  const takeBackReturned = async (root, journal, migrationId) => {
+    for (const item of await returnedOf(root, journal, migrationId)) {
+      item.state = item.goneFrom ?? 'removed'
+      for (const name of ['goneFrom', 'revertGone', 'folderMissing']) delete item[name]
+      delete journal.data.migrations[item.migrationId]?.revertedAt
+      journal.touch()
+    }
+  }
+
   const revertVault = async (root, migrationId = null, { allArchives = false } = {}) => {
     if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     running.add(root)
@@ -1494,6 +1537,7 @@ const createConverter = (config = {}) => {
       // A backup folder that is not a run (an undo's archives, a leftover folder) is never "restored": an undo of
       // nothing would still let a synced account step back to the old format while every device keeps archives.
       if (migrationId && !journal.data.migrations[migrationId]) throw errorOf('no-run', 'Diese Sicherung gehört zu keiner Umwandlung und kann nicht wiederhergestellt werden.')
+      await takeBackReturned(root, journal, migrationId)
       const runs = migrationId ? [migrationId] : Object.keys(journal.data.migrations).filter((id) => !journal.data.migrations[id].revertedAt)
       const runSet = new Set(runs)
       const settled = new Set(['reverted', 'superseded', 'excluded'])
@@ -1513,17 +1557,34 @@ const createConverter = (config = {}) => {
           const state = await archiveMatchesJournal(target, item)
           // An undo that was killed before it wrote its journal: the archive goes last, so this note is done.
           if (!state.present && await exists(asidePathOf(root, id, item.target))) return { rewritten: true, removed: item.target }
+          if (state.folderMissing) {
+            // A share that is away, or a folder the user deleted or renamed: it cannot be told. So the first time the note stays
+            // as it is, and asked again it counts as gone (`takeBackReturned` if its folder comes back after all).
+            if (item.folderMissing) return { gone: 'folder' }
+            item.folderMissing = true
+            journal.touch()
+            return { error: 'Der Ordner dieser Notiz ist gerade nicht da.', folder: path.posix.dirname(item.target) }
+          }
+          delete item.folderMissing
           if (!state.present) {
             const missing = []
             let other = false
             for (const relative of removable) {
-              const hash = await hashFileStreaming(await at(root, relative, item.target)).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+              const hash = await hashFileStreaming(await at(root, relative, item.target)).catch(async (error) => {
+                if (error?.code !== 'ENOENT') throw error
+                await missingWhat(await at(root, relative, item.target))
+                return null
+              })
               if (hash === null) missing.push(relative)
               else if (hash !== item.legacy[relative]) other = true
             }
             // Renamed, moved or deleted after the conversion: bringing the old files back would duplicate the renamed note
             // or undo the delete. The backup keeps them. A file of that name with other content is another note.
-            if (item.state === 'removed' && (missing.length || other)) return { gone: true }
+            if (item.state === 'removed' && (missing.length || other)) {
+              // Unless the whole vault is away: its folder is empty then.
+              if (!await exists(abs(root, JOURNAL_PATH))) throw errorOf('EAGAIN', `${item.target} cannot be read now`)
+              return { gone: true }
+            }
             // Never written, or taken back: only what an interrupted removal took is brought back, and what is there counts.
             await putBackRemoved(root, item)
             return { restored: true }
@@ -1554,10 +1615,11 @@ const createConverter = (config = {}) => {
           else await fsp.unlink(target)
           return { [wasEdited ? 'rewritten' : 'restored']: true, removed: item.target }
         }).catch((error) => ({ error: String(error?.message || error) }))
-        if (outcome.error) result.failed.push({ path: item.mainPath, error: outcome.error })
+        if (outcome.error) result.failed.push({ path: item.mainPath, error: outcome.error, ...(outcome.folder ? { folder: outcome.folder } : {}) })
         else {
+          if (outcome.gone === 'folder') item.goneFrom = item.state
           item.state = 'reverted'
-          if (outcome.gone) { item.revertGone = true; result.gone.push(item.mainPath) } else if (outcome.restored) result.restored += 1
+          if (outcome.gone) { item.revertGone = outcome.gone; result.gone.push(item.mainPath) } else if (outcome.restored) result.restored += 1
           else result.rewritten += 1
           if (outcome.removed) result.removedPaths.push(outcome.removed)
           journal.touch()
@@ -1693,13 +1755,13 @@ const createConverter = (config = {}) => {
         for (const other of await fsp.readdir(directory).catch(unlessMissing([]))) if (twinNames.has(fold(other))) twins.push({ directory, name: other })
       }
       let leftover
-      try { leftover = await contentEntries(absolute) } catch (error) { return unlessDrive(null)(error) ?? setAside(relative, absolute, 'unreadable') }
+      try { leftover = await contentEntries(absolute) } catch (error) { return ifDamaged(null)(error) ?? setAside(relative, absolute, 'unreadable') }
       const { archive, all } = leftover
       if (twins.length) {
         // The same content as the linked note: a duplicate.
         let same = false
         for (const twin of twins.filter((item) => layout.isFanotePath(item.name))) {
-          const other = await contentEntries(path.join(twin.directory, twin.name)).catch(unlessDrive(null))
+          const other = await contentEntries(path.join(twin.directory, twin.name)).catch(ifDamaged(null))
           if (other && other.all.size === all.size && [...all].every(([entry, bytes]) => other.all.has(entry) && sameBytes(other.all.get(entry), bytes))) same = true
         }
         if (!same) {

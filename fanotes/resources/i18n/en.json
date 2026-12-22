@@ -2166,6 +2166,7 @@
   "Der Vault-Schlüssel wird nur neu verpackt. Keine Datei muss neu hochgeladen werden.": "The vault key is only re-wrapped. No file has to be uploaded again.",
   "Der Vergleich ist fehlgeschlagen.": "The comparison failed.",
   "Der verknüpfte Ordner dieser Datei ist gerade nicht erreichbar.": "The linked folder of this file cannot be reached right now.",
+  "Der Ordner dieser Notiz ist gerade nicht da.": "The folder of this note is not there right now.",
   "Der verknüpfte Ordner dieser Notiz ist gerade nicht erreichbar.": "The linked folder of this note cannot be reached right now.",
   "Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.": "The linked folder cannot be reached. Changes in it are synced once it is back.",
   "Der verknüpfte Ordner wurde nicht gefunden.": "The linked folder was not found.",

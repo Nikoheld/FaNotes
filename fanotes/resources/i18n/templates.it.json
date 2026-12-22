@@ -18,6 +18,7 @@
   "\"{p1}\" ist der {c2}-Speicher und braucht die Berechtigung \"{p3}:{p4}\".": "\"{p1}\" è l’archivio {c2} e richiede l’autorizzazione \"{p3}:{p4}\".",
   "„{p1}“ ist noch im neuen Format. Das Rückgängigmachen wird erst abgeschlossen, wenn keine Notiz mehr im neuen Format ist.": "«{p1}» è ancora nel nuovo formato. L’annullamento si completa solo quando nessuna nota è più nel nuovo formato.",
   "„{p1}“ ist noch nicht im Sync. Versuche es nach dem nächsten Abgleich erneut.": "«{p1}» non è ancora sincronizzato. Riprova dopo la prossima sincronizzazione.",
+  "Der Ordner „{p1}“ ist gerade nicht da. Liegt er auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurde er gelöscht oder umbenannt, es einfach noch einmal versuchen: Seine Notizen werden dann ausgelassen.": "La cartella «{p1}» al momento non è disponibile. Se si trova su un’altra unità, collegala e riprova. Se è stata eliminata o rinominata, riprova semplicemente: le sue note verranno tralasciate.",
   "„{p1}“ konnte nicht zurückgewandelt werden.": "Non è stato possibile riconvertire «{p1}».",
   "„{p1}“ nach „{p2}“ verschoben.": "«{p1}» spostato in «{p2}».",
   "„{p1}“ wird nicht synchronisiert.": "«{p1}» non viene sincronizzato.",

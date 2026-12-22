@@ -5,6 +5,7 @@
 // Synthetic data in temp directories only. The two-device and account rules are in check-fanote-import-two-devices.mjs.
 // Run: node scripts/check-fanote-import.mjs [--every-kill-point] (all of them, and 300 rounds of two programs at once)
 // Child modes (internal): node scripts/check-fanote-import.mjs --child <vault> <faultJson>, --undo <vault> <faultJson>
+import { AsyncLocalStorage } from 'node:async_hooks'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import nodeFs, { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -1490,22 +1491,23 @@ await test('temporary files in the folder of the side pages: only our own go, an
 const DRIVE_CALLS = ['lstat', 'stat', 'readFile', 'readdir', 'open', 'createReadStream']
 const DRIVE_ERRORS = ['EIO', 'EBUSY', 'EACCES', 'ESTALE', 'EHOSTDOWN']
 const driveError = (code) => Object.assign(new Error(code), { code, syscall: 'synthetic' })
-/** `fails(fn, path)`: an error code, or something false. Counts the calls. */
-const withDrive = async (fails, body) => {
+/** `fails(fn, path)`: an error code, a function that changes what the call answers, or something false. */
+const withDrive = async (fails, body, functions = DRIVE_CALLS) => {
   const originals = {}
-  for (const fn of DRIVE_CALLS) {
+  for (const fn of functions) {
     const on = fn === 'createReadStream' ? nodeFs : fsp
     originals[fn] = on[fn]
     on[fn] = (target, ...rest) => {
       const code = fails(fn, String(target))
       if (!code) return originals[fn].call(on, target, ...rest)
+      if (typeof code === 'function') return originals[fn].call(on, target, ...rest).then(code)
       if (fn !== 'createReadStream') return Promise.reject(driveError(code))
       const stream = new Readable({ read() {} })
       process.nextTick(() => stream.destroy(driveError(code)))
       return stream
     }
   }
-  try { return await body() } finally { for (const fn of DRIVE_CALLS) (fn === 'createReadStream' ? nodeFs : fsp)[fn] = originals[fn] }
+  try { return await body() } finally { for (const fn of functions) (fn === 'createReadStream' ? nodeFs : fsp)[fn] = originals[fn] }
 }
 /** Every decision about what belongs together: records, names, texts, handwriting on a PDF, conflict copies. */
 const mixed = async () => {
@@ -1570,6 +1572,134 @@ await test('one call to the drive fails while everything goes back: what could n
     assert.deepEqual(Object.values(await notesOf(root)).sort(), Object.values(expected).sort(), label)
     await fsp.rm(root, { recursive: true, force: true })
   }
+})
+
+/**
+ * A small vault with handwriting that came later, and every single call: it fails, it says "not there", and a listing lacks a
+ * name (or all of them), and the folder of the notes is away for the next 12 calls. The bigger vaults above take one call in seven, so they can pass by one line that throws too early.
+ */
+const EVERY_CALL = [...DRIVE_CALLS, 'rename', 'unlink', 'link', 'mkdir', 'rm', 'rmdir', 'copyFile', 'chmod', 'utimes']
+const LATE = { 'S/A.famd': [onPdf, 'S/A (PDF).fanote'], 'S/T.famd': [famdFor('# T\n', { ink: ink(7) }), 'S/T.fanote'] }
+const lateInk = async (late) => {
+  const root = await empty({ 'S/A.md': '# A\n', 'S/A.pdf': PDF_A, 'S/T.md': '# T\n' })
+  await importAll(root)
+  for (const file of late) await write(root, file, LATE[file][0], 1)
+  return root
+}
+const everyCall = async (first, act, check) => {
+  const seen = []
+  const whole = await copyOf(first)
+  await withDrive((fn, target) => { seen.push([fn, path.relative(whole, target)]); return null }, () => act(whole), EVERY_CALL)
+  const faults = []
+  for (const [index, [fn, target]] of seen.entries()) {
+    faults.push([index, DRIVE_ERRORS[index % DRIVE_ERRORS.length]], [index, 'ENOENT'], [index, 'away'])
+    // What stands in the folder of the notes, and which runs there were, are the listings that decide.
+    if (fn === 'readdir') faults.push(...(target === 'S' ? [-1, 0, 1, 2, 3] : [-1, 0]).map((drop) => [index, drop]))
+  }
+  // Four at a time: each call belongs to the vault its run was started for.
+  const runs = new AsyncLocalStorage()
+  let failed = null
+  await withDrive(() => runs.getStore()?.() ?? null, () => Promise.all(Array.from({ length: 4 }, async () => {
+    while (faults.length && !failed) try {
+      const [index, fault] = faults.shift()
+      const root = await copyOf(first)
+      let call = -1
+      const cut = (names) => (fault < 0 ? [] : names.filter((_, number) => number !== fault))
+      const [folder, elsewhere] = [at(root, 'S'), at(root, '.weg')]
+      const goes = () => { nodeFs.renameSync(folder, elsewhere); return null }
+      const comesBack = () => {
+        if (!existsSync(elsewhere)) return null
+        // A share is mounted over whatever was written there meanwhile.
+        rmSync(folder, { recursive: true, force: true })
+        nodeFs.renameSync(elsewhere, folder)
+        return null
+      }
+      const fails = () => {
+        call += 1
+        if (fault === 'away') return call === index ? goes() : call === index + 12 ? comesBack() : null
+        return call !== index ? null : typeof fault === 'number' ? cut : fault
+      }
+      const result = await runs.run(fails, () => act(root).catch((error) => { if (!/^E[A-Z]+$/u.test(error.code ?? '')) throw error; return null }))
+      comesBack()
+      await check(root, result, `call ${index} of ${seen.length}, ${seen[index].join(' ')}, ${typeof fault === 'number' ? `the listing lacks ${fault < 0 ? 'everything' : `name ${fault}`}` : fault}`)
+      await fsp.rm(root, { recursive: true, force: true })
+    } catch (error) { failed ??= error }
+  })), EVERY_CALL)
+  if (failed) throw failed
+}
+
+await test('late handwriting, and every single call fails once: it is never lost and never in the wrong note, and the next passes end like one without it', async () => {
+  // One at a time: a run that imports something else besides keeps its records, and hides what one without them does.
+  for (const loose of Object.keys(LATE)) {
+    const note = LATE[loose][1]
+    const first = await lateInk([loose])
+    const whole = await copyOf(first)
+    assert.deepEqual(leftOf(await importAll(whole)), {})
+    const expected = await contentSnapshot(whole)
+    for (const archive of ['S/A.fanote', 'S/A (PDF).fanote', 'S/T.fanote']) assert.equal((await archiveOf(whole, archive)).has('note.famd'), archive === note, archive)
+    const before = await snapshot(first, (file) => /\.(?:fanote|jsonl?)$/u.test(file))
+    await everyCall(first, importAll, async (root, _result, label) => {
+      await assertNothingLost(root, before, label)
+      assert.equal((await archiveOf(root, 'S/A.fanote')).has('note.famd'), false, label)
+      for (let pass = 0; pass < 3; pass += 1) {
+        const { left } = await importAll(root)
+        // In the vault, not only in a backup: loose, or in the note it belongs to.
+        assert.ok(await has(root, loose) || (await archiveOf(root, note)).has('note.famd'), `${label}, pass ${pass}`)
+        if (!left.length) break
+      }
+      assert.deepEqual(await contentSnapshot(root), expected, label)
+    })
+  }
+})
+
+await test('the same for the undo: an edited note is never replaced by its backup, nothing counts as gone, and asked again it is complete', async () => {
+  const first = await lateInk(Object.keys(LATE))
+  await importAll(first)
+  await withEntries(first, 'S/T.fanote', { 'note.md': '# T, viel neuer\n' })
+  const whole = await copyOf(first)
+  assert.deepEqual((await undo(whole)).failed, [])
+  const expected = await notesOf(whole)
+  assert.ok(Object.values(expected).includes(sha(utf8('# T, viel neuer\n'))))
+  await everyCall(first, undo, async (root, result, label) => {
+    assert.deepEqual(result?.gone ?? [], [], label)
+    if (!result || result.failed.length || result.remainingArchives?.length) assert.deepEqual((await undo(root)).failed, [], label)
+    assert.deepEqual(Object.values(await notesOf(root)).sort(), Object.values(expected).sort(), label)
+  })
+})
+
+await test('the undo, and the folder of a note is not there: it is reported and stays, asked again it is left out, and it goes back once its folder is there', async () => {
+  for (const byId of [true, false]) {
+    const root = await empty({ 'S/X.md': '# X\n', 'Y.md': '# Y\n' })
+    const { backup } = await importAll(root)
+    const id = byId ? path.basename(backup) : null
+    await withEntries(root, 'S/X.fanote', { 'note.md': '# X neu\n' })
+    const away = at(root, '.weg')
+    const listed = async () => (await convert.createConverter({ now: () => NOW }).listBackups(root)).find((entry) => entry.id === path.basename(backup))
+    await fsp.rename(at(root, 'S'), away)
+    const first = await undo(root, id)
+    assert.deepEqual([first.failed.map((entry) => [entry.path, entry.folder]), first.gone, first.restored], [[['S/X.md', 'S']], [], 1])
+    assert.equal((await listed()).revertible, true)
+    const again = await undo(root, id)
+    assert.deepEqual([again.failed, again.gone], [[], ['S/X.md']], 'a folder that was deleted or renamed does not keep the undo open')
+    assert.equal(await has(root, 'S'), false, 'nothing is written where the folder was')
+    assert.equal((await listed()).revertible, false)
+    await fsp.rename(away, at(root, 'S'))
+    assert.deepEqual([(await listed()).revertible, (await listed()).reverted], [true, false])
+    const back = await undo(root, id)
+    assert.deepEqual([back.failed, back.gone, back.rewritten], [[], [], 1])
+    assert.deepEqual(await visible(root), ['S/X.md', 'Y.md'])
+    assert.equal(await fsp.readFile(at(root, 'S/X.md'), 'utf8'), '# X neu\n')
+  }
+})
+
+await test('what an import removed is named to the sync only while its folder can be seen', async () => {
+  const root = await empty({ 'S/X.md': '# X\n', 'Y.md': '# Y\n', 'R.story/story.json': '{}', 'R.story/scenes/a.md': 'a\n' })
+  await importAll(root)
+  const asked = ['S/X.md', 'Y.md', 'R.story/story.json', 'R.story/scenes/a.md']
+  const named = async () => (await importerFor().removedByImport(root, asked)).sort()
+  assert.deepEqual(await named(), [...asked].sort())
+  await fsp.rename(at(root, 'S'), at(root, '.weg'))
+  assert.deepEqual(await named(), asked.slice(1).sort())
 })
 
 await test('a file or a folder that can never be read holds up its own note only, now and in every later pass', async () => {

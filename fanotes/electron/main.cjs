@@ -6006,6 +6006,7 @@ function registerIpcHandlers() {
             written = size >= FAMD_ASYNC_CHARS
               ? await rewriteFamdTextOffThread(target, markdownBody, MAX_FAMD_BYTES, guardOf)
               : rewriteFamdText(assertHeldVersion(await readOptionalNoteFile(normalizedRelativePath), guardOf, target), markdownBody)
+            if (statisticsOnly && existing && size) unchanged = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).equals(Buffer.from(written, 'utf8'))
           } else {
             const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
             // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
@@ -6017,10 +6018,11 @@ function registerIpcHandlers() {
             // to the server once more, and the importer would leave the note alone for another 15 s each time.
             unchanged = statisticsOnly && written === existingMd
           }
+          // Whatever the window calls it: a save that changes the text is an edit, also one that took in what was typed since.
           if (!unchanged) {
-            const save = () => atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly, ...(expect && existing ? { unchangedSince: existing } : {}) })
-            await (statisticsOnly ? savingStatistics(normalizedRelativePath, target, save) : save())
-            if (!statisticsOnly) rememberNoteWrite(normalizedRelativePath)
+            await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(expect && existing ? { unchangedSince: existing } : {}) })
+            rememberNoteWrite(normalizedRelativePath)
+            lastTextSaveAt = Date.now()
           }
           // A failed companion write has to fail the save. The markdown is
           // already on disk; the renderer stays dirty and writes it again.
@@ -6029,7 +6031,7 @@ function registerIpcHandlers() {
           // is the new handwriting and has to replace it.
           const incomingInk = incomingPayload(content)?.ink
           const companionInk = incomingInk && typeof incomingInk === 'object' ? incomingInk : undefined
-          await writeFamdCompanion(normalizedRelativePath, content, companionInk, { heldQueueTarget: target, statisticsOnly })
+          await writeFamdCompanion(normalizedRelativePath, content, companionInk, { heldQueueTarget: target, statisticsOnly: statisticsOnly && unchanged })
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const info = await fsp.stat(target)
           return { modifiedAt: info.mtime.toISOString() }

@@ -2166,6 +2166,7 @@
   "Der Vault-Schlüssel wird nur neu verpackt. Keine Datei muss neu hochgeladen werden.": "La clé du coffre est seulement réemballée. Aucun fichier ne doit être téléversé à nouveau.",
   "Der Vergleich ist fehlgeschlagen.": "La comparaison a échoué.",
   "Der verknüpfte Ordner dieser Datei ist gerade nicht erreichbar.": "Le dossier lié à ce fichier est actuellement inaccessible.",
+  "Der Ordner dieser Notiz ist gerade nicht da.": "Le dossier de cette note n’est pas disponible pour le moment.",
   "Der verknüpfte Ordner dieser Notiz ist gerade nicht erreichbar.": "Le dossier lié à cette note est actuellement inaccessible.",
   "Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.": "Le dossier lié est inaccessible. Ses modifications seront synchronisées dès qu’il sera de nouveau disponible.",
   "Der verknüpfte Ordner wurde nicht gefunden.": "Le dossier lié est introuvable.",

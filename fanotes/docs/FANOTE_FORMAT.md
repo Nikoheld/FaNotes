@@ -1047,7 +1047,11 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
   4. Every run that is not converted back yet is reverted (the first conversion and every straggler run), newest
      first. The feature flag stays on until the revert and `done` succeeded (the steps need the capability), then it
      is turned off. A converted note whose archive is gone since (renamed, moved or deleted) is not brought back:
-     that would duplicate the renamed note or undo the delete; its files stay in the backup.
+     that would duplicate the renamed note or undo the delete; its files stay in the backup. That needs its folder to be
+     there: when the folder is missing too, it can be a share that is away as well as a folder the user deleted. The note
+     is listed as failed with that folder (`folder`), nothing is written there, and the undo can be asked for again. Asked
+     again while it is still missing, the note is left out like a deleted one. If the folder does come back later, the
+     run can be reverted once more ("Diese Sicherung wiederherstellen" too).
   5. Notes converted back are not converted again by an automatic run (also with `FANOTES_FANOTE_FORMAT=1`), and an
      undo that did not finish stops automatic runs, the importer's too; turning the flag on again or "Erneut prüfen"
      gives that undo up and converts them. Only a note nothing can bring back (an unreachable linked folder, a damaged
@@ -1113,7 +1117,9 @@ a notice; under another name it is imported), side pages stay silently. Beside a
 page of its own, `X (Handschrift).fanote`.
 
 **When the drive does not answer.** Only "no such file" (`ENOENT`, `ENOTDIR`, a name too long to exist) means that a file is
-not there. Any other error (`EIO`, `EBUSY`, `EACCES`, `ESTALE`, ...) means that nothing is known, and no decision is made from it:
+not there, and only of a file nothing else speaks for: one that a listing names, or that was there a moment ago, "cannot be
+read now". One listing can lack a file too. So whose handwriting is, is decided on what two looks agree on, the names
+beside it and the records of earlier runs; else the note waits as changed. Any other error (`EIO`, `EBUSY`, `EACCES`, `ESTALE`, ...) means that nothing is known, and no decision is made from it:
 not whose handwriting this is, not that a note was deleted, not that a name is free, and nothing is written or removed.
 It holds up that note only (all notes of its name, as they are decided together), with the reason unreadable, and a folder
 that does not answer only the notes in it; without the vault folder itself the pass ends. The app looks again after 16 s,

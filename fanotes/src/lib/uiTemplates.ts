@@ -158,6 +158,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht).', 'Sync finished ({n1} uploaded, {n2} deleted).'],
   ['„{p1}“ wird schon hochgeladen.', '“{p1}” is already being uploaded.'],
   ['Der Upload von „{p1}“ kam nicht voran.', 'The upload of “{p1}” made no progress.'],
+  ['Der Ordner „{p1}“ ist gerade nicht da. Liegt er auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurde er gelöscht oder umbenannt, es einfach noch einmal versuchen: Seine Notizen werden dann ausgelassen.', 'The folder “{p1}” is not there right now. If it is on another drive, connect that drive and try again. If it was deleted or renamed, just try again: its notes are then left out.'],
   ['„{p1}“ konnte nicht zurückgewandelt werden.', '“{p1}” could not be converted back.'],
   ['„{p1}“ ist noch im neuen Format. Das Rückgängigmachen wird erst abgeschlossen, wenn keine Notiz mehr im neuen Format ist.', '“{p1}” is still in the new format. The undo finishes only when no note is in the new format any more.'],
   ['{n1} Notizen sind noch im neuen Format. Das Rückgängigmachen wird erst abgeschlossen, wenn keine Notiz mehr im neuen Format ist.', '{n1} notes are still in the new format. The undo finishes only when no note is in the new format any more.'],

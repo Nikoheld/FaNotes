@@ -592,6 +592,7 @@ await test('page statistics saved beside a stroke are no edit: the next sync tak
   const main = await fsp.readFile(new URL('../electron/main.cjs', import.meta.url), 'utf8')
   assert.match(app, /const statisticsOnly = Boolean\(options\?\.quiet && options\.untyped && !historyInk\)/u)
   assert.match(app, /\.\.\.\(statisticsOnly \? \{ statisticsOnly \} : \{\}\)/u)
+  assert.match(app, /untyped: options\?\.untyped && latest === content,/u, 'a retry with other text is an edit')
   assert.match(main, /channel === IPC\.writeFile && args\[2\]\?\.statisticsOnly !== true\) lastTextSaveAt/u)
   assert.match(main, /guardWrite\(targetPath, .+, \{ statisticsOnly: options\.statisticsOnly === true \}\)/u)
 })

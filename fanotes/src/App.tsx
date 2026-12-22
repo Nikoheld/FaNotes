@@ -3367,7 +3367,8 @@ export default function App({ startupBootstrap }: AppProps) {
           pending: () => pendingWrites.current.get(path),
           held: () => Boolean(tabHoldsRef.current[path]),
           othersPending: () => [...pendingWrites.current.keys()].some((other) => other !== path && !tabHoldsRef.current[other]),
-          save: (latest) => saveContentUntracked(path, latest, { ...options, retry: (options?.retry ?? 0) + 1 }),
+          // With what was typed or merged in meanwhile it is an edit, no longer a save of the statistics.
+          save: (latest) => saveContentUntracked(path, latest, { ...options, untyped: options?.untyped && latest === content, retry: (options?.retry ?? 0) + 1 }),
           setState: setSaveState,
         })
       }

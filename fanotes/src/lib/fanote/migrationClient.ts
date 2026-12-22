@@ -733,6 +733,8 @@ export class FanoteMigrationController {
           return result
         }
         const result: FanoteRevertResult = this.engine ? await this.engine.whileQuiet(run) : await run()
+        const away = result.failed.find((item) => item.folder)?.folder
+        if (away) throw new Error(`Der Ordner „${away}“ ist gerade nicht da. Liegt er auf einem anderen Laufwerk, dieses verbinden und es noch einmal versuchen. Wurde er gelöscht oder umbenannt, es einfach noch einmal versuchen: Seine Notizen werden dann ausgelassen.`)
         if (result.failed.length) throw new Error(result.failed.length === 1 ? `„${result.failed[0].path}“ konnte nicht zurückgewandelt werden.` : `${result.failed.length} Notizen konnten nicht zurückgewandelt werden.`)
         return result
       }
