@@ -1546,10 +1546,14 @@ try {
   await scene('shared folder goes on', async () => {
     for (const kind of ['archives', 'files']) {
       for (const [count, edits] of [[1, 1], [5, 3], [5, 5]]) {
-        // Edited on another device or while the app was closed.
+        // Edited on another device; the sync or the watcher of the vault tells the mount, as in the app (main.cjs).
         const names = Array.from({ length: count }, (_, index) => `N${index}`)
         const test = await folderOf(kind, names)
-        for (const name of names.slice(0, edits)) await (kind === 'archives' ? test.vault.create(test.file(name), `${SHARED}neu ${name}\n`, new Date(Date.UTC(2026, 2, 2 + names.indexOf(name), 8)).toISOString()) : test.vault.put(test.file(name), `${SHARED}neu ${name}\n`))
+        for (const [index, name] of names.slice(0, edits).entries()) {
+          if (kind === 'files') { await test.vault.put(test.file(name), `${SHARED}neu ${name}\n`); continue }
+          await test.vault.create(test.file(name), `${SHARED}neu ${name}\n`, new Date(Date.UTC(2026, 2, 2 + index, 8)).toISOString())
+          await test.vault.mount.archiveChanged(test.vault.root, test.vault.abs(test.file(name)))
+        }
         await test.app.catchUp()
         await test.app.save()
         ok(`folder of ${count} ${kind}, ${edits} edited elsewhere: goes on`, (await shown(test.id)).includes('neu N0') && !test.app.record(test.id).paused, test.state())
