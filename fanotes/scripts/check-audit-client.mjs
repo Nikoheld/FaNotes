@@ -92,6 +92,29 @@ try {
   } finally { fs.rmSync(vault, { recursive: true, force: true }) }
   assert.ok(!choiceFile('p').includes('.audit'), 'the choice outlives a reset, which removes that folder')
 
+  // Questions for the tools of the audit access: an answer to each, none to one that nobody waits for any more.
+  {
+    const answers = []
+    let ask = () => {}
+    window.fanotes = { audit: { record() {}, requests: { onAsk: (listener) => { ask = listener; return () => {} }, answer: (id, text) => answers.push([id, JSON.parse(text)]) } } }
+    document.hasFocus = () => true
+    document.querySelector = () => null
+    const { installAuditBridge } = await server.ssrLoadModule('/src/lib/audit/bridge.ts')
+    installAuditBridge()
+    ask({ id: 1, what: 'state', wish: { open: 'Schulheft/Geheimplan.md' } })
+    ask({ id: 2, what: 'compare', wish: {} })
+    ask({ id: 3, what: 'write' })
+    ask({ id: 4, what: 'state' }); ask({ id: 4, what: 'cancel' })
+    ask({ id: 5, what: 'cancel' })
+    for (let turn = 0; turn < 200 && answers.length < 3; turn += 1) await settle()
+    await settle()
+    answers.sort(([left], [right]) => left - right)
+    assert.deepEqual(answers.map(([id, { ok }]) => [id, ok]), [[1, true], [2, true], [3, false]])
+    assert.deepEqual([answers[0][1].value.sync.signedIn, answers[0][1].value.sync.openWork, answers[0][1].value.focused, answers[0][1].value.bar], [false, null, true, false])
+    assert.ok(!('account' in answers[0][1].value.sync) && !('log' in answers[0][1].value.sync), 'nothing of the account')
+    assert.deepEqual(answers[1][1].value, { ok: false, why: 'signed-out' })
+  }
+
   const { installAuditClient } = await server.ssrLoadModule('/src/lib/audit/client.ts')
   window.fanotes = { bootstrap() {} }
   window.addEventListener = () => { throw new Error('nothing starts without the journal') }

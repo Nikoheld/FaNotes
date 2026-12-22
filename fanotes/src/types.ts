@@ -932,6 +932,11 @@ export type FaNotesApi = {
   audit?: {
     record: (event: Record<string, unknown>) => void
     journal: (action: 'status' | 'on' | 'off' | 'clear' | 'folder') => Promise<AuditJournalStatus>
+    /** Questions of the main process while the access is on (src/lib/audit/bridge.ts). `cancel` ends the one with this id. */
+    requests: {
+      onAsk: (callback: (question: { id: number; what: 'state' | 'compare' | 'cancel'; wish?: Record<string, unknown> }) => void) => () => void
+      answer: (id: number, text: string) => void
+    }
     access: {
       state: () => Promise<AuditAccessState>
       status: () => Promise<AuditAccessStatus>
