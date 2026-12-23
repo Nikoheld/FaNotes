@@ -216,6 +216,7 @@
     "check:ui-cleanup-electron": "node scripts/check-ui-cleanup-electron.mjs",
     "check:ink-export": "node scripts/check-ink-export.mjs",
     "check:sheet-images": "node scripts/check-sheet-images.mjs",
+    "check:sheet-page-height-electron": "node scripts/check-sheet-page-height-electron.mjs",
     "check:ink-grow-electron": "node scripts/check-ink-grow-electron.mjs",
     "check:ink-double-raster": "node scripts/check-ink-double-raster.mjs",
     "check:worksheet-followups": "node scripts/check-worksheet-followups.mjs",
