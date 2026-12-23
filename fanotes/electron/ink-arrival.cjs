@@ -14,8 +14,12 @@
  * one of them, so positions are compared on the page box, in pixels.
  */
 
-const { NEAR_PX, coveringFrame, frameOf, idOf, offPage, pairStrokes, placeStroke, sameFrame, samePlace, signature, stable } = require('./inkStrokeMatch.mjs')
+const { NEAR_PX, coveringFrame, frameOf, idOf, offPage, pairStrokes, placeStroke, reachOf, sameFrame, samePlace, sameWriting, signature, stable } = require('./inkStrokeMatch.mjs')
 
+/** Beside the rounding of both, in thousandths of the page. */
+const SAME_FRACTION = 0.01
+/** "Nearly all" strokes of a page. */
+const MOST = 0.9
 /** The parts of a page that say where its strokes belong. */
 const STRUCTURE = ['sections', 'constructionLayers', 'pdfLayout']
 
@@ -24,6 +28,27 @@ const strokesOf = (ink) => (isPage(ink) && Array.isArray(ink.strokes) ? ink.stro
 const readable = (stroke) => Boolean(stroke) && typeof stroke === 'object' && Array.isArray(stroke.points) && stroke.points.every((point) => point && typeof point === 'object')
 
 const UNIT = { w: 1000, h: 1000, ox: 0, oy: 0 }
+
+/** Whether one of `list` lies where a stroke of the page `from` lies, looked up by where it begins. */
+const strokesByPlace = (list, frame, from, tolerance, matches) => {
+  const size = reachOf(frame, from, tolerance)
+  const start = (stroke, on) => (stroke.points.length ? [Math.floor((stroke.points[0].x * on.w - on.ox) / size.x), Math.floor((stroke.points[0].y * on.h - on.oy) / size.y)] : [0, 0])
+  const there = new Map()
+  for (const stroke of list) {
+    const key = `${stroke.points.length}:${start(stroke, frame)}`
+    const cell = there.get(key)
+    if (cell) cell.push(stroke)
+    else there.set(key, [stroke])
+  }
+  return (stroke) => {
+    const [x, y] = start(stroke, from)
+    for (let near = 0; near < 9; near += 1) {
+      const cell = there.get(`${stroke.points.length}:${[x + (near % 3) - 1, y + Math.floor(near / 3) - 1]}`)
+      if (cell?.some((own) => samePlace(stroke, from, own, frame, tolerance) && (!matches || matches(stroke, own)))) return true
+    }
+    return false
+  }
+}
 
 const conflict = (reason) => ({ kind: 'conflict', reason })
 const SAME = { kind: 'same' }
@@ -61,7 +86,24 @@ const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto
   const drawnHere = new Set(onPage.pairs)
   const drawn = mine.filter((_stroke, index) => !drawnHere.has(index))
   // Already on the page: drawn here and saved while an older page was on its way, or received through a live share.
-  const fresh = added.filter((stroke) => !drawn.some((own) => (idOf(own) !== null && idOf(own) === idOf(stroke) && own.points.length === stroke.points.length) || samePlace(stroke, frames.stored, own, frames.ours, NEAR_PX)))
+  const sizes = new Map()
+  for (const own of drawn) if (idOf(own) !== null) sizes.set(idOf(own), (sizes.get(idOf(own)) ?? new Set()).add(own.points.length))
+  const here = strokesByPlace(drawn, frames.ours, frames.stored, NEAR_PX)
+  const fresh = added.filter((stroke) => !(idOf(stroke) !== null && sizes.get(idOf(stroke))?.has(stroke.points.length)) && !here(stroke))
+  // The same strokes at the same fractions of another page box: one page, measured two ways, and nobody can say which box is right.
+  // They are not new. Without this a window that names no page doubled all of a page it did have.
+  if (fresh.length && !sameFrame(frames.ours, frames.stored)) {
+    const stretched = strokesByPlace(drawn, UNIT, UNIT, SAME_FRACTION, sameWriting)
+    if (fresh.some(stretched)) return conflict('page box')
+  }
+  // Nearly all of the page in the file would be new, and the window drew the same strokes (pressure, times, look) at other places:
+  // a page box that is wrong in another way, not a second device.
+  if (fresh.length >= 8 && fresh.length >= theirs.length * MOST) {
+    const looks = new Map()
+    for (const own of drawn) { const look = signature(own, true); looks.set(look, (looks.get(look) ?? 0) + 1) }
+    const twins = fresh.filter((stroke) => { const look = signature(stroke, true); const left = looks.get(look) ?? 0; if (left) looks.set(look, left - 1); return left > 0 }).length
+    if (twins >= fresh.length * MOST) return conflict('page box')
+  }
   if (!fresh.length && !gone.size) return SAME
 
   // The other page can reach further (it grew there): then this one grows as well, its own strokes keep their place.

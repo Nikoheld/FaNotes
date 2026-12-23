@@ -30,6 +30,10 @@ data class EscapeLayer(
     val ai: Boolean = false,
     val settings: Boolean = false,
     val destination: String = "notes",
+    /** A panel of the note over the page: "Mehr", the find bar, the tags. */
+    val editorMenu: Boolean = false,
+    /** A panel of the pen tools: colour, width, figures, Zeichenstudio. */
+    val penCard: Boolean = false,
     val selection: Boolean = false,
     val sheet: Boolean = false,
     val pen: Boolean = false,
@@ -65,6 +69,8 @@ fun escapeDismisses(layer: EscapeLayer): String? {
         "tasks" -> return "tasks"
         "overview" -> return "overview"
     }
+    if (layer.editorMenu) return "editor-menu"
+    if (layer.penCard) return "pen-card"
     if (layer.selection) return "selection"
     if (layer.sheet) return "sheet"
     if (layer.pen) return "pen"
@@ -76,22 +82,22 @@ fun escapeDismisses(layer: EscapeLayer): String? {
 data class BackLayer(
     val escape: EscapeLayer = EscapeLayer(),
     val tabsOpen: Boolean = false,
-    val editorMenu: Boolean = false,
     val canGoBack: Boolean = false,
 )
 
 /**
  * What system Back closes, most specific first. The dialogs and destinations Escape closes come first, then any other
- * full-screen destination (Cards, Subject book, Study time, Conflicts), the tab strip, the More panel, a selection,
+ * full-screen destination (Cards, Subject book, Study time, Conflicts), the tab strip, the More panel, a pen panel, a selection,
  * focus mode and finally the note history. The pen-to-keyboard switch and the sheet reset are Escape-only: Back must
  * never silently change the input mode. Null means nothing is left to close and the system may leave the app.
  */
 fun backDismisses(layer: BackLayer): String? {
     val e = layer.escape
-    escapeDismisses(e.copy(pen = false, sheet = false, focus = false, selection = false))?.let { return it }
+    escapeDismisses(e.copy(editorMenu = false, penCard = false, pen = false, sheet = false, focus = false, selection = false))?.let { return it }
     if (e.destination != "notes") return "destination"
     if (layer.tabsOpen) return "tabs"
-    if (layer.editorMenu) return "editor-menu"
+    if (e.editorMenu) return "editor-menu"
+    if (e.penCard) return "pen-card"
     if (e.selection) return "selection"
     if (e.focus) return "focus"
     if (layer.canGoBack) return "history-back"

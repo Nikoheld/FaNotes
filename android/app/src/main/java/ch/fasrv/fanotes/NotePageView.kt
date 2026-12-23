@@ -2694,6 +2694,16 @@ class NotePageView(context: Context) : FrameLayout(context) {
         }
     }
 
+    /** Told when a panel of the pen tools (colour, width, figures, Zeichenstudio) opens or closes. */
+    var onPenCard: (Boolean) -> Unit
+        get() = penCard.onOpen
+        set(value) {
+            penCard.onOpen = value
+            value(penCard.cardId != null)
+        }
+
+    fun closePenCard() = closeCard()
+
     private fun closeCard(rebuild: Boolean = true) {
         val was = penCard.cardId ?: return
         penCard.hide()

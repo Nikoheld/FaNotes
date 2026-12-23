@@ -12,6 +12,7 @@ export declare const signature: (stroke: MatchStroke, drawn?: boolean) => string
 export declare const frameOf: (ink: unknown) => PageFrame | null
 export declare const sameFrame: (left: PageFrame, right: PageFrame) => boolean
 export declare const reachOf: (left: PageFrame, right: PageFrame, tolerance: number) => { x: number; y: number }
+export declare const drawnApart: (left: { points: ReadonlyArray<{ t?: number }> }, right: { points: ReadonlyArray<{ t?: number }> }) => boolean
 export declare const samePlace: (left: MatchStroke, leftFrame: PageFrame, right: MatchStroke, rightFrame: PageFrame, tolerance: number) => boolean
 export declare const sameWriting: (left: MatchStroke, right: MatchStroke) => boolean
 export declare const idOf: (stroke: MatchStroke) => string | null

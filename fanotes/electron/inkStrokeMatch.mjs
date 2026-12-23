@@ -69,9 +69,19 @@ export const sameFrame = (left, right) => left.w === right.w && left.h === right
 /** How far apart one position can be on two pages, px: `tolerance`, and what a file rounds on each. */
 export const reachOf = (left, right, tolerance) => ({ x: tolerance + (left.w + right.w) / STEPS, y: tolerance + (left.h + right.h) / STEPS })
 
+/**
+ * Whether the pen's own times say that these are two strokes, wherever they lie: on a very tall page two of them a few px apart
+ * would count as one. Only where both have times; one stroke keeps them in every file.
+ */
+export const drawnApart = (left, right) => {
+  const [a, b] = [left.points, right.points]
+  const [a0, b0, a1, b1] = [a[0]?.t, b[0]?.t, a[a.length - 1]?.t, b[b.length - 1]?.t]
+  return [a0, b0, a1, b1].every((time) => finite(time) && time >= 1) && Math.abs(a0 - b0) > 2 && Math.abs(a1 - b1) > 2
+}
+
 /** Whether two strokes with the same number of points lie on the same place of the paper. */
 export const samePlace = (left, leftFrame, right, rightFrame, tolerance) => {
-  if (left.points.length !== right.points.length) return false
+  if (left.points.length !== right.points.length || drawnApart(left, right)) return false
   const reach = reachOf(leftFrame, rightFrame, tolerance)
   for (let index = 0; index < left.points.length; index += 1) {
     const a = left.points[index]
