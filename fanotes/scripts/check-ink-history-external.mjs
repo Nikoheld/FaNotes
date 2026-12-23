@@ -100,6 +100,17 @@ const writeNoteDuringSave = async (next, moment = 'pack') => {
   fs.renameSync(`${target}.part`, target)
   fs.rmSync(`${profile.dialogs}.held-${moment}`)
 }
+/** Whether the app's open copy holds the archive that is there now: its record says so. The log does not when the copy only had other statistics. */
+const openCopyIsCurrent = () => {
+  const work = path.join(profile.userData, 'fanote-work')
+  const now = createHash('sha256').update(fs.readFileSync(onDisk(NOTE))).digest('hex')
+  return fs.readdirSync(work, { recursive: true }).filter((name) => path.basename(name) === 'session.json').some((name) => {
+    try {
+      const record = JSON.parse(fs.readFileSync(path.join(work, name), 'utf8'))
+      return record.archivePath === onDisk(NOTE) && record.archiveSha256 === now
+    } catch { return false }
+  })
+}
 const conflictCopies = () => fs.readdirSync(path.dirname(onDisk(NOTE))).filter((name) => name.startsWith('Heft gross (')).map((name) => `Handschrift/${name}`)
 fs.mkdirSync(path.dirname(onDisk(NOTE)), { recursive: true })
 fs.writeFileSync(onDisk(NOTE), await bytesOf({ model }))
@@ -294,15 +305,13 @@ try {
   const T3 = makeStroke('tablet')
   await sleep(14_000) // what is still unsaved is saved by now (10 s of rest), so the arriving file replaces the open copy
   const copiesBefore = conflictCopies().length
-  const taken = () => app.output().split('\n').filter((line) => /fanote (?:reloaded|packed) Heft gross\.fanote/u.test(line)).length
   const hold = `${profile.dialogs}.hold-compose`
   const heldCompose = `${profile.dialogs}.held-compose`
   fs.writeFileSync(hold, '1')
   const saving = page.evaluate(async (file) => { await window.fanotes.writeFile(file, await window.fanotes.readFile(file), { statisticsOnly: true }); return 'saved' }, 'Handschrift/Heft gross.famd').catch((error) => String(error))
   await until(() => fs.existsSync(heldCompose), 'the statistics are being saved', 30_000, 50)
-  const takenBefore = taken()
   await writeNote([...(await diskRaw()), T3], false)
-  await until(() => taken() > takenBefore, 'the open copy took the file', 30_000, 100)
+  await until(openCopyIsCurrent, 'the open copy took the file', 30_000, 100)
   fs.rmSync(heldCompose)
   check('the statistics are saved all the same', await saving === 'saved', await saving)
   await arrive((ids) => ids.includes(T3.id), 'the stroke that came during the statistics')
@@ -321,9 +330,8 @@ try {
     fs.writeFileSync(hold, '1')
     await draw()
     await until(() => fs.existsSync(heldCompose), 'the ink save is held', 30_000, 20)
-    const takenThen = taken()
     await writeNote([...(await diskRaw()), T4], report)
-    const reloaded = await until(() => taken() > takenThen, 'the open copy took the file', 15_000, 100).then(() => true, () => false)
+    const reloaded = await until(openCopyIsCurrent, 'the open copy took the file', 15_000, 100).then(() => true, () => false)
     if (report) await sleep(3000)
     console.log(`${label}: open copy reloaded ${reloaded}, on the board before the save goes on ${(await boardIds()).includes(T4.id)}`)
     fs.rmSync(heldCompose)
