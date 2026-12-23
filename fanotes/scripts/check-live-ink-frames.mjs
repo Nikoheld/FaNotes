@@ -258,6 +258,19 @@ await test('a smaller or larger copy a friend made away from the note is no seco
     const spots = a.spots(); a.restart(); await settle(); count(`${label}, the owner started again`, [a, b], 7 + some); near(a, spots)
   }
 })
+await test('both copied the same word while one was away: every copy stays, and a copy that was moved meanwhile is there once', async () => {
+  const copyOf = (list, frame, dx, dy) => list.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + dx / frame.w, y: point.y + dy / frame.h })) }))
+  for (const old of [false, true]) for (const timed of [true, false]) {
+    const [a, b] = pair(undefined, [{}, { old }]); a.draw(...[0, 1, 2, 3].map((k) => pen(a.frame, 200 + k * 60, 300 + k * 90, { timed }))); await settle(); a.quit()
+    a.file.strokes.push(...copyOf(a.file.strokes.slice(0, 3), a.file.frame, 54, 0)); b.draw(...copyOf(b.strokes.slice(0, 2), b.frame, 0, 30))
+    const label = `${old ? 'older' : 'this'} app, ${timed ? 'timed' : 'no times'}`
+    const spots = [...b.spots(), ...a.file.strokes.slice(4).map(({ points: [first] }) => [first.x * a.file.frame.w, first.y * a.file.frame.h])]
+    a.open(); await settle(); count(label, [a, b], 9); near(a, spots)
+  }
+  const [a, b] = pair(); both(a, b); a.draw(...copyOf(a.strokes.slice(0, 3), a.frame, 54, 0)); await settle(); a.quit()
+  b.set(b.strokes.map((stroke, k) => (k === 8 ? copyOf([stroke], b.frame, 40, 25)[0] : stroke))); const spots = b.spots()
+  a.open(); await settle(); count('a moved copy', [a, b], 10); near(a, spots); a.restart(); b.restart(); await settle(); count('after both started again', [a, b], 10); near(b, spots)
+})
 /** What the beautifier does: each point a little elsewhere, the same moments. */
 const neater = (device, stroke) => ({ ...stroke, points: stroke.points.map((point, k) => ({ ...point, x: point.x + Math.sin(k) * 1.4 / device.frame.w, y: point.y + Math.cos(k * 1.7) * 1.8 / device.frame.h })) })
 await test('strokes made neater after the document got them, and the page grew', async () => {

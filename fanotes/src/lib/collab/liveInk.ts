@@ -141,6 +141,13 @@ const translationOf = (from: InkLike, to: InkLike) => {
   return { dx, dy }
 }
 
+/** What copies of one stroke have in common: the pen's own times and pressure, wherever they lie. */
+const drawnAs = (stroke: InkLike) => {
+  const points = stroke.points as ReadonlyArray<{ t?: number; pressure?: number }>
+  const at = (index: number) => { const point = points[index]; return `${round(point?.t)}:${round(point?.pressure)}` }
+  return `${shapeKey(stroke)}|${at(0)}|${at(points.length >> 1)}|${at(points.length - 1)}`
+}
+
 type Entry<S> = { id: string; stroke: S }
 /** `framed`: the stroke says which page it was written on, so it lies where it belongs here. */
 type StoredEntry<S> = Entry<S> & { framed: boolean }
@@ -309,9 +316,18 @@ export class LiveInk<S extends InkLike> {
         return at ?? -1
       })
     })
+    const certain = new Set(partner.keys())
     step((own, theirs) => pairDrawings(own, theirs, frame, this.page?.hints?.() ?? []))
     const older = [...partner].filter(([entry, twin]) => !placed.has(entry) && this.unframed.has(twin.stroke) && entry.id !== twin.id)
     for (const index of grownPairs(older.map(([entry, twin]) => [entry.stroke, twin.stroke] as const), frame)) placed.add(older[index][0])
+    // Two people copied one stroke, each away from the other: the stroke itself is where it was, and nobody can say whether
+    // one copy is the other one moved. Both stay (a copy that was moved has left a mark, see `push`).
+    const originals = new Set([...placed].map((entry) => drawnAs(entry.stroke)))
+    for (const [entry, twin] of [...partner]) {
+      if (certain.has(entry) || placed.has(entry) || !originals.has(drawnAs(entry.stroke))) continue
+      partner.delete(entry)
+      used.delete(twin)
+    }
     return { partner, placed, rest: right() }
   }
 
@@ -325,6 +341,11 @@ export class LiveInk<S extends InkLike> {
   private bury(id: string, stroke: S) {
     this.strokes.delete(id)
     this.dead.set(id, true)
+    this.leave(stroke)
+  }
+
+  /** The stroke is not at this place any more, whoever's file still has it there. */
+  private leave(stroke: S) {
     const frame = this.frame()
     for (const loose of [...looseIdsAround(stroke), ...(frame ? placeIdsAround(stroke, frame) : [])]) if (!this.dead.has(loose)) this.dead.set(loose, true)
   }
@@ -450,6 +471,10 @@ export class LiveInk<S extends InkLike> {
       }
     }
 
+    // One of several copies was moved: somebody's file has it at the old place, and could not tell which copy it is.
+    const drawn = new Map<string, number>()
+    if (moves.length) for (const stroke of this.known.values()) { const key = drawnAs(stroke); drawn.set(key, (drawn.get(key) ?? 0) + 1) }
+
     this.doc.transact(() => {
       for (const { id, stroke } of removedById.values()) this.bury(id, stroke)
       for (const { id, stroke } of moves) {
@@ -459,6 +484,7 @@ export class LiveInk<S extends InkLike> {
         if (!entry || (before && this.isCopy(before, stroke))) continue
         const json = this.encode(stroke)
         if (entry.get('j') !== json) entry.set('j', json)
+        if (before && (drawn.get(drawnAs(before)) ?? 0) > 1 && translationOf(before, stroke) && !sameStroke(before, stroke)) this.leave(before)
         this.remember(stroke, id, json)
       }
       for (const { id, stroke } of freshAdds) this.put(id, stroke, Date.now() * 1000 + (this.order = (this.order + 1) % 1000))
