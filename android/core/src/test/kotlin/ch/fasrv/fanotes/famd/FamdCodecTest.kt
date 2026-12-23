@@ -174,9 +174,31 @@ class FamdCodecTest {
     @Test
     fun attachesInkMarkerOnce() {
         val once = attachNoteInk("Hello", "abc-1")
-        assertEquals("Hello\n\n<!-- fanotes-ink:abc-1 -->\n", once)
+        assertEquals("Hello\n<!-- fanotes-ink:abc-1 -->\n", once)
+        assertEquals("Hello\n<!-- fanotes-ink:abc-1 -->\n", attachNoteInk("Hello\n", "abc-1"))
         assertEquals(once, attachNoteInk(once, "other"))
         assertEquals("abc-1", noteInkId(once))
+    }
+
+    @Test
+    fun anOpenNoteShowsItsSheetsAsTheyReadBack() {
+        val sheet = "<!-- fanotes-worksheet:ws -->"
+        val ink = "<!-- fanotes-ink:abc-1 -->"
+        assertEquals("# T\n\n$sheet\n$ink", attachWorksheetToOpenNote("# T", "ws", "abc-1"))
+        assertEquals("# T\n\n$sheet\n$ink", attachWorksheetToOpenNote("# T\n", "ws", "abc-1"))
+        assertEquals("# T\n$ink\n\n$sheet", attachWorksheetToOpenNote("# T\n$ink", "ws", "other"))
+        assertEquals("# T\n\n$sheet\n$ink", withSheetInkMarker("# T\n\n$sheet", "abc-1"))
+        for (same in listOf("", "# T\n", "$sheet\n\n$ink")) assertEquals(same, withSheetInkMarker(same, "other"))
+    }
+
+    @Test
+    fun theBlankLineOfAnOlderNoteStaysAboveItsSheet() {
+        val sheet = "<!-- fanotes-worksheet:ws -->"
+        val old = "# T\n\n$sheet\n\n<!-- fanotes-ink:abc-1 -->"
+        assertEquals("$old\n", attachNoteInk(keepInkMarkerGap(old, "# T\n\n$sheet"), "abc-1"))
+        val new = "# T\n\n$sheet\n<!-- fanotes-ink:abc-1 -->"
+        assertEquals("$new\n", attachNoteInk(keepInkMarkerGap(new, "# T\n\n$sheet"), "abc-1"))
+        assertEquals("# T", keepInkMarkerGap("# T\n\n<!-- fanotes-ink:abc-1 -->", "# T"))
     }
 }
 

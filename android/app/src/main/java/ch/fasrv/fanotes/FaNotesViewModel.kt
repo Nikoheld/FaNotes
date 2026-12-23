@@ -727,7 +727,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (saves) saveNow()
                 val leaving = open.value?.path
                 val revision = editRevision
-                val note = withContext(Dispatchers.IO) { graph.store.readNote(path) }
+                val note = sheetsStay(withContext(Dispatchers.IO) { graph.store.readNote(path) })
                 if (generation != openGeneration) return@launch
                 if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
                     // The note was converted to `.fanote`: open it under its new name.
@@ -2671,13 +2671,21 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * opened another note meanwhile, the worksheet goes into the original note's file, never into the editor state
      * of the note on screen (that would save one note's text under another note's path).
      */
+    /**
+     * A note with a worksheet and no ink yet shows the text its first save will write, so the sheet does not move away
+     * from that ink when the note is opened again. Nothing is written by opening; a note that has ink stays as it is.
+     */
+    private fun sheetsStay(note: OpenNote): OpenNote =
+        if (note.kind != NoteKind.MARKDOWN || note.document.strokes.isNotEmpty()) note
+        else note.copy(markdown = ch.fasrv.fanotes.famd.withSheetInkMarker(note.markdown, note.inkId))
+
     private suspend fun attachStoredWorksheet(startedFor: OpenNote, stored: ch.fasrv.fanotes.vault.NoteStore.StoredWorksheet, done: String) {
         val current = open.value
         val route = ch.fasrv.fanotes.desk.noteEditRoute(current?.path, startedFor.path, splitPath = splitPath.value)
         if (route == ch.fasrv.fanotes.desk.NoteEditRoute.SPLIT_NOTE) {
             val held = splitNote
             if (held != null && held.path == startedFor.path) {
-                val next = ch.fasrv.fanotes.famd.attachWorksheet(splitMarkdown.value, stored.id)
+                val next = ch.fasrv.fanotes.famd.attachWorksheetToOpenNote(splitMarkdown.value, stored.id, held.inkId)
                 splitMarkdown.value = next
                 val updated = held.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
                 splitNote = updated
@@ -2689,7 +2697,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (current != null && route == ch.fasrv.fanotes.desk.NoteEditRoute.OPEN_NOTE) {
-            val next = ch.fasrv.fanotes.famd.attachWorksheet(markdown.value, stored.id)
+            val next = ch.fasrv.fanotes.famd.attachWorksheetToOpenNote(markdown.value, stored.id, current.inkId)
             markdown.value = next
             val updated = current.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
             open.value = updated
@@ -6456,7 +6464,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val generation = ++splitGeneration
         viewModelScope.launch {
             val note = try {
-                withContext(Dispatchers.IO) { graph.store.readNote(path) }
+                sheetsStay(withContext(Dispatchers.IO) { graph.store.readNote(path) })
             } catch (error: Exception) {
                 if (generation == splitGeneration) message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
                 return@launch

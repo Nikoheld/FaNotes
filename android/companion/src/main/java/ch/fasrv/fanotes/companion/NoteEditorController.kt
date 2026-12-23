@@ -601,7 +601,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             // guardDisk: a version written meanwhile by another device is never overwritten (see NoteStore.save).
             val places = LinkedHashMap(pendingPlacements)
             val saved = withContext(Dispatchers.IO) {
-                graph.store.save(opened, ink, text, textFieldBase = base, guardDisk = true, payloadPatch = patch).also {
+                graph.store.save(opened, ink, ch.fasrv.fanotes.famd.keepInkMarkerGap(opened.markdown, text), textFieldBase = base, guardDisk = true, payloadPatch = patch).also {
                     // The ink is on disk: now the pictures it moved.
                     if (places.isNotEmpty()) writePendingPlacements(places)
                     graph.engine.notifyLocalChange()

@@ -112,16 +112,39 @@ fun applyLineEnding(text: String, ending: String): String =
 
 fun noteInkId(markdown: String): String? = INK_MARKER.find(markdown)?.groupValues?.get(1)
 
-/** Same attachment rule as `attachNoteInk` in the desktop client. */
+/**
+ * Same attachment rule as `attachNoteInk` in the desktop client: no blank line before the marker. The marker line is
+ * hidden on the desktop, a blank line is not: it pushed a worksheet below the text away from the ink written on it.
+ */
 fun attachNoteInk(content: String, id: String): String {
     if (noteInkId(content) != null) return content
-    val separator = when {
-        content.isEmpty() -> ""
-        content.endsWith("\n") -> "\n"
-        else -> "\n\n"
-    }
+    val separator = if (content.isEmpty() || content.endsWith("\n")) "" else "\n"
     return "$content$separator<!-- fanotes-ink:$id -->\n"
 }
+
+/**
+ * The text of a note with worksheets as it reads back after its first save with ink: the ink marker is there and the
+ * file's final newline is not. The tablet's paper counts every line above a sheet, so an editor that shows this text
+ * from the start keeps the sheet where it is when the note is opened again. Notes without a worksheet stay as they are.
+ */
+fun withSheetInkMarker(content: String, inkId: String): String =
+    if (noteInkId(content) != null || worksheetIdsFromMarkdown(content).isEmpty()) content else attachNoteInk(content, inkId).removeSuffix("\n")
+
+/** [attachWorksheet] for an open note: the text as it reads back after the save (see [withSheetInkMarker]). */
+fun attachWorksheetToOpenNote(content: String, id: String, inkId: String): String {
+    val attached = attachWorksheet(content, id)
+    return if (attached == content) content else withSheetInkMarker(attached, inkId).removeSuffix("\n")
+}
+
+private val INK_MARKER_AFTER_BLANK_LINE = Regex("""\n[ \t]*\n<!--\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\s*-->\s*$""")
+
+/**
+ * [text] for the save of an editor that took the ink marker out of [stored]. Older versions wrote a blank line before
+ * the marker; in a note with a worksheet it stays, because the sheet stands below it and must not move.
+ */
+fun keepInkMarkerGap(stored: String, text: String): String =
+    if (worksheetIdsFromMarkdown(text).isEmpty() || noteInkId(text) != null || !INK_MARKER_AFTER_BLANK_LINE.containsMatchIn(stored)) text
+    else text.trimEnd('\n') + "\n\n"
 
 fun stripFamdPayload(source: String): String {
     if (source.isEmpty()) return ""
