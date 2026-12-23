@@ -9382,7 +9382,18 @@ export default function App({ startupBootstrap }: AppProps) {
       noteLinksPathRef.current = path
       setNoteLinks(links)
     },
-    reopenPdf: async (path, page) => { await handOverBoard(path); await reopenPdfNote(path, page) },
+    reopenPdf: async (path, page) => {
+      await handOverBoard(path)
+      // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
+      const keepOff = (event: PointerEvent) => {
+        if (event.target instanceof Element && event.target.closest('.unified-paper')) event.stopImmediatePropagation()
+      }
+      window.addEventListener('pointerdown', keepOff, true)
+      try {
+        await reopenPdfNote(path, page)
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
+      } finally { window.removeEventListener('pointerdown', keepOff, true) }
+    },
     openFile: (file) => { void window.fanotes.openFanoteFiles?.([file]).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) },
   })
   /** Before the editor's own step: an inserted note, then a conversion the pen layer put into the text (nothing typed since). */

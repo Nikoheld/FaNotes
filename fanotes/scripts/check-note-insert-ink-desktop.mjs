@@ -4,6 +4,8 @@
 //   formats  md (`.md` + `.famd`), famd, fanote, pdf      pages  small, full (400 strokes)
 //   key / button      Ctrl+Z, or "Rückgängig" in the message, right after the insertion or 4 s later (…-late)
 //   draw-undo         a stroke right after Ctrl+Z, while the files are being written
+//                     (a PDF note is opened again for it: the pen may be held off for that moment, but never writes in
+//                     the note of the next tab)
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
@@ -155,7 +157,15 @@ const run = async (format, size) => {
         if (name === 'slow') { await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); inkWrites({ delay: 700 }) }
         if (name === 'slow-read') { await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(800); inkWrites({ read: 2500 }) }
         if (name.startsWith('button')) await undoByButton(); else await history('Control+z')
-        if (name === 'draw-undo') { await sleep(120); await draw(); await holds('undone, the stroke drawn meanwhile is there', `${mine}/0/1`) } else {
+        if (name === 'draw-undo' && format === 'pdf') {
+          const others = async () => JSON.stringify([fs.existsSync(at('Start.famd')), ...await Promise.all(names.filter((item) => item.note !== note).map((item) => tally(item.note)))])
+          const apart = await others()
+          await sleep(120); await draw(); await sleep(6000)
+          const [now, near] = [await tally(note), await others()]
+          ok(say('undone, and no other note got the stroke drawn meanwhile'), /^0\/0\/[01]$/u.test(now) && near === apart && !copies().length, `file ${now}; the others ${apart} -> ${near}`)
+        } else if (name === 'draw-undo') {
+          await sleep(120); await draw(); await holds('undone, the stroke drawn meanwhile is there', `${mine}/0/1`)
+        } else {
           if (!await holds('undone, the ink is as it was', `${mine}/0/0`)) continue
           await history('Control+Shift+Z'); await holds('redone, the ink is there once', `${mine}/2/0`)
           await history('Control+z'); await holds('undone again', `${mine}/0/0`)
