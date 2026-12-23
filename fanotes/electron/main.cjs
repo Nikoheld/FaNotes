@@ -4672,6 +4672,8 @@ async function readSearchableFanote(file) {
 /** Text, handwriting transcript and drawing ids of one note or PDF note, as vault search reads them. */
 async function readSearchableNote(file) {
   if (file.fanote) return readSearchableFanote(file)
+  // An archive that was not listed as one is never read as text.
+  if (path.extname(file.absolutePath).toLocaleLowerCase('en-US') === fanoteLayout.FANOTE_EXTENSION) return null
   const relativePath = file.relativePath
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
   let content = ''

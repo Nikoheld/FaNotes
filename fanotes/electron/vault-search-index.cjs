@@ -188,6 +188,9 @@ const createVaultSearchIndex = (deps) => {
     }
   }
 
+  /** What `deps.readNote` needs to read the note again. `fanote`: it is in an archive, and what is in there. */
+  const fileOf = ({ relativePath, absolutePath, kind, info, fanote }) => ({ relativePath, absolutePath, kind, info: { size: info.size, mtimeMs: info.mtimeMs }, ...(fanote ? { fanote } : {}) })
+
   const noteRecord = (file, fingerprint, read) => {
     const base = { key: `note:${file.relativePath}`, kind: 'note', relativePath: file.relativePath, fingerprint }
     if (!read) return { ...base, skip: true }
@@ -196,7 +199,7 @@ const createVaultSearchIndex = (deps) => {
     return {
       ...base,
       title: deps.titleOf(file),
-      file: { relativePath: file.relativePath, absolutePath: file.absolutePath, kind: file.kind, info: { size: file.info.size, mtimeMs: file.info.mtimeMs } },
+      file: fileOf(file),
       ownerIds: read.ownerIds?.length ? read.ownerIds : NO_OWNERS,
       ...(read.inkKey ? { inkKey: read.inkKey } : {}),
       ...(read.readKey ? { readKey: read.readKey } : {}),
@@ -275,6 +278,8 @@ const createVaultSearchIndex = (deps) => {
       const key = `note:${file.relativePath}`
       const known = records.get(key)
       if (current(known, fingerprint)) {
+        // As listed now: an index saved by an earlier version does not know that the note is in an archive.
+        if (known.file) known.file = fileOf(file)
         next.set(key, known)
         nextOrder.push(known)
         continue
@@ -323,6 +328,9 @@ const createVaultSearchIndex = (deps) => {
       for (const id of record.ownerIds) if (!owners.has(id)) owners.set(id, record.relativePath)
     }
   }
+
+  /** The copy of a page's ink in the asset folder stays when its note is deleted. Nothing can be opened for it, so it is no hit and is not read. */
+  const isOrphan = (record) => record.kind === 'drawing' && !owners.has(record.id)
 
   // --- handwriting ---------------------------------------------------------------------------------------
   const unreadable = new WeakSet()
@@ -391,7 +399,7 @@ const createVaultSearchIndex = (deps) => {
     let left = most
     for (const record of [...order]) {
       if (disposed) return null
-      if (!record.buffer || unreadable.has(record)) continue
+      if (!record.buffer || unreadable.has(record) || isOrphan(record)) continue
       if (record.inkOld || (record.inkKey && readings?.has(record.inkKey))) {
         if (!left) return { more: true }
         left -= 1
@@ -595,7 +603,7 @@ const createVaultSearchIndex = (deps) => {
       const hits = []
       let sliceStart = performance.now()
       for (const record of order) {
-        if (record.buffer && matcher.first(record.buffer) >= 0) hits.push({ record, matches: matcher.count(record.buffer) })
+        if (record.buffer && !isOrphan(record) && matcher.first(record.buffer) >= 0) hits.push({ record, matches: matcher.count(record.buffer) })
         if (performance.now() - sliceStart > SLICE_MS) {
           await yieldToLoop()
           if (superseded()) return []
@@ -631,7 +639,7 @@ const createVaultSearchIndex = (deps) => {
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     *documents() {
       for (const record of order) {
-        if (!record.kind || record.skip || !record.buffer) continue
+        if (!record.kind || record.skip || !record.buffer || isOrphan(record)) continue
         yield {
           key: record.key,
           kind: record.kind,

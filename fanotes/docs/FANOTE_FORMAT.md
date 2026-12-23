@@ -281,7 +281,7 @@ read its contents through the format core.
     certain and whole again, and what was written meanwhile goes out, as does an edit whose upload found no connection (`unsent`).
 - **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
   text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share
-  holds (2,500 strokes, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly
+  holds (20,000 strokes, an editable link 2,500, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly
   over all strokes instead. A folder link goes on without such a note only when it was never on the page. A share with a
   person skips a `.fanote` or `.famd` that is cut off.
 - **Live editing** (Yjs, `live-relay.mjs`, `share-live.mjs`, `collab/`) works on the text, ink and fields, not on

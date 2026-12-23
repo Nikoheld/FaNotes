@@ -10,6 +10,7 @@ import { diskHasRoom } from './disk-guard.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
 import { writeFileAtomic } from './atomic-file.mjs'
 import { readJsonBody as readBody } from './request-body.mjs'
+import { createLargeBodyGate, SHARE_BODY_BYTES, SHARE_LIMITS, SHARE_LIMITS_V1 } from './share-limits.mjs'
 
 // Public note links. This store is not vault sync (/api/v1/sync).
 // The link id is the capability: the desktop client uploads the readable
@@ -30,7 +31,6 @@ import { readJsonBody as readBody } from './request-body.mjs'
 
 const SHARE_ROOT = resolve(process.env.FANOTES_SHARE_DIR || '/var/lib/fanotes-shares')
 const ID_PATTERN = /^[a-f0-9]{32}$/u
-const MAX_BODY_BYTES = 8 * 1024 * 1024
 const MAX_NOTES = 400
 const MAX_NOTE_CHARS = 500_000
 const MAX_PATH_CHARS = 512
@@ -104,7 +104,7 @@ const writeRecord = async (id, value) => {
   await writeFileAtomic(target, JSON.stringify(value))
 }
 
-const readJsonBody = (request) => readBody(request, { maxBytes: MAX_BODY_BYTES, fail, emptyMessage: 'Ungültige Freigabe.' })
+const readJsonBody = (request) => readBody(request, { maxBytes: SHARE_BODY_BYTES, fail, emptyMessage: 'Ungültige Freigabe.' })
 
 const boundedString = (value, maximum, label) => {
   if (typeof value !== 'string') fail(400, label)
@@ -117,10 +117,23 @@ const finiteNumber = (value) => {
   return Number.isFinite(number) ? number : null
 }
 
-const SHARE_INK_STROKES = 2500
-const SHARE_INK_POINTS = 40_000
+const TOO_LARGE = 'Die Freigabe ist zu groß.'
 
-const sanitizeShareInk = (value) => {
+/** Refuses a note that is more than `limits`, by counting only: before any of it is copied. */
+const requireInLimits = (note, limits) => {
+  const strokes = Array.isArray(note.ink?.strokes) ? note.ink.strokes : []
+  const fields = Array.isArray(note.textFields) ? note.textFields : []
+  if (strokes.length > limits.strokes || fields.length > limits.textFields) fail(413, TOO_LARGE)
+  let points = 0
+  for (const stroke of strokes) {
+    const length = Array.isArray(stroke?.points) ? stroke.points.length : 0
+    points += length
+    if (length > limits.pointsPerStroke || points > limits.points) fail(413, TOO_LARGE)
+  }
+  if (fields.some((field) => typeof field?.text === 'string' && field.text.length > limits.textFieldChars)) fail(413, TOO_LARGE)
+}
+
+const sanitizeShareInk = (value, limits) => {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.strokes)) return undefined
   const widthNumber = finiteNumber(value.width)
   const heightNumber = finiteNumber(value.height)
@@ -129,11 +142,11 @@ const sanitizeShareInk = (value) => {
   const strokes = []
   let pointsUsed = 0
   for (const entry of value.strokes) {
-    if (strokes.length >= SHARE_INK_STROKES || pointsUsed >= SHARE_INK_POINTS) break
+    if (strokes.length >= limits.strokes || pointsUsed >= limits.points) break
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !Array.isArray(entry.points)) continue
     const points = []
     for (const point of entry.points) {
-      if (pointsUsed + points.length >= SHARE_INK_POINTS) break
+      if (pointsUsed + points.length >= limits.points) break
       if (!point || typeof point !== 'object') continue
       const x = finiteNumber(point.x)
       const y = finiteNumber(point.y)
@@ -142,7 +155,7 @@ const sanitizeShareInk = (value) => {
         x: Math.round(Math.max(-0.25, Math.min(1.25, x)) * 10000) / 10000,
         y: Math.round(Math.max(-0.25, Math.min(1.25, y)) * 10000) / 10000,
       })
-      if (points.length >= 500) break
+      if (points.length >= limits.pointsPerStroke) break
     }
     if (!points.length) continue
     const widthValue = finiteNumber(entry.width)
@@ -226,7 +239,7 @@ const sanitizeShareTextFields = (value) => {
   const fields = []
   for (const entry of value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const text = typeof entry.text === 'string' ? entry.text.slice(0, 8000) : ''
+    const text = typeof entry.text === 'string' ? entry.text.slice(0, SHARE_LIMITS.textFieldChars) : ''
     if (!text.trim()) continue
     const page = finiteNumber(entry.page)
     const x = finiteNumber(entry.x)
@@ -241,7 +254,7 @@ const sanitizeShareTextFields = (value) => {
       fontSize: fontSize !== null && Number.isInteger(fontSize) && fontSize >= 10 && fontSize <= 48 ? fontSize : 16,
       text,
     })
-    if (fields.length >= 200) break
+    if (fields.length >= SHARE_LIMITS.textFields) break
   }
   return fields
 }
@@ -330,13 +343,17 @@ const noteExtras = (note) => {
 
 export const sanitizeSharePayload = (raw, id) => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(400, 'Ungültige Freigabe.')
-  if (raw.schemaVersion !== 1) fail(400, 'Ungültige Freigabe.')
+  if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) fail(400, 'Ungültige Freigabe.')
   if (raw.id !== id) fail(400, 'Die Freigabe-Kennung stimmt nicht.')
   if (raw.mode !== 'copy' && raw.mode !== 'live' && raw.mode !== 'edit') fail(400, 'Ungültige Freigabeart.')
   if (!Array.isArray(raw.notes) || raw.notes.length > MAX_NOTES) fail(400, 'Ungültige Freigabe.')
+  // Version 2 is a note above the old limits: whole or not at all. Version 1 is cut at them, as the apps that send it do.
+  const whole = raw.schemaVersion === 2
+  const limits = whole && raw.mode !== 'edit' ? SHARE_LIMITS : SHARE_LIMITS_V1
   const notes = raw.notes.map((note) => {
     if (!note || typeof note !== 'object' || Array.isArray(note)) fail(400, 'Ungültige Notiz.')
-    const ink = sanitizeShareInk(note.ink)
+    if (whole) requireInLimits(note, limits)
+    const ink = sanitizeShareInk(note.ink, limits)
     const textFields = sanitizeShareTextFields(note.textFields)
     const textColumn = sanitizeShareTextColumn(note.textColumn)
     return {
@@ -364,8 +381,8 @@ export const sanitizeSharePayload = (raw, id) => {
 
 // What one POST /edit may bring, per note, before it is merged: twice what a stored note may hold (a client's copy
 // plus its new strokes), so an honest edit always fits and a crafted one is refused before any work.
-const EDIT_NOTE_STROKES = SHARE_INK_STROKES * 2
-const EDIT_NOTE_POINTS = SHARE_INK_POINTS * 2
+const EDIT_NOTE_STROKES = SHARE_LIMITS_V1.strokes * 2
+const EDIT_NOTE_POINTS = SHARE_LIMITS_V1.points * 2
 const EDIT_NOTE_FIELDS = 400
 const EDIT_NOTE_SECTIONS = 160
 
@@ -639,6 +656,8 @@ const holdingPoll = async (request, task) => {
   }
 }
 
+const largeBodyTurn = createLargeBodyGate()
+
 /** Aborted when the client goes away, so a long poll does not wait for nobody. */
 const closeSignal = (request, response) => {
   const controller = new AbortController()
@@ -650,6 +669,7 @@ const closeSignal = (request, response) => {
 
 export const handleShareRequest = async (request, response, url) => {
   if (url.pathname !== '/api/v1/share' && !url.pathname.startsWith('/api/v1/share/')) return false
+  let endTurn = () => {}
   try {
     if (request.method === 'OPTIONS') {
       response.writeHead(204, { 'Cache-Control': 'no-store', ...corsHeaders })
@@ -702,6 +722,7 @@ export const handleShareRequest = async (request, response, url) => {
 
     if (request.method === 'PUT' && !action) {
       rateLimit(`share-put:${clientAddress(request)}`, 60, 60_000)
+      endTurn = await largeBodyTurn(request) ?? fail(429, 'Zu viele Anfragen. Bitte später erneut versuchen.')
       const payload = sanitizeSharePayload(await readJsonBody(request), id)
       const ownerKey = presentedOwnerKey(request)
       let issuedKey = ''
@@ -955,6 +976,7 @@ export const handleShareRequest = async (request, response, url) => {
 
     if (request.method === 'POST' && action === 'edit') {
       rateLimit(`share-edit:${clientAddress(request)}`, 240, 60_000)
+      endTurn = await largeBodyTurn(request) ?? fail(429, 'Zu viele Anfragen. Bitte später erneut versuchen.')
       const body = await readJsonBody(request)
       const name = sanitizeSharePersonName(body?.name)
       const clientId = cleanClientId(body?.clientId)
@@ -1049,5 +1071,7 @@ export const handleShareRequest = async (request, response, url) => {
     if (response.writableEnded || response.destroyed) return true
     writeJson(response, status, { error: message, ...(error instanceof ShareApiError ? error.extra : {}) })
     return true
+  } finally {
+    endTurn()
   }
 }
