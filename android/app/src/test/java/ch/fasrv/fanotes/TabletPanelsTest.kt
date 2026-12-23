@@ -530,7 +530,7 @@ class TabletPanelsTest {
         assertTrue("the pills: ${texts()}", pills.isNotEmpty())
         val floor = pills.maxOf { it.box.bottom }
         val wide = activity.window.decorView.width.toFloat()
-        val parts = listOf("Vorheriger Treffer", "Nächster Treffer", "Ganzes Wort", "Ersetzen", "Treffer anzeigen", "Schließen").map { it to find(it) } + ("field" to typingField()!!)
+        val parts = listOf("Vorheriger Treffer", "Nächster Treffer", "Ganzes Wort", "Ersetzen", "Treffer anzeigen", "Schliessen").map { it to find(it) } + ("field" to typingField()!!)
         for ((name, part) in parts) {
             assertTrue("$name at ${part.box} is under a pill ending at $floor", part.box.top >= floor)
             assertTrue("$name at ${part.box} is outside $wide", part.box.left >= 0 && part.box.right <= wide)
@@ -540,7 +540,7 @@ class TabletPanelsTest {
         assertTrue(model.noteSearchWholeWord.value)
         tap("Treffer anzeigen")
         settle("the hit list") { texts().any { "Zweite Zeile" in it } }
-        tap("Schließen")
+        tap("Schliessen")
         assertNull(model.editorMenu.value)
     }
 
