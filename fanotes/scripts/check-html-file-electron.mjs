@@ -125,6 +125,8 @@ try {
   const created = await until(() => fs.readdirSync(path.join(profile.vault, 'Web')).find((name) => /^Seite.+\.md$/u.test(name) && name !== 'Seite.md'), 'converted note', 20_000).catch(() => null)
   ok('the note is created next to the page under a new name', Boolean(created), String(created))
   ok('the existing note is untouched', fs.readFileSync(path.join(profile.vault, 'Web', 'Seite.md'), 'utf8') === '# Bestehende Notiz\n')
+  // The app creates the note first and writes the page into it right after that.
+  if (created) await until(() => fs.readFileSync(path.join(profile.vault, 'Web', created), 'utf8').includes('Sichtbarer Inhalt'), 'content of the note', 10_000).catch(() => null)
   const markdown = created ? fs.readFileSync(path.join(profile.vault, 'Web', created), 'utf8') : ''
   const image = /!\[Lokal\]\(\/(\.fanotes\/assets\/html\/[0-9a-f]{24}\.png)\)/u.exec(markdown)
   ok('the note has the expected Markdown', /^# Sichtbarer Inhalt$/mu.test(markdown) && markdown.includes('Ein **fetter** und *kursiver* Satz mit `code`.') && /^- Eins\n- Zwei$/mu.test(markdown) && /^\| A \| B \|$/mu.test(markdown) && markdown.includes('[Externer Link](https://example.org/ziel)') && !/pwned|data-ran/u.test(markdown), markdown.slice(0, 400))
