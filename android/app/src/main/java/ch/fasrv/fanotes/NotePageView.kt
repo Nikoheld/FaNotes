@@ -1272,7 +1272,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         editor.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         editor.setOnFocusChangeListener { _, focused ->
             paintLivePreview()
-            if (!focused) tags?.hide()
+            if (focused) clearSearchMark() else tags?.hide()
         }
         editor.visibility = GONE
         editor.addTextChangedListener(object : android.text.TextWatcher {
@@ -1893,15 +1893,29 @@ class NotePageView(context: Context) : FrameLayout(context) {
         val length = editor.text?.length ?: 0
         val from = ch.fasrv.fanotes.desk.visibleOffsetForSource(sourceMarkdown, foldedLines, sourceStart).coerceIn(0, length)
         val to = ch.fasrv.fanotes.desk.visibleOffsetForSource(sourceMarkdown, foldedLines, sourceEnd).coerceIn(from, length)
+        // While the find bar is typed into, the keys stay there: in the editor the next letter would replace the hit.
+        val typing = typingElsewhere()
         if (!textMode) setTextMode(true)
-        editor.requestFocus()
+        if (!typing) editor.requestFocus()
         editor.setSelection(from, to)
+        clearSearchMark()
+        // A field without the focus does not draw its selection, so the hit gets a mark of its own.
+        if (typing && from < to) {
+            editor.text?.setSpan(searchMark, from, to, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         editor.post {
             val layout = editor.layout ?: return@post
             val safe = from.coerceAtMost(layout.text.length)
             val top = layout.getLineTop(layout.getLineForOffset(safe))
             editor.scrollTo(0, ch.fasrv.fanotes.desk.revealScrollTop(top, editor.paddingTop))
         }
+    }
+
+    private val searchMark by lazy { android.text.style.BackgroundColorSpan(editor.highlightColor) }
+
+    /** The hit of the find bar is no longer marked in the text. */
+    fun clearSearchMark() {
+        editor.text?.removeSpan(searchMark)
     }
 
     private fun revealSourceOffset(sourceOffset: Int) {
@@ -2086,9 +2100,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
         ink.showMarkdown = !on
         ink.invalidate()
         if (on) {
-            editor.requestFocus()
-            val imm = context.getSystemService(InputMethodManager::class.java)
-            imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+            if (!typingElsewhere()) {
+                editor.requestFocus()
+                val imm = context.getSystemService(InputMethodManager::class.java)
+                imm.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+            }
             placeEditor()
             schedulePreview()
         } else {
@@ -3871,6 +3887,18 @@ class NotePageView(context: Context) : FrameLayout(context) {
         ink.noteTextFieldPreview = null
     }
 
+    /** A text field outside the page, such as the find bar, has the keys. */
+    private fun typingElsewhere(): Boolean {
+        val field = rootView.findFocus() ?: return false
+        return field.onCheckIsTextEditor() && generateSequence<Any>(field) { (it as? View)?.parent }.none { it === this }
+    }
+
+    /** The keyboard goes with a closed text box, unless another text field has taken the keys already (search, a new name). */
+    private fun hideKeyboardUnlessTyping() {
+        if (rootView.findFocus()?.onCheckIsTextEditor() == true) return
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+    }
+
     private fun dismissNoteTextField() {
         endNoteBoxDrag()
         val open = openNoteFieldId != null || noteHost.visibility == VISIBLE
@@ -3887,8 +3915,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         noteWiden.visibility = GONE
         openNoteFieldId = null
         if (noteHost.hasFocus()) noteHost.clearFocus()
-        val imm = context.getSystemService(InputMethodManager::class.java)
-        imm?.hideSoftInputFromWindow(noteField.windowToken, 0)
+        hideKeyboardUnlessTyping()
         if (ink.activeNoteTextFieldId != null) ink.activeNoteTextFieldId = null
         ink.invalidate()
         suppressNoteClose = false
@@ -3995,8 +4022,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         boxRemove.visibility = GONE
         openBoxId = null
         if (boxField.hasFocus()) boxField.clearFocus()
-        val imm = context.getSystemService(InputMethodManager::class.java)
-        imm?.hideSoftInputFromWindow(boxField.windowToken, 0)
+        hideKeyboardUnlessTyping()
         if (ink.activeWorksheetBoxId != null) ink.activeWorksheetBoxId = null
         ink.clearWorksheetBoxChrome()
         suppressBoxClose = false

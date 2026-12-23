@@ -120,7 +120,17 @@ class RecognitionController(
     val neuralReady: Boolean get() = graph.inkModels.installed
     val modelBytes: Long get() = graph.inkModels.manifest.totalBytes
 
-    fun refreshModelState() = graph.inkModels.refresh()
+    fun refreshModelState() {
+        graph.inkModels.refresh()
+        scope.launch(Dispatchers.IO) { graph.inkGuard.look() }
+    }
+
+    /** The model crashed and no longer reads by itself ([ModelCrashGuard]). */
+    val readingStopped get() = graph.inkGuard.stopped
+
+    fun readAgain() {
+        scope.launch(Dispatchers.IO) { graph.inkGuard.tryAgain() }
+    }
 
     private var job: Job? = null
     private var transcriptJob: Job? = null
@@ -702,8 +712,8 @@ class RecognitionController(
             val (key, edited) = withContext(Dispatchers.Default) { inkReadingKey(strokes) to (follows || inkReadingKey(handwritingStrokes(opened)) != inkReadingKey(strokes)) }
             val stored = model.session.document.extras.string("searchTranscript").orEmpty()
             val forNote = enabled && edited
-            // Without the line model the glyph recognizer reads the page the old way, only after the user wrote.
-            if (!graph.inkModels.installedWhenChecked()) {
+            // Without the line model, or after it crashed, the glyph recognizer reads the page the old way, only after the user wrote.
+            if (!graph.inkModels.installedWhenChecked() || graph.inkGuard.stoppedNow()) {
                 if (forNote) readNewestPieces(path, strokes, stored)
                 return@launch
             }
@@ -756,7 +766,10 @@ class RecognitionController(
 
     // ---- Model download ----
 
-    fun downloadModel() = graph.inkModels.download()
+    fun downloadModel() {
+        readAgain()
+        graph.inkModels.download()
+    }
 
     fun cancelDownload() = graph.inkModels.cancel()
 

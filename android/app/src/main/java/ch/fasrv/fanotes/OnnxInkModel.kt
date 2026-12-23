@@ -16,8 +16,10 @@ import java.util.concurrent.TimeUnit
  *
  * The session opens on the first line, on this class's own thread, and closes after a minute
  * without work, so the ~100 MB it holds is not kept while the writer only writes.
+ *
+ * [guard] has its mark on the disk while native code runs: one mark for the lines of a page, not one for each.
  */
-class OnnxInkModel(private val modelFile: () -> File?) {
+class OnnxInkModel(private val guard: ModelCrashGuard, private val modelFile: () -> File?) {
     private val worker = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "fanotes-ink-onnx").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
     }
@@ -25,6 +27,7 @@ class OnnxInkModel(private val modelFile: () -> File?) {
     private var sessionPath: String? = null
     private var sessionThreads = 0
     private var idle: ScheduledFuture<*>? = null
+    private var rest: ScheduledFuture<*>? = null
 
     class Output(val logits: FloatArray, val dims: LongArray)
 
@@ -33,6 +36,8 @@ class OnnxInkModel(private val modelFile: () -> File?) {
         require(height == MODEL_HEIGHT && width in 16..4096 && input.size == width * height) { "Die native OCR-Eingabe ist ungültig." }
         return worker.submit<Output> {
             idle?.cancel(false)
+            rest?.cancel(false)
+            guard.working()
             try {
                 val active = open(threads)
                 val environment = OrtEnvironment.getEnvironment()
@@ -49,7 +54,8 @@ class OnnxInkModel(private val modelFile: () -> File?) {
                     }
                 }
             } finally {
-                idle = worker.schedule({ close() }, IDLE_MS, TimeUnit.MILLISECONDS)
+                rest = worker.schedule({ guard.rested() }, REST_MS, TimeUnit.MILLISECONDS)
+                idle = worker.schedule({ closeUnused() }, IDLE_MS, TimeUnit.MILLISECONDS)
             }
         }.get()
     }
@@ -79,7 +85,7 @@ class OnnxInkModel(private val modelFile: () -> File?) {
 
     /** Frees the session (idle timer, model removal). Safe from any thread. */
     fun release() {
-        worker.execute { close() }
+        worker.execute { closeUnused() }
     }
 
     private fun close() {
@@ -88,11 +94,19 @@ class OnnxInkModel(private val modelFile: () -> File?) {
         sessionPath = null
     }
 
+    private fun closeUnused() {
+        if (session == null) return
+        guard.working()
+        close()
+        guard.rested()
+    }
+
     companion object {
         const val MODEL_HEIGHT = 64
         private const val INPUT_NAME = "image"
         private const val OUTPUT_NAME = "logits"
         private const val IDLE_MS = 60_000L
+        private const val REST_MS = 1_000L
 
         /** `effectiveOcrThreadCount` on the desktop keeps half the cores free; at most four. */
         fun defaultThreads(): Int = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)

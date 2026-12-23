@@ -50,6 +50,9 @@ class DeviceJournal(context: Context, heldSecrets: () -> Collection<String?>) {
 
     fun openFailed(path: String, error: Throwable) = quietly { journal.record(Level.WARN, "open", "failed", note = path, error = error) }
 
+    /** The native code of the reading model ended the app. */
+    fun readerCrashed(count: Int, off: Boolean) = quietly { journal.record(Level.ERROR, "recognise", "crash", details = mapOf("count" to count, "off" to off)) }
+
     /** An ordinary save is no news: only one that took long. */
     fun saved(path: String, ms: Long) = quietly { if (ms >= SLOW_SAVE_MS) journal.record(Level.INFO, "save", "slow", note = path, ms = ms) }
 

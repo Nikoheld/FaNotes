@@ -687,6 +687,9 @@ class NoteStore(
             )
         if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk, before)
         val withMarker = attachNoteInk(markdown, note.inkId)
+        // Reading takes one final newline off. An empty last line above a worksheet counts in its place: it is kept.
+        val fileBody = if (markdown.endsWith("\n") && withMarker == markdown && worksheetIdsFromMarkdown(markdown).isNotEmpty() && !markdown.contains("fanotes-famd")) markdown
+            else markdownFileBody(withMarker)
         // The ink as written: the document's strokes, the note's title and this save's time.
         val ink = document.copy(title = note.title, updatedAt = now)
         val historyPath = if (note.kind == NoteKind.PDF || note.path.endsWith(FAMD_EXTENSION)) famdPath else note.path
@@ -727,7 +730,7 @@ class NoteStore(
         val written = writeFamdFile(withMarker, payload, ink, famdEncodingForSaveBytes(famdOnDisk), famdOnDisk, famdOnDiskSha)
         val famdBytes = written.bytes
         requireIntact(famdPath, famdBytes)
-        val mdBytes = if (markdownNote) markdownFileText(mdOnDisk, markdownFileBody(withMarker)).encodeToByteArray() else null
+        val mdBytes = if (markdownNote) markdownFileText(mdOnDisk, fileBody).encodeToByteArray() else null
         val assetBytes = inkAssetBytes(ink)
         val previous = if (historyPath == famdPath) famdOnDisk else mdOnDisk
         val historyCompanion = if (historyPath == famdPath) null else famdOnDisk
@@ -1187,7 +1190,7 @@ class NoteStore(
      */
     fun attachWorksheetOnDisk(path: String, worksheetId: String): OpenNote {
         val note = readNote(path)
-        val next = ch.fasrv.fanotes.famd.attachWorksheet(note.markdown, worksheetId)
+        val next = ch.fasrv.fanotes.famd.attachWorksheetToOpenNote(note.markdown, worksheetId, note.inkId)
         return save(note, note.document, next)
     }
 

@@ -112,15 +112,63 @@ fun applyLineEnding(text: String, ending: String): String =
 
 fun noteInkId(markdown: String): String? = INK_MARKER.find(markdown)?.groupValues?.get(1)
 
-/** Same attachment rule as `attachNoteInk` in the desktop client. */
+/**
+ * Same attachment rule as `attachNoteInk` in the desktop client: no blank line before the marker. The marker line is
+ * hidden on the desktop, a blank line is not: it pushed a worksheet below the text away from the ink written on it.
+ */
 fun attachNoteInk(content: String, id: String): String {
     if (noteInkId(content) != null) return content
-    val separator = when {
-        content.isEmpty() -> ""
-        content.endsWith("\n") -> "\n"
-        else -> "\n\n"
-    }
+    val separator = if (content.isEmpty() || content.endsWith("\n")) "" else "\n"
     return "$content$separator<!-- fanotes-ink:$id -->\n"
+}
+
+/**
+ * The text of a note with worksheets as it reads back after its first save with ink: the ink marker is there and the
+ * file's final newline is not. The tablet's paper counts every line above a sheet, so an editor that shows this text
+ * from the start keeps the sheet where it is when the note is opened again. Notes without a worksheet stay as they are.
+ */
+fun withSheetInkMarker(content: String, inkId: String): String =
+    if (noteInkId(content) != null || worksheetIdsFromMarkdown(content).isEmpty()) content else attachNoteInk(content, inkId).removeSuffix("\n")
+
+/** [attachWorksheet] for an open note: the text as it reads back after the save (see [withSheetInkMarker]). */
+fun attachWorksheetToOpenNote(content: String, id: String, inkId: String): String {
+    val attached = attachWorksheet(content, id)
+    return if (attached == content) content else withSheetInkMarker(attached, inkId).removeSuffix("\n")
+}
+
+private val INK_MARKER_AFTER_BLANK_LINE = Regex("""\n[ \t]*\n<!--\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\s*-->\s*$""")
+
+/**
+ * [text] for the save of an editor that took the ink marker out of [stored]. Older versions wrote a blank line before
+ * the marker; in a note with a worksheet it stays, because the sheet stands below it and must not move.
+ */
+fun keepInkMarkerGap(stored: String, text: String): String =
+    if (worksheetIdsFromMarkdown(text).isEmpty() || noteInkId(text) != null || !INK_MARKER_AFTER_BLANK_LINE.containsMatchIn(stored)) text
+    else text.trimEnd('\n') + "\n\n"
+
+/** A note's text as an editor without the ink marker shows it: the marker and what is empty at the end are taken off. */
+fun textWithoutInkMarker(markdown: String): String = INK_MARKER.replace(markdown, "").trimEnd()
+
+/**
+ * What to store for [text] from an editor that shows [stored] as [textWithoutInkMarker]. An unedited text stays as it
+ * was read: a sheet inserted below the ink marker must not move away from the ink on it. In an edited text the marker
+ * goes back on its own line when the text on one side of it is unchanged; otherwise the save adds it at the end.
+ */
+fun noteTextForSave(stored: String, text: String): String {
+    if (text == textWithoutInkMarker(stored)) return stored
+    if (worksheetIdsFromMarkdown(text).isEmpty() || noteInkId(text) != null) return text
+    val marker = INK_MARKER.find(stored)
+    val rest = if (marker == null) stored else stored.substring(marker.range.last + 1)
+    val below = rest.trimEnd()
+    if (below.isEmpty()) return keepInkMarkerGap(stored, text)
+    val end = if (text.last().isWhitespace()) "" else rest.substring(below.length)
+    if (marker == null) return text + end
+    val above = stored.substring(0, marker.range.first)
+    // The marker's line is empty in the editor. Something typed on it keeps that line, never the hidden marker's.
+    if (text.startsWith(above) && text.startsWith("\n", above.length)) return above + marker.value + text.substring(above.length) + end
+    val head = text.removeSuffix(below)
+    if (below.startsWith("\n") && head.length < text.length && (head.isEmpty() || head.endsWith("\n"))) return head + marker.value + below + end
+    return keepInkMarkerGap(stored, text)
 }
 
 fun stripFamdPayload(source: String): String {
