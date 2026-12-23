@@ -114,10 +114,13 @@ const run = async (format, size) => {
       await until(() => page.evaluate(([left, top]) => Boolean(document.elementFromPoint(left, top)?.closest('.lw-canvas-surface')), [x, y]), 'the pen layer', 8000, 20)
       const { left, top } = await sheet()
       await drag(Array.from({ length: 11 }, (_u, step) => [x + step * 7, y + step]))
-      return [x - left, y - top]
+      // A PDF note opened again scrolls to its page: a stroke drawn while it does has no one place to compare with.
+      return format === 'pdf' && Math.abs((await sheet().catch(() => ({}))).top - top) > 1 ? null : [x - left, y - top]
     }
     /** Where the drawn stroke of the file stands on the sheet, against where it was drawn. */
-    const place = async (note, [x, y]) => {
+    const place = async (note, drawnAt) => {
+      if (!drawnAt) return
+      const [x, y] = drawnAt
       const ink = await inkFile(note)
       const stroke = ink?.strokes.find(({ color }) => color !== OWN && color !== PUT)
       // A PDF note stores its ink at the width of the pages, not of the sheet.

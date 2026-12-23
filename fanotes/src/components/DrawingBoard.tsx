@@ -7928,7 +7928,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return
     }
     // The app writes this page: only a plain pen stroke can be carried to the board that comes next, anything else does nothing.
-    if (heldRef.current && (buttonAction === 'eraser' || tool !== 'pen' || selectionMode || sectionPlacing || tapToolRef.current
+    // The same on that board until its sheet stands still: an eraser would meet the ink beside where it is shown.
+    if ((heldRef.current || insertStep.running) && (buttonAction === 'eraser' || tool !== 'pen' || selectionMode || sectionPlacing || tapToolRef.current
       || graphPanelOpenRef.current || figureLibraryOpen || (inkMode === 'drawing' && activeArtSymbol))) {
       if (event.cancelable) event.preventDefault()
       return traceInkDrop('held')
@@ -8584,7 +8585,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const handwritingEntries = beforeGestureRef.current
         .map((stroke, index) => ({ stroke, index }))
         .filter(({ stroke }) => isHandwritingStroke(stroke) && !strokeIsLayerProtected(stroke))
-      const scribble = inkMode === 'writing' && event.type !== 'pointercancel' && !heldRef.current ? detectScribbleErase(
+      const scribble = inkMode === 'writing' && event.type !== 'pointercancel' && !heldRef.current && !insertStep.running ? detectScribbleErase(
         activeStroke,
         handwritingEntries.map(({ stroke }) => stroke),
         { width: sourceWidth, height: sourceHeight },
@@ -9670,7 +9671,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   redoNowRef.current = redo
 
   const clear = useCallback(() => {
-    if (heldRef.current || (!strokesRef.current.length && !sectionsRef.current.length)) return
+    if (heldRef.current || insertStep.running || (!strokesRef.current.length && !sectionsRef.current.length)) return
     clearRecognitionScope()
     closeMathSolverSelection()
     closeMathCorrectionSession()
@@ -11296,7 +11297,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** The selection minus strokes whose layer was locked or hidden after the lasso closed. */
   const actionableSelection = () => {
-    if (heldRef.current) return []
+    if (heldRef.current || insertStep.running) return []
     const selected = selectedStrokeIndexesRef.current
     if (!selected.length || !constructionProtects()) return selected
     const allowed = selectableIndexes(strokesRef.current, selected, layersRef.current, draftingSettingsRef.current.showConstruction)
@@ -14510,7 +14511,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               onPointerDown={(event) => {
                 if (selectionPurpose !== 'edit' || selectionMode) return
                 event.stopPropagation()
-                if (heldRef.current) { event.preventDefault(); return }
+                if (heldRef.current || insertStep.running) { event.preventDefault(); return }
                 const live = inkDragRef.current
                 // A second pointer (a finger while the pen drags) must not take over a live drag.
                 // A stale drag (box gone or capture lost) never blocks a new one.
