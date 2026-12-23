@@ -496,14 +496,16 @@ try {
     await shot(page, '10-pdf-in-pdf')
     await page.locator('.pdf-note-page').first().click({ position: { x: 20, y: 20 } }).catch(() => {})
     await page.keyboard.press('Control+z')
-    await until(async () => await pages('Skript.pdf') === 3, 'pages taken back')
-    ok('undo: the old PDF byte for byte, text boxes on their old pages', sha(fs.readFileSync(inVault('Skript.pdf'))) === sha(skript) && payload('Skript.famd').textFields.every((item) => ({ 'Seite zwei': 2, 'Seite drei': 3 })[item.text] === item.page))
+    // The step writes the PDF first and the note's own file after it: both have to arrive.
+    const onPages = (places) => { const { textFields } = payload('Skript.famd'); return textFields.length === Object.keys(places).length && textFields.every((item) => places[item.text] === item.page) }
+    const takenBack = await until(async () => sha(fs.readFileSync(inVault('Skript.pdf'))) === sha(skript) && onPages({ 'Seite zwei': 2, 'Seite drei': 3 }), 'pages and text boxes taken back').then(() => true, () => false)
+    ok('undo: the old PDF byte for byte, text boxes on their old pages', takenBack, `${await pages('Skript.pdf')} pages, ${JSON.stringify(payload('Skript.famd').textFields.map((item) => [item.text, item.page]))}`)
     await until(() => page.locator('.pdf-note-page').count().then((n) => n === 3), 'view shows three pages', 30_000)
     await waitPdfRendered(page, 1)
     await sleep(800)
     await page.keyboard.press('Control+Shift+Z')
-    await until(async () => await pages('Skript.pdf') === 5, 'pages back')
-    ok('redo brings the pages back', payload('Skript.famd').textFields.length === 3)
+    const broughtBack = await until(async () => await pages('Skript.pdf') === 5 && onPages({ 'Auf Blatt zwei': 3, 'Seite zwei': 4, 'Seite drei': 5 }), 'pages and text boxes back').then(() => true, () => false)
+    ok('redo brings the pages back', broughtBack, `${await pages('Skript.pdf')} pages, ${JSON.stringify(payload('Skript.famd').textFields.map((item) => [item.text, item.page]))}`)
     await until(() => page.locator('.pdf-note-page').count().then((n) => n === 5), 'view shows five pages again', 30_000)
     await sleep(500)
 
