@@ -1741,12 +1741,27 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => watchSheetHands(), [])
   /** Something on the board is not in the file yet, or is just being made. A board made again now would lose it. */
   const carriedInkRef = useRef<{ path: string; ink: CarriedInk<InkStroke> } | null>(null)
+  /** The step of an inserted note (undo, redo) that is being written, until the strokes drawn meanwhile are on the new board. */
+  const insertStepRef = useRef<() => Promise<void> | null>(() => null)
+  /** False: that step takes too long. Whoever leaves the note (or the app) then has to say that not everything is saved. */
+  const insertStepDone = useCallback(async (limitMs = 6_000) => {
+    const end = performance.now() + limitMs
+    for (let step = insertStepRef.current(); step; step = insertStepRef.current()) {
+      const left = end - performance.now()
+      if (left <= 0) return false
+      await Promise.race([step, new Promise((resolve) => { window.setTimeout(resolve, left) })])
+    }
+    return true
+  }, [])
+  const penLifted = useCallback(async () => {
+    for (let waited = 0; drawingBoardRef.current?.atWork() && waited < 10_000; waited += 40) await new Promise((resolve) => { window.setTimeout(resolve, 40) })
+  }, [])
   /** The files of the open note were written by the app: its board gives way; what is drawn on it until it goes is kept for the next one. */
   const handOverBoard = useCallback(async (path: string) => {
-    for (let waited = 0; drawingBoardRef.current?.atWork() && waited < 10_000; waited += 40) await new Promise((resolve) => { window.setTimeout(resolve, 40) })
+    await penLifted()
     // Read anew after the wait: a board gives out another handle whenever something on it changed, as by that stroke.
     if (activePathRef.current === path) drawingBoardRef.current?.handOver((ink) => { carriedInkRef.current = { path, ink } })
-  }, [])
+  }, [penLifted])
   const boardInUse = useCallback(() => drawingDirtyRef.current || handOnSheet() || Boolean(drawingBoardRef.current?.inUse()), [])
   /**
    * The only way the board of the open note is made again for a page that changed. Nothing happens between the look at the
@@ -2512,7 +2527,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [toast])
 
-  const flushDocumentLayers = useCallback(async () => {
+  const flushLayersNow = useCallback(async () => {
     const [drawingSaved, worksheetsSaved, textFieldsSaved] = await Promise.all([
       flushDrawing(),
       flushWorksheets(),
@@ -2520,6 +2535,13 @@ export default function App({ startupBootstrap }: AppProps) {
     ])
     return drawingSaved && worksheetsSaved && textFieldsSaved
   }, [flushDrawing, flushWorksheets])
+
+  /** The same once a step of an inserted note is through; the step itself uses `flushLayersNow`. */
+  const flushDocumentLayers = useCallback(async () => {
+    if (await insertStepDone()) return flushLayersNow()
+    toast('Handschrift konnte nicht gespeichert werden.', 'error')
+    return false
+  }, [flushLayersNow, insertStepDone, toast])
 
   const refreshTree = useCallback(async () => {
     const session = vaultSessionGenerationRef.current
@@ -2835,7 +2857,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // Activating the split note swaps the panes. Its buffer has to land first,
       // or the new main editor opens the copy from before those keystrokes.
       if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
-      if (!await flushDocumentLayers()) return false
+      if (!await flushLayersNow()) return false
     }
     if (isHtmlFilePath(path)) {
       // A web page opens read-only in its own tab; it is never read or saved as a note.
@@ -2986,8 +3008,15 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       openingNotesRef.current.delete(requestKey)
     }
-  }, [closeMainViews, flushDocumentLayers, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
-  const openNote = useCallback((path: string) => trackActivity('open', openNoteUntracked(path)), [openNoteUntracked])
+  }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
+  const openNote = useCallback((path: string) => {
+    if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
+    return insertStepDone().then((done) => {
+      if (done) return trackActivity('open', openNoteUntracked(path))
+      toast('Handschrift konnte nicht gespeichert werden.', 'error')
+      return false
+    })
+  }, [insertStepDone, openNoteUntracked, toast])
 
   const closeHtmlTab = useCallback((path: string) => {
     setHtmlTabs((current) => current.filter((tab) => tab.path !== path))
@@ -3703,12 +3732,12 @@ export default function App({ startupBootstrap }: AppProps) {
     return asideKept && [...pendingWrites.current.keys()].every((path) => tabHoldsRef.current[path])
   }, [asideCopies, queuePageStatsWrite, saveContent, tabHoldsRef])
 
-  const saveCurrentWork = useCallback(async (announce = false): Promise<boolean> => {
+  const saveCurrentWork = useCallback(async (announce = false, flushLayers = flushDocumentLayers): Promise<boolean> => {
     if (!activePathRef.current) {
       if (announce) toast('Öffne zuerst eine Notiz, die gespeichert werden kann.', 'info')
       return false
     }
-    const documentLayersSaved = await flushDocumentLayers()
+    const documentLayersSaved = await flushLayers()
     const notesSaved = documentLayersSaved && await flushPendingWrites({ keepHeld: true })
     if (notesSaved && tabHoldsRef.current[activePathRef.current ?? '']) {
       toast(tabHoldsRef.current[activePathRef.current ?? '']?.kind === 'resolving'
@@ -3862,7 +3891,7 @@ export default function App({ startupBootstrap }: AppProps) {
     write: (path, content) => updateContentForRef.current(path, content),
   }), [latestNoteContent])
 
-  const closeTab = useCallback(async (path: string) => {
+  const closeTabNow = useCallback(async (path: string) => {
     const session = pageStatsRef.current.get(path)
     let statsNeedWrite = false
     if (session) {
@@ -3879,7 +3908,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (activePathRef.current === path) editorRef.current?.settleHeldTyping()
     if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
-    if (activePathRef.current === path && !await flushDocumentLayers()) return
+    if (activePathRef.current === path && !await flushLayersNow()) return
     // A paused tab is not written. Its unsaved text is kept as a conflict copy before the tab goes.
     const held = Boolean(tabHoldsRef.current[path])
     if (held && !await parkHeldTabRef.current(path)) return
@@ -3925,7 +3954,11 @@ export default function App({ startupBootstrap }: AppProps) {
       if (splitPathRef.current === path) splitPathRef.current = null
       setSplitPath((current) => current === path ? null : current)
     }
-  }, [flushDocumentLayers, prepareDocumentOpen, saveContent, tabHoldsRef])
+  }, [flushLayersNow, prepareDocumentOpen, saveContent, tabHoldsRef])
+  const closeTab = useCallback(async (path: string) => {
+    if (await insertStepDone()) return closeTabNow(path)
+    toast('Handschrift konnte nicht gespeichert werden.', 'error')
+  }, [closeTabNow, insertStepDone, toast])
 
   /** True while this device holds unsaved work for a path – the sync engine then leaves that file alone until the next cycle. */
   const isLogicalSyncPathBusy = useCallback((path: string) => {
@@ -7744,7 +7777,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [tabHolds, tabs, unsavedNotes])
 
   /** Saves everything before the window closes. One part that fails never keeps the others from being written. */
-  const flushForClose = useCallback(async (): Promise<CloseFailure | null> => {
+  const flushForClose = useCallback(async (sessionEnding = false): Promise<CloseFailure | null> => {
     // The sheet is still laid out. pagehide can run after the scroller has
     // collapsed, which used to store the top of the page.
     flushPaperViewMemory()
@@ -7752,9 +7785,11 @@ export default function App({ startupBootstrap }: AppProps) {
     await Promise.all(Object.keys(tabHoldsRef.current).map((path) => checkTabPathRef.current?.(path)))
     const settings = flushSettings()
     const savers = runCloseSavers()
+    const stepDone = await insertStepDone(sessionEnding ? 1_500 : 6_000)
     const parts = { ink: true, worksheets: true, fields: true, done: false }
     const layers = Promise.all([
-      flushDrawing().then((saved) => { parts.ink = saved }),
+      // Strokes drawn during such a step that have no board yet (its note could not be opened again) are not saved.
+      (stepDone ? flushDrawing() : Promise.resolve(false)).then((saved) => { parts.ink = saved && !carriedInkRef.current }),
       flushWorksheets().then((saved) => { parts.worksheets = saved }),
       flushNoteTextFieldsRef.current().then((saved) => { parts.fields = saved }),
     ]).then(() => { parts.done = true })
@@ -7782,14 +7817,14 @@ export default function App({ startupBootstrap }: AppProps) {
       failed: [...failed, ...(layersFailed && active ? [{ path: active, message: gone }] : [])],
       settings: settingsLost,
     }
-  }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, tabHoldsRef, unsavedNotes])
+  }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, insertStepDone, tabHoldsRef, unsavedNotes])
 
   /** A line GlyphenWerk still reads is waited for after saving. The window stays usable meanwhile, so it then saves again. */
   const flushAndKeepTaughtLine = useCallback(async ({ sessionEnding }: CloseRequest) => {
-    const failure = await flushForClose()
+    const failure = await flushForClose(sessionEnding)
     // At the end of an OS session the main process takes the window after 3 s.
     if (failure || !await taughtLineStored(sessionEnding ? 1_500 : 8_000)) return failure
-    return flushForClose()
+    return flushForClose(sessionEnding)
   }, [flushForClose])
 
   const closeGuard = useCloseGuard({
@@ -9259,7 +9294,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const reopenPdfNote = useCallback(async (path: string, page: number) => {
     const prepare = await import('./lib/pdfPrepare')
     const { requestPdfReveal } = await import('./lib/docSearch/reveal')
-    await closeTab(path)
+    await closeTabNow(path)
     // The closed view hands its document back to the prepared slot while it unmounts: let that happen, then drop it, so
     // the reopened note reads the file as it is now.
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
@@ -9269,9 +9304,9 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Öffne die Notiz neu, um die angehängten Seiten zu sehen.', 'info')
       return
     }
-    await openNote(path)
+    await openNoteUntracked(path)
     requestPdfReveal(path, page, '')
-  }, [closeTab, openNote, toast])
+  }, [closeTabNow, openNoteUntracked, toast])
 
   /**
    * A PDF note: the pages go behind its last page. The note's PDF is read, extended in a worker and written back only
@@ -9355,7 +9390,9 @@ export default function App({ startupBootstrap }: AppProps) {
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
     hold: async () => {
-      if (!await saveCurrentWork()) return null
+      // A gesture under way is let finish: that save would cut it off.
+      await penLifted()
+      if (!await saveCurrentWork(false, flushLayersNow)) return null
       // The board there now: that save can have taken long enough for another one to come.
       let board: DrawingBoardHandle | null = null
       const release = () => { textFieldsWrittenPathRef.current = null; board?.release() }
@@ -9398,6 +9435,7 @@ export default function App({ startupBootstrap }: AppProps) {
         await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
       } finally { window.removeEventListener('pointerdown', keepOff, true) }
     },
+    joinCarried: () => drawingBoardRef.current?.joinCarried(),
     openFile: (file) => { void window.fanotes.openFanoteFiles?.([file]).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) },
   })
   /** Before the editor's own step: an inserted note, then a conversion the pen layer put into the text (nothing typed since). */
@@ -9406,6 +9444,7 @@ export default function App({ startupBootstrap }: AppProps) {
   ), [noteInsert.historyStep])
   const noteInsertRef = useRef(noteInsert)
   noteInsertRef.current = noteInsert
+  insertStepRef.current = noteInsert.step
 
   /** Opens the OneNote page picker; the dialog asks for the file, converts it and imports the chosen pages. */
   const importOneNote = useCallback(async (): Promise<null> => {
@@ -11111,7 +11150,8 @@ export default function App({ startupBootstrap }: AppProps) {
                         onExternalInkRefused={reloadOpenBoardInk}
                         takeCarriedInk={() => {
                           const carried = carriedInkRef.current
-                          if (carried?.path !== activeTab.path) return null
+                          // During the step the sheet still moves: the strokes join at its end (`joinCarried`).
+                          if (carried?.path !== activeTab.path || noteInsert.step()) return null
                           carriedInkRef.current = null
                           return carried.ink
                         }}

@@ -6,6 +6,10 @@
 //   draw-undo         a stroke right after Ctrl+Z, while the files are being written
 //                     (a PDF note is opened again for it: the pen may be held off for that moment, but never writes in
 //                     the note of the next tab)
+//                     (it stands on the pixel where it was drawn, though the sheet gets lower meanwhile)
+//   draw-waiting      Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
+//   erase, lasso      (small, no PDF) an eraser path, or a drag of the selected ink, right after Ctrl+Z does nothing at all
+//   draw-quit         a stroke right after Ctrl+Z, then the app is closed at once: the stroke is in the file
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
@@ -35,7 +39,7 @@ const inkOf = (strokes, height = 1273, paperStyle = 'lines') => ({ schemaVersion
 const own = (size) => Array.from({ length: size }, (_u, k) => wave(80 + (k % 5) * 150, 300 + Math.floor(k / 5) * 9, 120, OWN))
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit']
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES)
 const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
@@ -43,7 +47,7 @@ const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => name !== 'boxes' || (format === 'md' && size < 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100))).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -61,23 +65,28 @@ const run = async (format, size) => {
   }
   if (format === 'fanote') await convertFixtureVault(profile.vault)
   const file = (note) => at(`${note}.${format === 'fanote' ? 'fanote' : 'famd'}`)
-  const strokes = async (note) => {
+  const inkFile = async (note) => {
     const text = format === 'fanote' ? Buffer.from(await (await store.readFanoteFile(file(note))).archive.read('note.famd')).toString('utf8') : fs.readFileSync(file(note), 'utf8')
-    return parseFamd(text).payload?.ink?.strokes ?? []
+    return parseFamd(text).payload?.ink ?? null
   }
+  const strokes = async (note) => (await inkFile(note))?.strokes ?? []
   /** own/inserted/drawn */
   const tally = async (note) => { const list = await strokes(note); const n = (color) => list.filter((stroke) => stroke.color === color).length; return `${n(OWN)}/${n(PUT)}/${list.length - n(OWN) - n(PUT)}` }
   const copies = () => fs.readdirSync(profile.vault).filter((name) => /Konflikt|conflict/iu.test(name))
   const inkWrites = (order) => { const target = path.join(profile.configHome, 'ink-writes.json'); if (order) fs.writeFileSync(target, JSON.stringify(order)); else fs.rmSync(target, { force: true }) }
 
   const calls = path.join(profile.configHome, 'ink-calls.log')
-  const app = launch(profile)
+  let app = null
   let browser = null
   let page = null
-  try {
+  const start = async () => {
+    app = launch(profile);
     ({ browser, page } = await connect(app))
     await dismissNotices(page)
     await page.evaluate(() => { document.hasFocus = () => true; window.__inkExternalTrace = [] })
+  }
+  try {
+    await start()
     const openFile = async (name) => {
       await clickFile(page, name)
       await until(() => page.locator('.note-tab.active').evaluateAll((tabs, wanted) => tabs.some((tab) => (tab.getAttribute('title') ?? '').replace(/\.[a-z]+$/u, '') === wanted), name), `${name} is the open note`, 20_000)
@@ -87,16 +96,34 @@ const run = async (format, size) => {
     const pen = async () => {
       await page.locator('button[aria-label="Stift"]').first().click()
       await until(() => page.locator('.unified-note-view.is-inking').count(), 'pen mode')
+      const pencil = page.locator('[data-ink-tool="write"]').first()
+      if (await pencil.count() && await pencil.getAttribute('aria-pressed') !== 'true') await pencil.click()
       await sleep(500)
+    }
+    const tool = async (label) => { await page.locator(`button[aria-label="${label}"]`).first().click(); await sleep(350) }
+    const sheet = () => page.locator('.unified-paper').first().evaluate((node) => { const { left, top, width, height } = node.getBoundingClientRect(); return { left, top, width, height } })
+    const drag = async (points) => {
+      await page.mouse.move(...points[0]); await page.mouse.down()
+      for (const point of points.slice(1)) await page.mouse.move(...point)
+      await page.mouse.up()
     }
     /** A short line where the pen layer is what the mouse meets. */
     const draw = async () => {
       const box = await page.locator('.unified-note-view').first().boundingBox()
-      const [x, y] = [box.x + box.width / 2 - 100, box.y + 150]
+      const [x, y] = [Math.round(box.x + box.width / 2 - 100), Math.round(box.y + 150)]
       await until(() => page.evaluate(([left, top]) => Boolean(document.elementFromPoint(left, top)?.closest('.lw-canvas-surface')), [x, y]), 'the pen layer', 8000, 20)
-      await page.mouse.move(x, y); await page.mouse.down()
-      for (let step = 1; step <= 10; step += 1) await page.mouse.move(x + step * 7, y + step)
-      await page.mouse.up()
+      const { left, top } = await sheet()
+      await drag(Array.from({ length: 11 }, (_u, step) => [x + step * 7, y + step]))
+      return [x - left, y - top]
+    }
+    /** Where the drawn stroke of the file stands on the sheet, against where it was drawn. */
+    const place = async (note, [x, y]) => {
+      const ink = await inkFile(note)
+      const stroke = ink?.strokes.find(({ color }) => color !== OWN && color !== PUT)
+      const now = stroke && [stroke.points[0].x * ink.sourceWidth - (ink.sourceOriginX ?? 0), stroke.points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)]
+      // Drawn on an inserted PDF page that is gone: it stands at the end of the last page (its line falls by 10 px).
+      const wanted = [x, format === 'pdf' ? Math.min(y, ink.sourceHeight - 10) : y]
+      ok(`${label}, ${note.slice(5)}: the stroke stands where it was drawn`, Boolean(now) && now.every((value, axis) => Math.abs(value - wanted[axis]) <= 1), `drawn ${x.toFixed(1)},${y.toFixed(1)}; now ${now?.map((value) => value.toFixed(1))}; page ${ink?.sourceHeight}`)
     }
     const insert = async (what = 'quelle') => {
       await page.locator('.menu-trigger[aria-label="Weitere Notizaktionen"]').first().click()
@@ -138,7 +165,25 @@ const run = async (format, size) => {
           ok(say('the text box stays on its spot of the PDF page'), came && right(await spot()), JSON.stringify(await spot()))
           continue
         }
+        // The first own stroke on the sheet, in px from its corner.
+        const { left, top, width, height } = await sheet()
+        const target = [left + 80 / 900 * width, top + (await strokes(note))[0]?.points[0].y * height, 120 / 900 * width]
         await insert()
+        if (name === 'erase' || name === 'lasso') {
+          await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1200)
+          const [x, y, w] = target
+          const path = name === 'erase' ? Array.from({ length: 14 }, (_u, k) => [x - 8 + k * (w + 16) / 13, y]) : Array.from({ length: 10 }, (_u, k) => [x + w / 2 + k * 5, y + k * 12])
+          const rows = async () => { const [ink, { height }] = [await inkFile(note), await sheet()]; return JSON.stringify(ink.strokes.filter(({ color }) => color === OWN).map(({ points }) => [points.length, Math.round(points[0].x * ink.sourceWidth), Math.round(points[0].y * height)])) }
+          const before = await rows()
+          await tool(name === 'erase' ? 'Radierer' : 'Lasso')
+          if (name === 'lasso') { await drag([[x - 14, y - 16], [x + w / 2, y - 17], [x + w + 14, y - 16], [x + w + 14, y + 16], [x + w / 2, y + 17], [x - 14, y + 16], [x - 14, y - 16]]); await until(() => page.locator('.lw-selection-actions').count(), 'the stroke is selected', 5000) }
+          await history('Control+z'); await sleep(120); await drag(path)
+          await holds(`${name} right after Ctrl+Z does nothing`, `${mine}/0/0`)
+          ok(say('every stroke is where it was'), await rows() === before, `${before} -> ${await rows()}`)
+          if (name === 'erase') { await drag(path); await holds('the same path a moment later erases', `${mine - 1}/0/0`) }
+          await pen()
+          continue
+        }
         if (name === 'draw-insert') {
           await draw(); await holds('a stroke right after the insertion joins it', `${mine}/2/1`)
           await history('Control+z'); await holds('Ctrl+Z takes the stroke back', `${mine}/2/0`)
@@ -160,11 +205,22 @@ const run = async (format, size) => {
         if (name === 'draw-undo' && format === 'pdf') {
           const others = async () => JSON.stringify([fs.existsSync(at('Start.famd')), ...await Promise.all(names.filter((item) => item.note !== note).map((item) => tally(item.note)))])
           const apart = await others()
-          await sleep(120); await draw(); await sleep(6000)
+          await sleep(120); const drawnAt = await draw(); await sleep(6000)
           const [now, near] = [await tally(note), await others()]
           ok(say('undone, and no other note got the stroke drawn meanwhile'), /^0\/0\/[01]$/u.test(now) && near === apart && !copies().length, `file ${now}; the others ${apart} -> ${near}`)
+          if (now.endsWith('1')) await place(note, drawnAt)
         } else if (name === 'draw-undo') {
-          await sleep(120); await draw(); await holds('undone, the stroke drawn meanwhile is there', `${mine}/0/1`)
+          await sleep(120); const drawnAt = await draw(); await holds('undone, the stroke drawn meanwhile is there', `${mine}/0/1`)
+          await place(note, drawnAt)
+        } else if (name === 'draw-waiting') {
+          await history('Control+z'); await draw(); await holds('the key that waited did not take the stroke', `${mine}/0/1`)
+        } else if (name === 'draw-quit') {
+          // Straight away: a PDF note holds the pen off while it is opened again.
+          const drawnAt = await draw()
+          await quit(app, page); await stop(app, browser)
+          ok(say('closed right after the stroke: it is in the file'), await tally(note) === `${mine}/0/1` && !copies().some((entry) => entry.startsWith(note)), await tally(note))
+          await start(); await openFile(note); await pen(); await sleep(1500)
+          await place(note, drawnAt)
         } else {
           if (!await holds('undone, the ink is as it was', `${mine}/0/0`)) continue
           await history('Control+Shift+Z'); await holds('redone, the ink is there once', `${mine}/2/0`)

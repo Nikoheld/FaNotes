@@ -109,7 +109,7 @@ assert.match(app, /setDrawingSession\(\(current\) => current\.path === notePath 
 // The unmount save is what carried the ink over; it stays (a closed board must
 // not lose unsaved strokes), so the mismatched mount is what has to go. A board
 // whose page the app wrote meanwhile hands its strokes to the next board instead.
-assert.match(board, /useEffect\(\(\) => \(\) => \{\s*(?:if \(saveRetryTimerRef\.current !== null\) window\.clearTimeout\(saveRetryTimerRef\.current\)\s*)?(?:if \(handedOverRef\.current\) \{[\s\S]{0,420}?const carried = carriedInkOf\([^\n]+\)\s*if \(carried\) handedOverRef\.current\(carried\)\s*return\s*\}\s*)?if \(dirtyRef\.current && inkPagePersists\(strokesRef\.current\.length, inkRecordExists\(\)\)\) void saveLatestRef\.current\(\)\s*\}, \[(?:inkFrame, )?inkRecordExists\]\)/)
+assert.match(board, /useEffect\(\(\) => \(\) => \{\s*(?:if \(saveRetryTimerRef\.current !== null\) window\.clearTimeout\(saveRetryTimerRef\.current\)\s*)?(?:if \(handedOverRef\.current\) \{[\s\S]{0,420}?if \(heldRef\.current\?\.carried\.length\) handedOverRef\.current\(heldRef\.current\.carried\)\s*return\s*\}\s*)?if \(dirtyRef\.current && inkPagePersists\(strokesRef\.current\.length, inkRecordExists\(\)\)\) void saveLatestRef\.current\(\)\s*\}, \[(?:carryStroke, )?inkRecordExists\]\)/)
 
 // 3. One FAMD-first read for every path that opens ink; embedded ink carries the note's marker id.
 const reader = section(app, 'const readNoteInk = async (path: string, content: string', '\n}\n', 'readNoteInk')
