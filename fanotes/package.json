@@ -233,6 +233,7 @@
     "check:ai-construct-flow": "node scripts/check-ai-construct-electron.mjs",
     "check:ink-vector-export": "node scripts/check-ink-vector-export.mjs",
     "check:note-export-unit": "node scripts/check-note-export-unit.mjs",
+    "check:formula-line": "node scripts/check-formula-line.mjs",
     "check:recognition": "node scripts/check-context-recognition.mjs",
     "check:serial-queue": "node scripts/check-serial-queue.mjs",
     "check:personalized-core": "node scripts/check-personalized-recognition-core.mjs",
