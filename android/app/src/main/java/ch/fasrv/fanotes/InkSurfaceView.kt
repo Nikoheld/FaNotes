@@ -4763,6 +4763,9 @@ class InkSurfaceView @JvmOverloads constructor(
         return ch.fasrv.fanotes.desk.layoutWorksheetPages(sessionWidth(), markdownBottomPagePx(scale), pages)
     }
 
+    /** Where each sheet page starts, in page px (the layout the paper draws). */
+    internal fun sheetTops(): List<Double> = currentPlacements(pixelsPerPageUnit()).map { it.top }
+
     private fun openWorksheetId(): String? = backdrop.firstOrNull { it.worksheetId.isNotEmpty() }?.worksheetId
 
     private fun pointOnFrame(
