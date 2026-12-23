@@ -4772,10 +4772,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** The page view that set [aiEditor] and [pageToolAction]; cleared when that page leaves the screen. */
     var attachedPage: Any? = null
 
+    /** A panel of the pen tools lies over the page; [closePenCard] closes it. */
+    val penCardOpen = MutableStateFlow(false)
+    var closePenCard: (() -> Unit)? = null
+
     /** Drops the references to [page] (its Activity context with them) unless a newer page already replaced it. */
     fun detachPage(page: Any) {
         if (attachedPage !== page) return
         attachedPage = null
+        penCardOpen.value = false
+        closePenCard = null
         aiEditor = null
         selectAiArea = null
         aiAreaSelecting.value = false
