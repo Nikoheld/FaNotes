@@ -8346,11 +8346,12 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     if (activePathRef.current !== notePath) return result
-    setDrawingSession((current) => savedPageGoesTo(current, notePath, boardKey) === 'board' ? { ...current, document } : current)
-    if (!notePath) return result
-    if (savedPageGoesTo(drawingSessionRef.current, notePath, boardKey) === 'file') bringInkRef.current(notePath)
+    const goesTo = savedPageGoesTo(drawingSessionRef.current, notePath, boardKey)
+    if (goesTo === 'file' && notePath) bringInkRef.current(notePath)
+    if (goesTo !== 'board') return result
+    setDrawingSession((current) => current.path === notePath ? { ...current, document } : current)
     // The file had strokes of another device, and has them beside ours now: the open board takes them in too.
-    else if (asset.arrivedInk) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
+    if (asset.arrivedInk && notePath) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
     return result
   }, [activePath, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
   const saveDrawingAsset = useCallback((payload: DrawingSavePayload, notePathOverride?: string | null) => trackActivity('save', saveDrawingAssetUntracked(payload, notePathOverride)), [saveDrawingAssetUntracked])
