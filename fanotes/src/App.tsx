@@ -6749,7 +6749,7 @@ export default function App({ startupBootstrap }: AppProps) {
         lineHeight: settingsRef.current.lineHeight,
         contentWidth: settingsRef.current.contentWidth,
         readable: settingsRef.current.readableLineLength,
-      })
+      }, mode === 'edit' ? 'edit' : 'copy')
       // An editable share is edited as text: the local FaMD payload (statistics, embedded ink) stays out of it.
       const entries = mode === 'edit' ? loaded.map((entry) => (typeof entry.content === 'string' ? { ...entry, content: stripFamdPayload(entry.content) } : entry)) : loaded
       const collected = collectShareNotes(entries, relativePath)
