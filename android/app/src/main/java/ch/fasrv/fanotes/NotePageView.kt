@@ -3871,6 +3871,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
         ink.noteTextFieldPreview = null
     }
 
+    /** The keyboard goes with a closed text box, unless another text field has taken the keys already (search, a new name). */
+    private fun hideKeyboardUnlessTyping() {
+        if (rootView.findFocus()?.onCheckIsTextEditor() == true) return
+        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+    }
+
     private fun dismissNoteTextField() {
         endNoteBoxDrag()
         val open = openNoteFieldId != null || noteHost.visibility == VISIBLE
@@ -3887,8 +3893,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         noteWiden.visibility = GONE
         openNoteFieldId = null
         if (noteHost.hasFocus()) noteHost.clearFocus()
-        val imm = context.getSystemService(InputMethodManager::class.java)
-        imm?.hideSoftInputFromWindow(noteField.windowToken, 0)
+        hideKeyboardUnlessTyping()
         if (ink.activeNoteTextFieldId != null) ink.activeNoteTextFieldId = null
         ink.invalidate()
         suppressNoteClose = false
@@ -3995,8 +4000,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         boxRemove.visibility = GONE
         openBoxId = null
         if (boxField.hasFocus()) boxField.clearFocus()
-        val imm = context.getSystemService(InputMethodManager::class.java)
-        imm?.hideSoftInputFromWindow(boxField.windowToken, 0)
+        hideKeyboardUnlessTyping()
         if (ink.activeWorksheetBoxId != null) ink.activeWorksheetBoxId = null
         ink.clearWorksheetBoxChrome()
         suppressBoxClose = false

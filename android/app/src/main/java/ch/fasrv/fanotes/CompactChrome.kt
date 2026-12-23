@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -248,6 +249,7 @@ fun CompactTopBar(
                     .shadow(6.dp, pill)
                     .clip(pill)
                     .background(islandColor)
+                    .keepsTouches()
                     .onGloballyPositioned { coords ->
                         val bounds = coords.boundsInWindow()
                         BarSlot.startPx = bounds.right.toInt()
@@ -262,6 +264,7 @@ fun CompactTopBar(
                     .shadow(6.dp, pill)
                     .clip(pill)
                     .background(islandColor)
+                    .keepsTouches()
                     .onGloballyPositioned { coords ->
                         BarSlot.endPx = (coords.findRootCoordinates().size.width - coords.boundsInWindow().left).toInt()
                     },
@@ -394,3 +397,10 @@ private fun StatusRow(label: String, value: String, onClick: (() -> Unit)? = nul
         Text(value, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 260.dp))
     }
 }
+
+/**
+ * For everything drawn over the page that is no [Surface]: pen, finger and palm end here, also between the buttons.
+ * Compose hands a touch to the page below when nothing at that place takes pointer input, and the pen would then write
+ * on the covered page. Buttons and scrolling inside work as before.
+ */
+internal fun Modifier.keepsTouches(): Modifier = pointerInput(Unit) {}
