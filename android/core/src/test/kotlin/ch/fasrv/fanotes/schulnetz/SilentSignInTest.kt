@@ -105,6 +105,15 @@ class SilentSignInTest {
         assertFalse(serverRelinkDue(true, false, false, 0L, now))
     }
 
+    @Test fun anUnconfirmedSignInIsSentAgainSoonOnceAndThenRarely() {
+        val now = 10_000_000_000L
+        val minute = 60_000L
+        assertTrue(pendingRelinkDue(1, now - RELINK_MIN_GAP_MS, now))
+        assertFalse(pendingRelinkDue(1, now - minute, now))
+        assertFalse(pendingRelinkDue(2, now - 29 * minute, now))
+        assertTrue(pendingRelinkDue(2, now - 30 * minute, now))
+    }
+
     @Test
     fun microsoftPagesGetTimeToMoveOn() {
         assertEquals(MICROSOFT_SETTLE_MS, capturePauseMs("https://login.microsoftonline.com/common/oauth2/authorize?client_id=x", false))

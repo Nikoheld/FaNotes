@@ -1376,15 +1376,16 @@ class SchulnetzClient(
         }
     }
 
-    fun snapshot(session: SchoolAuth): String {
-        val (code, body) = fanotes("GET", "/snapshot", session, null)
+    /** [school]: this phone's school. The server refuses the read (409) when the account is linked to another. */
+    fun snapshot(session: SchoolAuth, school: String = ""): String {
+        val (code, body) = fanotes("GET", "/snapshot", session, null, school = school)
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return body
     }
 
-    fun changes(session: SchoolAuth, since: Long, deviceKey: String = "", quick: Boolean = false): String {
+    fun changes(session: SchoolAuth, since: Long, deviceKey: String = "", quick: Boolean = false, school: String = ""): String {
         val device = if (deviceKey.matches(Regex("^[a-f0-9]{32}$"))) "&device=$deviceKey" else ""
-        val (code, body) = fanotes("GET", "/changes?since=$since$device", session, null, if (quick) quickHttp else http)
+        val (code, body) = fanotes("GET", "/changes?since=$since$device", session, null, if (quick) quickHttp else http, school = school)
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return body
     }

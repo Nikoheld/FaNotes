@@ -29,6 +29,7 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.schulnetz.*
 import java.io.File
+import kotlinx.coroutines.launch
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -341,9 +342,9 @@ class GradeHistoryKeptShotTest {
 
     @Test fun everyDisconnectLeavesTheAlertSettingsToBeSentAgain() {
         val model = model()
-        prefs().edit().remove("notify-settings-pending").commit()
         model.graph.disconnectSchool()
-        assertTrue(prefs().getBoolean("notify-settings-pending", false))
+        assertTrue(prefs().getBoolean("notify-settings-after-disconnect", false))
+        assertFalse(prefs().getBoolean("notify-settings-pending", false))
     }
 
     @Test fun sharingSaysThatThisPhoneHidesAndWhichSchoolWasRead() {
@@ -435,5 +436,230 @@ class GradeHistoryKeptShotTest {
         rule.onNodeWithText(t(R.string.kept_grades_empty)).assertIsDisplayed()
         assertEquals(0, count(t(R.string.delete_grade_history)))
         shot("grade-history-empty-de")
+    }
+}
+
+/**
+ * A phone and an account on two schools, and the alert settings after a disconnect. The schools are not ones the phone
+ * reads through the website, so a refresh here talks to the fake server only. Synthetic data.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class GradeHistorySchoolSwitchTest {
+    private val here = "https://bbbb.schulnetz.ch"
+    private val there = "https://aaaa.schulnetz.ch"
+    private val account = SchoolAuth("account-1", "token-1", guest = false)
+    private val app: Application get() = ApplicationProvider.getApplicationContext()
+    private fun prefs() = app.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
+
+    private val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private val bodies = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile private var serverSchool = there
+    @Volatile private var linkCode = 200
+    @Volatile private var stamp = ""
+    @Volatile private var serverHides = false
+
+    private fun status() =
+        """{"linked":true,"mode":"web","baseUrl":"$serverSchool","revision":3,"settings":{"guessGrades":$serverHides},"settingsUpdatedAt":"$stamp"}"""
+
+    private val fake = Interceptor { chain ->
+        val request = chain.request()
+        val path = request.url.encodedPath.substringAfterLast("/schulnetz")
+        val call = "${request.method} $path"
+        requests += call
+        val sent = request.body?.let { body -> okio.Buffer().also { body.writeTo(it) }.readUtf8() }.orEmpty()
+        if (request.method == "PUT") bodies[path] = sent
+        val named = request.header("X-Kanti-School")
+        var code = 200
+        val body = when {
+            call == "POST /guest" -> """{"accountId":"0123456789abcdef0123456789abcdef","token":"${"g".repeat(43)}"}"""
+            call == "POST /adopt" -> """{"adopted":true,"revision":1}"""
+            call == "GET /status" -> status()
+            call == "PUT /link" -> {
+                code = linkCode
+                if (code == 200) serverSchool = (parseJson(sent) as JsonValue.Obj).string("baseUrl")!!
+                status()
+            }
+            // A server that knows the header refuses another school's read; one that gets none answers as ever.
+            (path == "/snapshot" || path == "/changes") && request.method == "GET" && named != null && named != serverSchool -> "{}".also { code = 409 }
+            call == "GET /snapshot" -> """{"revision":3,"fetchedAt":"2026-11-10T08:00:00Z","gradeParser":$GRADE_PARSER_VERSION,"gradesReadComplete":true,"grades":[{"id":"g","course":"Fremdfach","title":"Fremd","date":"2026-10-01","mark":5,"weight":1,"confirmed":true}],"events":[],"exams":[],"absences":[],"homework":[],"messages":[],"vacations":[],"konto":[],"kontoSaldo":"","startMessages":[]}"""
+            call == "GET /changes" -> """{"changes":[]}"""
+            else -> "{}"
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("x")
+            .body(body.toResponseBody("application/json".toMediaType())).build()
+    }
+
+    /** A phone connected to [here], signed in to FaNotes. */
+    private fun phone(signedIn: Boolean = true): CompanionModel {
+        AppLanguage.install(app)
+        AppLanguage.choose("en")
+        if (!androidx.work.WorkManager.isInitialized()) {
+            androidx.work.WorkManager.initialize(app, androidx.work.Configuration.Builder().setExecutor(java.util.concurrent.Executors.newSingleThreadExecutor()).build())
+        }
+        prefs().edit().putBoolean("school-linked", true).putString("schulnetz-base", here).commit()
+        val graph = CompanionGraph(app, SchulnetzClient(OkHttpClient.Builder().addInterceptor(fake).build()))
+        graph.commuteRequestsAllowed = false
+        if (signedIn) graph.accountAuthOverride = account
+        val model = CompanionModel(graph)
+        // CompanionApplication boots the graph on a phone.
+        await { graph.boot() }
+        requests.clear()
+        return model
+    }
+
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (!condition()) {
+            if (System.currentTimeMillis() > until) org.junit.Assert.fail("timed out waiting for $what: $requests")
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+    }
+
+    /** Runs [work] off the main thread while the main looper keeps turning, as on a phone. */
+    private fun await(work: suspend () -> Unit) {
+        var failure: Throwable? = null
+        val worker = Thread { runCatching { kotlinx.coroutines.runBlocking { work() } }.onFailure { failure = it } }
+        worker.start()
+        waitFor("the work to finish") { !worker.isAlive }
+        failure?.let { throw it }
+    }
+
+    private fun links() = requests.count { it == "PUT /link" }
+    private fun remote() = SchulnetzLinkState(linked = true, baseUrl = serverSchool, mode = "web")
+    private val read = SchulnetzSnapshot(fetchedAt = "2026-11-10T08:00:00Z")
+    private fun minutesAgo(minutes: Int) = prefs().edit().putLong(CompanionGraph.RELINK_AT, System.currentTimeMillis() - minutes * 60_000L).commit()
+    private fun microsoftCookie() = SchoolCookies.manager("").setCookie("https://login.microsoftonline.com/", "ESTSAUTHPERSISTENT=synthetic-cookie-value")
+    /** The phone's own read worked and the status said where the server is. */
+    private fun ownRead(model: CompanionModel) = await {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { model.graph.current().shareOwnRead(account, read, remote(), statusOk = true) }
+    }
+
+    /** The visible sign-in works; [PUT /link] answers [code]. */
+    private fun signIn(model: CompanionModel, code: Int) {
+        linkCode = code
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val screen = scope.launch { model.graph.loginRequests.collect { model.graph.finishVisibleLogin(WebSession(here, "p", "1", "2")) } }
+        try {
+            await { model.graph.current().runVisibleLogin("test") }
+        } finally {
+            screen.cancel()
+        }
+    }
+
+    @Test fun aSignInTheServerDidNotTakeIsSentAgainAfterAnOwnRead() {
+        val model = phone()
+        microsoftCookie()
+        signIn(model, code = 500)
+        assertEquals(1, links())
+        linkCode = 200
+        // Not before the usual gap.
+        ownRead(model)
+        assertEquals(1, links())
+        minutesAgo(3)
+        ownRead(model)
+        assertEquals(2, links())
+        assertEquals(here, serverSchool)
+        assertTrue(bodies.getValue("/link").contains(here.substringAfter("//")))
+        // Confirmed: another phone switching the account is left alone from now on.
+        serverSchool = there
+        minutesAgo(60)
+        ownRead(model)
+        assertEquals(2, links())
+    }
+
+    @Test fun retriesLeaveTheHourlyLinkLimitAlone() {
+        val model = phone()
+        microsoftCookie()
+        signIn(model, code = 500)
+        minutesAgo(3)
+        ownRead(model)
+        assertEquals(2, links())
+        minutesAgo(3)
+        ownRead(model)
+        assertEquals(2, links())
+        minutesAgo(31)
+        ownRead(model)
+        assertEquals(3, links())
+    }
+
+    @Test fun aGuestSchoolTheAccountDoesNotTakeOverIsLinkedAgain() {
+        val model = phone(signedIn = false)
+        microsoftCookie()
+        val session = model.graph.current()
+        await { session.ensureGuest(); session.adoptGuest(account) }
+        assertTrue("POST /adopt" in requests)
+        // The account stayed on the other school.
+        model.graph.accountAuthOverride = account
+        ownRead(model)
+        assertEquals(1, links())
+        assertEquals(here, serverSchool)
+    }
+
+    @Test fun aPhoneThatDidNotSignInHereNeverMovesTheAccount() {
+        val model = phone()
+        microsoftCookie()
+        minutesAgo(60)
+        ownRead(model)
+        assertEquals(0, links())
+    }
+
+    @Test fun theOtherSchoolsCopyIsNotTakenOver() {
+        val model = phone()
+        await { model.graph.current().refreshSchulnetz("test") }
+        assertTrue("$requests", "GET /status" in requests)
+        assertFalse("$requests", "GET /snapshot" in requests)
+        assertTrue(model.graph.current().snapshot.value.grades.isEmpty())
+    }
+
+    @Test fun aQuickPullBeforeAnyStatusTakesNothingFromAnotherSchool() {
+        val model = phone()
+        await { model.graph.current().pullChangeDelta() }
+        assertTrue("$requests", "GET /snapshot" in requests)
+        assertTrue(model.graph.current().snapshot.value.grades.isEmpty())
+        // The same school: taken as ever.
+        serverSchool = here
+        await { model.graph.current().pullChangeDelta() }
+        assertEquals(1, model.graph.current().snapshot.value.grades.size)
+    }
+
+    @Test fun aPullDoesNotAskTheServerToReadASchoolThatIsNotThisPhones() {
+        val model = phone()
+        prefs().edit().putString("school-link-pending", here).commit()
+        await { model.graph.current().syncForeground("pull", ownRead = true) }
+        assertFalse("$requests", "POST /refresh" in requests)
+    }
+
+    private fun disconnectAndSignInAgain(model: CompanionModel) {
+        serverSchool = here
+        model.graph.disconnectSchool()
+        prefs().edit().putBoolean("school-disconnected", false).putBoolean("school-linked", true).commit()
+    }
+
+    @Test fun afterADisconnectTheSettingsAnotherPhoneSentSinceWin() {
+        val model = phone()
+        disconnectAndSignInAgain(model)
+        stamp = "2026-11-10T09:00:00Z"
+        serverHides = true
+        await { model.graph.current().refreshSchulnetz("test") }
+        assertFalse("$requests", "PUT /settings" in requests)
+        assertTrue(model.graph.notifySettings().guessGrades)
+    }
+
+    @Test fun afterADisconnectTheSettingsAreSentWhenTheAccountHasNone() {
+        val model = phone()
+        disconnectAndSignInAgain(model)
+        await { model.graph.current().refreshSchulnetz("test") }
+        assertTrue("$requests", "PUT /settings" in requests)
+    }
+
+    @Test fun aChangeMadeAfterADisconnectIsSentAsEver() {
+        val model = phone()
+        disconnectAndSignInAgain(model)
+        stamp = "2026-11-10T09:00:00Z"
+        model.graph.setNotifySettings(model.graph.notifySettings().copy(guessGrades = true))
+        await { model.graph.current().refreshSchulnetz("test") }
+        assertTrue("$requests", "PUT /settings" in requests)
     }
 }
