@@ -61,6 +61,12 @@ export type UserShareView = {
 /** The shared archive was converted back: the share stands still until the note is shared again or converted again. */
 export const isConvertedBack = (share: UserShareView) => share.vault === 'here' && share.problem === sharePauseLabel('reverted')
 
+/** Whether the note stands still for somebody it was shared with because its conversion was undone, and was not shared with them again. */
+export const isConvertedBackAt = (shares: readonly UserShareView[], path: string) => {
+  const own = shares.filter((share) => share.role === 'owner' && share.kind === 'note' && share.sourcePath === path && share.vault === 'here' && (share.status === 'accepted' || share.status === 'pending'))
+  return own.some((share) => isConvertedBack(share) && !own.some((other) => other.peer === share.peer && !isConvertedBack(other)))
+}
+
 /** Whether a share stands still here that would otherwise be in sync (one that was declined, left or not accepted yet does not). */
 export const isResting = (share: UserShareView) => share.vault !== 'here' && (share.status === 'accepted' || (share.role === 'owner' && share.status === 'pending'))
 
