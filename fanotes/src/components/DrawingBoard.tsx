@@ -4506,9 +4506,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       baseScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
       authoredScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
       baseIsOwnSaveRef.current = false
-      loadedDrawingJsonRef.current = initialDrawingJson
       loadedDepthRef.current = { undo: undoRef.current.length, redo: redoRef.current.length }
       joinCarriedInkRef.current()
+      loadedDrawingJsonRef.current = initialDrawingJson
     }
     if (!packedInk?.columns) {
       try {
@@ -10081,7 +10081,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [])
 
   const saveDrawing = useCallback((insertAfterSave: boolean, silent = false) => {
-    if (handedOverRef.current) return Promise.resolve()
     // Every board save comes through here: autosave, unmount, retry, the
     // buttons, and the transcript pass. None may write a page that is still
     // loading or failed to load over the stored one.
@@ -10091,7 +10090,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return Promise.resolve()
     }
-    if (!inkPagePersists(strokesRef.current.length, inkRecordExists())) return Promise.resolve()
+    if (handedOverRef.current || !inkPagePersists(strokesRef.current.length, inkRecordExists())) return Promise.resolve()
     if (!silent) {
       queuedSaveCountRef.current += 1
       setIsSaving(true)
@@ -10248,13 +10247,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // Strokes drawn while a write is in flight bump the revision; only a
       // write that saw the latest revision may clear the dirty flag.
       for (let attempt = 0; attempt < INK_FLUSH_MAX_ROUNDS; attempt += 1) {
-        if (!await mayWriteInk()) return
         // A note switch or the app closing while the stored page failed to load
         // finds nothing to keep (a stroke buffered during the restore was
         // replayed above): the only change is the extent the layout grew.
         if (inkLoadBlocksSave()) return
         if (!dirtyRef.current || !inkPagePersists(strokesRef.current.length, inkRecordExists())) return
         await waitForCanvasExport()
+        if (!await mayWriteInk()) return
         const savedRevision = revisionRef.current
         const textAfter = textAfterRef.current
         await writeInkPage(drawingPayload())

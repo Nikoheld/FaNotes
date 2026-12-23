@@ -295,8 +295,10 @@ assert.match(save, /^const saveDrawing = useCallback\(\(insertAfterSave: boolean
 assert.match(save, /try \{\n\s+await saveTextFirst\(\)\n(?:\s*\/\/[^\n]*\n)*\s+if \(inkLoadBlocksSave\(\)\) return\n\s+const payload = drawingPayload\(insertAfterSave\)[\s\S]{0,210}?const result = await writeInkPage\(payload\)/u, 'a queued save checks again before it writes')
 const flush = section(board, 'flush: async () => {', 'refreshTraining: async () => {', 'flush')
 assert.match(flush, /for \(let attempt = 0; attempt < INK_FLUSH_MAX_ROUNDS; attempt \+= 1\) \{\n(?:\s*\/\/[^\n]*\n)*\s+if \(inkLoadBlocksSave\(\)\) return\n/u, 'flush checks the load in every round')
-// Every write goes through saveDrawing's run or flush; nothing else calls writeInkPage or onSaveDrawing.
-assert.equal(board.split('await writeInkPage(').length - 1, 2, 'writeInkPage has exactly the two gated callers')
+const hold = section(board, 'hold: async () => {', 'release: () => {', 'hold')
+assert.match(hold, /if \(inkLoadBlocksSave\(\) \|\| !dirtyRef\.current \|\| !inkPagePersists\([^\n]*\)\) return\n[\s\S]{0,160}?await writeInkPage\(drawingPayload\(\)\)/u, 'the save before the app writes the page itself checks the load too')
+// Every write goes through saveDrawing's run, flush or hold; nothing else calls writeInkPage or onSaveDrawing.
+assert.equal(board.split('await writeInkPage(').length - 1, 3, 'writeInkPage has exactly the three gated callers')
 assert.equal(board.split('onSaveDrawing(').length - 1, 1, 'only writeInkPage calls onSaveDrawing')
 
 console.log(JSON.stringify({ ok: true, ...results }))
