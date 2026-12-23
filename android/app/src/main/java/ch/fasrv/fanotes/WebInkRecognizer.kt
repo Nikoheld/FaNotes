@@ -64,6 +64,7 @@ class WebInkRecognizer(
     context: Context,
     private val models: InkModelStore,
     private val onnx: OnnxInkModel,
+    private val guard: ModelCrashGuard,
 ) : InkRecognitionEngine, HandwritingTeacher {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -72,6 +73,8 @@ class WebInkRecognizer(
     private val payloads = ConcurrentHashMap<Int, String>()
     private val answers = ConcurrentHashMap<Int, CompletableDeferred<String>>()
     @Volatile private var stopModel = false
+    /** The request that runs now was not asked for by the user. */
+    @Volatile private var bySelf = false
     private var web: WebView? = null
     private var ready: CompletableDeferred<Unit>? = null
     private val release = Runnable { destroy() }
@@ -87,10 +90,10 @@ class WebInkRecognizer(
         parseConversion(call("recognize", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode), include), RECOGNIZE_TIMEOUT_MS))
 
     override suspend fun transcribe(page: RecognitionPage, mode: RecognitionPreference, lastMode: String): List<TranscriptEntry> =
-        parseTranscript(call("transcribe", payload(checked(page), mapOf("mode" to mode.id, "lastMode" to lastMode)), TRANSCRIBE_TIMEOUT_MS))
+        parseTranscript(call("transcribe", payload(checked(page, bySelf = true), mapOf("mode" to mode.id, "lastMode" to lastMode)), TRANSCRIBE_TIMEOUT_MS, bySelf = true))
 
     override suspend fun readPage(page: RecognitionPage, formulas: Boolean): PageReading =
-        parsePageReading(call("readPage", payload(checked(page), if (formulas) mapOf("formulas" to "on") else emptyMap()), TRANSCRIBE_TIMEOUT_MS))
+        parsePageReading(call("readPage", payload(checked(page, bySelf = true), if (formulas) mapOf("formulas" to "on") else emptyMap()), TRANSCRIBE_TIMEOUT_MS, bySelf = true))
 
     override suspend fun readMath(page: RecognitionPage): MathReading =
         parseMathReading(call("readMath", payload(checked(page)), RECOGNIZE_TIMEOUT_MS))
@@ -120,8 +123,11 @@ class WebInkRecognizer(
     }
 
     /** The caller asked for the line model before the store had looked: the first reading after an app start. */
-    private suspend fun checked(page: RecognitionPage): RecognitionPage =
-        if (page.neural) page else page.copy(neural = models.installedWhenChecked())
+    private suspend fun checked(page: RecognitionPage, bySelf: Boolean = false): RecognitionPage = when {
+        bySelf && guard.stoppedNow() -> page.copy(neural = false)
+        page.neural -> page
+        else -> page.copy(neural = models.installedWhenChecked())
+    }
 
     /** The JSON of a full page (megabytes): built away from the main thread, the callers run on it. */
     private suspend fun payload(page: RecognitionPage, extra: Map<String, String> = emptyMap(), include: ConversionInclude? = null): String =
@@ -132,7 +138,7 @@ class WebInkRecognizer(
         runCatching { call("warm", "{}", RECOGNIZE_TIMEOUT_MS) }
     }
 
-    private suspend fun call(method: String, payload: String, timeoutMs: Long): JsonValue = mutex.withLock {
+    private suspend fun call(method: String, payload: String, timeoutMs: Long, bySelf: Boolean = false): JsonValue = mutex.withLock {
         if (!bundled) throw RecognitionHostException("Die Handschrifterkennung ist in diesem Build nicht enthalten.")
         main.removeCallbacks(release)
         val id = ids.getAndIncrement()
@@ -140,6 +146,7 @@ class WebInkRecognizer(
         answers[id] = answer
         payloads[id] = payload
         stopModel = false
+        this.bySelf = bySelf
         try {
             withTimeout(timeoutMs) {
                 withContext(Dispatchers.Main) {
@@ -228,6 +235,7 @@ class WebInkRecognizer(
         @JavascriptInterface fun infer(image: String, width: Int, height: Int, threads: Int, model: String): String = try {
             when {
                 stopModel -> failure("Die Handschrifterkennung wurde abgebrochen.")
+                bySelf && guard.stopped.value -> failure("Das Handschriftmodell ist abgestürzt und liest nicht mehr von selbst.")
                 model != "base" -> failure("Es ist kein persönliches Handschriftmodell installiert.")
                 else -> {
                     val output = onnx.run(RecognitionCodec.base64ToFloats(image), width, height, threads.coerceIn(1, OnnxInkModel.defaultThreads()))
