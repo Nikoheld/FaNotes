@@ -8963,9 +8963,6 @@ fun NoteSearchBar(model: FaNotesViewModel) {
     val wholeWord by model.noteSearchWholeWord.collectAsStateWithLifecycle()
     val focusToken by model.noteSearchFocus.collectAsStateWithLifecycle()
     val searchFocus = androidx.compose.runtime.remember { FocusRequester() }
-    androidx.compose.runtime.LaunchedEffect(focusToken) {
-        runCatching { searchFocus.requestFocus() }
-    }
     var replacement by remember { mutableStateOf("") }
     var replaceOpen by remember { mutableStateOf(false) }
     var excerptsOpen by remember { mutableStateOf(false) }
@@ -8987,6 +8984,10 @@ fun NoteSearchBar(model: FaNotesViewModel) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Beside a phone-sized page the field would have no room for its text: the buttons get a row of their own.
         val narrow = maxWidth < 560.dp
+        // In here, not outside: this content is only composed with the layout, and the focus needs the field to exist.
+        androidx.compose.runtime.LaunchedEffect(focusToken) {
+            runCatching { searchFocus.requestFocus() }
+        }
         Column(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth().height(44.dp),
