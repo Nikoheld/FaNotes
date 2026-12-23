@@ -843,7 +843,7 @@ export class PublicShareLive {
       const meta = note.channel.doc.getMap('meta')
       // The page of the file: its strokes are fractions of it, those of the document may have been written on another one.
       const sheet = page.drawing ? pageFrameOf(page.drawing) : widestPage(note.channel.doc)
-      const ink = new LiveInk<PageStroke>(note.channel.doc, () => undefined, undefined, { frame: () => sheet, hints: () => note.pageHints(), readOnly: !note.canWrite })
+      const ink = new LiveInk<PageStroke>(note.channel.doc, () => undefined, undefined, { frame: () => sheet, hints: () => note.pageHints() })
       const fields = new LiveFields(note.channel.doc, () => undefined)
       try {
         ink.eraseMissing(strokes, new Set(session.binding.inkBasis ?? []))
