@@ -5319,6 +5319,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       } else {
         paintedLayoutRef.current = { w: measuredW, h: measuredH }
       }
+      // The ink was not rescaled, so the same fractions lie elsewhere on a sheet of another height (a document below the
+      // text makes it lower). The bitmap does not know that: painted before, it showed the ink at its old height for good.
+      if (paintedLayoutRef.current.h !== prevH) committedCanvasDirtyRef.current = true
       return false
     }
     paintedLayoutRef.current = { w: nextW, h: nextH }
