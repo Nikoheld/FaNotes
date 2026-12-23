@@ -4,10 +4,15 @@ import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.famd.serializeFamd
 import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.fanote.FanotePreviewInput
+import ch.fasrv.fanotes.fanote.FanoteWriteInput
+import ch.fasrv.fanotes.fanote.writeFanote
 import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.StrokeStyle
-import ch.fasrv.fanotes.vault.newMarkdownFanote
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.vault.placeholderPreviewPdf
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +54,17 @@ class SheetNoteTextKeptTest {
         return fixture.open(fixture.model(), "$name.md")
     }
 
+    /** An archive with its ink: with a marker and no ink the note counts as not arrived yet and nothing is saved. */
+    private fun archive(name: String, text: String): ByteArray {
+        val payload = JsonValue.Obj().also { it.put("ink", syntheticHandwriting().toJson()) }
+        val now = "2026-12-01T08:00:00.000Z"
+        return writeFanote(FanoteWriteInput(
+            kind = "markdown", title = name, created = now, modified = now, generator = FanoteGenerator("FaNotes", "2026.12.3", "linux"),
+            entries = mapOf("note.md" to text.toByteArray(), "note.famd" to serializeFamd(text, payload).toByteArray(), "preview.pdf" to placeholderPreviewPdf()),
+            preview = FanotePreviewInput.Source("0".repeat(64)),
+        )).bytes
+    }
+
     /** Two strokes, a save after each: the file is byte for byte what it was. */
     private fun keeps(name: String, text: String) {
         val editor = open(name, text)
@@ -79,16 +95,18 @@ class SheetNoteTextKeptTest {
     @Test
     fun aFanoteKeepsItsText() {
         for ((name, text) in listOf("Archiv" to "# T\n$ink\n\n$sheet\n", "Archiv leer" to "# T\n\n$ink\n\n$sheet\n\n")) {
-            fixture.writeBytes("$name.fanote", newMarkdownFanote(name, text.toByteArray(), FanoteGenerator("FaNotes", "2026.12.3", "linux"), "2026-12-01T08:00:00.000Z"))
+            fixture.writeBytes("$name.fanote", archive(name, text))
             val model = fixture.model()
             model.graph.setFanoteEnabled(true)
             val editor = fixture.open(model, "$name.fanote")
             val read = editor.note!!.markdown
             assertEquals(text.removeSuffix("\n"), read)
+            val strokes = editor.document!!.strokes.size
             for (y in listOf(0.2, 0.3)) {
                 stroke(editor, y); save(editor)
                 assertEquals(read, model.graph.store.readNote("$name.fanote").markdown)
             }
+            assertEquals(strokes + 2, model.graph.store.readNote("$name.fanote").document.strokes.size)
         }
     }
 
