@@ -48,6 +48,8 @@ export type NoteInsertApp = {
   reopenPdf: (path: string, page: number) => Promise<void>
   /** The step is written and the sheet stands still: strokes drawn meanwhile join the new board. */
   joinCarried: () => void
+  /** The pictures and documents of the open note are read; until then nothing on the sheet says that they are still to come. */
+  worksheetsRead: () => boolean
   openFile: (file: File) => void
 }
 
@@ -130,7 +132,7 @@ export function useNoteInsert(app: NoteInsertApp): {
     await until(() => {
       const paper = appRef.current.paperRef.current
       // `has-worksheet` comes and goes a moment after its blocks, and moves everything (styles.css: the writing room below the text).
-      const loading = Boolean(paper?.querySelector('.worksheet-skeleton, .pdf-note-status')) || Boolean(paper && !paper.classList.contains('is-pdf-note') && Boolean(paper.querySelector('.worksheet-layer')) !== paper.classList.contains('has-worksheet')) || Boolean(appRef.current.boardRef.current && !appRef.current.boardRef.current.historyDepth())
+      const loading = !appRef.current.worksheetsRead() || Boolean(paper?.querySelector('.worksheet-skeleton, .pdf-note-status')) || Boolean(paper && !paper.classList.contains('is-pdf-note') && Boolean(paper.querySelector('.worksheet-layer')) !== paper.classList.contains('has-worksheet')) || Boolean(appRef.current.boardRef.current && !appRef.current.boardRef.current.historyDepth())
       const now = `${paper?.offsetHeight}:${paper?.offsetWidth}:${paper?.querySelectorAll('.worksheet-layer, .note-text-field').length}`
       calm = !loading && now === last ? calm + 1 : 0
       last = now

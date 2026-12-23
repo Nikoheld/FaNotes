@@ -6588,6 +6588,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     pendingStaleLayoutRef.current = continued.pendingStale
     if (continued.grew) {
       setPageExtent(continued.grown.height, continued.grown.width, continued.grown.padX, continued.grown.padY)
+      // The page caught up with a sheet that had grown already: the points so far move back before this one joins them. Moved
+      // with it at the next sample, it stood a leap away from the pen, and the rest of the stroke was dropped.
+      keepStepInk()
     }
     point = { ...point, x: continued.current.x, y: continued.current.y }
     if (existingCount === 0) penDownRef.current = { x: point.x, y: point.y }
@@ -7840,6 +7843,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return
     }
+    // The page just became ready and the strokes kept meanwhile wait for the next task: they go first. Replayed later, they
+    // would meet this stroke under way: lost, or their points joined to it.
+    if (pendingInkPointerRef.current.length) flushPendingInkRef.current()
     // The arrow of a collapsible block under the sheet opens or closes it, with a mouse press or a finger tap (never
     // the stylus, which inks). A mouse press starts no stroke; a finger keeps its pan and toggles on a short, still lift.
     if (event.pointerType !== 'pen') {
@@ -10363,6 +10369,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const ended = new Promise<void>((resolve) => { end = resolve })
       const held = { ended, end, carried: [] as CarriedInk<InkStroke> }
       heldRef.current = held
+      // The sheet changes its height under a stroke that began before the step, too.
+      const paper = resolvePaperElement()
+      if (activeStrokeRef.current && paper?.offsetHeight) stepInkRef.current.set(activeStrokeRef.current, { w: paper.offsetWidth, h: paper.offsetHeight })
       try {
         // An erasure, a lasso or a move under way is let finish: its result belongs to the page that is saved here.
         for (let waited = 0; handAtWork(true) && waited < 10_000; waited += 20) await new Promise((resolve) => window.setTimeout(resolve, 20))

@@ -206,26 +206,31 @@ const run = async (format, size) => {
           await holds(`${lines.length} lines written on are there`, `${mine}/${put}/${lines.length}`)
           const ink = await inkFile(note)
           const scale = format === 'pdf' ? (await sheet()).width / ink.sourceWidth : 1
+          // The ink is drawn as a share of the sheet, and a sheet with a placed picture may be lower than its stored page.
+          const down = format === 'pdf' ? scale : (await sheet()).height / ink.sourceHeight
           const found = ink.strokes.filter(({ color }) => color !== OWN && color !== PUT).map(({ points }) => {
             const xs = points.map((point) => point.x * ink.sourceWidth * scale)
-            return { long: Math.max(...xs) - Math.min(...xs), left: xs[0] - (ink.sourceOriginX ?? 0) * scale, top: (points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)) * scale }
+            return { long: Math.max(...xs) - Math.min(...xs), left: xs[0] - (ink.sourceOriginX ?? 0) * scale, top: (points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)) * down }
           })
+          const end = (await sheet()).height
           const wrong = lines.flatMap((line) => {
             const long = longOf(line)
             const at = found.findIndex((stroke) => Math.abs(stroke.long - long) < 3)
-            if (at < 0) return [`${long} px: missing or not whole`]
+            if (at < 0) return [`${long} px: missing or not whole (sheet ${line.width} x ${line.high} at ${line.edge})`]
             const [stroke] = found.splice(at, 1)
             const off = [stroke.left - line.left, stroke.top - line.top]
-            return off.some((value) => Math.abs(value) > 1.5) ? [`${long} px: drawn at ${line.top.toFixed(0)}, off by ${off.map((value) => value.toFixed(1))}`] : []
+            // Drawn on an inserted PDF page that is gone: it stands at the end of what is left.
+            if (format === 'pdf' && line.top > end && stroke.top <= end) off[1] = 0
+            return off.some((value) => Math.abs(value) > 1.5) ? [`${long} px: drawn at ${line.top.toFixed(0)}, off by ${off.map((value) => value.toFixed(1))} (sheet ${line.width} x ${line.high} at ${line.edge})`] : []
           })
-          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, top }) => [Math.round(long), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
+          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, top }) => [Math.round(long), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).width.toFixed(0)} x ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
         }
         const watchLines = () => page.evaluate(() => {
           window.__inkDropTrace = []; window.__lines = []
           const seen = (event) => {
             if (!event.target.closest?.('.lw-canvas-surface')) return
             const sheet = document.querySelector('.unified-paper').getBoundingClientRect()
-            window.__lines.push({ x: event.clientX, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: sheet.width, high: Math.round(sheet.height) })
+            window.__lines.push({ x: event.clientX, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: Math.round(sheet.width), high: Math.round(sheet.height), edge: Math.round(sheet.left) })
           }
           window.__seenLines?.(); document.addEventListener('pointerdown', seen, true); window.__seenLines = () => document.removeEventListener('pointerdown', seen, true)
         })

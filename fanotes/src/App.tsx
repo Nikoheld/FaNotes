@@ -2187,6 +2187,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Counts up when worksheet files of the open note changed on disk by a recovery. */
   const [worksheetReloadToken, setWorksheetReloadToken] = useState(0)
+  /** The last request (`worksheetLoadRequestRef`) whose worksheets are in the session; they are read when the app is idle. */
+  const worksheetsReadRef = useRef(0)
   const activeWorksheetMarkerKey = activeTab ? noteWorksheetIds(activeTagSource).join('\0') : ''
   useEffect(() => {
     const requestId = ++worksheetLoadRequestRef.current
@@ -2206,6 +2208,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (path && pathChanged) initialWorksheetLoadRef.current = false
     if (!path || !ids.length) {
       if (!pathChanged) setWorksheetSession({ key: requestId, documents: [] })
+      worksheetsReadRef.current = requestId
       return
     }
     let idleId: number | null = null
@@ -2225,6 +2228,7 @@ export default function App({ startupBootstrap }: AppProps) {
           })
           return { key: requestId, documents }
         })
+        worksheetsReadRef.current = requestId
       })
     }
     const schedule = () => {
@@ -9448,6 +9452,7 @@ export default function App({ startupBootstrap }: AppProps) {
       } finally { window.removeEventListener('pointerdown', keepOff, true) }
     },
     joinCarried: () => drawingBoardRef.current?.joinCarried(),
+    worksheetsRead: () => worksheetsReadRef.current === worksheetLoadRequestRef.current,
     openFile: (file) => { void window.fanotes.openFanoteFiles?.([file]).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) },
   })
   /** Before the editor's own step: an inserted note, then a conversion the pen layer put into the text (nothing typed since). */
