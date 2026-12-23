@@ -6,7 +6,7 @@ import type { SyncKeys } from '../sync/crypto'
 import { mergeShareText, textEdits } from '../sync/shareMerge.mjs'
 import { LiveChannel, LOCAL_ORIGIN, type LivePort, type LiveStatus, type LiveStore } from './liveChannel'
 import { liveUserFor, type LivePen } from './liveAwareness'
-import { LiveInk, type InkLike, type InkRemoteChange } from './liveInk'
+import { LiveInk, type InkLike, type InkRemoteChange, type LivePage } from './liveInk'
 
 export type LivePerson = { id: number; name: string; color: string; pen: LivePen | null }
 
@@ -124,10 +124,17 @@ export class LiveNote {
     }, 'live-page')
   }
 
+  /** The page size the last writer of a link share told, for strokes that do not name their page. */
+  pageHints() {
+    const meta = this.channel.doc.getMap('meta')
+    const [w, h] = [Number(meta.get('w')), Number(meta.get('h'))]
+    return w > 0 && h > 0 ? [{ w, h }] : []
+  }
+
   /** Binds the ink of the open page. Remote changes arrive through `onRemote`. */
-  attachInk<S extends InkLike>(onRemote: (change: InkRemoteChange<S>) => void, revive?: (value: Record<string, unknown>) => S): LiveInk<S> {
+  attachInk<S extends InkLike>(onRemote: (change: InkRemoteChange<S>) => void, revive?: (value: Record<string, unknown>, framed: boolean) => S, page?: Omit<LivePage<S>, 'hints'>): LiveInk<S> {
     this.ink?.destroy()
-    const ink = new LiveInk<S>(this.channel.doc, onRemote, revive)
+    const ink = new LiveInk<S>(this.channel.doc, onRemote, revive, page ? { ...page, hints: () => this.pageHints() } : null)
     this.ink = ink as unknown as LiveInk<InkLike>
     return ink
   }

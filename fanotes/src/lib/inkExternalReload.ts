@@ -4,6 +4,7 @@
 // size, another layer or section) is `replace`, and the caller loads the page as it always did.
 // Both sides are raw saved strokes (the parsed drawing JSON, a packed page has `famdOpen` entries and one column list), so
 // nothing here builds a point object.
+import { drawnApart } from '../../electron/inkStrokeMatch.mjs'
 
 const STRIDE = 6
 
@@ -214,7 +215,7 @@ export const arrivedStrokeScale = (current: ModelMap, base: ModelMap): ModelMap 
 })
 
 type PageBox = { w: number; h: number; ox: number; oy: number }
-type PlacedStroke = { points?: ReadonlyArray<{ x?: number; y?: number }> }
+type PlacedStroke = { points?: ReadonlyArray<{ x?: number; y?: number; t?: number }> }
 /** Beside what a file rounds (`FILE_STEPS`): px of the paper, and thousandths of the page. */
 const ON_PAPER_PX = 1
 const ON_PAGE = 0.01
@@ -242,6 +243,7 @@ export const strokesNotOnBoard = <T extends PlacedStroke>(added: readonly T[], f
       for (let near = 0; near < 9; near += 1) {
         const there = cells.get(cell(count, x + ((near % 3) - 1) * reach.x, y + (Math.floor(near / 3) - 1) * reach.y))
         if (there?.some((twin) => {
+          if (drawnApart({ points: stroke.points ?? [] }, { points: twin.points ?? [] })) return false
           for (let k = 0; k < count; k += 1) {
             const [a, b] = [place(stroke, other, k), place(twin, own, k)]
             if (Math.abs(a[0] - b[0]) > reach.x || Math.abs(a[1] - b[1]) > reach.y) return false
