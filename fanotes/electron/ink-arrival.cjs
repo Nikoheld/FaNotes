@@ -24,6 +24,8 @@ const STEPS = 65535
 const CELL_PX = 4
 /** Beside the rounding of both, in thousandths of the page. */
 const SAME_FRACTION = 0.01
+/** "Nearly all" strokes of a page. */
+const MOST = 0.9
 /** The parts of a page that say where its strokes belong. */
 const STRUCTURE = ['sections', 'constructionLayers', 'pdfLayout']
 
@@ -222,6 +224,14 @@ const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto
   if (fresh.length && !sameFrame(frames.ours, frames.stored)) {
     const stretched = strokesByPlace(drawn, UNIT, UNIT, SAME_FRACTION, sameWriting)
     if (fresh.some(stretched)) return conflict('page box')
+  }
+  // Nearly all of the page in the file would be new, and the window drew the same strokes (pressure, times, look) at other places:
+  // a page box that is wrong in another way, not a second device.
+  if (fresh.length >= 8 && fresh.length >= theirs.length * MOST) {
+    const looks = new Map()
+    for (const own of drawn) { const look = signature(own, true); looks.set(look, (looks.get(look) ?? 0) + 1) }
+    const twins = fresh.filter((stroke) => { const look = signature(stroke, true); const left = looks.get(look) ?? 0; if (left) looks.set(look, left - 1); return left > 0 }).length
+    if (twins >= fresh.length * MOST) return conflict('page box')
   }
   if (!fresh.length && !gone.size) return SAME
 

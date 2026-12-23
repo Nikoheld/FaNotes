@@ -236,6 +236,17 @@ const run = async () => {
       assert.deepEqual([one.kind, one.added], ['united', 1])
     }
   })
+  await test('nearly every stored stroke would be new and the window drew the same ones elsewhere: a wrong page box, nothing is added', () => {
+    const lines = Array.from({ length: 200 }, (_, index) => stroke(`k${index}`, 20 + (index % 20) * 40, 20 + Math.floor(index / 20) * 110))
+    // Shifted and stretched: neither the same pixels nor the same fractions.
+    const elsewhere = lines.map(({ id: _id, ...item }) => ({ ...item, points: item.points.map((point) => ({ ...point, x: point.x * 0.8 + 0.05, y: point.y * 0.7 + 0.04 })) }))
+    const wide = { w: 1154, h: 1500, ox: 0, oy: 0 }
+    for (const known of [null, page([A])]) assert.deepEqual([uniteArrivedInk(known, page(lines), page([...elsewhere, O], wide))].map(({ kind, reason }) => [kind, reason]), [['conflict', 'page box']])
+    // Two devices that both wrote a lot: all of it stays.
+    const theirs = Array.from({ length: 200 }, (_, index) => stroke(`d${index}`, 23.5 + (index % 20) * 40, 60 + Math.floor(index / 20) * 110))
+    const both = uniteArrivedInk(null, page(theirs), page([...elsewhere, O], wide))
+    assert.deepEqual([both.kind, both.added, both.ink.strokes.length], ['united', 200, 401])
+  })
   await test('6000 strokes of a page the window did not name are found again in well under a second', () => {
     const strokes = Array.from({ length: 6000 }, (_, index) => { const { id: _id, ...item } = stroke('', 20 + (index % 60) * 13, 5 + Math.floor(index / 60) * 11); return item })
     const before = Date.now()
