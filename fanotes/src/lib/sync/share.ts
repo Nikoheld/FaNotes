@@ -1048,6 +1048,10 @@ const putNote = (share: ShareLinkRecord, { rootPath, source, paused, unsent, not
 
 /** Ids of renames and deletions in the app begin with `m-`, those of what a look found with `l-`. */
 const isMove = (id: string) => id.startsWith('m-')
+const movesOf = (share: ShareLinkRecord) => (share.noteLog ?? []).filter(isMove)
+/** Whether a link still runs and means the note it meant when `then` was read from the list (not renamed, moved or deleted since, not even back and forth). */
+const meansTheSame = (then: ShareLinkRecord, now: ShareLinkRecord | undefined) => Boolean(now) && !now!.stopped && now!.rootPath === then.rootPath
+  && JSON.stringify([now!.source, movesOf(now!)]) === JSON.stringify([then.source, movesOf(then)])
 export const shareMoveId = () => `m-${crypto.randomUUID().slice(0, 13)}`
 
 /** The record with another note, place or state: the only way these change. `id`: of the change, when it is a rename or deletion. */
@@ -1361,7 +1365,7 @@ const askSharePage = async (share: ShareLinkRecord, port: SharePort, origin: str
 }
 
 /** What a look at a share's note found out: applied to the list as it is then (applyShareSources). */
-export type ShareSourceChange = { id: string; before: ShareSource | undefined; source: ShareSource | undefined; paused: SharePause | undefined; /** Undefined: as it was. */ unsent?: boolean }
+export type ShareSourceChange = { id: string; before: ShareSource | undefined; source: ShareSource | undefined; paused: SharePause | undefined; /** Undefined: as it was. */ unsent?: boolean; /** Where the note was then: a link that has moved since keeps what it has. */ path?: string }
 
 /** The list with what the last looks found out. A share whose note was moved or deleted in the app meanwhile keeps that. */
 export const applyShareSources = (directory: ShareDirectory, changes: readonly ShareSourceChange[]): ShareDirectory => {
@@ -1370,7 +1374,7 @@ export const applyShareSources = (directory: ShareDirectory, changes: readonly S
     const change = changes.find((item) => item.id === share.id)
     if (!change || share.stopped) return share
     const unsent = change.unsent ?? Boolean(share.unsent)
-    const same = JSON.stringify(share.source) === JSON.stringify(change.before)
+    const same = JSON.stringify(share.source) === JSON.stringify(change.before) && (change.path === undefined || change.path === share.rootPath)
     // What was looked at is not the note any more: nothing of it counts, but an upload that is owed stays owed.
     if (!same && (!unsent || share.unsent)) return share
     if (same && JSON.stringify(share.source) === JSON.stringify(change.source) && share.paused === change.paused && Boolean(share.unsent) === unsent) return share
@@ -1561,6 +1565,8 @@ type LiveRefresh = {
   entries?: readonly ShareEntry[]
   loadEntries?: LiveShareLoader
   directory: ShareDirectory
+  /** The list as it is now. A long refresh must not go by what it was at its start: a note is renamed or deleted, another one gets its name. */
+  latest?: () => ShareDirectory
   port: SharePort
   origin?: string
   now?: string
@@ -1684,7 +1690,7 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
   const note = (share: ShareLinkRecord, found: Partial<ShareSourceChange>) => {
     const known = changes.find((item) => item.id === share.id)
     if (known) Object.assign(known, found)
-    else changes.push({ id: share.id, before: share.source, source: share.source, paused: share.paused, ...found })
+    else changes.push({ id: share.id, before: share.source, source: share.source, paused: share.paused, path: share.rootPath, ...found })
   }
   // An upload that found no connection or a busy server is owed. (The web app has no look that would send it later.)
   const owe = (share: ShareLinkRecord) => {
@@ -1693,12 +1699,16 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
   }
   let failure: Error | null = null
   let silent = false
+  const recordNow = (share: ShareLinkRecord) => (input.latest ? input.latest().shares.find((item) => item.id === share.id) : share)
+  const sameVault = async () => input.vaultId !== undefined || await currentShareVaultId() === vaultId
   try {
-    for (const share of input.directory.shares) {
+    for (const listed of input.directory.shares) {
       if (revision !== liveRefreshGeneration) return
+      const share = recordNow(listed)
+      if (!share) continue
       if (share.stopped || share.mode !== 'live' || !shareInVault(share, vaultId) || (input.only && !input.only.has(share.id))) continue
       if (silent) { if (!share.paused) owe(share); continue }
-      const collected = await collectLiveShare(share, input, vaultId, origin, (item) => { changes.push(item) })
+      const collected = await collectLiveShare(share, input, vaultId, origin, (item) => { changes.push({ ...item, path: share.rootPath }) })
       // The note is not in the vault tree right now (renamed, moved, folder unreachable): keep the page as it is instead of emptying it.
       if (!collected?.notes.length) continue
       if (input.approved) {
@@ -1715,7 +1725,16 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
         notes: collected.notes,
         updatedAt: input.now ?? new Date().toISOString(),
       }
+      const here = await sameVault()
       if (revision !== liveRefreshGeneration) return
+      // Right before it goes out: what was read may be another note by now. Nothing between this look and the upload may wait.
+      const now = recordNow(share)
+      if (!here || !meansTheSame(share, now)) {
+        // Nor does what was found out about that note count.
+        for (let index = changes.length - 1; index >= 0; index -= 1) if (changes[index].id === share.id) changes.splice(index, 1)
+        if (now && !now.stopped) owe(now)
+        continue
+      }
       knownPages.delete(share.id)
       let status = 0
       try {
@@ -1805,7 +1824,7 @@ export async function settleShareSources(input: Pick<LiveRefresh, 'directory' | 
       // The server may find it too large as well: that notice goes with an upload it takes.
       if (share.paused === 'large') change.paused = 'large'
     }
-    changes.push(change)
+    changes.push({ ...change, path: share.rootPath })
   }
   if (changes.length) input.onSources?.(changes)
   return behind
@@ -1837,7 +1856,7 @@ export async function refreshSharesOpenedInSettings(input: {
   const directory = readShareDirectorySetting(input.readDirectory)
   if (!directoryHasLiveShare(directory) || revision !== liveRefreshGeneration) return 'ok'
   try {
-    await refreshLiveShares({ entries, loadEntries: input.loadEntries, directory, port: input.port, origin: input.origin, onSources: input.onSources })
+    await refreshLiveShares({ entries, loadEntries: input.loadEntries, directory, latest: () => readShareDirectorySetting(input.readDirectory), port: input.port, origin: input.origin, onSources: input.onSources })
   } catch {
     return revision === liveRefreshGeneration ? 'upload-failed' : 'skipped'
   }
@@ -1927,6 +1946,7 @@ const runLiveQueue = async () => {
         entries,
         loadEntries: run.input.loadEntries,
         directory,
+        latest: () => readShareDirectorySetting(run.input.settingsRecent),
         port: run.input.port ?? createFetchSharePort(),
         origin: run.input.origin,
         onSources: run.input.onSources,
