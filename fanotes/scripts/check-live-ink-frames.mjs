@@ -33,7 +33,7 @@ class Room {
 }
 class Device {
   /** `old`: the app of v2026.12.1 and v2026.12.2-beta.4, which does not say which page a stroke belongs to. */
-  constructor(room, frame, { old = false, readOnly = false } = {}) { Object.assign(this, { room, frame: { ...frame }, old, readOnly, strokes: [], file: null, ink: null }) }
+  constructor(room, frame, { old = false } = {}) { Object.assign(this, { room, frame: { ...frame }, old, strokes: [], file: null, ink: null }) }
   /** The page grows (at the right, below, or with new paper at the left and the top): the points move in place, nobody is told. */
   grow({ w = this.frame.w, h = this.frame.h, padX = 0, padY = 0 }) {
     const before = this.frame
@@ -62,7 +62,7 @@ class Device {
       const [gone, moved] = [locate(this.strokes, change.removed), locate(this.strokes, change.replaced.map((entry) => entry.from))]
       this.strokes = [...this.strokes.filter((stroke) => !gone.has(stroke)).map((stroke) => (moved.has(stroke) ? change.replaced.find((entry) => entry.from === stroke || this.ink.idOf(entry.from) === this.ink.idOf(stroke)).to : stroke)), ...change.added]
       this.ink.acknowledge(this.strokes)
-    }, undefined, this.old ? undefined : { frame: () => this.frame, readOnly: this.readOnly })
+    }, undefined, this.old ? undefined : { frame: () => this.frame })
     this.strokes = this.ink.attach(this.strokes)
     this.ink.acknowledge(this.strokes)
     return this
@@ -211,8 +211,8 @@ await test('an older friend starts again and again while the page grows: nothing
   const [a, b] = pair(undefined, [{}, { old: true }]); let least = 0
   for (const h of [1384, 1500, 1700, 1812]) { both(a, b); least += 7; b.grow({ h }); if (h !== 1500) a.grow({ h }); const spots = a.spots(); b.restart(); await settle(); if (h === 1700) { a.restart(); await settle() } kept(`at ${h}`, [a, b], spots, least) }
 })
-await test('a friend who may only read writes nothing, and has every stroke once', async () => {
-  const [a, b] = pair(undefined, [{ old: true }, { readOnly: true }]); a.draw(...[0, 1, 2, 3, 4].map((k) => pen(a.frame, 200 + k * 90, 300 + k * 90)))
+await test('a friend who only opens the note writes nothing, and has every stroke once', async () => {
+  const [a, b] = pair(undefined, [{ old: true }, {}]); a.draw(...[0, 1, 2, 3, 4].map((k) => pen(a.frame, 200 + k * 90, 300 + k * 90)))
   b.grow({ h: 1384 }); b.quit(); let bytes = 0; a.doc.on('update', (update) => { bytes += update.length })
   b.open(); await settle(); assert.equal(bytes, 0); count('strokes', [a, b], 5)
   b.quit(); a.grow({ h: 1500 }); a.restart(); await settle(); const now = a.strokes.length; bytes = 0; a.doc.on('update', (update) => { bytes += update.length }); b.open(); await settle(); assert.equal(bytes, 0); assert.equal(b.strokes.length, now)

@@ -42,8 +42,6 @@ export type LivePage<S> = {
   move?: (stroke: S, from: PageFrame) => boolean
   /** Other sizes the page of a stroke that does not name its page may have had. */
   hints?: () => Array<{ w: number; h: number }>
-  /** This person may only read the note: nothing is written, not even which page a stroke belongs to. */
-  readOnly?: boolean
 }
 
 /** Positions of pages without a box, in thousandths of the page. */

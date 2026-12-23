@@ -132,9 +132,9 @@ export class LiveNote {
   }
 
   /** Binds the ink of the open page. Remote changes arrive through `onRemote`. */
-  attachInk<S extends InkLike>(onRemote: (change: InkRemoteChange<S>) => void, revive?: (value: Record<string, unknown>, framed: boolean) => S, page?: Omit<LivePage<S>, 'hints' | 'readOnly'>): LiveInk<S> {
+  attachInk<S extends InkLike>(onRemote: (change: InkRemoteChange<S>) => void, revive?: (value: Record<string, unknown>, framed: boolean) => S, page?: Omit<LivePage<S>, 'hints'>): LiveInk<S> {
     this.ink?.destroy()
-    const ink = new LiveInk<S>(this.channel.doc, onRemote, revive, page ? { ...page, hints: () => this.pageHints(), readOnly: !this.canWrite } : null)
+    const ink = new LiveInk<S>(this.channel.doc, onRemote, revive, page ? { ...page, hints: () => this.pageHints() } : null)
     this.ink = ink as unknown as LiveInk<InkLike>
     return ink
   }
