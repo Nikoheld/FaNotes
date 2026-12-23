@@ -1146,6 +1146,8 @@ export type DrawingBoardHandle = {
   historyDepth: () => { undo: number; redo: number } | null
   /** Px of the sheet that the page as it is stored covers now; null while it is still loading. */
   storedPageHeight: () => number | null
+  /** A stroke, an erasure, a lasso or a move is being made, or waits to join the page: the board must not be made again now. */
+  inUse: () => boolean
 }
 
 /** See `DrawingBoardProps.foreignErase`. Points and radius are client pixels. */
@@ -10104,6 +10106,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return height * frameScaleRef.current.y / (baseScaleRef.current.y || 1)
     },
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
+    inUse: () => Boolean(activePointerRef.current !== null || activeStrokeRef.current || inkDragRef.current || pendingSolverTapRef.current
+      || pendingInkPointerRef.current.length || exportingCanvasRef.current || restoringCanvasRef.current),
   }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, resolvePaperElement, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it

@@ -64,6 +64,8 @@ type Context = {
   pdfDocument: DrawingLibraryDocument | null
   lastPdfFingerprint: string
   lastSideFingerprint: string
+  /** The version of the ink on the PDF this board was made from (`inkBase` of a save). */
+  inkVersion?: string
   fileExists: boolean
 }
 
@@ -185,6 +187,7 @@ export function usePdfSidePages(options: {
       pdfDocument: source.pdfDocument,
       lastPdfFingerprint: merged.pdfFingerprint,
       lastSideFingerprint: merged.sideFingerprint,
+      inkVersion: source.pdfDocument ? source.pdfDocument.inkVersion : '',
       fileExists: source.fileExists,
     }
     sideBoardKey += 1
@@ -227,7 +230,8 @@ export function usePdfSidePages(options: {
       if (sideError) throw sideError
       return { id: context.pdfDocument?.id || payload.id || '', title: payload.title, updatedAt: new Date().toISOString(), imageRelativePath: '', dataRelativePath: '', markdown: '' }
     }
-    const result = await optionsRef.current.saveDrawing({ ...payload, drawingJson: JSON.stringify(split.pdfDrawing) }, notePathOverride)
+    const result = await optionsRef.current.saveDrawing({ ...payload, drawingJson: JSON.stringify(split.pdfDrawing), ...(context.inkVersion === undefined ? {} : { inkBase: context.inkVersion }) }, notePathOverride)
+    if (result && typeof result === 'object' && 'inkVersion' in result && typeof result.inkVersion === 'string') context.inkVersion = result.inkVersion
     context.lastPdfFingerprint = split.pdfFingerprint
     if (sideError) throw sideError
     return result
