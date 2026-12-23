@@ -212,6 +212,20 @@ await test('a PDF note: the sheet gets wider around its pages', async () => {
   const [a, b] = pair([pdf(1154, 2300), pdf(1400, 2300)]); const at = (device) => device.draw(...[0, 1, 2, 3].map((k) => pen(device.frame, 100 + k * 90, 300 + k * 400)))
   at(a); at(b); const spots = a.spots(); near(b, spots); a.restart(); b.restart(); await settle(); count('strokes', [a, b], 8); near(a, spots); near(b, spots)
 })
+/** What the beautifier does: each point a little elsewhere, the same moments. */
+const neater = (device, stroke) => ({ ...stroke, points: stroke.points.map((point, k) => ({ ...point, x: point.x + Math.sin(k) * 1.4 / device.frame.w, y: point.y + Math.cos(k * 1.7) * 1.8 / device.frame.h })) })
+await test('strokes made neater after the document got them, and the page grew', async () => {
+  const [a, b] = pair(); both(a, b); a.grow({ h: 1384 }); a.quit()
+  a.file.strokes = a.file.strokes.map((stroke) => neater(a.file, stroke)); a.open(); await settle(); count('strokes', [a, b], 7)
+})
+await test('changed or erased here, and a stroke of the other one arrives before that is sent', async () => {
+  const [a, b] = pair(); both(a, b)
+  a.strokes = a.strokes.map((stroke, index) => (index === 1 ? neater(a, stroke) : stroke)); const spots = a.spots()
+  b.draw(pen(b.frame, 100, 100)); a.ink.push(a.strokes); await settle(); count('strokes', [a, b], 8); near(b, spots)
+  a.strokes = a.strokes.filter((_stroke, index) => index !== 2)
+  b.draw(pen(b.frame, 100, 200)); a.ink.push(a.strokes); await settle(); count('one erased, one new', [a, b], 8)
+  a.strokes.push(pen(a.frame, 500, 90)); b.draw(pen(b.frame, 100, 300)); a.ink.push(a.strokes); await settle(); count('two new', [a, b], 10)
+})
 await test('one shape many times, a page of copies', async () => {
   for (const timed of [true, false]) {
     const [a, b] = pair(undefined, [{ old: true }, { old: true }]); const stroke = pen(a.frame, 0, 0, { timed })

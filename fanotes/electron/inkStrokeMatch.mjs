@@ -209,6 +209,8 @@ const sameBrush = (left, right) => left.brush == null || right.brush == null || 
 const MAX_STRETCH = 5
 /** How well the shape of a stretched stroke has to fit: a file rounds a position to far less than this. */
 const SHAPE_PX = 0.3
+/** How far the beautifier may have moved a point of a stroke. */
+const NEATER_PX = 6
 /** Below this a stroke is too small to tell how far it was stretched. */
 const MIN_SPAN_PX = 2
 
@@ -248,11 +250,11 @@ const hasShape = ({ x, y }) => {
 }
 
 /** `right` stretched and shifted along one axis gives `left`. */
-const fitsAxis = (left, right) => {
+const fitsAxis = (left, right, limit = SHAPE_PX) => {
   const scale = right.span >= MIN_SPAN_PX ? (left.values[right.high] - left.values[right.low]) / right.span : 1
   if (!(scale > 1 / MAX_STRETCH) || !(scale < MAX_STRETCH)) return false
   const shift = left.mean - right.mean * scale
-  return left.values.every((value, index) => Math.abs(right.values[index] * scale + shift - value) <= SHAPE_PX)
+  return left.values.every((value, index) => Math.abs(right.values[index] * scale + shift - value) <= limit)
 }
 
 /** One stroke on two pages: the same look, and drawn at the same moment, or of the same shape but for a stretch of the page. */
@@ -260,6 +262,8 @@ const sameDrawing = (left, right) => {
   if (!sameBrush(left.stroke, right.stroke)) return false
   if (left.timed && right.timed) {
     if (Math.abs(left.start - right.start) > 0.5 || Math.abs(left.end - right.end) > 0.5) return false
+    // Every point of the same moment: also when the handwriting was made neater on one side.
+    if (left.stroke.points.every((point, index) => Math.abs(point.t - right.stroke.points[index].t) <= 0.5)) return fitsAxis(left.x, right.x, NEATER_PX) && fitsAxis(left.y, right.y, NEATER_PX)
   } else if (!left.shaped || !right.shaped) return false
   return fitsAxis(left.x, right.x) && fitsAxis(left.y, right.y)
 }

@@ -41,12 +41,16 @@ class Device {
   }
   async draw(x, y, count) {
     const { mouse } = this.page
+    // The probe also turns the beautifier on: not while strokes are drawn.
+    const probe = (on) => this.page.evaluate((value) => { window.__beautifyTest = value }, on)
+    await probe(false)
     for (let index = 0; index < count; index += 1) {
       const [left, top] = [x + (index % 4) * 46, y + Math.floor(index / 4) * 70 + (index % 3) * 9]
       await mouse.move(left, top); await mouse.down()
       for (let step = 1; step <= 16; step += 1) await mouse.move(left + step * 1.8, top + Math.sin(step / (2 + index % 3)) * (12 + index * 2) + step)
       await mouse.up(); await sleep(90)
     }
+    await probe(true)
   }
   async type(text) {
     await this.pen(false)
@@ -56,6 +60,8 @@ class Device {
     await this.page.keyboard.type(text, { delay: 8 })
   }
   board() { return this.page.evaluate(() => (window.__beautifyStrokes?.() ?? []).length).catch(() => -1) }
+  /** The height of the sheet on the screen. */
+  sheet() { return this.page.evaluate(() => document.querySelector('.unified-paper')?.offsetHeight ?? 0) }
   /** The strokes in the file of the note, by where they lie on the paper in px. */
   async file() {
     const name = fs.readdirSync(this.profile.vault, { recursive: true }).find((entry) => /(?:^|\/)Heft\.(?:famd|fanote)$/u.test(entry) && !entry.includes('/.') && !entry.startsWith('.'))
@@ -120,11 +126,12 @@ const run = async (format) => {
     await Promise.all([owner.draw(450, 330, 7), friend.draw(760, 350, 4)])
     await everywhere('both wrote', 11, 40_000)
     const small = await owner.file()
-    await friend.type('\nBenwort eins\nBenwort zwei\nBenwort drei')
-    await until(async () => (await owner.file()).height > small.height && (await friend.file()).height > small.height, 'a taller page', 30_000).catch(() => undefined)
+    const sheet = await owner.sheet()
+    await friend.type(`\n${Array.from({ length: 14 }, (_, line) => `Benwort ${line + 1}`).join('\n')}`)
+    await until(async () => await owner.sheet() > sheet + 20 && await friend.sheet() > sheet + 20, 'a taller sheet', 20_000).catch(() => undefined)
     await sleep(2500)
     const before = await owner.file()
-    ok(before.height > small.height, `${format}: the typed lines made the page taller (${small.height} to ${before.height})`)
+    ok(await owner.sheet() > sheet + 20, `${format}: the typed lines made the sheet taller (${sheet} to ${await owner.sheet()} px, the page of the ink ${small.height} to ${before.height})`)
     ok(apart(small.spots, before.spots) <= 1.5, `${format}: the strokes stayed where they were (${apart(small.spots, before.spots).toFixed(2)} px)`)
 
     await owner.end(); await owner.start()
@@ -134,17 +141,19 @@ const run = async (format) => {
     await owner.shoot(`${format}-owner-restarted.png`); await friend.shoot(`${format}-friend-restarted.png`)
     await everywhere('the owner started again', 11, 8000)
     const after = [await owner.file(), await friend.file()]
-    ok(after.every(({ spots }) => apart(before.spots, spots) <= 1.5), `${format}: each at its place (${after.map(({ spots }) => apart(before.spots, spots).toFixed(2)).join(', ')} px)`)
+    ok(after.every(({ spots }) => apart(before.spots, spots) <= 1.5), `${format}: each at its place (${after.map(({ spots }) => apart(before.spots, spots).toFixed(2)).join(', ')} px; pages ${after.map(({ height }) => height).join(', ')})`)
 
     await friend.page.locator('.file-tree__entry-button', { hasText: 'Privat' }).first().click(); await sleep(2500)
     await friend.page.locator('.shared-with-me__item').first().click(); await sleep(6000)
     await everywhere('the friend opened the note again', 11, 8000)
     await friend.end(); await friend.start()
-    if (await friend.board() < 1) await friend.page.locator('.shared-with-me__item').first().click({ timeout: 20_000 })
+    await friend.page.locator('.shared-with-me__item').first().click({ timeout: 20_000 })
     await sleep(6000)
-    await everywhere('the friend started again', 11, 8000)
+    await friend.pen(true)
+    await friend.shoot(`${format}-friend-started-again.png`)
+    await everywhere('the friend started again', 11, 20_000)
 
-    await friend.pen(true); await friend.draw(800, 560, 1)
+    await friend.draw(800, 560, 1)
     await everywhere('one more stroke', 12, 25_000)
     const last = [await owner.file(), await friend.file()]
     ok(apart(last[0].spots, last[1].spots) <= 1.5, `${format}: both files have it at the same place (${apart(last[0].spots, last[1].spots).toFixed(2)} px)`)

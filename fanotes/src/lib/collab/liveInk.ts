@@ -583,13 +583,21 @@ export class LiveInk<S extends InkLike> {
     return gone.length
   }
 
-  /** Called by the board after it applied a remote change, so its next push does not echo it back. */
+  /**
+   * Called by the board after it applied a remote change, so its next push does not echo it back. What this person changed or
+   * erased a moment before and has not been pushed yet stays known: the next push then sends it as the change it is. Forgotten,
+   * a changed stroke was added next to the old one, and an erased one came back.
+   */
   acknowledge(strokes: readonly S[]) {
-    this.known = new Map()
+    const known = new Map<string, S>()
+    let waiting = false
     for (const stroke of strokes) {
       const id = this.ids.get(stroke)
-      if (id) this.known.set(id, stroke)
+      if (id) known.set(id, stroke)
+      else waiting = true
     }
-    this.lastSnapshot = strokes.slice()
+    for (const [id, stroke] of this.known) if (!known.has(id) && this.strokes.has(id)) { known.set(id, stroke); waiting = true }
+    this.known = known
+    this.lastSnapshot = waiting ? null : strokes.slice()
   }
 }

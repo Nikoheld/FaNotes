@@ -7,6 +7,9 @@ on:
   pull_request:
     paths:
       - 'fanotes/src/lib/sync/**'
+      - 'fanotes/src/lib/collab/**'
+      - 'fanotes/electron/inkStrokeMatch.mjs'
+      - 'fanotes/scripts/check-share-ink-restart-e2e.mjs'
       - 'fanotes/src/components/ShareWithUserDialog.tsx'
       - 'fanotes/src/components/SharedWithMePanel.tsx'
       - 'fanotes/src/components/SyncSettingsSection.tsx'
@@ -38,7 +41,7 @@ concurrency:
 jobs:
   accounts-and-shares:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: fanotes
@@ -68,5 +71,7 @@ jobs:
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Shares between two people (decline, block, accept, revoke, either side offline)
         run: npm run check:desktop-flows:share
+      - name: Handwriting in a shared note after the owner started again (both note formats)
+        run: npm run check:share-ink-restart
       - name: Account with a password on two profiles, "Sync attachments"
         run: npm run check:desktop-flows:account
