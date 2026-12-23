@@ -244,6 +244,21 @@ behind the cycle, only for `.md`/`.markdown`/`.famd` up to 8 MB, and used only w
 the manifest. A device without it (an older build, the web app, a fresh sign-in) keeps the conflict copy.
 The manifest format is unchanged.
 
+**Strokes that arrive under an open board** (desktop, `electron/ink-arrival.cjs`). An ink save writes the board's whole page, and
+the board reads nothing while it holds something unsaved, so the file can have strokes that board never saw. The board gets the
+name of the version it loaded (`inkVersion`) and gives it back with each save (`inkBase`); main keeps those versions in memory
+(`ink-versions.cjs`). When the file is another version by then, or is replaced while the save is composed:
+
+- strokes the file has and that version had not join the page, placed by the page box in pixels (the board may have grown the page);
+- strokes gone from the file go, unless they were changed on the board; strokes erased on the board stay erased;
+- sections, layers, another PDF column or a page box that does not fit are never guessed: the other version is kept as a
+  conflict copy and the board's page is saved.
+
+The board takes the strokes in at its next quiet moment (`arrivedInk`). Until then each save compares again, so they stay in the
+file. A version that is no longer known (after a restart, or many pages ago) counts as the file when the save began.
+The save only replaces the file it read, five attempts at most; on a drive that reports another time or inode at every look
+the bytes decide.
+
 ### `.fanotes/` metadata
 
 The small JSON files under `.fanotes/` are written by every client, often on their own (a page turn, a colour,

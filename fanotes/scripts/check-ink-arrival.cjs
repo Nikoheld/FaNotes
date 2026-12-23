@@ -1,0 +1,226 @@
+'use strict'
+// An ink save writes the page as the window has it, while the file can hold strokes of another device that window never saw
+// (2026-12-22: the save noticed the replaced file, read it again, and wrote the window's strokes over it).
+//   1. uniteArrivedInk: the two pages are put together against the page the window started from
+//   2. composeInkSave, here and in the famd worker: what ends up in the file, and its text
+//   3. the versions the boards come from (ink-versions.cjs)
+//   4. rewriteAsRead with a drive that reports another inode at every look
+// Run: node scripts/check-ink-arrival.cjs
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { composeInkSave, uniteArrivedInk } = require('../electron/ink-arrival.cjs')
+const { createInkVersions } = require('../electron/ink-versions.cjs')
+const { composeFamdCompanion, parseFamd, stripFamdPayload } = require('../electron/famd.cjs')
+const { rewriteAsRead, sameFileIdentity, staleNoteError, unchangedFile } = require('../electron/note-save-guard.cjs')
+
+let failed = 0
+const test = async (name, body) => {
+  try { await body(); console.log(`PASS  ${name}`) } catch (error) { failed += 1; console.log(`FAIL  ${name}\n      ${String(error?.stack ?? error).split('\n').slice(0, 12).join('\n      ')}`) }
+}
+
+const W = 900
+const H = 1200
+/** A stroke at pixel (x, y) of the paper. `frame`: the page box it is written for. */
+const stroke = (id, x, y, frame = { w: W, h: H, ox: 0, oy: 0 }, more = {}) => ({
+  id, color: '#123456', brush: 'pen', width: 3, baseWidth: 3, ...more,
+  points: Array.from({ length: 12 }, (_, k) => ({ x: (x + k * 4 + frame.ox) / frame.w, y: (y + (k % 5) * 3 + frame.oy) / frame.h, pressure: 0.4 + k / 100, t: k * 8 + x })),
+})
+const page = (strokes, frame = { w: W, h: H, ox: 0, oy: 0 }, more = {}) => ({ schemaVersion: 1, title: 'Handschrift', sourceWidth: frame.w, sourceHeight: frame.h, sourceOriginX: frame.ox, sourceOriginY: frame.oy, strokes, ...more })
+const pixel = (ink, item, k = 0) => [item.points[k].x * ink.sourceWidth - (ink.sourceOriginX ?? 0), item.points[k].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)]
+const ids = (ink) => ink.strokes.map((item) => item.id)
+const near = (left, right, tolerance = 0.1) => left.every((value, index) => Math.abs(value - right[index]) <= tolerance)
+const [A, B, C] = [stroke('a', 50, 50), stroke('b', 200, 300), stroke('c', 400, 700)]
+const T = stroke('t', 500, 200)
+const O = stroke('o', 100, 900)
+
+const run = async () => {
+  // ── 1 ──
+  await test('a stroke that arrived and one drawn here are both on the page, once', () => {
+    const result = uniteArrivedInk(page([A, B]), page([A, B, T]), page([A, B, O]))
+    assert.equal(result.kind, 'united')
+    assert.deepEqual(ids(result.ink), ['a', 'b', 'o', 't'])
+    assert.deepEqual([result.added, result.removed], [1, 0])
+  })
+  await test('erased here and added there; erased there and drawn here', () => {
+    assert.deepEqual(ids(uniteArrivedInk(page([A, B]), page([A, B, T]), page([B])).ink), ['b', 't'], 'the stroke erased here stays erased')
+    assert.deepEqual(ids(uniteArrivedInk(page([A, B, C]), page([A, C]), page([A, B, C, O])).ink), ['a', 'c', 'o'], 'the stroke erased there is gone')
+    assert.equal(uniteArrivedInk(page([A, B]), page([B]), page([B])).kind, 'same', 'erased on both sides')
+  })
+  await test('a stroke recoloured or moved here stays when the other device erased it', () => {
+    const red = { ...B, color: '#ff0000' }
+    assert.deepEqual(uniteArrivedInk(page([A, B, C]), page([A, C]), page([A, red, C])), { kind: 'same' })
+    const moved = { ...B, points: B.points.map((point) => ({ ...point, x: point.x + 0.1 })) }
+    assert.deepEqual(uniteArrivedInk(page([A, B, C]), page([A, C]), page([A, moved, C])), { kind: 'same' })
+  })
+  await test('a stroke the other device recoloured is taken with the new colour, once', () => {
+    const red = { ...B, color: '#ff0000' }
+    const { ink } = uniteArrivedInk(page([A, B, C]), page([A, red, C]), page([A, B, C, O]))
+    assert.deepEqual(ids(ink).sort(), ['a', 'b', 'c', 'o'])
+    assert.equal(ink.strokes.find((item) => item.id === 'b').color, '#ff0000')
+  })
+  await test('the same strokes written by another app (other digits, fields filled in) are the same strokes', () => {
+    // 2026-12-23, real app: a page from the tablet was the known one, the file had been written by the board since. Every older stroke
+    // counted as erased there and added there.
+    const board = (item) => ({ ...item, tool: 'pen', opacity: 1, width: 3.00004, points: item.points.map((point) => ({ ...point, x: Math.round(point.x * 65535) / 65535, y: Math.round(point.y * 65535) / 65535, pressure: Math.round(point.pressure * 1023) / 1023, tiltX: 0 })) })
+    assert.equal(uniteArrivedInk(page([A, B, T]), page([A, B, O, T].map(board)), page([A, B, T, O].map(board))).kind, 'same')
+    assert.deepEqual(ids(uniteArrivedInk(page([A, B]), page([A, B, T].map(board)), page([B, O])).ink), ['b', 'o', 't'], 'the stroke erased here does not come back')
+    assert.deepEqual(ids(uniteArrivedInk(page([A, B].map(board)), page([A, T]), page([A, B, O].map(board))).ink), ['a', 'o', 't'], 'the one erased there goes')
+  })
+  await test('sections and layers one app writes out and the other does not say are no conflict', () => {
+    const layers = { sections: [], constructionLayers: [{ id: 'layer-1' }] }
+    assert.deepEqual(ids(uniteArrivedInk(page([A]), page([A, T], undefined, layers), page([A, O], undefined, layers)).ink), ['a', 'o', 't'])
+    assert.deepEqual(ids(uniteArrivedInk(page([A], undefined, { sections: [] }), page([A, T]), page([A, O], undefined, { sections: [] })).ink), ['a', 'o', 't'])
+  })
+  await test('the same strokes on a page that grew are the same strokes, and an arrived one lands on its place', () => {
+    const grown = { w: 1100, h: 2400, ox: 120, oy: 0 }
+    const move = (item) => stroke(item.id, ...{ a: [50, 50], b: [200, 300], t: [500, 200], o: [100, 900] }[item.id], grown)
+    assert.equal(uniteArrivedInk(page([A, B]), page([move(A), move(B)], grown), page([A, B, O])).kind, 'same')
+    const here = uniteArrivedInk(page([A, B]), page([A, B, T]), page([A, B, O].map(move), grown))
+    assert.deepEqual(ids(here.ink), ['a', 'b', 'o', 't'])
+    assert.ok(near(pixel(here.ink, here.ink.strokes[3]), [500, 200]), `${pixel(here.ink, here.ink.strokes[3])}`)
+  })
+  await test('a stroke outside this page makes it grow; what is on it keeps its place', () => {
+    const tall = { w: W, h: 4000, ox: 60, oy: 0 }
+    const far = stroke('far', -40, 3500, tall)
+    const { ink } = uniteArrivedInk(page([A]), page([stroke('a', 50, 50, tall), far], tall), page([A, O]))
+    assert.deepEqual(ids(ink), ['a', 'o', 'far'])
+    assert.ok(ink.strokes.every((item) => item.points.every((point) => point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1)))
+    assert.ok(near(pixel(ink, ink.strokes[0]), [50, 50]) && near(pixel(ink, ink.strokes[1]), [100, 900]) && near(pixel(ink, ink.strokes[2]), [-40, 3500]))
+  })
+  await test('a stroke the board already has (live share, an older save) is not there twice; a new one with a used id gets its own', () => {
+    assert.equal(uniteArrivedInk(page([A]), page([A, T]), page([A, O, T])).kind, 'same')
+    assert.equal(uniteArrivedInk(page([A]), page([A, T]), page([A, { ...T, id: 'other' }])).kind, 'same', 'the same line on the same place')
+    const { ink } = uniteArrivedInk(page([A]), page([A, { ...T, id: 'o', points: T.points.slice(0, 9) }]), page([A, O]), () => 'new')
+    assert.deepEqual(ids(ink), ['a', 'o', 'new'])
+  })
+  await test('no page here yet, none there any more, no strokes known', () => {
+    assert.deepEqual(ids(uniteArrivedInk(null, page([T]), page([O])).ink), ['o', 't'])
+    assert.deepEqual(ids(uniteArrivedInk(page([A, B]), page([]), page([A, B, O])).ink), ['o'])
+    assert.equal(uniteArrivedInk(page([A]), null, page([A])).kind, 'same')
+  })
+  await test('the undo steps of the board do not go with a page they do not fit', () => {
+    const result = uniteArrivedInk(page([A]), page([A, T]), page([A, O], undefined, { inkHistory: { undo: [[0]] }, searchTranscript: 'hallo' }))
+    assert.equal(result.ink.inkHistory, undefined)
+    assert.equal(result.ink.searchTranscript, 'hallo')
+  })
+  await test('what cannot be put together safely is a conflict, never a guess', () => {
+    const cases = {
+      sections: [page([A]), page([A, T], undefined, { sections: [{ id: 's', top: 0.5 }] }), page([A, O])],
+      layers: [page([A]), page([A], undefined, { constructionLayers: [{ id: 'l' }] }), page([A, O])],
+      'pdf column': [page([A], undefined, { pdfLayout: { w: 1 } }), page([A, T], undefined, { pdfLayout: { w: 1 } }), page([A, O], undefined, { pdfLayout: { w: 2 } })],
+      'no box': [page([A]), { strokes: [A, T] }, page([A, O])],
+      'every stroke elsewhere': [page([A, B, C]), page([A, B, C].map((item) => ({ ...item, points: item.points.map((point) => ({ ...point, y: point.y + 0.05 })) }))), page([A, B, C, O])],
+      'broken stroke': [page([A]), page([A, { id: 'x', points: [null] }]), page([A, O])],
+    }
+    for (const [name, [known, stored, ours]] of Object.entries(cases)) assert.equal(uniteArrivedInk(known, stored, ours).kind, 'conflict', name)
+  })
+  await test('2000 strokes put together in well under a second', () => {
+    const many = Array.from({ length: 2000 }, (_, index) => ({ ...stroke(`m${index}`, (index * 37) % 800, (index * 53) % 1100), points: Array.from({ length: 100 }, (_p, k) => ({ x: ((index * 37) % 800 + k) / W, y: ((index * 53) % 1100 + (k % 7)) / H, pressure: 0.5, t: k * 8 })) }))
+    const started = process.hrtime.bigint()
+    const { ink } = uniteArrivedInk(page(many), page([...many, T]), page([...many.slice(5), O]))
+    const ms = Number(process.hrtime.bigint() - started) / 1e6
+    assert.equal(ink.strokes.length, 1997)
+    assert.ok(ms < 3000, `${ms.toFixed(0)} ms`)
+  })
+
+  // ── 2 ──
+  const famd = (text, ink) => composeFamdCompanion('', text, ink, 'plain')
+  const known = famd('# N\n\nAlt.\n', page([A, B]))
+  const stored = composeFamdCompanion(known, '# N\n\nVom Tablet.\n', page([A, B, T]), 'plain')
+  const inkOf = (text) => ids(parseFamd(text).payload.ink)
+  await test('the file gets both; `seen` is the page of the window; the text of the file stays when the save brings none', () => {
+    const next = composeInkSave({ existing: stored, markdown: null, ink: page([B, O]), paperStyle: 'plain', known })
+    assert.deepEqual(inkOf(next.text), ['b', 'o', 't'])
+    assert.deepEqual(inkOf(next.seen), ['b', 'o'])
+    assert.match(stripFamdPayload(next.text), /Vom Tablet/u)
+    assert.match(stripFamdPayload(composeInkSave({ existing: stored, markdown: '# N\n\nGetippt.\n', ink: page([B, O]), paperStyle: 'plain', known }).text), /Getippt/u)
+    // The next save of the window still does not have the stroke: it is known not to, so it stays in the file.
+    const second = composeInkSave({ existing: next.text, markdown: null, ink: page([B, O, C]), paperStyle: 'plain', known: next.seen })
+    assert.deepEqual(inkOf(second.text), ['b', 'o', 'c', 't'])
+  })
+  await test('only text or statistics changed: the page is written as the window has it', () => {
+    const other = composeFamdCompanion(known, '# N\n\nNeu.\n', undefined, 'plain')
+    const next = composeInkSave({ existing: other, markdown: null, ink: page([B, O]), paperStyle: 'plain', known })
+    assert.deepEqual([inkOf(next.text), next.seen, next.theirs], [['b', 'o'], undefined, undefined])
+    assert.match(stripFamdPayload(next.text), /Neu/u)
+  })
+  await test('a conflict gives the version to keep apart; without a known version the save is as before', () => {
+    const odd = composeFamdCompanion(known, '# N\n', page([A, B, T], undefined, { sections: [{ id: 's', top: 0.5, bottom: 0.7 }] }), 'plain')
+    const next = composeInkSave({ existing: odd, markdown: null, ink: page([A, B, O]), paperStyle: 'plain', known })
+    assert.equal(next.theirs, odd)
+    assert.deepEqual(inkOf(next.text), ['a', 'b', 'o'])
+    assert.deepEqual(inkOf(composeInkSave({ existing: stored, markdown: null, ink: page([B]), paperStyle: 'plain' }).text), ['b'])
+    assert.deepEqual(inkOf(composeInkSave({ existing: '', markdown: '# Neu\n', ink: page([O]), paperStyle: 'plain', known: '' }).text), ['o'])
+  })
+  const folder = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ink-arrival-'))
+  const pool = require('../electron/famdOpenPool.cjs')
+  try {
+    await test('the famd worker puts a large drawing together the same way', async () => {
+      const file = path.join(folder, 'Gross.famd')
+      fs.writeFileSync(file, stored)
+      const next = await pool.composeInk(file, null, 'plain', 40 * 1024 * 1024, JSON.stringify(page([B, O])), known)
+      assert.deepEqual([inkOf(next.text), inkOf(next.seen)], [['b', 'o', 't'], ['b', 'o']])
+      assert.match(stripFamdPayload(next.text), /Vom Tablet/u)
+      assert.deepEqual(inkOf((await pool.composeInk(path.join(folder, 'Neu.famd'), '# Neu\n', 'plain', 40 * 1024 * 1024, JSON.stringify(page([O])), '')).text), ['o'])
+    })
+    await test('the worker refuses a text save on a version the window has not seen, at the first attempt as well', async () => {
+      const file = path.join(folder, 'Gross.famd')
+      const refused = await pool.composeFile(file, '# N\n', 'plain', 40 * 1024 * 1024, ['not this one']).then(() => 'written', (error) => String(error.message))
+      assert.match(refused, /NOTE_STALE/u)
+    })
+  } finally {
+    await pool.close()
+    fs.rmSync(folder, { recursive: true, force: true })
+  }
+
+  // ── 3 ──
+  await test('a board\'s version moves on with its saves; a rewrite with the same ink keeps it; an unknown name says so', () => {
+    const versions = createInkVersions({ maxCount: 2 })
+    const at = (mtimeMs) => ({ ino: 1, size: 5, mtimeMs })
+    const name = versions.add('/n.famd', at(1), 'eins')
+    assert.equal(versions.find('/n.famd', at(1)), name)
+    assert.equal(versions.get(name, '/other.famd'), undefined)
+    versions.sameInk('/n.famd', at(1), at(2))
+    assert.deepEqual(versions.get(name, '/n.famd'), { source: 'eins', identity: at(2) })
+    assert.equal(versions.saved(name, '/n.famd', at(3), 'zwei'), name)
+    assert.deepEqual(versions.get(name, '/n.famd'), { source: 'zwei', identity: at(3) })
+    assert.equal(versions.find('/n.famd', at(3)), null, 'a page loaded from the file is not the board\'s own one')
+    assert.deepEqual(versions.get('', '/n.famd'), { source: '', identity: null })
+    assert.equal(versions.saved(undefined, '/n.famd', at(4), 'x'), undefined)
+    versions.add('/x.famd', at(1), 'x')
+    versions.add('/y.famd', at(1), 'y')
+    assert.equal(versions.get(name, '/n.famd'), undefined, 'the oldest goes')
+    assert.equal(typeof versions.saved(name, '/n.famd', at(5), 'drei'), 'string')
+  })
+
+  // ── 4 ──
+  await test('a drive that reports another inode at every look: the save goes through while the bytes are the same', async () => {
+    const drive = { bytes: Buffer.from('gleich'), ino: 0, written: null, looks: 0 }
+    const stat = async (withBytes) => ({ ino: ++drive.ino, size: drive.bytes.length, mtimeMs: 7, ...(withBytes ? { bytes: Buffer.from(drive.bytes) } : {}) })
+    const save = (between = () => {}) => rewriteAsRead(stat, async (since, attempt) => {
+      drive.looks = attempt
+      await between(attempt)
+      if (!await unchangedFile(await stat(false), since, async () => drive.bytes)) throw staleNoteError('n.famd')
+      drive.written = attempt
+      return attempt
+    })
+    assert.equal(await save(), 2)
+    // Really replaced once, with a text of the same length: noticed, composed again.
+    drive.written = null
+    assert.equal(await save((attempt) => { if (attempt === 2) drive.bytes = Buffer.from('anders') }), 3)
+    // Replaced at every attempt: it ends, nothing is written.
+    drive.written = null
+    let turn = 0
+    await assert.rejects(save(() => { drive.bytes = Buffer.from(`neu${turn++ % 10}xx`) }), /NOTE_STALE/u)
+    assert.deepEqual([drive.written, drive.looks], [null, 5])
+    assert.equal(sameFileIdentity(null, null), false)
+    assert.equal(await unchangedFile(null, { ino: 1, size: 1, mtimeMs: 1, bytes: Buffer.from('x') }, async () => Buffer.from('x')), false, 'a file that is gone')
+  })
+}
+
+run().then(() => {
+  console.log(failed ? `ink arrival: ${failed} FAILED` : 'ink arrival ok')
+  if (failed) process.exitCode = 1
+}, (error) => { console.error(error); process.exitCode = 1 })

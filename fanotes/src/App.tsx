@@ -394,6 +394,8 @@ import {
 import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
+import { externalInkRetryDelay } from './lib/inkExternalReload'
+import { handOnSheet, watchSheetHands } from './lib/sheetHands'
 import { syncPrefixesFromSetting, toggleSyncPrefix, RECOGNITION_MODEL_SYNC_PATH } from './lib/sync/folderSync'
 import { parseRecognitionBundle, serializeRecognitionBundle, emptyRecognitionBundle } from './lib/sync/recognitionModelBundle'
 import { polishRecognizedText } from './lib/recognitionPolish'
@@ -1726,11 +1728,30 @@ export default function App({ startupBootstrap }: AppProps) {
   // captures lives in the render's context, and the stale contexts that memoized callbacks keep alive
   // would then hold every earlier session's whole drawing JSON (one copy per note open, for good).
   const noteDrawingKey = noteDrawingSession.key
-  /** The open board could not take a changed page in place: make it again from the page it was handed. */
+  const arrivedInkTurnRef = useRef(0)
+  const bringInkRef = useRef<(path: string, options?: { savedJson?: string; remake?: boolean }) => void>(() => undefined)
+  /** Side pages shown beside a PDF: that board is made from the file and the side pages, a page handed to it changes nothing. */
+  const pdfSideShownRef = useRef(false)
+  useEffect(() => watchSheetHands(), [])
+  /** Something on the board is not in the file yet, or is just being made. A board made again now would lose it. */
+  const boardInUse = useCallback(() => drawingDirtyRef.current || handOnSheet() || Boolean(drawingBoardRef.current?.inUse()), [])
+  /**
+   * The only way the board of the open note is made again for a page that changed. Nothing happens between the look at the
+   * board and the new one (`flushSync`), so no stroke can begin on a board that is about to go. In use: once it no longer is,
+   * from the file as it is then.
+   */
+  const remakeBoard = useCallback((path: string, document: Awaited<ReturnType<typeof readNoteInk>>, requestId: number) => {
+    if (drawingSessionRef.current.path === path && boardInUse()) {
+      bringInkRef.current(path, { remake: true })
+      return
+    }
+    arrivedInkTurnRef.current += 1
+    flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
+  }, [boardInUse])
+  /** The open board could not take a changed page in place: it is made again. */
   const reloadOpenBoardInk = useCallback(() => {
-    const shown = drawingSessionRef.current
-    if (!shown.document) return
-    setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(++drawingLoadRequestRef.current, shown.document)), path: shown.path })
+    const { path, document } = drawingSessionRef.current
+    if (path && document) bringInkRef.current(path, { remake: true })
   }, [])
   /**
    * The page another device (or another program) changed, for the note that is open: the same page with more strokes goes
@@ -1739,18 +1760,48 @@ export default function App({ startupBootstrap }: AppProps) {
    */
   const showArrivedInk = useCallback((path: string, document: Awaited<ReturnType<typeof readNoteInk>>, requestId: number) => {
     const shown = drawingSessionRef.current
-    const inPlace = Boolean(document && shown.path === path && shown.key > 0 && shown.document?.id === document.id)
+    const inPlace = Boolean(document && shown.path === path && shown.key > 0 && shown.document?.id === document.id && !pdfSideShownRef.current)
     const log = (window as unknown as { __inkExternalTrace?: unknown }).__inkExternalTrace // test-only
     if (Array.isArray(log)) log.push(inPlace ? 'arrived: the open board' : `arrived: a new board (${shown.path === path}, ${shown.key}, ${shown.document?.id}, ${document?.id})`)
     if (inPlace && document) {
+      arrivedInkTurnRef.current += 1
       const nextSession = { ...shown, document, path }
       drawingSessionRef.current = nextSession
       setExternalInkSeq((current) => current + 1)
       setDrawingSession(nextSession)
       return
     }
-    setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path })
-  }, [])
+    remakeBoard(path, document, requestId)
+  }, [remakeBoard])
+  /**
+   * Brings the page to the open board as soon as nobody is at work on it, from the file as it is then: what was drawn
+   * meanwhile is saved first, and that save has put both together. It waits as long as it takes; a save of the board takes its
+   * place (it finds the same strokes in the file and starts this again), and so does a newer page.
+   * `savedJson`: the board has to know its own save first. `remake`: it has already refused the page.
+   */
+  const bringInk = useCallback(async (path: string, { savedJson, remake = false }: { savedJson?: string; remake?: boolean } = {}) => {
+    const turn = ++arrivedInkTurnRef.current
+    const over = () => turn !== arrivedInkTurnRef.current || activePathRef.current !== path
+    let missing = false
+    for (let attempt = 0; ; attempt += 1) {
+      await new Promise((resolve) => { window.setTimeout(resolve, remake && !attempt ? 0 : externalInkRetryDelay(attempt)) })
+      if (over()) return
+      const shown = drawingSessionRef.current
+      if (boardInUse() || shown.path !== path || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
+      const requestId = ++drawingLoadRequestRef.current
+      const tab = tabsRef.current.find((candidate) => candidate.path === path)
+      const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '').catch(() => undefined)
+      if (over()) return
+      // The read takes time: a stroke can have begun since.
+      if (document === undefined || requestId !== drawingLoadRequestRef.current || boardInUse()) continue
+      // No ink any more: only when the file says so twice (it can just be being replaced).
+      if (!document && !missing) { missing = true; continue }
+      if (remake) remakeBoard(path, document, requestId)
+      else showArrivedInk(path, document, requestId)
+      return
+    }
+  }, [boardInUse, remakeBoard, showArrivedInk])
+  bringInkRef.current = (path, options) => { void bringInk(path, options) }
   // Test-only, like `__injectRemoteChange`: the page of the open note as the file has it now reaches the board at once,
   // as when a change is applied just as the pen touches down (the sync layer holds a change back while a stroke is drawn).
   useEffect(() => {
@@ -8226,6 +8277,8 @@ export default function App({ startupBootstrap }: AppProps) {
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
     const { inkSummary, ...drawing } = payload
+    // What an earlier save found in the file: this one finds it again, unless the board has it by now.
+    if (notePath === activePathRef.current) arrivedInkTurnRef.current += 1
     const asset = await window.fanotes.saveDrawing({
       ...drawing,
       noteRelativePath: notePath ?? undefined,
@@ -8262,6 +8315,7 @@ export default function App({ startupBootstrap }: AppProps) {
       imageRelativePath: asset.imageRelativePath,
       dataRelativePath: asset.dataRelativePath,
       drawingJson: payload.drawingJson,
+      ...(asset.inkVersion ? { inkVersion: asset.inkVersion } : {}),
     }
     const imagePath = activePath ? relativeVaultPath(activePath, asset.imageRelativePath) : asset.imageRelativePath
     const safeTitle = payload.title.replace(/[\[\]]/g, '') || 'Handschrift'
@@ -8283,6 +8337,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (activePathRef.current !== notePath) return result
     setDrawingSession((current) => current.path === notePath ? { ...current, document } : current)
+    // The file had strokes of another device, and has them beside ours now: the open board takes them in too.
+    if (asset.arrivedInk && notePath && notePath === activePathRef.current) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
     return result
   }, [activePath, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
   const saveDrawingAsset = useCallback((payload: DrawingSavePayload, notePathOverride?: string | null) => trackActivity('save', saveDrawingAssetUntracked(payload, notePathOverride)), [saveDrawingAssetUntracked])
@@ -8292,9 +8348,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const requestId = ++drawingLoadRequestRef.current
     void readNoteInk(path, latestNoteContent(path) ?? '').then((document) => {
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path) return
-      setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path })
+      remakeBoard(path, document, requestId)
     })
-  }, [latestNoteContent])
+  }, [latestNoteContent, remakeBoard])
   const pdfSide = usePdfSidePages({
     activePath,
     isPdfActive,
@@ -8306,6 +8362,7 @@ export default function App({ startupBootstrap }: AppProps) {
     saveDrawing: saveDrawingAsset,
     onError: (message) => toast(message, 'error'),
   })
+  pdfSideShownRef.current = pdfSide.shown
   const inkBoard = pdfSide.board ?? noteDrawingSession
   // Text boxes and note links of a typed note are laid out once its sheet has its handwriting page (a PDF
   // note's marks wait for its page boxes instead, see paperPagesSized).
@@ -9558,6 +9615,7 @@ export default function App({ startupBootstrap }: AppProps) {
         id: current?.id,
         title: current?.title || 'Handschrift',
         drawingJson,
+        inkBase: current ? current.inkVersion : '',
         noteRelativePath: path,
       })
       return true
@@ -10970,6 +11028,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         drawingId={inkBoard.document?.id}
                         initialDrawingJson={inkBoard.document?.drawingJson}
                         packedInk={inkBoard.document?.packedInk}
+                        inkVersion={pdfSide.board ? undefined : inkBoard.document ? inkBoard.document.inkVersion : null}
                         externalInkSeq={externalInkSeq}
                         onExternalInkRefused={reloadOpenBoardInk}
                         inkPending={!pdfSide.board && noteDrawingPending}
