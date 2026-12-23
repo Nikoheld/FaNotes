@@ -67,7 +67,9 @@ class ShareLimitsTest {
         for (status in listOf(400, 413)) {
             val sent = mutableListOf<String>()
             val refused = assertFailsWith<ShareException> { send(note(2501, 2), status, sent) }
-            assertEquals(listOf<Any>(SHARE_TOO_LARGE, true, 1), listOf(refused.message, refused.tooLarge, sent.size))
+            assertEquals(SHARE_TOO_LARGE, refused.message)
+            assertTrue(refused.tooLarge)
+            assertEquals(1, sent.size)
         }
         // A small note that is refused is not called too large.
         assertTrue(!assertFailsWith<ShareException> { send(note(1, 2), 400) }.tooLarge)
