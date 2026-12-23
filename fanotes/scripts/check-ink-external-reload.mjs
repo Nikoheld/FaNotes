@@ -155,5 +155,21 @@ assert.ok(!board.includes('frameTrustedRef') && !board.includes('scaleEpochRef')
   assert.ok(!arrivals.includes('drawingSessionFromLoad('), 'a page that arrives, or that the board refused, only makes the board again through remakeBoard')
   assert.ok(part('const bringInk = useCallback(', 'bringInkRef.current = ').match(/boardInUse\(\)/gu).length === 2, 'looked at before the file is read and after')
 }
+// A page of this app that comes back rounded, measured differently, or from before the sheet grew: nothing of it is new.
+{
+  const { strokesNotOnBoard } = await server.ssrLoadModule('/src/lib/inkExternalReload.ts')
+  const box = (w, h) => ({ w, h, ox: 0, oy: 0 })
+  const moved = (list, x, y) => list.map((item) => ({ ...item, points: item.points.map((point) => ({ ...point, x: Math.round(point.x * x * 65535) / 65535, y: Math.round(point.y * y * 65535) / 65535 })) }))
+  const own = Array.from({ length: 20_000 }, (_, index) => ({ points: Array.from({ length: 12 }, (_point, k) => ({ x: 0.05 + (index % 60) * 0.015 + k * 0.001, y: 0.002 + Math.floor(index / 60) * 0.0029 + (k % 4) * 0.0004 })) }))
+  const other = { points: own[0].points.map((point) => ({ ...point, x: point.x + 0.004 })) }
+  const before = Date.now()
+  assert.equal(strokesNotOnBoard(moved(own, 1, 1), box(900, 12730), own, box(900, 12730)).length, 0, 'rounded by the file')
+  assert.equal(strokesNotOnBoard(own, box(900, 12730), moved(own, 1, 12730 / 13000), box(900, 13000)).length, 0, 'from before the sheet grew')
+  assert.equal(strokesNotOnBoard(own, box(900, 12730), own, box(1154, 16323)).length, 0, 'the same page measured differently')
+  assert.deepEqual(strokesNotOnBoard([...own.slice(0, 5), other], box(900, 12730), own, box(900, 12730)), [other], 'a new stroke 3.6 px beside another one is new')
+  const [tall, taller] = [box(1154, 145_200), box(1154, 145_900)]
+  assert.equal(strokesNotOnBoard(moved(own, 1, 1), tall, own.map((item) => ({ points: item.points.map((point) => ({ x: point.x, y: point.y * tall.h / taller.h })) })), taller).length, 0, 'one step of the file is 2.2 px on a very tall page')
+  assert.ok(Date.now() - before < 8000, `took ${Date.now() - before} ms`)
+}
 await server.close()
 console.log('ink external reload: ok')

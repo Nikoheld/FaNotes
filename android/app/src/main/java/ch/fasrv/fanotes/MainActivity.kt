@@ -190,6 +190,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : WatchedActivity() {
     private val model: FaNotesViewModel by viewModels()
+
+    /** Closes the panel over the page; false when none is open. */
+    internal var closePagePanel: () -> Boolean = { false }
+
+    /** Escape that nothing on the screen took: while only the pen is in use, no field has the keys. */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
+        (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers() && closePagePanel()) || super.onKeyDown(keyCode, event)
+
     private val openTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@registerForActivityResult
         // A provider that offers no persistable grant throws; the folder still works until the app restarts.
@@ -694,6 +702,7 @@ fun FaNotesScreen(
     val pinned by model.pinnedTabs.collectAsStateWithLifecycle()
     val trail by model.noteTrail.collectAsStateWithLifecycle()
     val editorMenuId by model.editorMenu.collectAsStateWithLifecycle()
+    val penCardOpen by model.penCardOpen.collectAsStateWithLifecycle()
     val rawDesk by model.deskSettings.collectAsStateWithLifecycle()
     val spellingLanguage by model.spellingLanguage.collectAsStateWithLifecycle()
     val css by model.customCss.collectAsStateWithLifecycle()
@@ -922,6 +931,8 @@ fun FaNotesScreen(
             ai = aiOpen,
             settings = settingsOpen,
             destination = destination,
+            editorMenu = editorMenuId != null && open?.path != null,
+            penCard = penCardOpen && open?.path != null,
             selection = model.session.selection.isNotEmpty(),
             sheet = model.sheetAdjusted.value && !showText,
             pen = !showText,
@@ -983,7 +994,25 @@ fun FaNotesScreen(
             "destination" -> model.showDestination("notes")
             "tabs" -> tabsOpen = false
             "editor-menu" -> model.openEditorMenu(null)
+            "pen-card" -> model.closePenCard?.invoke()
             "history-back" -> model.navigateHistory(-1)
+        }
+    }
+    // Escape empties a find field first, as on the desktop, and closes the bar the next time.
+    val dismissByEscape: (String) -> Unit = { target ->
+        when {
+            target != "editor-menu" -> dismissLayer(target)
+            editorMenuId == "search" && model.noteSearchQuery.value.isNotEmpty() -> model.updateNoteSearch("")
+            (editorMenuId == "search" || editorMenuId == "pdf-search") && model.pdfSearchQuery.value.isNotEmpty() -> model.updatePdfSearch("")
+            else -> dismissLayer(target)
+        }
+    }
+    val activity = LocalContext.current.findActivity() as? MainActivity
+    androidx.compose.runtime.SideEffect {
+        activity?.closePagePanel = {
+            val target = ch.fasrv.fanotes.desk.escapeDismisses(currentEscapeLayer())?.takeIf { it == "editor-menu" || it == "pen-card" }
+            target?.let(dismissByEscape)
+            target != null
         }
     }
     val chromeBackground = ch.fasrv.fanotes.desk.workspaceBackground(desk["background"])
@@ -1001,7 +1030,7 @@ fun FaNotesScreen(
                         return@onPreviewKeyEvent true
                     }
                     val target = ch.fasrv.fanotes.desk.escapeDismisses(currentEscapeLayer()) ?: return@onPreviewKeyEvent false
-                    dismissLayer(target)
+                    dismissByEscape(target)
                     return@onPreviewKeyEvent true
                 }
                 val name = when (event.key) {
@@ -1170,11 +1199,12 @@ fun FaNotesScreen(
         // destinations, the tab strip, the More panel and focus mode, and walks the note history. Only when nothing
         // is left does the system leave the app. Registered before the drawer handler, which therefore wins.
         val backTarget = ch.fasrv.fanotes.desk.backDismisses(
-            ch.fasrv.fanotes.desk.BackLayer(currentEscapeLayer(), tabsOpen, editorMenuId != null && open?.path != null, canGoBack(trail)),
+            ch.fasrv.fanotes.desk.BackLayer(currentEscapeLayer(), tabsOpen, canGoBack(trail)),
         )
         androidx.activity.compose.BackHandler(enabled = backTarget != null) { backTarget?.let(dismissLayer) }
         androidx.activity.compose.BackHandler(enabled = drawerShown || panels.inspectorOverlay) {
-            if (drawerShown) model.setDrawerOpen(false) else model.toggleInspector()
+            // Back ends a renaming without saving it; the list stays open.
+            if (renaming != null) renaming = null else if (drawerShown) model.setDrawerOpen(false) else model.toggleInspector()
         }
         androidx.activity.compose.BackHandler(enabled = model.aiAreaSelecting.collectAsStateWithLifecycle().value) { model.cancelAiArea() }
         val treeSortMode = ch.fasrv.fanotes.vault.treeSortMode(desk["tree-sort"])
@@ -2637,23 +2667,31 @@ private fun NoteRow(
             else -> MaterialTheme.colorScheme.onSurface
         }
         if (renamingPath == node.path) {
-            var draft by remember(node.path, node.name) { mutableStateOf(node.name) }
+            // The whole name is selected (it is shown without its extension), so typing replaces it.
+            var draft by remember(node.path, node.name) {
+                mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(node.name, androidx.compose.ui.text.TextRange(0, node.name.length)))
+            }
             // Set once the field is done (saved or cancelled), so the focus it then loses does not save again.
             val closed = remember(node.path) { booleanArrayOf(false) }
             // A new field reports "not focused" before it gets the focus: only losing a focus it had ends the renaming.
             val focused = remember(node.path) { booleanArrayOf(false) }
             val renameFocus = remember(node.path) { FocusRequester() }
             val window = androidx.compose.ui.platform.LocalWindowInfo.current
+            val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
             fun finish() {
                 if (closed[0]) return
                 closed[0] = true
-                val next = ch.fasrv.fanotes.desk.treeRenameCommit(node.name, draft)
+                val next = ch.fasrv.fanotes.desk.treeRenameCommit(node.name, draft.text)
                 if (next == null) onCancelRename() else onCommitRename(node.path, next)
             }
             LaunchedEffect(node.path) {
-                // The row's menu is a window of its own; the keyboard only comes once it has closed.
-                withTimeoutOrNull(500) { androidx.compose.runtime.snapshotFlow { window.isWindowFocused }.first { it } }
+                // The field takes the keys at once, or the first letters typed would be lost. The row's menu is a window of
+                // its own: the on-screen keyboard only comes once this window has the focus back.
                 runCatching { renameFocus.requestFocus() }
+                if (window.isWindowFocused) return@LaunchedEffect
+                withTimeoutOrNull(2_000) { androidx.compose.runtime.snapshotFlow { window.isWindowFocused }.first { it } }
+                if (!focused[0]) runCatching { renameFocus.requestFocus() }
+                keyboard?.show()
             }
             BasicTextField(
                 value = draft,
@@ -2672,7 +2710,8 @@ private fun NoteRow(
                         if (it.isFocused) focused[0] = true else if (focused[0]) finish()
                     }
                     .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                        // Back as a key would first take the focus away, and that saves.
+                        if (event.type == KeyEventType.KeyDown && (event.key == Key.Escape || event.key == Key.Back)) {
                             closed[0] = true
                             onCancelRename()
                             true
@@ -2797,6 +2836,8 @@ private fun NoteRow(
                 DropdownMenu(
                     expanded = menu,
                     onDismissRequest = { menu = false },
+                    // A closing menu gives the keys back at once: what is typed while it fades belongs to the name field.
+                    properties = androidx.compose.ui.window.PopupProperties(focusable = menu),
                     modifier = Modifier.width(ch.fasrv.fanotes.desk.TREE_MENU_WIDTH_DP.dp),
                     shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.TREE_MENU_RADIUS_DP).dp),
                     containerColor = LocalStatusInk.current.panelStrong,
@@ -3465,6 +3506,7 @@ private fun NotePage(
     val noteKind = model.open.collectAsStateWithLifecycle().value?.kind
     val showGoto by model.showGotoLine.collectAsStateWithLifecycle()
     val editorMenu by model.editorMenu.collectAsStateWithLifecycle()
+    val focus = model.deskSettings.collectAsStateWithLifecycle().value["focus"] == "on"
     Box(modifier) {
         if (path == null) {
             EmptyEditor(
@@ -3510,6 +3552,8 @@ private fun NotePage(
                 Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    // The title and status pills (in focus mode the button that ends it) float over the top of the page.
+                    .padding(top = ch.fasrv.fanotes.desk.pagePanelTopDp(focus).dp)
                     .background(MaterialTheme.colorScheme.surface)
                     .keepsTouches()
                     .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -3827,6 +3871,8 @@ private fun PageSurface(
             page.onAiSelection = { whole, from, to -> model.aiActions.open(whole, from, to) }
             model.aiEditor = AiEditorBridge(page::editorState, page::applyAiText, page::undoEditor)
             model.attachedPage = page
+            model.closePenCard = page::closePenCard
+            page.onPenCard = { model.penCardOpen.value = it }
             page.readInk = model.recognition::readArea
             page.onAreaPicture = { if (it != null) model.aiActions.openArea(it) else model.aiActions.openAreaError() }
             model.selectAiArea = { page.selectArea { model.aiAreaSelecting.value = it } }

@@ -78,7 +78,12 @@ internal interface PenCardHost {
  */
 internal class PenCardFrame(context: Context, private val kit: PenToolbarKit) : FrameLayout(context) {
     var cardId: String? = null
-        private set
+        private set(value) {
+            field = value
+            onOpen(value != null)
+        }
+    /** Told whether a card is open, so Back and Escape can close it first. */
+    var onOpen: (Boolean) -> Unit = {}
     private val scroll = object : ScrollView(context) {
         var maxHeight = Int.MAX_VALUE
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

@@ -501,7 +501,7 @@ import {
 } from '../lib/paperGrow'
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import { carriedInkOf, withCarriedInk, type CarriedInk, type InkFrame } from '../lib/carriedInk'
-import { arrivedStrokeScale, boardEditedSince, externalInkRetryDelay, planExternalInk, type ModelMap } from '../lib/inkExternalReload'
+import { arrivedStrokeScale, boardEditedSince, externalInkRetryDelay, planExternalInk, strokesNotOnBoard, type ModelMap } from '../lib/inkExternalReload'
 import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
 import { hasSameCircle } from '../lib/compassCircle'
@@ -1118,6 +1118,8 @@ export type DrawingSavePayload = {
   inkBase?: string
   /** What the saved layer contains, for the note's statistics. */
   inkSummary?: InkSummary
+  /** The board that saves (`boardKey`), for a host that can have made another one for the same note since. */
+  boardKey?: number
 }
 
 export type InkActivity =
@@ -1220,6 +1222,8 @@ export type DrawingBoardProps = {
   inkVersion?: string | null
   /** Counts the pages that came from a change of the file under the open note (the sync, another program). */
   externalInkSeq?: number
+  /** Goes with every save of this board. */
+  boardKey?: number
   /** The new page cannot be taken into the open board (a stroke was removed or moved, the page changed): load it again. */
   onExternalInkRefused?: () => void
   /** Hands out, once, what was drawn on the board before this one after the page was written (`DrawingBoardHandle.handOver`). */
@@ -1859,6 +1863,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   packedInk = null,
   inkVersion,
   externalInkSeq = 0,
+  boardKey,
   onExternalInkRefused,
   takeCarriedInk,
   className = '',
@@ -2309,6 +2314,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   useEffect(() => () => window.clearTimeout(externalInkTimerRef.current), [])
   /** The last snapshot this board wrote; the session echoes it back after the save. */
   const authoredSaveRef = useRef<AuthoredInkSave | null>(null)
+  /** The last pages this board saved, oldest first, until the app hands them back: the next save can be on its way by then. */
+  const pagesSavedRef = useRef<Array<{ drawingJson: string; scale: ModelMap }>>([])
   const mathSolverHistoryRef = useRef<MathSolverHistoryEntry[]>([])
 
   const [initialArtPreferences] = useState(loadArtPreferences)
@@ -4218,12 +4225,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // packed restore (inkHydratingRef), or fails it (inkLoadFailedRef).
     inkLoadPendingRef.current = false
     const openId = drawingId ?? null
+    // The page of an earlier save of this board, handed back when the next save had begun: still its own. Taken for another
+    // device's page, every stroke that has moved since (the sheet grew) came a second time, and an erased one came back.
+    const savedAt = pagesSavedRef.current.findIndex((page) => page.drawingJson === initialDrawingJson)
+    const echo = savedAt < 0 ? null : pagesSavedRef.current[savedAt]
+    if (echo) pagesSavedRef.current = pagesSavedRef.current.slice(savedAt + 1)
+    const authored = echo ? { id: openId, drawingJson: initialDrawingJson } : authoredSaveRef.current
     const step = drawingLoadStep({
       loadedId: loadedDrawingIdRef.current,
       loadedJson: loadedDrawingJsonRef.current,
       sourceId: openId,
       nextJson: initialDrawingJson,
-      authored: authoredSaveRef.current,
+      authored,
     })
     if (externalInkSeqRef.current !== handledExternalSeqRef.current && step !== 'mergeRemote') {
       // Not a merge (the page is loaded below, or it is the echo of a save): the count is taken, or a later merge would be met as this one.
@@ -4342,7 +4355,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     function mergeRemoteDocument(initialDrawingJson: string, openId: string | null) {
       const merged = strokesAfterRemoteJson(strokesRef.current, loadedDrawingJsonRef.current, initialDrawingJson)
-      const added = merged.slice(strokesRef.current.length)
+      let added = merged.slice(strokesRef.current.length)
+      if (added.length) {
+        const page = JSON.parse(initialDrawingJson) as Partial<DrawingDocument>
+        const here = { w: sourceWidthRef.current, h: sourceHeightRef.current, ox: sourceOriginXRef.current, oy: sourceOriginYRef.current }
+        const from = { w: page.sourceWidth ?? here.w, h: page.sourceHeight ?? here.h, ox: page.sourceOriginX ?? here.ox, oy: page.sourceOriginY ?? here.oy }
+        added = strokesNotOnBoard(added, from, strokesRef.current, here)
+      }
       const normalized = safeInkStrokes(added.map((stroke) => {
         const raw = stroke as { baseWidth?: number; width?: number }
         return { ...stroke, baseWidth: raw.baseWidth ?? raw.width }
@@ -4367,12 +4386,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       loadedDrawingJsonRef.current = initialDrawingJson
       loadedPackedRef.current = packedInk ?? null
       // The page just saved is the model as it was when the save was handed over: later scaling counts from there.
-      baseScaleRef.current = { ...authoredScaleRef.current }
+      baseScaleRef.current = { ...(echo?.scale ?? authoredScaleRef.current) }
       baseIsOwnSaveRef.current = true
     }
     const sourceId = drawingId ?? null
     if (loadedDrawingIdRef.current === sourceId) return
-    if (inkDocumentIsOwnSave(authoredSaveRef.current, sourceId, initialDrawingJson)) {
+    if (inkDocumentIsOwnSave(authored, sourceId, initialDrawingJson)) {
       // The first save gives a new page its id; the session then hands that
       // snapshot back. The live strokes are already ahead of it (an erase
       // during the save must not be undone by it), so it is only acknowledged.
@@ -9719,8 +9738,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       drawingJson: drawingDocumentJson(drawing),
       ...(inkVersionRef.current === undefined ? {} : { inkBase: inkVersionRef.current }),
       inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
+      ...(boardKey === undefined ? {} : { boardKey }),
     }
-  }, [activeMode, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
+  }, [activeMode, boardKey, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
 
   /** A record exists once the page was loaded from the note or written by this board. */
   const inkRecordExists = useCallback(() => (
@@ -9735,6 +9755,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const writeInkPage = useCallback(async (payload: DrawingSavePayload) => {
     authoredSaveRef.current = { id: payload.id || null, drawingJson: payload.drawingJson }
     authoredScaleRef.current = { ...frameScaleRef.current }
+    pagesSavedRef.current = [...pagesSavedRef.current.slice(-3), { drawingJson: payload.drawingJson, scale: authoredScaleRef.current }]
     const writing = onSaveDrawing(payload)
     inkWriteRef.current = writing.catch(() => undefined)
     const result = await writing

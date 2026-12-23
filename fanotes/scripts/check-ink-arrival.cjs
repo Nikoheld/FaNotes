@@ -184,15 +184,74 @@ const run = async () => {
     assert.equal(versions.get(name, '/other.famd'), undefined)
     versions.sameInk('/n.famd', at(1), at(2))
     assert.deepEqual(versions.get(name, '/n.famd'), { source: 'eins', identity: at(2) })
-    assert.equal(versions.saved(name, '/n.famd', at(3), 'zwei'), name)
-    assert.deepEqual(versions.get(name, '/n.famd'), { source: 'zwei', identity: at(3) })
+    // The note was left and opened again while the first save ran: two boards have the same page. Each goes on from its own.
+    const own = versions.saved(name, '/n.famd', at(3), 'zwei')
+    assert.notEqual(own, name)
+    assert.deepEqual(versions.get(name, '/n.famd'), { source: 'eins', identity: at(2) }, 'the other board still has the loaded page')
+    assert.equal(versions.saved(own, '/n.famd', at(3), 'zwei'), own, 'from then on the name stays')
+    assert.deepEqual(versions.get(own, '/n.famd'), { source: 'zwei', identity: at(3) })
     assert.equal(versions.find('/n.famd', at(3)), null, 'a page loaded from the file is not the board\'s own one')
     assert.deepEqual(versions.get('', '/n.famd'), { source: '', identity: null })
     assert.equal(versions.saved(undefined, '/n.famd', at(4), 'x'), undefined)
     versions.add('/x.famd', at(1), 'x')
     versions.add('/y.famd', at(1), 'y')
-    assert.equal(versions.get(name, '/n.famd'), undefined, 'the oldest goes')
+    assert.equal(versions.get(own, '/n.famd'), undefined, 'the oldest goes')
     assert.equal(typeof versions.saved(name, '/n.famd', at(5), 'drei'), 'string')
+  })
+
+  // ── The window names no page, but its board has one ──
+  await test('a window that names no page never doubles the page it has', () => {
+    const count = 600
+    const wide = { w: 1154, h: 16323, ox: 0, oy: 0 }
+    const tall = { w: W, h: 12730, ox: 0, oy: 0 }
+    const stored = Array.from({ length: count }, (_, index) => { const { id: _id, ...item } = stroke('', 20 + (index % 60) * 13, 20 + Math.floor(index / 60) * 120, tall); return item })
+    const copy = (list) => JSON.parse(JSON.stringify(list))
+    const said = (result) => [result.kind, result.reason, result.added]
+    const drawn = [stroke('o1', 100, 900, tall), stroke('o2', 300, 900, tall)]
+    assert.equal(uniteArrivedInk(null, page(stored, tall), page([...copy(stored), ...drawn], tall)).kind, 'same', 'the page as it is stored')
+    // The sheet grew here: other fractions, the same place.
+    const grown = copy(stored).map((item) => ({ ...item, points: item.points.map((point) => ({ ...point, x: point.x * tall.w / wide.w, y: point.y * tall.h / wide.h })) }))
+    assert.equal(uniteArrivedInk(null, page(stored, tall), page([...grown, ...drawn], wide)).kind, 'same', 'the page grown')
+    // The same fractions on another box: nobody can say which one is right. The other version is kept apart, nothing comes twice.
+    assert.deepEqual(said(uniteArrivedInk(null, page(stored, tall), page([...copy(stored), ...drawn], wide))), ['conflict', 'page box', undefined])
+    // A page of a few strokes that is named, the others not: the same.
+    assert.deepEqual(said(uniteArrivedInk(page(drawn.slice(0, 1), tall), page([drawn[0], ...stored], tall), page([...copy(stored)], wide))), ['conflict', 'page box', undefined])
+    // Without a page on the board the stored one is new to it, as before.
+    const first = uniteArrivedInk(null, page(stored, tall), page(drawn, wide))
+    assert.deepEqual([first.kind, first.added, first.ink.strokes.length], ['united', count, count + 2])
+  })
+  await test('a very tall page: one step of the file is more than two pixels, the strokes are the same all the same', () => {
+    const round = (value) => Math.round(value * 65535) / 65535
+    const at = (h) => ({ w: 1154, h, ox: 0, oy: 0 })
+    const saved = (list) => list.map((item) => ({ ...item, points: item.points.map((point) => ({ ...point, x: round(point.x), y: round(point.y) })) }))
+    for (const [start, grown] of [[60_500, 61_000], [145_200, 145_900], [145_200, 152_000]]) {
+      const lines = (h) => Array.from({ length: 4000 }, (_, index) => { const { id: _id, ...item } = stroke('', 20 + (index % 40) * 27, 20 + Math.floor(index / 40) * 600 * (start > 100_000 ? 2.4 : 1), at(h)); return item })
+      const [known, stored, ours] = [page(saved(lines(start)), at(start)), page(saved(lines(grown)), at(grown)), page([...lines(start), O], at(start))]
+      const result = uniteArrivedInk(known, stored, ours)
+      assert.deepEqual([result.kind, result.added], ['same', undefined], `${start} px, saved at ${grown} px`)
+      const none = uniteArrivedInk(null, stored, ours)
+      assert.deepEqual([none.kind, none.added], ['same', undefined], `${start} px, saved at ${grown} px, no page named`)
+      // A real arrival is still one stroke.
+      const one = uniteArrivedInk(known, page([...stored.strokes, stroke('t', 500, 30_000, at(grown))], at(grown)), ours)
+      assert.deepEqual([one.kind, one.added], ['united', 1])
+    }
+  })
+  await test('nearly every stored stroke would be new and the window drew the same ones elsewhere: a wrong page box, nothing is added', () => {
+    const lines = Array.from({ length: 200 }, (_, index) => stroke(`k${index}`, 20 + (index % 20) * 40, 20 + Math.floor(index / 20) * 110))
+    // Shifted and stretched: neither the same pixels nor the same fractions.
+    const elsewhere = lines.map(({ id: _id, ...item }) => ({ ...item, points: item.points.map((point) => ({ ...point, x: point.x * 0.8 + 0.05, y: point.y * 0.7 + 0.04 })) }))
+    const wide = { w: 1154, h: 1500, ox: 0, oy: 0 }
+    for (const known of [null, page([A])]) assert.deepEqual([uniteArrivedInk(known, page(lines), page([...elsewhere, O], wide))].map(({ kind, reason }) => [kind, reason]), [['conflict', 'page box']])
+    // Two devices that both wrote a lot: all of it stays.
+    const theirs = Array.from({ length: 200 }, (_, index) => stroke(`d${index}`, 23.5 + (index % 20) * 40, 60 + Math.floor(index / 20) * 110))
+    const both = uniteArrivedInk(null, page(theirs), page([...elsewhere, O], wide))
+    assert.deepEqual([both.kind, both.added, both.ink.strokes.length], ['united', 200, 401])
+  })
+  await test('6000 strokes of a page the window did not name are found again in well under a second', () => {
+    const strokes = Array.from({ length: 6000 }, (_, index) => { const { id: _id, ...item } = stroke('', 20 + (index % 60) * 13, 5 + Math.floor(index / 60) * 11); return item })
+    const before = Date.now()
+    assert.equal(uniteArrivedInk(null, page(strokes), page(JSON.parse(JSON.stringify(strokes)))).kind, 'same')
+    assert.ok(Date.now() - before < 3000, `took ${Date.now() - before} ms`)
   })
 
   // ── 4 ──

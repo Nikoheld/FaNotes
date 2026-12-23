@@ -13,6 +13,7 @@
 // `.hold-compose` (any text) and `.held-compose` do the same for the next rewrite of a big .famd: read and composed, not written.
 // `.hold-known` (a folder) and `.held-known` do it for a save that is through, or found nothing to write: the app has not yet
 // noted which file it knows.
+// `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -176,7 +177,16 @@ if (process.env.FANOTES_TEST_DIALOGS) {
   let inkReader = ''
   // Every call and answer is noted in `<FANOTES_TEST_DIALOGS>.ink-reader`.
   const note = (what) => fs.appendFileSync(`${process.env.FANOTES_TEST_DIALOGS}.ink-reader`, `${Date.now()} ${what}\n`)
-  ipcMain.handle = (channel, listener) => register(channel, channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {
+  const heldInkSave = (listener) => async (...args) => {
+    const result = await listener(...args)
+    const [saveWish, saveHeld] = ['hold', 'held'].map((word) => `${process.env.FANOTES_TEST_DIALOGS}.${word}-ink-save`)
+    if (fs.existsSync(saveWish)) {
+      fs.renameSync(saveWish, saveHeld)
+      while (fs.existsSync(saveHeld)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+    }
+    return result
+  }
+  ipcMain.handle = (channel, listener) => register(channel, channel === 'fanotes:save-drawing' ? heldInkSave(listener) : channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {
     note('called')
     if (inkReader === 'hang') return new Promise(() => {})
     if (inkReader === 'fail') throw new Error('test: the reader failed')

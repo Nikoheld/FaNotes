@@ -32,6 +32,7 @@ on:
       - 'fanotes/src/lib/packedInk.ts'
       - 'fanotes/src/lib/sheetHands.ts'
       - 'fanotes/scripts/check-ink-pen-down-electron.mjs'
+      - 'fanotes/scripts/check-ink-save-echo-electron.mjs'
       - 'fanotes/src/lib/inkBitmapCache.ts'
       - 'fanotes/src/lib/inkWindowPlan.ts'
       - 'fanotes/src/lib/inkRepaintJob.ts'
@@ -126,6 +127,9 @@ jobs:
       - name: A section resize or layer change still undoes after strokes arrive
         if: matrix.part == 'open'
         run: npm run check:ink-arrival-steps
+      - name: A slow save of a big page never doubles its strokes
+        if: matrix.part == 'open'
+        run: npm run check:ink-save-echo
       - name: No board is made again under the pen (handwritten and PDF note)
         if: matrix.part == 'open'
         run: npm run check:ink-pen-down

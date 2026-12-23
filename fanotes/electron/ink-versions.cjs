@@ -39,7 +39,10 @@ function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) 
     saved(name, target, identity, source) {
       // A board that did not say where its page comes from gets no name either: nobody would give it back.
       if (typeof name !== 'string') return undefined
-      return keep(versions.get(name)?.target === target ? name : randomUUID(), { target, identity, source, loaded: false })
+      // A page that was loaded can be the start of two boards (the note left and opened again while a save was on its way): the name
+      // stays with that page, or the other board would seem to have what this one drew and write it away.
+      const version = versions.get(name)
+      return keep(version?.target === target && !version.loaded ? name : randomUUID(), { target, identity, source, loaded: false })
     },
     /** The app wrote the file anew and kept its ink (text, statistics): whoever knew the old one knows the new one. */
     sameInk(target, before, after) {

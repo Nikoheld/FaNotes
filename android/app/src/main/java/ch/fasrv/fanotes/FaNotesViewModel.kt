@@ -346,6 +346,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private val addonImportRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val addonImports = addonImportRequests.asSharedFlow()
     private var saveJob: Job? = null
+    private val autosaveLimit = AutosaveLimit()
+    private val splitAutosaveLimit = AutosaveLimit()
     /** The save-failure toast currently owed to the user; cleared when a retry writes the note. */
     private var saveErrorNotice: String? = null
     /** The start (tree, restored note, tag index, sync engine) has run through; tests wait for it. */
@@ -860,6 +862,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun noteChanged(refreshCanvas: Boolean = true) {
+        // Whatever waited before was saved or dropped.
+        if (!dirty) autosaveLimit.taken()
+        val waitMs = autosaveLimit.changed(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
         dirty = true
         unsaved.value = true
         editRevision += 1
@@ -870,14 +875,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         publishBusy()
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
-            if (!inBackground) kotlinx.coroutines.delay(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
+            if (!inBackground) kotlinx.coroutines.delay(waitMs)
             var attempt = 0
             while (true) {
                 try {
                     // A newer edit cancels only the wait. A save that has started finishes, bookkeeping included: a
                     // cancelled write would keep running on IO next to the next one, and the editor would not learn
                     // what it left on disk (A-11).
-                    withContext(kotlinx.coroutines.NonCancellable) { saveNow() }
+                    withContext(kotlinx.coroutines.NonCancellable) { save(untilUnchanged = false) }
                     saveErrorNotice?.let { if (message.value == it) message.value = null }
                     saveErrorNotice = null
                     return@launch
@@ -1920,7 +1925,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * written is saved again before this returns, so an older snapshot cannot
      * replace a newer one.
      */
-    suspend fun saveNow() {
+    suspend fun saveNow() = save(untilUnchanged = true)
+
+    /**
+     * With [untilUnchanged] false (the autosave) one snapshot is written: an edit made meanwhile has its own autosave
+     * waiting, and nonstop writing would otherwise write the note over and over without a break.
+     */
+    private suspend fun save(untilUnchanged: Boolean) {
         saveMutex.withLock {
             if (!dirty) return
             flushPendingKeystrokes()
@@ -1932,6 +1943,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val text = markdown.value
                 val boxes = if (boxesNeedSave) worksheetBoxes.value else emptyList()
                 boxesNeedSave = false
+                autosaveLimit.taken()
                 try {
                     val ticket = diskWrites.begin()
                     val saveBegan = android.os.SystemClock.elapsedRealtime()
@@ -1950,7 +1962,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         val written = graph.store.save(note, document, text, textFieldBase = base, guardDisk = true)
                         written to listNoteHistory(graph.vault, historyPathFor(written))
                     } finally { ticket.end() } } } finally { ticket.end() }
-                    graph.deviceJournal.saved(note.path, android.os.SystemClock.elapsedRealtime() - saveBegan)
+                    val saveMs = android.os.SystemClock.elapsedRealtime() - saveBegan
+                    autosaveLimit.wrote(saveMs)
+                    graph.deviceJournal.saved(note.path, saveMs)
                     // A forced open may have replaced the note while this one was written: the file is saved, but the
                     // editor now shows another note and must keep its own state. This check comes before the revision
                     // check, otherwise the loop would continue with the other note's editor state.
@@ -1962,7 +1976,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         // The next round writes the newer edit over this save: it must know what this save left on disk.
                         open.value = open.value?.copy(diskStamp = saved.first.diskStamp)
                         keepNewerTextFields(note, saved.first)
-                        continue
+                        if (untilUnchanged) continue
+                        return
                     }
                     open.value = saved.first
                     val wordsAdded = ch.fasrv.fanotes.desk.parsePageStats(saved.first.payload.obj("pageStats"), 0L).document.wordsAdded -
@@ -2450,15 +2465,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * shows the note as it is on disk again. Throws when nothing could be written.
      */
     private suspend fun writeSplit(note: OpenNote, text: String, document: ch.fasrv.fanotes.ink.InkDocument, reloadOnConflict: Boolean = true) {
+        splitAutosaveLimit.taken()
         withContext(kotlinx.coroutines.NonCancellable) {
             splitSaveMutex.withLock {
                 val current = splitNote?.takeIf { it.path == note.path } ?: note
                 // The boxes as last read or saved: a fold moved some in the payload, and the disk may hold newer typing.
                 val base = splitTextFieldBase?.takeIf { it.first == current.path }?.second
                 try {
+                    val saveBegan = android.os.SystemClock.elapsedRealtime()
                     val saved = withContext(Dispatchers.IO) {
                         graph.store.save(current.copy(markdown = text), document, text, textFieldBase = base, guardDisk = true)
                     }
+                    splitAutosaveLimit.wrote(android.os.SystemClock.elapsedRealtime() - saveBegan)
                     // The split may have been closed or switched to another note while the file was written.
                     val live = splitNote
                     if (live?.path == note.path) {
@@ -4754,10 +4772,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** The page view that set [aiEditor] and [pageToolAction]; cleared when that page leaves the screen. */
     var attachedPage: Any? = null
 
+    /** A panel of the pen tools lies over the page; [closePenCard] closes it. */
+    val penCardOpen = MutableStateFlow(false)
+    var closePenCard: (() -> Unit)? = null
+
     /** Drops the references to [page] (its Activity context with them) unless a newer page already replaced it. */
     fun detachPage(page: Any) {
         if (attachedPage !== page) return
         attachedPage = null
+        penCardOpen.value = false
+        closePenCard = null
         aiEditor = null
         selectAiArea = null
         aiAreaSelecting.value = false
@@ -6593,6 +6617,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun scheduleSplitSave() {
         graph.quiet.touched()
+        if (!splitUnsaved.value) splitAutosaveLimit.taken()
+        val waitMs = splitAutosaveLimit.changed(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
         splitUnsaved.value = true
         splitNote?.let { note ->
             // Sync leaves the split note alone while it holds an unsaved edit (A-12).
@@ -6602,7 +6628,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val generation = ++splitSaveGeneration
         splitSaveJob?.cancel()
         splitSaveJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
+            // A newer edit cancels only this wait: writeSplit runs to its end.
+            kotlinx.coroutines.delay(waitMs)
             var attempt = 0
             var noticed = false
             while (true) {

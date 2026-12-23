@@ -565,6 +565,7 @@
     "check:open-ink-reload": "node scripts/check-open-ink-reload.mjs",
     "check:ink-history-external": "node scripts/check-ink-history-external.mjs",
     "check:ink-arrival-steps": "node scripts/check-ink-arrival-steps-electron.mjs",
+    "check:ink-save-echo": "node scripts/check-ink-save-echo-electron.mjs",
     "check:ink-pen-down": "node scripts/check-ink-pen-down-electron.mjs",
     "check:ink-undo-cap": "node scripts/check-ink-undo-cap.mjs",
     "check:ink-board-math": "node scripts/check-ink-board-math.mjs",
