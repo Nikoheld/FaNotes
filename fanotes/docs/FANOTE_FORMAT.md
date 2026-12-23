@@ -224,7 +224,7 @@ read its contents through the format core.
     `created`; no names, and at most 64 entries (those with the smallest hash, 1.7 KB), however big the folder is. The places of pictures are remembered only where there is no note.
     - A note that cannot be read keeps the entry it had, or is remembered by its place alone. A linked folder in it that is offline is one place, and what
       is remembered already stays as it is. While one is away that was there when the folder was remembered, nothing is sent (`away`, the link
-      says `unreadable`): the page would lose its notes.
+      says `unreadable`): the page would lose its notes. A folder that nobody may open (`lost+found`) is not `away`.
     - Linked folders (`folder-locations.cjs`) are looked up as the tree shows them (`locateLinked`): the linked folder itself and folders in it are
       folders like any other, several places lie over each other, and the first that has a name counts. A place that is away, or was replaced by
       the empty folder of its mount point, decides nothing: `unreadable`, never "gone", and no other place speaks for it. A loose note that was not there then

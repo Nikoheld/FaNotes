@@ -103,7 +103,7 @@ const PICTURE_FILE = /\.(?:png|jpe?g|webp|gif)$/iu
 const placeOf = (relative) => hashText(relative.normalize('NFC'))
 const nameOf = (relative) => relative.normalize('NFC').toLowerCase()
 
-/** What is below a folder, place -> path in it: `places` of notes, `others` of pictures and folders. `names`: of every file. `closed`: the places of folders in it that could not be listed. */
+/** What is below a folder, place -> path in it: `places` of notes, `others` of pictures and folders. `names`: of every file. `closed`: the folders in it that could not be listed (`place`; `away`: linked, and its drive is away). */
 const listFolder = async (targets, logical, locate) => {
   const places = new Map()
   const others = new Map()
@@ -123,7 +123,7 @@ const listFolder = async (targets, logical, locate) => {
         try {
           const { target, targets: all = [target] } = await locate(`${logical}/${relative}`, 'directory')
           await walk(all, `${relative}/`)
-        } catch { closed.push(placeOf(relative)); places.set(placeOf(relative), relative) }
+        } catch (error) { closed.push({ place: placeOf(relative), away: error?.code === 'EUNAVAILABLE' }); places.set(placeOf(relative), relative) }
         continue
       }
       all.add(nameOf(relative))
@@ -164,7 +164,7 @@ const repeated = (values) => {
  * the app reads them under). They have the `created` of a shared note and often its text, in whatever folder is there now: no proof.
  * `stale`: then, the app still has another note open for one of the archives.
  * `away`: a folder in it cannot be looked into now (its drive is away) and could when the share remembered the folder: its notes are
- * not gone, but what the app would read now has them no more.
+ * not gone, but what the app would read now has them no more. A folder nobody may open (`lost+found`) is none of these.
  *
  * Notes converted, copied or unpacked in one go share their `created`. One that is known to be on another note too says nothing about an
  * archive at another place than it was remembered at, or than this device's conversion put it.
@@ -275,7 +275,7 @@ const lookIntoFolder = async ({ targets, logical, known, locate, journal, openId
   }
   const notes = new Set(remembered.values())
   const back = known.length ? [...archives].flatMap(([relative, { note, back: mark, summary }]) => ((mark && !notes.has(note)) || (CONFLICT_COPY.test(relative) && !remembered.has(placeOf(relative))) ? [`${logical}/${layout.logicalPathFor(relative, summary.kind, summary.legacyExtension)}`] : [])) : []
-  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}), ...(back.length ? { back } : {}), ...(stale ? { stale } : {}), ...(closed.some((place) => !remembered.has(place)) ? { away: true } : {}) }
+  return { ...(whole || !known.length ? { held: held.join(' ') } : {}), kept, ...(own.length ? { own } : {}), ...(back.length ? { back } : {}), ...(stale ? { stale } : {}), ...(closed.some(({ place, away }) => away && !remembered.has(place)) ? { away: true } : {}) }
 }
 
 // ── Right before the app itself renames or deletes something in a shared folder ───────────────────────────────────────

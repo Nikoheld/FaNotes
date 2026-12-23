@@ -90,6 +90,8 @@ class Vault {
     this.links = {}
     /** main.cjs linkedPlaceIdentities: the places as the tree listed them. */
     this.places = new Map()
+    /** A folder in it that nobody may open. */
+    this.locked = false
   }
   /** "Ordner verknüpfen": `folder` lies in `count` other places from now on. Returns them. */
   async link(folder, count = 1) {
@@ -127,7 +129,7 @@ class Vault {
   }
   async names(dir = '') { return (await fsp.readdir(this.abs(dir || '.'))).filter((name) => !name.startsWith('.')).sort() }
   async tree(dir = '') {
-    if (Object.keys(this.links).length) return this.linkedTree()
+    if (this.locked || Object.keys(this.links).length) return this.linkedTree()
     const entries = []
     for (const item of await fsp.readdir(dir ? this.abs(dir) : this.root, { withFileTypes: true })) {
       if (item.name.startsWith('.')) continue
@@ -2882,7 +2884,8 @@ try {
   const person = async (username) => {
     const vault = new Vault()
     const state = new Map()
-    const files = async (dir = '') => (await Promise.all((await fsp.readdir(dir ? vault.abs(dir) : vault.root, { withFileTypes: true })).filter((item) => !item.name.startsWith('.')).map(async (item) => {
+    // (A folder that may not be opened is passed over here: the app's own scan ends at it, and the sync waits. This is about the gate.)
+    const files = async (dir = '') => (await Promise.all((await fsp.readdir(dir ? vault.abs(dir) : vault.root, { withFileTypes: true }).catch((error) => { if (!vault.locked || error?.code !== 'EACCES') throw error; return [] })).filter((item) => !item.name.startsWith('.')).map(async (item) => {
       const relative = dir ? `${dir}/${item.name}` : item.name
       if (item.isDirectory()) return files(relative)
       const info = await fsp.stat(vault.abs(relative))
@@ -2892,7 +2895,7 @@ try {
     const desktop = createSyncHost({ vaultRoot: async () => vault.root, userDataDirectory: path.join(scratch, `sync-${username}`), safeStorage: { isEncryptionAvailable: () => false }, folderLocations: () => vault.links })
     const host = {
       vaultId: async () => vault.id,
-      scan: async () => (Object.keys(vault.links).length ? (await desktop.scan()).filter((file) => !file.path.startsWith('.')) : files()),
+      scan: async () => (Object.keys(vault.links).length && !vault.locked ? (await desktop.scan()).filter((file) => !file.path.startsWith('.')) : files()),
       unavailable: async () => (Object.keys(vault.links).length ? desktop.unavailable() : []),
       read: async (relative) => new Uint8Array(await fsp.readFile(vault.abs(relative))),
       write: async (relative, bytes, mtimeMs) => {
@@ -3634,6 +3637,31 @@ try {
       }
     })
   }
+
+  // `lost+found` of a drive, or another folder this user may not open: that is no drive that is away. (Root may open everything, and
+  // Windows does not know chmod.)
+  for (const to of ['a link', 'a person']) for (const count of [2, 100]) await scene(`locked folder, ${to}, ${count} notes`, async () => {
+    if (process.platform === 'win32' || process.getuid() === 0) { console.log(`# skipped: a locked folder, ${to}: not as root, not on Windows`); return }
+    for (const [folder, links] of [['Bio', false], ['Link', true]]) for (const when of ['new', 'existing', 'from before the update']) {
+      sceneCount += 1
+      const name = `${to}, ${when}, a locked folder in a ${links ? 'linked' : 'plain'} one of ${count} notes`
+      const test = await linkedShare(to, { folder, link: 'Link', notes: Array.from({ length: count }, (_, index) => `${folder}/N${index}`) }, { kind: 'files', links })
+      const locked = path.join(test.vault.abs(folder), 'lost+found')
+      const lock = async () => { await fsp.mkdir(locked); await fsp.chmod(locked, 0); test.vault.locked = true }
+      if (when === 'new') await lock()
+      try {
+        await test.share()
+        if (when === 'from before the update') test.forget()
+        if (when !== 'new') await lock()
+        await test.edit('Ribosom')
+        const remembered = test.source()?.held?.split(' ') ?? []
+        ok(`${name}: goes on`, (await test.shown()).includes('Ribosom') && !test.problem(), await test.state())
+        // With many notes it is none of the 64 that are remembered: nothing else would let the share go on.
+        ok(`${name}: ${count > 64 ? 'it is not remembered' : 'its notes are remembered'}`, count > 64 ? remembered.length === 64 && !remembered.includes(shareSource.placeOf('lost+found')) : remembered.length >= count, remembered.length)
+      } catch (error) { ok(`${name}: can be shared`, false, error?.message) } finally { await fsp.chmod(locked, 0o755).catch(() => undefined) }
+      test.end()
+    }
+  })
 
   await scene('linked folder, one note', async () => {
     const shape = { folder: 'Link/X.md', link: 'Link', notes: ['Link/X'], beside: 'Link/Neben' }
