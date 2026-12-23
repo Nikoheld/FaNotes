@@ -6116,6 +6116,7 @@
   "Passwortgeschützte PDFs lassen sich nur ohne Anmerkungen exportieren.": "I PDF protetti da password possono essere esportati solo senza annotazioni.",
   "PATCH mit done true markiert auch Termine als erledigt.": "PATCH con done true segna come completati anche gli appuntamenti.",
   "Pausiert": "In pausa",
+  "Pausiert: Das Lesemodell ist auf diesem Gerät wiederholt abgestürzt. Handschrift, die noch nicht gelesen ist, findet die Suche vorerst nicht.": "In pausa: il modello di lettura si è bloccato più volte su questo dispositivo. Per ora la ricerca non trova la scrittura a mano non ancora letta.",
   "PDF · Bilder · ONE · ONETOC2 · ONEPKG · ZIP": "PDF · Immagini · ONE · ONETOC2 · ONEPKG · ZIP",
   "PDF als Notiz importieren": "Importa PDF come nota",
   "PDF aus der Notiz entfernen": "Rimuovi PDF dalla nota",

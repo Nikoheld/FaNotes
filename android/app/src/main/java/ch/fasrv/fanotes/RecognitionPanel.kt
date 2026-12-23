@@ -376,7 +376,11 @@ internal fun RecognitionSettingsCard(model: FaNotesViewModel, settings: Map<Stri
             "Handschrift in der Suche",
             t("Die Suche findet handgeschriebene Wörter in allen Notizen. FaNotes liest sie im Hintergrund auf diesem Gerät, während du nichts tust; die Notizen ändern sich dabei nicht."),
         ) {
-            Text(t(if (state is InkModelState.Installed) "Automatisch aktiv" else "Wartet auf das Modell"), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+            val stopped by controller.readingStopped.collectAsStateWithLifecycle()
+            if (stopped) Column(Modifier.widthIn(max = 260.dp), horizontalAlignment = Alignment.End) {
+                Text(t("Pausiert: Das Lesemodell ist auf diesem Gerät wiederholt abgestürzt. Handschrift, die noch nicht gelesen ist, findet die Suche vorerst nicht."), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = controller::readAgain) { Text(t("Erneut versuchen")) }
+            } else Text(t(if (state is InkModelState.Installed) "Automatisch aktiv" else "Wartet auf das Modell"), fontSize = 12.sp, color = LocalStatusInk.current.muted)
         }
         SettingRow("GlyphenWerk", t("Eigene Zeichen mit dem Stift schreiben. Sie fliessen in Text zu Handschrift und in handschriftliche Mathe-Lösungen ein."), divider = false) {
             TextButton(onClick = { model.performDesktopCommand("glyphenwerk") }) { Text(t("Öffnen")) }

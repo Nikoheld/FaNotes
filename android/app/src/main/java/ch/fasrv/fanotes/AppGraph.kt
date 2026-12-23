@@ -107,6 +107,7 @@ open class FaNotesApplication : Application() {
                     graph.deviceJournal.shown(true)
                 }
                 graph.quiet.shown(true)
+                graph.scope.launch(Dispatchers.IO) { graph.inkGuard.shown(startedActivities.get() > 0) }
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
@@ -117,6 +118,7 @@ open class FaNotesApplication : Application() {
                 if (!last) return
                 graph.deviceJournal.shown(false)
                 graph.quiet.shown(false)
+                graph.scope.launch(Dispatchers.IO) { graph.inkGuard.shown(startedActivities.get() > 0) }
                 // The app left the screen: open `.fanote` notes are packed (the process may be killed from here on).
                 graph.scope.launch(kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
                 // Left with a large upload not finished: it goes on in a WorkManager job.
@@ -216,6 +218,7 @@ class AppGraph(context: Context) {
                 diagnostics.recordError(error)
                 diagnostics.flush()
             }
+            runCatching { inkGuard.rested() }
             runCatching { deviceJournal.crashed(error) }
             previous?.uncaughtException(thread, error)
         }
@@ -233,13 +236,22 @@ class AppGraph(context: Context) {
 
     /** Handwriting recognition (work package 4): the on-demand ink model and the desktop recognizers. */
     val inkModels by lazy { InkModelStore(appContext, scope).also { it.refresh() } }
-    private val inkRecognizerLazy = lazy { WebInkRecognizer(appContext, inkModels, OnnxInkModel { inkModels.modelFile() }) }
+    /** Keeps the line model from ending the app at every start. The model of this app version is the only one it takes. */
+    val inkGuard by lazy {
+        ModelCrashGuard(
+            java.io.File(appContext.noBackupFilesDir, "ink-model"), { "${installedAppVersion(appContext)} ${inkModels.manifest.model.sha256}" },
+            SystemProcessEnds(appContext), deviceJournal::readerCrashed,
+        )
+    }
+    private val inkRecognizerLazy = lazy { WebInkRecognizer(appContext, inkModels, OnnxInkModel(inkGuard) { inkModels.modelFile() }, inkGuard) }
     val inkRecognizer by inkRecognizerLazy
     val quiet = QuietInput()
 
     /** Reads the handwriting of all notes for the search, as long as the app runs (see [InkBacklog]). */
     suspend fun readBacklog() {
         if (!inkRecognizer.bundled) return
+        // Not after crashes of the model, until the user wants it back.
+        inkGuard.awaitAllowed()
         InkBacklog(
             docIndex.sources, inkReadings, DoneFiles(java.io.File(appContext.filesDir, "recognition/readings/done")), quiet,
             inkOf = docIndex::inkOf,
