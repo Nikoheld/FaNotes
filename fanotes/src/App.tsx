@@ -88,7 +88,7 @@ import { useCallback } from './lib/useContextFreeCallback'
 import type { PaletteAction } from './components/CommandPalette'
 import { onPenCommandUnavailable, registerPenCommands, registerPenPaletteProvider } from './lib/penActions'
 import { detectConnectedTablet, installPenBindingsRuntime } from './lib/penBindingsRuntime'
-import type { DrawingBoardHandle, DrawingSavePayload, InkActivity } from './components/DrawingBoard'
+import type { DrawingBoardHandle, DrawingSavePayload, InkActivity, InkStroke } from './components/DrawingBoard'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { MoveToDialog } from './components/MoveToDialog'
 import { QuickCaptureDialog } from './components/QuickCaptureDialog'
@@ -394,6 +394,7 @@ import {
 import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
+import type { CarriedInk } from './lib/carriedInk'
 import { externalInkRetryDelay } from './lib/inkExternalReload'
 import { handOnSheet, watchSheetHands } from './lib/sheetHands'
 import { syncPrefixesFromSetting, toggleSyncPrefix, RECOGNITION_MODEL_SYNC_PATH } from './lib/sync/folderSync'
@@ -1734,6 +1735,14 @@ export default function App({ startupBootstrap }: AppProps) {
   const pdfSideShownRef = useRef(false)
   useEffect(() => watchSheetHands(), [])
   /** Something on the board is not in the file yet, or is just being made. A board made again now would lose it. */
+  const carriedInkRef = useRef<{ path: string; ink: CarriedInk<InkStroke> } | null>(null)
+  /** The files of the open note were written by the app: its board gives way; what is drawn on it until it goes is kept for the next one. */
+  const handOverBoard = useCallback(async (path: string) => {
+    const board = drawingBoardRef.current
+    if (!board) return
+    for (let waited = 0; board.atWork() && waited < 10_000; waited += 40) await new Promise((resolve) => { window.setTimeout(resolve, 40) })
+    if (activePathRef.current === path && drawingBoardRef.current === board) board.handOver((ink) => { carriedInkRef.current = { path, ink } })
+  }, [])
   const boardInUse = useCallback(() => drawingDirtyRef.current || handOnSheet() || Boolean(drawingBoardRef.current?.inUse()), [])
   /**
    * The only way the board of the open note is made again for a page that changed. Nothing happens between the look at the
@@ -1748,6 +1757,17 @@ export default function App({ startupBootstrap }: AppProps) {
     arrivedInkTurnRef.current += 1
     flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
   }, [boardInUse])
+  /** The page the app itself wrote into the open note: always a new board, never one that has the page from before. */
+  const showWrittenInk = useCallback(async (path: string, content: string) => {
+    const document = await readNoteInk(path, content)
+    if (activePathRef.current !== path) return
+    await handOverBoard(path)
+    if (activePathRef.current !== path) return
+    arrivedInkTurnRef.current += 1
+    const requestId = ++drawingLoadRequestRef.current
+    drawingDirtyRef.current = false
+    flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
+  }, [handOverBoard])
   /** The open board could not take a changed page in place: it is made again. */
   const reloadOpenBoardInk = useCallback(() => {
     const { path, document } = drawingSessionRef.current
@@ -2456,7 +2476,13 @@ export default function App({ startupBootstrap }: AppProps) {
   const flushDrawing = useCallback(async () => {
     if (!drawingDirtyRef.current) return true
     try {
-      await drawingBoardRef.current?.flush()
+      // A board that gives way to a page the app wrote meanwhile leaves what is unsaved to the next one.
+      for (let board = drawingBoardRef.current, round = 0; board && round < 4; round += 1) {
+        await board.flush()
+        if (drawingBoardRef.current === board) break
+        board = drawingBoardRef.current
+        if (!drawingDirtyRef.current) break
+      }
       drawingDirtyRef.current = false
       return true
     } catch (error) {
@@ -4041,7 +4067,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * changed `.famd` also reloads the statistics and the handwriting. A tab with
    * unsaved text is left alone: false.
    */
-  const reloadCleanTab = useCallback(async (path: string, famdTouched: boolean, content?: string): Promise<boolean> => {
+  const reloadCleanTab = useCallback(async (path: string, famdTouched: boolean, content?: string, written = false): Promise<boolean> => {
     const tab = tabsRef.current.find((candidate) => candidate.path === path)
     if (!tab || tab.content !== tab.savedContent || pendingWrites.current.has(path)) return false
     try {
@@ -4055,7 +4081,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(fresh.content) }))
       // The file is there again with its own text: whatever paused this tab is over.
       if (tabHoldsRef.current[path]?.kind !== 'resolving') setTabHold(path, null)
-      if (!famdTouched || (activePathRef.current === path && drawingDirtyRef.current)) return true
+      if (!famdTouched || (!written && activePathRef.current === path && drawingDirtyRef.current)) return true
       // The open session was loaded from the previous companion. Keeping it
       // would write those statistics and that ink back over the other device.
       pageStatsRef.current.delete(path)
@@ -4064,7 +4090,8 @@ export default function App({ startupBootstrap }: AppProps) {
       if (activePathRef.current === path && !pageStatsUnreadableRef.current.has(path)) {
         activatePageStats(path, fresh.content)
       }
-      if (activePathRef.current !== path || drawingDirtyRef.current) return true
+      // `written`: the app wrote the files itself, and the caller brings the ink (showWrittenInk).
+      if (written || activePathRef.current !== path || drawingDirtyRef.current) return true
       const requestId = ++drawingLoadRequestRef.current
       const document = await readNoteInk(path, fresh.content)
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return true
@@ -9308,9 +9335,20 @@ export default function App({ startupBootstrap }: AppProps) {
     paperRef: unifiedPaperRef, editorRef, boardRef: drawingBoardRef,
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
+    hold: async () => {
+      const board = drawingBoardRef.current
+      if (!await saveCurrentWork()) return null
+      if (!board || drawingBoardRef.current !== board) return () => undefined
+      try { await board.hold() } catch { return null }
+      // The last ink save can have taken a line out of the text (an undone conversion).
+      if (await flushPendingWrites({ keepHeld: true })) return () => board.release()
+      board.release()
+      return null
+    },
     text: noteContentFlushed,
     show: async (path, text) => {
-      await reloadCleanTab(path, true, text)
+      await reloadCleanTab(path, true, text, true)
+      await showWrittenInk(path, text)
       if (activePathRef.current !== path) return
       setWorksheetReloadToken((token) => token + 1)
       refreshNoteTextFields()
@@ -9320,7 +9358,7 @@ export default function App({ startupBootstrap }: AppProps) {
       noteLinksPathRef.current = path
       setNoteLinks(links)
     },
-    reopenPdf: reopenPdfNote,
+    reopenPdf: async (path, page) => { await handOverBoard(path); await reopenPdfNote(path, page) },
     openFile: (file) => { void window.fanotes.openFanoteFiles?.([file]).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) },
   })
   /** Before the editor's own step: an inserted note, then a conversion the pen layer put into the text (nothing typed since). */
@@ -11028,6 +11066,12 @@ export default function App({ startupBootstrap }: AppProps) {
                         inkVersion={pdfSide.board ? undefined : inkBoard.document ? inkBoard.document.inkVersion : null}
                         externalInkSeq={externalInkSeq}
                         onExternalInkRefused={reloadOpenBoardInk}
+                        takeCarriedInk={() => {
+                          const carried = carriedInkRef.current
+                          if (carried?.path !== activeTab.path) return null
+                          carriedInkRef.current = null
+                          return carried.ink
+                        }}
                         inkPending={!pdfSide.board && noteDrawingPending}
                         title={`Handschrift · ${activeTab.title}`}
                         inline
