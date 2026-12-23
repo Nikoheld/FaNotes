@@ -328,6 +328,7 @@ fun FaNotesToast(
             .clip(shape)
             .background(LocalStatusInk.current.panelStrong)
             .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA), shape)
+            .keepsTouches()
             .padding(
                 start = ch.fasrv.fanotes.desk.TOAST_PAD_START_DP.dp,
                 top = ch.fasrv.fanotes.desk.TOAST_PAD_DP.dp,
@@ -778,6 +779,9 @@ private fun VaultSearchField(query: String, onQuery: (String) -> Unit, keys: Mod
     var focused by remember { mutableStateOf(false) }
     val hot = hovered || focused
     val ink = LocalStatusInk.current
+    // The field takes the focus by itself: the cursor stands behind a query that is still there from before.
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(query, androidx.compose.ui.text.TextRange(query.length))) }
+    if (field.text != query) field = androidx.compose.ui.text.input.TextFieldValue(query, androidx.compose.ui.text.TextRange(query.length))
     Row(
         Modifier
             .fillMaxWidth()
@@ -793,8 +797,11 @@ private fun VaultSearchField(query: String, onQuery: (String) -> Unit, keys: Mod
     ) {
         Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_ICON_DP.dp), tint = ink.muted)
         BasicTextField(
-            value = query,
-            onValueChange = onQuery,
+            value = field,
+            onValueChange = {
+                field = it
+                if (it.text != query) onQuery(it.text)
+            },
             modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }.then(keys),
             singleLine = true,
             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_SP.sp),
@@ -857,7 +864,11 @@ fun SearchScreen(
         onOpen(hit.path)
     }
     val searchRule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
-    Box(modifier) {
+    val focusToken by model.searchFocus.collectAsStateWithLifecycle()
+    val searchFocus = remember { FocusRequester() }
+    // Opening the search means typing into it: without this the keys went on into the text under the panel.
+    androidx.compose.runtime.LaunchedEffect(focusToken) { runCatching { searchFocus.requestFocus() } }
+    Box(modifier.keepsTouches()) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         Row(
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
@@ -885,7 +896,7 @@ fun SearchScreen(
                 Icon(Icons.Filled.Close, contentDescription = ui(ch.fasrv.fanotes.desk.SEARCH_CLOSE), modifier = Modifier.size(17.dp), tint = LocalStatusInk.current.muted)
             }
         }
-        val searchKeys = Modifier.onPreviewKeyEvent { event ->
+        val searchKeys = Modifier.focusRequester(searchFocus).onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             when (event.key) {
                 Key.DirectionDown -> {
@@ -8638,6 +8649,8 @@ fun NoteTagBar(model: FaNotesViewModel) {
     val tags = parseNoteTags(markdown)
     val paper = remember(token, open?.path) { model.session.document.paperStyle }
     var draft by remember(open?.path) { mutableStateOf("") }
+    val tagFocus = remember { FocusRequester() }
+    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { tagFocus.requestFocus() } }
     val backups = ch.fasrv.fanotes.desk.parseNoteBackups(open?.payload?.array("noteBackups"))
         .filter { it.notePath == open?.path }
     val backupPolicy = ch.fasrv.fanotes.desk.noteBackupControlPolicy(
@@ -8673,7 +8686,7 @@ fun NoteTagBar(model: FaNotesViewModel) {
             OutlinedTextField(
                 draft,
                 { draft = it.take(40) },
-                modifier = Modifier.width(160.dp),
+                modifier = Modifier.width(160.dp).focusRequester(tagFocus),
                 singleLine = true,
                 label = { Text(ui("Tag hinzufügen")) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -8951,7 +8964,7 @@ fun NoteSearchBar(model: FaNotesViewModel) {
     val focusToken by model.noteSearchFocus.collectAsStateWithLifecycle()
     val searchFocus = androidx.compose.runtime.remember { FocusRequester() }
     androidx.compose.runtime.LaunchedEffect(focusToken) {
-        if (focusToken > 0) runCatching { searchFocus.requestFocus() }
+        runCatching { searchFocus.requestFocus() }
     }
     var replacement by remember { mutableStateOf("") }
     var replaceOpen by remember { mutableStateOf(false) }
@@ -9120,7 +9133,7 @@ fun PdfSearchBar(model: FaNotesViewModel) {
     val focusToken by model.pdfSearchFocus.collectAsStateWithLifecycle()
     val searchFocus = remember { FocusRequester() }
     androidx.compose.runtime.LaunchedEffect(focusToken) {
-        if (focusToken > 0) runCatching { searchFocus.requestFocus() }
+        runCatching { searchFocus.requestFocus() }
     }
     var excerptsOpen by remember { mutableStateOf(false) }
     val status = when {

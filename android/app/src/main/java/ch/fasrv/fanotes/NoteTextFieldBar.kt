@@ -54,6 +54,8 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
             setColor(chrome.panel)
             setStroke(dp(1).coerceAtLeast(1), chrome.border)
         }
+        // A touch between the buttons ends here; the page below must not get it.
+        isClickable = true
         isFocusable = false
         addView(smaller)
         addView(size)
