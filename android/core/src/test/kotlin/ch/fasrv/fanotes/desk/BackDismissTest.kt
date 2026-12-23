@@ -20,7 +20,9 @@ class BackDismissTest {
     @Test
     fun backClosesFocusTabsAndMorePanelAndThenWalksTheNoteHistory() {
         assertEquals("tabs", backDismisses(BackLayer(tabsOpen = true, canGoBack = true)))
-        assertEquals("editor-menu", backDismisses(BackLayer(editorMenu = true, canGoBack = true)))
+        assertEquals("editor-menu", backDismisses(BackLayer(EscapeLayer(editorMenu = true, penCard = true), canGoBack = true)))
+        assertEquals("pen-card", backDismisses(BackLayer(EscapeLayer(penCard = true, selection = true, pen = true), canGoBack = true)))
+        assertEquals("tabs", backDismisses(BackLayer(EscapeLayer(editorMenu = true, penCard = true), tabsOpen = true)))
         assertEquals("focus", backDismisses(BackLayer(EscapeLayer(focus = true), canGoBack = true)))
         assertEquals("history-back", backDismisses(BackLayer(canGoBack = true)))
         assertNull(backDismisses(BackLayer()), "a bare note editor lets the system leave the app")

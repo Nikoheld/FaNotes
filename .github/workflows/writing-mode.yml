@@ -22,6 +22,7 @@ on:
       - 'fanotes/scripts/check-share-vault.mjs'
       - 'fanotes/scripts/check-share-sync-safety.mjs'
       - 'fanotes/scripts/check-share-wrong-note.mjs'
+      - 'fanotes/scripts/check-share-live-queue.mjs'
       - 'fanotes/electron/share-source.cjs'
       - 'fanotes/src/lib/entryChange.ts'
       - 'fanotes/electron/share-list.cjs'
@@ -33,6 +34,8 @@ on:
       - 'fanotes/src/lib/username.ts'
       - 'fanotes-site/account-*.mjs'
       - 'fanotes/scripts/check-live-collab*.mjs'
+      - 'fanotes/scripts/check-live-ink-frames.mjs'
+      - 'fanotes/electron/inkStrokeMatch.mjs'
       - 'fanotes/scripts/live-collab-harness/**'
       - 'fanotes/scripts/live-ink-harness/**'
       - 'fanotes/src/lib/collab/**'
@@ -169,9 +172,13 @@ jobs:
       - run: node scripts/check-share-sync-safety.mjs
       # Uploads that happen by themselves never send another note that has the shared one's name.
       - run: node scripts/check-share-wrong-note.mjs
+      # The last state always arrives at the live links, on large pages and after a refused upload too.
+      - run: node scripts/check-share-live-queue.mjs
       - run: node scripts/check-username.mjs
       - run: node scripts/check-qol-night-sharing.mjs
       - run: node scripts/check-live-collab.mjs
+      # A page that grew: whoever joins again knows the strokes, also next to an older app.
+      - run: node scripts/check-live-ink-frames.mjs
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-aside-copies.mjs
       - run: node scripts/check-live-collab-ink.mjs

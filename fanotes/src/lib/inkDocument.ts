@@ -18,6 +18,8 @@ const HANDLED_STROKE_KEYS: ReadonlySet<string> = new Set([
   'synthesis', 'points', 'baseWidth', 'pressureEnabled', 'color', 'purpose', 'brush', 'colorEffect', 'opacity',
   'textureSeed', 'keepColor', 'construction', 'layerId', 'symbolId', 'symbolRotation', 'symbolPaths', 'figureId',
   'figureParams', 'figureLineWidth', 'figurePaths', 'graphExpression', 'graphXMin', 'graphXMax', 'graphPaths',
+  // The page of a stroke in a live note (electron/inkStrokeMatch.mjs): an older app can have left it in a file, where it means nothing.
+  'liveSheet',
 ])
 const MAX_EXTRA_STROKE_KEYS = 32
 const MAX_LAYER_ID = 64

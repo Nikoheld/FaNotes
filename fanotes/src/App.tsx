@@ -325,6 +325,7 @@ import {
   overlaySessionAfterInkReady,
   overlaySessionAfterNoteSwitch,
   overlaySessionForNote,
+  savedPageGoesTo,
   type NoteOverlaySession,
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
@@ -1479,6 +1480,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const trashedPathsRef = useRef(new Set<string>())
   const vaultSessionGenerationRef = useRef(0)
   const vaultStructureRevisionRef = useRef(0)
+  /** Brings a save to the live links (set below, where the shares are). */
+  const refreshLinksRef = useRef<(note?: string) => void>(() => undefined)
   // Every tree result goes through this: a request issued earlier never overwrites a later one.
   const treeSyncRef = useRef<TreeSync<VaultEntry[]> | null>(null)
   if (!treeSyncRef.current) treeSyncRef.current = createTreeSync<VaultEntry[]>((next) => {
@@ -1788,7 +1791,7 @@ export default function App({ startupBootstrap }: AppProps) {
       await new Promise((resolve) => { window.setTimeout(resolve, remake && !attempt ? 0 : externalInkRetryDelay(attempt)) })
       if (over()) return
       const shown = drawingSessionRef.current
-      if (boardInUse() || shown.path !== path || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
+      if (boardInUse() || shown.path !== path || (shown.pending && !shown.document) || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
       const requestId = ++drawingLoadRequestRef.current
       const tab = tabsRef.current.find((candidate) => candidate.path === path)
       const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '').catch(() => undefined)
@@ -3441,16 +3444,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
       if (!options?.quiet && !outside) pushEditableShare(path, { content: visibleContent })
-      const refreshLinks = () => queueLiveShareRefresh({
-        settingsRecent: () => settingsRef.current.shareRecent ?? '',
-        loadEntries: loadLiveShareRef.current,
-        onSources: noteShareSourcesRef.current,
-      })
-      if (!options?.quiet && !outside) {
-        // Not loaded yet (a locked keyring): this save still reaches its links once the list is there.
-        if (sharesProtectedRef.current) void loadSecureSettings().then(refreshLinks, () => undefined)
-        if (settingsRef.current.shareRecent) refreshLinks()
-      }
+      if (!options?.quiet && !outside) refreshLinksRef.current()
       if (savedSession) {
         // Activity during the write builds on the saved session; only the
         // revision that actually reached the disk counts as persisted.
@@ -6633,6 +6627,18 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [applySettings])
   const noteShareSourcesRef = useRef<(changes: ShareSourceChange[]) => void>(() => undefined)
   noteShareSourcesRef.current = (changes) => changeShares((directory) => applyShareSources(directory, changes))
+  /** After a save: the live links get it. `note`: only the ones that show this note. */
+  refreshLinksRef.current = (note) => {
+    const refresh = () => queueLiveShareRefresh({
+      settingsRecent: () => settingsRef.current.shareRecent ?? '',
+      loadEntries: loadLiveShareRef.current,
+      onSources: (changes) => noteShareSourcesRef.current(changes),
+      ...(note === undefined ? {} : { note }),
+    })
+    // Not loaded yet (a locked keyring): this save still reaches its links once the list is there.
+    if (sharesProtectedRef.current) void loadSecureSettings().then(refresh, () => undefined)
+    if (settingsRef.current.shareRecent) refresh()
+  }
   /** The open vault for the share list; undefined where notes are not looked up (the web app) or it is not known. */
   const vaultIdForShares = useCallback(async () => (window.fanotes.shareSource ? currentShareVaultId().then((id) => id ?? undefined, () => undefined) : undefined), [])
   /** A rename, a move or a deletion begins (entryChange.ts). */
@@ -8283,11 +8289,11 @@ export default function App({ startupBootstrap }: AppProps) {
     const notePath = notePathOverride ?? activePath
     // The note's file is gone: saving the strokes would create its handwriting file again as a note of its own.
     if (notePath && tabHoldsRef.current[notePath]?.kind === 'deleted') {
-      const { inkSummary: _summary, ...held } = payload
+      const { inkSummary: _summary, boardKey: _board, ...held } = payload
       heldInkRef.current.set(notePath, { ...held, noteRelativePath: notePath })
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
-    const { inkSummary, ...drawing } = payload
+    const { inkSummary, boardKey, ...drawing } = payload
     // What an earlier save found in the file: this one finds it again, unless the board has it by now.
     if (notePath === activePathRef.current) arrivedInkTurnRef.current += 1
     const asset = await window.fanotes.saveDrawing({
@@ -8347,9 +8353,12 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     if (activePathRef.current !== notePath) return result
+    const goesTo = savedPageGoesTo(drawingSessionRef.current, notePath, boardKey)
+    if (goesTo === 'file' && notePath) bringInkRef.current(notePath)
+    if (goesTo !== 'board') return result
     setDrawingSession((current) => current.path === notePath ? { ...current, document } : current)
     // The file had strokes of another device, and has them beside ours now: the open board takes them in too.
-    if (asset.arrivedInk && notePath && notePath === activePathRef.current) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
+    if (asset.arrivedInk && notePath) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
     return result
   }, [activePath, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
   const saveDrawingAsset = useCallback((payload: DrawingSavePayload, notePathOverride?: string | null) => trackActivity('save', saveDrawingAssetUntracked(payload, notePathOverride)), [saveDrawingAssetUntracked])
@@ -8909,7 +8918,11 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [buildNoteExportFile, exportDialog?.kind, exportDialog?.path, toast])
 
   // Ink and the other layers of a note, saved in any window (a book in its own window has no sync of its own).
-  useEffect(() => window.fanotes?.onNoteLayerSaved?.(() => syncEngine.notifyInkSaved()), [])
+  // The live links show the handwriting and the text boxes too: such a save alone writes no text (saveContent).
+  useEffect(() => window.fanotes?.onNoteLayerSaved?.((path) => {
+    syncEngine.notifyInkSaved()
+    if (!popoutBookPath) refreshLinksRef.current(path)
+  }), [popoutBookPath])
 
   // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
   useEffect(() => window.fanotes?.onFanoteArchiveWritten?.((change) => syncEngine.notifyArchivePacked(change.reason)), [])
@@ -11045,6 +11058,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         packedInk={inkBoard.document?.packedInk}
                         inkVersion={pdfSide.board ? undefined : inkBoard.document ? inkBoard.document.inkVersion : null}
                         externalInkSeq={externalInkSeq}
+                        boardKey={pdfSide.board ? undefined : inkBoard.key}
                         onExternalInkRefused={reloadOpenBoardInk}
                         inkPending={!pdfSide.board && noteDrawingPending}
                         title={`Handschrift · ${activeTab.title}`}

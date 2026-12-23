@@ -82,6 +82,7 @@ check-keyboard-toolbar.mjs
 check-last-note-restore.mjs
 check-latest-bug.mjs
 check-line-at-stylus.mjs
+check-live-ink-frames.mjs
 check-live-ink-handoff.mjs
 check-live-translucent-ink.mjs
 check-restore-once.mjs

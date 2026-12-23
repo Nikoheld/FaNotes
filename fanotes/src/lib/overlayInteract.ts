@@ -125,6 +125,17 @@ export const inkStrokesAfterSlowLoad = <T>(loaded: readonly T[], drawnMeanwhile:
   drawnMeanwhile.length ? [...loaded, ...drawnMeanwhile] : [...loaded]
 )
 
+/**
+ * The board that saved gets its own page back. The note can have been left and opened again meanwhile: the board that is
+ * open now loaded its page from the file and is told to look there (`file`). Handed the other board's page, it took every
+ * stroke for a new one, because the file rounds.
+ */
+export const savedPageGoesTo = (
+  session: { path: string | null; key: number },
+  notePath: string | null,
+  boardKey: number | undefined,
+): 'board' | 'file' | 'nobody' => (session.path !== notePath ? 'nobody' : boardKey === undefined || session.key === boardKey ? 'board' : 'file')
+
 export type AuthoredInkSave = { id: string | null; drawingJson: string }
 
 /**
