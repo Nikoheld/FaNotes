@@ -26,6 +26,12 @@ open class FaNotesApplication : Application() {
     lateinit var graph: AppGraph
         private set
 
+    /** Null until the app is made: a provider can be asked before that. */
+    val graphOrNull: AppGraph? get() = if (::graph.isInitialized) graph else null
+
+    /** The windows that are on the screen and show whether a program may look ([AuditBar]). Main thread only. */
+    private val auditBars = java.util.WeakHashMap<android.app.Activity, AuditBar>()
+
     /**
      * The English catalog parses beside startup. The first screen waits for it, so views that read their
      * text once (toolbars, the editor bar) are built in the right language instead of in German.
@@ -46,6 +52,7 @@ open class FaNotesApplication : Application() {
         graph = AppGraph(this)
         graph.handwritingLearning.attach()
         graph.installDiagnosticsHook()
+        graph.deviceJournal.started(graph.savedTree() != null, graph.vaultPermissionLost)
         graph.reminders.ensureChannel()
         graph.reminders.onSystemChange()
         graph.scope.launch(Dispatchers.IO) {
@@ -54,6 +61,9 @@ open class FaNotesApplication : Application() {
             runCatching {
                 cacheDir.listFiles()?.filter { ch.fasrv.fanotes.desk.isStaleImportTemp(it.name, now - it.lastModified()) }?.forEach { it.deleteRecursively() }
             }
+            runCatching { File(cacheDir, AUDIT_REPORT_FOLDER).deleteRecursively() }
+            runCatching { File(cacheDir, AuditProvider.READ_FOLDER).deleteRecursively() }
+            graph.deviceJournal.ends()
         }
         graph.scope.launch {
             // `.fanote` working copies: edits a killed process left unpacked go into their archives first (7.5), then
@@ -78,6 +88,7 @@ open class FaNotesApplication : Application() {
             delay(8_000)
             graph.docIndex.refresh()
             graph.shares.refreshPublicOverview()
+            graph.readBacklog()
         }
         if (Build.VERSION.SDK_INT >= 26) {
             // The always-on sync service is gone (B-6): drop its channel from the system settings.
@@ -85,15 +96,27 @@ open class FaNotesApplication : Application() {
         }
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
+                if (activity is MainActivity || activity is WritingActivity) {
+                    auditBars[activity] = AuditBar(activity, graph).also { it.shown() }
+                    graph.auditWindows = auditBars.size
+                }
                 // The app came to the front: re-arm the timer a background job may have paused, and sync now when the
                 // last cycle is old, so what other devices changed meanwhile shows up at once.
-                if (startedActivities.getAndIncrement() == 0) graph.engine.resumeAutomaticSync()
+                if (startedActivities.getAndIncrement() == 0) {
+                    graph.engine.resumeAutomaticSync()
+                    graph.deviceJournal.shown(true)
+                }
+                graph.quiet.shown(true)
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
+                auditBars.remove(activity)?.gone()
+                graph.auditWindows = auditBars.size
                 // One decrement per stop: true once, when the last screen stops.
                 val last = startedActivities.decrementAndGet() == 0
                 if (!last) return
+                graph.deviceJournal.shown(false)
+                graph.quiet.shown(false)
                 // The app left the screen: open `.fanote` notes are packed (the process may be killed from here on).
                 graph.scope.launch(kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
                 // Left with a large upload not finished: it goes on in a WorkManager job.
@@ -123,6 +146,12 @@ class AppGraph(context: Context) {
     private val prefs = context.getSharedPreferences("fanotes", Context.MODE_PRIVATE)
     private val appContext = context.applicationContext
     private val secrets = VaultSecrets(context)
+    /** What happened in the app, on this tablet only (docs/AUDIT.md). */
+    val deviceJournal = DeviceJournal(context) { deskCache?.second?.filterKeys { DeviceJournal.secretKey(it) }?.values.orEmpty() }
+    /** How many windows on the screen show [AuditBar]: without one the audit access gives no answer. */
+    @Volatile internal var auditWindows = 0
+    /** Whether a program on a connected computer may read the report. Off until the owner switches it on; never kept. */
+    val auditAccess = AuditAccess(File(context.noBackupFilesDir, "audit/access.jsonl"), { vaultId }, { auditWindows > 0 }, later = { scope.launch(Dispatchers.IO) { it.run() } })
     val defaultRoot: File = File(context.filesDir, "vault").apply { mkdirs() }
 
     /** The vault's real files: what sync reads and writes. */
@@ -187,6 +216,7 @@ class AppGraph(context: Context) {
                 diagnostics.recordError(error)
                 diagnostics.flush()
             }
+            runCatching { deviceJournal.crashed(error) }
             previous?.uncaughtException(thread, error)
         }
     }
@@ -198,10 +228,29 @@ class AppGraph(context: Context) {
     val shares by lazy { ShareService(appContext, this) }
     val reminders by lazy { ReminderScheduler(appContext, this) }
 
+    /** This device's readings of handwritten pages, for the search. */
+    val inkReadings by lazy { InkReadingStore(java.io.File(appContext.filesDir, "recognition/readings")) }
+
     /** Handwriting recognition (work package 4): the on-demand ink model and the desktop recognizers. */
     val inkModels by lazy { InkModelStore(appContext, scope).also { it.refresh() } }
     private val inkRecognizerLazy = lazy { WebInkRecognizer(appContext, inkModels, OnnxInkModel { inkModels.modelFile() }) }
     val inkRecognizer by inkRecognizerLazy
+    val quiet = QuietInput()
+
+    /** Reads the handwriting of all notes for the search, as long as the app runs (see [InkBacklog]). */
+    suspend fun readBacklog() {
+        if (!inkRecognizer.bundled) return
+        InkBacklog(
+            docIndex.sources, inkReadings, DoneFiles(java.io.File(appContext.filesDir, "recognition/readings/done")), quiet,
+            inkOf = docIndex::inkOf,
+            awaitModel = inkModels::awaitForSearch,
+            read = { ink ->
+                val language = ch.fasrv.fanotes.recognition.recognitionLanguage(readDesk()[SETTING_RECOGNITION_LANGUAGE])
+                inkRecognizer.readPage(ch.fasrv.fanotes.recognition.RecognitionPage(ink.strokes, ink.width, ink.height, language, neural = true), formulas = false)
+            },
+            publish = docIndex::putHandwriting,
+        ).run()
+    }
 
     /**
      * The system asks for memory back (B-22). Once the app is in the background list, or the device is critically low,
@@ -300,6 +349,7 @@ class AppGraph(context: Context) {
                 },
                 // Large files (PDFs, big archives) follow after the notes, streamed here and resumable, never in memory.
                 downloadDirectory = { File(appContext.cacheDir, "sync-downloads") },
+                onEvent = deviceJournal::sync,
             ),
         )
         engine.attach(host())
@@ -423,6 +473,7 @@ class AppGraph(context: Context) {
                 ch.fasrv.fanotes.sync.FanoteRolloutStatus.Stopped(error.javaClass.simpleName)
             }
             fanoteRolloutStatus.value = status
+            deviceJournal.converted(status)
             if (status is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran && status.report.converted > 0) {
                 docIndex.changed()
                 if (reminders.settings.value.enabled) reminders.requestReplan()
@@ -444,6 +495,8 @@ class AppGraph(context: Context) {
         if (previous.io !== io) runCatching { previous.packAll() }
         baseVault = io
         vaultId = id
+        // Asked now, so that an access to the other vault ends with it.
+        auditAccess.state()
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
         pendingInserts = pendingInsertsFor(io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
@@ -625,7 +678,7 @@ class AppGraph(context: Context) {
     fun automatic(): Boolean = prefs.getBoolean("sync-automatic", true)
 
     private val deskSealer = KeystoreDeskSealer()
-    private var deskCache: Pair<String, Map<String, String>>? = null
+    @Volatile private var deskCache: Pair<String, Map<String, String>>? = null
 
     /** The desk settings; the AI keys and the homework secret are opened from their keystore-sealed form (B-26). */
     fun readDesk(): Map<String, String> {

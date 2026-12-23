@@ -25,6 +25,8 @@ const host = await startTabletHost()
 const convert = (page, extra = {}) => host.ask('recognize', {
   strokes: page.strokes, width: page.width, height: page.height, language: page.language, neural: true, mode: 'text', lastMode: 'text', ...extra,
 })
+/** The page as the search reads it. */
+const readPage = (page) => host.ask('readPage', { strokes: page.strokes, width: page.width, height: page.height, language: page.language, neural: true })
 
 const bench = async () => {
   const traced = fixture('ink-recognition-cases.json')
@@ -101,6 +103,14 @@ const leftOutInk = async () => {
   // Text for a caller that cannot say it: everything is read.
   assert.equal((await convert(page, { include: { words: true, drawing: true } })).leftOut.words, 0)
 
+  // The search reads the page too, with everything on it and on one core; a conversion after it reads as before.
+  const threads = host.stats.threads.length
+  const search = await readPage(page)
+  assert.ok(search.whole && search.page.length > 0)
+  assert.ok(words(search.page.map((line) => line.text).join(' ')) > words(first.value), 'crossed-out words are found by the search')
+  assert.deepEqual([...new Set(host.stats.threads.slice(threads))].filter((count) => count !== 1), [], 'one core')
+  assert.deepEqual(await convert(page), first)
+
   // A dot, a dash or a line: it is in the text or it is named, so "Ersetzen" never takes ink away that is nowhere.
   // They stand well below the words; a line close to them is an underline and belongs to them.
   const upper = writerPage('Morgen kein Turnen', 3)
@@ -131,6 +141,7 @@ const taught = async () => {
   assert.notEqual(unknown, word, 'the word is not in the dictionary')
   assert.equal(await host.ask('learnWords', { text: word, language: 'de' }), true)
   assert.equal((await convert(strange)).value, word, `read as ${unknown} before it was taught`)
+  assert.deepEqual((await readPage(strange)).page.map((line) => line.text), [word], 'the search knows it too')
   await host.ask('useTaught', { enabled: false })
   assert.equal((await convert(strange)).value, unknown, 'switched off')
   await host.ask('useTaught', { enabled: true })

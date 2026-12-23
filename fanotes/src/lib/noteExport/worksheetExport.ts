@@ -5,9 +5,11 @@
  * no new drawing code: the handwriting export places the picture at its on-screen box, the text-note export puts
  * it into the reading order next to the text it floats beside.
  */
+import type { Root, RootContent } from 'mdast'
 import { stripFamdPayload } from '../famd'
 import type { WorksheetDocument, WorksheetPlacement } from '../../types'
 import { jpegOrientation } from '../pictureImport'
+import { parseNoteMarkdown } from './ast'
 import { renderPdfPagesToPng } from './pdfRaster'
 
 export type WorksheetExportPage = {
@@ -290,28 +292,150 @@ export { parseSheetAlt } from './sheetAlt'
 
 const WORKSHEET_MARKER_LINE = /^\s*<!--\s*fanotes-worksheet:[a-zA-Z0-9_-]{1,96}\s*-->\s*$/u
 
-/** Index of the line after which a picture may be inserted without cutting a paragraph or a code fence. */
-const safeInsertLine = (lines: readonly string[], after: number) => {
-  let fence: string | null = null
-  let end = Math.min(after, lines.length - 1)
-  for (let index = 0; index <= end; index += 1) {
-    const marker = /^\s*(```+|~~~+)/u.exec(lines[index])?.[1]
-    if (!marker) continue
-    if (!fence) fence = marker
-    else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null
+type LineBlock = { start: number; end: number }
+
+/** The code blocks, formulas (`$$`) and pieces of HTML of a note, as the exporters read them: first and last line, 0-based. */
+const lineBlocks = (markdown: string): LineBlock[] => {
+  const blocks: LineBlock[] = []
+  const walk = (node: Root | RootContent) => {
+    if ((node.type === 'code' || node.type === 'math' || node.type === 'html') && node.position) blocks.push({ start: node.position.start.line - 1, end: node.position.end.line - 1 })
+    if ('children' in node) for (const child of node.children as RootContent[]) walk(child)
   }
-  if (fence) {
-    // Inside a code fence: continue to its closing line.
-    for (let next = end + 1; next < lines.length; next += 1) {
-      end = next
-      const marker = /^\s*(```+|~~~+)\s*$/u.exec(lines[next])?.[1]
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length) break
-    }
-  }
-  // Inside a paragraph, list or table: after its last line (a blank line is already between two blocks).
-  if (lines[end]?.trim() !== '') while (end + 1 < lines.length && lines[end + 1].trim() !== '') end += 1
-  return end
+  walk(parseNoteMarkdown(markdown))
+  return blocks
 }
+
+/** Index of the line after which a picture may be inserted without cutting a paragraph, a code block, a formula or an HTML comment. */
+const safeInsertLine = (lines: readonly string[], blocks: readonly LineBlock[], after: number) => {
+  let end = Math.min(after, lines.length - 1)
+  for (;;) {
+    const from = end
+    // Inside a code block or a formula, which may have blank lines: to its last line.
+    end = Math.max(end, ...blocks.filter((block) => block.start <= from && from < block.end).map((block) => block.end))
+    // Inside a paragraph, list or table: after its last line (a blank line is already between two blocks).
+    if (lines[end]?.trim() !== '') while (end + 1 < lines.length && lines[end + 1].trim() !== '') end += 1
+    if (end === from) return end
+  }
+}
+
+/** Elements whose content is not Markdown any more, or is not shown at all: left open, they take what follows with them. */
+const HTML_OPENER = /<(?:(!--)|(\?)|(!\[CDATA\[)|(![a-z])|(script|style|textarea|pre|title|iframe|noframes|noembed|xmp|plaintext|template|select)(?=[\s/>]|$))/giu
+
+/** The end of the element `tag` whose content starts at `from`, as a browser reads it (`</script >` ends it, `</scriptx>` does not); -1 when it has none. */
+const elementEnd = (html: string, tag: string, from: number): number => {
+  const marks = new RegExp(tag === 'script' ? '<!--|-->|<script(?=[\\s/>])|</script(?:[\\s/][^>]*)?>' : `</${tag}(?:[\\s/][^>]*)?>`, 'giu')
+  marks.lastIndex = from
+  // In a script, `<!--` and then `<script>` make the next `</script>` end only the inner one.
+  let depth = 0
+  for (let match = marks.exec(html); match; match = marks.exec(html)) {
+    const mark = match[0].toLowerCase()
+    if (mark === '<!--') {
+      depth = Math.max(depth, 1)
+      // `<!-->` is a whole comment.
+      marks.lastIndex -= 2
+    } else if (mark === '-->') depth = 0
+    else if (!mark.startsWith('</')) depth = depth ? 2 : 0
+    else if (depth < 2) return marks.lastIndex
+    else depth = 1
+  }
+  return -1
+}
+
+/** Where in a piece of HTML something starts that it does not end (a comment, `<?`, `<!`, one of the elements above); -1 when all is closed. */
+const openHtmlAt = (html: string, closedLater: (tag: string) => boolean): number => {
+  HTML_OPENER.lastIndex = 0
+  for (let match = HTML_OPENER.exec(html); match; match = HTML_OPENER.exec(html)) {
+    const tag = match[5]?.toLowerCase()
+    const end = match[1] ? /-->/gu : match[2] ? /\?>/gu : match[3] ? /\]\]>/gu : />/gu
+    // `<!-->` is a whole comment.
+    end.lastIndex = match.index + (match[1] ? 2 : match[0].length)
+    const at = tag ? elementEnd(html, tag, end.lastIndex) : end.test(html) ? end.lastIndex : -1
+    if (at < 0) {
+      if (tag && closedLater(tag)) continue
+      return match.index
+    }
+    HTML_OPENER.lastIndex = at
+  }
+  return -1
+}
+
+/** Whether one of the pieces after an opening tag closes it; every further opening tag needs a closing one of its own. */
+const closedByLater = (later: readonly RootContent[], tag: string) => {
+  const mark = new RegExp(`^<(/?)${tag}[\\s/>]`, 'iu')
+  let open = 1
+  return later.some((piece) => {
+    const match = piece.type === 'html' ? mark.exec(piece.value) : null
+    if (match) open += match[1] ? -1 : 1
+    return open === 0
+  })
+}
+
+/** Markdown ends such a block only at one of these tags written exactly like this; `</script >` leaves it open. */
+const openMarkdownBlock = (html: string) => /^<(?:script|pre|style|textarea)(?:[\s>]|$)/iu.test(html) && !/<\/(?:script|pre|style|textarea)>/iu.test(html)
+
+/** The offsets of the `<` that open such a piece of HTML and leave it open. */
+const openHtml = (markdown: string, tree: Root): number[] => {
+  const found: number[] = []
+  const walk = (node: Root | RootContent) => {
+    if (!('children' in node)) return
+    const children = node.children as RootContent[]
+    // In a line of text the opening and the closing tag are pieces of their own; as a block, HTML has to end in itself.
+    const block = node.type === 'root' || node.type === 'blockquote' || node.type === 'listItem' || node.type === 'footnoteDefinition'
+    children.forEach((child, index) => {
+      if (child.type !== 'html' || child.position?.start.offset === undefined) return walk(child)
+      const at = block && openMarkdownBlock(child.value) ? 0
+        : openHtmlAt(child.value, (tag) => !block && closedByLater(children.slice(index + 1), tag))
+      if (at < 0) return
+      // In a quote or a list the source has marks the piece itself does not have: the same `<`, counted from its start.
+      let offset = markdown.indexOf('<', child.position.start.offset)
+      for (let left = child.value.slice(0, at).split('<').length - 1; left > 0; left -= 1) offset = markdown.indexOf('<', offset + 1)
+      found.push(offset)
+    })
+  }
+  walk(tree)
+  return found
+}
+
+/**
+ * Nothing that follows becomes part of what is still open at the end: a code block or formula is closed there, and HTML
+ * that never ends (`<!--`, `<?php`, `<script>`) is written as the characters it is.
+ */
+const closeOpenBlock = (source: string) => {
+  let markdown = source
+  let tree = parseNoteMarkdown(markdown)
+  // What comes after an opener is read as Markdown once the opener is text, and may hold the next one.
+  for (let round = 0, open = openHtml(markdown, tree); open.length; round += 1, open = openHtml(markdown, tree)) {
+    // One after the other in a text made of nothing else: from here on every opener after the first at once.
+    HTML_OPENER.lastIndex = 0
+    if (round === 12) open = [...markdown.slice(open[0]).matchAll(HTML_OPENER)].map((match) => open[0] + match.index)
+    for (const offset of open.reverse()) markdown = `${markdown.slice(0, offset)}&lt;${markdown.slice(offset + 1)}`
+    tree = parseNoteMarkdown(markdown)
+  }
+  const lines = markdown.split('\n')
+  const last = lines.length - 1
+  let closing = ''
+  const walk = (node: Root | RootContent) => {
+    if ((node.type === 'code' || node.type === 'math') && node.position && node.position.end.line - 1 === last) {
+      const first = node.position.start.line - 1
+      const column = node.position.start.column - 1
+      const fence = /^(`{3,}|~{3,}|\${2,}(?!.*\$))/u.exec(lines[first].slice(column))?.[1]
+      const end = lines[last].replace(/^[\s>]*/u, '').trimEnd()
+      // The closing line stands where the opening one does: below a list item it is indented, in a quote it has its mark.
+      if (fence && !(last > first && end.length >= fence.length && end === fence[0].repeat(end.length))) closing = `${lines[first].slice(0, column).replace(/[^\s>]/gu, ' ')}${fence}`
+    }
+    if ('children' in node) for (const child of node.children as RootContent[]) walk(child)
+  }
+  walk(tree)
+  return closing ? `${markdown}\n${closing}` : markdown
+}
+
+/** The Markdown of a box between two parts of the note: what is left open in it (a code block, a formula, HTML) ends with the box, not with the note. */
+const boxMarkdown = (text: string) => closeOpenBlock(text.replace(/\r\n?/gu, '\n').replace(/^(?:[^\S\n]*\n)+|\s+$/gu, ''))
+
+/** The Markdown of a note that is not laid out, with the text of its boxes after it, from top to bottom. */
+export const noteWithTextBoxes = (markdown: string, boxes: ReadonlyArray<{ page: number; x: number; y: number; aspect?: number; text: string }>) => (
+  placeWorksheetPagesInMarkdown(markdown, [], () => null, boxes.map((box) => ({ x: box.x, y: box.page * 1000 + box.y * (box.aspect ?? 1), row: null, text: box.text })))
+)
 
 /**
  * Takes the worksheet marker lines out of the note and puts a picture line where the sheet shows each picture:
@@ -323,22 +447,34 @@ export const placeWorksheetPagesInMarkdown = (
   markdown: string,
   items: readonly WorksheetExportItem[],
   lineAt: (item: WorksheetExportItem) => number | null,
+  /** The text boxes of the sheet: their Markdown goes in after the line they stand at (`x`, `y` in sheet widths, as for pictures). */
+  boxes: ReadonlyArray<{ x?: number; y: number; row: number | null; text: string }> = [],
 ): string => {
-  if (!items.length) return markdown
-  const lines = stripFamdPayload(markdown).split('\n')
+  if (!items.length && !boxes.length) return markdown
+  // The marker lines go first: a comment left open would otherwise seem to end at one.
+  const written = stripFamdPayload(markdown).split('\n')
+  const markers = new Set(written.flatMap((line, index) => (WORKSHEET_MARKER_LINE.test(line) ? [index] : [])))
+  const lines = closeOpenBlock(written.map((line, index) => (markers.has(index) ? '' : line)).join('\n')).split('\n')
+  const uncut = lineBlocks(lines.join('\n'))
   const inserts = new Map<number, string[]>()
   const tail: string[] = []
-  const sorted = [...items].sort((a, b) => (a.placement?.y ?? Infinity) - (b.placement?.y ?? Infinity))
-  for (const item of sorted) {
-    const row = item.placement ? lineAt(item) : null
-    const target = row === null || !lines.length ? null : safeInsertLine(lines, Math.max(0, row))
-    const pictures = item.pages.map((_page, index) => `![${sheetAlt(item.placement)}](${worksheetImageSource(item.id, index + 1)})`)
-    if (target === null) tail.push(...pictures)
-    else inserts.set(target, [...(inserts.get(target) ?? []), ...pictures])
+  const blocks = [
+    ...items.map((item) => ({
+      x: item.placement?.x ?? 0,
+      y: item.placement?.y ?? Infinity,
+      row: item.placement ? lineAt(item) : null,
+      parts: item.pages.map((_page, index) => `![${sheetAlt(item.placement)}](${worksheetImageSource(item.id, index + 1)})`),
+    })),
+    ...boxes.filter((box) => box.text.trim()).map((box) => ({ x: box.x ?? 0, y: box.y, row: box.row, parts: [boxMarkdown(box.text)] })),
+  ].sort((a, b) => (a.y === b.y ? a.x - b.x : a.y - b.y))
+  for (const { row, parts } of blocks) {
+    const target = row === null || !lines.length ? null : safeInsertLine(lines, uncut, Math.max(0, row))
+    if (target === null) tail.push(...parts)
+    else inserts.set(target, [...(inserts.get(target) ?? []), ...parts])
   }
   const out: string[] = []
   lines.forEach((line, index) => {
-    if (!WORKSHEET_MARKER_LINE.test(line)) out.push(line)
+    if (!markers.has(index)) out.push(line)
     const added = inserts.get(index)
     if (added) out.push('', ...added.flatMap((picture) => [picture, '']))
   })

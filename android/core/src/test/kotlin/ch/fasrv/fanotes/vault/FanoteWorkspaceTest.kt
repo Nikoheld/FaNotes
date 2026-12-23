@@ -15,6 +15,7 @@ import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.json.stringify
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -158,6 +159,88 @@ class FanoteWorkspaceTest {
         assertContentEquals(side + "\n".toByteArray(), merged.read(ENTRY_SIDE_PAGES))
         assertContentEquals(openFanote(remote).read(ENTRY_NOTE_FAMD), merged.read(ENTRY_NOTE_FAMD))
         assertContentEquals(FanoteTestVault.pdfBytes, merged.read(ENTRY_DOCUMENT_PDF))
+    }
+
+    /** A storage that says "not there" of a file its folder still lists, or one with an unfinished write. */
+    @Test
+    fun oneWrongNotThereLeavesNoCopyAndTheEditsLandInTheNote() {
+        var lies = 0
+        var unfinished = false
+        val f = fixture(wrapIo = { inner ->
+            object : VaultIo by inner {
+                override fun exists(path: String) = if (path == "Bio/Zelle.fanote" && lies > 0) { lies--; false } else inner.exists(path)
+                override fun hasUnfinishedWrite(path: String) = unfinished
+            }
+        })
+        fun copies() = f.io.walkFiles().map { it.path }.filter { "(Konflikt " in it }
+        val note = f.store.readNote("Bio/Zelle.fanote")
+        f.store.save(note, note.document, note.markdown + "\nNachtrag", guardDisk = true)
+        lies = 1
+        assertFailsWith<java.io.IOException> { f.workspace.pack("Bio/Zelle.fanote") }
+        assertEquals(emptyList(), copies())
+        assertIs<FanotePackResult.Written>(f.workspace.pack("Bio/Zelle.fanote"))
+        assertTrue(openFanote(bytes(f, "Bio/Zelle.fanote")).readText(ENTRY_NOTE_MD).contains("Nachtrag"))
+        assertEquals(emptyList(), copies())
+        // Gone, but a write of it is not finished: still no answer.
+        val again = f.store.readNote("Bio/Zelle.fanote")
+        f.store.save(again, again.document, again.markdown + "\nnoch einer", guardDisk = true)
+        f.io.delete("Bio/Zelle.fanote")
+        unfinished = true
+        assertFailsWith<java.io.IOException> { f.workspace.pack("Bio/Zelle.fanote") }
+        assertEquals(emptyList(), copies())
+        // Really gone: one copy, with everything.
+        unfinished = false
+        val copy = assertIs<FanotePackResult.Conflict>(f.workspace.pack("Bio/Zelle.fanote")).copyPath
+        assertEquals(listOf(copy), copies())
+        assertTrue(openFanote(bytes(f, copy)).readText(ENTRY_NOTE_MD).contains("noch einer"))
+        f.workspace.packAll()
+        assertEquals(listOf(copy), copies())
+    }
+
+    /** A conflict copy says so in itself, a new value each time; the note's own file never does. */
+    @Test
+    fun aConflictCopyCarriesWrittenBack() {
+        val f = fixture()
+        fun mark(path: String) = openFanote(bytes(f, path)).manifest.unknownKeys[FANOTE_WRITTEN_BACK]
+        fun copyOf(path: String): String {
+            val note = f.store.readNote(path)
+            f.store.save(note, note.document, note.markdown + "\nNachtrag", guardDisk = true)
+            f.io.delete(path)
+            return assertIs<FanotePackResult.Conflict>(f.workspace.pack(path)).copyPath
+        }
+        val first = copyOf("Bio/Zelle.fanote")
+        val second = copyOf("Chemie/Säuren.fanote")
+        assertFalse(f.io.exists("Bio/Zelle.fanote"))
+        assertTrue(Regex("\"[0-9a-f]{16}\"").matches(mark(first)!!.stringify()))
+        assertNotEquals(mark(first), mark(second))
+        // It stays with the copy when the copy is edited.
+        val note = f.store.readNote(first)
+        f.store.save(note, note.document, note.markdown + "\nnoch einer", guardDisk = true)
+        val before = mark(first)
+        assertIs<FanotePackResult.Written>(f.workspace.pack(first))
+        assertEquals(before, mark(first))
+    }
+
+    /** Another note took the file while this device had an edit in an entry of its own: it stays that other note. */
+    @Test
+    fun aMergeKeepsTheDateOfTheFileOnDisk() {
+        val f = fixture()
+        fun pdf(mark: String, created: String) = writeFanote(
+            FanoteWriteInput(
+                kind = FanoteKind.PDF.id, title = "Neu", created = created, modified = created, generator = FanoteTestVault.generator,
+                entries = mapOf(ENTRY_DOCUMENT_PDF to (placeholderPreviewPdf() + "\n%$mark\n".toByteArray()), ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+                preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
+            ),
+        ).bytes
+        f.io.write("Neu.fanote", pdf("first", "2026-03-02T08:00:00.000Z"))
+        f.store.readNote("Neu.fanote")
+        val side = "synthetic side page\n".toByteArray()
+        FanoteOverlayIo(f.io) { f.workspace }.write(".fanotes/pdf-side/Neu.fanote.famd", side)
+        f.io.write("Neu.fanote", pdf("another", "2026-05-02T08:00:00.000Z"))
+        assertIs<FanotePackResult.Merged>(f.workspace.pack("Neu.fanote"))
+        val merged = openFanote(bytes(f, "Neu.fanote"))
+        assertContentEquals(side, merged.read(ENTRY_SIDE_PAGES))
+        assertEquals("2026-05-02T08:00:00.000Z", merged.manifest.created)
     }
 
     /** The archive is replaced after it was hashed but before the working copy is extracted: the pack must still see a newer remote. */
