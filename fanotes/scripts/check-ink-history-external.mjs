@@ -177,23 +177,26 @@ try {
   await page.locator('button[aria-label="Stift"]').first().click()
   await sleep(800)
   const box = await page.locator('.lw-drawing-board canvas').first().boundingBox()
-  const startX = box.x + box.width / 2 - 100
+  const startX = box.x + box.width / 2 - 150
+  // More than 40 mm wide: a drawing to the handwriting beautifier, which leaves it alone. `__beautifyTest`, needed here to read the
+  // board, also switches the beautifier on (off by default for users), and it tidied a narrower stroke now and then: one more undo step.
+  const ADVANCE = 15
   let lane = 0
   /** A stroke by the pen; `during` runs while the pen is down, which then keeps moving for `hold` ms (a still pen ends its stroke). */
   const draw = async (during = null, hold = 0, mid = null) => {
     lane += 1
     const y = 400 + lane * 40
     await pen('mousePressed', startX, y)
-    for (let i = 1; i <= 12; i += 1) { await pen('mouseMoved', startX + i * 9 + (i % 2 ? 7 : -7), y + (i % 3) * 11 + (i % 5) * 3); await sleep(16) }
+    for (let i = 1; i <= 12; i += 1) { await pen('mouseMoved', startX + i * ADVANCE + (i % 2 ? 7 : -7), y + (i % 3) * 11 + (i % 5) * 3); await sleep(16) }
     if (during) await during()
     const end = Date.now() + hold
     let midDone = false
     for (let w = 0; Date.now() < end; w += 1) {
       if (mid && !midDone && Date.now() > end - hold / 2) { midDone = true; await mid() }
-      await pen('mouseMoved', startX + 108 + (w % 2 ? 24 : -24), y + 12 + (w % 3) * 18); await sleep(60)
+      await pen('mouseMoved', startX + 12 * ADVANCE + (w % 2 ? 24 : -24), y + 12 + (w % 3) * 18); await sleep(60)
     }
-    for (let i = 13; i <= 20; i += 1) { await pen('mouseMoved', startX + i * 9 + (i % 2 ? 7 : -7), y + (i % 3) * 11 + (i % 5) * 3); await sleep(16) }
-    await pen('mouseReleased', startX + 180, y)
+    for (let i = 13; i <= 20; i += 1) { await pen('mouseMoved', startX + i * ADVANCE + (i % 2 ? 7 : -7), y + (i % 3) * 11 + (i % 5) * 3); await sleep(16) }
+    await pen('mouseReleased', startX + 20 * ADVANCE, y)
   }
 
   // ── 1. my first stroke (S0), saved ──
@@ -225,6 +228,9 @@ try {
   const afterBoth = await board()
   const all = afterBoth.map((s) => s.id)
   const mine = all.find((id) => !beforeIds.includes(id) && id !== T1.id)
+  const xs = afterBoth.find((s) => s.id === mine)?.p.map((point) => point[0]) ?? [0]
+  const wide = (Math.max(...xs) - Math.min(...xs)) * 210
+  check('my stroke is too wide for the beautifier, whose tidying would be an undo step of its own', wide > 42, `${wide.toFixed(1)} mm`)
   console.log(`after the lift: trace ${JSON.stringify(await trace())}`)
   check('after the lift my stroke and every arrived stroke are there, once', Boolean(mine) && once(all, [...openingIds, S0, T0.id, T1.id, mine]) && all.length === beforeIds.length + 2, `${all.length} strokes`)
   check('the stroke I was drawing has its points', (afterBoth.find((s) => s.id === mine)?.n ?? 0) >= 18, `${afterBoth.find((s) => s.id === mine)?.n} points`)
@@ -234,8 +240,8 @@ try {
 
   // ── 4. undo and redo only touch my strokes ──
   await page.locator('.lw-drawing-board canvas').first().hover({ position: { x: 5, y: 5 } }).catch(() => undefined)
-  // Exactly one press per step: a press that does nothing is a failure (the strokes of this check are scribbles, which the
-  // pen's hold-still tidy leaves alone; a tidied stroke has two undo steps by design).
+  // Exactly one press per step: a press that does nothing is a failure (the pen's hold-still tidy and the beautifier leave the
+  // strokes of this check alone; a tidied stroke has two undo steps by design).
   const step = async (key, expected, label) => {
     await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus({ preventScroll: true }))
     await page.keyboard.press(key)

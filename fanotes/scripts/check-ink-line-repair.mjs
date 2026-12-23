@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { startInkRecognition } from './lib/ink-recognition-runtime.mjs'
 import { benchPages } from './lib/recognition-bench-pages.mjs'
@@ -320,6 +322,23 @@ await check('60 large curves on a page of 4,550 strokes are found without compar
   assert.equal(found.filter((index) => index >= text.length).length, 60)
   assert.equal(found.filter((index) => index < text.length).length, 0)
   assert.ok(ms < 1_000, `${Math.round(ms)} ms`)
+})
+// Pages without a usable text height. The old code never ends on some, so they run in a process that can be stopped.
+const { scenes } = await import('./lib/ink-ruled-pages.mjs')
+const ruled = await Promise.all(Object.keys(scenes).map((name) => new Promise((resolve) => {
+  execFile(process.execPath, [path.join(appRoot, 'scripts/lib/ink-ruled-pages.mjs'), source, name], { timeout: 30_000 }, (error, _, stderr) => resolve({ name, error, stderr }))
+})))
+for (const { name, error, stderr } of ruled) {
+  await check(`comes to an end and keeps every stroke: ${name}`, () => {
+    assert.ok(!error?.killed, 'did not end within 30 s')
+    assert.ok(!error, stderr.split('\n').slice(0, 8).join(' '))
+  })
+}
+await check('the pages of the bench are grouped as before the limit on the text height', () => {
+  const groups = pages.map((page) => [page.id, runtime.app.groupInkLines(page.strokes, page.width, page.height).map((line) => line.strokes)])
+  const digest = createHash('sha256').update(JSON.stringify(groups)).digest('hex')
+  if (process.env.INK_GROUPS_DIGEST) console.log(`     ${digest}`)
+  assert.equal(digest, '84d910fbfbb34469db06a6c0066842f23dbcc3355a7378781c0c94f447b68894')
 })
 await check('a page with 500 dots converts', () => {
   const page = pages.find((entry) => entry.id === 'tune-german-0')

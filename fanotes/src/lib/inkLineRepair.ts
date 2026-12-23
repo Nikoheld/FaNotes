@@ -91,6 +91,13 @@ const FIGURE_PART = 1.6
 const FIGURE_EXTENT = 7
 /** A pen path that turns up and down more often than this is joined writing, however large it is. */
 const FIGURE_TURNS = 4
+/**
+ * No writing is flatter than this many page pixels, on a page of any size. A page of ruled lines has "text lines" of height 0
+ * (or 0.01): they say nothing about the writing, and a search grid of that size would have endless or millions of cells.
+ */
+const LEAST_LINE = 2
+/** Most steps one piece of a pen path is cut into. */
+const MOST_STEPS = 4_000
 
 /** How often a path changes between going up and going down, counting only moves of at least `amplitude`. */
 const verticalTurns = (path: Path, amplitude: number) => {
@@ -114,7 +121,7 @@ const inkGrid = (paths: readonly Path[], members: readonly number[], reach: numb
     for (let index = 0; index < path.length; index += 1) {
       const from = path[Math.max(0, index - 1)]
       const to = path[index]
-      const steps = Math.min(4_000, Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / reach)))
+      const steps = Math.min(MOST_STEPS, Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / reach)))
       for (let step = 1; step <= steps; step += 1) {
         const point = { x: from.x + ((to.x - from.x) * step) / steps, y: from.y + ((to.y - from.y) * step) / steps, owner }
         const key = `${cell(point.x)},${cell(point.y)}`
@@ -134,9 +141,10 @@ const inkGrid = (paths: readonly Path[], members: readonly number[], reach: numb
       const key = `${column},${row}`
       if (key === last) continue
       last = key
-      for (let x = column - 1; x <= column + 1; x += 1) {
-        for (let y = row - 1; y <= row + 1; y += 1) {
-          for (const other of cells.get(`${x},${y}`) ?? []) if (Math.hypot(other.x - point.x, other.y - point.y) <= reach * 1.5) found.add(other.owner)
+      // Counted by the neighbour, not by the cell: adding 1 to an endless or a huge cell number changes nothing.
+      for (let right = -1; right <= 1; right += 1) {
+        for (let down = -1; down <= 1; down += 1) {
+          for (const other of cells.get(`${column + right},${row + down}`) ?? []) if (Math.hypot(other.x - point.x, other.y - point.y) <= reach * 1.5) found.add(other.owner)
         }
       }
     }
@@ -151,6 +159,7 @@ const inkGrid = (paths: readonly Path[], members: readonly number[], reach: numb
  * page: then it is large writing.
  */
 export const figureStrokes = (paths: readonly Path[], boxes: readonly InkBox[], lineHeight: number): number[] => {
+  if (!(lineHeight >= LEAST_LINE)) return []
   const drawn = (index: number) => verticalTurns(paths[index], lineHeight * 0.3) <= FIGURE_TURNS
   const seeds = boxes.flatMap((box, index) => (
     ((height(box) > lineHeight * FIGURE_SIZE && width(box) > lineHeight * FIGURE_SIZE)
@@ -205,7 +214,8 @@ const rowsOf = (levels: number[], lineHeight: number) => {
     if (sorted[at + 3] - sorted[at] > lineHeight * 0.6) { at += 1; continue }
     rows += 1
     const end = sorted[at] + lineHeight
-    while (at < sorted.length && sorted[at] < end) at += 1
+    do at += 1
+    while (at < sorted.length && sorted[at] < end)
   }
   return rows
 }
@@ -428,7 +438,7 @@ export const crossedOutWords = (paths: readonly Path[], boxes: readonly InkBox[]
       const path = paths[index]
       path.forEach((point, at) => {
         const from = path[Math.max(0, at - 1)]
-        const steps = Math.max(1, Math.ceil(Math.abs(point.x - from.x) / size))
+        const steps = Math.min(MOST_STEPS, Math.max(1, Math.ceil(Math.abs(point.x - from.x) / size)))
         for (let step = 1; step <= steps; step += 1) {
           const x = from.x + ((point.x - from.x) * step) / steps
           const y = from.y + ((point.y - from.y) * step) / steps
