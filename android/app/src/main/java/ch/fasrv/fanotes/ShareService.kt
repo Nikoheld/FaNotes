@@ -430,7 +430,7 @@ class ShareService(
      */
     private fun ShareLinkRecord.sent(before: ShareLinkRecord, content: ShareContent): ShareLinkRecord {
         val root = rootPath.trim('/')
-        val next = looked(before, content).copy(notUpdated = false, targetUnknown = false, unrecognised = false, inkCut = content.notes.any { it.inkCut }, textCut = content.notes.any { it.textCut }, candidate = null)
+        val next = looked(before, content).copy(notUpdated = false, targetUnknown = false, unrecognised = false, tooLarge = false, inkCut = content.notes.any { it.inkCut }, textCut = content.notes.any { it.textCut }, candidate = null)
         return when {
             content.file.isEmpty() || archive != before.archive -> next
             content.file != root -> next.copy(archive = content.file, identity = content.identity)
@@ -712,7 +712,7 @@ class ShareService(
         }.onFailure { error ->
             // 410: the link was stopped on another device. Remember it so the list is honest.
             if (error is ShareException && error.status == 410) changeShares { markShareStopped(it, id) }
-            else changeShare(id) { it.missed(unknown = false) }
+            else changeShare(id) { it.missed(unknown = false).copy(tooLarge = error is ShareException && error.tooLarge) }
         }
     }
 

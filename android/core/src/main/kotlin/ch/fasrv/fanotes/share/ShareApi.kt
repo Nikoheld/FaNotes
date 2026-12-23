@@ -33,11 +33,17 @@ const val SHARE_MAX_NOTE_CHARS = 500_000
 const val SHARE_MAX_TITLE_CHARS = 300
 const val SHARE_MAX_PATH_CHARS = 512
 const val SHARE_MAX_BODY_BYTES = 8 * 1024 * 1024
-const val SHARE_INK_STROKES = 2500
-const val SHARE_INK_POINTS = 40_000
+/** The same numbers as `fanotes-site/share-limits.mjs` (its test compares them). */
+const val SHARE_INK_STROKES = 20_000
+const val SHARE_INK_POINTS = 240_000
 const val SHARE_INK_POINTS_PER_STROKE = 500
-const val SHARE_SECTIONS = 80
 const val SHARE_TEXT_FIELDS = 200
+const val SHARE_TEXT_FIELD_CHARS = 8000
+
+/** What a server from before takes. It cuts more without a word, so more is sent in a version it refuses ([sharePayloadVersion]). */
+const val SHARE_INK_STROKES_V1 = 2500
+const val SHARE_INK_POINTS_V1 = 40_000
+const val SHARE_SECTIONS = 80
 
 enum class ShareMode(val wire: String) {
     COPY("copy"),
@@ -57,7 +63,8 @@ fun interface ShareTransport {
     fun exchange(request: ShareHttpRequest): ShareHttpResponse
 }
 
-class ShareException(message: String, val status: Int = 0) : Exception(message)
+/** [tooLarge]: the link cannot hold the note; sending the same again would not help. */
+class ShareException(message: String, val status: Int = 0, val tooLarge: Boolean = false) : Exception(message)
 
 data class ShareInkStroke(val color: String, val width: Double, val opacity: Double, val points: List<Pair<Double, Double>>)
 data class ShareInkSection(val id: String, val top: Double, val bodyTop: Double)
@@ -96,7 +103,6 @@ private const val SHEET_MAX_HEIGHT = 80_000
 private val HELD_ENTRY = Regex("^[0-9a-f]{12}(\\.[0-9a-f]{12})?$")
 private val HEX_COLOR = Regex("^#[0-9a-fA-F]{6}$")
 private val HTML_COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
-private const val SHARE_TEXT_FIELD_CHARS = 8000
 
 fun createShareId(random: java.util.Random = SecureRandom()): String {
     val bytes = ByteArray(16)
@@ -144,8 +150,22 @@ private fun thin(points: List<Pair<Double, Double>>, budget: Int): List<Pair<Dou
     if (points.size <= budget) return points
     val step = ceil(points.size.toDouble() / budget).toInt()
     val kept = points.filterIndexed { index, _ -> index % step == 0 }.toMutableList()
-    if (kept.last() != points.last()) kept += points.last()
+    // The end of a stroke stays, within the budget.
+    if (kept.last() != points.last()) { if (kept.size < budget) kept += points.last() else kept[kept.lastIndex] = points.last() }
     return kept
+}
+
+private fun thinnedSize(size: Int, budget: Int): Int {
+    if (size <= budget) return size
+    val step = (size + budget - 1) / budget
+    return min(budget, (size + step - 1) / step + if ((size - 1) % step == 0) 0 else 1)
+}
+
+/** The most points one stroke may keep so that all of them go out: a full page gets coarser, no stroke is left off. */
+private fun pointBudget(sizes: List<Int>): Int {
+    var budget = SHARE_INK_POINTS_PER_STROKE
+    while (budget > 2 && sizes.sumOf { thinnedSize(it, budget) } > SHARE_INK_POINTS) budget = maxOf(2, budget * 9 / 10)
+    return budget
 }
 
 /**
@@ -155,20 +175,18 @@ private fun thin(points: List<Pair<Double, Double>>, budget: Int): List<Pair<Dou
 fun shareInkFrom(document: InkDocument, heightPx: Double = document.sourceHeight): ShareInk? {
     val drawn = sharedStrokes(document)
     val strokes = mutableListOf<ShareInkStroke>()
-    var used = 0
+    val budget = pointBudget(drawn.take(SHARE_INK_STROKES).map { it.points.size })
     val scale = if (heightPx > document.sourceHeight) document.sourceHeight / heightPx else 1.0
     for (stroke in drawn) {
-        if (strokes.size >= SHARE_INK_STROKES || used >= SHARE_INK_POINTS) break
+        if (strokes.size >= SHARE_INK_STROKES) break
         val raw = stroke.points.map { unit(it.x) to unit(it.y * scale) }
-        val kept = thin(raw, min(SHARE_INK_POINTS_PER_STROKE, SHARE_INK_POINTS - used))
-        if (kept.isEmpty()) continue
+        val kept = thin(raw, budget)
         strokes += ShareInkStroke(
             color = if (HEX_COLOR.matches(stroke.color)) stroke.color else "#20222b",
             width = stroke.baseWidth.coerceIn(0.1, 48.0),
             opacity = (stroke.opacity ?: 1.0).coerceIn(0.08, 1.0),
             points = kept,
         )
-        used += kept.size
     }
     val sections = sectionsOf(document).filter { !it.collapsed }.take(SHARE_SECTIONS).map {
         ShareInkSection(it.id.take(64), unit(it.top * scale), unit(it.bodyTop * scale))
@@ -247,6 +265,19 @@ fun tellsNoteApart(note: ShareNote): Boolean {
     return lines.size > if (title) 1 else 0
 }
 
+/** The points as text already: a tree of objects takes some 100 MB for a full page of 240,000 points. */
+private fun pointsJson(points: List<Pair<Double, Double>>) = JsonValue.Num(
+    buildString(points.size * 24 + 2) {
+        append('[')
+        points.forEachIndexed { index, (x, y) ->
+            if (index > 0) append(',')
+            append("{\"x\":").append(jsonNumber(x).raw).append(",\"y\":").append(jsonNumber(y).raw).append('}')
+        }
+        append(']')
+    },
+    0.0,
+)
+
 fun shareNoteJson(note: ShareNote): JsonValue.Obj {
     val obj = jsonObject(
         "path" to jsonString(note.path),
@@ -265,9 +296,7 @@ fun shareNoteJson(note: ShareNote): JsonValue.Obj {
                             "color" to jsonString(stroke.color),
                             "width" to jsonNumber(stroke.width),
                             "opacity" to jsonNumber(stroke.opacity),
-                            "points" to JsonValue.Arr(
-                                stroke.points.map { (x, y) -> jsonObject("x" to jsonNumber(x), "y" to jsonNumber(y)) as JsonValue }.toMutableList(),
-                            ),
+                            "points" to pointsJson(stroke.points),
                         ) as JsonValue
                     }.toMutableList(),
                 ),
@@ -345,6 +374,7 @@ const val SHARE_STANDS_STILL = "Wird nicht aktualisiert: Unter diesem Namen lieg
 const val SHARE_THERE_NOW = "Dort liegt jetzt: {1}"
 const val SHARE_THERE_NOW_ONE = "Dort liegt jetzt: {1} (1 Notiz)"
 const val SHARE_THERE_NOW_MANY = "Dort liegt jetzt: {1} ({2} Notizen)"
+const val SHARE_STANDS_STILL_LARGE = "Wird nicht aktualisiert: für eine Freigabe zu groß. Der letzte Stand bleibt geteilt."
 const val SHARE_FIRST_LINE = "Erste Zeile: „{1}“"
 const val SHARE_NO_TYPED_TEXT = "Diese Notiz hat keinen getippten Text."
 const val SHARE_QUESTION = "Soll der Link ab jetzt das zeigen? Wer ihn hat, kann es dann lesen."
@@ -357,16 +387,26 @@ fun shareProblem(notes: List<ShareNote>): String? {
     if (notes.isEmpty()) return "Es gibt nichts zu teilen."
     if (notes.size > SHARE_MAX_NOTES) return "Ein Link kann höchstens $SHARE_MAX_NOTES Notizen enthalten."
     for (note in notes) {
-        if (note.content.length > SHARE_MAX_NOTE_CHARS) return "„${note.title.take(40)}“ ist für einen Link zu gross."
+        // Never a part of a note: it would look like all of it.
+        if (note.content.length > SHARE_MAX_NOTE_CHARS || note.inkCut || note.textCut) return "„${note.title.take(40)}“ ist für einen Link zu gross."
         if (note.path.length > SHARE_MAX_PATH_CHARS) return "Der Pfad von „${note.title.take(40)}“ ist zu lang."
     }
     return null
 }
 
+/** 2 for a note above what a server from before takes: that one refuses it (400) instead of cutting it. */
+fun sharePayloadVersion(notes: List<ShareNote>): Int {
+    val large = notes.any { note ->
+        val strokes = note.ink?.strokes.orEmpty()
+        strokes.size > SHARE_INK_STROKES_V1 || strokes.sumOf { it.points.size } > SHARE_INK_POINTS_V1
+    }
+    return if (large) 2 else 1
+}
+
 fun sharePayloadJson(id: String, mode: ShareMode, rootPath: String, title: String, notes: List<ShareNote>, updatedAt: String): String {
     val kind = if (notes.size == 1 && notes[0].path == rootPath.trim('/')) "note" else "folder"
     return jsonObject(
-        "schemaVersion" to jsonNumber(1.0),
+        "schemaVersion" to jsonNumber(sharePayloadVersion(notes).toDouble()),
         "id" to jsonString(id),
         "mode" to jsonString(mode.wire),
         "kind" to jsonString(kind),
@@ -389,12 +429,14 @@ fun buildShareFetch(id: String, origin: String = SHARE_ORIGIN) = ShareHttpReques
 fun buildShareRevoke(id: String, origin: String = SHARE_ORIGIN, ownerKey: String = "") =
     ShareHttpRequest("DELETE", shareApiUrl(id, origin), SHARE_HEADERS + ownerHeader(ownerKey), "")
 
+const val SHARE_TOO_LARGE = "Die Freigabe ist zu gross."
+
 /** What the person sees for a refused request. The server's own German message is used when it sent one. */
 fun shareErrorMessage(status: Int, body: String): String {
     val server = runCatching { (parseJson(body) as? JsonValue.Obj)?.string("error") }.getOrNull()
     if (!server.isNullOrBlank() && server.length < 200) return server
     return when (status) {
-        413 -> "Die Freigabe ist zu gross."
+        413 -> SHARE_TOO_LARGE
         429 -> "Zu viele Anfragen. Bitte später erneut versuchen."
         410 -> "Diese Freigabe wurde beendet."
         else -> "Freigabe wurde nicht angenommen ($status)."
@@ -441,7 +483,9 @@ data class ShareLinkRecord(
      * that it is. A failed upload or a server that cannot be asked never sets this.
      */
     val unrecognised: Boolean = false,
-    /** The link shows only a part of the handwriting or of the text boxes. */
+    /** The last upload sent nothing because the note is more than a link holds. */
+    val tooLarge: Boolean = false,
+    /** The link shows only a part of the handwriting or of the text boxes: sent by an app version from before. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
     /** A folder link's notes, so that another folder under the old name is told apart. */
@@ -450,10 +494,11 @@ data class ShareLinkRecord(
     val candidate: ShareCandidate? = null,
 )
 
-/** What a link leaves out, as the lines the share screens show (German catalog keys). */
+/** What a link leaves out or why it stands still, as the lines the share screens show (German catalog keys). */
 fun shareCutMessages(record: ShareLinkRecord): List<String> {
     val folder = record.kind == "folder"
     return listOfNotNull(
+        if (record.tooLarge) SHARE_STANDS_STILL_LARGE else null,
         if (!record.inkCut) null else if (folder) SHARE_FOLDER_INK_CUT else SHARE_INK_CUT,
         if (!record.textCut) null else if (folder) SHARE_FOLDER_TEXT_CUT else SHARE_TEXT_CUT,
     )
@@ -490,6 +535,7 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             notUpdated = obj.bool("notUpdated") == true,
             targetUnknown = obj.bool("targetUnknown") == true,
             unrecognised = obj.bool("unrecognised") == true,
+            tooLarge = obj.bool("tooLarge") == true,
             inkCut = obj.bool("inkCut") == true,
             textCut = obj.bool("textCut") == true,
             folder = ShareFolderMemory(
@@ -535,6 +581,7 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "notUpdated" to JsonValue.Bool(it.notUpdated),
                 "targetUnknown" to JsonValue.Bool(it.targetUnknown),
                 "unrecognised" to JsonValue.Bool(it.unrecognised),
+                "tooLarge" to JsonValue.Bool(it.tooLarge),
                 "inkCut" to JsonValue.Bool(it.inkCut),
                 "textCut" to JsonValue.Bool(it.textCut),
                 "held" to jsonString(it.folder.held.joinToString(" ")),
@@ -612,11 +659,13 @@ fun publishShare(
     /** The root as it is sent. The record keeps [rootPath], the file on this device. */
     sentRoot: String = rootPath,
 ): ShareLinkRecord {
-    shareProblem(notes)?.let { throw ShareException(it) }
+    shareProblem(notes)?.let { throw ShareException(it, tooLarge = notes.isNotEmpty()) }
     val title = if (notes.size == 1) notes[0].title else rootPath.trim('/').substringAfterLast('/')
     val body = sharePayloadJson(id, mode, sentRoot, title, notes, now)
-    if (body.toByteArray(Charsets.UTF_8).size > SHARE_MAX_BODY_BYTES) throw ShareException("Die Freigabe ist zu gross.")
+    if (body.toByteArray(Charsets.UTF_8).size > SHARE_MAX_BODY_BYTES) throw ShareException(SHARE_TOO_LARGE, tooLarge = true)
     val response = transport.exchange(buildShareUpload(id, body, origin, ownerKey))
+    // 400 to version 2: a server from before, which cannot take a note of this size whole.
+    if (response.status == 413 || (response.status == 400 && sharePayloadVersion(notes) == 2)) throw ShareException(SHARE_TOO_LARGE, response.status, tooLarge = true)
     if (response.status !in 200..299) throw ShareException(shareErrorMessage(response.status, response.body), response.status)
     // Sent without a key, the server makes one and answers it: keep it, or this device could not stop the link.
     val issued = runCatching { (parseJson(response.body) as? JsonValue.Obj)?.string("ownerKey") }.getOrNull()
