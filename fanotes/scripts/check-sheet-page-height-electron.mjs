@@ -118,6 +118,14 @@ const inkOf = async (name) => {
   const text = new TextDecoder().decode(await archive.read('note.famd'))
   return famd.parseFamd(text).payload?.ink ?? null
 }
+/** The note as written: an archive also gets a new preview picture by itself, which is no change of the note. */
+const writtenOf = async (name) => {
+  const file = fileOf(name)
+  if (!file.endsWith('.fanote')) return fs.readFileSync(file, 'utf8')
+  const { archive } = await store.readFanoteFile(file)
+  const text = async (entry) => new TextDecoder().decode(await archive.read(entry))
+  return `${await text('note.md')}\n${await text('note.famd')}`
+}
 /** Paper px of every stroke, from the file. */
 const marksOf = (ink) => ink.strokes.map((stroke) => stroke.points[0].y * ink.sourceHeight)
 const same = (found, wanted) => found.length === wanted.length && found.every((value, index) => Math.abs(value - wanted[index]) <= 2)
@@ -178,14 +186,14 @@ try {
   }
 
   for (const { name } of TABLET) {
-    const before = fs.readFileSync(fileOf(name))
+    const before = await writtenOf(name)
     await open(name)
     const first = await paper()
     ok(`${name}: the sheet is as high as the page of its ink`, first.height >= PAGE - 1, `${first.height} px`)
     await shot(name)
     await pen()
     await sleep(1500)
-    ok(`${name}: opening it leaves the file alone`, before.equals(fs.readFileSync(fileOf(name))))
+    ok(`${name}: opening it leaves the file alone`, before === await writtenOf(name))
     await draw(name, 640)
     let marks = marksOf(await inkOf(name))
     ok(`${name}: old strokes stay when it is written on, the new one is where it was drawn`, same(marks, [...MARKS, 640]), shown(marks))
@@ -234,9 +242,9 @@ try {
     ok(`${name}: and every stroke stays`, same(marksOf(ink), [...wanted, edge, 420]), shown(marksOf(ink)))
   }
 
-  // What the beta's insertion wrote: the content's height x 900 / 820 for the same sheet.
-  const stretch = 900 / 820
-  await seedArchive('EinfuegBild', 'bild-d', content * stretch, MARKS.slice(0, 2).map((y) => y * stretch))
+  // What the beta's insertion wrote for the same sheet: 900 / 820 of the content's height, here without the hidden line.
+  const stored = (content - 27) * 900 / 820
+  await seedArchive('EinfuegBild', 'bild-d', stored, MARKS.slice(0, 2).map((y) => y * stored / content))
   await page.locator('.file-tree__row', { hasText: 'EinfuegBild' }).first().waitFor({ timeout: 20_000 })
   await open('EinfuegBild')
   await pen()

@@ -152,7 +152,11 @@ const sheetKind = (body, worksheets) => {
 const drawnPart = (column, kind, ink, shown) => {
   if (!kind) return 1
   const least = leastPart(column)
-  if (kind === 'flow') return Math.abs(finite(shown, 0) / sheetOf(ink).height - least) < 0.002 ? least : 1
+  if (kind === 'flow') {
+    const { height } = sheetOf(ink)
+    const over = finite(shown, 0) - height * least
+    return height !== 1273 && over >= -1.5 && over <= 30 ? Math.min(1, finite(shown, 0) / height) : 1
+  }
   const part = clamp(finite(shown, 0) / sheetOf(ink).height, least, 1)
   return part - least < 0.002 ? least : 1 - part < 0.002 ? 1 : part
 }

@@ -471,7 +471,7 @@ import {
 import { noteLinksAfterOriginGrow, type NoteLinkRecord } from '../lib/noteLink'
 import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, type NoteTextField } from '../lib/noteTextField'
 import { paperPagesSized } from '../lib/watchPaperPages'
-import { holdInkSheet, watchStretchedInsert } from '../lib/inkSheetHeight'
+import { holdInkSheet, mayBeStretchedInsert, watchStretchedInsert } from '../lib/inkSheetHeight'
 import {
   applyVisualGrowCorrection,
   lockPaperViewportEditorScroll,
@@ -2110,6 +2110,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const inkExtentPaperRef = useRef<HTMLElement | null>(null)
   /** This page holds or held ink: the sheet below a document keeps the page's height (lib/inkSheetHeight.ts). */
   const inkHeldRef = useRef(false)
+  const stretchedInsertRef = useRef(false)
   const settleBlankSheetRef = useRef(() => {})
   const pendingGrowRemapRef = useRef<{
     prevH: number
@@ -4411,6 +4412,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // box, not from whatever this board measured before the document came.
       paintedLayoutRef.current = { w: sourceWidthRef.current, h: sourceHeightRef.current }
       inkHeldRef.current = Boolean((Array.isArray(raw.strokes) && raw.strokes.length) || (Array.isArray(raw.sections) && raw.sections.length))
+      stretchedInsertRef.current = mayBeStretchedInsert(raw)
       pendingGrowRemapRef.current = null
       pendingStaleLayoutRef.current = null
       // On a PDF the saved page also names the page column its ink was placed against; the first
@@ -6128,8 +6130,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   useEffect(() => watchStretchedInsert(resolvePaperElement(), () => (
-    inkHeldRef.current && !inkEditedRef.current && !activeStrokeRef.current && !inkLoadBlocksSave() ? sourceHeightRef.current : null
+    inkHeldRef.current && stretchedInsertRef.current && !inkEditedRef.current && !activeStrokeRef.current && !inkLoadBlocksSave() ? sourceHeightRef.current : null
   ), (height) => {
+    stretchedInsertRef.current = false
     sourceHeightRef.current = height
     paintedLayoutRef.current = { w: paintedLayoutRef.current.w, h: height }
     setSourceHeight(height)

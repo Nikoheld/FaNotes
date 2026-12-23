@@ -23,12 +23,23 @@ const contentHeight = (paper: HTMLElement) => {
   return height
 }
 
-/** v2026.12.2-beta.4 stored the page of a note it had inserted a note into 900 / 820 as high as its content. */
+/**
+ * v2026.12.2-beta.4 stored the page of a note it had inserted a note into 900 / 820 as high as its content, sometimes
+ * measured without the hidden line of the handwriting (28 px).
+ */
 const INSERTED_STRETCH = 900 / 820
+const HIDDEN_LINE_SLACK = 30
+/** The page a tablet note starts with; no insertion made one. */
+const START_HEIGHT = 1273
 
-/** Whether a page `stored` px high is one of those: its content ends exactly where that version drew the page's end. */
+/** Whether that version can have written the page: its height is not a whole number, or the desktop saved it since. */
+export const mayBeStretchedInsert = (ink: { sourceHeight?: unknown; transcriptMode?: unknown }) => (
+  typeof ink.sourceHeight === 'number' && ink.sourceHeight !== START_HEIGHT && (!Number.isInteger(ink.sourceHeight) || ink.transcriptMode !== undefined)
+)
+
+/** Whether a page `stored` px high is one of those: its content ends where that version drew the page's end. */
 export const isStretchedInsert = (stored: number, content: number) => (
-  content > 1 && Math.abs(stored / INSERTED_STRETCH - content) <= 1.5
+  content > 1 && content - stored / INSERTED_STRETCH >= -1.5 && content - stored / INSERTED_STRETCH <= HIDDEN_LINE_SLACK
 )
 
 /**
