@@ -104,6 +104,8 @@ const samplesOf = (stroke: RawStroke, columns: RawColumns): number[] | null => {
  * after the board's own save: up to about a tenth of a pixel). More than that is a change by the other device.
  */
 const POSITION_TOLERANCE_PX = 0.5
+/** A file keeps a position as one of so many steps of the page: on a tall page one step is some pixels. */
+const FILE_STEPS = 65535
 const VALUE_TOLERANCE = 2e-5
 const closeValue = (a: number, b: number) => (a !== a && b !== b) || Math.abs(a - b) <= VALUE_TOLERANCE * Math.max(Math.abs(a), Math.abs(b)) + 1e-12
 const closeJson = (a: unknown, b: unknown): boolean => {
@@ -144,7 +146,7 @@ const saveScaleOf = (previous: Record<string, unknown>, next: Record<string, unk
   const nh = next.sourceHeight
   if (typeof pw !== 'number' || typeof nw !== 'number' || typeof ph !== 'number' || typeof nh !== 'number' || !(pw > 0) || !(nw > 0) || !(ph > 0) || !(nh > 0)) return null
   if (Math.abs(pw - nw) > 0.5 + 1e-6 || Math.abs(ph - nh) > 0.5 + 1e-6) return null
-  return { limitX: POSITION_TOLERANCE_PX / Math.min(pw, nw), limitY: POSITION_TOLERANCE_PX / Math.min(ph, nh) }
+  return { limitX: POSITION_TOLERANCE_PX / Math.min(pw, nw) + 1 / FILE_STEPS, limitY: POSITION_TOLERANCE_PX / Math.min(ph, nh) + 1 / FILE_STEPS }
 }
 
 /**
@@ -213,9 +215,9 @@ export const arrivedStrokeScale = (current: ModelMap, base: ModelMap): ModelMap 
 
 type PageBox = { w: number; h: number; ox: number; oy: number }
 type PlacedStroke = { points?: ReadonlyArray<{ x?: number; y?: number }> }
-/** A file and a board round a position each: px of the paper, and thousandths of the page. */
+/** Beside what a file rounds (`FILE_STEPS`): px of the paper, and thousandths of the page. */
 const ON_PAPER_PX = 1
-const ON_PAGE = 0.04
+const ON_PAGE = 0.01
 
 /**
  * The strokes of `added` that are not on the board yet. A page that was measured differently, or grew since, has other
@@ -223,10 +225,10 @@ const ON_PAGE = 0.04
  */
 export const strokesNotOnBoard = <T extends PlacedStroke>(added: readonly T[], from: PageBox, board: readonly PlacedStroke[], here: PageBox): T[] => {
   const lookup = (own: PageBox, other: PageBox, tolerance: number) => {
-    const size = tolerance * 3
+    const reach = { x: tolerance + (own.w + other.w) / FILE_STEPS, y: tolerance + (own.h + other.h) / FILE_STEPS }
     const place = (stroke: PlacedStroke, box: PageBox, k: number) => [(Number(stroke.points?.[k]?.x) || 0) * box.w - box.ox, (Number(stroke.points?.[k]?.y) || 0) * box.h - box.oy]
     const cells = new Map<string, PlacedStroke[]>()
-    const cell = (count: number, x: number, y: number) => `${count}|${Math.floor(x / size)}|${Math.floor(y / size)}`
+    const cell = (count: number, x: number, y: number) => `${count}|${Math.floor(x / reach.x)}|${Math.floor(y / reach.y)}`
     for (const stroke of board) {
       const [x, y] = place(stroke, own, 0)
       const key = cell(stroke.points?.length ?? 0, x, y)
@@ -238,11 +240,11 @@ export const strokesNotOnBoard = <T extends PlacedStroke>(added: readonly T[], f
       const count = stroke.points?.length ?? 0
       const [x, y] = place(stroke, other, 0)
       for (let near = 0; near < 9; near += 1) {
-        const there = cells.get(cell(count, x + ((near % 3) - 1) * size, y + (Math.floor(near / 3) - 1) * size))
+        const there = cells.get(cell(count, x + ((near % 3) - 1) * reach.x, y + (Math.floor(near / 3) - 1) * reach.y))
         if (there?.some((twin) => {
           for (let k = 0; k < count; k += 1) {
             const [a, b] = [place(stroke, other, k), place(twin, own, k)]
-            if (Math.abs(a[0] - b[0]) > tolerance || Math.abs(a[1] - b[1]) > tolerance) return false
+            if (Math.abs(a[0] - b[0]) > reach.x || Math.abs(a[1] - b[1]) > reach.y) return false
           }
           return true
         })) return true

@@ -19,9 +19,11 @@ const POINT_KEYS = ['pressure', 't', 'tiltX', 'tiltY']
 const SAME_PX = 0.75
 /** For a stroke that came here on two ways (a note shared live and its file): the numbers can have been rounded twice. */
 const NEAR_PX = 1.5
+/** A file keeps a position as one of so many steps of the page. */
+const STEPS = 65535
 const CELL_PX = 4
-/** Two roundings of a position, in thousandths of the page. */
-const SAME_FRACTION = 0.04
+/** Beside the rounding of both, in thousandths of the page. */
+const SAME_FRACTION = 0.01
 /** The parts of a page that say where its strokes belong. */
 const STRUCTURE = ['sections', 'constructionLayers', 'pdfLayout']
 
@@ -73,14 +75,17 @@ const frameOf = (ink) => {
 const UNIT = { w: 1000, h: 1000, ox: 0, oy: 0 }
 const sameFrame = (left, right) => left.w === right.w && left.h === right.h && left.ox === right.ox && left.oy === right.oy
 
+/** How far apart one position can be on two pages, px: `tolerance`, and what a file rounds on each. On a tall page that is far more. */
+const reachOf = (left, right, tolerance) => ({ x: tolerance + (left.w + right.w) / STEPS, y: tolerance + (left.h + right.h) / STEPS })
 /** Whether two strokes with the same number of points lie on the same place of the paper. */
 const samePlace = (left, leftFrame, right, rightFrame, tolerance) => {
   if (left.points.length !== right.points.length) return false
+  const reach = reachOf(leftFrame, rightFrame, tolerance)
   for (let index = 0; index < left.points.length; index += 1) {
     const a = left.points[index]
     const b = right.points[index]
-    if (!(Math.abs((a.x * leftFrame.w - leftFrame.ox) - (b.x * rightFrame.w - rightFrame.ox)) <= tolerance)) return false
-    if (!(Math.abs((a.y * leftFrame.h - leftFrame.oy) - (b.y * rightFrame.h - rightFrame.oy)) <= tolerance)) return false
+    if (!(Math.abs((a.x * leftFrame.w - leftFrame.ox) - (b.x * rightFrame.w - rightFrame.ox)) <= reach.x)) return false
+    if (!(Math.abs((a.y * leftFrame.h - leftFrame.oy) - (b.y * rightFrame.h - rightFrame.oy)) <= reach.y)) return false
   }
   return true
 }
@@ -123,7 +128,9 @@ const pairStrokes = (left, leftFrame, leftSignatures, right, rightFrame, rightSi
   })
   if (!open.length) return { pairs, moved, same }
   // The others by where they begin: one app writes a stroke with other digits and fields than the next.
-  const cell = (stroke, frame) => (stroke.points.length ? [Math.floor((stroke.points[0].x * frame.w - frame.ox) / CELL_PX), Math.floor((stroke.points[0].y * frame.h - frame.oy) / CELL_PX)] : [0, 0])
+  const reach = reachOf(leftFrame, rightFrame, SAME_PX)
+  const size = { x: Math.max(CELL_PX, reach.x), y: Math.max(CELL_PX, reach.y) }
+  const cell = (stroke, frame) => (stroke.points.length ? [Math.floor((stroke.points[0].x * frame.w - frame.ox) / size.x), Math.floor((stroke.points[0].y * frame.h - frame.oy) / size.y)] : [0, 0])
   const byStart = new Map()
   for (const list of waiting.values()) for (const index of list) {
     const key = `${right[index].points.length}:${cell(right[index], rightFrame)}`
@@ -149,10 +156,10 @@ const pairStrokes = (left, leftFrame, leftSignatures, right, rightFrame, rightSi
   return { pairs, moved, same }
 }
 
-/** Whether one of `list` lies where a stroke lies, looked up by where it begins. */
-const strokesByPlace = (list, frame, tolerance, matches) => {
-  const size = tolerance * 3
-  const start = (stroke, on) => (stroke.points.length ? [Math.floor((stroke.points[0].x * on.w - on.ox) / size), Math.floor((stroke.points[0].y * on.h - on.oy) / size)] : [0, 0])
+/** Whether one of `list` lies where a stroke of the page `from` lies, looked up by where it begins. */
+const strokesByPlace = (list, frame, from, tolerance, matches) => {
+  const size = reachOf(frame, from, tolerance)
+  const start = (stroke, on) => (stroke.points.length ? [Math.floor((stroke.points[0].x * on.w - on.ox) / size.x), Math.floor((stroke.points[0].y * on.h - on.oy) / size.y)] : [0, 0])
   const there = new Map()
   for (const stroke of list) {
     const key = `${stroke.points.length}:${start(stroke, frame)}`
@@ -160,7 +167,7 @@ const strokesByPlace = (list, frame, tolerance, matches) => {
     if (cell) cell.push(stroke)
     else there.set(key, [stroke])
   }
-  return (stroke, from) => {
+  return (stroke) => {
     const [x, y] = start(stroke, from)
     for (let near = 0; near < 9; near += 1) {
       const cell = there.get(`${stroke.points.length}:${[x + (near % 3) - 1, y + Math.floor(near / 3) - 1]}`)
@@ -208,13 +215,13 @@ const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto
   // Already on the page: drawn here and saved while an older page was on its way, or received through a live share.
   const sizes = new Map()
   for (const own of drawn) if (idOf(own) !== null) sizes.set(idOf(own), (sizes.get(idOf(own)) ?? new Set()).add(own.points.length))
-  const here = strokesByPlace(drawn, frames.ours, NEAR_PX)
-  const fresh = added.filter((stroke) => !(idOf(stroke) !== null && sizes.get(idOf(stroke))?.has(stroke.points.length)) && !here(stroke, frames.stored))
+  const here = strokesByPlace(drawn, frames.ours, frames.stored, NEAR_PX)
+  const fresh = added.filter((stroke) => !(idOf(stroke) !== null && sizes.get(idOf(stroke))?.has(stroke.points.length)) && !here(stroke))
   // The same strokes at the same fractions of another page box: one page, measured two ways, and nobody can say which box is right.
   // They are not new. Without this a window that names no page doubled all of a page it did have.
   if (fresh.length && !sameFrame(frames.ours, frames.stored)) {
-    const stretched = strokesByPlace(drawn, UNIT, SAME_FRACTION, sameWriting)
-    if (fresh.some((stroke) => stretched(stroke, UNIT))) return conflict('page box')
+    const stretched = strokesByPlace(drawn, UNIT, UNIT, SAME_FRACTION, sameWriting)
+    if (fresh.some(stretched)) return conflict('page box')
   }
   if (!fresh.length && !gone.size) return SAME
 

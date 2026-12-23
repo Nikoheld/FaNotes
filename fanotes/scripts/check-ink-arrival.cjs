@@ -220,6 +220,22 @@ const run = async () => {
     const first = uniteArrivedInk(null, page(stored, tall), page(drawn, wide))
     assert.deepEqual([first.kind, first.added, first.ink.strokes.length], ['united', count, count + 2])
   })
+  await test('a very tall page: one step of the file is more than two pixels, the strokes are the same all the same', () => {
+    const round = (value) => Math.round(value * 65535) / 65535
+    const at = (h) => ({ w: 1154, h, ox: 0, oy: 0 })
+    const saved = (list) => list.map((item) => ({ ...item, points: item.points.map((point) => ({ ...point, x: round(point.x), y: round(point.y) })) }))
+    for (const [start, grown] of [[60_500, 61_000], [145_200, 145_900], [145_200, 152_000]]) {
+      const lines = (h) => Array.from({ length: 4000 }, (_, index) => { const { id: _id, ...item } = stroke('', 20 + (index % 40) * 27, 20 + Math.floor(index / 40) * 600 * (start > 100_000 ? 2.4 : 1), at(h)); return item })
+      const [known, stored, ours] = [page(saved(lines(start)), at(start)), page(saved(lines(grown)), at(grown)), page([...lines(start), O], at(start))]
+      const result = uniteArrivedInk(known, stored, ours)
+      assert.deepEqual([result.kind, result.added], ['same', undefined], `${start} px, saved at ${grown} px`)
+      const none = uniteArrivedInk(null, stored, ours)
+      assert.deepEqual([none.kind, none.added], ['same', undefined], `${start} px, saved at ${grown} px, no page named`)
+      // A real arrival is still one stroke.
+      const one = uniteArrivedInk(known, page([...stored.strokes, stroke('t', 500, 30_000, at(grown))], at(grown)), ours)
+      assert.deepEqual([one.kind, one.added], ['united', 1])
+    }
+  })
   await test('6000 strokes of a page the window did not name are found again in well under a second', () => {
     const strokes = Array.from({ length: 6000 }, (_, index) => { const { id: _id, ...item } = stroke('', 20 + (index % 60) * 13, 5 + Math.floor(index / 60) * 11); return item })
     const before = Date.now()

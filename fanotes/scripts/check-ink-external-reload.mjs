@@ -167,7 +167,9 @@ assert.ok(!board.includes('frameTrustedRef') && !board.includes('scaleEpochRef')
   assert.equal(strokesNotOnBoard(own, box(900, 12730), moved(own, 1, 12730 / 13000), box(900, 13000)).length, 0, 'from before the sheet grew')
   assert.equal(strokesNotOnBoard(own, box(900, 12730), own, box(1154, 16323)).length, 0, 'the same page measured differently')
   assert.deepEqual(strokesNotOnBoard([...own.slice(0, 5), other], box(900, 12730), own, box(900, 12730)), [other], 'a new stroke 3.6 px beside another one is new')
-  assert.ok(Date.now() - before < 5000, `took ${Date.now() - before} ms`)
+  const [tall, taller] = [box(1154, 145_200), box(1154, 145_900)]
+  assert.equal(strokesNotOnBoard(moved(own, 1, 1), tall, own.map((item) => ({ points: item.points.map((point) => ({ x: point.x, y: point.y * tall.h / taller.h })) })), taller).length, 0, 'one step of the file is 2.2 px on a very tall page')
+  assert.ok(Date.now() - before < 8000, `took ${Date.now() - before} ms`)
 }
 await server.close()
 console.log('ink external reload: ok')
