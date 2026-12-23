@@ -38,6 +38,6 @@ assert.equal(resize.has(carryStepEntries(plainStep, [...plainStep], maps)), fals
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
 assert.ok(!/\.map\(\((?:step|snapshot)\) => \[\.\.\./u.test(board), 'no step is rebuilt as a plain array')
-assert.equal((board.match(/carryStepEntries\(/gu) ?? []).length, 4, 'the page that arrives and the live ink carry the entries (undo and redo each)')
+assert.equal((board.match(/carryStepEntries\(/gu) ?? []).length, 5, 'the page that arrives and the live ink (undo and redo each) and the removal of converted ink carry the entries')
 await server.close()
 console.log('ink step carry: ok')

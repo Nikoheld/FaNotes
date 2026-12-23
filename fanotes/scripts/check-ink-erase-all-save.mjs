@@ -76,7 +76,7 @@ try {
   assert.equal(refused(page([])), true, 'an empty page without any step is still refused over stored strokes')
 
   // The board builds its saved history through this function.
-  assert.match(board, /const inkHistory = encodePersistedInkHistory\(strokesRef\.current, undoRef\.current, redoRef\.current, \(entry\) => resizeStepsRef\.current\.has\(entry\)\)/)
+  assert.match(board, /const inkHistory = encodePersistedInkHistory\(strokesRef\.current, undoRef\.current\.filter\(changesInk\), redoable\.filter\(changesInk\), \(entry\) => resizeStepsRef\.current\.has\(entry\)\)/)
 
   console.log('ink-erase-all-save ok')
 } finally {

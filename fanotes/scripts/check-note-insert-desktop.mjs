@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { PDFDocument } from 'pdf-lib'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile as clickFile, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const famd = require('../electron/famd.cjs')
@@ -150,6 +150,11 @@ const dialogGone = (page) => until(async () => {
   if (error) throw new Error(`insertion refused: ${error}`)
   return await page.locator('.insert-note-dialog').count() === 0
 }, 'insert dialog closed', 60_000)
+/** Opens a note and waits until it is the open one: the note before may show the same lines, so a line alone does not tell. */
+const openFile = async (page, name, folder = null) => {
+  await clickFile(page, name, folder)
+  await until(() => page.locator('.note-tab.active').evaluateAll((tabs, wanted) => tabs.some((tab) => (tab.getAttribute('title') ?? '').split('/').pop().replace(/\.[a-z]+$/u, '') === wanted), name), `${name} is the open note`, 20_000)
+}
 const insertNamed = async (page, query) => {
   await openDialog(page)
   await page.locator('.insert-note-dialog input[type="search"]').fill(query)
@@ -462,7 +467,11 @@ try {
     const full = payload('Sammlung.famd')
     await page.locator('.unified-note-view').press('Control+z')
     await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 0), 'all of it taken back', 20_000)
-    ok('one undo takes all of it back', full.ink.strokes.length === 3 && payload('Sammlung.famd').ink.strokes.length === 1 && payload('Sammlung.famd').textFields.length === 1 && !text('Sammlung.md').includes('Quelle'))
+    const back = () => { const now = payload('Sammlung.famd'); return { ink: now.ink.strokes.length, boxes: now.textFields.length, text: text('Sammlung.md').includes('Quelle') } }
+    const first = back()
+    // The step writes the text first and the ink and the boxes after it: all of it has to arrive.
+    const allBack = await until(async () => { const now = back(); return now.ink === 1 && now.boxes === 1 && !now.text }, 'all of it out of the files').then(() => true, () => false)
+    ok('one undo takes all of it back', full.ink.strokes.length === 3 && allBack, JSON.stringify({ inserted: full.ink.strokes.length, first, now: back() }))
     await openFile(page, 'Alles')
     await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 2), 'the full note again', 20_000)
     await until(() => page.locator('.note-text-field', { hasText: 'Auf Blatt zwei' }).count(), 'its text boxes')
@@ -496,14 +505,16 @@ try {
     await shot(page, '10-pdf-in-pdf')
     await page.locator('.pdf-note-page').first().click({ position: { x: 20, y: 20 } }).catch(() => {})
     await page.keyboard.press('Control+z')
-    await until(async () => await pages('Skript.pdf') === 3, 'pages taken back')
-    ok('undo: the old PDF byte for byte, text boxes on their old pages', sha(fs.readFileSync(inVault('Skript.pdf'))) === sha(skript) && payload('Skript.famd').textFields.every((item) => ({ 'Seite zwei': 2, 'Seite drei': 3 })[item.text] === item.page))
+    // The step writes the PDF first and the note's own file after it: both have to arrive.
+    const onPages = (places) => { const { textFields } = payload('Skript.famd'); return textFields.length === Object.keys(places).length && textFields.every((item) => places[item.text] === item.page) }
+    const takenBack = await until(async () => sha(fs.readFileSync(inVault('Skript.pdf'))) === sha(skript) && onPages({ 'Seite zwei': 2, 'Seite drei': 3 }), 'pages and text boxes taken back').then(() => true, () => false)
+    ok('undo: the old PDF byte for byte, text boxes on their old pages', takenBack, `${await pages('Skript.pdf')} pages, ${JSON.stringify(payload('Skript.famd').textFields.map((item) => [item.text, item.page]))}`)
     await until(() => page.locator('.pdf-note-page').count().then((n) => n === 3), 'view shows three pages', 30_000)
     await waitPdfRendered(page, 1)
     await sleep(800)
     await page.keyboard.press('Control+Shift+Z')
-    await until(async () => await pages('Skript.pdf') === 5, 'pages back')
-    ok('redo brings the pages back', payload('Skript.famd').textFields.length === 3)
+    const broughtBack = await until(async () => await pages('Skript.pdf') === 5 && onPages({ 'Auf Blatt zwei': 3, 'Seite zwei': 4, 'Seite drei': 5 }), 'pages and text boxes back').then(() => true, () => false)
+    ok('redo brings the pages back', broughtBack, `${await pages('Skript.pdf')} pages, ${JSON.stringify(payload('Skript.famd').textFields.map((item) => [item.text, item.page]))}`)
     await until(() => page.locator('.pdf-note-page').count().then((n) => n === 5), 'view shows five pages again', 30_000)
     await sleep(500)
 
