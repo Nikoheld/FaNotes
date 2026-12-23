@@ -11,6 +11,10 @@
 //   erase, lasso      (small, no PDF) an eraser path, or a drag of the selected ink, right after Ctrl+Z does nothing at all
 //   draw-quit         a stroke right after Ctrl+Z, then the app is closed at once: the stroke is in the file
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
+//   write-on, write-redo  24 strokes in a row right after Ctrl+Z (or its redo), the processor four times slower
+//                     (NOTE_INSERT_INK_CPU): each is in the file once, whole, and where the sheet was under it at the press
+//   press-ready       (full, no PDF) one stroke while the new page still loads, which is kept, and the next in the very moment
+//                     the page is ready, before the kept one is on it: both are there, whole and in their place
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
 //   typing            keyboard mode, undo and redo in quick succession with typing in between, then the pen
@@ -39,15 +43,16 @@ const inkOf = (strokes, height = 1273, paperStyle = 'lines') => ({ schemaVersion
 const own = (size) => Array.from({ length: size }, (_u, k) => wave(80 + (k % 5) * 150, 300 + Math.floor(k / 5) * 9, 120, OWN))
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready']
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES)
 const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
+const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(name === 'draw-waiting' && format === 'pdf')).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(name === 'draw-waiting' && format === 'pdf') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -76,6 +81,7 @@ const run = async (format, size) => {
   const inkWrites = (order) => { const target = path.join(profile.configHome, 'ink-writes.json'); if (order) fs.writeFileSync(target, JSON.stringify(order)); else fs.rmSync(target, { force: true }) }
 
   const calls = path.join(profile.configHome, 'ink-calls.log')
+  let writeOns = 0
   let app = null
   let browser = null
   let page = null
@@ -191,6 +197,80 @@ const run = async (format, size) => {
           await holds(`${name} right after Ctrl+Z does nothing`, `${mine}/0/0`)
           ok(say('every stroke is where it was'), await rows() === before, `${before} -> ${await rows()}`)
           if (name === 'erase') { await drag(path); await holds('the same path a moment later erases', `${mine - 1}/0/0`) }
+          await pen()
+          continue
+        }
+        /** The strokes drawn since `watchLines` against the file: each one there, as long as it was drawn, where the sheet was under it. */
+        const compare = async (put, longOf) => {
+          const lines = await page.evaluate(() => window.__lines)
+          await holds(`${lines.length} lines written on are there`, `${mine}/${put}/${lines.length}`)
+          const ink = await inkFile(note)
+          const scale = format === 'pdf' ? (await sheet()).width / ink.sourceWidth : 1
+          const found = ink.strokes.filter(({ color }) => color !== OWN && color !== PUT).map(({ points }) => {
+            const xs = points.map((point) => point.x * ink.sourceWidth * scale)
+            return { long: Math.max(...xs) - Math.min(...xs), left: xs[0] - (ink.sourceOriginX ?? 0) * scale, top: (points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)) * scale }
+          })
+          const wrong = lines.flatMap((line) => {
+            const long = longOf(line)
+            const at = found.findIndex((stroke) => Math.abs(stroke.long - long) < 3)
+            if (at < 0) return [`${long} px: missing or not whole`]
+            const [stroke] = found.splice(at, 1)
+            const off = [stroke.left - line.left, stroke.top - line.top]
+            return off.some((value) => Math.abs(value) > 1.5) ? [`${long} px: drawn at ${line.top.toFixed(0)}, off by ${off.map((value) => value.toFixed(1))}`] : []
+          })
+          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, top }) => [Math.round(long), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
+        }
+        const watchLines = () => page.evaluate(() => {
+          window.__inkDropTrace = []; window.__lines = []
+          const seen = (event) => {
+            if (!event.target.closest?.('.lw-canvas-surface')) return
+            const sheet = document.querySelector('.unified-paper').getBoundingClientRect()
+            window.__lines.push({ x: event.clientX, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: sheet.width, high: Math.round(sheet.height) })
+          }
+          window.__seenLines?.(); document.addEventListener('pointerdown', seen, true); window.__seenLines = () => document.removeEventListener('pointerdown', seen, true)
+        })
+        if (name === 'press-ready') {
+          await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await watchLines()
+          const view = await page.locator('.unified-note-view').first().boundingBox()
+          const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
+          // `data-ink-restoring` is on the pen layer while its page loads and goes when it is ready; the observer runs right
+          // after each, before any timer. Line k starts at x + k and is 60 + 60k px long.
+          await page.evaluate(([x, y]) => {
+            window.__early = []
+            const send = (type, left, top) => document.elementFromPoint(left, top).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.5, clientX: left, clientY: top }))
+            const line = (k, from, to) => { for (let step = from; step <= to; step += 1) send(step ? 'pointermove' : 'pointerdown', x + k + step * (60 + 60 * k) / 10, y + k * 60) }
+            const lift = (k) => send('pointerup', x + k + 60 + 60 * k, y + k * 60)
+            const observer = new MutationObserver((changes) => {
+              for (const { target } of changes) {
+                if (target.hasAttribute('data-ink-restoring') && !window.__early.length) { window.__early.push('loading'); line(0, 0, 10); lift(0) }
+                else if (!target.hasAttribute('data-ink-restoring') && window.__early.length === 1) { window.__early.push('ready'); observer.disconnect(); line(1, 0, 4); setTimeout(() => { line(1, 5, 10); lift(1) }, 80) }
+              }
+            })
+            observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-ink-restoring'] })
+          }, [x, y])
+          await history('Control+z')
+          await until(() => page.evaluate(() => window.__early.length === 2), 'both presses', 20_000)
+          await sleep(400)
+          await compare(0, (line) => 60 + 60 * (line.x - x))
+          await pen()
+          continue
+        }
+        if (name === 'write-on' || name === 'write-redo') {
+          const put = name === 'write-on' ? 0 : 2
+          await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1200)
+          if (put) { await history('Control+z'); await until(async () => await tally(note).catch(() => '') === `${mine}/0/0`, 'undone'); await sleep(1200) }
+          const cdp = await page.context().newCDPSession(page)
+          await watchLines()
+          const view = await page.locator('.unified-note-view').first().boundingBox()
+          const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
+          await cdp.send('Emulation.setCPUThrottlingRate', { rate: slower })
+          await history(put ? 'Control+Shift+Z' : 'Control+z')
+          // Line k starts at x + k and is 40 + 8k px long: a lost, split or joined one is told by its length.
+          const pause = [15, 50, 100][writeOns++ % 3]
+          for (let k = 0; k < 24; k += 1) { await drag(Array.from({ length: 6 }, (_u, step) => [x + k + step * (40 + 8 * k) / 5, y + k * 16])); await sleep(pause) }
+          await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); await cdp.detach()
+          await compare(put, (line) => 40 + 8 * (line.x - x))
           await pen()
           continue
         }
