@@ -1,5 +1,6 @@
 // Is the note here the one that was synced, although it was edited (or converted to an archive) since? Used for shares
 // from before the vault of a share was noted, see `UserShareManager.vaultOf`. Unsure means no.
+import { parseFamd, stripFamdPayload } from '../famd'
 import { openFanote, type FanoteArchive } from '../fanote'
 import { ENTRY_NOTE_FAMD, ENTRY_NOTE_MD } from '../fanote/manifest'
 import { sha256Hex } from './crypto'
@@ -36,11 +37,61 @@ const textsOf = async (file: ProofFile, archive: FanoteArchive | null): Promise<
 const tellingLines = (text: string) => new Set(text.split(/\r\n?|\n/u).map((line) => line.trim())
   .filter((line) => !line.startsWith('#')).map((line) => line.replace(/[\d\s]+/gu, '')).filter((line) => line.length >= 12))
 
-/** What the other notes of the vault hold: a line or an archive's creation time that is there too says nothing about this note. */
-export type OtherNotes = { lines: Set<string>; created: Set<string> }
+/** A stroke with fewer points (a dot, a comma) says nothing. */
+const TELLING_POINTS = 4
+/** So many different strokes of its own must be the same before handwriting tells a note. */
+const TELLING_STROKES = 5
+
+type Stroke = { key: string; y: number[] }
+
+/**
+ * The strokes of a handwriting page. `key`: every point's place across the page and its time, exactly as written; no two strokes
+ * of a pen agree in that. `y` is in page units and compared apart: text typed above moves a stroke down as a whole.
+ */
+const strokesOf = (text: string | undefined): Stroke[] => {
+  if (!text) return []
+  let ink: { strokes?: unknown; sourceHeight?: unknown } | null | undefined
+  try { ink = parseFamd(text).payload?.ink as typeof ink } catch { return [] }
+  const height = Number(ink?.sourceHeight)
+  if (!Array.isArray(ink?.strokes) || !(height > 0)) return []
+  return ink.strokes.flatMap((stroke: { points?: Array<{ x: number; y: number; t?: number }> } | null) => {
+    const points = Array.isArray(stroke?.points) ? stroke.points : []
+    if (points.length < TELLING_POINTS || !points.every((point) => Number.isFinite(point?.x) && Number.isFinite(point.y))) return []
+    return [{ key: points.map((point) => `${point.x},${point.t ?? ''}`).join(';'), y: points.map((point) => point.y * height) }]
+  })
+}
+
+const sameShape = (a: Stroke, b: Stroke) => a.y.every((y, index) => Math.abs((y - a.y[0]) - (b.y[index] - b.y[0])) < 0.5)
+
+/**
+ * The same handwriting, for a note with hardly any words. Strokes that other notes hold too (pasted, a template) do not count.
+ * `settled`: the shared version is the one last synced here. Then the note here is sent over it, so most of it must still be
+ * here, as with a text. Otherwise both sides wrote since, and nothing is replaced without a copy: there it is enough that
+ * more than half of the strokes here are the shared ones.
+ */
+const sameInk = (shared: string | undefined, here: string | undefined, settled: boolean, others: OtherNotes) => {
+  const [before, now] = [shared, here].map((text) => strokesOf(text).filter((stroke) => !others.strokes.has(stroke.key)))
+  const left = new Map<string, Stroke[]>()
+  for (const stroke of now) left.set(stroke.key, [...left.get(stroke.key) ?? [], stroke])
+  const different = new Set<string>()
+  let same = 0
+  for (const stroke of before) {
+    const candidates = left.get(stroke.key) ?? []
+    const index = candidates.findIndex((candidate) => sameShape(stroke, candidate))
+    if (index < 0) continue
+    candidates.splice(index, 1)
+    different.add(stroke.key)
+    same += 1
+  }
+  if (different.size < TELLING_STROKES) return false
+  return same >= Math.ceil(before.length * 0.8) || (!settled && same * 2 > now.length)
+}
+
+/** What the other notes of the vault hold: a line, a stroke or an archive's creation time that is there too says nothing about this note. */
+export type OtherNotes = { lines: Set<string>; strokes: Set<string>; created: Set<string> }
 
 export const otherNotes = async (files: AsyncIterable<ProofFile>): Promise<OtherNotes> => {
-  const others: OtherNotes = { lines: new Set(), created: new Set() }
+  const others: OtherNotes = { lines: new Set(), strokes: new Set(), created: new Set() }
   const add = (text: string | undefined) => { if (text) for (const line of tellingLines(text)) others.lines.add(line) }
   for (const template of NOTE_TEMPLATES) for (const language of ['de', 'en'] as const) add(localizeTemplate(template, language).markdown)
   for await (const file of files) {
@@ -49,9 +100,13 @@ export const otherNotes = async (files: AsyncIterable<ProofFile>): Promise<Other
     const { md, famd } = await textsOf(file, archive)
     add(md)
     add(famd)
+    for (const stroke of strokesOf(famd)) others.strokes.add(stroke.key)
   }
   return others
 }
+
+/** Enough lines for `sharedTextMatches`. */
+const hasLinesToJudge = (text: string | undefined) => tellingLines(text ? stripFamdPayload(text) : '').size >= 3
 
 /** At least one line of its own is in both texts. */
 const sharesOwnLine = (shared: string, here: string, others: OtherNotes) => {
@@ -68,7 +123,8 @@ export const sameText = (shared: string | undefined, here: string | undefined, e
   return sharesOwnLine(shared, here, others) || (!exact && equal && tellingLines(shared).size === 0)
 }
 
-export const recognisesNote = async (shared: ProofFile, here: ProofFile, exact: boolean, others: OtherNotes): Promise<boolean> => {
+/** `settled`: `shared` is the version last synced here, see `sameInk`. */
+export const recognisesNote = async (shared: ProofFile, here: ProofFile, exact: boolean, others: OtherNotes, settled = true): Promise<boolean> => {
   const sharedArchive = archiveOf(shared)
   const hereArchive = archiveOf(here)
   if (sharedArchive && hereArchive) {
@@ -81,7 +137,9 @@ export const recognisesNote = async (shared: ProofFile, here: ProofFile, exact: 
     if (Object.values(hereArchive.manifest.entries).some((entry) => entry.sha256 === sha256)) return true
   }
   const [before, now] = await Promise.all([textsOf(shared, sharedArchive), textsOf(here, hereArchive)])
-  return sameText(before.md, now.md, exact, others) || sameText(before.famd, now.famd, exact, others)
+  if (sameText(before.md, now.md, exact, others) || sameText(before.famd, now.famd, exact, others)) return true
+  // Where there are enough words to judge by, they decide.
+  return !exact && !hasLinesToJudge(before.famd) && sameInk(before.famd, now.famd, settled, others)
 }
 
 /** Whether a file that is here byte for byte says that this is the vault: not when it is small, or a note without a line of its own. */

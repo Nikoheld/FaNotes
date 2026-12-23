@@ -172,13 +172,16 @@ const boot = async () => {
     httpServer.close()
     rmSync(dataDirectory, { recursive: true, force: true })
   }
-  return { device, close, writeFanote: (await vite.ssrLoadModule('/src/lib/fanote/index.ts')).writeFanote }
+  const { emptyFamdPayload, serializeFamd } = await vite.ssrLoadModule('/src/lib/famd.ts')
+  /** A handwriting page as the app writes it. */
+  const inkPage = (text, strokes, height = 1273) => serializeFamd(text, { ...emptyFamdPayload('2026-12-01T10:00:00.000Z'), ink: { schemaVersion: 1, sourceWidth: 1154, sourceHeight: height, strokes: strokes.map((points) => ({ points: points.map((point) => ({ ...point, y: point.y / height })), baseWidth: 2, color: '#111111' })) } }, 'v1')
+  return { device, close, inkPage, writeFanote: (await vite.ssrLoadModule('/src/lib/fanote/index.ts')).writeFanote }
 }
 
 /** Anna's vault A holds the shared item, vault B something else at the same path. Ben has accepted. */
-const setup = async ({ device }, { kind = 'note', permission = 'edit', a = { [NOTE]: A_TEXT }, b = { [NOTE]: B_TEXT }, path = kind === 'note' ? NOTE : 'Mathe', marks = 'stable', friend = 'Ben_K' } = {}) => {
-  const anna = await device('anna', 'Anna_F')
-  const ben = await device('ben', 'Ben_K')
+const setup = async ({ device }, { kind = 'note', permission = 'edit', a = { [NOTE]: A_TEXT }, b = { [NOTE]: B_TEXT }, path = kind === 'note' ? NOTE : 'Mathe', marks = 'stable', suffix = '', friend = `Ben_K${suffix}` } = {}) => {
+  const anna = await device('anna', `Anna_F${suffix}`)
+  const ben = await device('ben', `Ben_K${suffix}`)
   anna.host.marks = marks
   ben.host.marks = marks
   for (const [file, text] of Object.entries(a)) anna.host.put('/a', file, text)
@@ -634,6 +637,121 @@ const scenes = {
     await ben.settle()
     assert.equal(ben.host.text('/a', FRIEND_NOTE), 'Noch einmal neu.\n')
   },
+  async 'an update with one vault: handwriting with hardly any words goes on, written before and after'(app) {
+    const page = (...strokes) => app.inkPage('# Heft\n\nWort\n', strokes)
+    const first = pen(1, 20)
+    for (const [name, wrap] of [['Heft.famd', null], ['Heft.md', '# Heft\n\nWort\n']]) {
+      const files = wrap ? { 'Heft.md': wrap, 'Heft.famd': page(...first) } : { 'Heft.famd': page(...first) }
+      const { anna, ben, id } = await setup(app, { a: files, b: {}, path: name, suffix: wrap ? '2' : '' })
+      const there = `${INBOX}/${wrap ? 'Anna_F2' : 'Anna_F'}/Heft/Heft.famd`
+      assert.equal(ben.host.text('/a', there), page(...first), `${name}: arrived`)
+      // The friend wrote before the update, nobody else did: sent as it is.
+      await closedEdit(ben, there, page(...first, ...pen(2, 3)))
+      assert.equal(ben.share(id).vault, 'here', `${name}: the friend wrote`)
+      await anna.settle()
+      assert.equal(anna.host.text('/a', 'Heft.famd'), page(...first, ...pen(2, 3)), `${name}: the strokes arrive`)
+      assert.equal(ben.told.length, 0)
+      // The owner, the same way.
+      await closedEdit(anna, 'Heft.famd', page(...first, ...pen(2, 3), ...pen(3, 4)))
+      assert.equal(anna.share(id).vault, 'here', `${name}: the owner wrote`)
+      await ben.settle()
+      assert.equal(ben.host.text('/a', there), page(...first, ...pen(2, 3), ...pen(3, 4)))
+      // Both wrote since: neither version is lost.
+      ben.shares.dispose()
+      const own = page(...first, ...pen(4, 9))
+      ben.host.put('/a', there, own)
+      anna.host.put('/a', 'Heft.famd', page(...first, ...pen(2, 3), ...pen(3, 4), ...pen(5, 30)))
+      await anna.saved()
+      forgetVaults(ben)
+      await ben.restart()
+      assert.equal(ben.share(id).vault, 'here', `${name}: both wrote`)
+      assert.equal(ben.host.text('/a', there), page(...first, ...pen(2, 3), ...pen(3, 4), ...pen(5, 30)))
+      assert.ok([...ben.host.vaults.get('/a').values()].some((file) => decoder.decode(file.bytes) === own), `${name}: the friend's version is kept`)
+      // And the next strokes of the friend arrive.
+      const next = page(...first, ...pen(2, 3), ...pen(3, 4), ...pen(5, 30), ...pen(6, 1))
+      ben.host.put('/a', there, next)
+      await ben.saved()
+      await anna.settle()
+      assert.equal(anna.host.text('/a', 'Heft.famd'), next)
+    }
+  },
+  async 'an update with one vault: handwriting that moved down on a longer page is the same, a changed one is not'(app) {
+    const first = pen(1, 20)
+    const { anna, id } = await setup(app, { a: { 'Heft.famd': app.inkPage('# Heft\n', first) }, b: {}, path: 'Heft.famd' })
+    await closedEdit(anna, 'Heft.famd', app.inkPage('# Heft\n\nWort\n', first.map((stroke) => stroke.map((point) => ({ ...point, y: point.y + 288 }))), 1561))
+    assert.equal(anna.share(id).vault, 'here')
+    await closedEdit(anna, 'Heft.famd', app.inkPage('# Heft\n', first.map((stroke) => stroke.map((point) => ({ ...point, y: point.y * 1.5 })))))
+    assert.equal(anna.share(id).vault, 'ask')
+  },
+  async 'an update with one vault: other handwriting, a few strokes or a pasted drawing is no proof'(app) {
+    // Every note has strokes of its own: what another note holds too would not count anyway.
+    const page = (seed) => pen(seed, 20)
+    const cases = {
+      'another note of that name': [page(10), page(11)],
+      'one stroke': [pen(12, 1), [...pen(12, 1), ...pen(13, 1)]],
+      'two strokes': [pen(14, 2), [...pen(14, 2), ...pen(15, 1)]],
+      'dots only': [pen(16, 20, 3), [...pen(16, 20, 3), ...pen(17, 1)]],
+      'the same stroke again and again': [Array(20).fill(pen(18, 1)[0]), Array(21).fill(pen(18, 1)[0])],
+      'an old state with most strokes missing': [page(20), page(20).slice(0, 8)],
+      'empty, now written': [[], page(21)],
+      'written, now empty': [page(22), []],
+      'another note with a drawing out of this one': [page(23), [...page(23).slice(0, 8), ...pen(24, 30)]],
+      'strokes that another note holds too': [page(25), [...page(25), ...pen(26, 5)]],
+      'words that differ': [page(27), [...page(27), ...pen(28, 1)], LONG, 'GEHEIM: ganz andere Worte in dieser Notiz.\n'],
+    }
+    const { anna, ben, id } = await setup(app, { a: { 'Erste.md': 'x' }, path: 'Erste.md', b: {} })
+    const ids = {}
+    for (const [name, [shared,, text = '']] of Object.entries(cases)) {
+      anna.host.put('/a', `${name}.famd`, app.inkPage(`# Heft\n${text}`, shared))
+      ids[name] = await anna.shares.share({ path: `${name}.famd`, kind: 'note', username: 'Ben_K', permission: 'edit' })
+    }
+    await ben.settle()
+    await anna.shares.remove(id)
+    const friend = ben.host.all('/a')
+    anna.shares.dispose()
+    // (Each note rewritten, so that no other share proves the vault.)
+    for (const [name, [, here, , text = '']] of Object.entries(cases)) anna.host.put('/a', `${name}.famd`, app.inkPage(`# Heft\n${text}`, here))
+    anna.host.put('/a', 'Vorlage.famd', app.inkPage('# Vorlage\n', page(25)))
+    forgetVaults(anna)
+    await anna.restart()
+    assert.deepEqual(Object.keys(cases).filter((name) => anna.share(ids[name]).vault !== 'ask'), [], 'these rest')
+    await ben.settle()
+    assert.deepEqual(ben.host.all('/a').filter((line) => !line.includes('/Erste')), friend.filter((line) => !line.includes('/Erste')), 'nothing reaches the friend')
+  },
+  async 'handwriting is no weaker than text: copied vaults and folders without a mark'(app) {
+    const page = (...strokes) => app.inkPage('# Heft\n\nWort\n', strokes)
+    const first = pen(1, 20)
+    // Both folders hold the same note, ink or text, and are treated the same.
+    const { anna, id } = await setup(app, { a: { 'Heft.famd': page(...first) }, b: {}, path: 'Heft.famd' })
+    anna.host.put('/a', 'Text.md', LONG)
+    const text = await anna.shares.share({ path: 'Text.md', kind: 'note', username: 'Ben_K', permission: 'edit' })
+    const both = (what, wanted) => assert.deepEqual([id, text].map((share) => anna.share(share).vault), [wanted, wanted], what)
+    // The vault is noted: a copy at another path.
+    for (const [path, file] of anna.host.vaults.get('/a')) anna.host.vaults.get('/b').set(path, { ...file })
+    anna.host.put('/b', 'Heft.famd', page(...first, ...pen(2, 1)))
+    anna.host.put('/b', 'Text.md', `${LONG}Kopie.\n`)
+    await anna.switchTo('/b')
+    both('a copy is another vault', 'other')
+    // Not noted, and the original synced the share: nobody can tell which was meant.
+    anna.shares.dispose()
+    forgetVaults(anna)
+    await anna.restart()
+    both('a copy after the update', 'ask')
+    // A copy in the original's place: its mark differs.
+    await anna.switchTo('/a')
+    both('the original, only it ever synced', 'here')
+    anna.host.moveVault('/a', '/alt')
+    anna.host.create('/a')
+    anna.host.put('/a', 'Heft.famd', page(...first, ...pen(2, 1)))
+    anna.host.put('/a', 'Text.md', `${LONG}Kopie.\n`)
+    anna.host.open('/a')
+    await anna.restart()
+    both('a copy at the old path', 'ask')
+    // The drive gives no mark: only exact content counts, for ink as for text.
+    anna.host.marks = 'none'
+    await anna.restart()
+    both('a copy at the old path of a drive without marks', 'ask')
+  },
   async 'a share that rests for no known vault says so once'(app) {
     const { anna, id } = await setup(app)
     await closedEdit(anna, NOTE, B_TEXT)
@@ -738,6 +856,10 @@ const LONG = `${A_TEXT}${['Betrag', 'Richtung', 'Skalarprodukt'].map((word) => `
 const TEMPLATE = `# Stunde\n\n## Ziel der heutigen Stunde\n\nWas soll am Ende der Stunde klar sein?\n\n## Stoff\n\nBegriffe und Beispiele aus dem Unterricht:\n\n## Aufgaben\n\nHausaufgaben bis zur nächsten Stunde:\n\n## Fragen\n\nWas ist noch offen geblieben?\n\n## Datum\n\n`
 /** A handwriting page in the old plain form: the note's text and one line of strokes. */
 const famdOf = (text, stroke) => `${text}\n<!-- fanotes:drawing {"v":1,"strokes":["${stroke.repeat(40)}"]} -->\n`
+/** Strokes of a pen: `seed` tells one page from another, `y` in page units. */
+const pen = (seed, count, points = 12) => Array.from({ length: count }, (_, stroke) => Array.from({ length: points }, (_, index) => ({
+  x: ((seed * 7919 + stroke * 613 + index * 37) % 9973) / 10007, y: 100 + ((seed * 104729 + stroke * 911 + index * index * 53) % 1000), t: seed * 100000 + stroke * 700.5 + index * 8.3, pressure: 0.5,
+})))
 /** Edited while the upload could not run, the app closed, the update installed (no vault noted), the app started. */
 const closedEdit = async (device, path, content) => {
   device.shares.dispose()

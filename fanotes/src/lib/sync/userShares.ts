@@ -656,8 +656,9 @@ export class UserShareManager {
       const download = await this.api.shareDownload(session, entry.view.id, fileId)
       if ('deleted' in download) continue
       const shared = { path, bytes: await decryptBytes(entry.keys, fileId, download.blob) }
+      const settled = await sha256Hex(shared.bytes) === base.sha256
       let recognised = false
-      for (const candidate of present) recognised ||= await recognisesNote(shared, { path: candidate, bytes: await host.read(candidate) }, !unnoted, await othersOnce())
+      for (const candidate of present) recognised ||= await recognisesNote(shared, { path: candidate, bytes: await host.read(candidate) }, !unnoted, await othersOnce(), settled)
       const sources = await othersOnce()
       if (!recognised && /\.(md|markdown|famd)$/iu.test(path)) {
         const text = new TextDecoder().decode(shared.bytes)
