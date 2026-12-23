@@ -474,7 +474,125 @@ class TabletPanelsTest {
         for (name in listOf("Mathe 3. Kapitel", "Übung (2)", "Konzert", "a".repeat(120))) assertNull(name, treeNameRefusal(name))
     }
 
-    // ---- 5: the promise in the settings ----
+    /** The system's Back, by button or gesture. */
+    private fun back() {
+        activity.onBackPressedDispatcher.onBackPressed()
+        idle(300)
+    }
+
+    @Test
+    fun backWhileRenamingChangesNothing() {
+        put("Alt.md", "1\n")
+        start("Alt.md")
+        showTree()
+        for (leave in listOf<Pair<String, () -> Unit>>("Back" to { back() }, "Back as a key" to { key(KeyEvent.KEYCODE_BACK) })) {
+            longPress(treeRow("Alt"))
+            tap("Umbenennen")
+            settle("the name field") { typed(typingField()) != null }
+            type("Halb")
+            leave.second()
+            rest()
+            assertTrue("${leave.first} changes nothing: ${graph.defaultRoot.list()?.toList()}", file("Alt.md").exists() && !file("Halb.md").exists())
+            assertNull(typingField())
+            assertEquals("the list stays", "Alt", treeRow("Alt").says().single { it == "Alt" })
+        }
+    }
+
+    @Test
+    fun theFirstLettersTypedReplaceTheSelectedName() {
+        put("Alt.md", "1\n")
+        start("Alt.md")
+        showTree()
+        longPress(treeRow("Alt"))
+        // Not a moment to wait: the menu is still closing.
+        val item = find("Umbenennen")
+        val down = SystemClock.uptimeMillis()
+        touch(item.window, MotionEvent.ACTION_DOWN, item.box.center.x, item.box.center.y, down, MotionEvent.TOOL_TYPE_FINGER, 0.05f)
+        touch(item.window, MotionEvent.ACTION_UP, item.box.center.x, item.box.center.y, down, MotionEvent.TOOL_TYPE_FINGER, 0.05f)
+        idle(40)
+        assertEquals("the name is selected", androidx.compose.ui.text.TextRange(0, 3), typingField()?.node?.config?.getOrNull(SemanticsProperties.TextSelectionRange))
+        type("Neu")
+        assertEquals("Neu", typed(typingField()))
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the new name") { file("Neu.md").exists() && !file("Alt.md").exists() }
+    }
+
+    // ---- 5: the find bar and the pills of the top row ----
+
+    private fun theFindBarIsBelowThePills() {
+        put("Text.md", "Erste Zeile\nZweite Zeile\n")
+        start("Text.md")
+        model.openEditorMenu("search")
+        settle("the find bar") { typingField() != null }
+        type("zeile")
+        settle("the hits") { model.noteSearchHits.value.size == 2 }
+        val pills = seen().filter { seen -> seen.says().any { it == "Dateileiste" || it == "Suchen" } && seen.box.top < 48f && !seen.box.isEmpty }
+        assertTrue("the pills: ${texts()}", pills.isNotEmpty())
+        val floor = pills.maxOf { it.box.bottom }
+        val wide = activity.window.decorView.width.toFloat()
+        val parts = listOf("Vorheriger Treffer", "Nächster Treffer", "Ganzes Wort", "Ersetzen", "Treffer anzeigen", "Schließen").map { it to find(it) } + ("field" to typingField()!!)
+        for ((name, part) in parts) {
+            assertTrue("$name at ${part.box} is under a pill ending at $floor", part.box.top >= floor)
+            assertTrue("$name at ${part.box} is outside $wide", part.box.left >= 0 && part.box.right <= wide)
+        }
+        assertTrue("room to type: ${parts.last().second.box}", parts.last().second.box.width >= 180f)
+        tap("Ganzes Wort")
+        assertTrue(model.noteSearchWholeWord.value)
+        tap("Treffer anzeigen")
+        settle("the hit list") { texts().any { "Zweite Zeile" in it } }
+        tap("Schließen")
+        assertNull(model.editorMenu.value)
+    }
+
+    @Test
+    fun theFindBarIsBelowThePillsOnAWideTablet() = theFindBarIsBelowThePills()
+
+    @Test
+    @Config(qualifiers = "de-rCH-w800dp-h1280dp-port-mdpi")
+    fun theFindBarIsBelowThePillsUpright() = theFindBarIsBelowThePills()
+
+    /** Split screen, or a window as high as what an open keyboard leaves. */
+    @Test
+    @Config(qualifiers = "de-rCH-w400dp-h500dp-port-mdpi")
+    fun theFindBarIsBelowThePillsInANarrowWindow() = theFindBarIsBelowThePills()
+
+    // ---- 6: Back and Escape close the open panel first ----
+
+    @Test
+    fun backAndEscapeCloseThePanelOverThePageAndKeepTheNote() {
+        put("Erste.md", "1\n")
+        put("Zweite.md", "2\n")
+        start("Erste.md")
+        model.openPath("Zweite.md")
+        settle("Zweite open") { model.open.value?.path == "Zweite.md" }
+        model.showText.value = false
+        idle(300)
+        fun cardOpen() = under(page()!!).any { it is PenCardFrame && it.cardId != null }
+        fun button(word: String) = under(page()!!).first { it.isClickable && it.contentDescription?.startsWith(word) == true }
+        val leaves = listOf<Pair<String, () -> Unit>>("Back" to { back() }, "Escape" to { key(KeyEvent.KEYCODE_ESCAPE) })
+        for ((name, leave) in leaves) {
+            for (word in listOf("Eigene Farbe", "Figuren")) {
+                button(word).performClick()
+                idle(300)
+                assertTrue("$word is open", cardOpen())
+                leave()
+                assertFalse("$name closes $word", cardOpen())
+                assertEquals("Zweite.md", model.open.value?.path)
+                assertFalse("the pen stays", model.showText.value)
+            }
+            model.openEditorMenu("more")
+            idle(300)
+            leave()
+            assertNull("$name closes Mehr", model.editorMenu.value)
+            assertEquals("Zweite.md", model.open.value?.path)
+            assertFalse("the pen stays", model.showText.value)
+        }
+        // With nothing open Back walks the history as before.
+        back()
+        settle("the note before") { model.open.value?.path == "Erste.md" }
+    }
+
+    // ---- 7: the promise in the settings ----
 
     @Test
     fun theSettingsDoNotPromiseAnUndoTheTabletDoesNotHave() {
