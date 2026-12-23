@@ -213,6 +213,7 @@ const SHAPE_PX = 0.3
 const NEATER_PX = 6
 /** Below this a stroke is too small to tell how far it was stretched. */
 const MIN_SPAN_PX = 2
+const SAME_SCALE = 1e-3
 
 const measure = (stroke, frame) => {
   const xs = stroke.points.map((point) => point.x * frame.w)
@@ -399,8 +400,13 @@ export const pairDrawings = (left, right, frame, hints = []) => {
   const maps = hints.filter((hint) => hint && hint.w > 0 && hint.h > 0).map((hint) => ({ x: hint.w / frame.w, y: hint.h / frame.h, bx: 0, by: 0 }))
   const page = pageMapOf(open)
   if (page) maps.push(page)
-  // One shape again and again: every way a few of them can lie on each other, and the counting below decides.
-  if (!open.length) for (const [index, candidate] of [...edges].sort((one, other) => one[2] - other[2]).slice(0, 24)) maps.push(stretchOf(lefts[index], rights[candidate]))
+  // One shape again and again: every way a few of them can lie on each other, first those in the order they were drawn, and
+  // the counting below decides.
+  if (!open.length) for (const [index, candidate] of [...edges].sort((one, other) => one[2] - other[2] || Math.abs(one[0] - one[1]) - Math.abs(other[0] - other[1])).slice(0, 2000)) {
+    if (maps.length >= 24) break
+    const map = stretchOf(lefts[index], rights[candidate])
+    if (!maps.some((known) => Math.abs(known.x - map.x) < 1e-4 && Math.abs(known.y - map.y) < 1e-4 && !known.bx && !known.by)) maps.push(map)
+  }
   const single = []
   while (open.length && maps.length + single.length < 40) {
     const map = stretchOf(open[0].left, open[0].right)
@@ -409,7 +415,9 @@ export const pairDrawings = (left, right, frame, hints = []) => {
     ;(before - open.length > 1 ? maps : single).push(map)
   }
   // Two letters can look alike, and ruler lines lie at equal distances: the page that explains most strokes comes first.
-  const known = [inPlace, ...maps.map(placed)].map((found) => ({ found, count: covers(found) })).sort((one, other) => other.count - one.count)
+  // Of two copies the one from before the page grew: a page never gets smaller.
+  const known = [{ found: inPlace, shrunk: 0 }, ...maps.map((map) => ({ found: placed(map), shrunk: Math.max(map.x, map.y) > 1 + SAME_SCALE ? 1 : 0 }))]
+    .map((item) => ({ ...item, count: covers(item.found) })).sort((one, other) => other.count - one.count || one.shrunk - other.shrunk)
   for (const { found } of known) for (const [index, candidate] of found) take(index, candidate)
   // Then what was moved since, and what only one stroke speaks for.
   const every = [{ x: 1, y: 1, bx: 0, by: 0 }, ...maps, ...single]
@@ -426,7 +434,6 @@ export const pairDrawings = (left, right, frame, hints = []) => {
 
 /** From here on, points were put apart by a stretch and not moved together. */
 const STRETCHED_PX = 1.5
-const SAME_SCALE = 1e-3
 
 /**
  * Which pairs differ only because the page of `left` has grown since `right` was written: every point lies exactly where that

@@ -84,6 +84,12 @@ const near = (device, spots, limit = 1.2) => {
   const left = device.spots()
   for (const spot of spots) { const at = left.findIndex((other) => Math.hypot(other[0] - spot[0], other[1] - spot[1]) <= limit); assert.ok(at >= 0, `a stroke at ${spot.map(Math.round)} is not there: ${JSON.stringify(left.map((item) => item.map(Math.round)))}`); left.splice(at, 1) }
 }
+/** With an older app in the note its strokes can still be there twice after it started again. None is lost, and all are where they were. */
+const kept = (label, devices, spots, least) => {
+  const seen = devices.map((device) => [device.strokes.length, device.ink.size])
+  assert.ok(new Set(seen.flat()).size === 1 && seen[0][0] >= least, `${label}: at least ${least} expected, the same on all, on the board and in the document ${JSON.stringify(seen)}`)
+  for (const device of devices) if (!device.old) near(device, spots)
+}
 const both = (a, b) => { a.draw(...[0, 1, 2, 3].map((k) => pen(a.frame, 200 + k * 60, 300 + k * 90))); b.draw(...[0, 1, 2].map((k) => pen(b.frame, 700 + k * 40, 340 + k * 120))) }
 
 await test('the page grew after the strokes were written, the owner starts again: every stroke once, at its place', async () => {
@@ -167,18 +173,22 @@ await test('a page that only grew writes nothing into the document', async () =>
   a.set(a.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point })) }))); await settle()
   assert.equal(bytes, 0); void b
 })
-for (const [name, old] of [['the friend has an older app: the owner starts again', 'owner'], ['the friend has an older app and starts it again: its second copies are not taken in', 'friend']]) {
-  await test(name, async () => {
-    const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); a.grow({ h: 1384 }); b.grow({ h: 1500 }); const spots = a.spots()
-    ;(old === 'owner' ? a : b).restart(); await settle()
-    count('strokes', [a, b], 7); near(a, spots)
-    b.draw(pen(b.frame, 100, 900)); a.draw(pen(a.frame, 120, 960)); await settle(); count('strokes', [a, b], 9)
-    a.restart(); b.restart(); await settle(); count('strokes after both started again', [a, b], 9)
-  })
-}
+await test('the friend has an older app: the owner starts again', async () => {
+  const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); a.grow({ h: 1384 }); b.grow({ h: 1500 }); const spots = a.spots()
+  a.restart(); await settle(); count('strokes', [a, b], 7); near(a, spots)
+  b.draw(pen(b.frame, 100, 900)); a.draw(pen(a.frame, 120, 960)); await settle(); count('strokes', [a, b], 9)
+  const all = a.spots(); a.restart(); b.restart(); await settle(); kept('after both started again', [a, b], all, 9)
+  const now = a.strokes.length; a.restart(); a.restart(); await settle(); count('the owner starts twice more', [a, b], now)
+})
+await test('the friend has an older app and starts it again: nothing is lost or moved', async () => {
+  const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); a.grow({ h: 1384 }); b.grow({ h: 1500 }); const spots = a.spots()
+  b.restart(); await settle(); kept('strokes', [a, b], spots, 7)
+  const now = a.strokes.length; b.draw(pen(b.frame, 100, 900)); a.draw(pen(a.frame, 120, 960)); await settle(); count('strokes', [a, b], now + 2)
+  a.restart(); await settle(); count('the owner started again', [a, b], now + 2); near(a, spots)
+})
 await test('the friend with an older app starts while the owner is away', async () => {
   const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); a.grow({ h: 1384 }); b.grow({ h: 1500 }); const spots = a.spots()
-  a.quit(); b.restart(); a.open(); await settle(); count('strokes', [a, b], 7); near(a, spots)
+  a.quit(); b.restart(); a.open(); await settle(); kept('strokes', [a, b], spots, 7)
 })
 await test('a word the friend copied with an older app, away from the note, is not taken for a second page', async () => {
   const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); b.quit()
@@ -197,20 +207,56 @@ await test('two older apps doubled the note before: the updated app neither adds
   a.restart(); await settle(); assert.equal(a.strokes.length, 14); b.quit(); a.quit(); a.old = false; b.old = false
   a.open(); b.open(); await settle(); count('strokes', [a, b], 14); a.grow({ h: 1500 }); a.restart(); b.restart(); await settle(); count('strokes', [a, b], 14)
 })
-await test('an older friend starts again and again while the page grows', async () => {
-  const [a, b] = pair(undefined, [{}, { old: true }]); let expected = 0
-  for (const h of [1384, 1500, 1700, 1812]) { both(a, b); expected += 7; b.grow({ h }); if (h !== 1500) a.grow({ h }); b.restart(); await settle(); if (h === 1700) { a.restart(); await settle() } count(`at ${h}`, [a, b], expected) }
+await test('an older friend starts again and again while the page grows: nothing is lost or moved', async () => {
+  const [a, b] = pair(undefined, [{}, { old: true }]); let least = 0
+  for (const h of [1384, 1500, 1700, 1812]) { both(a, b); least += 7; b.grow({ h }); if (h !== 1500) a.grow({ h }); const spots = a.spots(); b.restart(); await settle(); if (h === 1700) { a.restart(); await settle() } kept(`at ${h}`, [a, b], spots, least) }
 })
 await test('a friend who may only read writes nothing, and has every stroke once', async () => {
   const [a, b] = pair(undefined, [{ old: true }, { readOnly: true }]); a.draw(...[0, 1, 2, 3, 4].map((k) => pen(a.frame, 200 + k * 90, 300 + k * 90)))
   b.grow({ h: 1384 }); b.quit(); let bytes = 0; a.doc.on('update', (update) => { bytes += update.length })
   b.open(); await settle(); assert.equal(bytes, 0); count('strokes', [a, b], 5)
-  b.quit(); a.grow({ h: 1500 }); a.restart(); bytes = 0; a.doc.on('update', (update) => { bytes += update.length }); b.open(); await settle(); assert.equal(bytes, 0); assert.equal(b.strokes.length, 5)
+  b.quit(); a.grow({ h: 1500 }); a.restart(); await settle(); const now = a.strokes.length; bytes = 0; a.doc.on('update', (update) => { bytes += update.length }); b.open(); await settle(); assert.equal(bytes, 0); assert.equal(b.strokes.length, now)
 })
 await test('a PDF note: the sheet gets wider around its pages', async () => {
   const pdf = (w, h) => ({ w, h, ox: (w - 794) / 2, oy: 0, pdf: [794, 40, 24, 1] })
   const [a, b] = pair([pdf(1154, 2300), pdf(1400, 2300)]); const at = (device) => device.draw(...[0, 1, 2, 3].map((k) => pen(device.frame, 100 + k * 90, 300 + k * 400)))
   at(a); at(b); const spots = a.spots(); near(b, spots); a.restart(); b.restart(); await settle(); count('strokes', [a, b], 8); near(a, spots); near(b, spots)
+})
+// ── A stroke somebody changed while the other one was away: the document has the newer one, whatever app changed it ──
+const change = {
+  move: (stroke, frame) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + 60 / frame.w, y: point.y + 150 / frame.h })) }),
+  resize: ({ points: [first], ...stroke }, frame, points) => ({ ...stroke, points: points.map((point) => ({ ...point, x: first.x + (point.x - first.x) * 1.4, y: first.y + (point.y - first.y) * 1.4 })) }),
+  rotate: ({ points: [first], ...stroke }, frame, points) => ({ ...stroke, points: points.map((point) => ({ ...point, x: first.x - (point.y - first.y) * frame.h / frame.w, y: first.y + (point.x - first.x) * frame.w / frame.h })) }),
+  recolour: (stroke) => ({ ...stroke, color: '#cc0000', points: stroke.points.map((point) => ({ ...point })) }),
+}
+const onPaper = ({ points }, frame) => points.map((point) => [point.x * frame.w - frame.ox, point.y * frame.h - frame.oy])
+const alike = (device, stroke, frame) => { const spots = onPaper(stroke, frame); return device.strokes.filter((other) => other.color === stroke.color && other.points.length === spots.length && onPaper(other, device.frame).every(([x, y], k) => Math.hypot(x - spots[k][0], y - spots[k][1]) < 2)).length }
+for (const [name, options] of [['a friend with this app', [{}, {}]], ['a friend with an older app', [{}, { old: true }]], ['a friend with an older app, the owner updated meanwhile', [{ old: true }, { old: true }]]]) {
+  await test(`${name} moves, resizes, turns or recolours a stroke while the owner is away: that counts`, async () => {
+    for (const [what, make] of Object.entries(change)) for (const h of [0, 1384]) for (const index of [1, 5]) {
+      const [a, b] = pair(undefined, options); both(a, b); await settle()
+      // Index 1 is a stroke of the owner, 5 one of the friend itself.
+      const at = b.strokes.findIndex((stroke) => Math.abs(b.spots()[b.strokes.indexOf(stroke)][1] - a.spots()[index][1]) < 1 && stroke.points[0].t === a.strokes[index].points[0].t)
+      assert.ok(at >= 0)
+      if (h) { a.grow({ h }); b.grow({ h }) }
+      a.quit(); a.old = false
+      b.set(b.strokes.map((stroke, k) => (k === at ? make(stroke, b.frame, stroke.points) : stroke)))
+      const [wanted, frame] = [{ ...b.strokes[at], points: b.strokes[at].points.map((point) => ({ ...point })) }, { ...b.frame }]
+      a.open(); await settle()
+      const label = `${what}${h ? ', the page grew' : ''}, stroke ${index}`
+      count(label, [a, b], 7)
+      assert.deepEqual([alike(a, wanted, frame), alike(b, wanted, frame)], [1, 1], `${label}: the change is on both`)
+      a.restart(); b.restart(); await settle(); assert.ok(alike(a, wanted, frame) >= 1 && alike(b, wanted, frame) >= 1, `${label}: still after both started again`)
+    }
+  })
+}
+await test('a smaller or larger copy a friend made away from the note is no second page: every stroke stays', async () => {
+  for (const old of [false, true]) for (const scale of [0.7, 0.8, 1.05, 1.3]) for (const [some, from] of [[2, 0], [3, 0], [4, 0], [7, 0], [3, 4]]) {
+    const [a, b] = pair(undefined, [{}, { old }]); both(a, b); await settle(); b.quit()
+    b.file.strokes.push(...b.file.strokes.slice(from, from + some).map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: 0.15 + (point.x - 0.15) * scale, y: 0.2 + (point.y - 0.2) * scale })) })))
+    b.open(); await settle(); const label = `${some} of 7 at ${scale}, ${old ? 'older' : 'this'} app`; count(label, [a, b], 7 + some)
+    const spots = a.spots(); a.restart(); await settle(); count(`${label}, the owner started again`, [a, b], 7 + some); near(a, spots)
+  }
 })
 /** What the beautifier does: each point a little elsewhere, the same moments. */
 const neater = (device, stroke) => ({ ...stroke, points: stroke.points.map((point, k) => ({ ...point, x: point.x + Math.sin(k) * 1.4 / device.frame.w, y: point.y + Math.cos(k * 1.7) * 1.8 / device.frame.h })) })

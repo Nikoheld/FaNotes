@@ -224,7 +224,6 @@ export class LiveInk<S extends InkLike> {
     if (cached && (cached as { __j?: string }).__j === json) return cached
     try {
       const value = JSON.parse(json) as Record<string, unknown>
-      const bare = value[LIVE_SHEET] === undefined
       const from = readSheetTag(value)
       delete value[LIVE_SHEET]
       const revived = this.revive(value, Boolean(from))
@@ -232,7 +231,6 @@ export class LiveInk<S extends InkLike> {
       const stroke = brought ?? revived
       this.remember(stroke, id, json)
       if (!brought) this.unframed.add(stroke)
-      if (bare) this.bare.add(stroke)
       return stroke
     } catch {
       return null
@@ -241,8 +239,6 @@ export class LiveInk<S extends InkLike> {
 
   /** Strokes of the document whose page is not known: they lie where their fractions fall on the page here. */
   private readonly unframed = new WeakSet<object>()
-  /** Those that never named one. With a page that no longer fits, an older app has moved the stroke since: the newest place there is. */
-  private readonly bare = new WeakSet<object>()
 
   private frame() { return this.page?.frame() ?? null }
 
@@ -314,7 +310,7 @@ export class LiveInk<S extends InkLike> {
       })
     })
     step((own, theirs) => pairDrawings(own, theirs, frame, this.page?.hints?.() ?? []))
-    const older = [...partner].filter(([entry, twin]) => !placed.has(entry) && this.bare.has(twin.stroke) && entry.id !== twin.id)
+    const older = [...partner].filter(([entry, twin]) => !placed.has(entry) && this.unframed.has(twin.stroke) && entry.id !== twin.id)
     for (const index of grownPairs(older.map(([entry, twin]) => [entry.stroke, twin.stroke] as const), frame)) placed.add(older[index][0])
     return { partner, placed, rest: right() }
   }
