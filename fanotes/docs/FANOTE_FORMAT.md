@@ -148,7 +148,10 @@ read its contents through the format core.
   - `.fanote` goes first in the extension order.
   - A link or path with a legacy extension (`Zelle.md`, `Doc.pdf#page=3`) falls back to the `.fanote` with the same
     stem when the legacy file is gone.
-  - The few notes renamed by the migration (name collisions) are found through `.fanotes/fanote-aliases.json`.
+  - `.fanotes/fanote-aliases.json` says where each converted or imported note went, also when only the ending changed: the
+    tablet's live links follow nothing else. The few renamed ones (name collisions) are found through it alone.
+    An alias stays with the note that had the old name first. A note named `X (Konflikt …)` because `X.fanote` is
+    another text gets none.
   - Links in other notes are **not** rewritten. That would touch every note on every device and multiply conflicts.
 
 ### 2.4 Sync (desktop TS `src/lib/sync/engine.ts`, Kotlin `android/core/.../sync/SyncEngine.kt`, server `fanotes-site/sync-api.mjs`)
@@ -196,6 +199,91 @@ read its contents through the format core.
   `archivePath` in the encrypted share title); a `.pdf` or `.md` next to it is another note and stays out, in both
   directions: an incoming file outside the family is never written, and the owner deleting or renaming one never
   removes the friend's copy. See decision 0.5.
+- **Which note an upload sends** (`src/lib/sync/shareSource.ts`, `electron/share-source.cjs`): every upload that happens
+  by itself goes through one gate. It sends the exact file, the archive the share remembers (path and manifest `created`), or
+  one proven to be the shared file: this device's journal says that it converted that very file into it, or its content is
+  what the server already has. Never a note that merely has the name, and never one only because an alias names it: after
+  "convert, rename, new note with the old name" that is another note, whatever its number. Otherwise nothing is sent, the server keeps the last version, and
+  the share says "Wird nicht aktualisiert". Exports and AI actions still take the note the tree shows.
+  - `created` is the identity of a note: an archive without one is not sent, and a copied archive gets a new one
+    ("Ordner duplizieren"; a copy made in a file manager keeps it and cannot be told from the original).
+  - A loose file at the share's path beside the remembered archive: neither is sent. A loose file at a path that a
+    conversion turned into an archive since the share last looked has to prove itself too.
+  - Proof by content means the very same text, text boxes, handwriting and file as on the server (of a folder more than half of its
+    notes). Much alike is no proof: two notes from one form are. A title, an empty form or nothing at all is in many notes and
+    proves nothing. An archive that another device converted and edited before this one looked is not proven either: the link
+    stands still and says so.
+  - The list of old names can arrive from another device while the shared file still lies here and is being edited. The file that this
+    app saw before the list named it is still the shared one (`pasts`), through the app's own saves. One that came later has to prove itself.
+  - No answer from the server is not "another note". Neither is a page without notes or of another share, nor a single 404 or 410: only the
+    third in a row, or a page that says so, means that the link has ended. Without an answer the share says that it could not be checked yet and remembers the archive it
+    found, its `created` and a fingerprint of the content at that moment (`source.maybe`). When the server answers, its page is
+    compared with that fingerprint, so an edit made meanwhile does no harm. The candidate alone never proves anything.
+  - A shared folder is known by the notes in it, because its path stays when the sync empties and refills it and the file system gives its
+    number to the next folder. `source.held` has one entry per note: 12 digits of a hash of its path in the folder, for an archive also of its
+    `created`; no names, and at most 64 entries (those with the smallest hash, 1.7 KB), however big the folder is. The places of pictures are remembered only where there is no note.
+    - A note that cannot be read keeps the entry it had, or is remembered by its place alone. A linked folder in it that is offline is one place, and what
+      is remembered already stays as it is. While one is away that was there when the folder was remembered, nothing is sent (`away`, the link
+      says `unreadable`): the page would lose its notes. A folder that nobody may open (`lost+found`) is not `away`.
+    - Linked folders (`folder-locations.cjs`) are looked up as the tree shows them (`locateLinked`): the linked folder itself and folders in it are
+      folders like any other, several places lie over each other, and the first that has a name counts. A place that is away, or was replaced by
+      the empty folder of its mount point, decides nothing: `unreadable`, never "gone", and no other place speaks for it. A loose note that was not there then
+      has to prove itself when it is back (`gone`). When a drive comes back as another device, a note that is deleted there is `unreadable`, not `missing`, until the app is started again.
+    - An archive that cannot be read (locked, empty, cut off) is a missing one: another folder can have an archive at the same place. When the
+      folder would be the shared one only with such archives, nothing is sent, the memory stays and the link says `unreadable`. When enough others
+      are there, the link goes on after the 50 seconds, and the page keeps the version it has of the unreadable note, if the link remembers that archive (asked for at every
+      upload, because another device may have sent a newer one). An archive that was unreadable when it was remembered counts on neither side.
+      A share with a person does not upload the unreadable file and does not remove it either. The tablet app stops on any damaged archive.
+    - An archive the app wrote back after its file was gone, and a conflict copy, prove nothing: the app writes open edits into whatever folder has
+      the path by then. The manifest key `writtenBack` says so (in the archive itself, so it holds after a crash or a restart) and is part of
+      the hash the folder remembers; conflict copies are also known by their name. Their text does not count against the page either.
+      The other notes decide, or that nothing new is in the folder. Once remembered, after a yes or with a renewed memory, such an archive counts like any other.
+    - Another folder can have the path since the last look. Right before the app renames or deletes something in a shared folder it asks what lies there
+      (`lookIntoFolders`), and only an entry that is there exactly as remembered moves or goes (`movedInFolder`). Without an answer within 2 seconds the
+      memory stays: at worst the share waits or asks. A loose file has only its path to compare. Only the files that change are asked about. Several in one
+      go read theirs at once (`ahead` in `src/lib/entryChange.ts`), share the 2 seconds, and each then only asks whether its files are still the same, at the place where the app would find them now.
+      With a rename inside the folder an entry also moves when the archive there is the remembered note written back by the app (its `created` alone
+      fits): it only gets the new place and still proves nothing. A deletion, or a move out of the folder, never takes such an entry along.
+    - What is renamed or deleted in the app in a folder of that name does not change what a link or a share with a person remembers while it stands
+      still because the folder is not certain or not there (`isDoubt`), or while the share rests because it may belong to another vault.
+    - Live editing asks the same gate: before a room is looked up, again before the room gets the text, before an upload that was refused is written
+      again, and for every other share of the note before its friend gets into the room (`joinLive`, `rebaseLive`, `unifyRoom` in `userShares.ts`).
+    - A share with a person first belongs to a vault (`vaultOf` in `userShares.ts`), then to a note: only in its own vault is it looked at here. "Hier
+      weiterführen" there is a yes to what lies at the path; that is remembered, once more after the first pull (`goesOn`).
+    - While the app still has the note from before a replacement open, it would read that one: a folder that has to be proven waits (`stale`).
+    - An archive counts by its `created`, wherever it is in the folder; a loose file only by its path, so edits on any device do no harm. Notes
+      made in one go often have the same `created`: when the app knows a second note with it (remembered, in the folder, elsewhere in the vault, or
+      twice in the conversion journal), it counts only at its own place, or where the journal of the app's own moves put it. A single date at
+      another place, with nothing else of the folder there, counts for nothing: the page decides. This device's own
+      conversions, renames, moves and deletions, and those of a friend who may edit, are taken along at once.
+    - More than half of them are there, or half when an archive is among them: it goes on. When notes are missing, nothing is sent for 50 seconds
+      (`lost`): the sync may just be emptying the folder. For an hour the missing ones still count, so that nothing takes the folder over step by
+      step (`lost.most`: that loss was small enough and does not count again when the app itself deletes others). Then the memory is renewed.
+    - Fewer are there: it goes on when more than half of the notes on the server's page are there unchanged; then the memory is renewed. It also goes
+      on when nothing new is in the folder, only remembered archives, each at its remembered place, and notes that are on the page exactly like that,
+      after the same 50 seconds.
+      Then nothing becomes public that is not, and the deleted notes leave the page. That page holds only what was left, and one note would prove
+      any folder, so from then on (`lost.shrunk`) the page decides nothing. This ends when the memory is renewed: all notes are back, or enough
+      of them for an hour. The tablet app has the same rule (`ShareFolder.kt`).
+    - Otherwise it stands still. "Wieder aktualisieren" in the list of links (`offerShareRenewal`, `acceptShareRenewal`) names the note that would really
+      be read (the archive the link remembers or the one its old name stands for, else what is at its path) and its first line, or the folder and
+      how many notes would go out. A yes sends exactly that content: when it is another one by then, or that cannot be found out, nothing is sent and the
+      question comes again. The yes holds for this one upload: when the server does not take it, the link stands still as before and the
+      person tries again. Nothing is remembered of it, because a loose file that is swapped later could not be told from the one shown.
+      Only for a live link of the open vault that stands still because of a doubt (`other`), of a folder or of one note. Not for an editable link:
+      its shared document would be mixed with another note.
+    - Nothing is remembered (a share made by an older version, or a folder that was empty): the folder at the path is sent, as a loose
+      file is, and remembered from then on. Asking would stop every old folder link with one edited note, and the version before sent it anyway.
+  - A single loose file that something outside the app replaced under the same name is still sent, and so is a folder of loose files whose
+    names are mostly the same as those of the shared one.
+  - A link that stands still looks again by itself: at once when a note changes or the connection is back, else after 1, 5, 15 and
+    then every 60 minutes (`shareLooks.ts`). A page that was read once is not read again for an hour. The notice goes when the note is
+    certain and whole again, and what was written meanwhile goes out, as does an edit whose upload found no connection (`unsent`).
+- **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
+  text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share
+  holds (2,500 strokes, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly
+  over all strokes instead. A folder link goes on without such a note only when it was never on the page. A share with a
+  person skips a `.fanote` or `.famd` that is cut off.
 - **Live editing** (Yjs, `live-relay.mjs`, `share-live.mjs`, `collab/`) works on the text, ink and fields, not on
   files. The persistence hooks (`readFile`/`writeFile`, `sharedNotePage.ts` `readPage`/`writePage`) then write
   through the working copy (7.1).
@@ -337,6 +425,7 @@ read-only (their preview) and do not convert `.story` folders; the desktop owns 
 | `contentHash` | SHA-256 over `name NUL sha256 LF` of every entry except `preview.pdf`, in UTF-8 byte order of the names. Equal content gives an equal hash on every platform; sync uses it as the note's identity |
 | `preview` | `null` or `{ path, source, stale }`. `source` is the `contentHash` the preview was rendered from; `stale` = `source != contentHash` (derived, written for people and tools) |
 | `legacyExtension` | optional: `.markdown` when the note came from such a file (convert back) |
+| `writtenBack` | optional: 16 random hex digits, new each time. The desktop app sets it when it saves open edits although the note's file is gone, and in the conflict copies it writes. `created` stays the note's. Only the folder rule of 2.5 reads it; other versions keep it as an unknown key |
 | anything else | **unknown key: preserved verbatim on every save**. Extensions go at the top level; the nested objects of v1 are closed |
 
 Serialisation (canonical JSON, identical on both platforms):
@@ -929,7 +1018,14 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      importer lists it as unclear (11.6). Pictures it shows stay too. The tablet has the same rule.
    - An existing `X.fanote`: numbered name.
 
-   Each rename is recorded in `.fanotes/fanote-aliases.json` (synced): `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`.
+   Each note is recorded in `.fanotes/fanote-aliases.json` (synced, merged per old path):
+   `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`. The entry is written and flushed right before the
+   note's old files go (`electron/fanote-aliases.cjs`). A list that cannot be read is never written over. It is looked at
+   before the first archive is written (and before the account is claimed): then nothing is converted, the run stays
+   unfinished and says so, and the next one goes on once the list is back. When the list breaks during a run, the run
+   stops at that note, whose old files stay. A run also adds the entries of notes converted by versions that recorded
+   renamed notes only. An import that was killed and goes on after the old file was edited moves the old name from the
+   archive of the older text to the one of the edited file.
 3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
    `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
    A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.
@@ -974,8 +1070,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    the legacy paths. The leader renews
    its lease. If the lease runs out (the leader crashed or went offline), another capable device may take over and
    continues idempotently: an existing `X.fanote` whose entries match the legacy bytes is accepted as written.
-7. **Metadata.** Nothing is re-keyed: path-keyed records use logical paths (2.7), which the conversion keeps. Only
-   collision renames are added to `.fanotes/fanote-aliases.json`. Then a last sync cycle and
+7. **Metadata.** Nothing is re-keyed: path-keyed records use logical paths (2.7), which the conversion keeps. The
+   old paths are in `.fanotes/fanote-aliases.json`. Then a last sync cycle and
    `POST /formats/fanote/done` (→ `converted`). After the claim every full sync cycle also requires `formatHeld = 0`
    (8.8), so `done` never passes while an archive or a legacy delete waits.
 8. **New notes** (review 2) are `.fanote` only with the flag on and once the state is `converted`, or in a vault that

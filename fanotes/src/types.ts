@@ -891,6 +891,39 @@ export type UnsavedRestoreResult = {
   stories: Array<{ batch: string; key: string; path: string; content: string }>
 }
 
+/** electron/share-source.cjs: facts about the file behind a shared path; src/lib/sync/shareSource.ts decides on them. */
+export type ShareSourceAnswer = {
+  vaultId: string
+  source: 'file' | 'folder' | 'archive' | 'none'
+  /** The conversions of earlier files of this path, as a short code; absent when there were none. */
+  past?: string
+  /** The `past` values ('' for none) this very file was seen with. */
+  pasts?: string[]
+  /** What a folder holds, to be remembered; absent when not all of it could be looked at. */
+  held?: string
+  /** Asked about certain files of a folder that the app is about to change: what they are now (`lookAtFiles`). */
+  there?: string
+  /** When most of the remembered notes are gone: the archives in it that certainly are remembered ones. */
+  own?: { path: string; archive: string }[]
+  /** The archives in it that the app wrote back after their file was gone, and conflict copies: they prove nothing about the folder. */
+  back?: string[]
+  /** How many of the remembered notes of a folder are still in it: by their identity, or by their place alone. */
+  kept?: { archives: number; files: number; unreadable?: number; unsure?: number }
+  /** The app still has another note open for this archive, which was just replaced. */
+  stale?: boolean
+  /** A folder in the shared one cannot be looked into now and could before: its notes are not gone. */
+  away?: boolean
+  reason?: 'missing' | 'unreadable'
+  /** With 'unreadable': nothing is there, but perhaps only because a drive is away. */
+  gone?: boolean
+  readPath?: string
+  archive?: string
+  created?: string
+  proven?: boolean
+  rival?: string
+  hidden?: boolean
+}
+
 /** `since`: the oldest day kept (YYYY-MM-DD). `failure`: why nothing can be written at the moment. */
 export type AuditJournalStatus = { on: boolean; bytes: number; files: number; since: string | null; failure: string | null }
 
@@ -948,6 +981,8 @@ export type FaNotesApi = {
   /** True only when the file is certainly gone: its folder (and every linked location above it) answers and does not list it. An unreachable drive or share is never "missing". */
   entryMissing: (relativePath: string) => Promise<boolean>
   readFile: (relativePath: string) => Promise<string>
+  /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
+  shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[]) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
   loadSpellingResources: () => Promise<SpellingResources>
@@ -1051,12 +1086,13 @@ export type FaNotesApi = {
   getFolderLocations: (relativePath: string) => Promise<{ paths: string[] }>
   pickFolderLocation: () => Promise<string | null>
   setFolderLocations: (relativePath: string, paths: string[], moveContents?: boolean) => Promise<{ paths: string[]; moved: number; conflicts: string[] }>
-  renameEntry: (relativePath: string, nextName: string) => Promise<string>
+  /** `vaultId`: the vault the entry is in; refused when another one is open by then (desktop). The same for a move and the trash. */
+  renameEntry: (relativePath: string, nextName: string, vaultId?: string) => Promise<string>
   /** Copies a folder with everything in it (notes, sidecars, images) next to it as "<name> Kopie"; desktop only. */
   duplicateFolder?: (relativePath: string) => Promise<{ relativePath: string }>
-  moveEntry: (relativePath: string, destFolder?: string | null) => Promise<string>
+  moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string) => Promise<string>
   /** Resolves to an undo token (desktop) when the entry can be restored shortly afterwards. */
-  trashEntry: (relativePath: string) => Promise<string | null | void>
+  trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
@@ -1096,8 +1132,11 @@ export type FaNotesApi = {
    */
   mergeNoteTextFields?: (relativePath: string, ops: NoteTextFieldOps<NoteTextField>) => Promise<NoteTextField[] | null>
   writeNoteAnnotations?: (relativePath: string, list: NoteAnnotation[]) => Promise<NoteAnnotation[]>
-  /** Ink, page stats, links, paper style, backups, and text fields from one companion parse. */
-  readNoteCompanion?: (relativePath: string) => Promise<{
+  /**
+   * Ink, page stats, links, paper style, backups, and text fields from one companion parse. `whole` (desktop): handwriting that is
+   * there but cannot be read rejects instead of being left out.
+   */
+  readNoteCompanion?: (relativePath: string, whole?: boolean) => Promise<{
     ink: DrawingLibraryDocument | null
     pageStats: unknown
     paperStyle: PaperStyle | null
@@ -1237,7 +1276,8 @@ export type FaNotesApi = {
     (request: { action: 'info' | 'regenerate' }): Promise<LocalMcpInfo>
     (request: { action: 'reveal' }): Promise<{ token: string }>
   }
-  loadSecureSettings?: () => Promise<Partial<AppSettings>>
+  /** `protectedShares`: the share list in it is only a part, the rest cannot be read yet (a locked keyring). */
+  loadSecureSettings?: () => Promise<Partial<AppSettings> & { protectedShares?: boolean }>
   saveSettings: (settings: AppSettings, options?: { clearProtectedSecrets?: boolean }) => Promise<AppSettings>
   getServerBackupState?: () => Promise<ServerBackupState>
   enableServerBackup?: (enrollmentCode: string) => Promise<ServerBackupState>

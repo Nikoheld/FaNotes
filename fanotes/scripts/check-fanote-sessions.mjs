@@ -267,6 +267,8 @@ await test('both sides changed the same entry: both versions are kept (conflict 
   assert.equal(await (await readArchive(file)).readText('note.md'), 'remote')
   assert.equal(text(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.md'))), 'remote')
   assert.equal(conflicts.length, 1)
+  assert.match((await store.peekFanote(result.conflictPath)).writtenBack, /^[0-9a-f]{16}$/u)
+  assert.equal((await store.peekFanote(file)).writtenBack, undefined)
   sessions.stop()
 })
 
@@ -397,6 +399,18 @@ await test('an archive deleted on disk: a dirty session writes it back, a clean 
   assert.equal((await sessions.archiveChanged(file)).action, 'pending')
   assert.equal((await sessions.pack(file)).written, true)
   assert.equal(await (await readArchive(file)).readText('note.md'), 'b')
+  // Written back: marked, and the mark stays with the next saves. Gone and written back again: another mark.
+  const mark = (await store.peekFanote(file)).writtenBack
+  assert.match(mark, /^[0-9a-f]{16}$/u)
+  await fsp.writeFile(sessions.entryPath(sessions.get(file), 'note.md'), 'c')
+  await sessions.markEdited(file)
+  assert.equal((await sessions.pack(file)).written, true)
+  assert.equal((await store.peekFanote(file)).writtenBack, mark)
+  await fsp.writeFile(sessions.entryPath(sessions.get(file), 'note.md'), 'd')
+  await sessions.markEdited(file)
+  await fsp.rm(file)
+  assert.equal((await sessions.pack(file)).written, true)
+  assert.notEqual((await store.peekFanote(file)).writtenBack, mark)
   await fsp.rm(file)
   assert.equal((await sessions.archiveChanged(file)).action, 'closed')
   assert.equal(sessions.get(file), null)

@@ -77,6 +77,7 @@ const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
 const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
+const { lookUpShareSource, savingSeenFile } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
 const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
@@ -84,7 +85,7 @@ const { isTransientConfigReadError, preserveUnreadableConfig } = require('./conf
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
-const { createMountMemory, folderIdentity, sameFolder, showsEntries } = require('./entry-presence.cjs')
+const { createMountMemory, folderIdentity, isStillFolder, sameFolder, showsEntries } = require('./entry-presence.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
@@ -193,7 +194,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, vaultIdOf } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
@@ -577,6 +578,7 @@ const IPC = Object.freeze({
   selectVault: 'fanotes:select-vault',
   getTree: 'fanotes:get-tree',
   readFile: 'fanotes:read-file',
+  shareSource: 'fanotes:share-source',
   writeFile: 'fanotes:write-file',
   readRecognitionModel: 'fanotes:read-recognition-model',
   writeRecognitionModel: 'fanotes:write-recognition-model',
@@ -1476,7 +1478,8 @@ async function loadSecureSettings() {
     // A share published before the stored list was read joins it.
     if (secrets.shareRecent) currentSettings.shareRecent = shareList.mergeShareLists(secrets.shareRecent, currentSettings.shareRecent)
     protectedSettingsLoadPromise = null
-    return secureSettingsSnapshot()
+    // `protectedShares`: the list handed out is only a part, the rest cannot be read yet.
+    return { ...secureSettingsSnapshot(), ...(secretSettings().partial('shareRecent') ? { protectedShares: true } : {}) }
   })).catch((error) => {
     protectedSettingsLoadPromise = null
     throw error
@@ -6242,6 +6245,24 @@ function registerIpcHandlers() {
     return entries
   })
 
+  // An upload that happens by itself asks first which file stands for a shared path (share-source.cjs): facts only, the
+  // window decides (shareSource.ts). The answer names the vault it is about.
+  handle(IPC.shareSource, async (_event, relativePath, archivePath, held, files) => {
+    await ensureBootstrap()
+    const root = await assertCurrentVaultRoot()
+    const logical = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    const archive = typeof archivePath === 'string' && archivePath ? normalizeRelativePath(archivePath).split(path.sep).join('/') : ''
+    const answer = await lookUpShareSource({
+      logical, archive, held: typeof held === 'string' && held.length <= 4096 ? held : '', ...(Array.isArray(files) ? { files } : {}), root, vaultId: vaultIdOf(root),
+      locate: (candidate, expected) => resolveVaultPathPhysical(candidate, { expected }),
+      openIdentity: (target) => fanoteVault().openIdentity(root, target),
+      links: folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(root),
+      samePlace: async (place) => (linkedPlaceIdentities.has(place) ? isStillFolder(linkedPlaceIdentities.get(place), place) : undefined),
+    })
+    if (root !== currentVaultPath) throw new Error('Der Tresor wurde gewechselt.')
+    return answer
+  })
+
   handle(IPC.entryMissing, async (_event, relativePath) => {
     await ensureBootstrap()
     if (typeof relativePath !== 'string' || !relativePath) return false
@@ -6310,7 +6331,7 @@ function registerIpcHandlers() {
         }
         assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
 
-        return queueFileWrite(target, async () => {
+        return queueFileWrite(target, () => savingSeenFile(requestedVaultPath, normalizedRelativePath, async () => {
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const parent = path.dirname(target)
           const realParent = await fsp.realpath(parent)
@@ -6422,7 +6443,7 @@ function registerIpcHandlers() {
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const info = await fsp.stat(target)
           return { modifiedAt: info.mtime.toISOString() }
-        })
+        }))
       },
     )
   })
@@ -6688,10 +6709,16 @@ function registerIpcHandlers() {
     return { paths: validated, moved, conflicts }
   })
 
-  handle(IPC.renameEntry, async (_event, relativePath, nextName) => {
+  /** The window changes an entry of the vault it had open (`vaultId`): another one, perhaps a copy with the same names, stays as it is. */
+  const assertSameVault = (root, vaultId) => {
+    if (typeof vaultId === 'string' && vaultId && vaultIdOf(root) !== vaultId) throw new Error('Der Vault wurde gewechselt. Es wurde nichts geändert.')
+  }
+
+  handle(IPC.renameEntry, async (_event, relativePath, nextName, vaultId) => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
+    assertSameVault(initial.root, vaultId)
     const mutationBarrier = beginFileMutationBarrier(initial.target, { recursive: true })
 
     try {
@@ -6822,6 +6849,8 @@ function registerIpcHandlers() {
       }
       let destination = ''
       let files = 0
+      // Every copied note is a note of its own: no two get the same moment of creation.
+      const copiedAt = Date.now()
       const copyTree = async (from, to) => {
         for (const item of await fsp.readdir(from, { withFileTypes: true })) {
           // Symbolic links and half-written temp files are never copied.
@@ -6833,7 +6862,8 @@ function registerIpcHandlers() {
             await copyTree(source, copy)
           } else if (item.isFile()) {
             if (++files > 20000) throw new Error('Der Ordner ist zu groß zum Duplizieren.')
-            await fsp.copyFile(source, copy, fs.constants.COPYFILE_EXCL)
+            if (fanoteLayout.isFanotePath(item.name)) await fanoteStore.copyFanoteAsNewNote(source, copy, new Date(copiedAt + files).toISOString())
+            else await fsp.copyFile(source, copy, fs.constants.COPYFILE_EXCL)
           }
         }
       }
@@ -6868,10 +6898,11 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.moveEntry, async (_event, relativePath, destFolder) => {
+  handle(IPC.moveEntry, async (_event, relativePath, destFolder, vaultId) => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
+    assertSameVault(initial.root, vaultId)
     const mutationBarrier = beginFileMutationBarrier(initial.target, { recursive: true })
 
     try {
@@ -6979,10 +7010,11 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.trashEntry, async (_event, relativePath) => {
+  handle(IPC.trashEntry, async (_event, relativePath, vaultId) => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
+    assertSameVault(initial.root, vaultId)
     const mutationBarrier = beginFileMutationBarrier(initial.target, { recursive: true })
     let undoToken = null
 
@@ -7633,7 +7665,8 @@ function registerIpcHandlers() {
     return summary
   })
 
-  handle(IPC.readNoteCompanion, async (_event, relativePath) => {
+  // `whole` (shares): handwriting that is there but cannot be read is an error, not "none".
+  handle(IPC.readNoteCompanion, async (_event, relativePath, whole) => {
     await ensureBootstrap()
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
@@ -7645,13 +7678,15 @@ function registerIpcHandlers() {
         ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: [], textFields: [], annotations: [] }
         : null
     }
+    if (whole === true && loaded.damaged) throw new Error('The handwriting of the note is damaged.')
     const famdRelative = companionNotePath(notePath, '.famd')
     let ink = null
     if (loaded.ink) {
       try {
         ink = await recordInkForEmptyCompanion(loaded, noteInkMarkerId(loaded.markdown))
           ?? readCompanionInkDocument(loaded, famdRelative)
-      } catch {
+      } catch (error) {
+        if (whole === true) throw error
         ink = null
       }
     }
@@ -9168,13 +9203,15 @@ function registerIpcHandlers() {
 
   handle(IPC.loadSecureSettings, async () => loadSecureSettings())
 
-  handle(IPC.saveSettings, async (_event, settings, options) => {
+  handle(IPC.saveSettings, async (event, settings, options) => {
     await ensureBootstrap()
     return queueConfigMutation(async () => {
       const previousSettings = { ...currentSettings }
       let nextSettings = keepChannelMarker(diagnostics.keepDiagnosticsVersion(sanitizeSettings(settings, previousSettings), previousSettings), previousSettings)
       // No save drops an open share, and a window that has not loaded the list only adds to it.
-      nextSettings = { ...nextSettings, shareRecent: shareList.shareListForSave(previousSettings.shareRecent, nextSettings.shareRecent, options?.secretsLoaded === true) }
+      // The book's own window shares nothing: its copy of the list is as old as the window.
+      const sharesNothing = Boolean(subjectBookWindow && !subjectBookWindow.isDestroyed() && event.sender === subjectBookWindow.webContents)
+      nextSettings = { ...nextSettings, shareRecent: sharesNothing ? previousSettings.shareRecent : shareList.shareListForSave(previousSettings.shareRecent, nextSettings.shareRecent, options?.secretsLoaded === true) }
       const clearProtectedSecrets = options?.clearProtectedSecrets === true
       if (clearProtectedSecrets) {
         // "Standard wiederherstellen" wipes the other protected secrets but never the AI provider setup and its keys.

@@ -11,7 +11,7 @@
 //
 // Files (all local, never synced, except the alias map):
 //   .fanotes/fanote-migration.json        journal (this device only)
-//   .fanotes/fanote-aliases.json          { v: 1, aliases } renamed collisions (synced)
+//   .fanotes/fanote-aliases.json          { v: 1, aliases } old path -> archive (synced; fanote-aliases.cjs)
 //   .fanotes/legacy-backup/<id>/<path>    every legacy file that was removed or moved into an archive
 
 const crypto = require('node:crypto')
@@ -20,6 +20,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
+const { ALIASES_PATH, UNREADABLE, assertReadable, catchUp, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
@@ -29,7 +30,6 @@ const {
 } = require('./fanote-import.cjs')
 
 const { core } = store
-const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
 /** In the backup folder of a run: the archives it wrote, one line before and one after each (see `wroteItself`). */
 const WRITTEN_LOG = '.written.jsonl'
 const VAULT_AWAY = 'vault-away'
@@ -310,22 +310,6 @@ const createConverter = (config = {}) => {
 
   const migrationOpen = (journal) => Boolean(journal) && !journal.migration.finishedAt && !journal.migration.revertedAt
 
-  // Aliases ----------------------------------------------------------------------------------------------------------
-
-  const readAliases = async (root) => {
-    const data = await readJson(abs(root, ALIASES_PATH))
-    return data && data.v === 1 && data.aliases && typeof data.aliases === 'object' ? data : { v: 1, aliases: {} }
-  }
-
-  const setAlias = async (root, from, to) => {
-    const data = await readAliases(root)
-    if (to === null) delete data.aliases[from]
-    else if (data.aliases[from] === to) return
-    else data.aliases[from] = to
-    const sorted = Object.fromEntries(Object.entries(data.aliases).sort(([a], [b]) => (a < b ? -1 : 1)))
-    await writeJsonAtomic(abs(root, ALIASES_PATH), { v: 1, aliases: sorted })
-  }
-
   // Backup -----------------------------------------------------------------------------------------------------------
 
   const backupDirOf = (root, id) => abs(root, `${BACKUP_ROOT}/${id}`)
@@ -458,7 +442,6 @@ const createConverter = (config = {}) => {
       const planned = items.some((other) => fold(other.target) === fold(item.target))
       if (planned) {
         item.target = freeNumberedName(item.desired, taken, items)
-        item.alias = true
       }
       items.push(item)
     }
@@ -569,9 +552,6 @@ const createConverter = (config = {}) => {
     const fresh = journal || new Journal(root, data)
     await fresh.flush()
     await writeBackupInfo(root, migrationId, { createdAt: data.startedAt, device: cfg.deviceName, mode: data.migrations[migrationId].mode, notes: items.length })
-    for (const item of items) {
-      if (item.alias) await setAlias(root, item.mainPath, item.target)
-    }
     return { journal: fresh, resumed: false, skipped, created: true }
   }
 
@@ -730,6 +710,35 @@ const createConverter = (config = {}) => {
     throw errorOf('no-free-name', `No free name for ${item.desired}`)
   }
 
+  /**
+   * Whether a note that gets a Konflikt name is still the only one of its old name: `X.fanote` is of another kind (X.pdf) and
+   * no other note called X.md was converted here. Only then may the old name lead to it.
+   */
+  const nameIsUnclaimed = async (root, journal, item) => {
+    if (journal.items.some((other) => other !== item && other.mainPath === item.mainPath && !['reverted', 'superseded', 'excluded', 'failed'].includes(other.state))) return false
+    const candidate = layout.archiveCandidates(item.mainPath)[0]
+    if (!candidate) return false
+    const holder = await store.peekFanote(await at(root, candidate.archive, item.mainPath))
+    // Not known now: the note waits with its old files instead of losing its name.
+    if (isFileError({ code: holder.error }) && holder.error !== 'ENOENT') throw errorOf(holder.error, `${holder.error}: ${candidate.archive}`)
+    return Boolean(holder.kind) && !holder.error && !layout.candidateMatches(candidate, holder.kind, holder.legacyExtension)
+  }
+
+  const mayHaveOldName = async (root, journal, item) => item.target === item.desired || item.naming === 'numbered' || nameIsUnclaimed(root, journal, item)
+
+  /** Notes of earlier versions, which wrote an alias for numbered names only. */
+  const catchUpAliases = async (root, journal) => {
+    const loc = await locatorFor(root)
+    const changed = await catchUp(root, journal.items, {
+      peek: async (item) => (loc.offlineUnder(item.mainPath) ? null : store.peekFanote(await at(root, item.target, item.mainPath))),
+      mayHave: async (item) => (item.naming === 'import' ? !isConflictCopy(item) : mayHaveOldName(root, journal, item)),
+      log: cfg.log,
+    })
+    if (!changed) return
+    journal.touch()
+    await journal.flush()
+  }
+
   const renderFamilyPreview = async (root, item, entries) => {
     if (!cfg.renderPreview) return null
     const family = { kind: item.kind, title: path.basename(item.target, layout.FANOTE_EXTENSION), logicalPath: item.mainPath, target: item.target, entries, root }
@@ -852,10 +861,10 @@ const createConverter = (config = {}) => {
       }
       const resolved = await resolveTarget(root, journal, item)
       if (resolved.target !== item.target) {
+        await dropAliases(root, [item], cfg.log)
         item.target = resolved.target
-        item.alias = item.naming === 'numbered'
+        delete item.alias
         await journal.flush()
-        if (item.alias) await setAlias(root, item.mainPath, item.target)
       }
       // An archive that already holds exactly these bytes: this legacy file is a leftover (a copy that came back), not
       // a note that was converted now.
@@ -953,6 +962,11 @@ const createConverter = (config = {}) => {
       throw errorOf('EAGAIN', `${item.target} is not there now`)
     }
     await vaultIsThere(root, besideIt)
+    // On disk before the first old file goes, also for those of an earlier run (`finishFailed`).
+    if (await mayHaveOldName(root, journal, item)) {
+      await claimAlias(root, journal.items, item)
+      await vaultIsThere(root, besideIt)
+    }
     let keptEdited = false
     for (const relative of toRemove) {
       const file = await at(root, relative, item.mainPath)
@@ -1000,6 +1014,12 @@ const createConverter = (config = {}) => {
             if (await convertLocked(root, journal, item) === 'removed') return
           }
           // Its archive is gone (deleted or renamed), or a file was changed since: what is left is a note of its own now.
+          // With the main file the old name is that note's too: it must not lead to the archive any more.
+          if (left.includes(item.mainPath)) {
+            await dropAliases(root, [item], cfg.log)
+            if (item.alias === true) throw errorOf('EAGAIN', `The old name of ${item.target} cannot be taken back now`)
+            item.alias = false
+          }
           item.keep.push(...left)
           item.state = 'removed'
           delete item.error
@@ -1031,6 +1051,8 @@ const createConverter = (config = {}) => {
             for (const relative of Object.keys(item.legacy)) {
               if (!item.keep.includes(relative) && !await exists(await at(root, relative, item.mainPath))) throw errorOf('EAGAIN', `${relative} is not back`)
             }
+            // First the name: when the drive fails at one of the two, this is done again.
+            await dropAliases(root, [item], cfg.log)
             await moveAside(root, item.migrationId, item.target)
             removedNow.add(item.target)
           } else kept.add(item.mainPath)
@@ -1056,10 +1078,7 @@ const createConverter = (config = {}) => {
     const backupSub = `found-${crypto.randomBytes(6).toString('hex')}`
     for (const item of fresh) item.backupSub = backupSub
     const useNaming = (item) => (kept.has(item.mainPath) || journal.migration.mode === 'straggler' ? 'konflikt' : 'numbered')
-    for (const item of fresh) {
-      item.naming = useNaming(item)
-      if (item.alias) await setAlias(root, item.mainPath, item.target)
-    }
+    for (const item of fresh) item.naming = useNaming(item)
     journal.items.push(...fresh)
     if (replans.length) await journal.flush()
     journal.migration.notes = journal.items.filter((item) => item.migrationId === journal.data.id && item.state !== 'superseded').length
@@ -1116,6 +1135,7 @@ const createConverter = (config = {}) => {
       try {
         if (await entriesMatch(written, item)) {
           await moveAside(root, item.migrationId, item.target)
+          await dropAliases(root, [item], cfg.log)
           removedNow.add(item.target)
         }
       } catch { /* the archive stays; the legacy files stay too */ }
@@ -1141,9 +1161,13 @@ const createConverter = (config = {}) => {
       vaultFolders.set(root, await folderIdOf(root))
       await repairQuietly(root)
       const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
+      if (prepared.journal) {
+        prepared.journal.neverAnew = true
+        await catchUpAliases(root, prepared.journal)
+      }
       if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [...removedNow] }
       const { journal } = prepared
-      journal.neverAnew = true
+      if (journal.items.some((item) => OPEN_STATES.has(item.state))) await assertReadable(root)
       const every = Math.max(cfg.journalEvery, Math.ceil(journal.items.length / 250))
       let converted = 0
       /** Of `converted`: legacy files whose archive existed already with the same bytes (only removed, nothing new). */
@@ -1183,7 +1207,7 @@ const createConverter = (config = {}) => {
             else outcome = await cfg.withNoteLock(lockPathsOf(item), () => convertLocked(root, journal, item))
           } catch (error) {
             cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error?.message || error) })
-            if (error?.code === 'ENOSPC') { await journal.flush(); throw error }
+            if (error?.code === 'ENOSPC' || error?.code === UNREADABLE) { await journal.flush(); throw error }
             if (error?.code === VAULT_AWAY) throw error
             await vaultIsThere(root, path.dirname(await at(root, item.mainPath)))
             outcome = await settleFailure(root, item, error)
@@ -1269,7 +1293,7 @@ const createConverter = (config = {}) => {
 
   /**
    * Before the server is asked to close its gate (claim): what a run would convert, and whether there is room. Reads
-   * only file sizes (no hashes, nothing written). Throws `no-space`.
+   * only file sizes (no hashes, nothing written). Throws `no-space`, or that the alias list cannot be read.
    */
   const preflight = async (root, { exclude = [], maxArchiveBytes = 0 } = {}) => {
     const journal = await loadJournal(root)
@@ -1279,6 +1303,7 @@ const createConverter = (config = {}) => {
     const scan = await scanVault(root, loc)
     const prefixes = normalizePrefixes(exclude)
     const { notes } = await findFamilies(root, scan, claimed, loc)
+    if (notes.length || claimed.size) await assertReadable(root)
     let bytes = 0
     let total = 0
     const tooLarge = []
@@ -1758,7 +1783,6 @@ const createConverter = (config = {}) => {
           else result.rewritten += 1
           if (outcome.removed) result.removedPaths.push(outcome.removed)
           journal.touch()
-          if (item.alias) await setAlias(root, item.mainPath, null)
         }
         handled += 1
         await journal.maybeFlush(every)
@@ -1773,6 +1797,7 @@ const createConverter = (config = {}) => {
           await writeBackupInfo(root, id, { revertedAt: migration.revertedAt }).catch(() => {})
         }
       }
+      await dropAliases(root, journal.items.filter((item) => item.state === 'reverted'), cfg.log)
       await journal.flush()
       if (journal.vaultAway) {
         result.failed.push({ path: INTERNAL, error: 'EAGAIN: the vault is not there now' })

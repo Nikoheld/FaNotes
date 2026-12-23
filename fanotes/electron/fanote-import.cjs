@@ -24,6 +24,7 @@ const os = require('node:os')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
+const { ALIASES_PATH, UNREADABLE, assertReadable, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 const { planCompanion } = require('./fanote-companion.cjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
 
@@ -31,7 +32,6 @@ const { core } = store
 const INTERNAL = '.fanotes'
 /** The journal of the conversion (fanote-convert.cjs). The importer reads it and adds its finished imports (undo). */
 const JOURNAL_PATH = `${INTERNAL}/fanote-migration.json`
-const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
 const BACKUP_ROOT = `${INTERNAL}/legacy-backup`
 const BACKUP_INFO = '.backup-info.json'
 /** Received shares. Shares stay in the legacy format in v1 (docs/FANOTE_FORMAT.md 9): never converted. */
@@ -165,7 +165,7 @@ const writeJsonAtomic = async (target, value, { makeFolder = true } = {}) => {
     } finally {
       await handle.close()
     }
-    await fsp.rename(temporary, target)
+    await renameWithRetry(temporary, target)
   } catch (error) {
     await fsp.rm(temporary, { force: true }).catch(() => {})
     throw error
@@ -1218,6 +1218,11 @@ const createImporter = (config = {}) => {
       if (!back) throw errorOf('verify-failed', `${item.target} cannot be read back`)
       if (!holds(back.entries)) throw errorOf('verify-failed', `${item.target} does not hold what was put into it`)
       item.contentHash = back.archive.manifest.contentHash
+      // Before the log and before an original goes. A part of another note (handwriting, side pages) has no name of its own.
+      if (!item.companion) {
+        const older = isConflictCopy(item) ? await olderTry(ctx, item) : null
+        if (older || !isConflictCopy(item)) await withList(ctx, () => claimAlias(ctx.root, ctx.journal?.items ?? [], item, older))
+      }
       ctx.logged = true
       await appendLog(ctx.root, ctx.id, item)
       logged = true
@@ -1230,6 +1235,7 @@ const createImporter = (config = {}) => {
       // Another writer took the name between the look and the write.
       if (error?.code === 'EEXIST' || error?.code === 'changed') return left('changed')
       if (NO_SPACE.has(error?.code)) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
+      if (error?.code === UNREADABLE) throw error
       cfg.log('fanote import: a note stays in the old format', { path: item.mainPath, error: String(error?.message || error) })
       return left(LOCKED.has(error?.code) ? 'locked' : 'failed')
     } finally {
@@ -1850,6 +1856,32 @@ const createImporter = (config = {}) => {
     await writeJsonAtomic(path.join(backupDir(ctx.root, ctx.id), BACKUP_INFO), ctx.info)
   }
 
+  /**
+   * The list of old names answered with an error of the drive: once in a run, the note at hand waits like for any other file.
+   * Again: nothing can go without its entry, the run ends here. A damaged list always ends it.
+   */
+  const withList = async (ctx, work) => {
+    try { return await work() } catch (error) {
+      if (error?.code !== UNREADABLE || !isFileError(error.cause) || (ctx.listFailures += 1) > 1) throw error
+      throw error.cause
+    }
+  }
+
+  /** What the run is about to write, for `olderTry` after a kill. */
+  const logTry = (ctx, item, sha) => fsp.appendFile(path.join(backupDir(ctx.root, ctx.id), IMPORT_LOG), `\n${JSON.stringify({ trying: item.mainPath, target: item.target, sha })}\n`, { mode: 0o600 })
+
+  /**
+   * After a kill: the archive this run wrote for an older version of the same old file, which was edited before the run went
+   * on (`item` is the edited one, under a Konflikt name). The old name must not lead there: a share would send the older text.
+   */
+  const olderTry = async (ctx, item) => {
+    if (!ctx.resumed) return null
+    const name = `${item.target.slice(0, item.target.lastIndexOf(' (Konflikt '))}${layout.FANOTE_EXTENSION}`
+    const sha = await hashFileStreaming(await ctx.loc.physical(name, item.mainPath)).catch(unlessMissing(null))
+    const log = await textOf(path.join(backupDir(ctx.root, ctx.id), IMPORT_LOG))
+    return sha && log.split('\n').includes(JSON.stringify({ trying: item.mainPath, target: name, sha })) ? name : null
+  }
+
   /** Imports one note under its lock. Returns `{ outcome: 'imported' | 'duplicate' | 'left', reason? }`. */
   const importLocked = async (ctx, family, note = null) => {
     if (note?.problem && note.problem !== 'unclear') return { outcome: 'left', reason: note.problem }
@@ -1951,6 +1983,7 @@ const createImporter = (config = {}) => {
         })
         if (ctx.maxArchiveBytes && bytes.length > ctx.maxArchiveBytes) return { problem: 'too-large' }
         cfg.onWriting(ctx.root, [target.name, layout.logicalPathFor(target.name, family.kind, item.legacyExtension) ?? target.name])
+        await logTry(ctx, item, sha256(bytes))
         const { sha256: sha } = await store.writeFanoteFile(archiveFile, bytes, { exclusive: true, expectedEntries: entries })
         state.written = { file: archiveFile, sha }
         ctx.archives.set(fold(target.name), target.name)
@@ -1991,6 +2024,7 @@ const createImporter = (config = {}) => {
       if (ours && await moveExclusive(written.file, aside).then((how) => how === 'moved', () => false)) {
         store.forgetPeek(written.file)
         forgetArchive(ctx, item.target)
+        await dropAliases(ctx.root, [item], cfg.log)
         let unchanged = true
         for (const [relative, sha] of Object.entries(item.legacy)) if (await ctx.loc.physical(relative, item.mainPath).then(hashFileStreaming).catch(() => null) !== sha) unchanged = false
         if (unchanged) await fsp.unlink(aside).catch(() => {})
@@ -2135,7 +2169,7 @@ const createImporter = (config = {}) => {
       const limit = options.limit > 0 ? options.limit : Infinity
       const ctx = {
         root, journal, explicit: options.explicit === true, maxArchiveBytes: options.maxArchiveBytes || 0, loc: await locatorOf(root),
-        prefixes, id: null, info: null, removed: result.removedPaths, archives: new Map(), names: new Set(), worksheets: new Map(), assets: new Map(), aliases: {}, settled: () => true, picturesUnknown: false, aliasesUnknown: false,
+        prefixes, id: null, info: null, removed: result.removedPaths, archives: new Map(), names: new Set(), worksheets: new Map(), assets: new Map(), aliases: {}, settled: () => true, picturesUnknown: false, aliasesUnknown: false, listFailures: 0,
         // Stems of notes an interrupted run left half done and that cannot be finished now (`waitWith`).
         waiting: new Set(),
         // The logs of earlier runs as they were read first (`logOf`), and why handwriting without its note waits.
@@ -2171,7 +2205,7 @@ const createImporter = (config = {}) => {
         if (await settle(folder.id, async () => { await settleLeaving(ctx, folder.id); await finishRemovals(ctx, folder.id, prefixes) })) usable.push(folder)
       }
       const halfDone = ctx.waiting.size > waitedBefore
-      if (usable.length) { ctx.id = usable[0].id; ctx.info = usable[0].info }
+      if (usable.length) { ctx.id = usable[0].id; ctx.info = usable[0].info; ctx.resumed = true }
       const scan = await scanVault(root, ctx.loc)
       const families = (await familiesOf(scan, ctx.loc)).filter((family) => !isExcluded(family, prefixes))
       const sidePages = await leftSidePages(root, scan, prefixes).catch(notNow('side pages'))
@@ -2221,6 +2255,7 @@ const createImporter = (config = {}) => {
       /** Folders that stopped answering: their other notes are not tried one by one. */
       const down = new Set()
       const inUnreadable = (family) => down.has(family.dir) || [...scan.unreadable.keys()].some((folder) => family.main.path.startsWith(`${folder}/`))
+      let listReadable = false
       /** Returns what `importLocked` returns; null for a note only the app writes. */
       const importOne = async (family) => {
         const left = (reason) => ({ outcome: 'left', reason })
@@ -2244,10 +2279,12 @@ const createImporter = (config = {}) => {
         for (const lock of locks) if (await cfg.isBusy(lock, lock === note?.path ? note.name : undefined)) return left('busy')
         // Also the handwriting that is not there yet: the first stroke on this note waits then, as for the conversion.
         if (['markdown', 'pdf'].includes(family.kind) && !family.famd) locks.push(`${family.dir}${family.stem}.famd`)
+        if (!listReadable) { await withList(ctx, () => assertReadable(root)); listReadable = true }
         return cfg.withNoteLock(locks, () => importLocked(ctx, family, note))
       }
       /** The drive failed at a file of this note. It waits, the others go on; without the vault itself the pass ends. */
       const failedAt = async (family, error) => {
+        if (error?.code === UNREADABLE) throw error
         if (NO_SPACE.has(error?.code)) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.')
         const reason = problemOf(error)
         cfg.log('fanote import: a file cannot be read, the note waits', { path: family.main.path, error: String(error.message || error) })

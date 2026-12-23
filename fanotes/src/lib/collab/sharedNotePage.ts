@@ -3,11 +3,13 @@
 // owner's .famd holds every stroke the others drew. A PDF note with blank side pages is left to its board (its
 // page is split into the PDF's ink and the side pages' on save, which needs the view).
 import { inkJsonForRewrite } from '../packedInk'
-import { isPdfNotePath } from '../famd'
+import { companionNotePath, isPdfNotePath } from '../famd'
 import { parseNoteTextFields, type NoteTextField } from '../noteTextField'
 import { parsePdfSidePages } from '../pdfSidePages'
+import { readWholeCompanion } from '../sync/share'
 import type { PublicSharePage } from './publicShareLive'
 
+/** Null: this page is not for here. Rejects when the handwriting is there (or named by the text) but cannot be read. */
 export const readSharedNotePage = async (path: string): Promise<PublicSharePage | null> => {
   const api = window.fanotes
   if (!api?.readFamdInk || !api.saveDrawing || !api.readNoteCompanion || !api.writeNoteTextFields) return null
@@ -17,16 +19,15 @@ export const readSharedNotePage = async (path: string): Promise<PublicSharePage 
     try { side = await api.readPdfSidePages(path) } catch { return null }
     if (side !== null && (parsePdfSidePages(side)?.ink.length ?? 0) > 0) return null
   }
-  let document: Awaited<ReturnType<typeof api.readFamdInk>>
-  try { document = await api.readFamdInk(path) } catch { return null }
+  const document = await api.readFamdInk(path)
   let drawing: Record<string, unknown> | null = null
   if (document) {
     const parsed = JSON.parse(inkJsonForRewrite(document)) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('The handwriting of the note is damaged.')
     drawing = parsed as Record<string, unknown>
   }
-  let companion: Awaited<ReturnType<NonNullable<typeof api.readNoteCompanion>>>
-  try { companion = await api.readNoteCompanion(path) } catch { return null }
+  const companion = await readWholeCompanion(path, await api.readFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path))
+  if (!drawing && companion?.ink) drawing = JSON.parse(inkJsonForRewrite(companion.ink)) as Record<string, unknown>
   return { drawing, fields: parseNoteTextFields(companion?.textFields ?? []) }
 }
 

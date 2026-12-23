@@ -18,15 +18,24 @@ async function folderIdentity(directory, stat = fs.lstat, readdir = fs.readdir) 
   try {
     const info = await stat(directory, { bigint: true })
     if (!info.isDirectory() || !showsEntries(await readdir(directory))) return null
-    const created = info.birthtimeNs ?? 0n
-    return { node: `${info.dev}:${info.ino}`, born: created > 0n && created !== info.ctimeNs ? String(created) : null, created: String(created) }
+    return identityOf(info)
   } catch { return null }
+}
+const identityOf = (info) => {
+  const created = info.birthtimeNs ?? 0n
+  return { node: `${info.dev}:${info.ino}`, born: created > 0n && created !== info.ctimeNs ? String(created) : null, created: String(created) }
 }
 
 /** Whether `now` is the folder `recorded` was taken from. A recorded identity without a creation time compares none. */
 function sameFolder(recorded, now) {
   if (!recorded || !now || recorded.node !== now.node) return false
   return recorded.born === null || recorded.born === now.created
+}
+
+/** Whether the folder at this path is still the `recorded` one, also when it is empty by now: a mount point without its drive is not. */
+async function isStillFolder(recorded, directory) {
+  const info = await fs.lstat(directory, { bigint: true }).catch(() => null)
+  return Boolean(info?.isDirectory()) && sameFolder(recorded, identityOf(info))
 }
 
 /** Mount points below `root` from a Linux mount table (/proc/self/mountinfo: field 5, spaces and the like as octal). */
@@ -61,4 +70,4 @@ function createMountMemory(readTable = () => (process.platform === 'linux' ? fs.
   }
 }
 
-module.exports = { createMountMemory, folderIdentity, mountPointsBelow, sameFolder, showsEntries }
+module.exports = { createMountMemory, folderIdentity, isStillFolder, mountPointsBelow, sameFolder, showsEntries }

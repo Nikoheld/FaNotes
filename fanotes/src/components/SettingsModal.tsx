@@ -90,15 +90,22 @@ import { SyncConflictsPage } from './SyncConflictsPage'
 import { ShareSettingsPage, type ShareTarget } from './ShareSettingsPage'
 import { InkPersonalizationCard } from './InkPersonalizationCard'
 import {
+  acceptShareRenewal,
+  applyShareSources,
+  chooseShareSource,
   createFetchSharePort,
-  loadShareEntries,
-  shareScopeNodes,
+  INCOMPLETE_NOTES_MESSAGE,
+  liveShareLoader,
+  loadNewShare,
+  offerShareRenewal,
   parseShareDirectory,
   rebaseShareDirectory,
   publishShare,
   refreshSharesOpenedInSettings,
   resolveShareOrigin,
   serializeShareDirectory,
+  type ShareRenewal,
+  type ShareSourceChange,
 } from '../lib/sync/share'
 import { createFetchProfilePort, resolveProfileOrigin } from '../lib/sync/profile'
 import { keyOf } from '../lib/shortcutGuards'
@@ -748,18 +755,42 @@ export function SettingsModal({
   const update = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     onChange({ ...settings, [key]: value })
   }
+  const loadLiveShares = () => liveShareLoader(() => window.fanotes.getTree(), () => ({
+    fontSize: settings.editorFontSize,
+    lineHeight: settings.lineHeight,
+    contentWidth: settings.contentWidth,
+    readable: settings.readableLineLength,
+  }))
+  const noteShareSources = (changes: ShareSourceChange[]) => {
+    const before = parseShareDirectory(settingsRef.current.shareRecent)
+    const next = applyShareSources(before, changes)
+    if (next !== before) onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(next) })
+  }
+  /** A link that stands still: what is there now, and "yes, show that" (ShareSettingsPage). */
+  const shareRenewal = {
+    look: async (id: string) => {
+      const share = parseShareDirectory(settingsRef.current.shareRecent).shares.find((item) => item.id === id)
+      return share ? offerShareRenewal(share, loadLiveShares()) : null
+    },
+    accept: (offer: ShareRenewal) => acceptShareRenewal({
+      offer,
+      readDirectory: () => parseShareDirectory(settingsRef.current.shareRecent),
+      onDirectory: (directory) => {
+        settingsRef.current = { ...settingsRef.current, shareRecent: serializeShareDirectory(directory) }
+        onChange(settingsRef.current)
+      },
+      onSources: noteShareSources,
+      loadEntries: loadLiveShares(),
+      port: sharePort,
+      origin: shareOrigin,
+    }),
+  }
   useEffect(() => {
     if (active !== 'share' || typeof window === 'undefined' || !window.fanotes?.getTree || !window.fanotes.readFile) return
     let cancelled = false
     void refreshSharesOpenedInSettings({
-      loadEntries: async () => loadShareEntries(await window.fanotes.getTree(), (path) => window.fanotes.readFile(path), (path) => (
-        window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
-      ), {
-        fontSize: settings.editorFontSize,
-        lineHeight: settings.lineHeight,
-        contentWidth: settings.contentWidth,
-        readable: settings.readableLineLength,
-      }),
+      loadEntries: loadLiveShares(),
+      onSources: noteShareSources,
       readDirectory: () => settings.shareRecent,
       port: sharePort,
       origin: shareOrigin,
@@ -778,14 +809,16 @@ export function SettingsModal({
     setShareNotice(null)
     const shareBase = parseShareDirectory(settings.shareRecent)
     try {
-      const entries = await loadShareEntries(shareScopeNodes(await window.fanotes.getTree(), sharePath), (path) => window.fanotes.readFile(path), (path) => (
-        window.fanotes.readNoteCompanion ? window.fanotes.readNoteCompanion(path).catch(() => null) : Promise.resolve(null)
-      ), {
+      const shareTree = await window.fanotes.getTree()
+      const source = await chooseShareSource(sharePath, shareTree)
+      const { entries, gone, incomplete } = await loadNewShare(shareTree, sharePath, {
         fontSize: settings.editorFontSize,
         lineHeight: settings.lineHeight,
         contentWidth: settings.contentWidth,
         readable: settings.readableLineLength,
       })
+      // As before, a note that is gone fails the share here.
+      if (gone.length) throw new Error('Die Notiz wurde verschoben oder gelöscht und lässt sich nicht teilen.')
       const published = await publishShare({
         entries,
         rootPath: sharePath,
@@ -793,10 +826,11 @@ export function SettingsModal({
         port: sharePort,
         origin: shareOrigin,
         directory: shareBase,
+        source,
       })
       onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), shareBase, published.directory)) })
       setShareLink(published.record.link)
-      setShareNotice('Die Freigabe wurde erstellt.')
+      setShareNotice(incomplete.length ? INCOMPLETE_NOTES_MESSAGE : 'Die Freigabe wurde erstellt.')
     } catch (error) {
       setShareNotice(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.')
     } finally {
@@ -1634,6 +1668,7 @@ export function SettingsModal({
                   ...settingsRef.current,
                   shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), base, next)),
                 })}
+                renewal={typeof window !== 'undefined' && window.fanotes?.shareSource ? shareRenewal : undefined}
                 port={sharePort}
                 origin={shareOrigin}
               />

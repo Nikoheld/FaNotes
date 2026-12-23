@@ -895,7 +895,8 @@ class FanoteSessions {
       entries,
       preview: previewInput,
       legacyExtension: session.manifest.legacyExtension,
-      unknownKeys: diskManifest ? onDisk.archive.unknownKeys : session.manifest.unknownKeys,
+      // Its file is gone: deleted, or its folder is another one now. The edits come back, but as an archive no shared folder knows.
+      unknownKeys: diskManifest ? onDisk.archive.unknownKeys : { ...session.manifest.unknownKeys, ...store.writtenBackKey() },
     })
     // A kill between the rename of the archive and the next session.json: this says that the archive is ours, so the
     // next start does not take it for a change from elsewhere.
@@ -1171,7 +1172,7 @@ class FanoteSessions {
       entries: withPreview,
       preview,
       legacyExtension: session.manifest.legacyExtension,
-      unknownKeys: session.manifest.unknownKeys,
+      unknownKeys: { ...session.manifest.unknownKeys, ...store.writtenBackKey() },
     })
     await store.writeFanoteFile(target, bytes, { exclusive: true, expectedEntries: withPreview })
     this.log('fanote: kept both versions as a conflict copy', { archivePath: session.archivePath, conflictPath: target })

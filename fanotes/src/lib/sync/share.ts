@@ -6,7 +6,12 @@
 
 import { deserializeSections, expandSection, readSectionTitle, sectionPoint, sortSections, type InkSection } from '../inkSections'
 import { keepMarkOnPage } from '../noteCanvas'
+import { sha256Hex } from './crypto'
+import { noteInkMarkerId } from '../noteInkLink'
+import { inkJsonForRewrite } from '../packedInk'
+import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
+import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -103,6 +108,8 @@ export type ShareEntry = {
   ink?: ShareInk
   textFields?: ShareTextField[]
   textColumn?: ShareTextColumn
+  /** A part of the note is not in this entry: it could not be read, or is more than a share holds. Never uploaded by itself. */
+  cut?: 'unreadable' | 'large'
 } & ShareNoteExtras
 
 export type ShareVaultNode = {
@@ -110,6 +117,10 @@ export type ShareVaultNode = {
   kind: 'file' | 'folder'
   extension?: string
   children?: ShareVaultNode[]
+  /** The archive behind it; one that cannot be read, or is of a newer app, has no note to show (electron/fanote-mount.cjs). */
+  archivePath?: string
+  fanoteError?: string
+  fanoteReadOnly?: boolean
 }
 
 export type ShareNote = {
@@ -158,6 +169,17 @@ export type ShareLinkRecord = {
    * share. Shares made before have none and keep working without one.
    */
   ownerKey?: string
+  /** Which note this is, for the uploads that happen by themselves (shareSource.ts). Missing on shares made before 2026.12.2. */
+  source?: ShareSource
+  /** Why the last such upload sent nothing; the page keeps the last version. */
+  paused?: SharePause
+  /**
+   * The ids of the last changes of the note this link means (`rootPath`, `source`). Of two copies of a record the one that has the
+   * other's last change is newer (mergeNote, electron/share-list.cjs): an older copy never brings an old note back.
+   */
+  noteLog?: string[]
+  /** The page is behind the note: an upload found no connection, or the link stood still. It is sent as soon as possible. */
+  unsent?: true
 }
 
 export type ShareDirectory = { shares: ShareLinkRecord[] }
@@ -195,6 +217,24 @@ export const sharedTextMatches = (shared: string, local: string) => {
   return hits >= Math.ceil(sharedLines.length * 0.8)
 }
 
+/** Whether a text can tell its note from another: more than a title, empty lines, rules and boxes, or the place of the handwriting. */
+export const hasOwnText = (text: string) => meaningfulLines(text.replace(/<!--[\s\S]*?-->/gu, '')).some((line) => !/^#{1,6}(?:\s|$)/u.test(line) && /[\p{L}\p{N}]/u.test(line))
+
+/**
+ * The fingerprint that tells a note from every other: its text, its handwriting and its file, all of them exactly. '' when it has
+ * nothing of its own to tell it by: a title or an empty form is in many notes. Notes from one form are alike, so alike is no proof.
+ */
+export const notePrint = async (note: { path?: string; type?: string; file?: string; text: string; strokes?: readonly string[] }): Promise<string> => {
+  if (!hasOwnText(note.text) && !note.strokes?.length && !note.file) return ''
+  return exactPrint(note)
+}
+
+/** The same also for a note with nothing of its own: whether exactly this is at that place of a page, not which note it is. */
+const exactPrint = async (note: { path?: string; type?: string; file?: string; text: string; strokes?: readonly string[] }): Promise<string> => {
+  const strokes = [...note.strokes ?? []].sort()
+  return (await sha256Hex(new TextEncoder().encode(JSON.stringify([note.path ?? '', note.type ?? '', note.file ?? '', note.text.trim(), strokes])))).slice(0, 32)
+}
+
 /**
  * Which notes of a share made before vault ids (no `vaultId`) are in this vault: `matched` lists the share
  * paths whose local note exists and matches. The share belongs here (`claim`) when more than half of the
@@ -218,9 +258,10 @@ export async function matchShareToVault(input: {
   return { matched, claim: matched.length > 0 && matched.length * 2 > existing }
 }
 
-/** The directory with `vaultId` recorded on the given shares. */
+/** The directory with `vaultId` recorded on the given shares. Alike is enough for the vault; each note still has to prove itself. */
 export const assignShareVault = (directory: ShareDirectory, ids: readonly string[], vaultId: string): ShareDirectory => ({
-  shares: directory.shares.map((share) => (ids.includes(share.id) && !share.vaultId ? { ...share, vaultId } : share)),
+  shares: directory.shares.map((share) => (ids.includes(share.id) && !share.vaultId
+    ? { ...(share.source || !shareSourceLookup() ? share : withNote(share, { ...share, source: { gone: true } })), vaultId } : share)),
 })
 
 export type ShareHttpRequest = {
@@ -291,7 +332,8 @@ const drawingRecord = (value: unknown): Record<string, unknown> | null => {
   const record = value as Record<string, unknown>
   if (typeof record.drawingJson !== 'string') return record
   try {
-    const parsed = JSON.parse(record.drawingJson) as unknown
+    // A page with many points comes from the desktop with its points beside the JSON.
+    const parsed = JSON.parse(inkJsonForRewrite(record as { drawingJson: string; packedInk?: PackedInk | null })) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     return parsed as Record<string, unknown>
   } catch {
@@ -345,13 +387,14 @@ const readSheetExtent = (record: Record<string, unknown>) => {
 
 const penPoint = (x: number, y: number): StrokePoint => sectionPoint(x, y)
 
-const draftStrokes = (value: unknown): ShareStrokeDraft[] => {
+/** `onLost`: called for a stroke that is there but whose points cannot be read. */
+const draftStrokes = (value: unknown, onLost?: () => void): ShareStrokeDraft[] => {
   if (!Array.isArray(value)) return []
   const strokes: ShareStrokeDraft[] = []
   for (const entry of value) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { onLost?.(); continue }
     const raw = entry as { color?: unknown; width?: unknown; baseWidth?: unknown; opacity?: unknown; points?: unknown }
-    if (!Array.isArray(raw.points)) continue
+    if (!Array.isArray(raw.points)) { onLost?.(); continue }
     const points: StrokePoint[] = []
     for (const point of raw.points) {
       if (!point || typeof point !== 'object') continue
@@ -361,22 +404,35 @@ const draftStrokes = (value: unknown): ShareStrokeDraft[] => {
       if (x === null || y === null) continue
       points.push(penPoint(x, y))
     }
-    if (!points.length) continue
+    if (!points.length) { if (raw.points.length) onLost?.(); continue }
     strokes.push({ color: raw.color, width: raw.width, baseWidth: raw.baseWidth, opacity: raw.opacity, points })
   }
   return strokes
 }
 
+/** How many points `thinPoints` leaves. */
+const thinnedLength = (length: number, budget: number) => {
+  if (length <= budget) return length
+  const step = Math.ceil(length / budget)
+  return Math.ceil(length / step) + ((length - 1) % step ? 1 : 0)
+}
+
+/** The most points one stroke may keep so that all strokes of the page go out: a full page gets coarser, no stroke is left off. */
+const pointBudget = (drafts: readonly ShareStrokeDraft[]) => {
+  const fits = (budget: number) => drafts.reduce((sum, stroke) => sum + thinnedLength(stroke.points.length, budget), 0) <= SHARE_INK_POINTS
+  let budget = 500
+  while (budget > 2 && !fits(budget)) budget = Math.max(2, Math.floor(budget * 0.9))
+  return budget
+}
+
 const publishStrokes = (drafts: readonly ShareStrokeDraft[]): ShareInkStroke[] => {
   const strokes: ShareInkStroke[] = []
-  let pointsUsed = 0
+  const budget = pointBudget(drafts.slice(0, SHARE_INK_STROKES))
   for (const raw of drafts) {
-    if (strokes.length >= SHARE_INK_STROKES || pointsUsed >= SHARE_INK_POINTS) break
+    if (strokes.length >= SHARE_INK_STROKES) break
     const points = raw.points.map((point) => ({ x: roundUnit(point.x), y: roundUnit(point.y) }))
     if (!points.length) continue
-    const budget = Math.min(500, SHARE_INK_POINTS - pointsUsed)
     const kept = thinPoints(points, budget)
-    if (!kept.length) continue
     const widthValue = finiteNumber(raw.width ?? raw.baseWidth)
     const opacityValue = finiteNumber(raw.opacity)
     strokes.push({
@@ -385,7 +441,6 @@ const publishStrokes = (drafts: readonly ShareStrokeDraft[]): ShareInkStroke[] =
       opacity: opacityValue !== null ? Math.max(0.08, Math.min(1, opacityValue)) : 1,
       points: kept,
     })
-    pointsUsed += kept.length
   }
   return strokes
 }
@@ -452,8 +507,10 @@ const openShareDrawing = (record: Record<string, unknown>, fieldsValue: unknown)
   const extent = readSheetExtent(record)
   let height = extent.height
   let fields = fieldsValue
-  const live = { strokes: draftStrokes(record.strokes) }
-  const sections = deserializeSections<ShareStrokeDraft>(record.sections, draftStrokes)
+  let lost = 0
+  const readStrokes = (value: unknown) => draftStrokes(value, () => { lost += 1 })
+  const live = { strokes: readStrokes(record.strokes) }
+  const sections = deserializeSections<ShareStrokeDraft>(record.sections, readStrokes)
   const visit = (fn: (stroke: ShareStrokeDraft) => void) => {
     for (const stroke of live.strokes) fn(stroke)
   }
@@ -479,7 +536,10 @@ const openShareDrawing = (record: Record<string, unknown>, fieldsValue: unknown)
       (stroke, points) => ({ ...stroke, points }),
     )
   }
-  return { width: extent.width, height, strokes: live.strokes, sections, fields, originX: readOrigin(record.sourceOriginX), originY: readOrigin(record.sourceOriginY) }
+  const cut: ShareEntry['cut'] = lost ? 'unreadable'
+    // A band that is still closed keeps its handwriting to itself.
+    : live.strokes.length > SHARE_INK_STROKES || sections.length > SHARE_SECTIONS || sections.some((section) => section.collapsed) ? 'large' : undefined
+  return { width: extent.width, height, strokes: live.strokes, sections, fields, cut, originX: readOrigin(record.sourceOriginX), originY: readOrigin(record.sourceOriginY) }
 }
 
 export const shareSourceLineCount = (content: string) => (
@@ -554,11 +614,13 @@ export const sharePageFromCompanion = (
   fieldsValue: unknown,
   content: string,
   layout?: ShareTextLayout,
-): { ink?: ShareInk; textFields: ShareTextField[]; textColumn?: ShareTextColumn } => {
+): Pick<ShareEntry, 'ink' | 'textColumn' | 'cut'> & { textFields: ShareTextField[] } => {
   const record = drawingRecord(inkValue)
+  const fieldsCut = textFieldsAreCut(fieldsValue)
   if (!record) {
     const textFields = publicShareTextFields(fieldsValue)
-    return { textFields, ...(textFields.length ? { textColumn: shareTextColumnFor(0, 0, layout) } : {}) }
+    const cut = inkValue ? 'unreadable' as const : fieldsCut ? 'large' as const : undefined
+    return { textFields, ...(textFields.length ? { textColumn: shareTextColumnFor(0, 0, layout) } : {}), ...(cut ? { cut } : {}) }
   }
   const opened = openShareDrawing(record, fieldsValue)
   let { height, fields } = opened
@@ -576,7 +638,17 @@ export const sharePageFromCompanion = (
     ...(ink ? { ink } : {}),
     textFields,
     ...((ink || textFields.length) ? { textColumn } : {}),
+    ...(opened.cut ?? fieldsCut ? { cut: opened.cut ?? 'large' as const } : {}),
   }
+}
+
+const SHARE_TEXT_FIELDS = 200
+const SHARE_TEXT_FIELD_CHARS = 8000
+const fieldText = (field: unknown) => { const text = (field as { text?: unknown } | null)?.text; return typeof text === 'string' && text.trim() ? text : '' }
+/** Whether publicShareTextFields leaves something out. */
+const textFieldsAreCut = (value: unknown) => {
+  const texts = Array.isArray(value) ? value.map(fieldText).filter(Boolean) : []
+  return texts.length > SHARE_TEXT_FIELDS || texts.some((text) => text.length > SHARE_TEXT_FIELD_CHARS)
 }
 
 export const publicShareTextFields = (value: unknown): ShareTextField[] => {
@@ -585,7 +657,7 @@ export const publicShareTextFields = (value: unknown): ShareTextField[] => {
   for (const entry of value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const raw = entry as { page?: unknown; x?: unknown; y?: unknown; width?: unknown; fontSize?: unknown; text?: unknown }
-    const text = typeof raw.text === 'string' ? raw.text.slice(0, 8000) : ''
+    const text = typeof raw.text === 'string' ? raw.text.slice(0, SHARE_TEXT_FIELD_CHARS) : ''
     if (!text.trim()) continue
     const page = finiteNumber(raw.page)
     const x = finiteNumber(raw.x)
@@ -600,7 +672,7 @@ export const publicShareTextFields = (value: unknown): ShareTextField[] => {
       fontSize: fontSize !== null && Number.isInteger(fontSize) && fontSize >= 10 && fontSize <= 48 ? fontSize : 16,
       text,
     })
-    if (fields.length >= 200) break
+    if (fields.length >= SHARE_TEXT_FIELDS) break
   }
   return fields
 }
@@ -747,7 +819,10 @@ export const flattenShareVault = (nodes: readonly ShareVaultNode[]): Array<{ pat
 const isMarkdownPath = (path: string, extension?: string) => extension === 'md' || path.toLowerCase().endsWith('.md')
 
 type ShareFileHooks = {
-  describe: (path: string, layout?: ShareTextLayout) => Promise<ShareEntry | null>
+  /** `strict`: a file that cannot be read throws instead of being described without its text or handwriting. */
+  describe: (path: string, layout?: ShareTextLayout, strict?: boolean) => Promise<ShareEntry | null>
+  /** Forgets what was remembered of files by their path: another file may be there now. */
+  forget?: () => void
   upload: (payload: SharePayload, ownerKey: string, origin: string) => Promise<void>
 }
 let shareFileHooks: ShareFileHooks | null = null
@@ -766,10 +841,24 @@ export const isMissingFileError = (error: unknown) => {
   return record?.code === 'ENOENT' || /\bENOENT\b/u.test(message) || /^(?:Error: )?Die Datei wurde nicht gefunden\.?$/u.test(message.trim())
 }
 
+/**
+ * What belongs to a note beside its text, or an error: handwriting that is damaged, or that the text names and that is not there
+ * (not synced yet), must not go out as "no handwriting". The browser vault keeps it in its drawing store only.
+ */
+export const readWholeCompanion = async (path: string, content: string): Promise<{ ink?: DrawingLibraryDocument | null; textFields?: unknown } | null> => {
+  const api = window.fanotes
+  const companion = api.readNoteCompanion ? await api.readNoteCompanion(path, true) : null
+  const marker = companion?.ink ? null : noteInkMarkerId(content)
+  if (!marker) return companion
+  const ink = await api.readFamdInk?.(path).catch(() => null) ?? await api.readDrawing?.(marker).catch(() => null)
+  if (!ink) throw new ShareIncompleteError('unreadable')
+  return { ...companion, ink }
+}
+
 export const loadShareEntries = async (
   nodes: readonly ShareVaultNode[],
   readFile: (path: string) => Promise<string>,
-  readCompanion?: (path: string) => Promise<{ ink?: unknown; textFields?: unknown } | null>,
+  readCompanion?: (path: string, content: string) => Promise<{ ink?: unknown; textFields?: unknown } | null>,
   layout?: ShareTextLayout,
   /** PDF notes, handwriting pages and pictures (shareFiles.ts describeShareFile); left out, only markdown is shared. */
   describe?: (path: string) => Promise<ShareEntry | null>,
@@ -779,35 +868,45 @@ export const loadShareEntries = async (
    * file could not be read for a moment.
    */
   onSkip?: (path: string, error: unknown) => void,
+  /**
+   * Uploads that happen by themselves pass this: a note of which anything (text, handwriting, file) could not be read is left out
+   * and reported, never taken as an empty one. The caller then decides whether the share may still be sent.
+   */
+  onFail?: (path: string, error: unknown) => void,
 ): Promise<ShareEntry[]> => {
   const entries: ShareEntry[] = []
   const hooks = shareFileHooks
-  const describeFile = describe ?? (hooks ? (path: string) => hooks.describe(path, layout) : null)
+  const describeFile = describe ?? (hooks ? (path: string) => hooks.describe(path, layout, Boolean(onFail)) : null)
   for (const node of flattenShareVault(nodes)) {
     if (node.kind === 'folder') {
       entries.push({ path: node.path, kind: 'folder' })
       continue
     }
     if (!isMarkdownPath(node.path, node.extension)) {
-      const described = describeFile ? await describeFile(node.path).catch(() => null) : null
+      const described = describeFile ? await describeFile(node.path).catch((error) => { onFail?.(node.path, error); return null }) : null
       if (described) entries.push(described)
       continue
     }
     // One note that is gone must not fail the whole share of a folder ("Die Datei wurde nicht gefunden.").
     let content: string
+    let companion: { ink?: unknown; textFields?: unknown } | null = null
     try {
       content = await readFile(node.path)
+      if (typeof content !== 'string') throw new Error('The note cannot be read.')
+      if (readCompanion) companion = onFail ? await readCompanion(node.path, content) : await readCompanion(node.path, content).catch(() => null)
     } catch (error) {
+      if (onFail) { onFail(node.path, error); continue }
       if (!onSkip || !isMissingFileError(error)) throw error
       onSkip(node.path, error)
       continue
     }
-    const companion = readCompanion ? await readCompanion(node.path).catch(() => null) : null
     const page = sharePageFromCompanion(companion?.ink, companion?.textFields, content, layout)
+    if (page.cut && onFail) { onFail(node.path, new ShareIncompleteError(page.cut)); continue }
     entries.push({
       path: node.path,
       kind: 'file',
       content,
+      ...(page.cut ? { cut: page.cut } : {}),
       ...(page.ink ? { ink: page.ink } : {}),
       ...(page.textFields.length ? { textFields: page.textFields } : {}),
       ...(page.textColumn ? { textColumn: page.textColumn } : {}),
@@ -892,6 +991,8 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
       if (!item || typeof item !== 'object') return []
       const record = item as Partial<ShareLinkRecord>
       if (typeof record.id !== 'string' || typeof record.link !== 'string') return []
+      const source = parseShareSource(record.source)
+      const paused = parseSharePause(record.paused)
       return [{
         id: record.id,
         link: record.link,
@@ -906,6 +1007,10 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
         stopped: Boolean(record.stopped),
         ...(typeof record.vaultId === 'string' && VAULT_ID.test(record.vaultId) ? { vaultId: record.vaultId } : {}),
         ...(typeof record.ownerKey === 'string' && OWNER_KEY.test(record.ownerKey) ? { ownerKey: record.ownerKey } : {}),
+        ...(source ? { source } : {}),
+        ...(paused ? { paused } : {}),
+        ...(record.unsent === true ? { unsent: true as const } : {}),
+        ...(Array.isArray(record.noteLog) && record.noteLog.length ? { noteLog: record.noteLog.filter((id): id is string => typeof id === 'string' && id.length <= 64).slice(-NOTE_LOG) } : {}),
       }]
     })
     return { shares }
@@ -916,6 +1021,39 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
 
 export const serializeShareDirectory = (directory: ShareDirectory) => JSON.stringify(directory)
 
+const NOTE_LOG = 12
+type NoteState = { rootPath: string; source?: ShareSource; paused?: SharePause; unsent?: boolean; noteLog?: string[] }
+const putNote = (share: ShareLinkRecord, { rootPath, source, paused, unsent, noteLog }: NoteState): ShareLinkRecord => {
+  const { source: _source, paused: _paused, unsent: _unsent, noteLog: _noteLog, ...rest } = share
+  return { ...rest, rootPath, ...(source ? { source } : {}), ...(paused ? { paused } : {}), ...(unsent ? { unsent: true as const } : {}), ...(noteLog?.length ? { noteLog } : {}) }
+}
+
+/** Ids of renames and deletions in the app begin with `m-`, those of what a look found with `l-`. */
+const isMove = (id: string) => id.startsWith('m-')
+export const shareMoveId = () => `m-${crypto.randomUUID().slice(0, 13)}`
+
+/** The record with another note, place or state: the only way these change. `id`: of the change, when it is a rename or deletion. */
+const withNote = (share: ShareLinkRecord, note: NoteState, id?: string): ShareLinkRecord => {
+  // What a folder holds changes all the time and does not say that the link means another one.
+  const meant = ({ held: _held, lost: _lost, ...source }: ShareSource = {}) => JSON.stringify(source)
+  const same = share.rootPath === note.rootPath && meant(share.source) === meant(note.source)
+  return putNote(share, { ...note, noteLog: same && id === undefined ? share.noteLog : [...share.noteLog ?? [], id ?? `l-${crypto.randomUUID().slice(0, 13)}`].slice(-NOTE_LOG) })
+}
+
+/** `share`, but with the note as the newer of the two copies knows it. The rule of electron/share-list.cjs (`noteOf`), which says why. */
+const mergeNote = (share: ShareLinkRecord, stored: ShareLinkRecord): ShareLinkRecord => {
+  const [old, incoming] = [stored.noteLog ?? [], share.noteLog ?? []]
+  const [last, mine] = [old.at(-1), incoming.at(-1)]
+  if (last === mine) return share.source || !stored.source ? share : putNote(share, stored)
+  if (last === undefined || incoming.includes(last)) return share
+  if (mine === undefined || old.includes(mine)) return putNote(share, stored)
+  const [storedMove, incomingMove] = [old.some((id) => isMove(id) && !incoming.includes(id)), incoming.some((id) => isMove(id) && !old.includes(id))]
+  const wins = storedMove !== incomingMove ? (storedMove ? stored : share) : [stored, share].find((copy) => copy.source?.archive && copy.source.created)
+  const all = (first: string[], second: string[]) => [...first.filter((id) => !second.includes(id)), ...second]
+  const noteLog = wins === stored ? all(incoming, old) : wins ? all(old, incoming) : [...all(old, incoming), `x-${last.slice(0, 24)}-${mine.slice(0, 24)}`]
+  return putNote(share, { ...(wins ?? { ...stored, source: { ...stored.source, gone: true as const }, paused: 'other' as const }), noteLog: noteLog.slice(-NOTE_LOG) })
+}
+
 /**
  * The stored list as the desktop just handed it out (it is kept like the API keys and loaded after the start), with
  * what this window already holds on top: a share published before the load answered stays.
@@ -924,8 +1062,12 @@ export const combineLoadedShares = (loaded: string, local: string) => {
   if (!local || local === loaded) return loaded
   if (!loaded) return local
   const mine = parseShareDirectory(local).shares
+  const stored = new Map(parseShareDirectory(loaded).shares.map((share) => [share.id, share]))
   const known = new Set(mine.map((share) => share.id))
-  return serializeShareDirectory({ shares: [...mine, ...parseShareDirectory(loaded).shares.filter((share) => !known.has(share.id))] })
+  return serializeShareDirectory({ shares: [
+    ...mine.map((share) => (stored.has(share.id) ? mergeNote(share, stored.get(share.id)!) : share)),
+    ...[...stored.values()].filter((share) => !known.has(share.id)),
+  ] })
 }
 
 const SHARE_LIST_CAP = 30
@@ -955,7 +1097,7 @@ export const rebaseShareDirectory = (latest: ShareDirectory, base: ShareDirector
     if (!before.has(share.id)) return [share]
     const changed = after.get(share.id)
     if (!changed) return []
-    return [JSON.stringify(changed) === before.get(share.id) ? share : changed]
+    return [JSON.stringify(changed) === before.get(share.id) ? share : mergeNote(changed, share)]
   })
   const known = new Set(latest.shares.map((share) => share.id))
   return { shares: [...kept, ...next.shares.filter((share) => !before.has(share.id) && !known.has(share.id))] }
@@ -994,11 +1136,14 @@ export async function publishShare(input: {
   directory?: ShareDirectory
   /** The vault the notes come from; read from the desktop when left out. */
   vaultId?: string | null
+  /** The note that was picked, looked at before `entries` were read (chooseShareSource). */
+  source?: ChosenShareSource
   /** Uploads the PDFs and pictures the notes name (shareFiles.ts); without it a share has text and ink only. */
   uploadFiles?: (payload: SharePayload, ownerKey: string) => Promise<void>
 }): Promise<{ record: ShareLinkRecord; directory: ShareDirectory; request: ShareHttpRequest; payload: SharePayload }> {
   const origin = input.origin ?? resolveShareOrigin()
-  const vaultId = input.vaultId !== undefined ? input.vaultId : await currentShareVaultId().catch(() => null)
+  const vaultId = input.vaultId !== undefined ? input.vaultId : input.source ? input.source.vaultId : await currentShareVaultId().catch(() => null)
+  if (input.source && !await stillChosen(input.rootPath, input.source)) throw new Error('Die Notiz hat sich gerade geändert. Bitte erneut teilen.')
   const collected = collectShareNotes(input.entries, input.rootPath)
   const payload: SharePayload = {
     schemaVersion: 1,
@@ -1039,6 +1184,7 @@ export async function publishShare(input: {
     stopped: false,
     ...(vaultId ? { vaultId } : {}),
     ownerKey,
+    ...(input.source ? { source: input.source.source } : {}),
   }
   return { record, directory: rememberShare(input.directory ?? emptyShareDirectory(), record), request, payload }
 }
@@ -1079,9 +1225,295 @@ export async function stopShare(input: {
   return markShareStopped(input.directory ?? emptyShareDirectory(), input.id)
 }
 
-/** Push the current notes for every live share. Copies stay as they were uploaded. A stop ends this refresh before the next upload. */
-export async function refreshLiveShares(input: {
-  entries: readonly ShareEntry[]
+/** Reads the notes of a live upload: the given part of the tree, or (web) everything. `onFail`: see loadShareEntries. */
+export type LiveShareLoader = (nodes?: readonly ShareVaultNode[], onFail?: (path: string, error: unknown) => void) => Promise<readonly ShareEntry[]>
+
+/** The loader of the app (note saves, the settings page): the notes as the main process reads them. */
+export const liveShareLoader = (tree: () => readonly ShareVaultNode[] | Promise<readonly ShareVaultNode[]>, layout: () => ShareTextLayout): LiveShareLoader => (
+  async (nodes, onFail) => {
+    // Without somebody to tell (the web app reads its vault once for all shares), the entry itself says that it is not whole.
+    const failed: ShareEntry[] = []
+    const entries = await loadShareEntries(
+      nodes ?? await tree(),
+      (path) => window.fanotes.readFile(path),
+      readWholeCompanion,
+      layout(),
+      undefined,
+      undefined,
+      onFail ?? ((path, error) => { failed.push({ path, kind: 'file', cut: pauseOfError(error) }) }),
+    )
+    return [...entries, ...failed]
+  }
+)
+
+export const INCOMPLETE_NOTES_MESSAGE = 'Nicht alle Notizen wurden geteilt: Einige sind nicht vollständig lesbar oder für eine Freigabe zu groß.'
+
+/**
+ * The notes of a share somebody makes by hand. One that cannot be read whole, or is more than a share holds, is not shared: alone
+ * it is an error, in a folder it is left out and named (`gone`: moved or deleted since the tree was read).
+ */
+export const loadNewShare = async (tree: readonly ShareVaultNode[], rootPath: string, layout: ShareTextLayout): Promise<{ entries: ShareEntry[]; gone: string[]; incomplete: string[] }> => {
+  const gone: string[] = []
+  const incomplete: string[] = []
+  const nodes = shareScopeNodes(tree, rootPath)
+  const alone = nodes.length === 1 && nodes[0].kind !== 'folder'
+  const entries = await loadShareEntries(nodes, (path) => window.fanotes.readFile(path), readWholeCompanion, layout, undefined, undefined, (path, error) => {
+    if (isMissingFileError(error)) gone.push(path)
+    else if (alone) throw error instanceof Error ? error : new ShareIncompleteError('unreadable')
+    else incomplete.push(path)
+  })
+  return { entries, gone, incomplete }
+}
+
+// Points between the ends are thinned for a page, by how many there are in all: only the ends stay the same.
+const inkMarks = (note: ShareNote) => (note.ink?.strokes ?? []).map((stroke) => {
+  const ends = [stroke.points[0], stroke.points.at(-1)]
+  return JSON.stringify([stroke.color, ...ends.map((point) => [Math.round((point?.x ?? 0) * 1e4), Math.round((point?.y ?? 0) * 1e4)])])
+})
+const noteText = (note: ShareNote) => [note.content.trim(), ...(note.textFields ?? []).map((field) => field.text.trim()).filter(Boolean)].join('\n')
+
+/** The fingerprints of a page's notes; those of a folder with their place in it. */
+const notePrints = (kind: ShareLinkRecord['kind'], notes: readonly ShareNote[], print = notePrint) => Promise.all(notes.map((note) => print({
+  ...(kind === 'folder' ? { path: note.path } : {}), type: note.type, file: note.file?.hash, text: noteText(note), strokes: inkMarks(note),
+})))
+
+/** `prints`: what tells its notes from others; `all`: exactly what is on it. */
+type SharePage = { notes: readonly ShareNote[]; prints: readonly string[]; all: readonly string[] }
+/** What the pages of the links held when they were last asked for. Only this app changes them (an upload forgets its page). */
+const knownPages = new Map<string, { at: number; page: SharePage }>()
+/** What the server found too large: the same is not uploaded again by itself. */
+const refusedNotes = new Map<string, string>()
+const wholePrint = async (collected: { notes: ShareNote[] }) => sha256Hex(new TextEncoder().encode(JSON.stringify(collected.notes)))
+
+/**
+ * How often in a row the server said that a page has ended. A single 404 or 410 can come from a proxy or a server that just starts;
+ * a link that was really ended gives it every time.
+ */
+const endedPages = new Map<string, { at: number; times: number }>()
+const pageEnded = (id: string) => {
+  const last = endedPages.get(id)
+  if (last && Date.now() - last.at < 30_000) return last.times >= 3
+  endedPages.set(id, { at: Date.now(), times: (last?.times ?? 0) + 1 })
+  return (last?.times ?? 0) >= 2
+}
+
+/** The page of a live link as it is on the server. Throws without an answer (offline, too many requests, no page of this link): that says nothing. */
+const askSharePage = async (share: ShareLinkRecord, port: SharePort, origin: string, fresh = false): Promise<SharePage> => {
+  const known = knownPages.get(share.id)
+  if (!fresh && known && Date.now() - known.at < PAGE_KNOWN_MS) return known.page
+  const response = await port.exchange(buildShareFetch(share.id, origin))
+  const ended = response.status === 404 || response.status === 410
+  const payload = response.status === 200 ? parseSharePayload(response.body) : null
+  if (payload?.stopped || (ended && pageEnded(share.id))) throw new SharePageGone(`The share has ended (${response.status}).`)
+  // An empty page is none of ours either: nothing without notes is ever uploaded.
+  if (!payload || payload.id !== share.id || !payload.notes.length) throw new Error(`The page of the share could not be read (${response.status}).`)
+  endedPages.delete(share.id)
+  const { notes } = payload
+  const page = { notes, prints: await notePrints(share.kind, notes), all: await notePrints(share.kind, notes, exactPrint) }
+  knownPages.set(share.id, { at: Date.now(), page })
+  return page
+}
+
+/** What a look at a share's note found out: applied to the list as it is then (applyShareSources). */
+export type ShareSourceChange = { id: string; before: ShareSource | undefined; source: ShareSource | undefined; paused: SharePause | undefined; /** Undefined: as it was. */ unsent?: boolean }
+
+/** The list with what the last looks found out. A share whose note was moved or deleted in the app meanwhile keeps that. */
+export const applyShareSources = (directory: ShareDirectory, changes: readonly ShareSourceChange[]): ShareDirectory => {
+  let changed = false
+  const shares = directory.shares.map((share) => {
+    const change = changes.find((item) => item.id === share.id)
+    if (!change || share.stopped) return share
+    const unsent = change.unsent ?? Boolean(share.unsent)
+    const same = JSON.stringify(share.source) === JSON.stringify(change.before)
+    // What was looked at is not the note any more: nothing of it counts, but an upload that is owed stays owed.
+    if (!same && (!unsent || share.unsent)) return share
+    if (same && JSON.stringify(share.source) === JSON.stringify(change.source) && share.paused === change.paused && Boolean(share.unsent) === unsent) return share
+    changed = true
+    return withNote(share, same ? { rootPath: share.rootPath, source: change.source, paused: change.paused, unsent } : { ...share, unsent })
+  })
+  return changed ? { shares } : directory
+}
+
+/** Whether the share's note is, or lies under, the tree entry `path` of this vault (`file`: that entry on disk). Copies follow nothing. */
+const shareIsAt = (share: ShareLinkRecord, vaultId: string | null, path: string, file: string) => (
+  !share.stopped && share.mode !== 'copy' && shareInVault(share, vaultId) && isSourceAt(share.rootPath, share.source, path, file)
+)
+
+/** The folders with a live link that follow what the app changes in them: looked into right before that (`lookIntoFolders`). */
+export const linkedFolders = (directory: ShareDirectory, vaultId: string | null): FolderMemory[] => (
+  directory.shares.flatMap((share) => (!share.stopped && share.source?.held && !isDoubt(share.paused) && shareInVault(share, vaultId) ? [{ root: share.rootPath, held: share.source.held }] : []))
+)
+
+/** A shared folder after something in it was renamed, moved or deleted in the app. */
+const followInFolder = (share: ShareLinkRecord, change: { from: string; file: string; to?: string; vaultId: string | null; inside?: readonly string[]; there?: FoldersThere }): ShareLinkRecord => {
+  if (share.stopped || !share.source?.held || !shareInVault(share, change.vaultId)) return share
+  // Not certain to be the shared folder: what is renamed or deleted in it now need not be what is remembered.
+  if (isDoubt(share.paused)) return share
+  const source = movedInFolder(share.rootPath, share.source, change)
+  return source === share.source ? share : { ...share, source }
+}
+
+/** A note or folder was renamed or moved in the app: its live links follow it. */
+export const moveShareSources = (directory: ShareDirectory, change: { from: string; file: string; to: string; vaultId: string | null; id?: string; inside?: readonly string[]; there?: FoldersThere }): ShareDirectory => {
+  let changed = false
+  const shares = directory.shares.map((listed) => {
+    const share = followInFolder(listed, change)
+    if (share !== listed) changed = true
+    if (!shareIsAt(share, change.vaultId, change.from, change.file)) return share
+    // Not certain to be the shared note where it was: not certain at its new place either.
+    if ((share.paused === 'other' || share.paused === 'unchecked') && !share.source?.archive && !share.source?.maybe) return share
+    changed = true
+    const moved = movedSource(share.rootPath, share.source, change)
+    return withNote(share, { rootPath: moved.path, source: moved.source, unsent: Boolean(share.unsent || share.paused) }, change.id ?? shareMoveId())
+  })
+  return changed ? { shares } : directory
+}
+
+/** A note or folder went to the trash: a new one of that name must not follow its live links. `ids`: for restoreShareSources. */
+export const loseShareSources = (directory: ShareDirectory, change: { path: string; file: string; vaultId: string | null; id?: string; inside?: readonly string[]; there?: FoldersThere }): { directory: ShareDirectory; ids: string[] } => {
+  const kept = directory.shares.map((share) => followInFolder(share, { ...change, from: change.path }))
+  if (kept.some((share, index) => share !== directory.shares[index])) directory = { shares: kept }
+  const ids = directory.shares.filter((share) => !share.source?.gone && shareIsAt(share, change.vaultId, change.path, change.file)).map((share) => share.id)
+  if (!ids.length) return { directory, ids }
+  return { directory: { shares: directory.shares.map((share) => (ids.includes(share.id) ? withNote(share, { rootPath: share.rootPath, source: { ...share.source, gone: true }, paused: 'missing', unsent: share.unsent }, change.id ?? shareMoveId()) : share)) }, ids }
+}
+
+/** The trashed notes came back (undo). */
+export const restoreShareSources = (directory: ShareDirectory, ids: readonly string[]): ShareDirectory => ({
+  shares: directory.shares.map((share) => {
+    if (!ids.includes(share.id) || !share.source?.gone) return share
+    const { gone: _gone, ...source } = share.source
+    return withNote(share, { rootPath: share.rootPath, source: Object.keys(source).length ? source : undefined, unsent: share.unsent }, shareMoveId())
+  }),
+})
+
+/** The same for a path of the tree, before it is read. */
+export const chooseShareSource = async (path: string, tree: readonly ShareVaultNode[]) => chosenShareSource(path, pickedShareSource(tree, path).archive)
+
+const askChosen = async (path: string, chosen: ChosenShareSource) => {
+  const answer = await shareSourceLookup()?.(path, chosen.source.archive, chosen.source.held).catch(() => null)
+  return answer?.vaultId === chosen.vaultId ? answer : null
+}
+const stillChosen = async (path: string, chosen: ChosenShareSource) => {
+  const answer = await askChosen(path, chosen)
+  return Boolean(answer) && judgeShareSource(chosen.source, answer!).go === 'send'
+}
+
+/** How often, and after how long, a note is looked at again whose open copy is still the one from before the replacement. */
+const RENEWAL_TRIES = 8
+const RENEWAL_PAUSE_MS = 500
+
+/**
+ * What a link that stands still would show, as the person sees it before it goes out. `path`: the note that is really read, which can have
+ * another name than the link's `root` (a conversion gave it a number); `title`: its first line; `notes`: how many would go out; `seen`:
+ * the exact content, because a loose file has nothing else to know it by.
+ */
+export type ShareRenewal = { id: string; root: string; path: string; title: string; notes: number; source: ShareSource; seen: string }
+
+/** The notes of one share as its page gets them. A note keeps its path on the page, whatever its archive is called. */
+const readSharedNotes = async (share: ShareLinkRecord, readPath: string, loadEntries: LiveShareLoader | undefined, onFail: (path: string, error: unknown) => void) => {
+  const nodes = share.kind === 'folder'
+    ? shareScopeNodes(await window.fanotes.getTree(), readPath).filter((node) => normalizePath(node.relativePath) === normalizePath(readPath))
+    : [{ relativePath: readPath, kind: 'file' as const, extension: /\.([^./]+)$/u.exec(readPath)?.[1]?.toLowerCase() }]
+  const entries = await loadEntries?.(nodes, onFail) ?? []
+  return { ...collectShareNotes(share.kind === 'folder' ? entries : entries.map((entry) => ({ ...entry, path: share.rootPath })), share.rootPath), nodes }
+}
+
+const firstLine = (note: ShareNote) => (meaningfulLines(noteText(note).replace(/<!--[\s\S]*?-->/gu, ''))[0] ?? '').replace(/^#{1,6}\s+/u, '').slice(0, 80)
+
+/**
+ * What a link that stands still would show if the person said so. Null when there is nothing to say yes to: another vault is open,
+ * nothing (readable) is there, or a folder where the note was. First the note the link itself comes to (the archive it remembers, or the
+ * one the list of old names gives), then what lies at its path.
+ */
+export const offerShareRenewal = async (share: ShareLinkRecord, loadEntries: LiveShareLoader): Promise<ShareRenewal | null> => {
+  const vaultId = await currentShareVaultId()
+  if (share.stopped || share.mode !== 'live' || vaultId === null || !shareInVault(share, vaultId)) return null
+  for (let tries = RENEWAL_TRIES; ; tries -= 1) {
+    shareFileHooks?.forget?.()
+    const tree = await window.fanotes.getTree()
+    const at = shareScopeNodes(tree, share.rootPath).find((node) => normalizePath(node.relativePath) === normalizePath(share.rootPath))
+    const own = share.kind === 'folder' ? null : await shareSourceLookup()?.(share.rootPath, share.source?.archive).catch(() => null)
+    const archives = [
+      ...(own?.source === 'archive' && !own.hidden ? [own.archive] : []),
+      ...(at && (at.kind === 'folder') === (share.kind === 'folder') ? [pickedShareSource(tree, share.rootPath).archive] : []),
+    ]
+    let stale = false
+    for (const archive of new Set(archives)) {
+      const chosen = await chosenShareSource(share.rootPath, archive)
+      if (!chosen || chosen.vaultId !== vaultId) continue
+      const answer = await askChosen(share.rootPath, chosen)
+      if (answer?.stale) { stale = true; break }
+      if (!answer?.readPath || judgeShareSource(chosen.source, answer).go !== 'send') continue
+      const collected = await readSharedNotes(share, answer.readPath, loadEntries, () => undefined)
+      if (!collected.notes.length || !await stillChosen(share.rootPath, chosen)) continue
+      return {
+        id: share.id, root: share.rootPath, path: answer.readPath, title: share.kind === 'folder' ? '' : firstLine(collected.notes[0]),
+        notes: collected.notes.length, source: chosen.source, seen: await wholePrint(collected),
+      }
+    }
+    // The app still reads the note from before the replacement: its working copy is reloaded within seconds.
+    if (!stale || tries <= 1) return null
+    await new Promise((resolve) => setTimeout(resolve, RENEWAL_PAUSE_MS))
+  }
+}
+
+/** The person said yes: the link means what is there now. It counts like a rename in the app. */
+const renewShare = (directory: ShareDirectory, offer: ShareRenewal): ShareDirectory => ({
+  shares: directory.shares.map((share) => (share.id === offer.id && !share.stopped && share.mode === 'live' && share.rootPath === offer.root
+    ? withNote(share, { rootPath: share.rootPath, source: offer.source, unsent: true }, shareMoveId()) : share)),
+})
+
+/** What would go out is not what the person said yes to. */
+class ShareRenewalChanged extends Error {}
+/** `seen`: the content that was shown (ShareRenewal.seen); `met`: it is what is there now. Without that nothing was sent. */
+type ShareApproval = { seen: string; met?: true }
+
+export type ShareRenewalAnswer = 'ok' | 'changed' | 'later' | 'large' | 'stopped'
+
+/**
+ * Uploads what the person said yes to, and only that. The yes is worth this one upload: unless the server took it, the link stands still as
+ * before and remembers nothing, because a loose file that is swapped later could not be told from the one that was shown.
+ * `changed`: something else is there by now, or nobody knows: to be asked again. `later`: it could not be sent (no connection, a server
+ * that refuses, another link being stopped, a note that is not readable now). `large`: more than a share holds. `stopped`: the link has ended.
+ */
+export const acceptShareRenewal = async (input: {
+  offer: ShareRenewal
+  readDirectory: () => ShareDirectory
+  onDirectory: (directory: ShareDirectory) => void
+  onSources: (changes: ShareSourceChange[]) => void
+  loadEntries: LiveShareLoader
+  port: SharePort
+  origin?: string
+}): Promise<ShareRenewalAnswer> => {
+  const { offer } = input
+  const changes: ShareSourceChange[] = []
+  const approved: ShareApproval = { seen: offer.seen }
+  let failed = false
+  shareFileHooks?.forget?.()
+  try {
+    await refreshLiveShares({
+      directory: renewShare(input.readDirectory(), offer), only: new Set([offer.id]), approved,
+      loadEntries: input.loadEntries, port: input.port, origin: input.origin, onSources: (items) => { changes.push(...items) },
+    })
+  } catch (error) {
+    if (error instanceof ShareRenewalChanged) return 'changed'
+    failed = true
+  }
+  if (!input.readDirectory().shares.some((share) => share.id === offer.id && !share.stopped)) return 'stopped'
+  const paused = changes.find((item) => item.id === offer.id)?.paused
+  if (paused === 'large') return 'large'
+  if (failed || !changes.some((item) => item.unsent === false)) return approved.met || paused === 'unreadable' ? 'later' : 'changed'
+  // Only now the link means it.
+  input.onDirectory(renewShare(input.readDirectory(), offer))
+  input.onSources(changes)
+  return 'ok'
+}
+
+type LiveRefresh = {
+  /** What the notes are, read beforehand: only without the desktop's lookup (the web app). */
+  entries?: readonly ShareEntry[]
+  loadEntries?: LiveShareLoader
   directory: ShareDirectory
   port: SharePort
   origin?: string
@@ -1089,36 +1521,241 @@ export async function refreshLiveShares(input: {
   /** Only shares of this vault are uploaded (another vault may hold an unrelated note at the same path); null: no vaults. */
   vaultId?: string | null
   uploadFiles?: (payload: SharePayload, ownerKey: string) => Promise<void>
-}): Promise<void> {
+  /** What was found out about the shares' notes, for the list in the settings. */
+  onSources?: (changes: ShareSourceChange[]) => void
+  /** Only these shares. */
+  only?: ReadonlySet<string>
+  /** Only this very content, else a ShareRenewalChanged. */
+  approved?: ShareApproval
+}
+
+// What the share server takes (fanotes-site/share-api.mjs); more is refused or cut there.
+const SHARE_BODY_BYTES = 8 * 1024 * 1024 - 64 * 1024
+const SHARE_NOTES = 400
+const SHARE_NOTE_CHARS = 500_000
+
+/**
+ * The notes of a folder that are on its page and whose archive cannot be read now (damaged, empty, locked, of a newer app): the page
+ * keeps the version it has. Only for an archive the link remembers: another one can lie beside a loose note that was deleted.
+ * `failed` loses those. They come from the server, so they never prove anything about the folder.
+ */
+const lastVersions = async (share: ShareLinkRecord, nodes: readonly ShareVaultNode[], collected: { notes: ShareNote[] }, failed: { path: string; pause: 'unreadable' | 'large'; gone?: boolean }[], onServer: (fresh?: boolean) => Promise<SharePage>) => {
+  const stemOf = (path: string) => normalizePath(path).normalize('NFC').replace(/\.(?:md|markdown|pdf|famd|fanote)$/iu, '').toLowerCase()
+  const damaged = new Set<string>()
+  const archives = new Set<string>()
+  const remembered = (file: string) => remembersArchive(normalizePath(share.rootPath), share.source, normalizePath(file))
+  const walk = (list: readonly ShareVaultNode[]) => {
+    for (const node of list) {
+      // (Deleted while the tree was read: not a note any more.)
+      if ((node.fanoteError && node.fanoteError !== 'ENOENT') || node.fanoteReadOnly) { if (remembered(node.archivePath ?? node.relativePath)) damaged.add(stemOf(node.relativePath)) }
+      else if (node.archivePath && remembered(node.archivePath)) archives.add(normalizePath(node.relativePath))
+      walk(node.children ?? [])
+    }
+  }
+  walk(nodes)
+  for (const { path, pause, gone } of failed) if (pause === 'unreadable' && !gone && archives.has(path)) damaged.add(stemOf(path))
+  if (!damaged.size) return []
+  const here = new Set(collected.notes.map(({ path }) => path))
+  // Asked anew: another device may have sent a newer version of it.
+  const notes = (await onServer(true)).notes.filter((note) => note.type !== 'image' && !here.has(note.path) && damaged.has(stemOf(note.path)))
+  const found = new Set(notes.map(({ path }) => path))
+  failed.splice(0, failed.length, ...failed.filter(({ path }) => !found.has(path)))
+  return notes
+}
+
+/**
+ * Whether these notes are all there is, or why nothing may be sent. A folder goes on without a note that was never on the page.
+ * Dropping one that is on it, or its text or handwriting, is not for an upload to decide.
+ */
+const assertWhole = async (share: ShareLinkRecord, collected: { notes: ShareNote[] }, failed: readonly { path: string; pause: 'unreadable' | 'large' }[], onServer: () => Promise<SharePage>) => {
+  if (failed.length) {
+    const page = share.kind === 'folder' ? await onServer().catch(() => null) : null
+    const lost = page ? failed.filter(({ path }) => page.notes.some((note) => note.path === path)) : failed
+    if (lost.length) throw new ShareIncompleteError(lost.every(({ pause }) => pause === 'large') ? 'large' : 'unreadable')
+  }
+  const { notes } = collected
+  if (notes.length > SHARE_NOTES || notes.some((note) => note.content.length > SHARE_NOTE_CHARS)
+    || new TextEncoder().encode(JSON.stringify(notes)).byteLength > SHARE_BODY_BYTES) throw new ShareIncompleteError('large')
+}
+
+/** The notes of one live share for an upload (shareSource.ts decides), or null: nothing may be sent. */
+const collectLiveShare = async (share: ShareLinkRecord, input: LiveRefresh, vaultId: string | null, origin: string, change: (item: ShareSourceChange) => void) => {
+  const onServer = (fresh?: boolean) => askSharePage(share, input.port, origin, fresh)
+  if (!shareSourceLookup()) {
+    const entries = input.entries ?? await input.loadEntries?.() ?? []
+    const collected = collectShareNotes(entries, share.rootPath)
+    const failed = entries.flatMap(({ path, cut }) => (cut && isInsideFolder(path, share.rootPath) ? [{ path: normalizePath(path), pause: cut }] : []))
+    const paused = await assertWhole(share, collected, failed, onServer).then(() => undefined, pauseOfError)
+    if (paused || share.paused) change({ id: share.id, before: share.source, source: share.source, paused })
+    return paused ? null : collected
+  }
+  const outcome = await readShareSource({
+    path: share.rootPath,
+    known: share.source,
+    vaultId,
+    read: async (readPath, doubt) => {
+      if (doubt) shareFileHooks?.forget?.()
+      const failed: { path: string; pause: 'unreadable' | 'large'; gone?: boolean }[] = []
+      const collected = await readSharedNotes(share, readPath, input.loadEntries, (path, error) => { failed.push({ path: normalizePath(path), pause: pauseOfError(error), gone: isMissingFileError(error) }) })
+      // (What a person says yes to is only what the question counted.)
+      const last = share.kind === 'folder' && !input.approved && collected.notes.length ? await lastVersions(share, collected.nodes, collected, failed, onServer) : []
+      await assertWhole(share, { notes: [...collected.notes, ...last] }, failed, onServer)
+      // The note is there, but nothing of it can go on a page.
+      if (share.kind !== 'folder' && !collected.notes.length) throw new ShareIncompleteError('unreadable')
+      return { ...collected, last }
+    },
+    proof: {
+      mine: async (collected, back) => (await notePrints(share.kind, collected.notes)).map((print, index) => (back.has(collected.notes[index].path.normalize('NFC')) ? '' : print)),
+      page: async () => (await onServer()).prints,
+      folder: {
+        mine: async (collected, own) => {
+          const prints = await notePrints(share.kind, collected.notes, exactPrint)
+          return collected.notes.map((note, index) => (own.has(note.path.normalize('NFC')) ? '' : prints[index]))
+        },
+        page: async () => (await onServer()).all,
+      },
+    },
+  })
+  if (outcome.ok) change({ id: share.id, before: share.source, source: outcome.source, paused: undefined })
+  else if (outcome.why === 'wait') change({ id: share.id, before: share.source, source: outcome.source, paused: share.paused, unsent: true })
+  else if ('source' in outcome) change({ id: share.id, before: share.source, source: outcome.source, paused: outcome.why })
+  if (!outcome.ok) return null
+  const { notes, last, ...rest } = outcome.value
+  return { ...rest, notes: last.length ? [...notes, ...last].sort((left, right) => left.path.localeCompare(right.path, 'de')) : notes }
+}
+
+/**
+ * Push the current notes for every live share. Copies stay as they were uploaded. A stop ends this refresh before the next upload.
+ * On the desktop each share's note is looked up and read on its own (collectLiveShare): one that is unknown or unreadable sends nothing.
+ */
+export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
   const origin = input.origin ?? resolveShareOrigin()
   const revision = liveRefreshGeneration
   const vaultId = input.vaultId !== undefined ? input.vaultId : await currentShareVaultId()
-  for (const share of input.directory.shares) {
-    if (revision !== liveRefreshGeneration) return
-    if (share.stopped || share.mode !== 'live' || !shareInVault(share, vaultId)) continue
-    const collected = collectShareNotes(input.entries, share.rootPath)
-    // The note is not in the vault tree right now (renamed, moved, folder unreachable): keep the page as it is instead of emptying it.
-    if (!collected.notes.length) continue
-    const payload: SharePayload = {
-      schemaVersion: 1,
-      id: share.id,
-      mode: 'live',
-      kind: collected.kind,
-      rootPath: collected.rootPath,
-      title: collected.title,
-      notes: collected.notes,
-      updatedAt: input.now ?? new Date().toISOString(),
-    }
-    if (revision !== liveRefreshGeneration) return
-    const response = await input.port.exchange(buildShareUpload(payload, origin, share.ownerKey ?? ''))
-    if (revision !== liveRefreshGeneration) return
-    if (response.status === 410) continue
-    if (response.status < 200 || response.status >= 300) {
-      throw new Error(`Live-Freigabe wurde nicht aktualisiert (${response.status}).`)
-    }
-    const upload = input.uploadFiles ?? (shareFileHooks ? (shared: SharePayload, key: string) => shareFileHooks!.upload(shared, key, origin) : null)
-    if (share.ownerKey && upload && payload.notes.some((note) => note.file)) await upload(payload, share.ownerKey)
+  const changes: ShareSourceChange[] = []
+  const note = (share: ShareLinkRecord, found: Partial<ShareSourceChange>) => {
+    const known = changes.find((item) => item.id === share.id)
+    if (known) Object.assign(known, found)
+    else changes.push({ id: share.id, before: share.source, source: share.source, paused: share.paused, ...found })
   }
+  // An upload that found no connection or a busy server is owed. (The web app has no look that would send it later.)
+  const owe = (share: ShareLinkRecord) => { if (shareSourceLookup() && !share.unsent) note(share, { unsent: true }) }
+  let failure: Error | null = null
+  let silent = false
+  try {
+    for (const share of input.directory.shares) {
+      if (revision !== liveRefreshGeneration) return
+      if (share.stopped || share.mode !== 'live' || !shareInVault(share, vaultId) || (input.only && !input.only.has(share.id))) continue
+      if (silent) { if (!share.paused) owe(share); continue }
+      const collected = await collectLiveShare(share, input, vaultId, origin, (item) => { changes.push(item) })
+      // The note is not in the vault tree right now (renamed, moved, folder unreachable): keep the page as it is instead of emptying it.
+      if (!collected?.notes.length) continue
+      if (input.approved) {
+        if (await wholePrint(collected) !== input.approved.seen) throw new ShareRenewalChanged()
+        input.approved.met = true
+      }
+      const payload: SharePayload = {
+        schemaVersion: 1,
+        id: share.id,
+        mode: 'live',
+        kind: collected.kind,
+        rootPath: collected.rootPath,
+        title: collected.title,
+        notes: collected.notes,
+        updatedAt: input.now ?? new Date().toISOString(),
+      }
+      if (revision !== liveRefreshGeneration) return
+      knownPages.delete(share.id)
+      let status = 0
+      try {
+        status = (await input.port.exchange(buildShareUpload(payload, origin, share.ownerKey ?? ''))).status
+      } catch (error) {
+        failure ??= error instanceof Error ? error : new Error('Der Freigabe-Server ist nicht erreichbar.')
+      }
+      // No connection, or too many requests: the others would fare the same.
+      if (status === 0 || status === 429) silent = true
+      if (status === 0 || status === 429 || status === 408 || status >= 500) owe(share)
+      const files = payload.notes.some((item) => item.file)
+      if (revision !== liveRefreshGeneration) {
+        // Cancelled by another link or another save: what the server took is not owed any more.
+        if (share.unsent && status >= 200 && status < 300 && !files) note(share, { unsent: false })
+        return
+      }
+      if (status === 0 || status === 410) continue
+      if (status === 413) {
+        refusedNotes.set(share.id, await wholePrint(collected))
+        note(share, { paused: 'large' })
+        continue
+      }
+      if (status < 200 || status >= 300) {
+        failure ??= new Error(`Live-Freigabe wurde nicht aktualisiert (${status}).`)
+        continue
+      }
+      const upload = input.uploadFiles ?? (shareFileHooks ? (shared: SharePayload, key: string) => shareFileHooks!.upload(shared, key, origin) : null)
+      if (share.ownerKey && upload && files) {
+        try {
+          await upload(payload, share.ownerKey)
+        } catch (error) {
+          failure ??= error instanceof Error ? error : new Error('Die Dateien konnten nicht hochgeladen werden.')
+          owe(share)
+          continue
+        }
+      }
+      if (share.unsent) note(share, { unsent: false })
+    }
+  } finally {
+    if (changes.length) input.onSources?.(changes)
+  }
+  if (failure) throw failure
+}
+
+/**
+ * Looks at the notes of the live shares without sending anything: after a start, a conversion or any change of the tree. A share
+ * made before notes were remembered learns its note here, while the text is still the one on the page, and the settings show at
+ * once when a share stands still. Returns the links that can be sent and whose page is behind (an edit made offline, one that
+ * stood still).
+ */
+export async function settleShareSources(input: Pick<LiveRefresh, 'directory' | 'port' | 'origin' | 'loadEntries' | 'onSources'>): Promise<string[]> {
+  if (!shareSourceLookup()) return []
+  const origin = input.origin ?? resolveShareOrigin()
+  const vaultId = await currentShareVaultId()
+  const changes: ShareSourceChange[] = []
+  const behind: string[] = []
+  // No answer, or too many requests: the others are not asked for either in this look.
+  let silent = false
+  const port: SharePort = {
+    exchange: async (request) => {
+      if (silent) throw new Error('Der Freigabe-Server ist nicht erreichbar.')
+      const response = await input.port.exchange(request).catch((error: unknown) => { silent = true; throw error })
+      if (response.status === 429) silent = true
+      return response
+    },
+  }
+  for (const share of input.directory.shares) {
+    if (share.stopped || share.mode !== 'live' || !shareInVault(share, vaultId)) continue
+    // Known and still there: nothing is read, one look at the disk is enough.
+    const verdict = await lookAtShareSource({ path: share.rootPath, known: share.source, vaultId })
+    if (!verdict) continue
+    let found: ShareSourceChange | null = null
+    let refused = false
+    if (verdict.go === 'ask' || share.paused === 'unreadable' || share.paused === 'large') {
+      const collected = await collectLiveShare(share, { ...input, port }, vaultId, origin, (item) => { found = item })
+      refused = Boolean(collected && share.paused === 'large' && refusedNotes.get(share.id) === await wholePrint(collected))
+    } else found = { id: share.id, before: share.source, source: verdict.source, paused: verdict.go === 'stop' ? verdict.why : verdict.go === 'wait' ? share.paused : undefined }
+    // The vault was changed, or the note moved while it was read: the next look finds out.
+    const change = found as ShareSourceChange | null
+    if (!change) continue
+    // (`unsent`: notes just went away, it waits.)
+    if (!change.paused && verdict.go !== 'wait' && change.unsent === undefined && (share.paused || share.unsent)) {
+      if (!refused) behind.push(share.id)
+      change.unsent = true
+      // The server may find it too large as well: that notice goes with an upload it takes.
+      if (share.paused === 'large') change.paused = 'large'
+    }
+    changes.push(change)
+  }
+  if (changes.length) input.onSources?.(changes)
+  return behind
 }
 
 export function liveShareRevision(): number {
@@ -1127,16 +1764,18 @@ export function liveShareRevision(): number {
 
 /** The Teilen page reads the vault, then uploads live shares. Stop cancels it, including while the vault is still being read. */
 export async function refreshSharesOpenedInSettings(input: {
-  loadEntries: () => Promise<readonly ShareEntry[]>
+  loadEntries: LiveShareLoader
   readDirectory: () => string
   port: SharePort
   origin?: string
   onEntries?: (entries: readonly ShareEntry[]) => void
+  onSources?: (changes: ShareSourceChange[]) => void
 }): Promise<'ok' | 'skipped' | 'read-failed' | 'upload-failed'> {
   const revision = liveRefreshGeneration
   let entries: readonly ShareEntry[]
   try {
-    entries = await input.loadEntries()
+    // On the desktop this list is only for picking a note: one that cannot be read must not hold up the shares.
+    entries = await input.loadEntries(undefined, shareSourceLookup() ? () => undefined : undefined)
   } catch {
     return revision === liveRefreshGeneration ? 'read-failed' : 'skipped'
   }
@@ -1145,7 +1784,7 @@ export async function refreshSharesOpenedInSettings(input: {
   const directory = readShareDirectorySetting(input.readDirectory)
   if (!directoryHasLiveShare(directory) || revision !== liveRefreshGeneration) return 'ok'
   try {
-    await refreshLiveShares({ entries, directory, port: input.port, origin: input.origin })
+    await refreshLiveShares({ entries, loadEntries: input.loadEntries, directory, port: input.port, origin: input.origin, onSources: input.onSources })
   } catch {
     return revision === liveRefreshGeneration ? 'upload-failed' : 'skipped'
   }
@@ -1154,6 +1793,7 @@ export async function refreshSharesOpenedInSettings(input: {
 
 let liveRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let liveRefreshGeneration = 0
+let liveRefreshesRunning = 0
 
 const readShareDirectorySetting = (settingsRecent: string | (() => string)) => (
   parseShareDirectory(typeof settingsRecent === 'function' ? settingsRecent() : settingsRecent)
@@ -1175,10 +1815,14 @@ export function cancelQueuedLiveShareRefresh() {
 /** Debounced push after a local save. No-op when nothing is shared live. Never throws into the save path. */
 export function queueLiveShareRefresh(input: {
   settingsRecent: string | (() => string)
-  loadEntries: () => Promise<readonly ShareEntry[]>
+  loadEntries: LiveShareLoader
   port?: SharePort
   origin?: string
+  onSources?: (changes: ShareSourceChange[]) => void
+  /** Only these links (settleShareSources). They wait while other uploads do: those take them along, or the next look does. */
+  only?: readonly string[]
 }) {
+  if (input.only && (liveRefreshTimer !== null || liveRefreshesRunning)) return
   const directory = readShareDirectorySetting(input.settingsRecent)
   if (!directoryHasLiveShare(directory)) {
     cancelQueuedLiveShareRefresh()
@@ -1192,17 +1836,22 @@ export function queueLiveShareRefresh(input: {
   liveRefreshTimer = setTimeout(() => {
     if (generation !== liveRefreshGeneration) return
     liveRefreshTimer = null
-    void loadEntries()
+    // On the desktop every share reads its own note (collectLiveShare); the web app reads its vault here once.
+    void (shareSourceLookup() ? Promise.resolve(undefined) : loadEntries())
       .then((entries) => {
         if (generation !== liveRefreshGeneration) return
         const current = readShareDirectorySetting(input.settingsRecent)
         if (!directoryHasLiveShare(current)) return
+        liveRefreshesRunning += 1
         return refreshLiveShares({
+          ...(input.only ? { only: new Set(input.only) } : {}),
           entries,
+          loadEntries,
           directory: current,
           port: port ?? createFetchSharePort(),
           origin,
-        })
+          onSources: input.onSources,
+        }).finally(() => { liveRefreshesRunning -= 1 })
       })
       .catch(() => undefined)
   }, 1500)

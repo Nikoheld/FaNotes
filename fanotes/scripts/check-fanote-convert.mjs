@@ -82,10 +82,12 @@ await test('every note kind converts: archives written, legacy files gone, backu
     const backup = path.join(root, '.fanotes/legacy-backup', status[0].id, ...file.split('/'))
     assert.equal(sha(await fsp.readFile(backup)), hash, `backup of ${file}`)
   }
-  // The pre-existing archive was not touched and the collisions are in the alias map.
+  // The pre-existing archive was not touched and every converted note is in the alias map.
   assert.equal(after['Alt.fanote'], before['Alt.fanote'])
   const aliases = JSON.parse(await fsp.readFile(path.join(root, '.fanotes/fanote-aliases.json'), 'utf8'))
-  assert.deepEqual(aliases, { v: 1, aliases: { 'Alt.md': 'Alt (2).fanote', 'Dup.pdf': 'Dup (2).fanote' } })
+  assert.equal(aliases.v, 1)
+  assert.deepEqual([aliases.aliases['Alt.md'], aliases.aliases['Dup.pdf'], aliases.aliases['Fach/Bio.pdf']], ['Alt (2).fanote', 'Dup (2).fanote', 'Fach/Bio.fanote'])
+  assert.deepEqual(Object.values(aliases.aliases).sort(), archives.filter((file) => file !== 'Alt.fanote'))
   // Kinds, entries and the placeholder preview.
   const read = async (file) => (await store.readFanoteFile(path.join(root, file))).archive
   const zelle = await read('Zelle.fanote')
