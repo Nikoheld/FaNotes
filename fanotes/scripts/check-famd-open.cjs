@@ -26,7 +26,7 @@ const {
   expandPackedInk,
   frameBudgetOpen,
 } = require('../electron/famdPack.mjs')
-const { close, composeFile, inspectDrawing, openFile, rewriteText } = require('../electron/famdOpenPool.cjs')
+const { close, composeFile, composeInk, inspectDrawing, openFile, rewriteText } = require('../electron/famdOpenPool.cjs')
 
 const MAX_DRAWING_JSON_BYTES = 24 * 1024 * 1024
 
@@ -260,14 +260,14 @@ const run = async () => {
   const nextJson = JSON.stringify(nextInk)
   stop = watchGap()
   const head = await inspectDrawing(nextJson)
-  const composed = await composeFile(heavyPath, '# Heavy\n', 'plain', 40 * 1024 * 1024, nextJson)
+  const composed = (await composeInk(heavyPath, '# Heavy\n', 'plain', 40 * 1024 * 1024, nextJson)).text
   const inkGap = stop()
   assert.deepEqual(head, { schemaVersion: 1, title: 'Handschrift', strokes: [] }, 'only the top-level fields come back')
   assert.deepEqual(stamp(composed), stamp(composeFamdCompanion(heavySource, '# Heavy\n', JSON.parse(nextJson), 'plain')), 'worker ink save equals the main-thread one')
   assert.equal(parseFamd(composed).payload.ink.strokes.length, 4001)
   assert.ok(inkGap < 300, `ink save main-thread gap ${inkGap}ms`)
   await assert.rejects(inspectDrawing('{"strokes": ['), 'broken drawing JSON is refused')
-  const fresh = await composeFile(path.join(directory, 'fresh.famd'), '# Neu\n', 'plain', 40 * 1024 * 1024, JSON.stringify(heavyInk))
+  const fresh = (await composeInk(path.join(directory, 'fresh.famd'), '# Neu\n', 'plain', 40 * 1024 * 1024, JSON.stringify(heavyInk))).text
   assert.equal(parseFamd(fresh).payload.ink.strokes.length, 4000, 'ink for a note without a companion yet')
   console.log(`famd open ok slim=${medium.slimBytes} heavySlim=${slimBytes} gap=${maxGap}ms ticks=${ticks} textSaveGap=${textGap}ms inkSaveGap=${inkGap}ms`)
 }

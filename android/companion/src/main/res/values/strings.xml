@@ -2123,4 +2123,16 @@
     <string name="tam_password_none_body">No password saved. If you sign in with user name and password, Kanti+ asks whether to keep it so it can sign you in again by itself.</string>
     <string name="tam_password_remove">Remove saved password</string>
     <string name="tam_password_remove_failed">Could not remove the password right now. Please try again.</string>
+    <string name="grades_stay_in_account">Grades a teacher changed or deleted stay in your FaNotes account. You can delete them under Account &amp; sync → Grade history.</string>
+    <string name="kept_grades_title">Grade history</string>
+    <string name="kept_grades_row">Changed and deleted grades</string>
+    <string name="kept_grades_intro">Grades a teacher changed or deleted. They stay in your FaNotes account, also after you disconnect the school, until you delete them here or delete the account.</string>
+    <string name="kept_grades_empty">No changed or deleted grades</string>
+    <string name="kept_grades_empty_body">Changes show here once Kanti+ has seen them.</string>
+    <string name="delete_grade_history">Delete grade history</string>
+    <string name="delete_grade_history_title">Delete grade history?</string>
+    <string name="delete_grade_history_body">All earlier versions and deleted grades are removed from your FaNotes account. This cannot be undone. Your current grades stay.</string>
+    <string name="grade_history_deleted">Grade history deleted.</string>
+    <string name="could_not_delete_grade_history">Could not delete the grade history. Please try again.</string>
+    <string name="could_not_load_grade_history">Could not load the grade history.</string>
 </resources>

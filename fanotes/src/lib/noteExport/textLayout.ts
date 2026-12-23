@@ -113,7 +113,7 @@ export const inlineRuns = (source: string, base: { bold?: boolean; italic?: bool
         push(match[14], flags)
       } else if (match[15] !== undefined || match[16] !== undefined) {
         // A formula: KaTeX on screen, readable linear text here (fraction a/b, raised exponents, Greek letters).
-        for (const piece of latexToLinear(match[15] ?? match[16])) push(piece.text, { ...flags, italic: Boolean(flags.italic) || Boolean(piece.italic), ...(piece.script ? { script: piece.script } : {}) })
+        for (const piece of latexToLinear(match[15] ?? match[16], { before: text[at - 1], after: text[at + match[0].length] })) push(piece.text, { ...flags, italic: Boolean(flags.italic) || Boolean(piece.italic), ...(piece.script ? { script: piece.script } : {}) })
       }
     }
     push(text.slice(last), flags)

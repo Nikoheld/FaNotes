@@ -129,6 +129,14 @@ fun serverRelinkDue(ownReadOk: Boolean, freshSignIn: Boolean, serverNeedsReauth:
     return if (freshSignIn) since >= RELINK_MIN_GAP_MS else since >= RELINK_SERVER_SIGNED_OUT_GAP_MS
 }
 
+/**
+ * True when the phone should send a sign-in again that the server has not confirmed: the first retry after the usual
+ * gap, then every 30 minutes, so retries never use up the server's hourly link limit. [tries] counts the PUT /link
+ * sent since that sign-in.
+ */
+fun pendingRelinkDue(tries: Int, lastRelinkAt: Long, now: Long): Boolean =
+    serverRelinkDue(ownReadOk = true, freshSignIn = tries <= 1, serverNeedsReauth = true, lastRelinkAt = lastRelinkAt, now = now)
+
 /** How long the hidden browser waits on a Microsoft page before it reads it: its script may still move on. */
 const val MICROSOFT_SETTLE_MS = 6_000L
 

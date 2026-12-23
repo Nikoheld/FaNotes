@@ -9,6 +9,7 @@ import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 const { composeFamdCompanion, openFamdFile, rewriteFamdText } = require('./famd.cjs')
 const { composeMarkdownSave } = require('./markdown-save.cjs')
+const { composeInkSave } = require('./ink-arrival.cjs')
 const { assertHeldVersion } = require('./note-save-guard.cjs')
 
 const readOptional = (filePath) => {
@@ -34,17 +35,23 @@ parentPort.on('message', (message) => {
       return
     }
     if (message?.op === 'compose') {
-      // New ink travels as its JSON text: parsing it here keeps a large
-      // drawing's objects off the main thread, which also forwards pen input.
-      const existing = message.inkJson === undefined
-        ? fs.readFileSync(message.filePath, 'utf8')
-        : readOptional(message.filePath)
+      const existing = fs.readFileSync(message.filePath, 'utf8')
       if (message.maxChars && existing.length > message.maxChars) {
         throw new Error('Die Datei ist zu groß.')
       }
-      const ink = message.inkJson === undefined ? undefined : JSON.parse(message.inkJson)
-      const text = composeFamdCompanion(existing, message.markdown, ink, message.paperStyle)
-      parentPort.postMessage({ id, ok: true, result: text })
+      // A guarded text save: the file must hold a version the window's text was made from (note-save-guard.cjs).
+      assertHeldVersion(existing, message.expect ?? null, message.filePath)
+      parentPort.postMessage({ id, ok: true, result: composeFamdCompanion(existing, message.markdown, undefined, message.paperStyle) })
+      return
+    }
+    if (message?.op === 'composeInk') {
+      // New ink travels as its JSON text: parsing it here keeps a large
+      // drawing's objects off the main thread, which also forwards pen input.
+      const existing = readOptional(message.filePath)
+      if (message.maxChars && existing.length > message.maxChars) {
+        throw new Error('Die Datei ist zu groß.')
+      }
+      parentPort.postMessage({ id, ok: true, result: composeInkSave({ existing, markdown: message.markdown, ink: JSON.parse(message.inkJson), paperStyle: message.paperStyle, known: message.known }) })
       return
     }
     if (message?.op === 'rewriteText') {

@@ -12,6 +12,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const layout = require('./fanote-layout.cjs')
 const store = require('./fanote-store.cjs')
+const { staleNoteError } = require('./note-save-guard.cjs')
 const { FanoteSessions, canonicalPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, writeDurable, writeJsonAtomic } = require('./fanote-sessions.cjs')
 
 const { core } = store
@@ -261,6 +262,16 @@ class FanoteVault {
     const owner = this.sessionForWorkPath(absolutePath)
     if (!owner) return operation()
     return owner.sessions.saveEntry(owner.session.archivePath, entryNameOf(owner.session, absolutePath), operation, options)
+  }
+
+  /**
+   * Keeps the note as it is in the working copy as a conflict copy beside its archive. `expected`: the text `absolutePath` must
+   * still have, else NOTE_STALE (a newer version came in; the save looks at that one).
+   */
+  async keepVersion(absolutePath, expected) {
+    const owner = this.sessionForWorkPath(absolutePath)
+    if (!owner) throw staleNoteError(absolutePath)
+    return owner.sessions.keepVersion(owner.session.archivePath, entryNameOf(owner.session, absolutePath), expected)
   }
 
   /** Runs the delete of a working-copy file, which is written down before the file goes (FanoteSessions.removeEntry). */

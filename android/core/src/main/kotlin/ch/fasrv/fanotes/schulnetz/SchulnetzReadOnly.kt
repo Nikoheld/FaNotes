@@ -186,6 +186,15 @@ fun isMicrosoftLoginHost(host: String): Boolean {
         value.endsWith(".msftauth.net")
 }
 
+/**
+ * Whether two stored school addresses name the same school: double and trailing slashes, index.php and letter case
+ * do not count. The server compares the same way (sameSchool in schulnetz-logic.mjs). For comparing only.
+ */
+fun sameSchool(a: String, b: String): Boolean = schoolKey(a) == schoolKey(b)
+
+private fun schoolKey(address: String): String = address.lowercase()
+    .replace(Regex("(?<!:)/{2,}"), "/").replace(Regex("/index\\.php(?=/|$)"), "").trimEnd('/')
+
 /** HTTPS Schulnetz host. Rejects arbitrary bases so a linked account cannot retarget the poller. */
 fun normalizeSchoolBase(baseUrl: String): String? {
     val parsed = runCatching { URI(baseUrl.trim()) }.getOrNull() ?: return null

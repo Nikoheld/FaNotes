@@ -40,6 +40,7 @@ export function SplitInkEditor({
       drawingId={document?.id}
       initialDrawingJson={document?.drawingJson}
       packedInk={document?.packedInk}
+      inkVersion={document ? document.inkVersion : null}
       title={`Handschrift · ${title}`}
       inline
       inputActive
