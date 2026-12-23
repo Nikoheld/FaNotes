@@ -1569,6 +1569,74 @@ try {
     } finally { Object.assign(window, { setTimeout: later, clearTimeout: drop }) }
   })
 
+  // Two live links: while the first uploads, the second one's note is changed in the app and another note gets its old name.
+  for (const [step, method] of [['while the first uploads', 'PUT'], ['while its own note is read', 'READ']]) for (const format of ['plain', 'archive', 'folder']) await scene(`a run that takes long, ${step}, ${format}`, async () => {
+    const cases = {
+      'renamed': (app, name) => app.rename(name, name.replace(/B/u, 'Neu')),
+      'moved': (app, name) => app.rename(name, `Ziel/${name.split('/').pop()}`),
+      'its folder renamed': (app) => app.rename('S', 'T'),
+      'deleted': (app, name) => app.trash(name),
+      'renamed there and back': async (app, name) => { const other = name.replace(/B/u, 'Neu'); await app.rename(name, other); await app.rename(other, name); await app.trash(name) },
+      'stopped': (app, name, id) => { app.shareRecent = share.serializeShareDirectory(share.markShareStopped(share.parseShareDirectory(app.shareRecent), id)) },
+      'another vault': async () => {
+        const other = new Vault()
+        await fsp.mkdir(other.abs('S'), { recursive: true })
+        current = other
+      },
+    }
+    // A folder made anew under the old name counts as the shared one again, whether something is being sent or not.
+    if (format === 'folder') for (const what of ['deleted', 'renamed there and back']) delete cases[what]
+    for (const [what, change] of Object.entries(cases)) {
+      sceneCount += 1
+      const vault = new Vault()
+      const app = new App(vault)
+      const put = (place, name, text) => (format === 'archive' ? place.create(`${name}.fanote`, text, text === SECRET ? '2026-04-02T08:00:00.000Z' : NATIVE) : place.put(`${name}.md`, text))
+      const inside = format === 'folder' ? '/Notiz' : ''
+      const [first, second] = format === 'folder' ? ['A', 'S/B'] : ['A.md', 'S/B.md']
+      await put(vault, `A${inside}`, SHARED)
+      await put(vault, `S/B${inside}`, SHARED)
+      await fsp.mkdir(vault.abs('Ziel'), { recursive: true })
+      const ids = [await app.shareLive(second), await app.shareLive(first)]
+      const { exchange } = port
+      const readFile = window.fanotes.readFile
+      let release
+      const held = new Promise((resolve) => { release = resolve })
+      let begun
+      const waiting = new Promise((resolve) => { begun = resolve })
+      let stopped = false
+      const hold = async () => { if (!stopped) { stopped = true; begun(); await held } }
+      const leaked = []
+      port.exchange = async (request) => {
+        if (request.method === 'PUT') {
+          if (request.body.includes('GEHEIM')) leaked.push(request.url)
+          if (method === 'PUT' && request.url.includes(ids[1])) await hold()
+        }
+        return exchange(request)
+      }
+      if (method === 'READ') window.fanotes.readFile = async (relative) => {
+        const text = await readFile(relative)
+        if (relative.startsWith('S/')) await hold()
+        return text
+      }
+      try {
+        const running = app.save()
+        await waiting
+        await change(app, second, ids[0])
+        await fsp.mkdir(current.abs('S'), { recursive: true })
+        await put(current, `S/B${inside}`, SECRET)
+        release()
+        await running
+        await app.look()
+        await app.save()
+      } finally { release(); port.exchange = exchange; window.fanotes.readFile = readFile; share.cancelQueuedLiveShareRefresh?.() }
+      ok(`${what} ${step}, ${format}: the new note of the old name is not sent`, !leaked.length && isSafe(await shown(ids[0])), app.shareRecent)
+      if (what === 'renamed' || what === 'moved') {
+        const at = app.record(ids[0]).rootPath
+        ok(`${what} ${step}, ${format}: the link follows its note`, at !== second && isSafe(await shown(ids[0])) && !app.record(ids[0]).paused, JSON.stringify(app.record(ids[0])))
+      }
+    }
+  })
+
   await scene('edited offline', async () => {
     const vault = new Vault()
     const app = new App(vault)
