@@ -335,6 +335,73 @@ class FanoteTabletTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    /**
+     * A note opened just as the conversion reaches it: its files are read, but the editor does not show it yet. The
+     * conversion took them then, and all further writing went into conflict copies beside an archive with the old note.
+     */
+    @Test
+    fun aNoteBeingOpenedIsNotConvertedBeforeTheEditorShowsIt() {
+        val model = convertWhileRead { it.openPath("Bio/Zelle.md") }
+        settle("open", 30_000) { model.open.value?.path == "Bio/Zelle.md" }
+        model.updateMarkdown("# Zelle\n\nneu vom Tablet\n")
+        model.saveInBackground()
+        settle("saved", 30_000) { model.savePhase.value == "saved" && !model.unsaved.value }
+        assertEquals(listOf("Zelle.md"), file("Bio").list()!!.sorted())
+        assertTrue(file("Bio/Zelle.md").readText().contains("neu vom Tablet"))
+        convert()
+        assertEquals("the editor holds it on", listOf("Zelle.md"), file("Bio").list()!!.sorted())
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun aNoteBeingOpenedInTheSplitIsNotConvertedBeforeItIsShown() {
+        val model = convertWhileRead { it.loadSplit("Bio/Zelle.md") }
+        settle("open", 30_000) { model.splitPath.value == "Bio/Zelle.md" }
+        model.updateSplitMarkdown("# Zelle\n\nneu vom Tablet\n")
+        settle("saved", 30_000) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100)); !model.splitUnsaved.value }
+        assertEquals(listOf("Zelle.md"), file("Bio").list()!!.sorted())
+        assertTrue(file("Bio/Zelle.md").readText().contains("neu vom Tablet"))
+    }
+
+    /** The sidebar still names the old file: renaming takes the archive the note is in now. */
+    @Test
+    fun aNoteConvertedSinceTheListWasReadIsRenamedAndTrashed() {
+        val model = closedNotes("Bio/Zelle.md", "Bio/Andere.md")
+        convert()
+        assertEquals(listOf("Andere.fanote", "Zelle.fanote"), file("Bio").list()!!.sorted())
+        model.rename("Bio/Zelle.md", "Neu")
+        settle("renamed", 30_000) { file("Bio/Neu.fanote").exists() }
+        assertFalse(file("Bio/Zelle.fanote").exists())
+        model.delete("Bio/Andere.md")
+        settle("trashed", 30_000) { !file("Bio/Andere.fanote").exists() }
+    }
+
+    private fun closedNotes(vararg paths: String): FaNotesViewModel {
+        graph.fanoteBusyWaitMs = 0
+        graph.fanoteQuietMs = 0
+        flag(true)
+        put("Offen.md", "# Offen\n".toByteArray())
+        for (path in paths) put(path, "# Zelle\n\nalt\n".toByteArray())
+        val model = FaNotesViewModel(app)
+        settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
+        // The start shows a note by itself: another one than those of the test.
+        model.openPath("Offen.md")
+        settle("another note open", 30_000) { "Offen.md" in graph.openNotes && paths.none { it in graph.openNotes } && model.openJob?.isCompleted == true }
+        return model
+    }
+
+    /** Runs the conversion after [open] has read the note, and before the main thread goes on with what was read. */
+    private fun convertWhileRead(open: (FaNotesViewModel) -> Unit): FaNotesViewModel {
+        val model = closedNotes("Bio/Zelle.md")
+        idle()
+        open(model)
+        val end = System.currentTimeMillis() + 10_000
+        while (shadowOf(Looper.getMainLooper()).isIdle && System.currentTimeMillis() < end) Thread.sleep(5)
+        assertFalse("the note was read", shadowOf(Looper.getMainLooper()).isIdle)
+        convert()
+        return model
+    }
+
     /** One conversion round, run here; nothing else runs one in a test, so it must have run (not skipped by the lock). */
     private fun convert(): ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran {
         graph.fanoteRolloutStatus.value = null

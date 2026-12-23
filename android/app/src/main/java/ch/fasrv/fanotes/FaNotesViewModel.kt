@@ -716,6 +716,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         val generation = ++openGeneration
         val askedAt = android.os.SystemClock.elapsedRealtime()
+        // From before the read until the editor shows the note: the conversion does not take its files in between.
+        val hold = graph.noteGate.hold(editorFiles(path))
         openJob = viewModelScope.launch {
             try {
                 if (swappedSplit(open.value?.path, splitPath.value)?.first == path) {
@@ -729,7 +731,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (saves) saveNow()
                 val leaving = open.value?.path
                 val revision = editRevision
-                val note = sheetsStay(withContext(Dispatchers.IO) { graph.store.readNote(path) })
+                val note = sheetsStay(withContext(Dispatchers.IO) { hold.take(); graph.store.readNote(path) })
                 if (generation != openGeneration) return@launch
                 if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
                     // The note was converted to `.fanote`: open it under its new name.
@@ -751,6 +753,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (open.value?.path != path && editorMenu.value?.startsWith("pdf-") == true) editorMenu.value = null
                 session.replace(note.document)
                 open.value = noteOpened(note)
+                publishOpenNotes()
+                hold.release()
                 recognition.pageOpened()
                 markdown.value = note.markdown
                 spellingLanguage.value = "unknown"
@@ -783,6 +787,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (error !is kotlinx.coroutines.CancellationException) graph.deviceJournal.openFailed(path, error)
                 if (generation == openGeneration && fromHistory != null) noteTrail.value = fromHistory
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
+            } finally {
+                hold.release()
             }
         }
     }
@@ -2175,7 +2181,20 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * Moves or renames [path] while no save of the open or the split note can run, and points those notes at their new
      * place before a save can run again (A-35): an autosave in between would write the old path back.
      */
-    private suspend fun relocating(path: String, move: () -> String): String {
+    private suspend fun relocating(asked: String, move: (String) -> String): Pair<String, String> {
+        val hold = graph.noteGate.hold(setOf(asked) + editorFiles(asked))
+        try {
+            val path = withContext(Dispatchers.IO) { hold.take(); placeNow(asked) }
+            return path to relocatingHeld(path) { move(path) }
+        } finally {
+            hold.release()
+        }
+    }
+
+    /** Where the entry [path] of the shown tree is: a note converted since the tree was read has a new name. */
+    private fun placeNow(path: String): String = ch.fasrv.fanotes.vault.convertedPathOf(graph.vault, path) ?: path
+
+    private suspend fun relocatingHeld(path: String, move: () -> String): String {
         if (open.value?.path?.let { isSelfOrInside(it, path) } == true) saveNow()
         if (splitPath.value?.let { isSelfOrInside(it, path) } == true) flushSplitNow()
         return saveMutex.withLock {
@@ -2193,6 +2212,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             splitPath.value = moved
                         }
                     }
+                    publishOpenNotes()
                     if (dirty) publishBusy()
                 }
                 next
@@ -2201,14 +2221,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Renames a note or folder. A name the desktop refuses is refused here with the same words, never quietly changed. */
-    fun rename(path: String, title: String) {
+    fun rename(asked: String, title: String) {
         treeNameRefusal(title)?.let {
             message.value = it
             return
         }
         viewModelScope.launch {
-            val next = try {
-                relocating(path) { graph.store.rename(path, title) }
+            val (path, next) = try {
+                relocating(asked) { graph.store.rename(it, title) }
             } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Umbenennen ist fehlgeschlagen.")
                 return@launch
@@ -2308,9 +2328,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { moveEntryNow(path, destFolder) }
     }
 
-    private suspend fun moveEntryNow(path: String, destFolder: String): Boolean {
-        val next = try {
-            relocating(path) { graph.store.moveEntry(path, destFolder) }
+    private suspend fun moveEntryNow(asked: String, destFolder: String): Boolean {
+        val (path, next) = try {
+            relocating(asked) { graph.store.moveEntry(it, destFolder) }
         } catch (error: Exception) {
             message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Verschieben ist fehlgeschlagen.")
             return false
@@ -2349,7 +2369,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Moves one entry to the trash; false when saving or trashing failed (a message is set). */
-    private suspend fun trashNow(path: String, announce: Boolean): Boolean {
+    private suspend fun trashNow(asked: String, announce: Boolean): Boolean {
+        val hold = graph.noteGate.hold(setOf(asked) + editorFiles(asked))
+        try {
+            return trashHeld(withContext(Dispatchers.IO) { hold.take(); placeNow(asked) }, announce)
+        } finally {
+            hold.release()
+        }
+    }
+
+    private suspend fun trashHeld(path: String, announce: Boolean): Boolean {
         run {
             if (open.value?.path?.let { isSelfOrInside(it, path) } == true) {
                 try {
@@ -2599,7 +2628,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             val created = try {
-                withContext(Dispatchers.IO) { graph.store.duplicateNote(path) }
+                withContext(Dispatchers.IO) { graph.noteGate.holding(path) { graph.store.duplicateNote(placeNow(path)) } }
             } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Kopie konnte nicht erstellt werden.")
                 return@launch
@@ -4732,6 +4761,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** At once, before a hold on the note is released: the collector above runs a little later. */
+    private fun publishOpenNotes() = graph.openNotes.set(openNotesOwner, editorFiles(open.value?.path) + editorFiles(splitPath.value))
+
     private fun editorFiles(path: String?): Set<String> =
         if (path == null) emptySet() else setOf(path, companionPath(path, ".famd"), companionPath(path, ".md"))
 
@@ -6509,9 +6541,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitUnsaved.value = false
         splitFolded.value = emptySet()
         val generation = ++splitGeneration
+        val hold = graph.noteGate.hold(editorFiles(path))
         viewModelScope.launch {
             val note = try {
-                sheetsStay(withContext(Dispatchers.IO) { graph.store.readNote(path) })
+                sheetsStay(withContext(Dispatchers.IO) { hold.take(); graph.store.readNote(path) })
             } catch (error: Exception) {
                 if (generation == splitGeneration) message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
                 return@launch
@@ -6538,13 +6571,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             splitTextFieldBase = note.path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
             splitMarkdown.value = note.markdown
             splitFolded.value = foldsForSections(note.markdown, note.document)
-            rememberTab(path)
-            rememberTags(path, note.markdown)
-            splitPath.value = path
+            // Converted meanwhile: shown under its new name, like the main pane does.
+            val shown = if (ch.fasrv.fanotes.vault.isFanotePath(note.path)) note.path else path
+            rememberTab(shown)
+            rememberTags(shown, note.markdown)
+            splitPath.value = shown
+            publishOpenNotes()
             splitUnsaved.value = false
             refreshSplitBackdrop(note)
             persistWorkspace()
-        }
+        }.invokeOnCompletion { hold.release() }
     }
 
     fun toggleSplitSection(id: String) {
@@ -6792,13 +6828,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) {
-                runCatching {
+                runCatching { graph.noteGate.holding(card.path) {
                     val note = graph.store.readNote(card.path)
                     check(!ch.fasrv.fanotes.desk.storedCardsUnreadable(note.markdown)) { "unreadable cards block" }
                     val updated = ch.fasrv.fanotes.desk.applyReview(note.markdown, card.card.id, grade, today)
                     graph.store.save(note, note.document, updated)
                     updated
-                }.getOrNull()
+                } }.getOrNull()
             }
             if (next == null) message.value = "Die Karte konnte nicht gespeichert werden."
             else {
@@ -7505,19 +7541,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun managedText(legacyPath: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(graph.vault, legacyPath)
 
     private suspend fun persistSpecialNow(path: String, title: String, text: String) {
-        withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) { graph.noteGate.holding(path) {
             val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(path)
             if (graph.vault.exists(twin)) {
                 // A converted note: its working copy (if open in the editor) is packed and `note.md` changes in one
                 // locked step, so no editor save lands in between.
                 ch.fasrv.fanotes.vault.writeManagedNoteClosing(graph.fanoteWorkspace, graph.vault, path, text, graph.fanoteGenerator(), isoNow(), graph.fanoteWritable())
                 graph.noteSaved(twin)
-                return@withContext
+                return@holding
             }
             if (!graph.vault.exists(path)) graph.store.createMarkdown("", title)
             val note = graph.store.readNote(path)
             graph.store.save(note, note.document, text)
-        }
+        } }
         graph.engine.notifyLocalChange()
         refreshTree()
     }
