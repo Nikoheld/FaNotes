@@ -60,10 +60,10 @@ class AutosaveLimitTest {
         settle("start") { model.open.value?.path == "A.md" && model.startupFinished && model.openJob?.isCompleted != false }
         val gated = GatedVault(DirectoryVault(graph.defaultRoot.toPath()))
         graph.vault = gated
-        graph.store = NoteStore(gated) { path ->
+        graph.store = NoteStore(gated, onSaved = { path ->
             writes.incrementAndGet()
             graph.noteSaved(path)
-        }
+        })
         return model to gated
     }
 
