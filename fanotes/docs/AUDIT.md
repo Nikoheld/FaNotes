@@ -130,7 +130,7 @@ An AppImage is mounted at another place every time, so the tool is copied to `<p
 
 Not there: the figures of the hour, the level `debug` and following the journal live.
 
-The tablet app (`DeviceJournal.kt`) keeps it in `no_backup/audit`, on by default like the desktop. The switch is a file beside it, not a setting. It writes: start, shown and hidden, a crash (before the app ends), how the app ended before (Android's own list, from Android 11 on), a note that was opened or could not be opened, a save that failed or took a second or longer, a vault that cannot be reached, conversions, which setting was changed (the value only of a switch) and what the sync did.
+The tablet app (`DeviceJournal.kt`) keeps it in `no_backup/audit`, on by default like the desktop. The switch is a file beside it, not a setting. It writes: start, shown and hidden, a crash (before the app ends), how the app ended before (Android's own list, from Android 11 on), a crash of the handwriting model (the count, and whether it no longer reads by itself), a note that was opened or could not be opened, a save that failed or took a second or longer, a vault that cannot be reached, conversions, which setting was changed (the value only of a switch) and what the sync did.
 
 Settings › Statistik › "Protokoll auf diesem Gerät": switch, size, "Löschen", and "Prüfbericht exportieren": `AuditBundle` with the parts `ends` (of a hang also where the main thread stood, classes and methods only), `sync`, `conversion`, `storage` and `settings` (switches and small numbers; of anything else only whether it is set). It reads no note. The file lies in `cache/audit-report` until the next report or the next start; Android's share dialog gives it to the app the owner picks.
 
