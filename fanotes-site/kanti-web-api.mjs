@@ -1200,6 +1200,9 @@ export const createKantiWebApi = (options = {}) => {
     mode: status.mode || '',
   })
 
+  /** Reads of one account that belong together: a disconnect cannot take the hiding away between them. */
+  const together = (accountId, task) => (access.consistent ? access.consistent(accountId, task) : task())
+
   const revealView = async (accountId) => {
     const [status, ledger] = await Promise.all([access.readStatus(accountId), access.readReveals(accountId)])
     const guessGrades = status.settings?.guessGrades === true
@@ -1283,7 +1286,7 @@ export const createKantiWebApi = (options = {}) => {
       return
     }
     if (tail === '/snapshot' && method === 'GET') {
-      const [snapshot, reveals, history] = await Promise.all([access.readSnapshot(accountId), revealView(accountId), access.readGradeHistory ? access.readGradeHistory(accountId) : []])
+      const [snapshot, reveals, history] = await together(accountId, () => Promise.all([access.readSnapshot(accountId), revealView(accountId), access.readGradeHistory ? access.readGradeHistory(accountId) : []]))
       const base = snapshot && typeof snapshot === 'object' ? snapshot : EMPTY_SNAPSHOT
       send(response, 200, {
         ...base,
@@ -1309,7 +1312,7 @@ export const createKantiWebApi = (options = {}) => {
     if (tail === '/changes' && method === 'GET') {
       const since = queryInt(url.searchParams, 'since', { min: 0, max: Number.MAX_SAFE_INTEGER, fallback: 0 })
       const page = pageWindow(url.searchParams)
-      const [{ changes }, reveals] = await Promise.all([access.changesSince(accountId, since), revealView(accountId)])
+      const [{ changes }, reveals] = await together(accountId, () => Promise.all([access.changesSince(accountId, since), revealView(accountId)]))
       const visible = prepareGradeNotifications(changes, reveals.guessGrades).map(changeView)
       if (!page) { send(response, 200, { changes: visible }); return }
       const sliced = slicePage(visible, page)

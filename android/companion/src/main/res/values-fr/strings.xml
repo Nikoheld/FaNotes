@@ -2176,4 +2176,16 @@
     <string name="tam_password_none_body">Aucun mot de passe enregistré. Si tu te connectes avec nom d\'utilisateur et mot de passe, Kanti+ te demande s\'il peut le garder pour te reconnecter tout seul.</string>
     <string name="tam_password_remove">Supprimer le mot de passe enregistré</string>
     <string name="tam_password_remove_failed">Impossible de supprimer le mot de passe pour le moment. Réessaie.</string>
+    <string name="grades_stay_in_account">Les notes qu\'un enseignant a modifiées ou supprimées restent dans ton compte FaNotes. Tu peux les effacer sous Compte et synchro → Historique des notes.</string>
+    <string name="kept_grades_title">Historique des notes</string>
+    <string name="kept_grades_row">Notes modifiées et supprimées</string>
+    <string name="kept_grades_intro">Les notes qu\'un enseignant a modifiées ou supprimées. Elles restent dans ton compte FaNotes, même après la déconnexion de l\'école, jusqu\'à ce que tu les effaces ici ou que tu supprimes le compte.</string>
+    <string name="kept_grades_empty">Aucune note modifiée ou supprimée</string>
+    <string name="kept_grades_empty_body">Les changements apparaissent ici dès que Kanti+ les a vus.</string>
+    <string name="delete_grade_history">Effacer l\'historique des notes</string>
+    <string name="delete_grade_history_title">Effacer l\'historique des notes ?</string>
+    <string name="delete_grade_history_body">Toutes les versions précédentes et les notes supprimées sont retirées de ton compte FaNotes. Cette action est définitive. Tes notes actuelles restent.</string>
+    <string name="grade_history_deleted">Historique des notes effacé.</string>
+    <string name="could_not_delete_grade_history">Impossible d\'effacer l\'historique des notes. Réessaie.</string>
+    <string name="could_not_load_grade_history">Impossible de charger l\'historique des notes.</string>
 </resources>

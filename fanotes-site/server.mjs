@@ -18,7 +18,7 @@ import { handleWorkRequestsRequest } from './work-requests-api.mjs'
 import { handleSyncRequest, setAccountDeletedHook } from './sync-api.mjs'
 import { credentialOr } from './credentials.mjs'
 import { handleAiProxyRequest } from './ai-proxy.mjs'
-import { createSchulnetzRuntime } from './schulnetz-api.mjs'
+import { accountDeletionHook, createSchulnetzRuntime } from './schulnetz-api.mjs'
 import { createMensa } from './mensa.mjs'
 import { createClassTimetables } from './class-timetables.mjs'
 import { createWebPush } from './web-push.mjs'
@@ -74,11 +74,7 @@ const classTimetables = createClassTimetables({ root: process.env.FANOTES_SCHULN
 // Web Push for the browser app; off until the VAPID key file exists (scripts/generate-vapid.mjs).
 const webPush = createWebPush({})
 const schulnetz = createSchulnetzRuntime({ pruneOrphans: true, web: createKantiWebAppRoutes(kantiWebStore), timetables: classTimetables, webPush })
-setAccountDeletedHook(async (accountId) => {
-  await removeAccountProfile(accountId)
-  await schulnetz.unlink(accountId)
-  await kantiWebStore.forgetAccount(accountId)
-})
+setAccountDeletedHook(accountDeletionHook({ removeProfile: removeAccountProfile, schulnetz, webStore: kantiWebStore }))
 // Profiles of accounts deleted before the hook existed would stay public and keep their name claimed.
 void sweepOrphanProfiles().catch((error) => console.warn('Profile sweep failed:', error?.code ?? 'unknown'))
 const mensa = createMensa({})

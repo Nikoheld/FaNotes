@@ -110,6 +110,7 @@ const SCHULNETZ_EXACT = new Map([
   ['Diese Verbindung liest das Telefon selbst.', 'The phone reads this connection itself.'],
   ['Der Server liest Schulnetz gerade nicht selbst.', 'The server is not reading Schulnetz itself right now.'],
   ['Der Schnappschuss ist ungültig.', 'The snapshot is invalid.'],
+  ['Der Schnappschuss gehört zu einer anderen Schule.', 'The snapshot belongs to another school.'],
   ['Das Push-Token ist ungültig.', 'The push token is invalid.'],
   ['Dieses Gerät ist für Push nicht registriert.', 'This device is not registered for push.'],
   ['Dieses Testszenario gibt es nicht.', 'This test scenario does not exist.'],

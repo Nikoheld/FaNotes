@@ -1141,6 +1141,178 @@ export const updateGradeHistory = (history, previousGrades, nextGrades, { at, tr
   return trimHistory(tracks)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Kept grade history. A FaNotes account that asks for it keeps the changed and deleted grades of a
+// school after it is disconnected. The file is { version: 1, baseUrl, tracks, kept? }: `tracks` is
+// the live history of the school at `baseUrl`, `kept` lists { baseUrl, tracks } set aside per school.
+// One school's history is never matched against another school's grades.
+
+/** The grades a teacher changed or deleted: all an account keeps of a school it disconnects. */
+export const changedGradeTracks = (tracks) => (Array.isArray(tracks) ? tracks : [])
+  .filter((track) => track?.versions?.length && (track.removedAt || track.versions.length > 1))
+
+/** The target ids (gradeTargetId) a track has or had: what a hidden grade is recognised by. */
+export const gradeTrackTargetIds = (track) => [...new Set([track, ...(track.versions || [])]
+  .map((row) => gradeTargetId({ courseId: track.courseId, course: track.course, date: row.date, title: row.title })))]
+
+/** A track without any of its marks. `gradeId` of a website read holds the mark, so it goes too. */
+const redactGradeTrack = (track) => ({
+  ...track,
+  ...(track.gradeId ? { gradeId: `hidden:${gradeTrackTargetIds(track)[0]}` } : {}),
+  hidden: true,
+  versions: (track.versions || []).map((version) => ({ ...version, mark: null })),
+})
+
+/**
+ * The reveal ledger goes with a disconnect, so a kept track notes on itself (`sealed`) which of its
+ * ids are still hidden. Ids in [hidden] are added, ids in [revealed] are dropped.
+ */
+export const sealGradeTracks = (tracks, hidden, revealed) => {
+  const wanted = new Set(hidden || [])
+  const shown = new Set(revealed || [])
+  return tracks.map((track) => {
+    const { sealed: before = [], ...rest } = track
+    const sealed = [...new Set([...before, ...gradeTrackTargetIds(track).filter((id) => wanted.has(id))])].filter((id) => !shown.has(id))
+    return sealed.length ? { ...rest, sealed } : rest
+  })
+}
+
+/** Every mark of [tracks] hidden: for a school that no reveal ledger speaks for any more. */
+export const sealAllGradeTracks = (tracks) => sealGradeTracks(tracks, tracks.flatMap(gradeTrackTargetIds))
+
+/** Tracks as they may be sent out: while one sealed id is not revealed, no mark of the track leaves the server. */
+export const unsealedGradeTracks = (tracks, revealed) => {
+  const shown = new Set(revealed || [])
+  return tracks.map((track) => {
+    if (!track.sealed) return track
+    const { sealed, ...rest } = track
+    return sealed.every((id) => shown.has(id)) ? rest : redactGradeTrack(rest)
+  })
+}
+
+const sameTrackCourse = (a, b) => normalizeGradeText(a.courseId || a.course) === normalizeGradeText(b.courseId || b.course)
+  || (Boolean(normalizeGradeText(a.course)) && normalizeGradeText(a.course) === normalizeGradeText(b.course))
+
+const anyVersionPair = (test) => (a, b) => a.versions.some((left) => b.versions.some((right) => test(left, right)))
+
+/** The passes that find the same grade in two histories, surest first. The last one only takes a single candidate. */
+const SAME_GRADE_PASSES = [
+  [anyVersionPair((a, b) => a.seenAt === b.seenAt && sameGradeVersion(a, b))],
+  [anyVersionPair(sameGradeVersion)],
+  [anyVersionPair((a, b) => Boolean(normalizeGradeDate(a.date)) && normalizeGradeDate(a.date) === normalizeGradeDate(b.date) && historyText(a.title) === historyText(b.title)), true],
+]
+
+/**
+ * The versions of one grade seen by two histories. Where the later one begins with what the earlier one
+ * ends with, those are the same states seen twice and count once. Otherwise they go in the order they
+ * were seen, so a mark set back while nothing was read is still a change.
+ */
+const joinGradeVersions = (left, right) => {
+  const order = (a, b) => (String(a.seenAt) < String(b.seenAt) ? -1 : String(a.seenAt) > String(b.seenAt) ? 1 : 0)
+  const [first, second] = order(left[0], right[0]) > 0 ? [right, left] : [left, right]
+  // Both begin with one and the same sighting (a sign-out copied the history): each later state has its own time,
+  // and an overlap would repeat states, for example a mark that was set back.
+  const copied = first[0].seenAt === second[0].seenAt && sameGradeVersion(first[0], second[0])
+  for (let shared = copied ? 0 : Math.min(first.length, second.length); shared > 0; shared -= 1) {
+    if (first.slice(-shared).every((version, at) => sameGradeVersion(version, second[at]))) return [...first, ...second.slice(shared)]
+  }
+  const versions = []
+  for (const version of [...first, ...second].sort(order)) {
+    if (!versions.length || !sameGradeVersion(versions[versions.length - 1], version)) versions.push(version)
+  }
+  return versions
+}
+
+/** Two tracks of one grade. [base] says what the grade is now. */
+const joinGradeTracks = (base, other) => {
+  const versions = joinGradeVersions(base.versions, other.versions).map((version) => ({ ...version }))
+  const newest = versions[versions.length - 1]
+  const sealed = [...new Set([...(base.sealed || []), ...(other.sealed || [])])]
+  return {
+    ...base,
+    title: newest.title,
+    date: newest.date,
+    firstSeenAt: String(other.firstSeenAt) < String(base.firstSeenAt) ? other.firstSeenAt : base.firstSeenAt,
+    versions,
+    ...(sealed.length ? { sealed } : {}),
+  }
+}
+
+/** [tracks] plus [more] as further grades, under ids that are free. */
+export const appendGradeTracks = (tracks, more) => {
+  let seq = tracks.reduce((max, track) => Math.max(max, Number(/^g(\d+)$/u.exec(track.id)?.[1]) || 0), 0)
+  return [...tracks, ...more.map((track) => ({ ...cloneTrack(track), id: `g${++seq}` }))]
+}
+
+/**
+ * [incoming] folded into [base], both of the same school: `tracks` is [base] in its order with the
+ * matching incoming versions joined in, `unmatched` the incoming tracks of no grade in [base].
+ */
+export const mergeGradeHistories = (base, incoming) => {
+  const tracks = base.map(cloneTrack)
+  const partner = new Map()
+  const used = new Set()
+  for (const [matches, onlyOne] of SAME_GRADE_PASSES) {
+    const same = (a, b) => sameTrackCourse(a, b) && matches(a, b)
+    incoming.forEach((track, index) => {
+      if (partner.has(index)) return
+      const found = base.map((_, at) => at).filter((at) => !used.has(at) && same(base[at], track))
+      if (!found.length) return
+      if (onlyOne && (found.length > 1 || incoming.some((other, at) => at !== index && !partner.has(at) && same(base[found[0]], other)))) return
+      partner.set(index, found[0])
+      used.add(found[0])
+    })
+  }
+  for (const [index, at] of partner) tracks[at] = joinGradeTracks(tracks[at], incoming[index])
+  return { tracks, unmatched: incoming.filter((_, index) => !partner.has(index)) }
+}
+
+/** Both histories of one school in one list, without a grade twice. */
+export const combineGradeHistories = (base, incoming) => {
+  const merged = mergeGradeHistories(base, incoming)
+  return trimHistory(appendGradeTracks(merged.tracks, merged.unmatched))
+}
+
+/** [kept] with the changed and deleted grades of [tracks] set aside for [school]. TAM history is never kept. */
+export const keepGradeTracks = (kept, school, tracks) => {
+  const changed = changedGradeTracks(tracks)
+  if (!changed.length || tamSchoolRoot(school)) return kept
+  const section = kept.find((item) => sameSchool(item.baseUrl, school))
+  const next = { baseUrl: school, tracks: section ? combineGradeHistories(changed, section.tracks) : changed.map(cloneTrack) }
+  return section ? kept.map((item) => (item === section ? next : item)) : [...kept, next]
+}
+
+/**
+ * One grade read of [school] recorded in a history file ({ baseUrl, tracks, kept }), with what was
+ * set aside for that school. It is matched after the read, so only within a course: a deleted grade
+ * that is listed again is one track again, the others are deleted ones again; changed ones wait until
+ * the school lists them, so a list that is gone or a new semester never marks them deleted.
+ * `returned` are the tracks that came back.
+ */
+export const recordSchoolGrades = (file, school, previousGrades, nextGrades, { at, trusted = false } = {}) => {
+  let { baseUrl, tracks, kept } = file
+  const moved = Boolean(baseUrl && school && !sameSchool(baseUrl, school))
+  // A read that was not taken over still holds the other school's grades.
+  if (moved && !trusted) return { file, returned: [] }
+  if (moved) {
+    kept = keepGradeTracks(kept, baseUrl, sealAllGradeTracks(tracks))
+    tracks = []
+  }
+  const aside = school ? kept.find((item) => sameSchool(item.baseUrl, school)) : null
+  const known = new Set(tracks.map((track) => track.id))
+  let after = updateGradeHistory(tracks, moved ? [] : previousGrades, nextGrades, { at, trusted })
+  let returned = []
+  if (aside) {
+    const merged = mergeGradeHistories(after.filter((track) => !known.has(track.id)), aside.tracks)
+    const deleted = merged.unmatched.filter((track) => track.removedAt)
+    const waiting = merged.unmatched.filter((track) => !track.removedAt)
+    after = appendGradeTracks([...after.filter((track) => known.has(track.id)), ...merged.tracks], deleted)
+    returned = aside.tracks.filter((track) => !waiting.includes(track))
+    kept = kept.flatMap((item) => (item !== aside ? [item] : waiting.length ? [{ baseUrl: school, tracks: waiting }] : []))
+  }
+  return { file: { baseUrl: school || baseUrl, tracks: after, kept }, returned }
+}
+
 /**
  * The phone still reads an explicit weight of 0 as 1. An upload of that list must not
  * replace the server's 0, or every upload and the next Schulnetz read announce each other.
@@ -3463,6 +3635,11 @@ export const legacyAbsenceView = (snapshot) => {
 /** Apps that want the grade version history send `X-Kanti-Grades: history`; older apps never see it. */
 export const GRADES_HEADER = 'x-kanti-grades'
 export const TIMETABLE_WEEKS_HEADER = 'x-kanti-timetable'
+/** The school a snapshot upload was read from. Newer apps send it; the server refuses another school than the linked one. */
+export const SCHOOL_HEADER = 'x-kanti-school'
+/** Stored school addresses, compared only: double and trailing slashes, index.php and letter case do not count. */
+const schoolKey = (address) => String(address || '').toLowerCase().replace(/(?<!:)\/{2,}/gu, '/').replace(/\/index\.php(?=\/|$)/u, '').replace(/\/+$/u, '')
+export const sameSchool = (a, b) => schoolKey(a) === schoolKey(b)
 
 /**
  * What an older app gets: this week's lessons, without the per-week "fetched" stamps of weeks with
@@ -3581,13 +3758,7 @@ export const webGradeView = (grades, hiddenIds, guessGrades) => {
  */
 export const webGradeHistoryView = (tracks, hiddenIds, guessGrades) => {
   const hidden = guessGrades ? new Set(hiddenIds || []) : new Set()
-  return (Array.isArray(tracks) ? tracks : []).map((track) => {
-    const ids = [gradeTargetId({ courseId: track.courseId, course: track.course, date: track.date, title: track.title }),
-      ...(track.versions || []).map((version) => gradeTargetId({ courseId: track.courseId, course: track.course, date: version.date, title: version.title }))]
-    if (!ids.some((id) => hidden.has(id))) return track
-    // `gradeId` is the id of the grade as the server read it: for a website read it holds the mark.
-    return { ...track, ...(track.gradeId ? { gradeId: `hidden:${ids[0]}` } : {}), hidden: true, versions: (track.versions || []).map((version) => ({ ...version, mark: null })) }
-  })
+  return (Array.isArray(tracks) ? tracks : []).map((track) => (gradeTrackTargetIds(track).some((id) => hidden.has(id)) ? redactGradeTrack(track) : track))
 }
 
 // ---------------------------------------------------------------------------------------------
