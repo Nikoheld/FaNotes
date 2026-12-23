@@ -34,8 +34,11 @@ class ModelCrashGuard(
         val pid: Int
         /** Which start of the device this is; null when unknown. */
         val boot: Int?
-        /** How the process [pid] ended; null when the system does not say (Android 10, or no entry). */
-        fun endOf(pid: Int): End?
+        /**
+         * How the process [pid], alive at [since] (ms), ended; null when the system does not say (Android 10, or no entry).
+         * Numbers of processes come back after a restart of the device: an older entry is about another process.
+         */
+        fun endOf(pid: Int, since: Long): End?
     }
 
     enum class End { NATIVE_CRASH, OTHER }
@@ -86,10 +89,14 @@ class ModelCrashGuard(
      * the device has not started again since. The system ends an app in the background, swiping it away takes it off the
      * screen first, and an update changes [key].
      */
-    private fun diedInside(left: List<String>): Boolean = when (left.getOrNull(0)?.toIntOrNull()?.let(system::endOf)) {
-        End.NATIVE_CRASH -> true
-        End.OTHER -> false
-        null -> left.getOrNull(3) == "shown" && system.boot != null && left.getOrNull(2) == system.boot.toString()
+    private fun diedInside(left: List<String>): Boolean {
+        val pid = left.getOrNull(0)?.toIntOrNull() ?: return false
+        val since = left.getOrNull(1)?.toLongOrNull() ?: return false
+        return when (system.endOf(pid, since)) {
+            End.NATIVE_CRASH -> true
+            End.OTHER -> false
+            null -> left.getOrNull(3) == "shown" && system.boot != null && left.getOrNull(2) == system.boot.toString()
+        }
     }
 
     /** The native code is about to work. The mark is on the disk when this returns. */
@@ -164,11 +171,11 @@ class SystemProcessEnds(context: Context) : ModelCrashGuard.ProcessEnds {
     override val pid: Int get() = Process.myPid()
     override val boot: Int? by lazy { runCatching { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT) }.getOrNull() }
 
-    override fun endOf(pid: Int): ModelCrashGuard.End? {
+    override fun endOf(pid: Int, since: Long): ModelCrashGuard.End? {
         if (Build.VERSION.SDK_INT < 30) return null
         val exit = runCatching {
             app.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(app.packageName, pid, 1).firstOrNull()
-        }.getOrNull() ?: return null
+        }.getOrNull()?.takeIf { it.timestamp >= since } ?: return null
         return when (exit.reason) {
             ApplicationExitInfo.REASON_CRASH_NATIVE -> ModelCrashGuard.End.NATIVE_CRASH
             // The signal is noted first, "native crash" only once the crash report is written.

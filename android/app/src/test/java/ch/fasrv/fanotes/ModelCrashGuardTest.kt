@@ -42,7 +42,7 @@ class ModelCrashGuardTest {
         return ModelCrashGuard(directory, { key }, object : ModelCrashGuard.ProcessEnds {
             override val pid = own
             override val boot = this@ModelCrashGuardTest.boot
-            override fun endOf(pid: Int) = ends[pid]
+            override fun endOf(pid: Int, since: Long) = ends[pid]
         }) { count, off -> crashes += count to off }.also { it.shown(shown) }
     }
 
@@ -193,7 +193,7 @@ class ModelCrashGuardTest {
         val guard = ModelCrashGuard(nowhere, { "k" }, object : ModelCrashGuard.ProcessEnds {
             override val pid = 1
             override val boot = 1
-            override fun endOf(pid: Int): End? = null
+            override fun endOf(pid: Int, since: Long): End? = null
         })
         guard.working()
         guard.rested()
@@ -204,9 +204,9 @@ class ModelCrashGuardTest {
     fun theSystemsOwnWordForTheEnd() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val shadow = shadowOf(app.getSystemService(ActivityManager::class.java))
-        fun end(pid: Int, reason: Int, status: Int = 0): End? {
-            shadow.addApplicationExitInfo(ApplicationExitInfoBuilder.newBuilder().setPid(pid).setProcessName(app.packageName).setReason(reason).setStatus(status).build())
-            return SystemProcessEnds(app).endOf(pid)
+        fun end(pid: Int, reason: Int, status: Int = 0, at: Long = 6_000): End? {
+            shadow.addApplicationExitInfo(ApplicationExitInfoBuilder.newBuilder().setPid(pid).setProcessName(app.packageName).setReason(reason).setStatus(status).setTimestamp(at).build())
+            return SystemProcessEnds(app).endOf(pid, 5_000)
         }
         assertEquals(End.NATIVE_CRASH, end(1, ApplicationExitInfo.REASON_CRASH_NATIVE))
         assertEquals("SIGSEGV", End.NATIVE_CRASH, end(2, ApplicationExitInfo.REASON_SIGNALED, 11))
@@ -216,10 +216,12 @@ class ModelCrashGuardTest {
             ApplicationExitInfo.REASON_USER_STOPPED, ApplicationExitInfo.REASON_EXIT_SELF, ApplicationExitInfo.REASON_OTHER, ApplicationExitInfo.REASON_PACKAGE_UPDATED,
         )
         others.forEachIndexed { at, reason -> assertEquals("reason $reason", End.OTHER, end(10 + at, reason)) }
-        assertEquals(null, SystemProcessEnds(app).endOf(99))
+        assertEquals(null, SystemProcessEnds(app).endOf(99, 5_000))
+        // The battery ran empty: no entry for that end, but one of an earlier process with the same number.
+        assertEquals("older than the mark", null, end(30, ApplicationExitInfo.REASON_CRASH_NATIVE, at = 4_000))
     }
 
     @Test
     @Config(sdk = [29])
-    fun android10HasNoWordForIt() = assertEquals(null, SystemProcessEnds(ApplicationProvider.getApplicationContext()).endOf(1))
+    fun android10HasNoWordForIt() = assertEquals(null, SystemProcessEnds(ApplicationProvider.getApplicationContext()).endOf(1, 5_000))
 }
