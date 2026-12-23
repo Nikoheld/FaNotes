@@ -29,6 +29,7 @@ const contentHeight = (paper: HTMLElement) => {
  */
 const INSERTED_STRETCH = 900 / 820
 const HIDDEN_LINE_SLACK = 30
+const SETTLED_MS = 300
 /** The page a tablet note starts with; no insertion made one. */
 const START_HEIGHT = 1273
 
@@ -57,9 +58,14 @@ export const watchStretchedInsert = (paper: HTMLElement | null, stored: () => nu
     const content = contentHeight(paper)
     if (isStretchedInsert(height, content)) adopt(content)
   }
-  const sizes = new ResizeObserver(check)
+  // Text and documents are laid out one after the other: measured once they stand still.
+  let timer = 0
+  const sizes = new ResizeObserver(() => {
+    window.clearTimeout(timer)
+    timer = window.setTimeout(check, SETTLED_MS)
+  })
   const watched = new Set<Element>()
-  const watch = () => paper.querySelectorAll(':scope > .worksheet-layer').forEach((layer) => {
+  const watch = () => paper.querySelectorAll(':scope > .worksheet-layer, :scope > .editor-pane').forEach((layer) => {
     if (watched.has(layer)) return
     watched.add(layer)
     sizes.observe(layer)
@@ -67,5 +73,5 @@ export const watchStretchedInsert = (paper: HTMLElement | null, stored: () => nu
   const layers = new MutationObserver(watch)
   layers.observe(paper, { childList: true })
   watch()
-  return () => { sizes.disconnect(); layers.disconnect() }
+  return () => { window.clearTimeout(timer); sizes.disconnect(); layers.disconnect() }
 }
