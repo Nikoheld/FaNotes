@@ -102,24 +102,57 @@ export const looseIdsAround = (stroke: InkLike) => {
   return [...ids]
 }
 
-const PLACE_CELL = 8
-const placeId = (stroke: InkLike, column: number, row: number) => `p${fnv(`${shapeOf(stroke)}|${column}|${row}`)}`
 const paperSpot = (stroke: InkLike, frame: PageFrame) => {
   const first = stroke.points?.[0]
   return { x: (Number(first?.x) || 0) * frame.w - frame.ox, y: (Number(first?.y) || 0) * frame.h - frame.oy }
 }
-/** Like the loose ids, by the place on the paper: a copy in a file whose page has grown since is still found. */
-const placeIdOf = (stroke: InkLike, frame: PageFrame) => {
-  const { x, y } = paperSpot(stroke, frame)
-  return placeId(stroke, Math.floor(x / PLACE_CELL), Math.floor(y / PLACE_CELL))
+
+/** When a stroke was drawn: the pen's own times. Null for one without (a figure, a ruler line, an import, an old note). */
+const momentsOf = (stroke: InkLike) => {
+  const points = stroke.points as ReadonlyArray<{ t?: number }>
+  const [from, to] = [points[0]?.t, points[points.length - 1]?.t]
+  return typeof from === 'number' && typeof to === 'number' && Number.isFinite(from) && Number.isFinite(to) && from >= 1 ? { from, to } : null
 }
-const placeIdsAround = (stroke: InkLike, frame: PageFrame) => {
+const sameMoments = (left: { from: number; to: number }, right: { from: number; to: number }) => Math.abs(left.from - right.from) <= 0.5 && Math.abs(left.to - right.to) <= 0.5
+
+/**
+ * The stroke `id` was erased at this place of the paper, or moved away from it. The place alone says nothing: somebody can have
+ * written anew there. So the mark says when the stroke was drawn, and there is none for a stroke without times. All of it is in
+ * the key, the server of a link share takes no other value than `true`.
+ */
+type LeftMark = { shape: string; x: number; y: number; from: number; to: number; id: string }
+const LEFT = 'q'
+const leftKey = (id: string, stroke: InkLike, frame: PageFrame) => {
+  const drawn = momentsOf(stroke)
+  if (!drawn) return null
   const { x, y } = paperSpot(stroke, frame)
-  const reach = reachOf(frame, frame, 1)
-  const ids = new Set<string>()
-  // 0 too: on a very tall page the reach is wider than half a cell.
-  for (const dx of [-reach.x, 0, reach.x]) for (const dy of [-reach.y, 0, reach.y]) ids.add(placeId(stroke, Math.floor((x + dx) / PLACE_CELL), Math.floor((y + dy) / PLACE_CELL)))
-  return ids
+  const key = [LEFT, fnv(shapeOf(stroke)), ...[x, y, drawn.from, drawn.to].map((value) => String(Math.round(value * 10) / 10)), id].join(':')
+  return /^[\w.:-]{1,96}$/u.test(key) ? key : null
+}
+const readLeftKey = (key: string): LeftMark | null => {
+  const [kind, shape, x, y, from, to, ...id] = key.split(':')
+  const numbers = [x, y, from, to].map(Number)
+  return kind === LEFT && id.length && numbers.every(Number.isFinite) ? { shape, x: numbers[0], y: numbers[1], from: numbers[2], to: numbers[3], id: id.join(':') } : null
+}
+/**
+ * An erased stroke without times, by its points on the paper (first, middle, last and the mean of all), so it is known on a page
+ * of another height too. Not for a dot: its one point is only a place.
+ */
+const EXACT = 'x'
+const spotsOf = (stroke: InkLike, frame: PageFrame) => {
+  const { points } = stroke
+  const mean = points.reduce((sum, point) => ({ x: sum.x + point.x / points.length, y: sum.y + point.y / points.length }), { x: 0, y: 0 })
+  return [points[0], points[points.length >> 1], points[points.length - 1], mean].flatMap((point) => [point.x * frame.w - frame.ox, point.y * frame.h - frame.oy])
+}
+const exactKey = (stroke: InkLike, frame: PageFrame) => {
+  if (stroke.points.length < 2 || momentsOf(stroke)) return null
+  const key = [EXACT, fnv(shapeOf(stroke)), ...spotsOf(stroke, frame).map((value) => String(Math.round(value * 10) / 10))].join(':')
+  return /^[\w.:-]{1,96}$/u.test(key) ? key : null
+}
+/** The ids an exact copy of the stroke has in a file: as it is, and with the positions rounded as a file keeps them. */
+const exactIdsOf = (stroke: InkLike) => {
+  const kept = (value: number) => Math.round(value * 65535) / 65535
+  return new Set([contentIdOf(stroke), contentIdOf({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: kept(point.x), y: kept(point.y) })) })])
 }
 
 const randomId = () => {
@@ -337,17 +370,88 @@ export class LiveInk<S extends InkLike> {
     return before.points.every((point, index) => JSON.stringify(point) === JSON.stringify(stroke.points[index]))
   }
 
-  /** What a copy of an erased stroke in somebody's file is known by (a device that saved it, then went offline). */
+  /**
+   * What a copy of an erased stroke in somebody's file is known by (a device that saved it, then went offline). The loose ids are
+   * for older apps only: they are little more than a place, and a stroke written anew there was taken for the erased one.
+   */
   private bury(id: string, stroke: S) {
     this.strokes.delete(id)
-    this.dead.set(id, true)
-    this.leave(stroke)
+    const frame = this.frame()
+    const exact = frame && exactKey(stroke, frame)
+    for (const mark of [id, ...looseIdsAround(stroke), ...exactIdsOf(stroke), ...(exact ? [exact] : [])]) if (!this.dead.has(mark)) this.dead.set(mark, true)
+    this.leave(id, stroke)
   }
 
   /** The stroke is not at this place any more, whoever's file still has it there. */
-  private leave(stroke: S) {
+  private leave(id: string, stroke: S) {
     const frame = this.frame()
-    for (const loose of [...looseIdsAround(stroke), ...(frame ? placeIdsAround(stroke, frame) : [])]) if (!this.dead.has(loose)) this.dead.set(loose, true)
+    const key = frame && leftKey(id, stroke, frame)
+    if (key && !this.dead.has(key)) this.dead.set(key, true)
+  }
+
+  /**
+   * The strokes of a file that the document had and has no more at that place: the same drawing, by its place and the pen's times
+   * or by its exact points. Whatever is not certain is not among them: a stroke that comes back can be erased again, one that is
+   * dropped here is lost. `open`: those without a partner in the document.
+   */
+  private leftBehind(entries: ReadonlyArray<Entry<S>>, open: ReadonlyArray<Entry<S>>, stored: ReadonlyArray<StoredEntry<S>>, paired: ReadonlySet<string>) {
+    const left = new Set<Entry<S>>()
+    const frame = this.frame()
+    const marks = new Map<string, LeftMark[]>()
+    const points = new Map<string, number[][]>()
+    if (frame && open.length) for (const key of this.dead.keys()) {
+      if (key.startsWith(`${EXACT}:`)) {
+        const [, shape, ...spots] = key.split(':')
+        const list = points.get(shape)
+        if (list) list.push(spots.map(Number))
+        else points.set(shape, [spots.map(Number)])
+        continue
+      }
+      const mark = key.startsWith(`${LEFT}:`) ? readLeftKey(key) : null
+      if (mark) { const list = marks.get(mark.shape); if (list) list.push(mark); else marks.set(mark.shape, [mark]) }
+    }
+    const reach = frame && reachOf(frame, frame, 1)
+    const samePoints = (stroke: S) => {
+      if (!frame || !reach || stroke.points.length < 2) return false
+      const spots = spotsOf(stroke, frame)
+      return (points.get(fnv(shapeOf(stroke))) ?? []).some((marked) => marked.length === spots.length && marked.every((value, index) => Math.abs(value - spots[index]) <= (index % 2 ? reach.y : reach.x)))
+    }
+    const marked: Array<{ entry: Entry<S>; drawn: { from: number; to: number }; ids: string[] }> = []
+    for (const entry of open) {
+      const drawn = momentsOf(entry.stroke)
+      const exact = this.dead.has(entry.id)
+      if (!drawn) { if (exact || samePoints(entry.stroke)) left.add(entry); continue }
+      const spot = frame && paperSpot(entry.stroke, frame)
+      const ids = !spot || !reach ? [] : (marks.get(fnv(shapeOf(entry.stroke))) ?? [])
+        .filter((mark) => sameMoments(mark, drawn) && Math.abs(mark.x - spot.x) <= reach.x && Math.abs(mark.y - spot.y) <= reach.y).map((mark) => mark.id)
+      // An older app only marks the place. The same drawing without a partner in the document is what it made of this stroke.
+      if (!exact && !ids.length && this.dead.has(looseIdOf(entry.stroke))) {
+        ids.push(...stored.filter(({ id, stroke }) => { const other = stroke.points.length === entry.stroke.points.length && !paired.has(id) ? momentsOf(stroke) : null; return other && sameMoments(other, drawn) }).map(({ id }) => id))
+      }
+      if (exact || ids.length) marked.push({ entry, drawn, ids })
+    }
+    if (!marked.length) return left
+    const copies = (list: ReadonlyArray<Entry<S>>, drawn: { from: number; to: number }, count: number) => list.filter(({ stroke }) => {
+      const other = stroke.points.length === count ? momentsOf(stroke) : null
+      return other !== null && sameMoments(other, drawn)
+    }).length
+    const certain = new Set(marked.map(({ entry }) => entry))
+    const plain = open.filter((entry) => !certain.has(entry))
+    const claimed = new Set<string>()
+    const kept: Array<Entry<S>> = []
+    for (const { entry, drawn, ids } of marked) {
+      // Moved away from here and in the document at its new place: this is that stroke, unless the file has it there as well.
+      const living = ids.filter((id) => this.strokes.has(id))
+      const moved = living.find((id) => !paired.has(id) && !claimed.has(id))
+      if (moved) { claimed.add(moved); left.add(entry); continue }
+      if (living.length) continue
+      // One of several copies was erased here. More of them in the file than in the document: one can have been put here since.
+      const count = entry.stroke.points.length
+      const there = copies(stored, drawn, count)
+      if (there && copies(entries, drawn, count) > there + copies(plain, drawn, count) + copies(kept, drawn, count)) kept.push(entry)
+      else left.add(entry)
+    }
+    return left
   }
 
   private assign(strokes: readonly S[], fromFile: boolean) {
@@ -380,7 +484,7 @@ export class LiveInk<S extends InkLike> {
     const entries = this.assign(local, true)
     const stored = this.entries()
     const { partner, placed } = this.pair(entries, stored)
-    const frame = this.frame()
+    const left = this.leftBehind(entries, entries.filter((entry) => !partner.has(entry)), stored, new Set([...partner.values()].map((twin) => twin.id)))
     this.known = new Map(stored.map((entry) => [entry.id, entry.stroke]))
     this.doc.transact(() => {
       for (const entry of entries) {
@@ -395,12 +499,10 @@ export class LiveInk<S extends InkLike> {
           this.known.set(twin.id, stroke)
           continue
         }
-        // Erased elsewhere (an erase marks the loose ids and the place of the stroke too).
-        if (this.dead.has(entry.id) || this.dead.has(looseIdOf(stroke)) || (frame && this.dead.has(placeIdOf(stroke, frame)))) continue
-        // The document has one of two equal strokes, the file both.
+        if (left.has(entry)) continue
+        // The document has one of two equal strokes, the file both; or an equal one was erased, and this one is not that.
         const base = entry.id.replace(/-\d+$/u, '')
-        for (let count = 2; this.strokes.has(entry.id); count += 1) entry.id = `${base}-${count}`
-        if (this.dead.has(entry.id)) continue
+        for (let count = 2; this.strokes.has(entry.id) || this.dead.has(entry.id); count += 1) entry.id = `${base}-${count}`
         this.ids.set(stroke, entry.id)
         this.put(entry.id, stroke, this.order += 1)
         this.known.set(entry.id, stroke)
@@ -484,7 +586,7 @@ export class LiveInk<S extends InkLike> {
         if (!entry || (before && this.isCopy(before, stroke))) continue
         const json = this.encode(stroke)
         if (entry.get('j') !== json) entry.set('j', json)
-        if (before && (drawn.get(drawnAs(before)) ?? 0) > 1 && translationOf(before, stroke) && !sameStroke(before, stroke)) this.leave(before)
+        if (before && (drawn.get(drawnAs(before)) ?? 0) > 1 && translationOf(before, stroke) && !sameStroke(before, stroke)) this.leave(id, before)
         this.remember(stroke, id, json)
       }
       for (const { id, stroke } of freshAdds) this.put(id, stroke, Date.now() * 1000 + (this.order = (this.order + 1) % 1000))

@@ -301,6 +301,39 @@ await test('a big note joins quickly', async () => {
   a.draw(...many); a.grow({ h: 1500 }); a.quit(); b.quit(); a.old = false; const cpu = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000 }; const start = cpu(); a.open(); const took = cpu() - start; b.file = null; b.open(); await settle()
   count('strokes', [a, b], 6000); assert.ok(took < 9000, `${Math.round(took)} ms`); console.log(`      ${Math.round(took)} ms of work for 6000 strokes`)
 })
+// An erased or moved stroke is known by its drawing (place and pen times, or the exact points), never by the place alone.
+await test('erased by the friend and written anew at the same spot away from the note: the new one stays, a dot too', async () => {
+  for (const old of [false, true]) for (const timed of [true, false]) for (const [what, points] of [['a dot', () => 1], ['2 to 4 points', () => 2 + Math.floor(random() * 3)], ['a letter', () => 12 + Math.floor(random() * 28)]]) for (const jitter of [1, 2, 5]) {
+    let lost = 0
+    for (let run = 0; run < 40; run += 1) {
+      const [a, b] = pair(undefined, [{}, { old }]); const at = [100 + random() * 900, 100 + random() * 1000]
+      a.draw(pen(a.frame, 60, 60), pen(a.frame, ...at, { points: points(), timed })); a.quit(); b.set(b.strokes.slice(0, 1))
+      a.file.strokes = [a.file.strokes[0], pen(a.file.frame, at[0] + (random() * 2 - 1) * jitter, at[1] + (random() * 2 - 1) * jitter, { points: points(), timed })]
+      a.open(); if (a.strokes.length !== 2 || b.strokes.length !== 2) lost += 1
+      a.ink.destroy(); b.ink.destroy()
+    }
+    assert.equal(lost, 0, `${what} within ${jitter} px, ${timed ? 'timed' : 'no times'}, ${old ? 'older' : 'this'} app: ${lost} of 40 lost`)
+  }
+})
+await test('a copied word moved, then put at its old place again away from the note: all stay; a file from before the move adds nothing', async () => {
+  const copyOf = (stroke, frame, dx, dy) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + dx / frame.w, y: point.y + dy / frame.h })) })
+  for (const old of [false, true]) for (const timed of [true, false]) for (const again of [true, false]) {
+    const [a, b] = pair(undefined, [{}, { old }]); a.draw(pen(a.frame, 300, 300, { timed })); await settle(); a.draw(copyOf(a.strokes[0], a.frame, 24, 24)); await settle()
+    if (!again) b.quit()
+    a.set([a.strokes[0], copyOf(a.strokes[1], a.frame, 200, 90)]); await settle(); const label = `${old ? 'older' : 'this'} app, ${timed ? 'timed' : 'no times'}`
+    if (again) { a.quit(); a.file.strokes.push(copyOf(a.file.strokes[0], a.file.frame, 24, 24)); a.open(); await settle(); count(`${label}, put there again`, [a, b], 3) }
+    else if (timed && !old) { b.open(); await settle(); count(`${label}, the file from before`, [a, b], 2) }
+  }
+})
+await test('one of two copies erased: the file has more of them than the document, so nothing is dropped; a single stroke stays erased', async () => {
+  const copyOf = (stroke, frame, dx, dy) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + dx / frame.w, y: point.y + dy / frame.h })) })
+  const [a, b] = pair(); a.draw(pen(a.frame, 300, 300)); await settle(); a.draw(copyOf(a.strokes[0], a.frame, 24, 24)); await settle()
+  a.set(a.strokes.slice(0, 1)); await settle(); a.quit(); a.file.strokes.push(copyOf(a.file.strokes[0], a.file.frame, 24, 24)); a.open(); await settle(); count('put there again', [a, b], 2)
+  for (const timed of [true, false]) {
+    const [c, d] = pair(); c.draw(pen(c.frame, 300, 300, { timed }), pen(c.frame, 500, 300, { timed })); await settle(); d.quit()
+    c.set(c.strokes.slice(0, 1)); d.open(); await settle(); count(`one erased, ${timed ? 'timed' : 'no times'}`, [c, d], 1)
+  }
+})
 // A file keeps a position as one of 65535 steps of the page: at 145,200 px that is 2.2 px, more than any fixed tolerance.
 await test('a very tall page: every stroke once after each app started again, also when the page grew, and what was erased stays away', async () => {
   for (const [from, to] of [[60_500, 61_000], [145_200, 145_200], [145_200, 145_900], [145_200, 152_000]]) for (const old of [false, true]) for (const timed of [true, false]) {
