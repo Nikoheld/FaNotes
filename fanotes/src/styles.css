@@ -5191,6 +5191,8 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .share-user-list li > span { min-width: 0; overflow-wrap: anywhere; }
 .share-user-list li small { color: var(--text-muted); margin-right: auto; }
 .share-user-list li button { flex: none; }
+.share-user-list li:has(.share-user-list__problem) { flex-wrap: wrap; }
+.share-user-list li small.share-user-list__problem { order: 1; flex-basis: 100%; margin: 0; }
 
 /* ---- Polish pass: shared dialog/menu/notice rules (tokens in :root) ------------------------------------------ */
 /* One corner radius for every dialog shell (settings 20, add-on store 20, confirm 18, OneNote 17 before). */

@@ -162,7 +162,8 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
   if (!readPath) return stop('unreadable')
   if (known?.archive) {
     // Converted back; the file there now need not be the one that was written then.
-    if (answer.source === 'file' && answer.proven) return { go: 'ask', readPath, source: looseSource(answer) }
+    // It is when the undo is known to have written this very file from the very archive the share remembers.
+    if (answer.source === 'file' && answer.proven) return { go: known.created && answer.undone === known.created ? 'send' : 'ask', readPath, source: looseSource(answer) }
     if (answer.source !== 'archive' || answer.archive !== known.archive) return stop('other')
     if (known.created !== undefined && known.created !== answer.created) return stop('other')
     if (answer.hidden) return stop('other')
@@ -198,11 +199,16 @@ const sameAnswer = (left: ShareSourceAnswer, right: ShareSourceAnswer) => (
 /** How long a page the server gave is good for a proof: any version of it is one the shared note had. */
 export const PAGE_KNOWN_MS = 60 * 60_000
 
+/** `rawArchive`: see readShareSource. Only a share with a person takes the undo's word for a file: a link compares it with its page. */
+const forCaller = (answer: ShareSourceAnswer, rawArchive: boolean | undefined): ShareSourceAnswer => (
+  !rawArchive ? { ...answer, undone: undefined } : answer.source === 'archive' ? { ...answer, hidden: false } : answer
+)
+
 /** One look without reading the note. Null: another vault is open, or the desktop did not answer. */
 export async function lookAtShareSource(input: { path: string; known: ShareSource | undefined; vaultId: string | null; rawArchive?: boolean }) {
   const answer = await shareSourceLookup()?.(input.path, input.known?.archive, input.known?.held).catch(() => null)
   if (!answer || (input.vaultId !== null && answer.vaultId !== input.vaultId)) return null
-  return judgeShareSource(input.known, input.rawArchive && answer.source === 'archive' ? { ...answer, hidden: false } : answer)
+  return judgeShareSource(input.known, forCaller(answer, input.rawArchive))
 }
 
 /** The server says that the page has ended. The share stands still as for another note, but the candidate stays: the page may be back. */
@@ -262,7 +268,7 @@ export async function readShareSource<T>(input: {
   if (!lookUp) return { ok: true, value: await input.read(input.path), source: input.known ?? {}, readPath: input.path }
   const look = async (held: string | undefined = input.known?.held) => {
     const answer = await lookUp(input.path, input.known?.archive, held)
-    return input.rawArchive && answer.source === 'archive' ? { ...answer, hidden: false } : answer
+    return forCaller(answer, input.rawArchive)
   }
   const before = await look().catch(() => null)
   if (!before) return { ok: false, why: 'moved' }

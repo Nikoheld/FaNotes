@@ -20,6 +20,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
+const { rememberUndone } = require('./share-source.cjs')
 const { ALIASES_PATH, UNREADABLE, assertReadable, catchUp, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
@@ -1770,6 +1771,11 @@ const createConverter = (config = {}) => {
             // Unchanged, it is a note that was converted back, under its new name too.
             item.revertedAs = { mainPath: item.kind === 'story' ? path.posix.dirname(main) : main, legacy: Object.fromEntries(planned.map(({ entry, relative }) => [relative, sha256(all.get(entry))])) }
             cfg.log('fanote undo: the old name holds other content, the note gets another one', { path: item.mainPath, name: item.revertedAs.mainPath })
+          }
+          // A share that remembers this archive goes on with the file: which one it was, and the file itself (share-source.cjs).
+          delete item.undone
+          if (archive?.manifest.created && !renamed && planned.some((file) => file.relative === item.mainPath)) {
+            item.undone = await rememberUndone(root, item.mainPath, await at(root, item.mainPath, item.target), archive.manifest.created).catch(() => undefined)
           }
           if (wasEdited || renamed || !whole || state.unreadable) await moveAside(root, id, item.target)
           else await fsp.unlink(target)
