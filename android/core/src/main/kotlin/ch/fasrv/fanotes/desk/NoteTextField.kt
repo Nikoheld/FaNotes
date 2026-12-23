@@ -41,6 +41,8 @@ data class NoteTextField(
      * shows the box on the PDF page, keeps the flag as read, and drops it when it moves the box itself.
      */
     val side: Boolean = false,
+    /** PDF notes: the exact fit of the box to a form field of its page (additive); see [NoteTextFieldForm]. */
+    val form: NoteTextFieldForm? = null,
 )
 
 /** Largest epoch millisecond a JS Date can hold; a stamp beyond it is junk. */
@@ -138,7 +140,7 @@ fun acceptPlacedTextField(existing: List<NoteTextField>, field: NoteTextField): 
     if (current.size >= NOTE_TEXT_FIELD_LIMIT) {
         return ArmedTextFieldTap(current, null, TEXT_FIELD_LIMIT_MESSAGE, true)
     }
-    val clean = sanitizeNoteTextField(field.id, field.page, field.x, field.y, field.width, field.text, field.fontSize, field.color, field.bold, field.updatedAt, field.aspect, field.side)
+    val clean = sanitizeNoteTextField(field.id, field.page, field.x, field.y, field.width, field.text, field.fontSize, field.color, field.bold, field.updatedAt, field.aspect, field.side, field.form)
     if (current.any { it.id == clean.id }) return ArmedTextFieldTap(current, null, null, true)
     return ArmedTextFieldTap(current + clean, clean, null, false)
 }
@@ -162,6 +164,7 @@ fun parseNoteTextFields(array: JsonValue.Arr?): List<NoteTextField> {
             updatedAt = obj.double("updatedAt")?.takeIf { it.isFinite() }?.toLong(),
             aspect = obj.double("aspect"),
             side = (obj.get("side") as? JsonValue.Bool)?.value == true,
+            form = parseNoteTextFieldForm(obj.get("form")),
         )
         if (field.id in seen) continue
         seen += field.id
@@ -175,7 +178,7 @@ fun parseNoteTextFieldList(fields: List<NoteTextField>): List<NoteTextField> {
     val seen = linkedSetOf<String>()
     val clean = mutableListOf<NoteTextField>()
     for (field in fields) {
-        val next = sanitizeNoteTextField(field.id, field.page, field.x, field.y, field.width, field.text, field.fontSize, field.color, field.bold, field.updatedAt, field.aspect, field.side)
+        val next = sanitizeNoteTextField(field.id, field.page, field.x, field.y, field.width, field.text, field.fontSize, field.color, field.bold, field.updatedAt, field.aspect, field.side, field.form)
         if (next.id in seen) continue
         seen += next.id
         clean += next
@@ -200,6 +203,7 @@ fun noteTextFieldsJson(fields: List<NoteTextField>): JsonValue.Arr = JsonValue.A
     field.updatedAt?.let { obj.put("updatedAt", jsonNumber(it.toDouble())) }
     field.aspect?.let { obj.put("aspect", jsonNumber(it)) }
     if (field.side) obj.put("side", JsonValue.Bool(true))
+    field.form?.let { obj.put("form", noteTextFieldFormJson(it)) }
     obj
 }.toMutableList())
 
@@ -239,6 +243,7 @@ fun patchNoteTextField(
             fontSize = fontSize ?: field.fontSize,
             color = color ?: field.color,
             bold = bold ?: field.bold,
+            form = movedNoteTextFieldForm(field, x, y, width, fontSize),
         )
         // y is a fraction of the sheet as it is now: the basis becomes that sheet (none on a PDF page), as on the desktop.
         val moved = changed.x != field.x || changed.y != field.y
@@ -332,7 +337,7 @@ fun noteTextFieldsAfterSectionMoves(
     var changed = false
     val next = fields.map { field ->
         val move = moves[field.id]
-        if (move == null || !move.isFinite() || field.side) return@map field
+        if (move == null || !move.isFinite() || field.side || field.form != null) return@map field
         val px = max(0.0, move * sourceWidth)
         if (kotlin.math.abs(px - noteTextFieldTopPx(field, sourceWidth, sourceHeight)) < 0.5) return@map field
         var aspect = field.aspect ?: noteTextFieldSheetAspect(sourceWidth, sourceHeight)
@@ -393,6 +398,7 @@ private fun sanitizeNoteTextField(
     updatedAt: Long? = null,
     aspect: Double? = null,
     side: Boolean = false,
+    form: NoteTextFieldForm? = null,
 ): NoteTextField {
     val safeId = if (id != null && TEXT_FIELD_ID.matches(id)) id else newNoteTextFieldId()
     return NoteTextField(
@@ -408,6 +414,7 @@ private fun sanitizeNoteTextField(
         updatedAt = updatedAt?.takeIf { it in 1..TEXT_FIELD_STAMP_MAX },
         aspect = aspect?.takeIf { it.isFinite() && it in 0.05..200.0 }?.let { Math.round(it * 1e6) / 1e6 },
         side = side,
+        form = sanitizeNoteTextFieldForm(form),
     )
 }
 

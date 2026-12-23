@@ -79,8 +79,13 @@ class NoteTextFieldSurface private constructor(
         return placeNoteTextField(point, now = now, fontSize = noteTextFieldFontSizeOrNull(fontSize) ?: NOTE_TEXT_FIELD_FONT, aspect = sheetAspect)
     }
 
-    /** Where [field] took hold of by the pointer at sheet px ([x], [y]) is: see [noteTextFieldGrab]. */
-    fun grab(field: NoteTextField, x: Double, y: Double): NoteTextFieldGrab? = noteTextFieldGrab(rects, field, x, y)
+    /**
+     * Where [field] took hold of by the pointer at sheet px ([x], [y]) is: see [noteTextFieldGrab]. Taken from where the
+     * box is drawn: its stored y belongs to the height the sheet had when it was written, and on a sheet that has grown
+     * the box jumped by the difference.
+     */
+    fun grab(field: NoteTextField, x: Double, y: Double): NoteTextFieldGrab? =
+        noteTextFieldGrab(rects, if (pdf) field else field.copy(y = noteTextFieldYOnSheet(field, (sourceHeight / sourceWidth).takeIf { it > 0 })), x, y)
 
     /** Where a box held at [grab] goes when the pointer is at sheet px ([x], [y]). */
     fun moveTarget(grab: NoteTextFieldGrab, x: Double, y: Double): NoteLinkPoint? = noteTextFieldMoveTarget(rects, grab, x, y)

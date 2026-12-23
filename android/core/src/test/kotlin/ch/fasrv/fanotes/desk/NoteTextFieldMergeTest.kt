@@ -295,4 +295,61 @@ class NoteTextFieldMergeTest {
         val merged = combineNoteTextFields(atZero, atZero.copy(x = -0.0, text = "neu", updatedAt = 200), atZero.copy(y = 0.4, updatedAt = 150))
         assertEquals(listOf<Any?>("neu", 0.4), listOf(merged.text, merged.y), "a signed zero is no move, so the other side's move stays")
     }
+
+    // The same cases as the desktop's check-note-text-field-merge.mjs and check-note-text-field-convergence.mjs.
+    @Test
+    fun typingInDifferentPlacesOfOneBoxKeepsBoth() {
+        val base = NoteTextField(id = "a", page = 1, x = 0.1, y = 0.1, width = 0.3, text = "Zeile eins\nZeile zwei", fontSize = 16, updatedAt = 100)
+        val here = base.copy(text = "AZeile eins\nZeile zwei", updatedAt = 200)
+        val there = base.copy(text = "Zeile eins\nZeile zwei REMOTE", updatedAt = 300)
+        for ((local, remote) in listOf(here to there, there to here)) {
+            assertEquals("AZeile eins\nZeile zwei REMOTE", mergeNoteTextFields(listOf(base), listOf(local), listOf(remote)).single().text)
+            val stored = applyNoteTextFieldOps(listOf(remote), emptyList(), NoteTextFieldOps(listOf(local), emptyList(), listOf(base)), 1000).fields.single()
+            assertEquals("AZeile eins\nZeile zwei REMOTE" to 301L, stored.text to stored.updatedAt)
+        }
+        val same = mergeNoteTextFields(listOf(base), listOf(here.copy(text = "BZeile eins\nZeile zwei")), listOf(there.copy(text = "CZeile eins\nZeile zwei"))).single()
+        assertEquals("CZeile eins\nZeile zwei", same.text)
+        assertEquals(null, mergeNoteTextFieldTexts("ab", "aXb", "aYb"))
+        assertEquals(null, mergeNoteTextFieldTexts("x".repeat(7999), "a" + "x".repeat(7999), "x".repeat(7999) + "b"))
+    }
+
+    @Test
+    fun theJoinedTextDoesNotDependOnTheSideAndNeverCutsAnEmoji() {
+        val random = kotlin.random.Random(7)
+        val base = "Einkauf für Zürich 🍎\n- [ ] Äpfel kaufen\n\n| Größe | Wert 😀 |\n| --- | --- |\n| eins | 1 |\n\nEnde 😀😀"
+        val points = base.codePoints().toArray().map { String(Character.toChars(it)) }
+        val marks = listOf("ä", "😀", "x", "\n", "🍎", "| ", "- [ ] ")
+        fun change(): String {
+            val next = points.toMutableList()
+            val at = random.nextInt(next.size + 1)
+            repeat(minOf(random.nextInt(6), next.size - at)) { next.removeAt(at) }
+            repeat(random.nextInt(4)) { next.add(at, marks.random(random)) }
+            return next.joinToString("")
+        }
+        var joined = 0
+        repeat(5000) {
+            val here = change()
+            val there = change()
+            val both = mergeNoteTextFieldTexts(base, here, there)
+            assertEquals(both, mergeNoteTextFieldTexts(base, there, here))
+            if (both == null) return@repeat
+            joined += 1
+            assertEquals(here.length + there.length - base.length, both.length)
+            assertEquals(both, String(both.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+        }
+        assertTrue(joined > 1000, "$joined")
+    }
+
+    @Test
+    fun aSlowClockLosesNoTypedText() {
+        val base = NoteTextField(id = "a", page = 1, x = 0.1, y = 0.1, width = 0.3, text = "alt", fontSize = 16, updatedAt = 100)
+        val typed = base.copy(text = "alt getippt", updatedAt = 150)
+        val ahead = NoteTextFieldOps(listOf(typed), emptyList(), listOf(base))
+        assertEquals("alt getippt", applyNoteTextFieldOps(listOf(base.copy(updatedAt = 900)), emptyList(), ahead, 1000).fields.single().text)
+        // Deleted elsewhere, re-read here while the typing is not saved yet: the next save still knows what it was typed into.
+        val merged = mergeNoteTextFields(listOf(base), listOf(typed), emptyList())
+        val known = noteTextFieldsKnown(listOf(base), merged, emptyList())
+        val saved = applyNoteTextFieldOps(emptyList(), listOf(NoteTextFieldTombstone("a", 900)), diffNoteTextFields(known, merged, 200), 1000)
+        assertEquals("alt getippt", saved.fields.single().text)
+    }
 }

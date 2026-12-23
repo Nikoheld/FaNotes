@@ -291,6 +291,10 @@ class InkSurfaceView @JvmOverloads constructor(
     var noteTextFields: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList()
     private var shownFieldsSource: List<ch.fasrv.fanotes.desk.NoteTextField>? = null
     private var shownFieldsSections: Any? = null
+    private var shownFieldsPreview: ch.fasrv.fanotes.desk.NoteTextField? = null
+
+    /** The box whose handle is being dragged, at its new place or width; the note gets it once, when the finger or pen lifts. */
+    var noteTextFieldPreview: ch.fasrv.fanotes.desk.NoteTextField? = null
     private var shownFieldsList: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList()
 
     /**
@@ -301,21 +305,28 @@ class InkSurfaceView @JvmOverloads constructor(
         get() {
             val source = noteTextFields
             val sections = session?.document?.extras?.get("sections")
-            if (shownFieldsSource === source && shownFieldsSections === sections) return shownFieldsList
+            val preview = noteTextFieldPreview
+            if (shownFieldsSource === source && shownFieldsSections === sections && shownFieldsPreview === preview) return shownFieldsList
+            shownFieldsPreview = preview
             shownFieldsSource = source
             shownFieldsSections = sections
             val folded = if (sections == null || source.isEmpty()) emptySet() else session?.document?.let(::hiddenSectionTextBoxIds).orEmpty()
-            shownFieldsList = if (folded.isEmpty()) source else source.filter { it.id !in folded }
+            val shown = if (folded.isEmpty()) source else source.filter { it.id !in folded }
+            shownFieldsList = if (preview == null) shown else shown.map { if (it.id == preview.id) preview else it }
             return shownFieldsList
         }
     var activeNoteTextFieldId: String? = null
     var onPlaceTextField: (ch.fasrv.fanotes.desk.NoteTextField) -> Unit = {}
     var onTextFieldMessage: (String) -> Unit = {}
     var onEditTextField: (String) -> Unit = {}
+    /** Where the last tap that opened a box was, in fractions of its text size from its top left corner. */
+    internal var noteTextTap: NoteTextTap? = null
     /** A tap on a rendered task box of a text field: box id and the task's 1-based source line. */
     var onToggleNoteTextTask: (String, Int) -> Unit = { _, _ -> }
     /** A tap on a web or mail link inside a rendered text field. */
-    var onOpenNoteTextLink: (String) -> Unit = {}
+    var onOpenNoteTextLink: (ch.fasrv.fanotes.desk.FollowedLink) -> Unit = {}
+    /** Folds or unfolds the block of a box whose header starts at this place of its text. */
+    var onToggleNoteTextFold: (String, Int) -> Unit = { _, _ -> }
     /** Font size new text fields start with: the one last chosen on this device (desktop behaviour). */
     var noteTextFontSize: Int = ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_FONT
     private val textBoxes = NoteTextBoxPainter()
@@ -755,36 +766,78 @@ class InkSurfaceView @JvmOverloads constructor(
     /** False for a box a collapsed section holds: it is neither drawn nor edited until the section opens. */
     fun noteTextFieldShown(id: String): Boolean = shownNoteTextFields.any { it.id == id }
 
-    /** Screen rect of a note text field on show. Null until the sheet has a size, and for a folded box. */
-    fun noteTextFieldScreenRect(id: String, liveText: String? = null): ch.fasrv.fanotes.desk.WorksheetFieldRect? {
+    /**
+     * Screen rect of a note text field on show, [contentHeightPx] tall (but never lower than an empty box). Null until the
+     * sheet has a size, and for a folded box. It is where the box is drawn at rest: a box taller than the rest of its
+     * sheet runs over the edge instead of being pushed up or cut, so its editor never hides the line that is typed.
+     */
+    fun noteTextFieldScreenRect(id: String, contentHeightPx: Float): ch.fasrv.fanotes.desk.WorksheetFieldRect? {
         if (width <= 0 || height <= 0) return null
         val field = shownNoteTextFields.firstOrNull { it.id == id } ?: return null
         val scale = pixelsPerPageUnit()
         val sheetWidth = sessionWidth()
         val sheetHeight = sessionHeight()
+        if (sheetWidth <= 0.0 || sheetHeight <= 0.0) return null
         val origin = ch.fasrv.fanotes.desk.noteTextFieldOrigin(field, pageFrames, sheetWidth, sheetHeight)
         val (sx, sy) = normToScreen(origin.first, origin.second)
         val span = ch.fasrv.fanotes.desk.noteTextFieldWidthFraction(field, pageFrames, sheetWidth)
         val density = resources.displayMetrics.density
         val boxWidth = max(96f * density, (span * sheetWidth * scale).toFloat())
-        val fontSize = (field.fontSize * scale).toFloat().coerceAtLeast(12f)
-        val shown = liveText ?: field.text
-        val chars = ch.fasrv.fanotes.desk.worksheetCharsPerLine(boxWidth, fontSize, scale)
-        val lines = ch.fasrv.fanotes.desk.wrapBoxLines(shown.ifEmpty { " " }, chars)
-        val canvasHeight = max(38f * density, lines.size * fontSize * 1.35f + 12f * density)
-        val pageWidth = (sheetWidth * scale).toFloat()
-        val pageHeight = (sheetHeight * scale).toFloat()
-        return ch.fasrv.fanotes.desk.worksheetFieldFrame(
-            anchorX = sx,
-            anchorY = sy,
-            widthPx = boxWidth,
-            canvasHeightPx = canvasHeight,
-            pageLeft = pageLeft,
-            pageTop = pageTop,
-            pageRight = pageLeft + pageWidth,
-            pageBottom = pageTop + pageHeight,
-            desktopMinPx = 38f * density,
-        )
+        if (!sx.isFinite() || !sy.isFinite() || !boxWidth.isFinite()) return null
+        return ch.fasrv.fanotes.desk.WorksheetFieldRect(sx, sy, boxWidth, max(38f * density, contentHeightPx))
+    }
+
+    /** Moves the page by px of the screen, as a finger would. */
+    fun panBy(dx: Float, dy: Float) {
+        if (dx == 0f && dy == 0f) return
+        stopFling()
+        val (x, y) = unrotate(width / 2f + dx, height / 2f + dy)
+        pageLeft += x - width / 2f
+        pageTop += y - height / 2f
+        clampPan()
+        invalidate()
+        publishCamera()
+    }
+
+    /** Where the text boxes sit on this note: its sheet, or its PDF pages. */
+    private fun noteTextSurface(): ch.fasrv.fanotes.desk.NoteTextFieldSurface? {
+        val sheetWidth = sessionWidth()
+        val sheetHeight = sessionHeight()
+        if (sheetWidth <= 0.0 || sheetHeight <= 0.0) return null
+        if (pageFrames.isEmpty()) return ch.fasrv.fanotes.desk.NoteTextFieldSurface.sheet(sheetWidth, sheetHeight)
+        val pages = pageFrames.map { ch.fasrv.fanotes.ink.PdfInkPage(it.page - 1, it.top, it.width, it.height, it.left) }
+        return ch.fasrv.fanotes.desk.NoteTextFieldSurface.pdf(pages, sheetWidth, sheetHeight, 0.0)
+    }
+
+    /** The box as stored, on the page it is shown on: a box of a desktop side page is shown on the PDF page itself. */
+    private fun draggedField(id: String) = noteTextFields.firstOrNull { it.id == id }?.copy(side = false)
+
+    /** Takes hold of a box at a point of this view, see [dragNoteTextField]. */
+    fun grabNoteTextField(id: String, x: Float, y: Float): ch.fasrv.fanotes.desk.NoteTextFieldGrab? {
+        val field = draggedField(id) ?: return null
+        val (nx, ny) = pageNorm(x, y)
+        return noteTextSurface()?.grab(field, nx * sessionWidth(), ny * sessionHeight())
+    }
+
+    /** Shows the box held at [grab] under a point of this view; it stays on its sheet, or on the page it is over. */
+    fun dragNoteTextField(id: String, grab: ch.fasrv.fanotes.desk.NoteTextFieldGrab, x: Float, y: Float) {
+        val field = draggedField(id) ?: return
+        val surface = noteTextSurface() ?: return
+        val (nx, ny) = pageNorm(x, y)
+        val target = surface.moveTarget(grab, nx * sessionWidth(), ny * sessionHeight()) ?: return
+        noteTextFieldPreview = field.copy(page = target.page, x = target.x, y = target.y, aspect = surface.sheetAspect)
+    }
+
+    /** Shows the box as wide as a drag of its right edge from [fromX], [fromY] to [x], [y] makes it. */
+    fun widenNoteTextField(id: String, fromX: Float, fromY: Float, x: Float, y: Float) {
+        val stored = noteTextFields.firstOrNull { it.id == id } ?: return
+        val field = stored.copy(side = false)
+        val surface = noteTextSurface() ?: return
+        val pageWidth = surface.box(field)?.pageWidth ?: return
+        // From the width on screen: a narrow box is drawn wider than it is stored.
+        val shown = 96.0 * resources.displayMetrics.density / (pageWidth * pixelsPerPageUnit()).coerceAtLeast(1.0)
+        val moved = (pageNorm(x, y).first - pageNorm(fromX, fromY).first) * sessionWidth()
+        noteTextFieldPreview = stored.copy(width = surface.resizedWidth(field, max(field.width, shown), moved).coerceIn(0.12, 0.92))
     }
 
     private fun noteTextFieldHit(x: Double, y: Double): ch.fasrv.fanotes.desk.NoteTextField? {
@@ -801,6 +854,11 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun noteTextFontPx(field: ch.fasrv.fanotes.desk.NoteTextField, scale: Float) = (field.fontSize * scale).coerceAtLeast(12f)
 
+    private fun noteTextTop(field: ch.fasrv.fanotes.desk.NoteTextField): Float {
+        val origin = ch.fasrv.fanotes.desk.noteTextFieldOrigin(field, pageFrames, sessionWidth(), sessionHeight())
+        return normToScreen(origin.first, origin.second).second
+    }
+
     /** Canvas origin and rendered layout of a text field (Markdown drawn as on the desktop). */
     private fun noteTextBox(field: ch.fasrv.fanotes.desk.NoteTextField, scale: Float): Pair<android.graphics.PointF, NoteTextBoxPainter.BoxLayout>? {
         val sheetWidth = sessionWidth()
@@ -811,6 +869,7 @@ class InkSurfaceView @JvmOverloads constructor(
         val span = ch.fasrv.fanotes.desk.noteTextFieldWidthFraction(field, pageFrames, sheetWidth)
         val density = resources.displayMetrics.density
         val boxWidth = max(96f * density, (span * sheetWidth * scale).toFloat())
+        textBoxes.accent = accentColor
         val layout = textBoxes.layout(field, boxWidth, noteTextFontPx(field, scale), 38f * density, android.graphics.Typeface.DEFAULT, 48f * density)
         return android.graphics.PointF(sx, sy) to layout
     }
@@ -828,12 +887,20 @@ class InkSurfaceView @JvmOverloads constructor(
             val (origin, layout) = noteTextBox(field, scale) ?: continue
             val localX = ux - origin.x
             val localY = uy - origin.y
-            val hit = layout.hits.firstOrNull { it.rect.contains(localX, localY) }
+            val hit = textBoxes.hitAt(layout, localX, localY)
             if (hit != null && field.text.isNotEmpty()) {
-                if (hit.taskLine > 0) onToggleNoteTextTask(field.id, hit.taskLine) else hit.href?.let(onOpenNoteTextLink)
+                val link = hit.link
+                when {
+                    hit.taskLine > 0 -> onToggleNoteTextTask(field.id, hit.taskLine)
+                    link != null -> onOpenNoteTextLink(link)
+                    hit.foldAt >= 0 -> onToggleNoteTextFold(field.id, hit.foldAt)
+                }
                 return true
             }
             if (localX >= 0 && localX <= layout.width && localY >= 0 && localY <= layout.height) {
+                val cell = layout.cellAt(localX, localY)
+                val font = noteTextFontPx(field, scale)
+                noteTextTap = NoteTextTap(field.id, localX / font, localY / font, cell)
                 onEditTextField(field.id)
                 return true
             }
@@ -2383,8 +2450,11 @@ class InkSurfaceView @JvmOverloads constructor(
             canvas.drawText(ch.fasrv.fanotes.ink.SECTION_GUIDE_LABEL, pageLeft + 12f, guide - 6f, textPaint)
             textPaint.color = Color.parseColor("#252630")
         }
+        val shownArea = canvas.clipBounds
         shownNoteTextFields.forEach { field ->
             if (field.id == activeNoteTextFieldId) return@forEach
+            // Below the screen: not laid out. Every step of a pinch changes the width and with it every layout.
+            if (noteTextTop(field) > shownArea.bottom) return@forEach
             val box = noteTextBox(field, scale) ?: return@forEach
             textBoxes.draw(canvas, box.second, field, box.first.x, box.first.y, resources.displayMetrics.density, ch.fasrv.fanotes.desk.ChromeText.ui("Text eingeben …"), noteTextFontPx(field, scale))
         }

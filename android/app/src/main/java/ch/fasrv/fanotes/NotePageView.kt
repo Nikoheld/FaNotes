@@ -809,23 +809,24 @@ class NotePageView(context: Context) : FrameLayout(context) {
         }
     }
     private val boxRemove = TextView(context)
-    private val noteField = object : EditText(context) {
-        override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
-            if (keyCode == KeyEvent.KEYCODE_ESCAPE && !event.isCtrlPressed && !event.isAltPressed &&
-                !event.isMetaPressed && !event.isShiftPressed
-            ) {
-                if (event.action == KeyEvent.ACTION_UP) onNoteTextFieldClosed()
-                return true
-            }
-            return super.onKeyPreIme(keyCode, event)
-        }
-    }
+    /** A box on the sheet is edited by the note's own editor: live preview, lists, table cells, undo, spelling. */
+    private val noteHost = SplitEditorHost(context, barStage = this)
+    private val noteField get() = noteHost.editor
     private val noteRemove = TextView(context)
     private val noteBar = NoteTextFieldBar(context)
+    private val noteMove = NoteTextBoxHandle(context, moves = true)
+    private val noteWiden = NoteTextBoxHandle(context, moves = false)
+    private var noteDrag: NoteBoxDrag? = null
+
+    /** A drag of a handle of the open box: where it began (px of the ink view) and, for a move, where the box is held. */
+    private class NoteBoxDrag(val id: String, val x: Float, val y: Float, val grab: ch.fasrv.fanotes.desk.NoteTextFieldGrab?) {
+        var moved = false
+    }
     private var requestedNoteFieldId: String? = null
     private var openNoteFieldId: String? = null
     private var acceptedNoteText = ""
-    private var writingNoteField = false
+    private var noteFieldModel = ""
+    private val sentNoteTexts = ArrayDeque<String>()
     private var suppressNoteClose = false
     private var noteRemovePressed = false
     private var requestedBoxId: String? = null
@@ -1025,6 +1026,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
     var onWorksheetBoxClosed: () -> Unit = {}
     var onNoteTextFieldText: (String, String) -> Unit = { _, _ -> }
     var onNoteTextFieldRemove: (String) -> Unit = {}
+    /** The open box was dragged to a page point; the last value is the height over width of a note sheet (null on a PDF page). */
+    var onNoteTextFieldMove: (String, ch.fasrv.fanotes.desk.NoteLinkPoint, Double?) -> Unit = { _, _, _ -> }
+    /** The right edge of the open box was dragged: its new width, as a fraction of the page. */
+    var onNoteTextFieldWidth: (String, Double) -> Unit = { _, _ -> }
     var onNoteTextFieldClosed: () -> Unit = {}
     /** Box id, font size, whether to set the colour, colour (null: default ink), bold. */
     var onNoteTextFieldStyle: (String, Int?, Boolean, String?, Boolean?) -> Unit = { _, _, _, _, _ -> }
@@ -1455,40 +1460,32 @@ class NotePageView(context: Context) : FrameLayout(context) {
         }
         addView(boxField, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(boxRemove, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        noteField.setTextColor(0xFF20222B.toInt())
         noteField.setHintTextColor(0xFF747887.toInt())
         noteField.hint = ch.fasrv.fanotes.desk.ChromeText.ui("Text eingeben …")
-        noteField.gravity = Gravity.TOP or Gravity.START
-        noteField.setLineSpacing(0f, 1.35f)
         noteField.minHeight = 0
         noteField.minimumHeight = 0
         noteField.isFocusableInTouchMode = true
-        noteField.background = GradientDrawable().apply {
+        noteHost.background = GradientDrawable().apply {
             cornerRadius = dp(6).toFloat()
             setColor(android.graphics.Color.argb(224, 255, 255, 255))
             setStroke(dp(1).coerceAtLeast(1), 0x5920222B)
         }
-        noteField.setPadding(dp(8), dp(6), dp(8), dp(6))
-        noteField.visibility = GONE
-        // Block extra characters at the source; otherwise the field shows text that is never stored.
-        noteField.filters = arrayOf(android.text.InputFilter.LengthFilter(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS))
-        noteField.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: android.text.Editable?) {
-                if (writingNoteField) return
-                val id = openNoteFieldId ?: return
-                val next = s?.toString().orEmpty().take(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS)
-                if (next == acceptedNoteText) return
-                acceptedNoteText = next
-                onNoteTextFieldText(id, next)
-                placeNoteTextFieldEditor()
-            }
-        })
-        noteField.setOnFocusChangeListener { _, focused ->
-            if (focused || suppressNoteClose || requestedNoteFieldId == null) return@setOnFocusChangeListener
-            noteField.post {
-                if (suppressNoteClose || requestedNoteFieldId == null || noteRemovePressed || noteBar.pressed) return@post
+        noteHost.visibility = GONE
+        // Extra characters are stopped at the source; otherwise the field shows text that is never stored.
+        noteField.maxChars = ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS
+        noteField.onVisibleEdit = { _, _ ->
+            sendNoteFieldText()
+            noteCaretMoved()
+        }
+        noteField.onCaret = { noteCaretMoved() }
+        noteHost.tables.onReveal = { noteCaretMoved() }
+        noteField.onFollowLink = { target, web, anchor -> onFollowLink(target, web, anchor) }
+        noteField.onEscape = { onNoteTextFieldClosed() }
+        noteHost.tables.barCeiling = { noteBarCeiling() }
+        // One bar at a time: the table tools take the place of the style bar while a cell is open.
+        noteHost.tables.onActive = { open -> if (openNoteFieldId != null) noteBar.visibility = if (open) GONE else VISIBLE }
+        noteHost.onLeave = {
+            if (!suppressNoteClose && requestedNoteFieldId != null && !noteRemovePressed && !noteBar.pressed && !noteHost.tables.barPressed) {
                 onNoteTextFieldClosed()
             }
         }
@@ -1515,7 +1512,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
             noteRemovePressed = false
             onNoteTextFieldRemove(id)
         }
-        addView(noteField, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        addView(noteHost, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(noteRemove, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         noteBar.visibility = GONE
         noteBar.onStyle = { fontSize, setColor, color, bold ->
@@ -1523,15 +1520,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         }
         noteBar.onRemove = { requestedNoteFieldId?.let { id -> onNoteTextFieldRemove(id) } }
         addView(noteBar, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        noteField.setOnKeyListener { _, keyCode, event ->
-            // Strg+B toggles bold for the whole box, as on the desktop.
-            if (keyCode != KeyEvent.KEYCODE_B || !event.isCtrlPressed || event.isAltPressed || event.isShiftPressed) return@setOnKeyListener false
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                val id = requestedNoteFieldId
-                val field = ink.noteTextFields.firstOrNull { it.id == id }
-                if (id != null && field != null) onNoteTextFieldStyle(id, null, false, null, !field.bold)
-            }
-            true
+        noteBar.onTable = { insertNoteFieldTable() }
+        for (handle in listOf(noteMove, noteWiden)) {
+            handle.onDrag = { event -> dragNoteBox(handle.moves, event) }
+            addView(handle, LayoutParams(dp(NoteTextBoxHandle.TOUCH_DP), dp(NoteTextBoxHandle.TOUCH_DP)))
         }
         editor.setOnScrollChangeListener { _, _, scrollY, _, _ ->
             lineNumbers.scrollTo(0, scrollY)
@@ -3046,6 +3038,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        noteCaretMoved()
         if (compareId != null) post { applyCompare() }
         post { fitBars() }
     }
@@ -3498,7 +3491,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                     event.isMetaPressed,
                     event.isAltPressed,
                     event.isShiftPressed,
-                    editor.hasFocus() || boxField.hasFocus(),
+                    editor.hasFocus() || boxField.hasFocus() || noteHost.hasFocus(),
                 )
                 when (sheet) {
                     "zoom-in" -> ink.zoomByStep(1)
@@ -3511,7 +3504,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 if (sheet != null) return true
             }
         }
-        if (pdfNote && !editor.hasFocus() && !boxField.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
+        if (pdfNote && !editor.hasFocus() && !boxField.hasFocus() && !noteHost.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
             val name = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_DOWN -> "down"
                 KeyEvent.KEYCODE_PAGE_DOWN -> "page-down"
@@ -3611,37 +3604,179 @@ class NotePageView(context: Context) : FrameLayout(context) {
             post { onNoteTextFieldClosed() }
             return
         }
-        val live = if (openNoteFieldId == id) noteField.text?.toString() else null
-        val rect = ink.noteTextFieldScreenRect(id, live) ?: return
-        if (openNoteFieldId != id) {
-            val text = ink.noteTextFields.firstOrNull { it.id == id }?.text.orEmpty()
-            openNoteFieldId = id
-            writingNoteField = true
-            noteField.setText(text)
+        val field = ink.noteTextFields.first { it.id == id }
+        val opening = openNoteFieldId != id
+        if (opening) {
+            // Straight from one box to the next: the first one's last text is stored before its editor is reused.
+            storeNoteFieldText()
+            openNoteFieldId = null
+            noteHost.tables.close()
+        } else if (noteFieldModel != field.text) {
+            noteFieldModel = field.text
+            // Text that came from elsewhere (the other device, a sync) shows at once; what is only on its way back
+            // from this editor does not, or a fast typist would lose the last letters.
+            if (field.text !in sentNoteTexts && noteField.text?.toString() == acceptedNoteText) {
+                acceptedNoteText = field.text
+                noteField.show(field.text)
+            }
+        }
+        styleNoteField(field)
+        if (opening) {
+            noteFieldModel = field.text
+            acceptedNoteText = field.text
+            sentNoteTexts.clear()
+            noteField.show(field.text)
+            // The steps of the box before are not this box's: undo must never bring its text here.
+            noteField.history = ch.fasrv.fanotes.desk.EditorHistory()
             noteField.setSelection(noteField.text?.length ?: 0)
-            writingNoteField = false
-            acceptedNoteText = text
             noteField.hint = ch.fasrv.fanotes.desk.ChromeText.ui("Text eingeben …")
-            noteField.visibility = VISIBLE
+            openNoteFieldId = id
+            noteHost.visibility = VISIBLE
             noteBar.visibility = VISIBLE
-            noteField.requestFocusFromTouch()
-            val imm = context.getSystemService(InputMethodManager::class.java)
-            imm?.showSoftInput(noteField, InputMethodManager.SHOW_IMPLICIT)
+            noteMove.visibility = VISIBLE
+            noteWiden.visibility = VISIBLE
         }
         ink.activeNoteTextFieldId = id
-        val field = ink.noteTextFields.firstOrNull { it.id == id }
-        val scale = ink.cameraScale().coerceAtLeast(0.2f)
-        val font = ((field?.fontSize ?: 16) * scale).coerceAtLeast(12f)
-        noteField.setTextSize(TypedValue.COMPLEX_UNIT_PX, font)
-        noteField.setTextColor(field?.color?.let { android.graphics.Color.parseColor(it) } ?: 0xFF20222B.toInt())
-        noteField.setTypeface(null, if (field?.bold == true) Typeface.BOLD else Typeface.NORMAL)
+        // The width is the sheet's; the height is what the editor needs for its text at that width.
+        val frame = ink.noteTextFieldScreenRect(id, contentHeightPx = 1f) ?: return
+        val widthPx = frame.width.toInt().coerceAtLeast(1)
+        noteField.measure(
+            MeasureSpec.makeMeasureSpec(widthPx, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+        )
+        val rect = ink.noteTextFieldScreenRect(id, contentHeightPx = noteField.measuredHeight.toFloat()) ?: return
         val left = rect.left.toInt()
         val top = rect.top.toInt()
-        val right = (rect.left + rect.width).toInt().coerceAtLeast(left + 1)
+        val right = left + widthPx
         val bottom = (rect.top + rect.height).toInt().coerceAtLeast(top + 1)
-        pinToSheet(noteField, left, top, right, bottom)
-        if (field != null) placeNoteTextFieldBar(field, left, top, bottom)
+        noteHost.measure(
+            MeasureSpec.makeMeasureSpec(widthPx, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(bottom - top, MeasureSpec.EXACTLY),
+        )
+        pinToSheet(noteHost, left, top, right, bottom)
+        placeNoteTextFieldBar(field, left, top, bottom)
+        placeNoteBoxHandles(left, top, right, bottom)
+        if (opening) {
+            focusNoteField(id)
+            noteCaretMoved()
+        }
         ink.invalidate()
+    }
+
+    private val followNoteCaret = Runnable { keepNoteCaretInSight() }
+
+    /**
+     * The caret of the open box was moved here (a key, a tap, the keyboard that takes a part of the page): the page goes
+     * after it. A page the user scrolls or zooms stays where it was put, and so does one that another device types into.
+     */
+    private fun noteCaretMoved() {
+        if (openNoteFieldId == null) return
+        removeCallbacks(followNoteCaret)
+        post(followNoteCaret)
+    }
+
+    private fun keepNoteCaretInSight() {
+        if (openNoteFieldId == null || noteDrag != null || penDown || !noteHost.hasFocus()) return
+        val inBox = noteHost.caretRect() ?: return
+        // Where the box and the caret are on a turned page: as the box itself is turned, around the middle of the sheet view.
+        val turn = android.graphics.Matrix().apply { setRotate(ink.sheetRotation(), ink.width / 2f, ink.height / 2f) }
+        val box = android.graphics.RectF(noteHost.left.toFloat(), noteHost.top.toFloat(), noteHost.right.toFloat(), noteHost.bottom.toFloat())
+        val caret = android.graphics.RectF(inBox).apply { offset(box.left, box.top) }
+        turn.mapRect(box)
+        turn.mapRect(caret)
+        val margin = dp(8).toFloat()
+        // A toolbar the user dragged to the middle of the page or lower is not its upper edge.
+        val ceiling = maxOf(noteBarCeiling().takeIf { it <= height / 3 } ?: 0, ink.topInsetPx, dp(8)).toFloat()
+        val floor = minOf(height, ink.height) - margin
+        val cell = noteHost.tables.active
+        val barHeight = if (cell) noteHost.tables.barHeight else noteBar.height
+        fun shift(limit: Float): Float {
+            val low = limit.coerceAtLeast(ceiling + caret.height())
+            return if (caret.bottom > low) low - caret.bottom else if (caret.top < ceiling) ceiling - caret.top else 0f
+        }
+        var dy = shift(floor)
+        // The bar of a tall box stands at the lower edge of the page, over the box: the caret stays above it.
+        val barTop = noteBarTop((box.top + dy).toInt(), (box.bottom + dy).toInt(), barHeight)
+        if (cell || (barTop < caret.bottom + dy && barTop + barHeight > caret.top + dy)) dy = shift(floor - barHeight - margin)
+        val (minX, maxX) = noteFreeX()
+        val step = (maxX - minX) / 4f
+        // Sideways a quarter of the page at a time, or a long line would move with every letter; not past the box's own edge.
+        val dx = when {
+            caret.left < minX -> minOf(minX - caret.left + step, maxOf(minX - caret.left, minX - box.left))
+            caret.right > maxX -> maxOf(maxX - caret.right - step, minOf(maxX - caret.right, maxX - box.right))
+            else -> 0f
+        }
+        if (dx == 0f && dy == 0f) return
+        ink.panBy(dx, dy)
+        noteHost.tables.onDrawn()
+    }
+
+    private fun styleNoteField(field: ch.fasrv.fanotes.desk.NoteTextField) {
+        val font = (field.fontSize * ink.cameraScale().coerceAtLeast(0.2f)).coerceAtLeast(12f)
+        if (noteField.textSize != font) noteField.setTextSize(TypedValue.COMPLEX_UNIT_PX, font)
+        val color = field.color?.let { runCatching { android.graphics.Color.parseColor(it) }.getOrNull() } ?: NoteTextBoxPainter.INK
+        if (noteField.currentTextColor != color) noteField.setTextColor(color)
+        val face = if (field.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        if (noteField.typeface != face) noteField.typeface = face
+        // The same insets and line height as the drawn box, so the words stay where they are when it opens.
+        val gap = NoteTextBoxPainter.lineGapPx(noteField.paint, font)
+        noteField.setLineSpacing(gap, 1f)
+        noteField.includeFontPadding = false
+        val padX = NoteTextBoxPainter.padXPx(font)
+        val padY = NoteTextBoxPainter.padYPx(font)
+        val bottom = padY + Math.round(gap)
+        if (noteField.paddingLeft != padX || noteField.paddingTop != padY || noteField.paddingBottom != bottom) noteField.setPadding(padX, padY, padX, bottom)
+        applyPaperCaret(noteField, noteField.accent, font)
+    }
+
+    /** The caret goes where the box was tapped; a tap on a drawn table opens that cell. */
+    private fun focusNoteField(id: String) {
+        val tap = ink.noteTextTap?.takeIf { it.id == id }
+        ink.noteTextTap = null
+        noteField.requestFocusFromTouch()
+        if (tap != null) {
+            val cell = tap.cell
+            if (cell != null && noteHost.tables.openCell(cell.table, cell.row, cell.column)) return
+            noteField.placeCaretAt(tap.x * noteField.textSize, tap.y * noteField.textSize)
+        }
+        context.getSystemService(InputMethodManager::class.java)?.showSoftInput(noteField, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    /** Hands the text of the open box to the note; every edit of the editor ends here. */
+    private fun sendNoteFieldText() {
+        if (!storeNoteFieldText()) return
+        requestLayout()
+        placeNoteTextFieldEditor()
+    }
+
+    private fun storeNoteFieldText(): Boolean {
+        val id = openNoteFieldId ?: return false
+        val text = noteField.text?.toString().orEmpty().take(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS)
+        if (text == acceptedNoteText || ink.noteTextFields.none { it.id == id }) return false
+        acceptedNoteText = text
+        sentNoteTexts.addLast(text)
+        if (sentNoteTexts.size > 64) sentNoteTexts.removeFirst()
+        onNoteTextFieldText(id, text)
+        return true
+    }
+
+    /** A new table at the caret, with its first cell open. */
+    private fun insertNoteFieldTable() {
+        if (openNoteFieldId == null) return
+        val text = noteField.text?.toString().orEmpty()
+        val at = noteField.selectionEnd.coerceIn(0, text.length)
+        val next = ch.fasrv.fanotes.desk.insertBoxTable(text, at)
+        if (!noteField.applyTableEdit(next.text)) return
+        noteHost.tables.openCell(next.table, 0, 0)
+    }
+
+    private fun noteBarCeiling(): Int =
+        if (toolbar.visibility == VISIBLE) (toolbar.translationY + toolbar.height).toInt() + dp(8) else dp(8)
+
+    /** Settings of the note's editor that a box shares with it. */
+    fun configureNoteField(accent: Int, configure: (SpellingController) -> Unit) {
+        noteField.accent = accent
+        configure(noteField.spelling)
     }
 
     /** The style bar above the open field, or below it when the toolbar is in the way; kept on screen. */
@@ -3651,36 +3786,107 @@ class NotePageView(context: Context) : FrameLayout(context) {
         noteBar.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val barWidth = noteBar.measuredWidth
         val barHeight = noteBar.measuredHeight
-        val margin = dp(8)
-        val ceiling = if (toolbar.visibility == VISIBLE) (toolbar.translationY + toolbar.height).toInt() + margin else margin
-        val above = top - margin - barHeight
-        val y = if (above >= ceiling) above else (bottom + margin).coerceAtMost(height - barHeight - margin)
-        // A side rail covers one edge of the page: keep the bar beside it, not under it.
-        val railOpen = rail.visibility == VISIBLE
-        val minX = if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE) (rail.translationX + rail.width).toInt() + margin else margin
-        val maxX = (if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT) rail.translationX.toInt() - margin else width - margin) - barWidth
-        val x = left.coerceIn(minX, maxX.coerceAtLeast(minX))
+        val y = noteBarTop(top, bottom, barHeight)
+        val (minX, freeRight) = noteFreeX()
+        val x = left.coerceIn(minX, (freeRight - barWidth).coerceAtLeast(minX))
         noteBar.layout(x, y, x + barWidth, y + barHeight)
     }
 
-    private fun dismissNoteTextField() {
-        val open = openNoteFieldId != null || noteField.visibility == VISIBLE
-        // Whatever the field holds is stored before it goes away (the text watcher normally did that already).
-        openNoteFieldId?.let { id ->
-            val text = noteField.text?.toString().orEmpty().take(ch.fasrv.fanotes.desk.TEXT_FIELD_MAX_CHARS)
-            if (!writingNoteField && text != acceptedNoteText && ink.noteTextFields.any { it.id == id }) {
-                acceptedNoteText = text
-                onNoteTextFieldText(id, text)
+    private fun noteBarTop(top: Int, bottom: Int, barHeight: Int): Int {
+        val margin = dp(8)
+        val above = top - margin - barHeight
+        return if (above >= noteBarCeiling()) above else (bottom + margin).coerceAtMost(height - barHeight - margin)
+    }
+
+    /** Left and right end of the page beside a side rail, which covers one edge of it. */
+    private fun noteFreeX(): Pair<Int, Int> {
+        val margin = dp(8)
+        val railOpen = rail.visibility == VISIBLE
+        val minX = if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE) (rail.translationX + rail.width).toInt() + margin else margin
+        val maxX = if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT) rail.translationX.toInt() - margin else width - margin
+        return minX to maxX
+    }
+
+    /**
+     * The handles beside the open box, level with its first lines; they stay on screen while the box is. A box at the left
+     * edge leaves no room beside it: its move handle then goes below it (above, when the style bar is there).
+     */
+    private fun placeNoteBoxHandles(left: Int, top: Int, right: Int, bottom: Int) {
+        val size = dp(NoteTextBoxHandle.TOUCH_DP)
+        val inside = dp(NoteTextBoxHandle.INSIDE_DP)
+        val turned = ink.sheetRotation() != 0f
+        val level = top + minOf(bottom - top, size) / 2 - size / 2
+        // The top of a tall box can be scrolled away: the handles then stay at its visible part.
+        val y = if (turned) level else level.coerceAtLeast(noteBarCeiling()).coerceAtMost(maxOf(level, bottom - size))
+        for (handle in listOf(noteMove, noteWiden)) {
+            handle.applyColors(penKit.colors)
+            val beside = if (handle.moves) left + inside - size else right - inside
+            val noRoom = handle.moves && !turned && beside < -dp(NoteTextBoxHandle.CIRCLE_MARGIN_DP)
+            val x = if (turned || (handle.moves && !noRoom)) beside else beside.coerceIn(0, (width - size).coerceAtLeast(0))
+            val at = if (!noRoom) y else if (noteBar.top < top) bottom else top - size
+            handle.measure(MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY))
+            pinToSheet(handle, x, at, x + size, at + size)
+        }
+    }
+
+    /** A handle of the open box under a finger or the pen. The box follows; the note gets the change once, on lift. */
+    private fun dragNoteBox(moves: Boolean, event: MotionEvent) {
+        val origin = IntArray(2).also(ink::getLocationOnScreen)
+        val x = event.rawX - origin[0]
+        val y = event.rawY - origin[1]
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val id = openNoteFieldId ?: return
+                storeNoteFieldText()
+                noteDrag = NoteBoxDrag(id, x, y, if (moves) ink.grabNoteTextField(id, x, y) ?: return else null)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val drag = noteDrag ?: return
+                // A tap, or a hand that only trembles, changes nothing.
+                if (!drag.moved && kotlin.math.hypot(x - drag.x, y - drag.y) < android.view.ViewConfiguration.get(context).scaledTouchSlop) return
+                drag.moved = true
+                if (drag.grab != null) ink.dragNoteTextField(drag.id, drag.grab, x, y) else ink.widenNoteTextField(drag.id, drag.x, drag.y, x, y)
+                placeNoteTextFieldEditor()
+            }
+            MotionEvent.ACTION_UP -> {
+                val drag = noteDrag
+                val placed = ink.noteTextFieldPreview
+                endNoteBoxDrag()
+                if (drag?.moved != true || placed == null) return
+                // Shown at once; the note hands the same box back a moment later.
+                ink.noteTextFields = ink.noteTextFields.map { if (it.id == placed.id) placed.copy(text = it.text) else it }
+                if (drag.grab != null) onNoteTextFieldMove(placed.id, ch.fasrv.fanotes.desk.NoteLinkPoint(placed.page, placed.x, placed.y), placed.aspect)
+                else onNoteTextFieldWidth(placed.id, placed.width)
+                placeNoteTextFieldEditor()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                endNoteBoxDrag()
+                placeNoteTextFieldEditor()
             }
         }
+    }
+
+    private fun endNoteBoxDrag() {
+        noteDrag = null
+        ink.noteTextFieldPreview = null
+    }
+
+    private fun dismissNoteTextField() {
+        endNoteBoxDrag()
+        val open = openNoteFieldId != null || noteHost.visibility == VISIBLE
+        // Whatever the field holds is stored before it goes away (the text watcher normally did that already).
+        storeNoteFieldText()
         requestedNoteFieldId = null
         if (!open && ink.activeNoteTextFieldId == null) return
         suppressNoteClose = true
-        noteField.visibility = GONE
+        noteHost.tables.close()
+        noteHost.visibility = GONE
         noteRemove.visibility = GONE
         noteBar.visibility = GONE
+        noteMove.visibility = GONE
+        noteWiden.visibility = GONE
         openNoteFieldId = null
-        if (noteField.hasFocus()) noteField.clearFocus()
+        if (noteHost.hasFocus()) noteHost.clearFocus()
         val imm = context.getSystemService(InputMethodManager::class.java)
         imm?.hideSoftInputFromWindow(noteField.windowToken, 0)
         if (ink.activeNoteTextFieldId != null) ink.activeNoteTextFieldId = null
