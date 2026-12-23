@@ -6133,14 +6133,21 @@ export default function App({ startupBootstrap }: AppProps) {
     const releaseShares = await userShares.holdFor({ path, file: syncPath })
     let nextPath: string
     try {
-      const ready = await change.before(syncPath, inside)
-      if (!ready) return
       const moved = await placeChangesRef.current.begin(path, SAVES_END_MS)
-      // Ends before the next await: a save that waited goes on after the paths below are changed.
-      try { nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId) } finally { moved() }
+      let vaultId: string | undefined
+      let there: FoldersThere
+      // `moved` runs before the next await: a save that waited goes on after the paths below are changed.
+      try {
+        const ready = await change.before(syncPath, inside)
+        if (!ready) return
+        nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
+        ;({ vaultId, there } = ready)
+      } finally {
+        moved()
+      }
       if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, vaultId, inside, there)
       if (session !== vaultSessionGenerationRef.current) return
       await followRenamedPath(path, nextPath)
     } finally {
@@ -6267,14 +6274,21 @@ export default function App({ startupBootstrap }: AppProps) {
       const syncPath = syncPathOfEntry(treeRef.current, path)
       const inside = filesInFolder(treeRef.current, path)
       releaseShares = await userShares.holdFor({ path, file: syncPath })
-      const ready = await change.before(syncPath, inside)
-      if (!ready) return
       const moved = await placeChangesRef.current.begin(path, SAVES_END_MS)
       let nextPath: string
-      try { nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId) } finally { moved() }
+      let vaultId: string | undefined
+      let there: FoldersThere
+      try {
+        const ready = await change.before(syncPath, inside)
+        if (!ready) return
+        nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId)
+        ;({ vaultId, there } = ready)
+      } finally {
+        moved()
+      }
       if (nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, vaultId, inside, there)
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
       remapNotePaperPaths(path, nextPath)
