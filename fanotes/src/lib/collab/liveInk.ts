@@ -149,6 +149,13 @@ const exactKey = (stroke: InkLike, frame: PageFrame) => {
   const key = [EXACT, fnv(shapeOf(stroke)), ...spotsOf(stroke, frame).map((value) => String(Math.round(value * 10) / 10))].join(':')
   return /^[\w.:-]{1,96}$/u.test(key) ? key : null
 }
+/**
+ * An older app marks an erased stroke by its loose id only: colour, number of points and where it begins, to a thousandth of the
+ * page. That is enough for a stroke of some length, as it always was; a dot or a tick written anew there would be taken for it.
+ * This app writes loose ids for the older ones to read, each with its `OWN` twin, and goes by its better marks itself.
+ */
+const LOOSE_POINTS = 5
+const OWN = 'o'
 /** The ids an exact copy of the stroke has in a file: as it is, and with the positions rounded as a file keeps them. */
 const exactIdsOf = (stroke: InkLike) => {
   const kept = (value: number) => Math.round(value * 65535) / 65535
@@ -372,13 +379,16 @@ export class LiveInk<S extends InkLike> {
 
   /**
    * What a copy of an erased stroke in somebody's file is known by (a device that saved it, then went offline). The loose ids are
-   * for older apps only: they are little more than a place, and a stroke written anew there was taken for the erased one.
+   * for older apps to read (see `LOOSE_POINTS`).
    */
   private bury(id: string, stroke: S) {
     this.strokes.delete(id)
     const frame = this.frame()
     const exact = frame && exactKey(stroke, frame)
-    for (const mark of [id, ...looseIdsAround(stroke), ...exactIdsOf(stroke), ...(exact ? [exact] : [])]) if (!this.dead.has(mark)) this.dead.set(mark, true)
+    const loose = looseIdsAround(stroke)
+    // One that is there without its twin was written by an older app, and stays that.
+    const own = loose.filter((mark) => !this.dead.has(mark)).map((mark) => `${OWN}${mark}`)
+    for (const mark of [id, ...own, ...loose, ...exactIdsOf(stroke), ...(exact ? [exact] : [])]) if (!this.dead.has(mark)) this.dead.set(mark, true)
     this.leave(id, stroke)
   }
 
@@ -418,14 +428,17 @@ export class LiveInk<S extends InkLike> {
     }
     const marked: Array<{ entry: Entry<S>; drawn: { from: number; to: number }; ids: string[] }> = []
     for (const entry of open) {
+      const loose = looseIdOf(entry.stroke)
+      const older = this.dead.has(loose) && !this.dead.has(`${OWN}${loose}`)
+      if (older && entry.stroke.points.length >= LOOSE_POINTS) { left.add(entry); continue }
       const drawn = momentsOf(entry.stroke)
       const exact = this.dead.has(entry.id)
       if (!drawn) { if (exact || samePoints(entry.stroke)) left.add(entry); continue }
       const spot = frame && paperSpot(entry.stroke, frame)
       const ids = !spot || !reach ? [] : (marks.get(fnv(shapeOf(entry.stroke))) ?? [])
         .filter((mark) => sameMoments(mark, drawn) && Math.abs(mark.x - spot.x) <= reach.x && Math.abs(mark.y - spot.y) <= reach.y).map((mark) => mark.id)
-      // An older app only marks the place. The same drawing without a partner in the document is what it made of this stroke.
-      if (!exact && !ids.length && this.dead.has(looseIdOf(entry.stroke))) {
+      // A short one an older app marked: the same drawing without a partner in the document is what that app made of it.
+      if (!exact && !ids.length && older) {
         ids.push(...stored.filter(({ id, stroke }) => { const other = stroke.points.length === entry.stroke.points.length && !paired.has(id) ? momentsOf(stroke) : null; return other && sameMoments(other, drawn) }).map(({ id }) => id))
       }
       if (exact || ids.length) marked.push({ entry, drawn, ids })
