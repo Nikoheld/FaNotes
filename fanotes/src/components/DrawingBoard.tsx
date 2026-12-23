@@ -9371,8 +9371,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     for (const step of steps) {
       if (!textAfterRef.current.includes(step)) continue
       textAfterRef.current = textAfterRef.current.filter((item) => item !== step)
-      // An export that put the page back as it was undoes the undo as well.
-      if (!redoRef.current.some((entry) => conversionStepsRef.current.get(entry) === step)) continue
+      // An export that put the page back as it was undoes the undo as well: the step can be undone again then. (Not on the
+      // redo side is no sign of that: a stroke drawn meanwhile empties it.)
+      if (undoRef.current.some((entry) => conversionStepsRef.current.get(entry) === step)) continue
       if (!step.text.undo()) setNotice({ kind: 'info', text: 'Der eingefügte Text wurde inzwischen geändert und bleibt stehen.' })
     }
   }, [])
@@ -11831,6 +11832,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const cleaned = correction.trim().replace(/^\$+|\$+$/gu, '')
     if (!cleaned) return
     setNotice(null)
+    // The text of an undone conversion still waits for its ink to be saved: it goes first, or the same words would stand
+    // there twice and an undo could not tell them apart.
+    if (textAfterRef.current.length) {
+      if (insertingRef.current > 0) return
+      insertingRef.current += 1
+      try { await saveDrawing(false, true) } finally { insertingRef.current -= 1 }
+      if (!mountedRef.current) return
+      if (textAfterRef.current.length) {
+        setNotice({ kind: 'error', text: 'Handschrift konnte nicht automatisch gespeichert werden – neuer Versuch folgt.' })
+        return
+      }
+    }
     const inkConversion = inkConversionRef.current // of this text: a run may end while it is inserted
     const pageConversion = activeMode === 'text' ? pageConversionRef.current : null
     const converted = convertedInkRef.current

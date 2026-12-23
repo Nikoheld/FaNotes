@@ -2,6 +2,8 @@
 //   clear    "Zeichnung nach Einfügen behalten" off: the ink leaves the page AND the file, never before its text is in the
 //            file; a restart does not bring it back; a drawing beside the words stays
 //   undo     pen mode, Ctrl+Z: text gone and ink back, then stroke by stroke; Ctrl+Y the other way (setting off)
+//   drawnon  a stroke, and a stroke with one more Ctrl+Z, while the undone text waits for its ink to be saved
+//   second   the page is converted and inserted again while the first text still waits
 //   keep     the same with the setting on, and Ctrl+Z / Ctrl+Y with the keyboard in the text
 //   typed    text typed after the insertion survives the undo; an inserted text that was edited stays, its ink comes back
 //   fails    the note cannot be written: the ink stays on the page and in the file
@@ -114,16 +116,21 @@ const scene = async (name, { keep, drawing = false, fanote = false, md = false }
       if (await h.penOn() !== on) throw new Error(`pen mode ${on}`)
     },
     /** Two short lines with the mouse, far below the writing. */
-    draw: async () => {
+    draw: async (lines = 2) => {
       // The flag that shows the strokes also tidies new handwriting, which is an undo step of its own: off while drawing.
       await page.evaluate(() => { window.__beautifyTest = false })
       const box = await page.locator('.unified-note-view').first().boundingBox()
-      for (const row of [0, 1]) {
+      for (const row of [0, 1].slice(0, lines)) {
         const x = box.x + 330
         const y = box.y + box.height - 150 + row * 40
+        // The pen layer has to be what the mouse meets there: a message or a page still being laid out may lie over it.
+        const met = () => page.evaluate(([left, top]) => { const node = document.elementFromPoint(left, top); return node?.closest('.lw-canvas-surface.tool-pen') ? '' : `${node?.tagName}.${node?.getAttribute('class')}` }, [x, y])
+        for (let tries = 0; tries < 60 && await met(); tries += 1) await sleep(250)
+        const over = await met()
+        if (over) throw new Error(`nothing can be drawn at ${x}/${y}, there is ${over}`)
         await page.mouse.move(x, y); await page.mouse.down()
         for (let step = 1; step <= 12; step += 1) await page.mouse.move(x + step * 6, y + Math.sin(step) * 5)
-        await page.mouse.up(); await sleep(900)
+        await page.mouse.up(); await sleep(lines > 1 ? 900 : 100)
       }
       await page.evaluate(() => { window.__beautifyTest = true })
     },
@@ -290,6 +297,38 @@ const scenes = {
     const disk = await h.disk()
     h.ok('undone, but the ink cannot be written: the text stays in the file', disk.ink === 0 && WORD.test(disk.text), `file ${disk.ink}/${WORD.test(disk.text)}`)
     h.inkWrites(null); await h.reaches('once it can, the ink is back and the text goes', h.own, false)
+  }),
+  // While the text of an undone conversion waits for its ink to be saved, the user goes on.
+  drawnon: () => scene('drawnon', { keep: false, md: true }, async (h) => {
+    const slowly = async (order) => { h.inkWrites(order); await h.page.keyboard.press('Control+z'); await sleep(150) }
+    const again = async (label, left) => { await h.convert(); await h.insert(); return h.reaches(label, left, true) }
+    await h.pen(true); await again('inserted', 0)
+    await slowly({ delay: 1500 }); await h.draw(1); h.inkWrites(null)
+    await h.reaches('a stroke right after Ctrl+Z: ink and stroke are there, the text is out', h.own + 1, false)
+    await h.key('Control+z'); await h.reaches('Ctrl+Z takes the stroke back', h.own, false)
+    await again('inserted again', 0)
+    await slowly({ delay: 1500 }); await h.draw(1); await h.page.keyboard.press('Control+z'); h.inkWrites(null)
+    await h.reaches('a stroke and Ctrl+Z again while the text waits', h.own, false)
+    await again('inserted a third time', 0)
+    await slowly({ fail: true }); await h.draw(1); await sleep(2000)
+    const disk = await h.disk()
+    h.ok('the ink cannot be written: the text stays in the file', disk.ink === 0 && WORD.test(disk.text), `file ${disk.ink}/${WORD.test(disk.text)}`)
+    h.inkWrites(null); await h.reaches('once it can, ink and stroke are there and the text is out', h.own + 1, false)
+    await h.key('Control+z'); await h.reaches('and Ctrl+Z takes that stroke back', h.own, false)
+  }),
+  second: () => scene('second', { keep: false, md: true }, async (h) => {
+    const times = async () => (await h.disk()).text.split('Schmetterling').length - 1
+    await h.pen(true); await h.convert(); await h.insert(); await h.reaches('inserted', 0, true)
+    // The page is read while its ink cannot be written, then the ink writes are slow when the second text goes in.
+    h.inkWrites({ fail: true }); await h.page.keyboard.press('Control+z'); await h.convert()
+    await h.insert(); await sleep(1500)
+    h.ok('nothing is inserted a second time while the ink cannot be saved', await times() === 1, `${await times()} times`)
+    h.inkWrites({ delay: 1200 }); await h.insert().catch(() => {})
+    await h.reaches('the second conversion is inserted', 0, true)
+    h.ok('its words stand there once', await times() === 1, `${await times()} times`)
+    h.inkWrites(null)
+    await h.key('Control+z'); await h.reaches('Ctrl+Z takes the second one out and the ink is back', h.own, false)
+    await h.key('Control+y'); await h.reaches('Ctrl+Y brings it back', 0, true)
   }),
 }
 

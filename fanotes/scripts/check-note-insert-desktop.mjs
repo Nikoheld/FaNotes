@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { PDFDocument } from 'pdf-lib'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile as clickFile, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const famd = require('../electron/famd.cjs')
@@ -150,6 +150,11 @@ const dialogGone = (page) => until(async () => {
   if (error) throw new Error(`insertion refused: ${error}`)
   return await page.locator('.insert-note-dialog').count() === 0
 }, 'insert dialog closed', 60_000)
+/** Opens a note and waits until it is the open one: the note before may show the same lines, so a line alone does not tell. */
+const openFile = async (page, name, folder = null) => {
+  await clickFile(page, name, folder)
+  await until(() => page.locator('.note-tab.active').evaluateAll((tabs, wanted) => tabs.some((tab) => (tab.getAttribute('title') ?? '').split('/').pop().replace(/\.[a-z]+$/u, '') === wanted), name), `${name} is the open note`, 20_000)
+}
 const insertNamed = async (page, query) => {
   await openDialog(page)
   await page.locator('.insert-note-dialog input[type="search"]').fill(query)
