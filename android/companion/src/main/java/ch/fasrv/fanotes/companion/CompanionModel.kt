@@ -901,26 +901,26 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (shownProvider == SchoolProvider.TAM) {
             val root = tamSchoolRoot(baseUrl)
             if (root == null) { message = t(R.string.tam_address_unsupported); return }
-            graph.setBaseUrl(root)
             baseUrl = root
             busy = true
             viewModelScope.launch {
-                try { reportFailure({ message = t(R.string.could_not_open_signin) }) { graph.runVisibleLogin(caller, graph.current()) } } finally { busy = false }
+                try { reportFailure({ message = t(R.string.could_not_open_signin) }) { graph.runVisibleLogin(caller, graph.current(), root) } }
+                // The old address again when no sign-in at the typed one followed.
+                finally { baseUrl = graph.baseUrl(); busy = false }
             }
             return
         }
         val base = normalizeSchoolBase(baseUrl)
         if (base == null) { message = t(R.string.school_address_unsupported); return }
         if (!usesWebsiteSession(base)) { message = t(R.string.web_signin_unavailable); return }
-        graph.setBaseUrl(base)
         baseUrl = base
         busy = true
         viewModelScope.launch {
-            try { graph.runVisibleLogin(caller, graph.current()) }
+            try { graph.runVisibleLogin(caller, graph.current(), base) }
             catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 message = t(R.string.could_not_open_signin)
-            } finally { busy = false }
+            } finally { baseUrl = graph.baseUrl(); busy = false }
         }
     }
 
@@ -1001,8 +1001,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (provider == SchoolProvider.TAM) { addConnection(SchoolProvider.TAM, address); return }
         val base = normalizeSchoolBase(address)?.takeIf { usesWebsiteSession(it) }
         if (base == null) { message = t(R.string.school_address_unsupported); return }
-        graph.setBaseUrl(base)
-        baseUrl = graph.baseUrl()
+        baseUrl = base
         requestVisibleLogin("onboarding")
     }
 
@@ -1048,12 +1047,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
 
-    fun removeConnection(id: String) {
+    fun removeConnection(id: String, history: UnlinkHistory) {
         if (busy) return
         busy = true
         viewModelScope.launch {
             try {
-                val removed = reportFailure({ message = t(R.string.could_not_remove_connection) }) { graph.removeConnection(id) }
+                val removed = reportFailure({ message = t(R.string.could_not_remove_connection) }) { graph.removeConnection(id, history) }
                 connections = graph.connections.value
                 reloadShownConnection()
                 if (removed) message = t(R.string.connection_removed)
@@ -1291,7 +1290,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
 
-    fun unlink() {
+    /** [history]: what the confirmed dialog said (CompanionGraph.unlinkChoice). */
+    fun unlink(history: UnlinkHistory) {
         if (demo) { stopDemo(); return }
         if (busy) return
         busy = true
@@ -1299,12 +1299,41 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             try {
                 graph.gate.exclusive("disconnect") {
                     val auth = runCatching { graph.schoolAuth() }.getOrNull()
-                    if (auth != null) runCatching { withContext(Dispatchers.IO) { graph.client.unlink(auth) } }
-                    withContext(Dispatchers.IO) { graph.disconnectSchool() }
+                    val dropped = auth != null && runCatching { withContext(Dispatchers.IO) { graph.unlinkOnServer(auth, history) } }.getOrDefault(false)
+                    withContext(Dispatchers.IO) { graph.disconnectSchool(serverDropped = dropped) }
                 }
                 message = t(R.string.schulnetz_disconnected)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) { message = error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_disconnect) }
+            finally { busy = false }
+        }
+    }
+
+    /** The changed and deleted grades the FaNotes account keeps, as the server lists them. Null while loading. */
+    var keptGrades by mutableStateOf<List<ch.fasrv.fanotes.schulnetz.GradeTrack>?>(null)
+    var keptGradesFailed by mutableStateOf(false)
+
+    fun loadKeptGrades() {
+        keptGrades = null
+        keptGradesFailed = false
+        viewModelScope.launch {
+            try { keptGrades = graph.keptGrades() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { graph.schulnetzLog.error(error); keptGradesFailed = true }
+        }
+    }
+
+    fun deleteGradeHistory() {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            try {
+                graph.deleteGradeHistory()
+                keptGrades = emptyList()
+                snapshot = graph.snapshot.value
+                message = t(R.string.grade_history_deleted)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { graph.schulnetzLog.error(error); message = t(R.string.could_not_delete_grade_history) }
             finally { busy = false }
         }
     }

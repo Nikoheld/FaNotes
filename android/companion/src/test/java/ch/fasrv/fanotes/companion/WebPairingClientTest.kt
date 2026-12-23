@@ -87,7 +87,7 @@ class WebPairingClientTest {
 
     @Test fun aTamDeviceLinkAndTheSharedSettingsAreRead() {
         answer = { 200 to """{"linked":true,"mode":"device","baseUrl":"https://intranet.tam.ch/bmz","settingsUpdatedAt":"2026-11-10T11:00:00Z","webSessions":2,"settings":{"guessGrades":true}}""" }
-        val state = client().linkDevice(guest, "https://intranet.tam.ch/bmz", "0123456789abcdef01234567", "TAM BMZ")
+        val state = client().linkDevice(guest, "https://intranet.tam.ch/bmz", "0123456789abcdef01234567", "TAM BMZ", hideGrades = false)
         assertEquals("device", state.mode)
         assertEquals(2, state.webSessions)
         assertEquals("2026-11-10T11:00:00Z", state.settingsUpdatedAt)
