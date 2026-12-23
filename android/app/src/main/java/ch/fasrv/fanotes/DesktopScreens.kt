@@ -8963,81 +8963,90 @@ fun NoteSearchBar(model: FaNotesViewModel) {
     val wholeWord by model.noteSearchWholeWord.collectAsStateWithLifecycle()
     val focusToken by model.noteSearchFocus.collectAsStateWithLifecycle()
     val searchFocus = androidx.compose.runtime.remember { FocusRequester() }
-    androidx.compose.runtime.LaunchedEffect(focusToken) {
-        runCatching { searchFocus.requestFocus() }
-    }
     var replacement by remember { mutableStateOf("") }
     var replaceOpen by remember { mutableStateOf(false) }
     var excerptsOpen by remember { mutableStateOf(false) }
     val status = ch.fasrv.fanotes.desk.noteSearchStatus(query, hits.size, index)
     val hasQuery = query.isNotEmpty()
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().height(44.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            FindField(
-                query,
-                { model.updateNoteSearch(it) },
-                "Im Text suchen …",
-                modifier = Modifier.weight(1f).focusRequester(searchFocus).onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {
-                        model.updateNoteSearch("")
-                        true
-                    } else if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter) && hits.isNotEmpty()) {
-                        model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(event.isShiftPressed, hits.size))
-                        true
-                    } else {
-                        false
-                    }
-                },
-                onAction = { model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(false, hits.size)) },
-            )
-            if (status.isNotEmpty()) Text(ui(status), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp))
-            FindIcon(Icons.Filled.KeyboardArrowUp, "Vorheriger Treffer", enabled = hits.isNotEmpty()) { model.stepNoteSearch(-1) }
-            FindIcon(Icons.Filled.KeyboardArrowDown, "Nächster Treffer", enabled = hits.isNotEmpty()) { model.stepNoteSearch(1) }
-            FindToggle("Aa", "Gross-/Kleinschreibung", caseSensitive, model::setNoteSearchCaseSensitive)
-            FindToggle(".*", "Regulärer Ausdruck", regexp, model::setNoteSearchRegexp)
-            FindToggle("W", "Ganzes Wort", wholeWord, model::setNoteSearchWholeWord)
-            FindIcon(Icons.Filled.FindReplace, "Ersetzen", on = replaceOpen) { replaceOpen = !replaceOpen }
-            FindIcon(Icons.AutoMirrored.Filled.List, "Treffer anzeigen", enabled = hits.isNotEmpty(), on = excerptsOpen) { excerptsOpen = !excerptsOpen }
-            FindIcon(Icons.Filled.Close, "Schließen") {
-                model.updateNoteSearch("")
-                model.openEditorMenu(null)
-            }
+    val controls: @Composable () -> Unit = {
+        FindIcon(Icons.Filled.KeyboardArrowUp, "Vorheriger Treffer", enabled = hits.isNotEmpty()) { model.stepNoteSearch(-1) }
+        FindIcon(Icons.Filled.KeyboardArrowDown, "Nächster Treffer", enabled = hits.isNotEmpty()) { model.stepNoteSearch(1) }
+        FindToggle("Aa", "Gross-/Kleinschreibung", caseSensitive, model::setNoteSearchCaseSensitive)
+        FindToggle(".*", "Regulärer Ausdruck", regexp, model::setNoteSearchRegexp)
+        FindToggle("W", "Ganzes Wort", wholeWord, model::setNoteSearchWholeWord)
+        FindIcon(Icons.Filled.FindReplace, "Ersetzen", on = replaceOpen) { replaceOpen = !replaceOpen }
+        FindIcon(Icons.AutoMirrored.Filled.List, "Treffer anzeigen", enabled = hits.isNotEmpty(), on = excerptsOpen) { excerptsOpen = !excerptsOpen }
+        FindIcon(Icons.Filled.Close, "Schließen") {
+            model.updateNoteSearch("")
+            model.openEditorMenu(null)
         }
-        if (replaceOpen && hasQuery) {
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Beside a phone-sized page the field would have no room for its text: the buttons get a row of their own.
+        val narrow = maxWidth < 560.dp
+        // In here, not outside: this content is only composed with the layout, and the focus needs the field to exist.
+        androidx.compose.runtime.LaunchedEffect(focusToken) {
+            runCatching { searchFocus.requestFocus() }
+        }
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth().height(44.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 FindField(
-                    replacement,
-                    { replacement = it },
-                    "Ersetzen",
-                    modifier = Modifier.weight(1f),
-                    imeAction = ImeAction.Done,
-                    onAction = { model.replaceCurrentNoteSearch(replacement) },
+                    query,
+                    { model.updateNoteSearch(it) },
+                    "Im Text suchen …",
+                    modifier = Modifier.weight(1f).focusRequester(searchFocus).onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {
+                            model.updateNoteSearch("")
+                            true
+                        } else if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter) && hits.isNotEmpty()) {
+                            model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(event.isShiftPressed, hits.size))
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                    onAction = { model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(false, hits.size)) },
                 )
-                TextButton(onClick = { model.replaceCurrentNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Ersetzen")) }
-                TextButton(onClick = { model.replaceAllNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Alle ersetzen")) }
+                if (status.isNotEmpty()) Text(ui(status), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp))
+                if (!narrow) controls()
             }
-        }
-        if (excerptsOpen && hasQuery) {
-            val windowStart = ch.fasrv.fanotes.desk.noteSearchExcerptStart(index, hits.size)
-            hits.drop(windowStart).take(ch.fasrv.fanotes.desk.NOTE_SEARCH_EXCERPTS).forEachIndexed { offset, hit ->
-                val hitIndex = windowStart + offset
-                val selected = hitIndex == index
-                Text(
-                    hit.excerpt,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth().clickable { model.showNoteSearchHit(hitIndex) }.padding(vertical = 2.dp),
-                )
+            if (narrow) Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) { controls() }
+            if (replaceOpen && hasQuery) {
+                Row(
+                    Modifier.fillMaxWidth().height(44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FindField(
+                        replacement,
+                        { replacement = it },
+                        "Ersetzen",
+                        modifier = Modifier.weight(1f),
+                        imeAction = ImeAction.Done,
+                        onAction = { model.replaceCurrentNoteSearch(replacement) },
+                    )
+                    TextButton(onClick = { model.replaceCurrentNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Ersetzen")) }
+                    TextButton(onClick = { model.replaceAllNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Alle ersetzen")) }
+                }
+            }
+            if (excerptsOpen && hasQuery) {
+                val windowStart = ch.fasrv.fanotes.desk.noteSearchExcerptStart(index, hits.size)
+                hits.drop(windowStart).take(ch.fasrv.fanotes.desk.NOTE_SEARCH_EXCERPTS).forEachIndexed { offset, hit ->
+                    val hitIndex = windowStart + offset
+                    val selected = hitIndex == index
+                    Text(
+                        hit.excerpt,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth().clickable { model.showNoteSearchHit(hitIndex) }.padding(vertical = 2.dp),
+                    )
+                }
             }
         }
     }

@@ -62,6 +62,12 @@ fun noteTopBarDp(touchLarge: Boolean, focus: Boolean): Int = when {
     else -> NOTE_TOP_BAR_DP
 }
 
+/** Where a panel over the page (find bar, tags, "Mehr") starts: below the pills of the top row, or below the button that ends focus mode. */
+fun pagePanelTopDp(focus: Boolean): Int = if (focus) FOCUS_RESTORE_BOTTOM_DP else NOTE_TOP_BAR_DP
+
+/** The 48 dp button that ends focus mode sits 10 dp from the top. */
+const val FOCUS_RESTORE_BOTTOM_DP = 58
+
 /** What the window keeps around the note canvas. All values are permanent layout space in dp (floating parts do not count). */
 data class ChromeBudget(val topDp: Int, val leftDp: Int, val rightDp: Int, val bottomDp: Int) {
     val verticalDp: Int get() = topDp + bottomDp
