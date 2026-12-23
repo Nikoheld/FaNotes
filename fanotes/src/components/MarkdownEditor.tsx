@@ -18,7 +18,7 @@ import {
 } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
 import { desktopThemeUsable, useDesktopTheme } from '../lib/desktopTheme'
-import { foldKeysForLines, linesForFoldKeys, recallHeadingFolds, rememberHeadingFolds } from '../lib/headingFolds'
+import { foldKeysForLines, linesForFoldKeys, recallHeadingFolds, recallKeptHeadingFolds, rememberHeadingFolds } from '../lib/headingFolds'
 import {
   bracketMatching,
   defaultHighlightStyle,
@@ -2103,6 +2103,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     [],
   )
 
+  /** Headings that were folded already when their ink section folded (headingFolds.ts), and how to store that. */
+  const keptFoldsRef = useRef(new Set<string>())
+  const keepFoldsRef = useRef(() => {})
+
   onChangeRef.current = onChange
   onSaveRef.current = onSave
   onLanguageDetectedRef.current = onLanguageDetected
@@ -2130,9 +2134,24 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       const view = viewRef.current
       if (!view) return false
       const lineInfo = view.state.doc.line(Math.min(view.state.doc.lines, Math.max(1, Math.trunc(line))))
+      // The range as it was folded: the text may have changed since, and an unfold only takes the exact one.
+      const folded: Array<{ from: number; to: number }> = []
+      foldedRanges(view.state).between(lineInfo.from, lineInfo.to, (from, to) => { if (from >= lineInfo.from && from <= lineInfo.to) folded.push({ from, to }) })
+      const [key] = foldKeysForLines(view.state.doc.toString(), [lineInfo.number])
+      const kept = keptFoldsRef.current
+      if (!collapsed) {
+        // Text the user had folded before the section stays folded.
+        if (key && kept.delete(key)) { keepFoldsRef.current(); return false }
+        if (!folded.length) return false
+        view.dispatch({ effects: folded.map((range) => unfoldEffect.of(range)) })
+        return true
+      }
+      if (key && folded.length) kept.add(key)
+      else if (key) kept.delete(key)
+      if (folded.length) { keepFoldsRef.current(); return false }
       const range = foldable(view.state, lineInfo.from, lineInfo.to)
       if (!range) return false
-      view.dispatch({ effects: collapsed ? foldEffect.of(range) : unfoldEffect.of(range) })
+      view.dispatch({ effects: foldEffect.of(range) })
       return true
     },
     lineAtClientY: (clientY, zoom = 1) => {
@@ -2309,6 +2328,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // Heading folds: restored once the document has text, saved (debounced) when a fold or the text changes.
     const foldPath = foldKeyRef.current
     const storedFolds = foldPath ? recallHeadingFolds(foldPath) : []
+    keptFoldsRef.current = new Set(foldPath ? recallKeptHeadingFolds(foldPath) : [])
     let foldsReady = !storedFolds.length
     let foldTimer: number | null = null
     let caretTimer: number | null = null
@@ -2325,8 +2345,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       const { state: current } = foldView
       const lines: number[] = []
       foldedRanges(current).between(0, current.doc.length, (from) => { lines.push(current.doc.lineAt(from).number) })
-      rememberHeadingFolds(foldPath, foldKeysForLines(current.doc.toString(), lines))
+      rememberHeadingFolds(foldPath, foldKeysForLines(current.doc.toString(), lines), undefined, undefined, keptFoldsRef.current)
     }
+    keepFoldsRef.current = persistFolds
     const applyStoredFolds = () => {
       if (foldsReady || !foldView || foldView.state.doc.length === 0) return
       foldsReady = true
