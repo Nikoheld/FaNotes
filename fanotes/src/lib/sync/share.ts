@@ -1123,6 +1123,9 @@ export const rebaseShareDirectory = (latest: ShareDirectory, base: ShareDirector
 
 export const listRecentShares = (directory: ShareDirectory) => directory.shares
 
+/** For a full page (some 7 MB) on a slow line. */
+const UPLOAD_LIMIT_MS = 180_000
+
 export function createFetchSharePort(fetchImpl: typeof fetch = fetch): SharePort {
   return {
     async exchange(request) {
@@ -1133,6 +1136,8 @@ export function createFetchSharePort(fetchImpl: typeof fetch = fetch): SharePort
           headers: request.headers,
           body: request.method === 'GET' || request.method === 'DELETE' ? undefined : request.body,
           cache: 'no-store',
+          // One that hangs would hold up every later one.
+          ...(request.method === 'PUT' ? { signal: AbortSignal.timeout(UPLOAD_LIMIT_MS) } : {}),
         })
       } catch (error) {
         const aborted = error instanceof Error && error.name === 'AbortError'
@@ -1234,7 +1239,21 @@ export async function stopShare(input: {
 }): Promise<ShareDirectory> {
   // A save may already have queued a live upload. Drop it before the revoke
   // so that upload cannot put the notes back on this link.
+  const waiting = [liveQueue, liveRun].filter((item): item is LiveQueue => item !== null)
   cancelQueuedLiveShareRefresh()
+  try {
+    return await revokeShare(input)
+  } finally {
+    // The other links still get what was on its way to them.
+    for (const { only, input: queued } of waiting) {
+      const ids = only ? [...only] : readShareDirectorySetting(queued.settingsRecent).shares.map((share) => share.id)
+      const others = ids.filter((id) => id !== input.id)
+      if (others.length) wantLiveShares(queued, new Set(others))
+    }
+  }
+}
+
+const revokeShare = async (input: Parameters<typeof stopShare>[0]): Promise<ShareDirectory> => {
   const origin = input.origin ?? resolveShareOrigin()
   // A link made before owner keys: a fresh key adopts it on the server and ends it at once.
   const ownerKey = input.directory?.shares.find((share) => share.id === input.id)?.ownerKey || createShareOwnerKey()
@@ -1554,6 +1573,8 @@ type LiveRefresh = {
   only?: ReadonlySet<string>
   /** Only this very content, else a ShareRenewalChanged. */
   approved?: ShareApproval
+  /** The server did not take this share's notes now: they are to be sent again. */
+  onOwed?: (id: string) => void
 }
 
 // What the share server takes in one upload (fanotes-site/share-api.mjs); more is refused there.
@@ -1666,7 +1687,10 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
     else changes.push({ id: share.id, before: share.source, source: share.source, paused: share.paused, ...found })
   }
   // An upload that found no connection or a busy server is owed. (The web app has no look that would send it later.)
-  const owe = (share: ShareLinkRecord) => { if (shareSourceLookup() && !share.unsent) note(share, { unsent: true }) }
+  const owe = (share: ShareLinkRecord) => {
+    input.onOwed?.(share.id)
+    if (shareSourceLookup() && !share.unsent) note(share, { unsent: true })
+  }
   let failure: Error | null = null
   let silent = false
   try {
@@ -1716,6 +1740,8 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
       }
       if (status < 200 || status >= 300) {
         failure ??= new Error(`Live-Freigabe wurde nicht aktualisiert (${status}).`)
+        // Whatever the reason: the page is behind, and that must not stay unsaid.
+        if (status !== 429 && status !== 408 && status < 500) owe(share)
         continue
       }
       const upload = input.uploadFiles ?? (shareFileHooks ? (shared: SharePayload, key: string) => shareFileHooks!.upload(shared, key, origin) : null)
@@ -1818,9 +1844,31 @@ export async function refreshSharesOpenedInSettings(input: {
   return revision === liveRefreshGeneration ? 'ok' : 'skipped'
 }
 
+type LiveQueueInput = {
+  settingsRecent: string | (() => string)
+  loadEntries: LiveShareLoader
+  port?: SharePort
+  origin?: string
+  onSources?: (changes: ShareSourceChange[]) => void
+}
+/** `only`: these links, or null for all of them. */
+type LiveQueue = { input: LiveQueueInput; only: Set<string> | null; since: number; /** It waits longer, after an upload that failed. */ retry?: boolean }
+
 let liveRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let liveRefreshGeneration = 0
-let liveRefreshesRunning = 0
+/** What waits for the timer or for the end of the running refresh, and what that one sends. */
+let liveQueue: LiveQueue | null = null
+let liveRun: LiveQueue | null = null
+/** Refreshes in a row that did not get everything to the server. */
+let liveFailures = 0
+/** How long the last refresh took: a large page is read and sent less often while somebody writes by hand. */
+let liveRefreshMs = 0
+
+const LIVE_REST_MS = 1_500
+const LIVE_REST_LARGE_MS = 4_000
+/** Somebody who writes without a rest is not waited for longer than this. */
+const LIVE_WAIT_MS = 15_000
+const LIVE_RETRY_MS = [5_000, 15_000, 30_000, 60_000, 300_000]
 
 const readShareDirectorySetting = (settingsRecent: string | (() => string)) => (
   parseShareDirectory(typeof settingsRecent === 'function' ? settingsRecent() : settingsRecent)
@@ -1833,53 +1881,101 @@ const directoryHasLiveShare = (directory: ShareDirectory) => (
 /** Drop a pending live upload, including one whose request has not been sent yet. */
 export function cancelQueuedLiveShareRefresh() {
   liveRefreshGeneration += 1
+  liveQueue = null
+  liveRun = null
+  liveFailures = 0
   if (liveRefreshTimer !== null) {
     clearTimeout(liveRefreshTimer)
     liveRefreshTimer = null
   }
 }
 
+/** Adds to what waits. While a refresh runs it ends first: cancelled by every new save, a large page would never arrive. */
+const wantLiveShares = (input: LiveQueueInput, only: Set<string> | null, { rest = LIVE_REST_MS, retry }: { rest?: number; retry?: number } = {}) => {
+  liveQueue = {
+    input,
+    only: only && (!liveQueue || liveQueue.only) ? new Set([...liveQueue?.only ?? [], ...only]) : null,
+    since: liveQueue && !liveQueue.retry ? liveQueue.since : Date.now(),
+    retry: retry !== undefined,
+  }
+  if (liveRun) return
+  // A refresh of somebody else (the settings page) has older notes.
+  liveRefreshGeneration += 1
+  if (liveRefreshTimer !== null) clearTimeout(liveRefreshTimer)
+  liveRefreshTimer = setTimeout(() => { void runLiveQueue() }, retry ?? Math.max(0, Math.min(rest, liveQueue.since + LIVE_WAIT_MS - Date.now())))
+}
+
+const runLiveQueue = async () => {
+  liveRefreshTimer = null
+  const run = liveQueue
+  if (!run) return
+  const generation = liveRefreshGeneration
+  const from = Date.now()
+  const owed = new Set<string>()
+  let failed = false
+  liveQueue = null
+  run.retry = false
+  liveRun = run
+  try {
+    // On the desktop every share reads its own note (collectLiveShare); the web app reads its vault here once.
+    const entries = shareSourceLookup() ? undefined : await run.input.loadEntries()
+    if (generation !== liveRefreshGeneration) return
+    const directory = readShareDirectorySetting(run.input.settingsRecent)
+    if (directoryHasLiveShare(directory)) {
+      await refreshLiveShares({
+        ...(run.only ? { only: run.only } : {}),
+        entries,
+        loadEntries: run.input.loadEntries,
+        directory,
+        port: run.input.port ?? createFetchSharePort(),
+        origin: run.input.origin,
+        onSources: run.input.onSources,
+        onOwed: (id) => { owed.add(id) },
+      })
+    }
+  } catch {
+    // Never thrown into the save path: it is sent again below, and the list of shares says that the page is behind.
+    failed = true
+  }
+  // Cancelled: whoever did that decides what is sent next.
+  if (generation !== liveRefreshGeneration) return
+  liveRun = null
+  liveRefreshMs = Date.now() - from
+  const waiting = liveQueue as LiveQueue | null
+  if (waiting) waiting.since = Date.now()
+  const again = owed.size ? owed : failed ? run.only : undefined
+  liveFailures = again === undefined ? 0 : liveFailures + 1
+  // Newer notes wait: they go out after the usual rest, together with what is owed.
+  if (waiting) wantLiveShares(waiting.input, again === undefined ? waiting.only : again)
+  else if (again !== undefined) wantLiveShares(run.input, again, { retry: LIVE_RETRY_MS[Math.min(liveFailures, LIVE_RETRY_MS.length) - 1] })
+}
+
+const noteStem = (path: string) => normalizePath(path).normalize('NFC').replace(/\.(?:md|markdown|pdf|famd|fanote)$/iu, '')
+
 /** Debounced push after a local save. No-op when nothing is shared live. Never throws into the save path. */
-export function queueLiveShareRefresh(input: {
-  settingsRecent: string | (() => string)
-  loadEntries: LiveShareLoader
-  port?: SharePort
-  origin?: string
-  onSources?: (changes: ShareSourceChange[]) => void
-  /** Only these links (settleShareSources). They wait while other uploads do: those take them along, or the next look does. */
+export function queueLiveShareRefresh(input: LiveQueueInput & {
+  /** Only these links (settleShareSources: the connection is back). Not again what is being sent or goes out in a moment. */
   only?: readonly string[]
+  /** Only the links that show this note (a save of its handwriting or text boxes). */
+  note?: string
 }) {
-  if (input.only && (liveRefreshTimer !== null || liveRefreshesRunning)) return
   const directory = readShareDirectorySetting(input.settingsRecent)
   if (!directoryHasLiveShare(directory)) {
     cancelQueuedLiveShareRefresh()
     return
   }
-  cancelQueuedLiveShareRefresh()
-  const generation = liveRefreshGeneration
-  const loadEntries = input.loadEntries
-  const port = input.port
-  const origin = input.origin
-  liveRefreshTimer = setTimeout(() => {
-    if (generation !== liveRefreshGeneration) return
-    liveRefreshTimer = null
-    // On the desktop every share reads its own note (collectLiveShare); the web app reads its vault here once.
-    void (shareSourceLookup() ? Promise.resolve(undefined) : loadEntries())
-      .then((entries) => {
-        if (generation !== liveRefreshGeneration) return
-        const current = readShareDirectorySetting(input.settingsRecent)
-        if (!directoryHasLiveShare(current)) return
-        liveRefreshesRunning += 1
-        return refreshLiveShares({
-          ...(input.only ? { only: new Set(input.only) } : {}),
-          entries,
-          loadEntries,
-          directory: current,
-          port: port ?? createFetchSharePort(),
-          origin,
-          onSources: input.onSources,
-        }).finally(() => { liveRefreshesRunning -= 1 })
-      })
-      .catch(() => undefined)
-  }, 1500)
+  const { only, note, ...rest } = input
+  if (only) {
+    const covered = (id: string) => [liveQueue, liveRun].some((item) => item && !item.retry && (!item.only || item.only.has(id)))
+    const left = only.filter((id) => !covered(id))
+    if (left.length) wantLiveShares(rest, new Set(left))
+  } else if (note !== undefined) {
+    const stem = noteStem(note)
+    const showing = directory.shares.filter((share) => {
+      if (share.mode !== 'live' || share.stopped) return false
+      const place = share.kind === 'folder' ? normalizePath(share.rootPath).normalize('NFC') : noteStem(share.rootPath)
+      return !place || stem === place || stem.startsWith(`${place}/`)
+    })
+    if (showing.length) wantLiveShares(rest, new Set(showing.map((share) => share.id)), { rest: liveRefreshMs > 1_000 ? LIVE_REST_LARGE_MS : LIVE_REST_MS })
+  } else wantLiveShares(rest, null)
 }

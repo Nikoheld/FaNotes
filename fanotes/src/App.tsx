@@ -1479,6 +1479,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const trashedPathsRef = useRef(new Set<string>())
   const vaultSessionGenerationRef = useRef(0)
   const vaultStructureRevisionRef = useRef(0)
+  /** Brings a save to the live links (set below, where the shares are). */
+  const refreshLinksRef = useRef<(note?: string) => void>(() => undefined)
   // Every tree result goes through this: a request issued earlier never overwrites a later one.
   const treeSyncRef = useRef<TreeSync<VaultEntry[]> | null>(null)
   if (!treeSyncRef.current) treeSyncRef.current = createTreeSync<VaultEntry[]>((next) => {
@@ -3439,16 +3441,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
       if (!options?.quiet && !outside) pushEditableShare(path, { content: visibleContent })
-      const refreshLinks = () => queueLiveShareRefresh({
-        settingsRecent: () => settingsRef.current.shareRecent ?? '',
-        loadEntries: loadLiveShareRef.current,
-        onSources: noteShareSourcesRef.current,
-      })
-      if (!options?.quiet && !outside) {
-        // Not loaded yet (a locked keyring): this save still reaches its links once the list is there.
-        if (sharesProtectedRef.current) void loadSecureSettings().then(refreshLinks, () => undefined)
-        if (settingsRef.current.shareRecent) refreshLinks()
-      }
+      if (!options?.quiet && !outside) refreshLinksRef.current()
       if (savedSession) {
         // Activity during the write builds on the saved session; only the
         // revision that actually reached the disk counts as persisted.
@@ -6631,6 +6624,18 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [applySettings])
   const noteShareSourcesRef = useRef<(changes: ShareSourceChange[]) => void>(() => undefined)
   noteShareSourcesRef.current = (changes) => changeShares((directory) => applyShareSources(directory, changes))
+  /** After a save: the live links get it. `note`: only the ones that show this note. */
+  refreshLinksRef.current = (note) => {
+    const refresh = () => queueLiveShareRefresh({
+      settingsRecent: () => settingsRef.current.shareRecent ?? '',
+      loadEntries: loadLiveShareRef.current,
+      onSources: (changes) => noteShareSourcesRef.current(changes),
+      ...(note === undefined ? {} : { note }),
+    })
+    // Not loaded yet (a locked keyring): this save still reaches its links once the list is there.
+    if (sharesProtectedRef.current) void loadSecureSettings().then(refresh, () => undefined)
+    if (settingsRef.current.shareRecent) refresh()
+  }
   /** The open vault for the share list; undefined where notes are not looked up (the web app) or it is not known. */
   const vaultIdForShares = useCallback(async () => (window.fanotes.shareSource ? currentShareVaultId().then((id) => id ?? undefined, () => undefined) : undefined), [])
   /** A rename, a move or a deletion begins (entryChange.ts). */
@@ -8907,7 +8912,11 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [buildNoteExportFile, exportDialog?.kind, exportDialog?.path, toast])
 
   // Ink and the other layers of a note, saved in any window (a book in its own window has no sync of its own).
-  useEffect(() => window.fanotes?.onNoteLayerSaved?.(() => syncEngine.notifyInkSaved()), [])
+  // The live links show the handwriting and the text boxes too: such a save alone writes no text (saveContent).
+  useEffect(() => window.fanotes?.onNoteLayerSaved?.((path) => {
+    syncEngine.notifyInkSaved()
+    if (!popoutBookPath) refreshLinksRef.current(path)
+  }), [popoutBookPath])
 
   // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
   useEffect(() => window.fanotes?.onFanoteArchiveWritten?.((change) => syncEngine.notifyArchivePacked(change.reason)), [])
