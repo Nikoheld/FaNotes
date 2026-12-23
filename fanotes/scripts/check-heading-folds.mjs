@@ -48,6 +48,13 @@ try {
   assert.deepEqual(lib.recallHeadingFolds(k(V, 'A/n.md'), store), keys)
   assert.deepEqual(lib.recallHeadingFolds(k(W, 'A/n.md'), store), ['1:Other#1'], 'same path in another vault does not collide')
   assert.deepEqual(lib.recallHeadingFolds(k(V, 'nope.md'), store), [])
+  // Folded by the user before their ink section folded: remembered beside the folds, only for headings that are folded.
+  const keptStore = memory()
+  lib.rememberHeadingFolds('k', keys, keptStore, 1, new Set([keys[0], '1:Open#1']))
+  assert.deepEqual(lib.recallKeptHeadingFolds('k', keptStore), [keys[0]])
+  assert.deepEqual(lib.recallHeadingFolds('k', keptStore), keys)
+  lib.rememberHeadingFolds('k', keys, keptStore, 2)
+  assert.deepEqual(lib.recallKeptHeadingFolds('k', keptStore), [])
   lib.remapHeadingFolds(V, 'A/n.md', 'A/renamed.md', store)
   assert.deepEqual(lib.recallHeadingFolds(k(V, 'A/renamed.md'), store), keys)
   assert.deepEqual(lib.recallHeadingFolds(k(V, 'A/n.md'), store), [])

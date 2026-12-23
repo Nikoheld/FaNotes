@@ -758,7 +758,7 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   const moveDrag = board.match(/const beginSectionReorderDrag = useCallback\(\(id: string, event: ReactPointerEvent<HTMLElement>\) => \{[\s\S]*?\n  \}, \[moveSectionTo/)
   assert.ok(moveDrag, 'reorder drag is a band gesture')
   assert.doesNotMatch(moveDrag[0], /onSectionFold|contentWidth|foldHeading/, 'reordering does not rewrite the note text')
-  assert.match(board, /if \(section\.parentId === null\) onSectionFoldRef\.current\?\.\(topLevelSectionIndex\(sectionsRef\.current, id\), section\.collapsed\)/, 'only a section folds a heading')
+  assert.match(board, /if \(section\.parentId === null\) onSectionFoldRef\.current\?\.\(topLevelSectionIndex\(sectionsRef\.current, id\), collapsed\)/, 'only a section folds a heading')
   assert.match(board, /\.lw-ink-section-placeholder\{position:absolute;left:12%;top:50%;transform:translateY\(-50%\);color:rgba\(74,63,176,\.34\);font:600 22px\/1 var\(--ui-font,system-ui\)/, 'the title placeholder keeps its size when the band changes width')
   const drag = board.match(/const beginSubsectionWidthDrag = useCallback\(\(id: string, event: ReactPointerEvent<HTMLElement>\) => \{[\s\S]*?\n  \}, \[bumpRevision/)
   assert.ok(drag, 'width drag is a band gesture')
