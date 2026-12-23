@@ -462,7 +462,11 @@ try {
     const full = payload('Sammlung.famd')
     await page.locator('.unified-note-view').press('Control+z')
     await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 0), 'all of it taken back', 20_000)
-    ok('one undo takes all of it back', full.ink.strokes.length === 3 && payload('Sammlung.famd').ink.strokes.length === 1 && payload('Sammlung.famd').textFields.length === 1 && !text('Sammlung.md').includes('Quelle'))
+    const back = () => { const now = payload('Sammlung.famd'); return { ink: now.ink.strokes.length, boxes: now.textFields.length, text: text('Sammlung.md').includes('Quelle') } }
+    const first = back()
+    // The step writes the text first and the ink and the boxes after it: all of it has to arrive.
+    const allBack = await until(async () => { const now = back(); return now.ink === 1 && now.boxes === 1 && !now.text }, 'all of it out of the files').then(() => true, () => false)
+    ok('one undo takes all of it back', full.ink.strokes.length === 3 && allBack, JSON.stringify({ inserted: full.ink.strokes.length, first, now: back() }))
     await openFile(page, 'Alles')
     await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 2), 'the full note again', 20_000)
     await until(() => page.locator('.note-text-field', { hasText: 'Auf Blatt zwei' }).count(), 'its text boxes')

@@ -2165,6 +2165,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const conversionStepsRef = useRef(new WeakMap<InkStroke[], ConversionStep>())
   /** Text that has to be in the file before this board may write a page without the ink it was read from. */
   const textFirstRef = useRef<(() => Promise<boolean>) | null>(null)
+  /** Undone conversions whose text still stands in the note: it only goes once their ink is in the file. */
+  const textAfterRef = useRef<ConversionStep[]>([])
   /** Insertions under way: their text is being saved, their ink still has to leave the page. */
   const insertingRef = useRef(0)
   const drawFrameRef = useRef<number | null>(null)
@@ -9345,20 +9347,35 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     conversionStepsRef.current.set(to, step)
     if (direction === 'undo') {
       textFirstRef.current = null
-      if (!step.text.undo()) setNotice({ kind: 'info', text: 'Der eingefügte Text wurde inzwischen geändert und bleibt stehen.' })
+      // The files hold the ink or the text at every moment: the text goes when a save has the ink in it (takeTextOut).
+      textAfterRef.current = [...textAfterRef.current, step]
+      window.setTimeout(() => { if (mountedRef.current && dirtyRef.current) void saveLatestRef.current() }, 0)
       if (!step.cleared) return
       searchTranscriptRef.current = step.transcript
       transcriptUpdatedAtRef.current = step.transcriptAt
-      // The ink goes back into the file before the note without the text is written.
-      window.setTimeout(() => { if (mountedRef.current && dirtyRef.current) void saveLatestRef.current() }, 0)
       return
     }
+    // Taken back before its text had gone: the text simply stays.
+    textAfterRef.current = textAfterRef.current.filter((item) => item !== step)
     step.text.redo()
     if (!step.cleared) return
     textFirstRef.current = step.text.save
     void step.text.save().catch(() => false)
     if (!handwritingStrokes(strokesRef.current).length) searchTranscriptRef.current = ''
   }
+
+  /** The page with the ink of these undone conversions is in the file: their text leaves the note. */
+  const takeTextOut = useCallback((steps: readonly ConversionStep[]) => {
+    // A board that is gone does not know which note is open now: the text stays beside its ink.
+    if (!mountedRef.current) return
+    for (const step of steps) {
+      if (!textAfterRef.current.includes(step)) continue
+      textAfterRef.current = textAfterRef.current.filter((item) => item !== step)
+      // An export that put the page back as it was undoes the undo as well.
+      if (!redoRef.current.some((entry) => conversionStepsRef.current.get(entry) === step)) continue
+      if (!step.text.undo()) setNotice({ kind: 'info', text: 'Der eingefügte Text wurde inzwischen geändert und bleibt stehen.' })
+    }
+  }, [])
 
   const undo = useCallback(() => {
     keepBoardFocus()
@@ -9608,7 +9625,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // An emptied page always stores a step, or Main takes it for a page that never loaded and keeps the old file.
     // A conversion that left the ink on the page changed the text only: reopened, its step would do nothing either.
     const changesInk = (entry: InkStroke[]) => conversionStepsRef.current.get(entry)?.cleared !== false
-    const inkHistory = encodePersistedInkHistory(strokesRef.current, undoRef.current.filter(changesInk), redoRef.current.filter(changesInk), (entry) => resizeStepsRef.current.has(entry))
+    // Redone in a reopened note, a conversion would take the ink away without bringing its text: it and what came after it are not stored.
+    const redoable = redoRef.current.slice(redoRef.current.reduce((from, entry, index) => (conversionStepsRef.current.get(entry)?.cleared ? index + 1 : from), 0))
+    const inkHistory = encodePersistedInkHistory(strokesRef.current, undoRef.current.filter(changesInk), redoable.filter(changesInk), (entry) => resizeStepsRef.current.has(entry))
     // PDF notes: the page column the ink is placed against. Pages not measured since the load: the ink is still
     // where the loaded page had it, so is its layout.
     const pdfSaved = pdfSavedInkRef.current
@@ -10027,9 +10046,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // Queued behind an earlier write: a new page may have started loading since.
         if (inkLoadBlocksSave()) return
         const payload = drawingPayload(insertAfterSave)
+        const textAfter = textAfterRef.current
         // Changes after this point belong to the next write: its wait starts now.
         dirtySinceRef.current = null
         const result = await writeInkPage(payload)
+        takeTextOut(textAfter)
         if (!mountedRef.current) {
           // The unmount save of a closing board: no state left to set, but the
           // host must learn the page is clean or it keeps guarding a saved page.
@@ -10093,7 +10114,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const queued = saveQueueRef.current.catch(() => {}).then(run)
     saveQueueRef.current = queued
     return queued
-  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
+  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, takeTextOut, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
 
   useEffect(() => {
     saveLatestRef.current = () => saveDrawing(false, true)
@@ -10125,7 +10146,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!dirtyRef.current || !inkPagePersists(strokesRef.current.length, inkRecordExists())) return
         await waitForCanvasExport()
         const savedRevision = revisionRef.current
+        const textAfter = textAfterRef.current
         await writeInkPage(drawingPayload())
+        takeTextOut(textAfter)
         if (revisionRef.current === savedRevision) {
           setDirty(false)
           return
@@ -10193,7 +10216,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     stepConversion: (direction) => {
       if (inkHydratingRef.current || inkLoadPendingRef.current) return false
       const entry = (direction === 'undo' ? undoRef.current : redoRef.current).at(-1)
-      if (!entry || !conversionStepsRef.current.get(entry)?.text.isNext(direction)) return false
+      const step = entry && conversionStepsRef.current.get(entry)
+      if (!step || !(direction === 'redo' && textAfterRef.current.includes(step)) && !step.text.isNext(direction)) return false
       if (direction === 'undo') undoNowRef.current()
       else redoNowRef.current()
       return true
@@ -10204,10 +10228,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return height * frameScaleRef.current.y / (baseScaleRef.current.y || 1)
     },
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
-    // An insertion holds the board until its text is saved and its ink is off the page; a page that follows its text, until it is written.
-    inUse: () => Boolean(insertingRef.current > 0 || textFirstRef.current || activePointerRef.current !== null || activeStrokeRef.current || inkDragRef.current || pendingSolverTapRef.current
+    // An insertion holds the board until its text is saved and its ink is off the page; an undo or redo of one, until ink and text are in place.
+    inUse: () => Boolean(insertingRef.current > 0 || textFirstRef.current || textAfterRef.current.length || activePointerRef.current !== null || activeStrokeRef.current || inkDragRef.current || pendingSolverTapRef.current
       || pendingInkPointerRef.current.length || exportingCanvasRef.current || restoringCanvasRef.current),
-  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, tool, waitForCanvasExport, writeInkPage])
+  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, takeTextOut, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
   // would change the strokes of a gone board and mark its note dirty again.

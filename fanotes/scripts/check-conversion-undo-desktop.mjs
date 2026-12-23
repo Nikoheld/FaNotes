@@ -6,6 +6,10 @@
 //   typed    text typed after the insertion survives the undo; an inserted text that was edited stays, its ink comes back
 //   fails    the note cannot be written: the ink stays on the page and in the file
 //   fanote   clear + undo in a `.fanote` archive
+//   arrives  another device's stroke comes in during the insertion and during its undo
+//   reopened undo and redo in a note that was left or closed in between: the ink or its text is always there
+//   gap      ink writes are slow: the files hold the ink or the text at every moment, and after a kill as well
+//   inkfails ink cannot be written: the text stays in the file and the user is told
 //   CONVERSION_UNDO_ONLY=clear,undo   runs only these parts (all run side by side, each in its own app)
 // Real Electron under Xvfb, temp profiles, made-up notes. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import { spawnSync } from 'node:child_process'
@@ -25,6 +29,8 @@ const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const store = require('../electron/fanote-store.cjs')
 const { ok, failed, count } = createReporter()
+process.env.FANOTES_TEST_INK_WRITES = '1'
+process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`
 const AT = '2026-12-01T00:00:00.000Z'
 const WRITERS = JSON.parse(fs.readFileSync(path.join(root, 'scripts/fixtures/recognition-bench-ink.json'), 'utf8')).writers
 const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
@@ -42,9 +48,9 @@ const notePage = (drawing) => {
   return { strokes, ink: { schemaVersion: 1, title: 'x', paperStyle: 'plain', sourceWidth: page.width, sourceHeight: page.height, createdAt: AT, updatedAt: AT, strokes } }
 }
 
-const scene = async (name, { keep, drawing = false, fanote = false }, run) => {
+const scene = async (name, { keep, drawing = false, fanote = false, md = false }, run) => {
   const profile = createProfile(`conversion-undo-${name}-`, {
-    experimentalHandwritingToText: true, experimentalHandwritingToTextSeenVersion: version, recognitionLanguage: 'de', recognitionMode: 'text',
+    diagnosticsNoticeSeen: true, experimentalHandwritingToText: true, experimentalHandwritingToTextSeenVersion: version, recognitionLanguage: 'de', recognitionMode: 'text',
     keepDrawingAfterInsert: keep, experimentalFanoteFormat: fanote,
   })
   const file = path.join(profile.vault, fanote ? 'Heft.fanote' : 'Heft.famd')
@@ -52,6 +58,7 @@ const scene = async (name, { keep, drawing = false, fanote = false }, run) => {
   const source = serializeFamd('# Heft\n\nAnfang\n', { ...emptyFamdPayload(AT), paperStyle: 'plain', textFields: [], ink })
   fs.writeFileSync(path.join(profile.vault, 'Start.md'), '# Start\n')
   fs.writeFileSync(path.join(profile.vault, 'Heft.famd'), source)
+  if (md) fs.writeFileSync(path.join(profile.vault, 'Heft.md'), '# Heft\n\nAnfang\n')
   if (fanote) await convertFixtureVault(profile.vault)
 
   let app = null
@@ -64,7 +71,7 @@ const scene = async (name, { keep, drawing = false, fanote = false }, run) => {
     disk: async () => {
       const text = fanote ? Buffer.from(await (await store.readFanoteFile(file)).archive.read('note.famd')).toString('utf8') : fs.readFileSync(file, 'utf8')
       const { markdown, payload } = parseFamd(text)
-      return { text: markdown, ink: payload?.ink?.strokes?.length ?? 0 }
+      return { text: md ? fs.readFileSync(path.join(profile.vault, 'Heft.md'), 'utf8') : markdown, ink: payload?.ink?.strokes?.length ?? 0 }
     },
     board: () => page.evaluate(() => (window.__beautifyStrokes?.() ?? []).length),
     shown: () => page.evaluate(() => [...document.querySelectorAll('.unified-paper .cm-content .cm-line')].map((line) => line.textContent).join('\n')),
@@ -76,6 +83,29 @@ const scene = async (name, { keep, drawing = false, fanote = false }, run) => {
       await openFile(page, 'Heft')
       await page.locator('.unified-paper .cm-content').first().waitFor({ state: 'visible', timeout: 30_000 })
       await sleep(1500)
+    },
+    /** How the app's ink writes behave from now on: `{ delay }`, `{ fail }`, null for normal. */
+    inkWrites: (order) => { const at = path.join(profile.configHome, 'ink-writes.json'); if (order) fs.writeFileSync(at, JSON.stringify(order)); else fs.rmSync(at, { force: true }) },
+    /** The power goes. */
+    kill: async () => {
+      app.ending = true
+      process.kill(-app.child.pid, 'SIGKILL')
+      await until(() => app.exit !== null, 'the app was killed'); await sleep(500)
+      await browser.close().catch(() => {})
+    },
+    /** Every state of the file from now until the returned function is called. */
+    watch: () => {
+      const seen = []
+      let on = true
+      const loop = (async () => { while (on) { const disk = await h.disk().catch(() => null); if (disk) seen.push(disk); await sleep(8) } })()
+      return async () => { on = false; await loop; return seen }
+    },
+    /** The ink or its text is on the page and in the file. */
+    either: async (label) => {
+      await sleep(2500)
+      const disk = await h.disk()
+      const [board, shown] = [await h.board(), WORD.test(await h.shown())]
+      return h.ok(label, (board >= strokes.length || shown) && (disk.ink >= strokes.length || WORD.test(disk.text)), `board ${board}/${shown}, file ${disk.ink}/${WORD.test(disk.text)}`)
     },
     end: async () => { await quit(app, page); await stop(app, browser) },
     penOn: () => page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'))),
@@ -137,12 +167,10 @@ const scenes = {
   clear: () => scene('clear', { keep: false, drawing: true }, async (h) => {
     await h.pen(true); await h.convert()
     // Every state of the file while the insertion is saved.
-    const seen = []
-    let watching = true
-    const watch = (async () => { while (watching) { const disk = await h.disk().catch(() => null); if (disk) seen.push(disk); await sleep(8) } })()
+    const watched = h.watch()
     await h.insert()
     await h.reaches('the ink leaves the page and the file, the drawing stays', 1, true)
-    watching = false; await watch
+    const seen = await watched()
     h.ok('the file never lacks both the ink and the text', seen.length > 5 && seen.every((disk) => disk.ink === h.own || WORD.test(disk.text)), `${seen.length} looks`)
     await h.end(); await h.start(); await h.pen(true)
     await h.reaches('after a restart the ink does not lie over the text', 1, true)
@@ -218,6 +246,50 @@ const scenes = {
     await h.key('Control+z'); await h.reaches('Ctrl+Z', h.own, false)
     await h.key('Control+y'); await h.reaches('Ctrl+Y', 0, true)
     await h.end(); await h.start(); await h.pen(true); await h.reaches('after a restart', 0, true)
+  }),
+  reopened: () => scene('reopened', { keep: false }, async (h) => {
+    // Reopened, the note's text has the keyboard; the keys are meant for the page.
+    const penOn = async () => { await h.pen(true); await h.page.evaluate(() => document.activeElement?.blur()); await sleep(300) }
+    await h.pen(true); await h.convert(); await h.insert(); await h.reaches('inserted', 0, true)
+    await h.key('Control+z'); await h.reaches('undone', h.own, false)
+    await openFile(h.page, 'Start'); await sleep(1500); await openFile(h.page, 'Heft'); await sleep(1500)
+    await penOn(); await h.key('Control+y'); await h.either('undone, another note and back, Ctrl+Y')
+    await h.end(); await h.start(); await penOn()
+    await h.key('Control+y'); await h.either('undone, a restart, Ctrl+Y')
+    await h.convert(); await h.insert(); await h.reaches('inserted again', 0, true)
+    await h.end(); await h.start(); await penOn()
+    await h.key('Control+z'); await h.reaches('inserted, a restart, Ctrl+Z: the ink is back beside its text', h.own, true)
+    await h.key('Control+y'); await h.either('and Ctrl+Y')
+    await h.end(); await h.start(); await penOn()
+    await h.key('Control+z'); await h.either('one more restart, Ctrl+Z')
+    await h.key('Control+y'); await h.either('Ctrl+Y')
+  }),
+  gap: () => scene('gap', { keep: false, md: true }, async (h) => {
+    const never = (label, seen) => h.ok(label, seen.length > 5 && seen.every((disk) => disk.ink === h.own || WORD.test(disk.text)), `${seen.length} looks, ${seen.filter((disk) => disk.ink !== h.own && !WORD.test(disk.text)).length} with neither`)
+    await h.pen(true); await h.convert(); await h.insert(); await h.reaches('inserted', 0, true)
+    h.inkWrites({ delay: 1500 })
+    let watched = h.watch()
+    await h.key('Control+z'); await h.reaches('undone while ink is written slowly', h.own, false)
+    await h.key('Control+y'); await h.reaches('redone', 0, true)
+    for (const key of ['Control+z', 'Control+y', 'Control+z', 'Control+y', 'Control+z']) { await h.page.keyboard.press(key); await sleep(250) }
+    await h.reaches('back and forth faster than the writes', h.own, false)
+    await h.key('Control+y'); await h.reaches('and in again', 0, true)
+    never('the files hold the ink or the text at every moment', await watched())
+    watched = h.watch()
+    await h.page.keyboard.press('Control+z'); await sleep(1400); await h.kill()
+    never('also until the app is killed in the middle of an undo', await watched())
+    h.inkWrites(null)
+    await h.start(); await h.pen(true); await h.either('after the kill and a restart')
+  }),
+  inkfails: () => scene('inkfails', { keep: false, md: true }, async (h) => {
+    await h.pen(true); await h.convert(); await h.insert(); await h.reaches('inserted', 0, true)
+    h.inkWrites({ fail: true })
+    const told = h.page.waitForFunction(() => /Handschrift konnte nicht automatisch gespeichert werden/u.test(document.body.textContent), null, { timeout: 10_000 }).then(() => true, () => false)
+    await h.key('Control+z'); h.ok('the user is told', await told)
+    await sleep(2500)
+    const disk = await h.disk()
+    h.ok('undone, but the ink cannot be written: the text stays in the file', disk.ink === 0 && WORD.test(disk.text), `file ${disk.ink}/${WORD.test(disk.text)}`)
+    h.inkWrites(null); await h.reaches('once it can, the ink is back and the text goes', h.own, false)
   }),
 }
 

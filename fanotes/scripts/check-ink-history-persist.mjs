@@ -85,7 +85,7 @@ try {
   assert.match(board, /undoRef\.current = history\.undo/)
   assert.match(board, /redoRef\.current = history\.redo/)
   assert.match(board, /const changesInk = \(entry: InkStroke\[\]\) => conversionStepsRef\.current\.get\(entry\)\?\.cleared !== false/)
-  assert.match(board, /const inkHistory = encodePersistedInkHistory\(strokesRef\.current, undoRef\.current\.filter\(changesInk\), redoRef\.current\.filter\(changesInk\), \(entry\) => resizeStepsRef\.current\.has\(entry\)\)/)
+  assert.match(board, /const inkHistory = encodePersistedInkHistory\(strokesRef\.current, undoRef\.current\.filter\(changesInk\), redoable\.filter\(changesInk\), \(entry\) => resizeStepsRef\.current\.has\(entry\)\)/)
 
   // A section move or resize is replayed from memory only: a reloaded history starts after the newest one.
   const mark = new Set()
