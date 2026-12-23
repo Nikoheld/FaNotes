@@ -1,7 +1,8 @@
 // End to end: an editable link share edited live by two real desktop apps (Electron under Xvfb, temp profiles,
 // synthetic vaults) and watched in the browser page, all against fanotes-site run locally with temp data.
 //   1. The owner's app starts with a share made by an older version (revision 17, never live, text stuck at the
-//      start of the dialogue) while the local note already holds the full dialogue: it has to upload it.
+//      start of the dialogue) while the local note already holds the full dialogue: only much alike, so nothing is sent until
+//      the note was the very same text once. Then the full dialogue goes out.
 //   2. A second person opens the share from the link (fanotes://share/<id> delivered to the running app as a
 //      second instance), has no username yet, sets one (claimed on the server), picks a folder, gets the note.
 //   3. Typing in one app appears in the other and in the browser page within about a second; both typing at the
@@ -59,7 +60,7 @@ const editorText = (page) => page.evaluate(() => [...document.querySelectorAll('
   return copy.textContent.replace(/[\u200b-\u200d\u2060\ufeff]/gu, '')
 }).join('\n'))
 try {
-  // 1. The owner's app adopts the stuck share and uploads the full dialogue.
+  // 1. The owner's app takes the stuck share up again.
   const ownerApp = launch(owner)
   apps.push(ownerApp)
   const ownerConnected = await connect(ownerApp)
@@ -68,7 +69,14 @@ try {
   // The adoption runs on start; the route is set right after connect, so nudge it once more by reloading.
   await ownerPage.reload()
   await ownerPage.waitForFunction(() => Boolean(document.querySelector('.file-tree__row')), null, { timeout: 60_000 })
-  ok('stuck share: the owner\'s full dialogue is uploaded on start', await until(async () => (await remote()) === FULL, 'owner upload', 30_000).then(() => true, () => false), (await remote()).slice(-60))
+  // The page is behind the note, and the share is so old that it knows neither its vault nor its note: much alike is no proof, so
+  // it stands still. With the text the page has it is certain, and goes on from there.
+  await sleep(8_000)
+  ok('stuck share: a note that is only much like the page is not uploaded', (await remote()) === START, (await remote()).slice(-60))
+  fs.writeFileSync(path.join(owner.vault, NOTE), START)
+  await sleep(6_000)
+  fs.writeFileSync(path.join(owner.vault, NOTE), FULL)
+  ok('stuck share: once it was the very same text, the owner\'s full dialogue is uploaded', await until(async () => (await remote()) === FULL, 'owner upload', 30_000).then(() => true, () => false), (await remote()).slice(-60))
 
   // 2. The second person opens the link: the running app gets it as a second instance.
   const joinerApp = launch(joiner)

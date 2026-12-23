@@ -76,7 +76,7 @@ console.log('qol shell: zoom steps, window state, shortcut overview and toast ch
   assert.match(appSource, /await restoreTrashed\(item\.token\)/u)
   // FS4: undo puts the pins back; FS6: a multi-selection is one batch with one Undo
   assert.match(appSource, /updatePinnedNotes\(\(current\) => \[\.\.\.current, \.\.\.back\.filter/u)
-  assert.match(appSource, /for \(const path of paths\) await trashEntry\(path, items\)\s*if \(items\.length[^\n]*showTrashUndo\(items\)/u)
+  assert.match(appSource, /for \(const path of paths\) if \(change\.here\(\)\) await trashEntry\(path, \{ items, change \}\)\s*if \(items\.length[^\n]*showTrashUndo\(items\)/u)
   assert.match(read('src/components/FileTree.tsx'), /onTrashMany && paths\.length > 1\) await onTrashMany\(paths\)/u)
   // FS2: Ctrl+Z restores the newest trash outside editors and the ink canvas, while its Undo is live
   assert.match(appSource, /(?:key\.toLowerCase\(\)|letterKey) === 'z' && !event\.defaultPrevented && trashUndoRef\.current && !drawingOpenRef\.current/u)

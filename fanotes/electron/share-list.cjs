@@ -16,9 +16,42 @@ const read = (value) => {
   }
 }
 
-/** A newer copy of a record, without losing what only goes one way: the owner key, "stopped" and the vault. */
+const NOTE_FIELDS = ['rootPath', 'source', 'paused', 'unsent', 'noteLog']
+const LOG_LENGTH = 12
+const logOf = (share) => (Array.isArray(share.noteLog) ? share.noteLog.filter((id) => typeof id === 'string') : [])
+
+const isMove = (id) => id.startsWith('m-')
+
+/**
+ * Which of two copies of a record says which note the link means (`rootPath`, `source`), with its state. Every change of the note
+ * leaves its id in `noteLog` (share.ts, where the same rule is `mergeNote`): the copy that has the other's last change was made from
+ * it and is newer, however many changes a window with an old copy made. Both changed it: a rename or deletion in the app counts more
+ * than what a look found (a window that has not heard of the rename finds the note missing); then the archive that is known by its
+ * identity; else the stored note, which has to prove itself again.
+ */
+const noteOf = (old, next) => {
+  const [stored, incoming] = [logOf(old), logOf(next)]
+  const [last, mine] = [stored.at(-1), incoming.at(-1)]
+  if (last === mine) return next.source || !old.source ? next : old
+  if (last === undefined || incoming.includes(last)) return next
+  if (mine === undefined || stored.includes(mine)) return old
+  const [storedMove, incomingMove] = [stored.some((id) => isMove(id) && !incoming.includes(id)), incoming.some((id) => isMove(id) && !stored.includes(id))]
+  const wins = storedMove !== incomingMove ? (storedMove ? old : next) : [old, next].find((share) => share.source?.archive && share.source.created)
+  const all = (first, second) => [...first.filter((id) => !second.includes(id)), ...second]
+  // The id both copies lack makes each of them the older one.
+  const noteLog = wins === old ? all(incoming, stored) : wins ? all(stored, incoming) : [...all(stored, incoming), `x-${last.slice(0, 24)}-${mine.slice(0, 24)}`]
+  return { ...(wins ?? { ...old, source: { ...old.source, gone: true }, paused: 'other' }), noteLog: noteLog.slice(-LOG_LENGTH) }
+}
+const withNoteOf = (old, next) => {
+  const from = noteOf(old, next)
+  if (NOTE_FIELDS.every((key) => JSON.stringify(from[key]) === JSON.stringify(next[key]))) return next
+  const rest = Object.fromEntries(Object.entries(next).filter(([key]) => !NOTE_FIELDS.includes(key)))
+  return { ...rest, ...Object.fromEntries(NOTE_FIELDS.filter((key) => from[key] !== undefined).map((key) => [key, from[key]])) }
+}
+
+/** A newer copy of a record, without losing what only goes one way: the owner key, "stopped", the vault and its note. */
 const newer = (old, next) => ({
-  ...next,
+  ...withNoteOf(old, next),
   ...(old.ownerKey ? { ownerKey: old.ownerKey } : {}),
   ...(old.stopped ? { stopped: true } : {}),
   ...(old.vaultId && !next.vaultId ? { vaultId: old.vaultId } : {}),
