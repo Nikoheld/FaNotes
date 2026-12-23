@@ -426,38 +426,32 @@ export const pairDrawings = (left, right, frame, hints = []) => {
 
 /** From here on, points were put apart by a stretch and not moved together. */
 const STRETCHED_PX = 1.5
+const SAME_SCALE = 1e-3
 
 /**
- * Which of the strokes `arrived` are strokes of `there` that an older app put in once more, because its page had grown: such a
- * page is stretched from its top left corner, so each point lies exactly where the stretch puts it. A word somebody
- * copied is moved: all its points by the same way. Both lists as fractions, as they were written (without a page box);
- * `frame` only gives the scale. Returns the indices in `arrived`.
+ * Which pairs differ only because the page of `left` has grown since `right` was written: every point lies exactly where that
+ * puts it, from the top left corner of the paper, and no move explains it. Never the same scale both ways: that is what
+ * resizing a selection does. Whatever is not certain is left out: somebody may have moved it. Returns the indices in `matches`.
  */
-export const pageCopies = (arrived, there, frame) => {
+export const grownPairs = (matches, frame) => {
   const found = new Set()
-  if (!arrived.length || !there.length) return found
-  const pairs = pairDrawings(arrived, there, frame)
-  let open = arrived.flatMap((stroke, index) => (pairs[index] < 0 ? [] : [{ index, left: measure(stroke, frame), right: measure(there[pairs[index]], frame) }]))
-  // The page can have grown several times: strokes written in between belong to another stretch. The farthest tells it best.
-  open.sort((a, b) => b.right.y.mean + b.right.x.mean - a.right.y.mean - a.right.x.mean)
-  const spread = (matches, axis) => {
+  const spread = (group, axis) => {
     let [low, high] = [Infinity, -Infinity]
-    for (const { left, right } of matches) left[axis].values.forEach((value, index) => { const by = value - right[axis].values[index]; low = Math.min(low, by); high = Math.max(high, by) })
+    for (const { left, right } of group) left[axis].values.forEach((value, index) => { const by = value - right[axis].values[index]; low = Math.min(low, by); high = Math.max(high, by) })
     return high - low
   }
-  const lone = []
-  while (open.length) {
-    const map = stretchOf(open[0].left, open[0].right)
-    const group = open.filter((match, index) => !index || missBy(match.left, match.right, map) <= SHAPE_PX)
-    open = open.filter((match) => !group.includes(match))
-    const fits = missBy(group[0].left, group[0].right, map) <= SHAPE_PX && [map.x, map.y].every((scale) => scale > 1 / MAX_STRETCH && scale < MAX_STRETCH)
-    if (fits && Math.max(spread(group, 'x'), spread(group, 'y')) > STRETCHED_PX) for (const match of group) found.add(match.index)
-    else lone.push(...group)
-  }
-  // It also grew at the top or at the side: no longer from the corner, so only when most of the page agrees.
-  if (lone.length >= 3 && lone.length * 2 >= there.length) {
-    const map = pageMapOf(lone)
-    if (map && Math.max(Math.abs(map.x - 1), Math.abs(map.y - 1)) > 2e-3 && lone.every((match) => missBy(match.left, match.right, map) <= SHAPE_PX * 2)) for (const match of lone) found.add(match.index)
+  // The room on the left and above can be older than the stroke, or have come since.
+  for (const from of [{ ...frame, ox: 0, oy: 0 }, ...(frame.ox || frame.oy ? [frame] : [])]) {
+    let open = matches.flatMap(([left, right], index) => (found.has(index) ? [] : [{ index, left: measure(placeStroke(left, from, { ...from, ox: 0, oy: 0 }), frame), right: measure(right, frame) }]))
+      // The page can have grown several times. The strokes farthest from the corner tell best how much.
+      .sort((one, other) => other.right.y.mean + other.right.x.mean - one.right.y.mean - one.right.x.mean)
+    while (open.length) {
+      const map = stretchOf(open[0].left, open[0].right)
+      const group = open.filter((match, index) => !index || missBy(match.left, match.right, map) <= SHAPE_PX)
+      open = open.filter((match) => !group.includes(match))
+      const grown = [map.x, map.y].every((scale) => scale > 1 / MAX_STRETCH && scale < 1 + SAME_SCALE) && Math.abs(map.x - map.y) > SAME_SCALE
+      if (grown && missBy(group[0].left, group[0].right, map) <= SHAPE_PX && Math.max(spread(group, 'x'), spread(group, 'y')) > STRETCHED_PX) for (const match of group) found.add(match.index)
+    }
   }
   return found
 }

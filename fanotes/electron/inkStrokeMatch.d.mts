@@ -23,6 +23,6 @@ export declare const coveringFrame: (here: PageFrame, there: PageFrame) => PageF
 export declare const sheetTag: (stroke: { points: MatchPoint[] }, frame: PageFrame | null) => number[] | undefined
 export declare const readSheetTag: (stroke: unknown) => PageFrame | null
 export declare const pairDrawings: (left: readonly MatchStroke[], right: readonly MatchStroke[], frame: PageFrame, hints?: ReadonlyArray<{ w: number; h: number }>) => number[]
-export declare const pageCopies: (arrived: readonly MatchStroke[], there: readonly MatchStroke[], frame: PageFrame) => Set<number>
+export declare const grownPairs: (matches: ReadonlyArray<readonly [MatchStroke, MatchStroke]>, frame: PageFrame) => Set<number>
 export declare const pageAround: (frame: PageFrame, strokes: ReadonlyArray<{ points: MatchPoint[] }>) => PageFrame
 export declare const pageFrameOf: (ink: unknown) => PageFrame | null

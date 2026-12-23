@@ -19,7 +19,7 @@
 // (`liveSheet` in its JSON), and is put on the page of whoever reads it. The strokes of a file and those of the document are
 // told apart by the rule an ink save uses (electron/inkStrokeMatch.mjs), on the page box, not by their fractions.
 import * as Y from 'yjs'
-import { LIVE_SHEET, SAME_PX, framesFit, pageCopies, pairDrawings, pairStrokes, placeStroke, readSheetTag, samePlace, sheetTag, signature, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
+import { LIVE_SHEET, SAME_PX, framesFit, grownPairs, pairDrawings, pairStrokes, placeStroke, readSheetTag, samePlace, sheetTag, signature, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
 
 export type InkPoint = { x: number; y: number }
 export type InkLike = { points: InkPoint[] } & Record<string, unknown>
@@ -224,6 +224,7 @@ export class LiveInk<S extends InkLike> {
     if (cached && (cached as { __j?: string }).__j === json) return cached
     try {
       const value = JSON.parse(json) as Record<string, unknown>
+      const bare = value[LIVE_SHEET] === undefined
       const from = readSheetTag(value)
       delete value[LIVE_SHEET]
       const revived = this.revive(value, Boolean(from))
@@ -231,6 +232,7 @@ export class LiveInk<S extends InkLike> {
       const stroke = brought ?? revived
       this.remember(stroke, id, json)
       if (!brought) this.unframed.add(stroke)
+      if (bare) this.bare.add(stroke)
       return stroke
     } catch {
       return null
@@ -239,6 +241,8 @@ export class LiveInk<S extends InkLike> {
 
   /** Strokes of the document whose page is not known: they lie where their fractions fall on the page here. */
   private readonly unframed = new WeakSet<object>()
+  /** Those that never named one. With a page that no longer fits, an older app has moved the stroke since: the newest place there is. */
+  private readonly bare = new WeakSet<object>()
 
   private frame() { return this.page?.frame() ?? null }
 
@@ -272,19 +276,17 @@ export class LiveInk<S extends InkLike> {
   /**
    * Which stroke of the document each stroke of the file is: one partner each, so a stroke drawn twice stays twice. By its
    * place on the paper where the document names the page; the others by what was drawn, on the page that explains most of them.
-   * `mine`: the pairs that lie at different places where only the file knows its page, so the file is right.
+   * `placed`: the pairs that lie at the same place, also where the document has the stroke from before the page grew.
    */
   private pair(local: ReadonlyArray<Entry<S>>, stored: ReadonlyArray<StoredEntry<S>>) {
     const frame = this.frame() ?? UNIT
     const partner = new Map<Entry<S>, StoredEntry<S>>()
     const placed = new Set<Entry<S>>()
-    const mine = new Set<Entry<S>>()
     const used = new Set<StoredEntry<S>>()
-    const take = (entry: Entry<S>, twin: StoredEntry<S>, inPlace: boolean, byId = false) => {
+    const take = (entry: Entry<S>, twin: StoredEntry<S>, inPlace: boolean) => {
       partner.set(entry, twin)
       used.add(twin)
       if (inPlace) placed.add(entry)
-      else if (!twin.framed && !byId) mine.add(entry)
     }
     const left = () => local.filter((entry) => !partner.has(entry))
     const right = () => stored.filter((entry) => !used.has(entry))
@@ -300,7 +302,7 @@ export class LiveInk<S extends InkLike> {
     const byId = new Map(right().map((entry) => [entry.id, entry]))
     for (const entry of left()) {
       const twin = byId.get(entry.id)
-      if (twin && shapeOf(twin.stroke) === shapeOf(entry.stroke)) take(entry, twin, sameStroke(entry.stroke, twin.stroke), true)
+      if (twin && shapeOf(twin.stroke) === shapeOf(entry.stroke)) take(entry, twin, sameStroke(entry.stroke, twin.stroke))
     }
     step((own, theirs) => {
       const byName = new Map<string, number>(theirs.flatMap((stroke, index) => (typeof stroke.id === 'string' ? [[`${stroke.id}|${shapeOf(stroke)}`, index] as const] : [])))
@@ -312,37 +314,9 @@ export class LiveInk<S extends InkLike> {
       })
     })
     step((own, theirs) => pairDrawings(own, theirs, frame, this.page?.hints?.() ?? []))
-    return { partner, placed, mine, rest: right() }
-  }
-
-  /**
-   * Strokes an app from before `liveSheet` put into the document a second time: it knows its own strokes again only while no
-   * page has grown. They carry the id of a file and no page, and lie where a page of another size has a stroke that is
-   * there already. Not taken in here, and taken out of the document (that app then shows each stroke once as well).
-   */
-  private pageTwice(arrived: ReadonlyArray<StoredEntry<S>>, there: Iterable<string>) {
-    const suspects = arrived.filter((entry) => !entry.framed && /^f[\da-z]+(?:-\d+)?$/u.test(entry.id))
-    if (!suspects.length) return new Set<string>()
-    const raw = (id: string) => {
-      try {
-        const value = JSON.parse(String(this.strokes.get(id)?.get('j'))) as S
-        return Array.isArray(value.points) && value.points.length ? [value] : []
-      } catch { return [] }
-    }
-    const { w, h } = this.frame() ?? UNIT
-    const copies = pageCopies(suspects.map((entry) => entry.stroke), [...there].flatMap(raw), { w, h, ox: 0, oy: 0 })
-    return new Set(suspects.filter((_entry, index) => copies.has(index)).map((entry) => entry.id))
-  }
-
-  private dropCopies(ids: ReadonlySet<string>) {
-    if (!ids.size || this.page?.readOnly) return
-    this.doc.transact(() => {
-      for (const id of ids) {
-        this.strokes.delete(id)
-        this.dead.set(id, true)
-        this.known.delete(id)
-      }
-    }, INK_LOCAL)
+    const older = [...partner].filter(([entry, twin]) => !placed.has(entry) && this.bare.has(twin.stroke) && entry.id !== twin.id)
+    for (const index of grownPairs(older.map(([entry, twin]) => [entry.stroke, twin.stroke] as const), frame)) placed.add(older[index][0])
+    return { partner, placed, rest: right() }
   }
 
   private isCopy(before: S, stroke: S) {
@@ -388,18 +362,7 @@ export class LiveInk<S extends InkLike> {
   attach(local: readonly S[]): S[] {
     const entries = this.assign(local, true)
     const stored = this.entries()
-    // The second copies an older app put in come last: only a file that has them too keeps them.
-    const copies = this.pageTwice(stored, stored.filter((entry) => entry.framed || !entry.id.startsWith('f')).map((entry) => entry.id))
-    const { partner, placed, mine, rest } = this.pair(entries, stored.filter((entry) => !copies.has(entry.id)))
-    if (copies.size) {
-      const second = this.pair(entries.filter((entry) => !partner.has(entry)), stored.filter((entry) => copies.has(entry.id)))
-      second.partner.forEach((twin, entry) => partner.set(entry, twin))
-      second.placed.forEach((entry) => placed.add(entry))
-      second.mine.forEach((entry) => mine.add(entry))
-      rest.push(...second.rest)
-    }
-    const left = new Set(rest.map((entry) => entry.id))
-    const twice = this.pageTwice(rest, stored.filter((entry) => !left.has(entry.id)).map((entry) => entry.id))
+    const { partner, placed } = this.pair(entries, stored)
     const frame = this.frame()
     this.known = new Map(stored.map((entry) => [entry.id, entry.stroke]))
     this.doc.transact(() => {
@@ -409,14 +372,9 @@ export class LiveInk<S extends InkLike> {
         if (twin) {
           this.ids.set(stroke, twin.id)
           const held = this.strokes.get(twin.id)
-          // Moved by somebody since this file was saved: the document has the newer place.
-          if (!held || (!placed.has(entry) && !mine.has(entry))) continue
-          let json = held.get('j') as string
-          if (mine.has(entry) && !this.page?.readOnly) {
-            json = this.encode(stroke)
-            held.set('j', json)
-          }
-          this.remember(stroke, twin.id, json)
+          // Moved by somebody since this file was saved: the document has the newer place. It is never written over from a file.
+          if (!held || !placed.has(entry)) continue
+          this.remember(stroke, twin.id, held.get('j') as string)
           this.known.set(twin.id, stroke)
           continue
         }
@@ -431,8 +389,7 @@ export class LiveInk<S extends InkLike> {
         this.known.set(entry.id, stroke)
       }
     }, INK_LOCAL)
-    this.dropCopies(twice)
-    const result = this.current().filter((stroke) => !twice.has(this.ids.get(stroke) as string))
+    const result = this.current()
     this.known = new Map(result.map((stroke) => [this.ids.get(stroke) as string, stroke]))
     this.lastSnapshot = null
     return result
@@ -550,10 +507,7 @@ export class LiveInk<S extends InkLike> {
         arrived.push({ id, stroke, framed: !this.unframed.has(stroke) })
       }
     }
-    const twice = this.pageTwice(arrived, this.known.keys())
-    // Not inside the change that is just being taken in.
-    if (twice.size) globalThis.setTimeout(() => this.dropCopies(twice), 0)
-    const added = arrived.filter((entry) => !twice.has(entry.id)).map((entry) => {
+    const added = arrived.map((entry) => {
       this.known.set(entry.id, entry.stroke)
       return entry.stroke
     })
