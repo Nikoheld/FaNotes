@@ -438,11 +438,15 @@ const createConverter = (config = {}) => {
         skipped.push({ path: note.main.path, reason: 'held' })
         continue
       }
-      // The very file the undo wrote: the note keeps its identity (`created`), by which a paused share knows it again.
+      // The very files the undo wrote: the note keeps its identity (`created`), by which a paused share knows it again. The file and
+      // what is in it, of every file of the note: a program that writes in place puts another note into the same file. The archive gets
+      // exactly these bytes (loadBytes, and step 4 of convertLocked); a file that changes until then is planned again here.
       const undone = (journal?.items ?? []).filter((other) => other.state === 'reverted' && other.mainPath === item.mainPath && other.undone)
       if (undone.length) {
         const mark = await loc.physical(item.mainPath).then(fileMark).catch(() => null)
-        item.created = undone.findLast((other) => other.undone.mark === mark)?.undone.created ?? item.created
+        const hashes = Object.entries(item.legacy)
+        const isWhole = ({ files = {} }) => Object.keys(files).length === hashes.length && hashes.every(([relative, hash]) => files[relative] === hash)
+        item.created = undone.findLast((other) => other.undone.mark === mark && isWhole(other.undone))?.undone.created ?? item.created
       }
       // Two families of one stem (X.md and X.pdf): the first keeps X.fanote, the others get a numbered name now.
       // A name that exists on disk is decided at write time (equal content is accepted, anything else is renamed).
@@ -1782,7 +1786,7 @@ const createConverter = (config = {}) => {
           delete item.undone
           if (archive?.manifest.created && !renamed && planned.some((file) => file.relative === item.mainPath)) {
             const mark = await at(root, item.mainPath, item.target).then(fileMark).catch(() => null)
-            if (mark) item.undone = { created: archive.manifest.created, mark }
+            if (mark) item.undone = { created: archive.manifest.created, mark, files: Object.fromEntries(planned.map(({ entry, relative }) => [relative, sha256(all.get(entry))])) }
           }
           if (wasEdited || renamed || !whole || state.unreadable) await moveAside(root, id, item.target)
           else await fsp.unlink(target)

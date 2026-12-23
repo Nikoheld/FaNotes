@@ -288,7 +288,7 @@ read its contents through the format core.
   - **A conversion that was undone** (`revertVault`): a share with a person that holds the archive keeps its format, so it stands still (`reverted`): nothing is
     sent, removed or written on either side. The note (`SharePausedBanner`), the share dialog and the list of shares say that the conversion was undone, that the last version stays shared,
     and to share the note again. The share still remembers its archive. Converted again, the same archive (`created`) goes on by itself: the journal notes which file the undo
-    wrote from which archive (`item.undone`: `created` and the file's mark), and a new conversion of that very file keeps `created`. A file that was replaced since gets a new `created`, and the share goes on
+    wrote from which archive (`item.undone`: `created`, the file's mark and the hash of every file of the note), and a new conversion of these very files with this very content keeps `created`. A file that was replaced since gets a new `created`, and the share goes on
     standing still: every save in the app does that, also the one of an open note when the app quits. The same text is no proof, two notes from one template have it. A share made while the note was a plain file goes on with that file, as before.
 - **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
   text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share

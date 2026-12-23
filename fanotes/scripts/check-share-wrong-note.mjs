@@ -122,9 +122,11 @@ class Vault {
     await fsp.writeFile(this.abs(relative), bytes)
   }
   /** The app's own conversion, as it runs in the background. */
-  async convert(explicit = false) {
+  /** `during`: runs while the first note is being converted, between reading its files and writing its archive. */
+  async convert(explicit = false, during = null) {
     this.minutes += 1
-    const converter = convert.createConverter({ appVersion: 'test', deviceName: 'Test', now: () => T0 + 86_400_000 + this.minutes * 60_000 })
+    const renderPreview = during && (async () => { const once = during; during = null; await once?.(); return null })
+    const converter = convert.createConverter({ appVersion: 'test', deviceName: 'Test', now: () => T0 + 86_400_000 + this.minutes * 60_000, ...(renderPreview ? { renderPreview } : {}) })
     for (let run = 0; run < 4; run += 1) if ((await converter.runBatch(this.root, { limit: 50, explicit })).finished !== false) break
   }
   /** "Umwandlung rückgängig machen" in the settings. */
@@ -3756,6 +3758,51 @@ try {
     await sync(id)
     ok('person, undone and shared again: the old share still says why it stands still', says() && !(await got(id)).includes('Ribosom'), problem(id))
     end()
+  })
+
+  /** Ways another note gets into the files that an undo wrote; the first two keep the very file. */
+  const waysToReplace = {
+    'copied over it': async (vault) => { await vault.put('Bio/Z.md', SECRET, 3); await fsp.copyFile(vault.abs('Bio/Z.md'), vault.abs('Bio/X.md')) },
+    'written in place by another program': async (vault) => fsp.writeFile(vault.abs('Bio/X.md'), SECRET),
+    'renamed over it': async (vault) => { await vault.put('Bio/Z.md', SECRET, 3); await fsp.rename(vault.abs('Bio/Z.md'), vault.abs('Bio/X.md')) },
+    'deleted, a new note with the old name': async (vault) => { await fsp.rm(vault.abs('Bio/X.md')); await vault.put('Bio/X.md', SECRET, 3) },
+    'only the handwriting of another note': async (vault) => { await vault.draw('Bio/Z.md', strokesOf(9)); await fsp.copyFile(vault.abs('Bio/Z.famd'), vault.abs('Bio/X.famd')); await fsp.rm(vault.abs('Bio/Z.famd')) },
+    'the handwriting is gone': async (vault) => fsp.rm(vault.abs('Bio/X.famd')),
+  }
+  await scene('person, conversion undone, other content, converted again', async () => {
+    for (const [how, change] of Object.entries(waysToReplace)) for (const when of ['before the share looked', 'after the share looked', 'during the conversion']) {
+      // Gone after it was read: the archive has the whole note as the undo wrote it.
+      if (when === 'during the conversion' && how === 'the handwriting is gone') continue
+      const test = await undone(when === 'before the share looked' ? { after: async ({ anna }) => { await change(anna.vault); await anna.vault.convert(true) } } : {})
+      const { anna, ben, id, theirs, created, problem, end } = test
+      if (when === 'after the share looked') { await change(anna.vault); await test.sync(id); await anna.vault.convert(true) }
+      if (when === 'during the conversion') await anna.vault.convert(true, () => change(anna.vault))
+      for (let count = 0; count < 3; count += 1) await test.sync(id)
+      const { archive } = await store.readFanoteFile(ben.vault.abs(theirs))
+      const text = new TextDecoder().decode(await archive.read('note.md'))
+      const ink = await archive.read('note.famd').then((bytes) => famd.openFamdFile(new TextDecoder().decode(bytes)).ink?.strokes.length, () => 0)
+      const mine = await store.readFanoteFile(anna.vault.abs('Bio/X.fanote')).then((read) => read.archive.manifest.created, () => null)
+      ok(`person, undone, ${how}, ${when}: a new identity, nothing of it is sent, the share stands still`, isSafe(text) && text.includes('Zellkern') && ink === 2 && mine !== created && Boolean(problem(id)) && !anna.shares.liveInfoFor('Bio/X.md'), `${ink} ${mine} ${created} ${problem(id)} ${await anna.vault.names('Bio')} ${text}`)
+      end()
+    }
+  })
+
+  await scene('link, conversion undone, other content, converted again', async () => {
+    for (const how of ['copied over it', 'written in place by another program']) {
+      sceneCount += 1
+      const vault = new Vault()
+      current = vault
+      await vault.put('Bio/X.md', SHARED)
+      await vault.convert()
+      const app = new App(vault)
+      const id = await app.shareLive('Bio/X.md')
+      await vault.undoConversion()
+      await waysToReplace[how](vault)
+      await vault.convert(true)
+      await app.save()
+      await app.save()
+      ok(`link, undone, ${how}, converted again: nothing of the other note`, isSafe(await shown(id)), `${app.record(id)?.paused} ${await vault.names('Bio')}`)
+    }
   })
 
   await scene('person, conversion undone, not certain', async () => {
