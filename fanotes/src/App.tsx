@@ -93,6 +93,7 @@ import { ConfirmDialog } from './components/ConfirmDialog'
 import { MoveToDialog } from './components/MoveToDialog'
 import { QuickCaptureDialog } from './components/QuickCaptureDialog'
 import { appendCapture, formatCaptureEntry, moveTargets } from './lib/organise'
+import { insertNoteText, type InsertedNoteText } from './lib/insertedText'
 import { ExternalChangeBanner } from './components/ExternalChangeBanner'
 import { SharePausedBanner } from './components/SharePausedBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
@@ -8244,7 +8245,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [toast])
 
-  const insertIntoNote = useCallback((value: string) => {
+  const insertIntoNote = useCallback((value: string): InsertedNoteText | false => {
     const notePath = activePathRef.current
     const tab = notePath ? tabsRef.current.find((candidate) => candidate.path === notePath) : null
     if (!notePath || !tab) {
@@ -8259,13 +8260,21 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('In einer PDF-Notiz bleibt erkannter Text in der Handschrift. Wechsle für Markdown in eine normale Notiz.', 'info')
       return false
     }
-    const currentContent = pendingWrites.current.get(notePath) ?? tab.content
-    const separator = currentContent && !currentContent.endsWith('\n') ? '\n\n' : ''
-    updateContent(`${currentContent}${separator}${value}\n`)
+    // The pen layer belongs to the open note: a rename between the insertion and its undo changes the path, not the note.
+    const openPath = () => activePathRef.current || notePath
+    const inserted = insertNoteText({
+      read: () => noteContentFlushed(openPath()),
+      write: (content) => updateContentForRef.current(openPath(), content),
+      save: async () => {
+        editorRef.current?.flushChanges()
+        const pending = pendingWrites.current.get(openPath())
+        return pending === undefined || await saveContentRef.current?.(openPath(), pending) === true
+      },
+    }, value)
     setFocusToken((current) => current + 1)
     toast('Handschrift wurde schön formatiert eingefügt.', 'success')
-    return true
-  }, [toast, updateContent])
+    return inserted
+  }, [noteContentFlushed, toast])
 
   const saveDrawingAssetUntracked = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null) => {
     const session = vaultSessionGenerationRef.current
@@ -9327,6 +9336,10 @@ export default function App({ startupBootstrap }: AppProps) {
     reopenPdf: reopenPdfNote,
     openFile: (file) => { void window.fanotes.openFanoteFiles?.([file]).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) },
   })
+  /** Before the editor's own step: an inserted note, then a conversion the pen layer put into the text (nothing typed since). */
+  const textHistoryStep = useCallback((direction: 'undo' | 'redo') => (
+    noteInsert.historyStep(direction) || (drawingBoardRef.current?.stepConversion(direction) ?? false)
+  ), [noteInsert.historyStep])
   const noteInsertRef = useRef(noteInsert)
   noteInsertRef.current = noteInsert
 
@@ -10994,7 +11007,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={live.joining && !activeEntryMutating && !activeHeld && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={noteInsert.historyStep} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={live.joining && !activeEntryMutating && !activeHeld && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} />
                     </SafeBoundary>
                   </div>
                   )}
