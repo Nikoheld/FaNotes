@@ -146,6 +146,31 @@ fun keepInkMarkerGap(stored: String, text: String): String =
     if (worksheetIdsFromMarkdown(text).isEmpty() || noteInkId(text) != null || !INK_MARKER_AFTER_BLANK_LINE.containsMatchIn(stored)) text
     else text.trimEnd('\n') + "\n\n"
 
+/** A note's text as an editor without the ink marker shows it: the marker and what is empty at the end are taken off. */
+fun textWithoutInkMarker(markdown: String): String = INK_MARKER.replace(markdown, "").trimEnd()
+
+/**
+ * What to store for [text] from an editor that shows [stored] as [textWithoutInkMarker]. An unedited text stays as it
+ * was read: a sheet inserted below the ink marker must not move away from the ink on it. In an edited text the marker
+ * goes back on its own line when the text on one side of it is unchanged; otherwise the save adds it at the end.
+ */
+fun noteTextForSave(stored: String, text: String): String {
+    if (text == textWithoutInkMarker(stored)) return stored
+    if (worksheetIdsFromMarkdown(text).isEmpty() || noteInkId(text) != null) return text
+    val marker = INK_MARKER.find(stored)
+    val rest = if (marker == null) stored else stored.substring(marker.range.last + 1)
+    val below = rest.trimEnd()
+    if (below.isEmpty()) return keepInkMarkerGap(stored, text)
+    val end = if (text.last().isWhitespace()) "" else rest.substring(below.length)
+    if (marker == null) return text + end
+    val above = stored.substring(0, marker.range.first)
+    // The marker's line is empty in the editor. Something typed on it keeps that line, never the hidden marker's.
+    if (text.startsWith(above) && text.startsWith("\n", above.length)) return above + marker.value + text.substring(above.length) + end
+    val head = text.removeSuffix(below)
+    if (below.startsWith("\n") && head.length < text.length && (head.isEmpty() || head.endsWith("\n"))) return head + marker.value + below + end
+    return keepInkMarkerGap(stored, text)
+}
+
 fun stripFamdPayload(source: String): String {
     if (source.isEmpty()) return ""
     var text = source

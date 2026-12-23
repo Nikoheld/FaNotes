@@ -11,6 +11,9 @@ import ch.fasrv.fanotes.desk.NoteTextFieldSurface
 import ch.fasrv.fanotes.desk.parseNoteTextFields
 import ch.fasrv.fanotes.desk.writeNoteTextFieldsAndTombstones
 import ch.fasrv.fanotes.famd.companionPath
+import ch.fasrv.fanotes.famd.noteInkId
+import ch.fasrv.fanotes.famd.noteTextForSave
+import ch.fasrv.fanotes.famd.textWithoutInkMarker
 import ch.fasrv.fanotes.ink.PdfInkEditSetup
 import ch.fasrv.fanotes.ink.PdfRenderedPage
 import ch.fasrv.fanotes.ink.preparePdfInkEdit
@@ -128,7 +131,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 }
                 note = loaded
                 // Remove only the ink marker, preserving worksheet markers and surrounding prose.
-                markdown = loaded.markdown.replace(Regex("<!--\\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\\s*-->"), "").trimEnd()
+                markdown = textWithoutInkMarker(loaded.markdown)
                 loadGeneration++
                 session = InkSession(loaded.document).also { it.fixedSheet = loaded.kind == NoteKind.PDF }
                 document = loaded.document
@@ -581,6 +584,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val target = revision
         val ink = document ?: return@withLock false
         val text = markdown
+        val stored = noteTextForSave(opened.markdown, text)
         val editor = boxes
         val sentBoxes = editor?.fields.orEmpty()
         val base = editor?.base
@@ -601,14 +605,15 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             // guardDisk: a version written meanwhile by another device is never overwritten (see NoteStore.save).
             val places = LinkedHashMap(pendingPlacements)
             val saved = withContext(Dispatchers.IO) {
-                graph.store.save(opened, ink, ch.fasrv.fanotes.famd.keepInkMarkerGap(opened.markdown, text), textFieldBase = base, guardDisk = true, payloadPatch = patch).also {
+                graph.store.save(opened, ink, stored, textFieldBase = base, guardDisk = true, payloadPatch = patch).also {
                     // The ink is on disk: now the pictures it moved.
                     if (places.isNotEmpty()) writePendingPlacements(places)
                     graph.engine.notifyLocalChange()
                 }
             }
             for (id in places.keys) if (pendingPlacements[id] === places[id]) pendingPlacements.remove(id)
-            note = saved
+            // The first save with ink ends the text with the marker's own newline, which reading takes off again.
+            note = if (noteInkId(stored) == null && noteInkId(saved.markdown) != null) saved.copy(markdown = saved.markdown.removeSuffix("\n")) else saved
             if (editor != null) {
                 editor.saved(sentBoxes, saved.payload)
                 showBoxes()
