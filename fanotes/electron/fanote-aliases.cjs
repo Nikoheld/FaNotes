@@ -16,6 +16,7 @@ const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 const layout = require('./fanote-layout.cjs')
+const { retryWhileBusy } = require('./fs-retry.cjs')
 
 const ALIASES_PATH = '.fanotes/fanote-aliases.json'
 const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
@@ -25,7 +26,7 @@ const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const UNREADABLE = 'aliases-unreadable'
 const unreadable = (cause) => Object.assign(new Error('Die Liste der umbenannten Notizen (.fanotes/fanote-aliases.json) ist beschädigt oder nicht lesbar. Die Umwandlung wartet, bis sie wieder da ist.'), { code: UNREADABLE, cause })
 
-const readRaw = (file) => fsp.readFile(file, 'utf8').catch((error) => {
+const readRaw = (file) => retryWhileBusy(() => fsp.readFile(file, 'utf8')).catch((error) => {
   if (error?.code === 'ENOENT') return null
   throw unreadable(error)
 })
@@ -53,8 +54,13 @@ const replace = async (file, before, data) => {
     } finally {
       await handle.close()
     }
-    if (await readRaw(file) !== before) return false
-    await fsp.rename(temporary, file)
+    // Windows: a virus scanner or the sync has it open for a moment. Looked at again before every try.
+    const done = await retryWhileBusy(async () => {
+      if (await readRaw(file) !== before) return false
+      await fsp.rename(temporary, file)
+      return true
+    })
+    if (!done) return false
   } finally {
     await fsp.rm(temporary, { force: true }).catch(() => {})
   }

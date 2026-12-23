@@ -60,7 +60,46 @@ const patched = async (name, make, body) => {
   try { return await body() } finally { fsp[name] = original }
 }
 
+/** On Windows a virus scanner, the sync or a reader keeps the list open for a moment, and replacing or reading it fails until then. */
+const busyOnWindows = async (each, body) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const busy = (code) => Object.assign(new Error(`${code}: the list is open elsewhere`), { code, errno: -1, syscall: 'rename' })
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  try {
+    let renames = 0
+    let reads = 0
+    return await patched('rename', (rename) => async (from, to) => {
+      if (String(to).endsWith('fanote-aliases.json') && (renames += 1) % 4) { await each(renames); throw busy('EPERM') }
+      return rename(from, to)
+    }, () => patched('readFile', (readFile) => async (file, ...rest) => {
+      if (String(file).endsWith('fanote-aliases.json') && (reads += 1) % 5 === 0) throw busy('EBUSY')
+      return readFile(file, ...rest)
+    }, body))
+  } finally { Object.defineProperty(process, 'platform', platform) }
+}
+
+await test('Windows: a list that is open elsewhere for a moment is waited for, and what the sync writes then stays', async () => {
+  const root = await vault()
+  await updateAliases(root, [{ from: 'A.md', to: 'A.fanote' }])
+  let synced = false
+  const answer = await busyOnWindows(async () => {
+    if (synced) return
+    synced = true
+    fs.writeFileSync(listFile(root), JSON.stringify({ v: 1, aliases: { 'A.md': 'A.fanote', 'Fern.md': 'Fern.fanote' } }))
+  }, () => updateAliases(root, [{ from: 'B.md', to: 'B.fanote' }]))
+  assert.deepEqual(answer, [true])
+  assert.deepEqual(aliasesOf(root), { 'A.md': 'A.fanote', 'B.md': 'B.fanote', 'Fern.md': 'Fern.fanote' })
+  assert.deepEqual(fs.readdirSync(path.dirname(listFile(root))), ['fanote-aliases.json'], 'nothing is left beside it')
+})
+
 for (const [way, run] of Object.entries(WAYS)) {
+  await test(`${way}: Windows, the list is open elsewhere again and again: every note goes all the same`, async () => {
+    const root = await vault({ 'Bio/X.md': '# X\n', 'Y.md': '# Y\n', 'Z.md': '# Z\n' })
+    await busyOnWindows(async () => {}, () => run(root))
+    assert.deepEqual(aliasesOf(root), { 'Bio/X.md': 'Bio/X.fanote', 'Y.md': 'Y.fanote', 'Z.md': 'Z.fanote' })
+    for (const old of ['Bio/X.md', 'Y.md', 'Z.md']) assert.equal(exists(root, old), false, old)
+  })
+
   await test(`${way}: every note is in the list, also when only its ending changed`, async () => {
     const root = await vault({ 'Bio/X.md': '# X\n', 'Bio/Y.markdown': '# Y\n', 'Z.pdf': '%PDF-1.4\n%%EOF\n', 'Dup.md': '# Dup\n', 'Dup.pdf': '%PDF-1.4\n%%EOF\n' })
     await run(root)

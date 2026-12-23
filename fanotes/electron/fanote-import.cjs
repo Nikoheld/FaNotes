@@ -165,7 +165,7 @@ const writeJsonAtomic = async (target, value, { makeFolder = true } = {}) => {
     } finally {
       await handle.close()
     }
-    await fsp.rename(temporary, target)
+    await renameWithRetry(temporary, target)
   } catch (error) {
     await fsp.rm(temporary, { force: true }).catch(() => {})
     throw error
