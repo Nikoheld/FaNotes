@@ -8016,6 +8016,8 @@ export default function App({ startupBootstrap }: AppProps) {
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
     const { inkSummary, ...drawing } = payload
+    // What an earlier save found in the file: this one finds it again, unless the board has it by now.
+    if (notePath === activePathRef.current) arrivedInkTurnRef.current += 1
     const asset = await window.fanotes.saveDrawing({
       ...drawing,
       noteRelativePath: notePath ?? undefined,

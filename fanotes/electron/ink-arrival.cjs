@@ -19,6 +19,7 @@ const POINT_KEYS = ['pressure', 't', 'tiltX', 'tiltY']
 const SAME_PX = 0.75
 /** For a stroke that came here on two ways (a note shared live and its file): the numbers can have been rounded twice. */
 const NEAR_PX = 1.5
+const CELL_PX = 4
 /** The parts of a page that say where its strokes belong. */
 const STRUCTURE = ['sections', 'constructionLayers', 'pdfLayout']
 
@@ -82,6 +83,21 @@ const samePlace = (left, leftFrame, right, rightFrame, tolerance) => {
   return true
 }
 
+/** Numbers a file or a board has rounded. */
+const closeNumber = (a, b) => Math.abs(a - b) <= 2e-3 + 1e-4 * Math.max(Math.abs(a), Math.abs(b))
+const closeValue = (a, b) => (typeof a === 'number' && typeof b === 'number' ? closeNumber(a, b) : stable(a) === stable(b))
+/**
+ * The same stroke written by two apps: each rounds, and fills in fields the other leaves out. What both say has to be equal, so a
+ * new colour or width is another stroke.
+ */
+const sameWriting = (left, right) => {
+  for (const key of Object.keys(left)) {
+    if (key === 'points' || key === 'id' || left[key] == null || right[key] == null) continue
+    if (!closeValue(left[key], right[key])) return false
+  }
+  return left.points.every((point, index) => POINT_KEYS.every((key) => !finite(point[key]) || !finite(right.points[index][key]) || closeNumber(point[key], right.points[index][key])))
+}
+
 const idOf = (stroke) => (typeof stroke.id === 'string' ? stroke.id : null)
 
 /**
@@ -92,17 +108,42 @@ const pairStrokes = (left, leftFrame, leftSignatures, right, rightFrame, rightSi
   const waiting = new Map()
   rightSignatures.forEach((key, index) => { const list = waiting.get(key); if (list) list.push(index); else waiting.set(key, [index]) })
   const pairs = new Array(left.length).fill(-1)
+  const open = []
   let moved = 0
   let same = 0
   left.forEach((stroke, index) => {
     const list = waiting.get(leftSignatures[index])
-    if (!list?.length) return
-    const at = list.findIndex((candidate) => samePlace(stroke, leftFrame, right[candidate], rightFrame, SAME_PX))
-    if (at < 0) { moved += 1; return }
+    const at = list ? list.findIndex((candidate) => samePlace(stroke, leftFrame, right[candidate], rightFrame, SAME_PX)) : -1
+    if (at < 0) { open.push(index); return }
     pairs[index] = list[at]
     list.splice(at, 1)
     same += 1
   })
+  if (!open.length) return { pairs, moved, same }
+  // The others by where they begin: one app writes a stroke with other digits and fields than the next.
+  const cell = (stroke, frame) => (stroke.points.length ? [Math.floor((stroke.points[0].x * frame.w - frame.ox) / CELL_PX), Math.floor((stroke.points[0].y * frame.h - frame.oy) / CELL_PX)] : [0, 0])
+  const byStart = new Map()
+  for (const list of waiting.values()) for (const index of list) {
+    const key = `${right[index].points.length}:${cell(right[index], rightFrame)}`
+    const there = byStart.get(key)
+    if (there) there.push(index)
+    else byStart.set(key, [index])
+  }
+  for (const index of open) {
+    const stroke = left[index]
+    const [x, y] = cell(stroke, leftFrame)
+    let found = false
+    for (let near = 0; near < 9 && !found; near += 1) {
+      const there = byStart.get(`${stroke.points.length}:${[x + (near % 3) - 1, y + Math.floor(near / 3) - 1]}`)
+      const at = there ? there.findIndex((candidate) => samePlace(stroke, leftFrame, right[candidate], rightFrame, SAME_PX) && sameWriting(stroke, right[candidate])) : -1
+      if (at < 0) continue
+      pairs[index] = there[at]
+      there.splice(at, 1)
+      same += 1
+      found = true
+    }
+    if (!found && waiting.get(leftSignatures[index])?.length) moved += 1
+  }
   return { pairs, moved, same }
 }
 
@@ -127,7 +168,9 @@ const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto
   const taken = new Set(inFile.pairs)
   const added = theirs.filter((_stroke, index) => !taken.has(index))
   const removed = base.map((_stroke, index) => index).filter((index) => inFile.pairs[index] < 0)
-  if (STRUCTURE.some((key) => stable(known?.[key]) !== stable(stored[key]))) return conflict('page structure')
+  // An app may write out what another leaves unsaid: no sections, or the layers this page has as well.
+  const part = (ink, key) => (Array.isArray(ink?.[key]) && !ink[key].length ? 'null' : stable(ink?.[key]))
+  if (STRUCTURE.some((key) => part(known, key) !== part(stored, key) && part(ours, key) !== part(stored, key))) return conflict('page structure')
   if (!added.length && !removed.length) return SAME
   // A PDF page moves its ink with the page column, which its box does not tell.
   if ((ours.pdfLayout || stored.pdfLayout) && !(sameFrame(frames.ours, frames.stored) && sameFrame(frames.known, frames.stored) && stable(ours.pdfLayout) === stable(stored.pdfLayout))) return conflict('pdf column')

@@ -60,6 +60,19 @@ const run = async () => {
     assert.deepEqual(ids(ink).sort(), ['a', 'b', 'c', 'o'])
     assert.equal(ink.strokes.find((item) => item.id === 'b').color, '#ff0000')
   })
+  await test('the same strokes written by another app (other digits, fields filled in) are the same strokes', () => {
+    // 2026-12-23, real app: a page from the tablet was the known one, the file had been written by the board since. Every older stroke
+    // counted as erased there and added there.
+    const board = (item) => ({ ...item, tool: 'pen', opacity: 1, width: 3.00004, points: item.points.map((point) => ({ ...point, x: Math.round(point.x * 65535) / 65535, y: Math.round(point.y * 65535) / 65535, pressure: Math.round(point.pressure * 1023) / 1023, tiltX: 0 })) })
+    assert.equal(uniteArrivedInk(page([A, B, T]), page([A, B, O, T].map(board)), page([A, B, T, O].map(board))).kind, 'same')
+    assert.deepEqual(ids(uniteArrivedInk(page([A, B]), page([A, B, T].map(board)), page([B, O])).ink), ['b', 'o', 't'], 'the stroke erased here does not come back')
+    assert.deepEqual(ids(uniteArrivedInk(page([A, B].map(board)), page([A, T]), page([A, B, O].map(board))).ink), ['a', 'o', 't'], 'the one erased there goes')
+  })
+  await test('sections and layers one app writes out and the other does not say are no conflict', () => {
+    const layers = { sections: [], constructionLayers: [{ id: 'layer-1' }] }
+    assert.deepEqual(ids(uniteArrivedInk(page([A]), page([A, T], undefined, layers), page([A, O], undefined, layers)).ink), ['a', 'o', 't'])
+    assert.deepEqual(ids(uniteArrivedInk(page([A], undefined, { sections: [] }), page([A, T]), page([A, O], undefined, { sections: [] })).ink), ['a', 'o', 't'])
+  })
   await test('the same strokes on a page that grew are the same strokes, and an arrived one lands on its place', () => {
     const grown = { w: 1100, h: 2400, ox: 120, oy: 0 }
     const move = (item) => stroke(item.id, ...{ a: [50, 50], b: [200, 300], t: [500, 200], o: [100, 900] }[item.id], grown)

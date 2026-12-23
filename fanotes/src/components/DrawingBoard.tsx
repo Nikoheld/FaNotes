@@ -9572,6 +9572,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     // Only when it is still the page this save was made from: another one can have been taken in meanwhile.
     if (result && typeof result === 'object' && 'inkVersion' in result && typeof result.inkVersion === 'string' && inkVersionRef.current === payload.inkBase) inkVersionRef.current = result.inkVersion
+    // The file has the strokes of a page that still waits here, beside ours: the host brings that file, so the older page is not taken any more.
+    if (result && typeof result === 'object' && 'arrivedInk' in result && result.arrivedInk) window.clearTimeout(externalInkTimerRef.current)
     return result
   }, [onSaveDrawing])
 

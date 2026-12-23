@@ -214,6 +214,7 @@ try {
   const afterBoth = await board()
   const all = afterBoth.map((s) => s.id)
   const mine = all.find((id) => !beforeIds.includes(id) && id !== T1.id)
+  console.log(`after the lift: trace ${JSON.stringify(await trace())}`)
   check('after the lift my stroke and every arrived stroke are there, once', Boolean(mine) && once(all, [...openingIds, S0, T0.id, T1.id, mine]) && all.length === beforeIds.length + 2, `${all.length} strokes`)
   check('the stroke I was drawing has its points', (afterBoth.find((s) => s.id === mine)?.n ?? 0) >= 18, `${afterBoth.find((s) => s.id === mine)?.n} points`)
   check('the strokes from before are untouched point by point', sameInk(afterBoth.filter((s) => beforeIds.includes(s.id)), before) === '')
