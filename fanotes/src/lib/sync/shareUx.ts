@@ -26,7 +26,7 @@ export const shareModeHint = (mode: ShareMode): string => (
 export const findRunningShare = (directory: ShareDirectory, rootPath: string, mode: ShareMode, vaultId: string | null): ShareLinkRecord | null => {
   if (mode === 'copy') return null
   return directory.shares.find((share) => (
-    !share.stopped && share.mode === mode && share.rootPath === rootPath && Boolean(vaultId) && share.vaultId === vaultId
+    !share.stopped && !share.paused && share.mode === mode && share.rootPath === rootPath && Boolean(vaultId) && share.vaultId === vaultId
   )) ?? null
 }
 
