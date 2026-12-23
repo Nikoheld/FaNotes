@@ -4397,8 +4397,7 @@ async function readTreeCache(root) {
   }
 }
 
-// The tree cache only seeds the first paint of the next start (a stale or missing one costs one walk), so it is written
-// when the tree really changed and at most once a minute, whatever number of refreshes the autosaves and syncs cause.
+// The tree cache only seeds the first paint of the next start (a missing one costs one walk), so it is written when the tree really changed and at most once a minute, whatever number of refreshes the autosaves and syncs cause.
 const treeCacheWriter = createCoalescedWriter({
   minIntervalMs: 60_000,
   write: async (cachePath, text) => {
@@ -4406,22 +4405,28 @@ const treeCacheWriter = createCoalescedWriter({
     await fsp.mkdir(path.dirname(cachePath), { recursive: true, mode: 0o700 })
     await atomicWrite(cachePath, text, { encoding: 'utf8', mode: 0o600 })
   },
+  remove: (cachePath) => fsp.rm(cachePath, { force: true }),
   onError: (error) => console.warn('FaNotes-Dateibaum-Cache konnte nicht gespeichert werden:', error?.message ?? error),
 })
 
-/** After a change the cache cannot name (trash, undo): a stale file would list entries that are gone at the next start. */
-function discardTreeCache(root) {
+/** Channels after which listed entries are elsewhere or gone: a list from before must not seed a start (the app may be killed). */
+const OUTDATES_TREE_CACHE_IPC = /^fanotes:(rename-entry$|move-entry$|trash-entry$|restore-trashed$|convert-famd|fanote-convert-revert$|set-folder-locations$)/
+
+/** After such a change; `soon`: the list the window reads next is stored at once. */
+function discardTreeCache(root, options) {
   const cachePath = treeCachePath(root)
-  treeCacheWriter.discard(cachePath)
+  treeCacheWriter.discard(cachePath, options)
   try { fs.rmSync(cachePath, { force: true }) } catch { /* the cache is only a first-paint hint */ }
 }
 
-function writeTreeCache(root, entries) {
+/** `epoch`: treeCacheEpoch(root) from before the walk; a list from before a move or deletion is not stored. */
+const treeCacheEpoch = (root) => treeCacheWriter.epoch(treeCachePath(root))
+function writeTreeCache(root, entries, epoch) {
   const cachePath = treeCachePath(root)
   treeCacheWriter.request(cachePath, () => {
     const body = JSON.stringify(entries)
     return { body, text: `{"version":1,"vaultIdentity":${JSON.stringify(treeCacheIdentity(root))},"updatedAt":${JSON.stringify(new Date().toISOString())},"entries":${body}}\n` }
-  })
+  }, epoch)
 }
 
 async function collectMarkdownFiles(root, directory, output, depth = 0, logicalDir = '', containRoot = root) {
@@ -5271,6 +5276,8 @@ function handle(channel, listener) {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!isTrustedIpcSender(event)) throw new Error('Nicht vertrauenswürdiger IPC-Aufruf wurde blockiert.')
     if (mutating) { treeScanCache.bump(); vaultSearchIndex?.markDirty() }
+    const outdates = OUTDATES_TREE_CACHE_IPC.test(channel)
+    if (outdates && currentVaultPath) discardTreeCache(currentVaultPath)
     diagnosticsServiceInstance?.enter(channel)
     const write = writeCapture.started(channel, args)
     const startedAt = performance.now()
@@ -5288,6 +5295,8 @@ function handle(channel, listener) {
       audit.ipcDone(channel, args, startedAt, undefined, error, true)
       throw error instanceof Error ? error : new Error(String(error ?? 'Unbekannter interner Fehler.'))
     } finally {
+      // Again: a list read while this ran may have both or neither place.
+      if (outdates && currentVaultPath) discardTreeCache(currentVaultPath, { soon: true })
       if (mutating) {
         treeScanCache.bump()
         vaultSearchIndex?.markDirty()
@@ -6201,9 +6210,10 @@ function registerIpcHandlers() {
     const { vaultPath } = await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
     if (vaultPath !== root) throw new Error('Der Vault wurde während des Ladens verändert.')
+    const epoch = treeCacheEpoch(root)
     const folderColors = await readFolderColors(root)
     const entries = applyFormerPaths(applyFileColors(await readFastTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root)), await readFormerPaths(root))
-    setImmediate(() => { void writeTreeCache(root, entries) })
+    setImmediate(() => { writeTreeCache(root, entries, epoch) })
     ensureVaultWatch(root)
     return entries
   })
@@ -6218,14 +6228,17 @@ function registerIpcHandlers() {
     // `fresh`: the window found a listed file missing; no earlier walk may answer this one.
     const fresh = options?.fresh === true
     const reusable = fresh ? null : treeScanCache.take(root, { fromWatcher: options?.fromWatcher === true })
-    if (reusable) return reusable
+    // After a move or deletion no list is stored: this one is from after it, or it would not be offered.
+    const keep = (entries) => { if (treeCacheWriter.isEmpty(treeCachePath(root))) writeTreeCache(root, entries); return entries }
+    if (reusable) return keep(reusable)
     // The watcher knows of no change and no own change happened since the last full walk: that walk, kept current by
     // the watcher's folder passes, is the tree (the document search asks for it after every save).
     if (!fresh && vaultWatcher && vaultWatcherRoot === root && vaultWatcher.isSettled()) {
       const live = treeScanCache.liveTree(root)
-      if (live) return live
+      if (live) return keep(live)
     }
     const generation = treeScanCache.begin()
+    const epoch = treeCacheEpoch(root)
     const folderColors = await readFolderColors(root)
     const entries = applyFormerPaths(applyFileColors(await readTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root)), await readFormerPaths(root))
     treeScanCache.setLive(generation, root, entries)
@@ -6233,7 +6246,7 @@ function registerIpcHandlers() {
     await innerMounts.remember(root)
     // The verified local cache makes subsequent starts independent of a full
     // NAS/disk traversal. Refreshing it must never delay the live tree result.
-    setImmediate(() => { void writeTreeCache(root, entries) })
+    setImmediate(() => { writeTreeCache(root, entries, epoch) })
     ensureVaultWatch(root)
     // What the sidebar shows is the watcher's baseline: a later change back to the earlier state is then a change.
     // Only a tree that is shown: the document search, the statistics and the sharing pages ask too, and a new file they
@@ -9411,7 +9424,10 @@ function registerIpcHandlers() {
       if (channel === CONVERT_CHANNELS.revert || channel === CONVERT_CHANNELS.exportLegacy) {
         await conversionHooks.releaseSessions(await assertCurrentVaultRoot())
       }
-      return listener(...args)
+      const result = await listener(...args)
+      // Most rounds find nothing to convert: those leave the stored list alone.
+      if ((result?.converted > 0 || result?.removedPaths?.length) && currentVaultPath) discardTreeCache(currentVaultPath)
+      return result
     }),
     host: {
       renderPreview: conversionHooks.renderPreview,

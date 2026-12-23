@@ -11,7 +11,8 @@ export const HEADING_FOLDS_KEY = 'fanotes.headingFolds.v2'
 export const HEADING_FOLDS_MAX_NOTES = 500
 
 export type HeadingInfo = { line: number; level: number; text: string; key: string }
-export type HeadingFoldStore = Record<string, { keys: string[]; at: number }>
+/** `kept`: folded by the user before their ink section folded, so unfolding the section leaves them folded. */
+export type HeadingFoldStore = Record<string, { keys: string[]; at: number; kept?: string[] }>
 
 type StorageLike = { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }
 
@@ -51,10 +52,11 @@ export const parseHeadingFolds = (raw: string | null | undefined): HeadingFoldSt
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
     const store: HeadingFoldStore = {}
     for (const [path, entry] of Object.entries(parsed as Record<string, unknown>)) {
-      const record = entry as { keys?: unknown; at?: unknown } | null
+      const record = entry as { keys?: unknown; at?: unknown; kept?: unknown } | null
       if (!record || !Array.isArray(record.keys)) continue
       const keys = record.keys.filter((key): key is string => typeof key === 'string')
-      if (keys.length) store[path] = { keys, at: typeof record.at === 'number' ? record.at : 0 }
+      const kept = Array.isArray(record.kept) ? keys.filter((key) => (record.kept as unknown[]).includes(key)) : []
+      if (keys.length) store[path] = { keys, at: typeof record.at === 'number' ? record.at : 0, ...(kept.length ? { kept } : {}) }
     }
     return store
   } catch { return {} }
@@ -108,10 +110,13 @@ export const textWithoutFolds = (text: string, keys: readonly string[]): string 
 
 export const recallHeadingFolds = (path: string, storage?: StorageLike | null): string[] => loadHeadingFolds(storage)[path]?.keys ?? []
 
+export const recallKeptHeadingFolds = (path: string, storage?: StorageLike | null): string[] => loadHeadingFolds(storage)[path]?.kept ?? []
+
 /** An empty list forgets the note. */
-export const rememberHeadingFolds = (path: string, keys: readonly string[], storage?: StorageLike | null, now = Date.now()) => {
+export const rememberHeadingFolds = (path: string, keys: readonly string[], storage?: StorageLike | null, now = Date.now(), keep: ReadonlySet<string> = new Set()) => {
   const store = loadHeadingFolds(storage)
-  if (keys.length) store[path] = { keys: [...keys], at: now }
+  const kept = keys.filter((key) => keep.has(key))
+  if (keys.length) store[path] = { keys: [...keys], at: now, ...(kept.length ? { kept } : {}) }
   else if (path in store) delete store[path]
   else return false
   return saveHeadingFolds(store, storage)

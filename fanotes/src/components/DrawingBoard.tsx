@@ -5667,6 +5667,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     void paper?.offsetHeight
     const nextPaintW = writePageStayExtent(nextW, paper?.offsetWidth ?? 0)
     const nextPaintH = writePageStayExtent(nextH, paper?.offsetHeight ?? 0)
+    // The ink becomes 0–1 of the sheet as painted. A page made shorter than its text and documents must not stay below
+    // that sheet: once the text folded, the sheet shrank to the page and every stroke was drawn and saved too high.
+    if (nextH < prevH && nextPaintH > nextH) {
+      sourceHeightRef.current = nextPaintH
+      setSourceHeight(nextPaintH)
+      applyInkExtentStyles(nextPaintH, nextW)
+    }
     // keepMarkOnPage returns the value itself on an axis whose extent and
     // origin stay; a bottom grow then leaves x alone instead of calling into
     // the page module twice per sample.
@@ -7119,6 +7126,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const toggleSection = useCallback((id: string) => {
     const section = sectionsRef.current.find((entry) => entry.id === id)
     if (!section || activeStrokeRef.current) return
+    // Only a section folds a heading. A subsection is not a markdown heading.
+    const foldHeading = (collapsed: boolean) => {
+      if (section.parentId === null) onSectionFoldRef.current?.(topLevelSectionIndex(sectionsRef.current, id), collapsed)
+    }
     beginSectionPictures()
     if (section.collapsed) {
       const hiddenPx = section.hidden?.heightPx ?? 0
@@ -7134,13 +7145,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         return
       }
       strokesRef.current = collapseSection(plan, withSectionPictures(strokesRef.current), sectionsRef.current, sheet, forEachTrackedStroke, cloneSectionStroke)
+      // The text folds while the page still holds the sheet, so the page then shrinks to what is left on it.
+      foldHeading(true)
       if (plan.hiddenPx > 0) setPageExtent(Math.max(WRITE_SLACK_HEIGHT, sourceHeightRef.current - plan.hiddenPx), sourceWidthRef.current)
     }
     strokesRef.current = finishSectionPictures(strokesRef.current)
     indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
     commitSections([...sectionsRef.current])
-    // Only a section folds a heading. A subsection is not a markdown heading.
-    if (section.parentId === null) onSectionFoldRef.current?.(topLevelSectionIndex(sectionsRef.current, id), section.collapsed)
+    if (!section.collapsed) foldHeading(false)
     afterSectionChange({ resetHistory: true })
   }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures, setPageExtent, sheetPx, withSectionPictures])
 
