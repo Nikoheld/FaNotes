@@ -324,6 +324,9 @@ const createVaultSearchIndex = (deps) => {
     }
   }
 
+  /** The copy of a page's ink in the asset folder stays when its note is deleted. Nothing can be opened for it, so it is no hit and is not read. */
+  const isOrphan = (record) => record.kind === 'drawing' && !owners.has(record.id)
+
   // --- handwriting ---------------------------------------------------------------------------------------
   const unreadable = new WeakSet()
   let renewals = 0
@@ -391,7 +394,7 @@ const createVaultSearchIndex = (deps) => {
     let left = most
     for (const record of [...order]) {
       if (disposed) return null
-      if (!record.buffer || unreadable.has(record)) continue
+      if (!record.buffer || unreadable.has(record) || isOrphan(record)) continue
       if (record.inkOld || (record.inkKey && readings?.has(record.inkKey))) {
         if (!left) return { more: true }
         left -= 1
@@ -595,7 +598,7 @@ const createVaultSearchIndex = (deps) => {
       const hits = []
       let sliceStart = performance.now()
       for (const record of order) {
-        if (record.buffer && matcher.first(record.buffer) >= 0) hits.push({ record, matches: matcher.count(record.buffer) })
+        if (record.buffer && !isOrphan(record) && matcher.first(record.buffer) >= 0) hits.push({ record, matches: matcher.count(record.buffer) })
         if (performance.now() - sliceStart > SLICE_MS) {
           await yieldToLoop()
           if (superseded()) return []
@@ -631,7 +634,7 @@ const createVaultSearchIndex = (deps) => {
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     *documents() {
       for (const record of order) {
-        if (!record.kind || record.skip || !record.buffer) continue
+        if (!record.kind || record.skip || !record.buffer || isOrphan(record)) continue
         yield {
           key: record.key,
           kind: record.kind,

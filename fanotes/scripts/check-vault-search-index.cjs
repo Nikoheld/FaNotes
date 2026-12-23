@@ -146,6 +146,7 @@ const run = async () => {
   read.dispose()
 
   await handwritingCheck(plain)
+  await orphanCheck()
 
   // Saved index: restored without reading any file.
   await index.flush()
@@ -395,6 +396,36 @@ const handwritingCheck = async (plain) => {
   both.dispose()
   fs.utimesSync(path.join(root, 'a/Zeit.md'), at, at)
   fs.rmSync(bothSaved, { force: true })
+}
+
+/** The copy of a page's ink stays in the asset folder when its note is deleted: no hit (one put it into the open note), not listed, not read. */
+const orphanCheck = async () => {
+  const plain = deps()
+  let gone = false
+  const inky = {
+    ...plain,
+    persistPath: null,
+    listFiles: async () => (await plain.listFiles()).filter((file) => !gone || file.relativePath !== 'a/Zeit.md'),
+    listReadings: async () => new Set(),
+    listDrawings: async () => ['abc', 'fremd'].map((id) => ({ id, fingerprint: id })),
+    readDrawing: async (id) => ({ title: `Handschrift ${id}`, dataRelativePath: `.fanotes/assets/${id}.json`, transcript: '0.4000\twaisenwort', inkKey: `ink-${id}`, readKey: null }),
+  }
+  const index = createVaultSearchIndex(inky)
+  const drawings = async () => (await index.search('waisenwort')).map((hit) => [hit.drawingId, hit.notePath])
+  const listed = () => [...index.documents()].filter((doc) => doc.kind === 'drawing').map((doc) => doc.key)
+  const unread = async () => (await index.nextUnread())?.inkKey ?? null
+  assert.deepEqual(await drawings(), [['abc', 'a/Zeit.md']], 'only the drawing that has a note')
+  assert.deepEqual(listed(), ['drawing:abc'])
+  assert.equal(await unread(), 'ink-abc')
+  gone = true
+  index.markDirty()
+  assert.deepEqual(await drawings(), [], 'its note is deleted')
+  assert.deepEqual(listed(), [])
+  assert.equal(await unread(), null)
+  gone = false
+  index.markDirty()
+  assert.deepEqual(await drawings(), [['abc', 'a/Zeit.md']], 'and restored')
+  index.dispose()
 }
 
 const memoryCheck = async () => {

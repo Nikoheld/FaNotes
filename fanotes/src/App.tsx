@@ -819,10 +819,6 @@ const attachNoteInk = (content: string, id: string) => {
   return `${content}${separator}<!-- fanotes-ink:${id} -->\n`
 }
 
-const replaceNoteInk = (content: string, id: string) => noteInkId(content)
-  ? content.replace(NOTE_INK_MARKER, `<!-- fanotes-ink:${id} -->`)
-  : attachNoteInk(content, id)
-
 /**
  * The note's saved handwriting: the `.famd` companion first (it is rewritten
  * on every ink save), then the drawing-library record the note's ink marker
@@ -8029,29 +8025,16 @@ export default function App({ startupBootstrap }: AppProps) {
       return
     }
     if (hit.notePath) {
-      await openNote(hit.notePath)
+      if (!(await openNote(hit.notePath))) return
       reveal(hit.notePath)
       drawingOpenRef.current = true
       setDrawingOpen(true)
       return
     }
 
-    if (!activeTab) {
-      toast('Öffne eine Notiz, um die gefundene Handschrift darauf anzuzeigen.', 'info')
-      return
-    }
-    try {
-      const document = await window.fanotes.readDrawing(hit.drawingId)
-      if (activePathRef.current !== activeTab.path) return
-      const currentContent = pendingWrites.current.get(activeTab.path) ?? activeTab.content
-      const nextContent = replaceNoteInk(currentContent, document.id)
-      if (nextContent !== currentContent) updateContent(nextContent)
-      setDrawingSession((current) => ({ key: current.key + 1, document, path: activeTab.path }))
-      openDrawing()
-    } catch (error) {
-      toast(error instanceof Error ? error.message : 'Handschrift-Seite konnte nicht geöffnet werden.', 'error')
-    }
-  }, [activeTab, openDrawing, openNote, toast, updateContent])
+    // The ink of a note that is gone. It never goes into the open one: that would replace the handwriting there.
+    toast('Zu dieser Handschrift gibt es keine Notiz mehr.', 'info')
+  }, [openNote, toast])
 
   // A search hit in a text box: the box comes into view as soon as it is laid out on its sheet.
   useEffect(() => {
