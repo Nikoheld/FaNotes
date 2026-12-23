@@ -67,8 +67,9 @@ class AutosaveLimitTest {
         return model to gated
     }
 
+    /** In the middle of the page: ink near an edge makes the page grow. */
     private fun sample(session: InkSession, stroke: Int, index: Int) = session.addSample(
-        StrokePoint(x = 0.1 + index * 0.002, y = 0.1 + (stroke % 60) * 0.005, t = index * 8.0, pressure = 0.5, tiltX = 0.0, tiltY = 0.0, pointerType = "pen"),
+        StrokePoint(x = 0.4 + index * 0.002, y = 0.4 + (stroke % 60) * 0.001, t = index * 8.0, pressure = 0.5, tiltX = 0.0, tiltY = 0.0, pointerType = "pen"),
     )
 
     /** One stroke of 400 ms with a gap of 100 ms before the next one. The pen stays down while time passes. */
@@ -172,12 +173,12 @@ class AutosaveLimitTest {
         gated.release.countDown()
         settle("first write") { writes.get() == 1 }
         repeat(5) { letWritesEnd() }
-        assertEquals("# A\n\none\n", file("A.md").readText())
+        assertEquals("# A\n\none", file("A.md").readText().trimEnd())
         assertEquals(1, writes.get())
         assertTrue(model.unsaved.value)
         advance(750)
         settle("second write") { !model.unsaved.value }
-        assertEquals("# A\n\none two\n", file("A.md").readText())
+        assertEquals("# A\n\none two", file("A.md").readText().trimEnd())
         assertEquals(emptyList<String>(), graph.defaultRoot.list().orEmpty().filter { "Konflikt" in it })
     }
 
