@@ -518,8 +518,14 @@ recipient's saves go back through the same share; on a clash the shared version 
 local one is kept as a "Konflikt" copy.
 
 Limits: 50 MB per shared file, 3000 files and 512 MB per share. A shared note is its `.md` / `.famd` /
-`.pdf` family, or its one `.fanote` archive; a shared folder is everything syncable below it. A share does not follow a rename of the
-shared path on the owner's side. What happens when the note is converted to `.fanote`, when that is undone, and to shares of converted notes from before the title
+`.pdf` family, or its one `.fanote` archive; a shared folder is everything syncable below it. A share follows what
+the app itself renames or moves (the note, the shared folder, a folder it lies in), on the device that did it: `userShares.ts` `follow` remembers the new
+place (`ShareLocal.place`; for a note the recipient renames in their own tree `ShareLocal.names`). The title of a share cannot change, so inside the share
+the files keep the names it began with: the file ids and the live room stay, the other person keeps their name of the note, and the live session is joined
+again under the new path, where both sides' strokes and text are united. From before the rename until that session has ended nothing of the share is written
+or sent (`holdFor`), or a file that arrives in between would bring the old name back. Which note it is still has to be proven at the new place (`shareSource.ts`);
+a share that stands still because another note has its name does not follow. A rename by another program, or on another device of the owner, is not
+followed there: the share says that its note is missing. A note renamed inside a shared folder gets its new name on the other side too. What happens when the note is converted to `.fanote`, when that is undone, and to shares of converted notes from before the title
 named the archive: `docs/FANOTE_FORMAT.md` 2.5.
 
 ## Live co-editing

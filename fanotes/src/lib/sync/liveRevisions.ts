@@ -116,6 +116,15 @@ export class LiveRevisions {
   /** True when this is the text the session ended with here. */
   isLast(text: string) { return this.left !== null && plain(text) === this.left.text }
 
+  /** The note was renamed or moved while it was open: this session ends, and the editor joins again under the new path. */
+  moved = false
+
+  /**
+   * True when the text the editor joins with after a rename is one this session had. What the others typed last may not have
+   * reached the app's copy of the text any more: it is older than the session then, and nothing was deleted here.
+   */
+  isStale(text: string) { return this.moved && (!this.left || this.settlesIn > 0) && this.states.has(plain(text)) }
+
   uploaded(fileId: string, origin: string) {
     if (origin.startsWith('~')) this.unconfirmed.add(fileId)
     else this.unconfirmed.delete(fileId)
