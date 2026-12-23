@@ -29,9 +29,10 @@ export type ShareCandidate = { archive: string; created: string; print: string }
 /**
  * Why a share stands still. `missing`: nothing there. `other`: something else has the name, or it is not sure. `unreadable`:
  * the note, or a part of it (handwriting that is damaged or not synced yet), cannot be read. `large`: more than a share holds.
- * `unchecked`: only the server could say whether it is the note, and it did not answer yet.
+ * `unchecked`: only the server could say whether it is the note, and it did not answer yet. `reverted`: a share with a person holds
+ * the note's archive, and the conversion was undone here.
  */
-export type SharePause = 'missing' | 'other' | 'unreadable' | 'large' | 'unchecked'
+export type SharePause = 'missing' | 'other' | 'unreadable' | 'large' | 'unchecked' | 'reverted'
 
 /** The note was not read whole, or would not go out whole: it is not sent at all. */
 export class ShareIncompleteError extends Error {
@@ -85,7 +86,7 @@ export const parseShareSource = (value: unknown): ShareSource | undefined => {
  * The share stands still because what lies at its path is not certain to be its note, or because nothing lay there. What is renamed or
  * deleted in a folder of that name then does not change what the share remembers.
  */
-export const isDoubt = (why: SharePause | undefined) => why === 'other' || why === 'unchecked' || why === 'unreadable' || why === 'missing'
+export const isDoubt = (why: SharePause | undefined) => why === 'other' || why === 'unchecked' || why === 'unreadable' || why === 'missing' || why === 'reverted'
 
 export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' || value === 'large' || value === 'unchecked' ? value : undefined)
 
@@ -326,6 +327,8 @@ export const sharePauseLabel = (why: SharePause | 'vault'): string => (
       ? 'Wird nicht aktualisiert: gerade nicht vollständig lesbar. Der letzte Stand bleibt geteilt.'
       : why === 'large'
       ? 'Wird nicht aktualisiert: für eine Freigabe zu groß. Der letzte Stand bleibt geteilt.'
+      : why === 'reverted'
+      ? 'Pausiert: Die Umwandlung dieser Notiz wurde rückgängig gemacht. Nichts ist verloren, der letzte Stand bleibt geteilt. Teile die Notiz neu, damit Änderungen wieder ankommen.'
       : why === 'unchecked'
       ? 'Wird nicht aktualisiert: konnte noch nicht geprüft werden (keine Antwort vom Server). Der letzte Stand bleibt geteilt.'
       : 'Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'

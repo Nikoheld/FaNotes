@@ -334,11 +334,13 @@ try {
     selection.removeAllRanges()
     selection.addRange(range)
     const text = selection.toString()
-    // The button reads the selection when it is pressed (the toolbar may be tucked away while the pen is out).
-    document.querySelector('button[aria-label="Auswahl markieren"]')?.click()
     return text.includes('Aufgabe')
   })
   ok('the owner selects text on the PDF page', selected)
+  // In a "Mathe" folder the subject toolbar keeps this tool in the "more" menu, which is only in the page while it is open.
+  const markButton = ownerPage.locator('button[aria-label="Auswahl markieren"]').first()
+  if (!(await markButton.count())) await ownerPage.locator('button[aria-label="Weitere PDF-Aktionen"]').first().click()
+  await markButton.click()
   if (process.env.SHARE_FILES_DEBUG_DIR) {
     await sleep(4000)
     console.log('debug marks: record', JSON.stringify((await record(id))?.notes?.[0]?.content ?? '').slice(0, 200), 'owner famd body', JSON.stringify(famd.stripFamdPayload(fs.readFileSync(ownerFamd, 'utf8'))).slice(0, 200))

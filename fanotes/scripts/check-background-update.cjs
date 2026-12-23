@@ -1009,7 +1009,9 @@ async function checkWindowsHelpers(temporary) {
       LaunchArgs: Buffer.from(JSON.stringify(switches), 'utf8').toString('base64'),
     })
     assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
-    for (let attempt = 0; attempt < 50 && !fs.existsSync(recorded); attempt += 1) await sleep(200)
+    // cmd creates the file before it writes the line into it.
+    const hasLine = () => fs.existsSync(recorded) && fs.readFileSync(recorded, 'utf8').endsWith('\n')
+    for (let attempt = 0; attempt < 50 && !hasLine(); attempt += 1) await sleep(200)
     const line = fs.readFileSync(recorded, 'utf8')
     assert.match(line, /--use-gl=angle/u, line)
     assert.match(line, /--force-device-scale-factor=2/u, line)

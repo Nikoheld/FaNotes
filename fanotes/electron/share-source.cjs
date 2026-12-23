@@ -350,6 +350,19 @@ const savingSeenFile = async (root, logical, write) => {
 }
 
 /**
+ * Since when the archive lies where it is, as the file system tells: a rename changes the `ctime` of what is renamed, and so does
+ * every save. Also of the folders it lies in, up to the vault's own: one of them can have been
+ * renamed with the note in it, and a note that lay beside it can have been deleted. Undefined where the vault is linked to another place.
+ */
+const restsSince = async (root, links, archive, target) => {
+  if (!links || folderLocations.longestPrefix(links, archive)) return undefined
+  const segments = path.relative(root, target).split(path.sep)
+  if (!segments[0] || segments[0] === '..' || path.isAbsolute(segments[0])) return undefined
+  const infos = await Promise.all([fsp.stat(root), ...segments.map((_, index) => fsp.lstat(path.join(root, ...segments.slice(0, index + 1))))])
+  return Math.max(...infos.map((info) => info.ctimeMs))
+}
+
+/**
  * `locate(relativePath, 'file' | 'directory')` finds a vault path on disk (`{ target }`) and throws ENOENT when it is not
  * there. `archive`: the archive the share remembers; then only that one is looked at. `openIdentity(target)`: `created` of the note
  * the app has open for that archive (FanoteVault.openIdentity), as it reads the note from there. `held`: what the share remembers
@@ -360,7 +373,7 @@ const savingSeenFile = async (root, logical, write) => {
  *                      (`proven`: the remembered archive was converted back to it);
  *   'archive'          `archive`, `created` (the manifest's: it stays with a note for life and tells two notes of one name
  *                      apart), `readPath` (the path the app reads this note under), `proven` (this device's conversion
- *                      says that a file of the old path became this very archive; an alias never does);
+ *                      says that a file of the old path became this very archive; an alias never does), then also `restsSince`;
  *   'none'             `reason`: 'missing' or 'unreadable' (`gone`: nothing is there, but perhaps only because a drive is away).
  * `links`: the folders of this vault that lie elsewhere on the computer (folder-locations.cjs), `samePlace`: see locateLinked.
  * `stale`: the archive was just replaced and the app still has the previous note open: a read now would give that one's text.
@@ -469,7 +482,10 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
     if (targets.length === 1 && claims.size <= 1) {
       const found = await openArchive(targets[0])
       // Not one that was stopped before the old file went: that file may have been edited since and hold the newer text.
-      if (matching(found) && items.some((item) => (item.state ?? 'removed') === 'removed' && item.created === found.created)) return await archived(found, { proven: true, ...await pastOf(), ...rivalOf(found) })
+      if (matching(found) && items.some((item) => (item.state ?? 'removed') === 'removed' && item.created === found.created)) {
+        const since = await restsSince(root, links, found.archive, found.target)
+        return await archived(found, { proven: true, ...(since !== undefined ? { restsSince: since } : {}), ...await pastOf(), ...rivalOf(found) })
+      }
     }
     // An alias (this device's, or one that arrived from another) only says which archive to look at. After "convert, rename, new
     // note with the old name" that is another note, whatever its number, so it is never proof: the text on the server is.
@@ -491,4 +507,4 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
   }
 }
 
-module.exports = { HELD_NOTES, lookUpShareSource, placeOf, savingSeenFile }
+module.exports = { HELD_NOTES, fileMark, lookUpShareSource, placeOf, savingSeenFile }
