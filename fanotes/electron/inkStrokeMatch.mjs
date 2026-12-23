@@ -16,7 +16,9 @@
 export const LIVE_SHEET = 'liveSheet'
 
 const POINT_KEYS = ['pressure', 't', 'tiltX', 'tiltY']
-/** Saving rounds the page box to whole pixels and a position to 1/65535 of the page. */
+/** A file keeps a position as one of so many steps of the page: more than 2 px each on a page of 145,200 px. */
+const STEPS = 65535
+/** Saving rounds the page box to whole pixels. The steps of both pages come on top (`reachOf`). */
 export const SAME_PX = 0.75
 /** For a stroke that came here on two ways (a note shared live and its file): the numbers can have been rounded twice. */
 export const NEAR_PX = 1.5
@@ -64,14 +66,18 @@ export const frameOf = (ink) => {
 }
 export const sameFrame = (left, right) => left.w === right.w && left.h === right.h && left.ox === right.ox && left.oy === right.oy
 
+/** How far apart one position can be on two pages, px: `tolerance`, and what a file rounds on each. */
+export const reachOf = (left, right, tolerance) => ({ x: tolerance + (left.w + right.w) / STEPS, y: tolerance + (left.h + right.h) / STEPS })
+
 /** Whether two strokes with the same number of points lie on the same place of the paper. */
 export const samePlace = (left, leftFrame, right, rightFrame, tolerance) => {
   if (left.points.length !== right.points.length) return false
+  const reach = reachOf(leftFrame, rightFrame, tolerance)
   for (let index = 0; index < left.points.length; index += 1) {
     const a = left.points[index]
     const b = right.points[index]
-    if (!(Math.abs((a.x * leftFrame.w - leftFrame.ox) - (b.x * rightFrame.w - rightFrame.ox)) <= tolerance)) return false
-    if (!(Math.abs((a.y * leftFrame.h - leftFrame.oy) - (b.y * rightFrame.h - rightFrame.oy)) <= tolerance)) return false
+    if (!(Math.abs((a.x * leftFrame.w - leftFrame.ox) - (b.x * rightFrame.w - rightFrame.ox)) <= reach.x)) return false
+    if (!(Math.abs((a.y * leftFrame.h - leftFrame.oy) - (b.y * rightFrame.h - rightFrame.oy)) <= reach.y)) return false
   }
   return true
 }
@@ -114,7 +120,9 @@ export const pairStrokes = (left, leftFrame, leftSignatures, right, rightFrame, 
   })
   if (!open.length) return { pairs, moved, same }
   // The others by where they begin: one app writes a stroke with other digits and fields than the next.
-  const cell = (stroke, frame) => (stroke.points.length ? [Math.floor((stroke.points[0].x * frame.w - frame.ox) / CELL_PX), Math.floor((stroke.points[0].y * frame.h - frame.oy) / CELL_PX)] : [0, 0])
+  const reach = reachOf(leftFrame, rightFrame, SAME_PX)
+  const size = { x: Math.max(CELL_PX, reach.x), y: Math.max(CELL_PX, reach.y) }
+  const cell = (stroke, frame) => (stroke.points.length ? [Math.floor((stroke.points[0].x * frame.w - frame.ox) / size.x), Math.floor((stroke.points[0].y * frame.h - frame.oy) / size.y)] : [0, 0])
   const byStart = new Map()
   for (const list of waiting.values()) for (const index of list) {
     const key = `${right[index].points.length}:${cell(right[index], rightFrame)}`
@@ -207,7 +215,7 @@ const sameBrush = (left, right) => left.brush == null || right.brush == null || 
 
 /** A page grows, it does not become five times as tall. */
 const MAX_STRETCH = 5
-/** How well the shape of a stretched stroke has to fit: a file rounds a position to far less than this. */
+/** How well the shape of a stretched stroke has to fit, beside the rounding of the file. */
 const SHAPE_PX = 0.3
 /** How far the beautifier may have moved a point of a stroke. */
 const NEATER_PX = 6
@@ -218,7 +226,7 @@ const SAME_SCALE = 1e-3
 const measure = (stroke, frame) => {
   const xs = stroke.points.map((point) => point.x * frame.w)
   const ys = stroke.points.map((point) => point.y * frame.h)
-  const axis = (values) => {
+  const axis = (values, step) => {
     let low = 0
     let high = 0
     let sum = 0
@@ -227,13 +235,13 @@ const measure = (stroke, frame) => {
       if (values[index] > values[high]) high = index
       sum += values[index]
     }
-    return { values, low, high, span: values[high] - values[low], mean: sum / values.length }
+    return { values, low, high, step, span: values[high] - values[low], mean: sum / values.length }
   }
   const first = stroke.points[0]?.t
   const last = stroke.points[stroke.points.length - 1]?.t
   // A pen's times count from the start of the app; made strokes (figures, imports) have none or start at 0.
   const timed = finite(first) && finite(last) && first >= 1 && last > first
-  const measured = { stroke, x: axis(xs), y: axis(ys), shaped: false, timed, start: timed ? first : 0, end: timed ? last : 0 }
+  const measured = { stroke, x: axis(xs, frame.w / STEPS), y: axis(ys, frame.h / STEPS), shaped: false, timed, start: timed ? first : 0, end: timed ? last : 0 }
   measured.shaped = hasShape(measured)
   return measured
 }
@@ -241,18 +249,20 @@ const measure = (stroke, frame) => {
 /** Whether the shape of a stroke is one that another stroke does not have by chance: not a dot, not a straight line. */
 const hasShape = ({ x, y }) => {
   const count = x.values.length
+  const bend = 3 + 2 * Math.max(x.step, y.step)
   if (count < 5 || Math.max(x.span, y.span) < 8) return false
   const dx = x.values[count - 1] - x.values[0]
   const dy = y.values[count - 1] - y.values[0]
   const length = Math.hypot(dx, dy)
   return x.values.some((value, index) => (length < 1
     ? Math.hypot(value - x.values[0], y.values[index] - y.values[0])
-    : Math.abs((value - x.values[0]) * dy - (y.values[index] - y.values[0]) * dx) / length) >= 3)
+    : Math.abs((value - x.values[0]) * dy - (y.values[index] - y.values[0]) * dx) / length) >= bend)
 }
 
-/** `right` stretched and shifted along one axis gives `left`. */
-const fitsAxis = (left, right, limit = SHAPE_PX) => {
-  const scale = right.span >= MIN_SPAN_PX ? (left.values[right.high] - left.values[right.low]) / right.span : 1
+/** `right` stretched and shifted along one axis gives `left`. Each point is rounded on both, and so are the two that tell the stretch. */
+const fitsAxis = (left, right, tolerance = SHAPE_PX) => {
+  const limit = tolerance + 1.5 * (left.step + right.step)
+  const scale = right.span >= Math.max(MIN_SPAN_PX, 4 * right.step) ? (left.values[right.high] - left.values[right.low]) / right.span : 1
   if (!(scale > 1 / MAX_STRETCH) || !(scale < MAX_STRETCH)) return false
   const shift = left.mean - right.mean * scale
   return left.values.every((value, index) => Math.abs(right.values[index] * scale + shift - value) <= limit)
@@ -294,7 +304,7 @@ const drawingIndex = (rights, byLook) => {
   return (entry) => {
     const look = lookOf(entry.stroke)
     const at = balanceOf(entry)
-    const reach = entry.x.span > MIN_SPAN_PX * 2 ? 3 * SHAPE_PX / entry.x.span : 1
+    const reach = entry.x.span > MIN_SPAN_PX * 2 ? 3 * (SHAPE_PX + 2 * entry.x.step) / entry.x.span : 1
     const shaped = () => between(listOf('b', look), at - reach, at + reach)
     if (!entry.timed) return shaped()
     const then = between(listOf('t', look), entry.start - 0.5, entry.start + 0.5)
@@ -318,7 +328,7 @@ const pageMapOf = (matches) => {
     if (span < 100) return null
     const scale = (high.left[axis].mean - low.left[axis].mean) / span
     const shift = low.left[axis].mean - low.right[axis].mean * scale
-    return matches.every((match) => Math.abs(match.right[axis].mean * scale + shift - match.left[axis].mean) <= NEAR_PX) ? { scale, shift } : null
+    return matches.every((match) => Math.abs(match.right[axis].mean * scale + shift - match.left[axis].mean) <= NEAR_PX + match.left[axis].step + match.right[axis].step) ? { scale, shift } : null
   }
   if (matches.length < 3) return null
   const x = line('x')
@@ -326,10 +336,12 @@ const pageMapOf = (matches) => {
   return x && y ? { x: x.scale, y: y.scale, bx: x.shift, by: y.shift } : null
 }
 
-const missBy = (left, right, map) => {
+/** How far `right`, put on the page of `left` by `map`, misses it: 1 is `tolerance` and the rounding of both, on either axis. */
+const missBy = (left, right, map, tolerance) => {
+  const reach = { x: tolerance + left.x.step + right.x.step, y: tolerance + left.y.step + right.y.step }
   let worst = 0
   for (let index = 0; index < left.x.values.length; index += 1) {
-    worst = Math.max(worst, Math.abs(right.x.values[index] * map.x + map.bx - left.x.values[index]), Math.abs(right.y.values[index] * map.y + map.by - left.y.values[index]))
+    worst = Math.max(worst, Math.abs(right.x.values[index] * map.x + map.bx - left.x.values[index]) / reach.x, Math.abs(right.y.values[index] * map.y + map.by - left.y.values[index]) / reach.y)
   }
   return worst
 }
@@ -351,7 +363,9 @@ export const pairDrawings = (left, right, frame, hints = []) => {
     pairs[index] = candidate
     used.add(candidate)
   }
-  const cellOf = (entry, x, y) => `${lookOf(entry.stroke)}|${Math.floor(x / CELL_PX)}|${Math.floor(y / CELL_PX)}`
+  const near = reachOf(frame, frame, NEAR_PX)
+  const size = { x: Math.max(CELL_PX, 2 * near.x), y: Math.max(CELL_PX, 2 * near.y) }
+  const cellOf = (entry, x, y) => `${lookOf(entry.stroke)}|${Math.floor(x / size.x)}|${Math.floor(y / size.y)}`
   /** The strokes that lie where `map` puts them, the best first. */
   const placed = (map) => {
     const grid = new Map()
@@ -365,12 +379,12 @@ export const pairDrawings = (left, right, frame, hints = []) => {
     const found = []
     lefts.forEach((entry, index) => {
       if (pairs[index] >= 0) return
-      const cells = new Set([-NEAR_PX, NEAR_PX].flatMap((dx) => [-NEAR_PX, NEAR_PX].map((dy) => cellOf(entry, entry.x.values[0] + dx, entry.y.values[0] + dy))))
+      const cells = new Set([-near.x, near.x].flatMap((dx) => [-near.y, near.y].map((dy) => cellOf(entry, entry.x.values[0] + dx, entry.y.values[0] + dy))))
       for (const cell of cells) for (const candidate of grid.get(cell) ?? []) {
         if (!sameBrush(entry.stroke, rights[candidate].stroke)) continue
         if (entry.timed && rights[candidate].timed && Math.abs(entry.start - rights[candidate].start) > 0.5) continue
-        const miss = missBy(entry, rights[candidate], map)
-        if (miss <= NEAR_PX) found.push([index, candidate, miss])
+        const miss = missBy(entry, rights[candidate], map, NEAR_PX)
+        if (miss <= 1) found.push([index, candidate, miss])
       }
     })
     return found.sort((one, other) => one[2] - other[2])
@@ -411,7 +425,7 @@ export const pairDrawings = (left, right, frame, hints = []) => {
   while (open.length && maps.length + single.length < 40) {
     const map = stretchOf(open[0].left, open[0].right)
     const before = open.length
-    open = open.slice(1).filter((match) => missBy(match.left, match.right, map) > SHAPE_PX)
+    open = open.slice(1).filter((match) => missBy(match.left, match.right, map, SHAPE_PX) > 1)
     ;(before - open.length > 1 ? maps : single).push(map)
   }
   // Two letters can look alike, and ruler lines lie at equal distances: the page that explains most strokes comes first.
@@ -422,7 +436,7 @@ export const pairDrawings = (left, right, frame, hints = []) => {
   // Then what was moved since, and what only one stroke speaks for.
   const every = [{ x: 1, y: 1, bx: 0, by: 0 }, ...maps, ...single]
   edges.filter(([index, candidate]) => pairs[index] < 0 && !used.has(candidate))
-    .map(([index, candidate]) => [index, candidate, every.reduce((least, map) => Math.min(least, missBy(lefts[index], rights[candidate], map)), Infinity)])
+    .map(([index, candidate]) => [index, candidate, every.reduce((least, map) => Math.min(least, missBy(lefts[index], rights[candidate], map, NEAR_PX)), Infinity)])
     .sort((one, other) => one[2] - other[2])
     .forEach(([index, candidate]) => take(index, candidate))
   for (const map of single) {
@@ -454,10 +468,10 @@ export const grownPairs = (matches, frame) => {
       .sort((one, other) => other.right.y.mean + other.right.x.mean - one.right.y.mean - one.right.x.mean)
     while (open.length) {
       const map = stretchOf(open[0].left, open[0].right)
-      const group = open.filter((match, index) => !index || missBy(match.left, match.right, map) <= SHAPE_PX)
+      const group = open.filter((match, index) => !index || missBy(match.left, match.right, map, SHAPE_PX) <= 1)
       open = open.filter((match) => !group.includes(match))
       const grown = [map.x, map.y].every((scale) => scale > 1 / MAX_STRETCH && scale < 1 + SAME_SCALE) && Math.abs(map.x - map.y) > SAME_SCALE
-      if (grown && missBy(group[0].left, group[0].right, map) <= SHAPE_PX && Math.max(spread(group, 'x'), spread(group, 'y')) > STRETCHED_PX) for (const match of group) found.add(match.index)
+      if (grown && missBy(group[0].left, group[0].right, map, SHAPE_PX) <= 1 && ['x', 'y'].some((axis) => spread(group, axis) > STRETCHED_PX + 2 * group[0].left[axis].step)) for (const match of group) found.add(match.index)
     }
   }
   return found

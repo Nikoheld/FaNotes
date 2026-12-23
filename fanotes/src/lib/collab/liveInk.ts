@@ -19,7 +19,7 @@
 // (`liveSheet` in its JSON), and is put on the page of whoever reads it. The strokes of a file and those of the document are
 // told apart by the rule an ink save uses (electron/inkStrokeMatch.mjs), on the page box, not by their fractions.
 import * as Y from 'yjs'
-import { LIVE_SHEET, SAME_PX, framesFit, grownPairs, pairDrawings, pairStrokes, placeStroke, readSheetTag, samePlace, sheetTag, signature, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
+import { LIVE_SHEET, SAME_PX, framesFit, grownPairs, pairDrawings, pairStrokes, placeStroke, reachOf, readSheetTag, samePlace, sheetTag, signature, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
 
 export type InkPoint = { x: number; y: number }
 export type InkLike = { points: InkPoint[] } & Record<string, unknown>
@@ -115,8 +115,10 @@ const placeIdOf = (stroke: InkLike, frame: PageFrame) => {
 }
 const placeIdsAround = (stroke: InkLike, frame: PageFrame) => {
   const { x, y } = paperSpot(stroke, frame)
+  const reach = reachOf(frame, frame, 1)
   const ids = new Set<string>()
-  for (const dx of [-1, 1]) for (const dy of [-1, 1]) ids.add(placeId(stroke, Math.floor((x + dx) / PLACE_CELL), Math.floor((y + dy) / PLACE_CELL)))
+  // 0 too: on a very tall page the reach is wider than half a cell.
+  for (const dx of [-reach.x, 0, reach.x]) for (const dy of [-reach.y, 0, reach.y]) ids.add(placeId(stroke, Math.floor((x + dx) / PLACE_CELL), Math.floor((y + dy) / PLACE_CELL)))
   return ids
 }
 

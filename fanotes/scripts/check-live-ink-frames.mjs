@@ -301,6 +301,20 @@ await test('a big note joins quickly', async () => {
   a.draw(...many); a.grow({ h: 1500 }); a.quit(); b.quit(); a.old = false; const cpu = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000 }; const start = cpu(); a.open(); const took = cpu() - start; b.file = null; b.open(); await settle()
   count('strokes', [a, b], 6000); assert.ok(took < 9000, `${Math.round(took)} ms`); console.log(`      ${Math.round(took)} ms of work for 6000 strokes`)
 })
+// A file keeps a position as one of 65535 steps of the page: at 145,200 px that is 2.2 px, more than any fixed tolerance.
+await test('a very tall page: every stroke once after each app started again, also when the page grew, and what was erased stays away', async () => {
+  for (const [from, to] of [[60_500, 61_000], [145_200, 145_200], [145_200, 145_900], [145_200, 152_000]]) for (const old of [false, true]) for (const timed of [true, false]) {
+    const [a, b] = pair([page(from), page(from)], [{ old }, { old }]); const label = `${from} to ${to} px, ${old ? 'a document of the older app' : 'this app'}, ${timed ? 'timed' : 'no times'}`
+    a.draw(...Array.from({ length: 300 }, (_, k) => pen(a.frame, 60 + (k % 6) * 170 + random() * 40, 50 + Math.floor(k / 6) * (from - 200) / 50 + random() * 60, { timed })))
+    await settle(); a.grow({ h: to }); const spots = a.spots(); a.quit(); b.quit(); a.old = false; b.old = false
+    a.open(); b.open(); await settle(); count(label, [a, b], 300); near(a, spots, 5); near(b, spots, 5)
+    a.restart(); b.restart(); await settle(); count(`${label}, once more`, [a, b], 300); near(a, spots, 5)
+    // One more written and one erased while the other app was closed, whose file still has the erased one.
+    b.quit(); const gone = a.spots()[150]; a.set(a.strokes.filter((_stroke, index) => index !== 150)); a.draw(pen(a.frame, 1000, 500, { timed }))
+    b.open(); await settle(); a.restart(); await settle(); count(`${label}, one erased and one new`, [a, b], 300)
+    assert.ok(!b.spots().some((spot) => Math.hypot(spot[0] - gone[0], spot[1] - gone[1]) < 5), `${label}: the erased stroke is back`)
+  }
+})
 await vite.close()
 if (problems.length) { console.error(`live ink frames: ${problems.length} failed`); process.exit(1) }
 console.log('live ink frames ok')
