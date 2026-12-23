@@ -83,7 +83,7 @@ const run = async (format, size) => {
     app = launch(profile);
     ({ browser, page } = await connect(app))
     await dismissNotices(page)
-    await page.evaluate(() => { document.hasFocus = () => true; window.__inkExternalTrace = [] })
+    await page.evaluate(() => { document.hasFocus = () => true; window.__inkExternalTrace = []; window.__presses = 0; document.addEventListener('pointerdown', (event) => { if (event.target.closest?.('.lw-canvas-surface')) window.__presses += 1 }, true) })
   }
   try {
     await start()
@@ -107,13 +107,17 @@ const run = async (format, size) => {
       for (const point of points.slice(1)) await page.mouse.move(...point)
       await page.mouse.up()
     }
+    /** The last press did not reach the pen layer (a PDF note being opened again, the next tab's shows): nothing was drawn. */
+    let heldOff = false
     /** A short line where the pen layer is what the mouse meets. */
     const draw = async () => {
       const box = await page.locator('.unified-note-view').first().boundingBox()
       const [x, y] = [Math.round(box.x + box.width / 2 - 100), Math.round(box.y + 150)]
       await until(() => page.evaluate(([left, top]) => Boolean(document.elementFromPoint(left, top)?.closest('.lw-canvas-surface')), [x, y]), 'the pen layer', 8000, 20)
       const { left, top } = await sheet()
+      const presses = await page.evaluate(() => window.__presses)
       await drag(Array.from({ length: 11 }, (_u, step) => [x + step * 7, y + step]))
+      heldOff = await page.evaluate(() => window.__presses) === presses
       // A PDF note opened again scrolls to its page: a stroke drawn while it does has no one place to compare with.
       return format === 'pdf' && Math.abs((await sheet().catch(() => ({}))).top - top) > 1 ? null : [x - left, y - top]
     }
@@ -213,7 +217,7 @@ const run = async (format, size) => {
           const apart = await others()
           await sleep(120); const drawnAt = await draw(); await sleep(6000)
           const [now, near] = [await tally(note), await others()]
-          ok(say('undone, and no other note got the stroke drawn meanwhile'), /^0\/0\/[01]$/u.test(now) && near === apart && !copies().length, `file ${now}; the others ${apart} -> ${near}`)
+          ok(say('undone, and no other note got the stroke drawn meanwhile'), now === `0/0/${heldOff ? 0 : 1}` && near === apart && !copies().length, `file ${now}; the others ${apart} -> ${near}`)
           if (now.endsWith('1')) await place(note, drawnAt)
         } else if (name === 'draw-undo') {
           await sleep(120); const drawnAt = await draw(); await holds('undone, the stroke drawn meanwhile is there', `${mine}/0/1`)
@@ -224,9 +228,9 @@ const run = async (format, size) => {
           // Straight away: a PDF note holds the pen off while it is opened again.
           const drawnAt = await draw()
           await quit(app, page); await stop(app, browser)
-          ok(say('closed right after the stroke: it is in the file'), await tally(note) === `${mine}/0/1` && !copies().some((entry) => entry.startsWith(note)), await tally(note))
+          ok(say(heldOff ? 'closed right after a press that was held off: nothing drawn, nothing written' : 'closed right after the stroke: it is in the file'), await tally(note) === `${mine}/0/${heldOff ? 0 : 1}` && !copies().some((entry) => entry.startsWith(note)), await tally(note))
           await start(); await openFile(note); await pen(); await sleep(1500)
-          await place(note, drawnAt)
+          if (!heldOff) await place(note, drawnAt)
         } else {
           if (!await holds('undone, the ink is as it was', `${mine}/0/0`)) continue
           await history('Control+Shift+Z'); await holds('redone, the ink is there once', `${mine}/2/0`)
