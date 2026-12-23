@@ -1167,8 +1167,8 @@ export type DrawingBoardHandle = {
   held: () => boolean
   /** The sheet stands still: strokes carried from the board before this one join the page (a page still loading takes them itself). */
   joinCarried: () => void
-  /** Right now a stroke, an erasure or a move is under the pen, or the canvas is being exported. */
-  atWork: () => boolean
+  /** Right now a stroke, an erasure or a move is under the pen, or the canvas is being exported. `butPen`: leaves pen strokes out. */
+  atWork: (butPen?: boolean) => boolean
   release: () => void
   handOver: (carry: (ink: CarriedInk<InkStroke>) => void) => void
   /** The undo and redo steps the page came with, without anything done on this board; null while it is loading. */
@@ -10228,7 +10228,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (textFirstRef.current === textFirst) textFirstRef.current = null
   }, [])
 
-  const handAtWork = useCallback(() => Boolean(activePointerRef.current !== null || activeStrokeRef.current || inkDragRef.current || pendingInkPointerRef.current.length), [])
+  /** `butPen`: a pen stroke under way does not count, it is carried. */
+  const handAtWork = useCallback((butPen = false) => Boolean((activePointerRef.current !== null || activeStrokeRef.current) && !(butPen && activeStrokeRef.current && gestureToolRef.current === 'pen')
+    || inkDragRef.current || pendingInkPointerRef.current.length), [])
 
   /** Waits while the app writes the page itself. False: this board has been replaced by what it wrote. */
   const mayWriteInk = useCallback(async () => {
@@ -10349,8 +10351,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const held = { ended, end, carried: [] as CarriedInk<InkStroke> }
       heldRef.current = held
       try {
-        // A gesture under way is let finish: its result belongs to the page that is saved here.
-        for (let waited = 0; handAtWork() && waited < 10_000; waited += 20) await new Promise((resolve) => window.setTimeout(resolve, 20))
+        // An erasure, a lasso or a move under way is let finish: its result belongs to the page that is saved here.
+        for (let waited = 0; handAtWork(true) && waited < 10_000; waited += 20) await new Promise((resolve) => window.setTimeout(resolve, 20))
         await inkWriteRef.current
         await waitForCanvasExport()
         commitPendingSolverTap()
@@ -10399,7 +10401,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       stepInkRef.current.clear()
       if (!inkHydratingRef.current && !inkLoadPendingRef.current) joinCarriedInkRef.current()
     },
-    atWork: () => Boolean(handAtWork() || exportingCanvasRef.current || restoringCanvasRef.current),
+    atWork: (butPen) => Boolean(handAtWork(butPen) || exportingCanvasRef.current || restoringCanvasRef.current),
     flush: async () => {
       if (!await mayWriteInk()) return
       // A pen still on the sheet while the note switches or the app closes:

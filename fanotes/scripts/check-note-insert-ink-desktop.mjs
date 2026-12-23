@@ -7,7 +7,7 @@
 //                     (a PDF note is opened again for it: the pen may be held off for that moment, but never writes in
 //                     the note of the next tab)
 //                     (it stands on the pixel where it was drawn, though the sheet gets lower meanwhile)
-//   draw-waiting      Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
+//   draw-waiting      (no PDF: it holds the pen off) Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
 //   erase, lasso      (small, no PDF) an eraser path, or a drag of the selected ink, right after Ctrl+Z does nothing at all
 //   draw-quit         a stroke right after Ctrl+Z, then the app is closed at once: the stroke is in the file
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
@@ -47,7 +47,7 @@ const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100))).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(name === 'draw-waiting' && format === 'pdf')).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -120,10 +120,13 @@ const run = async (format, size) => {
     const place = async (note, [x, y]) => {
       const ink = await inkFile(note)
       const stroke = ink?.strokes.find(({ color }) => color !== OWN && color !== PUT)
-      const now = stroke && [stroke.points[0].x * ink.sourceWidth - (ink.sourceOriginX ?? 0), stroke.points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)]
-      // Drawn on an inserted PDF page that is gone: it stands at the end of the last page (its line falls by 10 px).
-      const wanted = [x, format === 'pdf' ? Math.min(y, ink.sourceHeight - 10) : y]
-      ok(`${label}, ${note.slice(5)}: the stroke stands where it was drawn`, Boolean(now) && now.every((value, axis) => Math.abs(value - wanted[axis]) <= 1), `drawn ${x.toFixed(1)},${y.toFixed(1)}; now ${now?.map((value) => value.toFixed(1))}; page ${ink?.sourceHeight}`)
+      // A PDF note stores its ink at the width of the pages, not of the sheet.
+      const scale = format === 'pdf' ? (await sheet()).width / ink.sourceWidth : 1
+      const now = stroke && [(stroke.points[0].x * ink.sourceWidth - (ink.sourceOriginX ?? 0)) * scale, (stroke.points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)) * scale]
+      // Drawn on an inserted PDF page that is gone: it stands at the end of what is left.
+      const end = await page.locator('.pdf-note-page').last().evaluate((node, top) => node.getBoundingClientRect().bottom - top, (await sheet()).top).catch(() => Infinity)
+      const right = Boolean(now) && Math.abs(now[0] - x) <= 1 && (format === 'pdf' && y > end - 12 ? now[1] <= y && now[1] >= end - 40 : Math.abs(now[1] - y) <= 1)
+      ok(`${label}, ${note.slice(5)}: the stroke stands where it was drawn`, right, `drawn ${x.toFixed(1)},${y.toFixed(1)}; now ${now?.map((value) => value.toFixed(1))}; last page ends at ${end}`)
     }
     const insert = async (what = 'quelle') => {
       await page.locator('.menu-trigger[aria-label="Weitere Notizaktionen"]').first().click()

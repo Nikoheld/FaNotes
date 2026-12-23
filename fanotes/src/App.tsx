@@ -1755,8 +1755,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     return true
   }, [])
-  const penLifted = useCallback(async () => {
-    for (let waited = 0; drawingBoardRef.current?.atWork() && waited < 10_000; waited += 40) await new Promise((resolve) => { window.setTimeout(resolve, 40) })
+  const penLifted = useCallback(async (butPen = false) => {
+    for (let waited = 0; drawingBoardRef.current?.atWork(butPen) && waited < 10_000; waited += 40) await new Promise((resolve) => { window.setTimeout(resolve, 40) })
   }, [])
   /** The files of the open note were written by the app: its board gives way; what is drawn on it until it goes is kept for the next one. */
   const handOverBoard = useCallback(async (path: string) => {
@@ -9399,8 +9399,9 @@ export default function App({ startupBootstrap }: AppProps) {
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
     hold: async () => {
-      // A gesture under way is let finish: that save would cut it off.
-      await penLifted()
+      // A gesture under way is let finish: that save would cut it off. With nothing to save it does not touch a pen stroke,
+      // which then belongs to the time after the step.
+      await penLifted(!drawingDirtyRef.current)
       if (!await saveCurrentWork(false, flushLayersNow)) return null
       // The board there now: that save can have taken long enough for another one to come.
       let board: DrawingBoardHandle | null = null
