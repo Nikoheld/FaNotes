@@ -334,8 +334,8 @@ export const sharePauseLabel = (why: SharePause | 'vault'): string => (
       : 'Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'
 )
 
-const isAt = (path: string, place: string) => path === place || path.startsWith(`${place}/`)
-const movedPath = (path: string, from: string, to: string) => (isAt(path, from) ? `${to}${path.slice(from.length)}` : path)
+export const isAt = (path: string, place: string) => path === place || path.startsWith(`${place}/`)
+export const movedPath = (path: string, from: string, to: string) => (isAt(path, from) ? `${to}${path.slice(from.length)}` : path)
 
 /**
  * Whether the note of a share is the tree entry (or lies in the folder) `path`; `file` is that entry on disk (its archive). The

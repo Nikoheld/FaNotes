@@ -619,12 +619,12 @@ export class LiveChannel {
     this.saveTimer.unref?.()
   }
 
-  private async saveNow() {
+  private async saveNow(state?: Uint8Array) {
     const store = this.options.store
     if (!store || this.abandoned) return
     // Unacknowledged edits are saved too: an in-flight send may still fail, and a reopen must resend them.
     const pending = this.inFlight && this.outbox ? Y.mergeUpdates([this.inFlight, this.outbox]) : this.inFlight ?? this.outbox
-    await store.save({ state: Y.encodeStateAsUpdate(this.doc), pending, seq: this.lastSeq }).catch(() => undefined)
+    await store.save({ state: state ?? Y.encodeStateAsUpdate(this.doc), pending, seq: this.lastSeq }).catch(() => undefined)
   }
 
   // ── Closing ─────────────────────────────────────────────────────────────
@@ -632,13 +632,16 @@ export class LiveChannel {
   /** Leaves the note: tells the others, sends what is waiting, saves the cache. */
   async close() {
     if (this.closed) return
+    // The state the editor saw. What others send while this closes is in no text here: cached, it would look at the next join as if it
+    // had been deleted here.
+    const seen = Y.encodeStateAsUpdate(this.doc)
     if (this.opened && this.status !== 'offline' && !this.abandoned) {
       await this.sendPresence(true).catch(() => undefined)
       this.sending = false
       await this.flush().catch(() => undefined)
       if (this.uncompactedUpdates > 0 && this.options.canWrite && !this.options.serverCompacts) await this.compact().catch(() => undefined)
     }
-    await this.saveNow()
+    await this.saveNow(seen)
     this.closed = true
     for (const timer of [this.retryTimer, this.compactTimer, this.saveTimer, this.presenceTimer]) if (timer) clearTimeout(timer)
     if (this.presenceRefresh) clearInterval(this.presenceRefresh)

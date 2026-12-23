@@ -3365,7 +3365,162 @@ try {
         await anna.vault.put('Bio/X.md', `${SHARED}Ribosom\n`, 1)
         await sync(id)
         ok('person, started offline, a loose note deleted and undone: the share goes on', (await got(id)).includes('Ribosom') && !problem(id), problem(id))
+      } else if (way === 'renamed') {
+        ok('person, started offline, a loose note renamed and a new one of its name: nothing of it is sent', isSafe(await got(id)), await got(id))
+        await anna.vault.put('Bio/Alt.md', `${SHARED}Ribosom\n`, 1)
+        await sync(id)
+        ok('person, started offline, a loose note renamed: the share went along', (await got(id)).includes('Ribosom') && isSafe(await got(id)) && !problem(id), `${problem(id)} ${await got(id)}`)
       } else ok(`person, started offline, a loose note ${way} and a new one of its name: nothing of it is sent, the share says so`, isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), problem(id))
+      end()
+    }
+  })
+
+  /** A place change in the app, as App.tsx makes it. `during`: runs between the change on disk and the moment the shares hear of it. */
+  const renameInApp = async (device, { path: from, file, to, disk }, during) => {
+    const release = await device.shares.holdFor?.({ path: from, file })
+    await fsp.mkdir(path.dirname(device.vault.abs(disk[1])), { recursive: true })
+    await fsp.rename(device.vault.abs(disk[0]), device.vault.abs(disk[1]))
+    await during?.()
+    device.shares.loseSources({ path: from, file, to })
+    device.tree = await device.vault.tree()
+    return () => release?.()
+  }
+  /** Somebody who has the note open: text and pen strokes, as the board binds them. */
+  const editor = async (device, note, strokes = [], words = SHARED) => {
+    const { note: live, reason } = await device.shares.openLive(note, () => words)
+    if (!live) return { reason, strokes, count: () => strokes.length, text: () => '', draw: (added) => { strokes = [...strokes, ...added] }, type: () => undefined, close: async () => strokes }
+    const ink = live.attachInk((change) => { strokes = [...strokes.filter((item) => !change.removed.includes(item)), ...change.added]; ink.acknowledge(strokes) })
+    strokes = ink.attach(strokes)
+    return {
+      count: () => strokes.length,
+      text: () => live.ytext.toString(),
+      draw: (added) => { strokes = [...strokes, ...added]; ink.push(strokes) },
+      type: (words) => live.channel.doc.transact(() => live.ytext.insert(live.ytext.length, words), 'live-local'),
+      close: async () => { await live.close(); return strokes },
+    }
+  }
+
+  /** The last saves of a session count as the session's for ten seconds (LiveRevisions). */
+  const settled = async (sync, id) => { for (let time = 0; time < 11_000; time += 1_000) { await sync(id); await sleep(1_000) } await sync(id) }
+
+  for (const [how, archive, change, now] of [
+    ['renamed', true, { path: 'Bio/X.md', file: 'Bio/X.fanote', to: 'Bio/Y.md', disk: ['Bio/X.fanote', 'Bio/Y.fanote'] }, 'Bio/Y'],
+    ['moved', true, { path: 'Bio/X.md', file: 'Bio/X.fanote', to: 'Mathe/X.md', disk: ['Bio/X.fanote', 'Mathe/X.fanote'] }, 'Mathe/X'],
+    ['its folder renamed', true, { path: 'Bio', file: 'Bio', to: 'Chemie', disk: ['Bio', 'Chemie'] }, 'Chemie/X'],
+    ['a plain note, renamed', false, { path: 'Bio/X.md', file: 'Bio/X.md', to: 'Bio/Y.md', disk: ['Bio/X.md', 'Bio/Y.md'] }, 'Bio/Y'],
+    ['a plain note, moved', false, { path: 'Bio/X.md', file: 'Bio/X.md', to: 'Mathe/X.md', disk: ['Bio/X.md', 'Mathe/X.md'] }, 'Mathe/X'],
+  ]) await scene(`person, ${how} while the friend writes`, async () => {
+    const { anna, ben, sync, give, got, problem, end } = await pair()
+    const extension = archive ? 'fanote' : 'md'
+    const write = (vault, name, text) => (archive ? vault.create(name, text, NATIVE) : vault.put(name, text, 1))
+    await write(anna.vault, `Bio/X.${extension}`, SHARED)
+    const id = await give('Bio/X.md', archive ? 'Bio/X.fanote' : undefined)
+    const root = ben.shares.getState().shares.find((item) => item.id === id).localRoot
+    ben.tree = await ben.vault.tree()
+    const strokes = strokesOf(12)
+    let owner = await editor(anna, 'Bio/X.md')
+    const friend = await editor(ben, `${root}/X.md`)
+    owner.draw(strokes.slice(0, 2))
+    await until(() => friend.count() === 2)
+    ok(`person, ${how}: both are in the session before`, owner.count() === 2 && friend.count() === 2, `${owner.reason} ${friend.reason} ${owner.count()} ${friend.count()}`)
+    const label = `person, ${how} while the friend writes`
+    friend.draw(strokes.slice(2, 4))
+    // One sentence, typed letter by letter from before the rename until after the owner is back in the session.
+    const sentence = 'Ben schreibt hier einen langen Satz, der weitergeht, waehrend umbenannt wird.\n'
+    let typed = 0
+    const typing = setInterval(() => { if (typed < sentence.length) friend.type(sentence[typed++]) }, 12)
+    const release = await renameInApp(anna, change, async () => {
+      // The friend goes on, and their app saves: the share has a newer file while the owner's is on its way.
+      friend.draw(strokes.slice(4, 6))
+      friend.type('Golgi\n')
+      await write(ben.vault, `${root}/X.${extension}`, `${SHARED}Golgi\n`)
+      await ben.shares.syncShare(id)
+      await anna.shares.recheck()
+      await anna.shares.syncShare(id)
+    })
+    // What the editor held; the friend writes on while the old session closes.
+    const text = owner.text()
+    const closing = owner.close()
+    friend.type('Stroma\n')
+    const left = await closing
+    friend.draw(strokes.slice(6, 8))
+    owner = await editor(anna, `${now}.md`, left, text || SHARED)
+    release()
+    friend.draw(strokes.slice(8, 10))
+    owner.draw(strokes.slice(10, 12))
+    await until(() => typed === sentence.length)
+    clearInterval(typing)
+    await until(() => owner.count() >= 12 && friend.count() >= 12 && owner.text() === friend.text(), 4_000)
+    ok(`${label}: every stroke is on both sides, once`, owner.count() === 12 && friend.count() === 12, `${owner.reason ?? ''} owner ${owner.count()} friend ${friend.count()}`)
+    ok(`${label}: the text is the same on both sides, once`, owner.text() === friend.text() && ['Golgi', 'Stroma'].every((word) => owner.text().split(word).length === 2) && owner.text().replace(/Golgi\n|Stroma\n/gu, '') === `${SHARED}${sentence}`, JSON.stringify([owner.text(), friend.text()]))
+    // Both apps save what the session has, and leave it.
+    const final = owner.text() || SHARED
+    await write(anna.vault, `${now}.${extension}`, final)
+    await fsp.copyFile(anna.vault.abs(`${now}.${extension}`), ben.vault.abs(`${root}/X.${extension}`))
+    await owner.close()
+    await friend.close()
+    await settled(sync, id)
+    await write(anna.vault, `${now}.${extension}`, `${final}Ribosom\n`)
+    await until(async () => { await sync(id); return (await got(id)).includes('Ribosom') }, 14_000)
+    ok(`${label}: a later edit of the owner arrives, under the friend's own name`, (await got(id)).includes('Ribosom') && !problem(id) && (await ben.vault.names(root)).includes(`X.${extension}`), `${problem(id)} ${await ben.vault.names(root)}`)
+    const there = async (folder) => anna.vault.names(folder).catch(() => [])
+    ok(`${label}: the old name does not come back`, change.path === 'Bio' ? !existsSync(anna.vault.abs('Bio')) : !(await there('Bio')).includes(`X.${extension}`), `${await there('Bio')}`)
+    // After a restart, and with another note under the old name.
+    anna.shares.dispose()
+    await write(anna.vault, `Bio/X.${extension}`, SECRET)
+    if (archive) await anna.vault.create('Bio/X.fanote', SECRET, '2026-04-01T08:00:00.000Z')
+    await anna.start()
+    await write(anna.vault, `${now}.${extension}`, `${final}Ribosom\nVakuole\n`)
+    await sync(id)
+    ok(`${label}, after a restart: the share goes on, a new note of the old name is not sent`, (await got(id)).includes('Vakuole') && isSafe(await got(id)) && !anna.shares.liveInfoFor('Bio/X.md') && Boolean(anna.shares.liveInfoFor(`${now}.md`)), `${problem(id)} ${await got(id)}`)
+    await write(ben.vault, `${root}/X.${extension}`, `${final}Ribosom\nVakuole\nLysosom\n`)
+    await sync(id)
+    await sync(id)
+    const mine = archive ? new TextDecoder().decode(await (await store.readFanoteFile(anna.vault.abs(`${now}.fanote`))).archive.read('note.md')) : await fsp.readFile(anna.vault.abs(`${now}.md`), 'utf8')
+    const old = archive ? new TextDecoder().decode(await (await store.readFanoteFile(anna.vault.abs('Bio/X.fanote'))).archive.read('note.md')) : await fsp.readFile(anna.vault.abs('Bio/X.md'), 'utf8')
+    ok(`${label}: an edit of the friend comes into the note, not into the one of the old name`, mine.includes('Lysosom') && old === SECRET, `${mine} ${old}`)
+    end()
+  })
+
+  await scene('person, the friend renames the note in their own tree', async () => {
+    for (const archive of [true, false]) {
+      const { anna, ben, sync, give, got, problem, end } = await pair()
+      const extension = archive ? 'fanote' : 'md'
+      const write = (vault, name, text) => (archive ? vault.create(name, text, NATIVE) : vault.put(name, text, 1))
+      await write(anna.vault, `Bio/X.${extension}`, SHARED)
+      const id = await give('Bio/X.md', archive ? 'Bio/X.fanote' : undefined)
+      const root = ben.shares.getState().shares.find((item) => item.id === id).localRoot
+      ben.tree = await ben.vault.tree()
+      const strokes = strokesOf(6)
+      const owner = await editor(anna, 'Bio/X.md')
+      let friend = await editor(ben, `${root}/X.md`)
+      const release = await renameInApp(ben, { path: `${root}/X.md`, file: `${root}/X.${extension}`, to: `${root}/Y.md`, disk: [`${root}/X.${extension}`, `${root}/Y.${extension}`] }, async () => {
+        owner.draw(strokes.slice(0, 3))
+        await write(anna.vault, `Bio/X.${extension}`, `${SHARED}Golgi\n`)
+        await anna.shares.syncShare(id)
+        await ben.shares.syncShare(id)
+      })
+      const typed = friend.text()
+      const left = await friend.close()
+      friend = await editor(ben, `${root}/Y.md`, left, typed || SHARED)
+      release()
+      friend.draw(strokes.slice(3, 6))
+      await until(() => owner.count() >= 6 && friend.count() >= 6, 4_000)
+      const label = `person, the friend renames ${archive ? 'an archive' : 'a plain note'} in their own tree`
+      ok(`${label}: every stroke is on both sides, once`, owner.count() === 6 && friend.count() === 6, `${friend.reason ?? ''} owner ${owner.count()} friend ${friend.count()}`)
+      const final = owner.text() || SHARED
+      await write(anna.vault, `Bio/X.${extension}`, final)
+      await fsp.copyFile(anna.vault.abs(`Bio/X.${extension}`), ben.vault.abs(`${root}/Y.${extension}`)).catch(() => undefined)
+      await owner.close()
+      await friend.close()
+      await settled(sync, id)
+      await write(ben.vault, `${root}/Y.${extension}`, `${final}Ribosom\n`)
+      const text = async () => (archive ? new TextDecoder().decode(await (await store.readFanoteFile(anna.vault.abs('Bio/X.fanote'))).archive.read('note.md')) : fsp.readFile(anna.vault.abs('Bio/X.md'), 'utf8'))
+      await until(async () => { await sync(id); return (await text()).includes('Ribosom') }, 14_000)
+      const mine = await anna.vault.names('Bio')
+      ok(`${label}: the owner keeps their name and gets the edit, the old name does not come back at the friend's`, mine.join() === `X.${extension}` && !problem(id) && (await ben.vault.names(root)).join() === `Y.${extension}` && (await text()).includes('Ribosom'), `${mine} | ${await ben.vault.names(root)} | ${problem(id)}`)
+      await anna.shares.remove(id)
+      ok(`${label}: revoked, their copy goes`, await until(async () => !existsSync(ben.vault.abs(`${root}/Y.${extension}`))), await ben.vault.names(root).catch(() => ''))
       end()
     }
   })

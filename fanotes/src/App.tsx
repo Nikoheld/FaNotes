@@ -6108,14 +6108,20 @@ export default function App({ startupBootstrap }: AppProps) {
     // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
     const syncPath = syncPathOfEntry(treeRef.current, path)
     const inside = filesInFolder(treeRef.current, path)
-    const ready = await change.before(syncPath, inside)
-    if (!ready) return
-    const nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
-    if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
-    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-    if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
-    if (session !== vaultSessionGenerationRef.current) return
-    await followRenamedPath(path, nextPath)
+    const releaseShares = await userShares.holdFor({ path, file: syncPath })
+    let nextPath: string
+    try {
+      const ready = await change.before(syncPath, inside)
+      if (!ready) return
+      nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
+      if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
+      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
+      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+      if (session !== vaultSessionGenerationRef.current) return
+      await followRenamedPath(path, nextPath)
+    } finally {
+      releaseShares()
+    }
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
     if (/\.(?:md|markdown)$/iu.test(nextPath) && nextPath !== path) {
       const oldStem = stripExtension(fileName(path))
@@ -6232,9 +6238,11 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     vaultStructureRevisionRef.current += 1
+    let releaseShares: (() => void) | undefined
     try {
       const syncPath = syncPathOfEntry(treeRef.current, path)
       const inside = filesInFolder(treeRef.current, path)
+      releaseShares = await userShares.holdFor({ path, file: syncPath })
       const ready = await change.before(syncPath, inside)
       if (!ready) return
       const nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId)
@@ -6285,6 +6293,8 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.', 'error')
       }
+    } finally {
+      releaseShares?.()
     }
   }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
 
