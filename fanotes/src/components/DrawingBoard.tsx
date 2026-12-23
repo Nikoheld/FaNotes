@@ -71,6 +71,7 @@ import type { LiveNote } from '../lib/collab/liveNotes'
 import type { InsertedNoteText } from '../lib/insertedText'
 import { isModalOpen } from '../lib/keyboardContext'
 import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
+import { offPage, pageAround, pdfFrame, type PageFrame } from '../../electron/inkStrokeMatch.mjs'
 import { reviveSanitizedStroke } from '../lib/liveInkRevive'
 import { BASE_CATALOG } from '../../../src/data/catalog'
 import type {
@@ -2130,7 +2131,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const pdfSheetFrameRef = useRef<PdfSheetFrame | null>(null)
   const pdfSavedInkRef = useRef<{ sourceWidth: number; sourceHeight: number; ink: unknown } | null>(null)
   const reanchorPdfInkRef = useRef<() => boolean>(() => false)
-  const movePdfInkIntoFrameRef = useRef<(documentJson: string, strokes: InkStroke[]) => void>(() => {})
+  const movePdfInkIntoFrameRef = useRef<(documentJson: string, strokes: InkStroke[]) => boolean>(() => false)
 
   const activePointerTargetRef = useRef<Element | null>(null)
   /** Last pointer id we successfully called setPointerCapture for (may outlive activePointerRef on Wayland glitches). */
@@ -2882,13 +2883,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const liveBumpRef = useRef(bumpInkRevision)
   liveBumpRef.current = bumpInkRevision
   const [livePaper, setLivePaper] = useState<Element | null>(null)
+  // The page the strokes are 0–1 of right now, its room for strokes of a page that reaches further, and the way from another PDF layout.
+  const livePageFrameRef = useRef<() => PageFrame | null>(() => null)
+  const fitLivePageRef = useRef<() => boolean>(() => false)
+  const moveLiveInkRef = useRef<(stroke: InkStroke, from: PageFrame) => boolean>(() => false)
 
   useEffect(() => {
     if (!liveNote) return undefined
     liveAttachedRef.current = false
-    const revive = (value: Record<string, unknown>) => {
+    const revive = (value: Record<string, unknown>, framed: boolean) => {
       const raw = value as { baseWidth?: number; width?: number }
-      return reviveSanitizedStroke(safeInkStrokes([{ ...value, baseWidth: raw.baseWidth ?? raw.width }], initialColorRef.current))
+      return reviveSanitizedStroke(safeInkStrokes([{ ...value, baseWidth: raw.baseWidth ?? raw.width }], initialColorRef.current, { clampToSheet: !framed }))
     }
     const ink = liveNote.attachInk<InkStroke>((change) => {
       if (exportingCanvasRef.current || restoringCanvasRef.current) {
@@ -2896,7 +2901,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         return
       }
       applyLiveChange(change)
-    }, revive)
+    }, revive, {
+      frame: () => livePageFrameRef.current(),
+      move: (stroke, from) => moveLiveInkRef.current(stroke, from),
+    })
     function applyLiveChange(change: InkRemoteChange<InkStroke>) {
       // The other person's strokes: added, erased, moved. They also go into the undo and redo
       // snapshots, so Ctrl+Z only ever takes back this person's own work.
@@ -2918,8 +2926,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       redoRef.current = redoRef.current.map((snapshot) => carryStepEntries(snapshot, [...patch(snapshot), ...change.added], stepMapsRef.current))
       strokesRef.current = next
       liveInkRef.current?.acknowledge(next)
+      fitLive([...change.added, ...change.replaced.map((entry) => entry.to)])
       liveBumpRef.current()
       liveSetDirtyRef.current(true)
+    }
+    // The other person's page reaches further than this one (it grew there): this one grows as well, once no stroke is being drawn.
+    let fitTimer = 0
+    function fitLive(arrived: readonly InkStroke[]) {
+      if (!arrived.some(offPage)) return
+      window.clearTimeout(fitTimer)
+      const fit = () => {
+        if (activeStrokeRef.current || exportingCanvasRef.current || restoringCanvasRef.current) { fitTimer = window.setTimeout(fit, 250); return }
+        if (fitLivePageRef.current()) liveBumpRef.current()
+      }
+      fit()
     }
     liveInkRef.current = ink
     const attach = () => {
@@ -2930,6 +2950,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (!same) {
         strokesRef.current = merged
         ink.acknowledge(merged)
+        fitLive(merged)
         liveBumpRef.current()
         liveSetDirtyRef.current(true)
       } else {
@@ -2941,6 +2962,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const timer = window.setInterval(() => { attach(); if (liveAttachedRef.current) window.clearInterval(timer) }, 250)
     return () => {
       window.clearInterval(timer)
+      window.clearTimeout(fitTimer)
       ink.destroy()
       if (liveInkRef.current === ink) liveInkRef.current = null
       liveAttachedRef.current = false
@@ -5172,16 +5194,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   movePdfInkIntoFrameRef.current = (documentJson, strokes) => {
     const frame = pdfSheetFrameRef.current
     const paper = resolvePaperElement()
-    if (!frame || pdfSavedInkRef.current || !paper?.classList.contains('is-pdf-note')) return
+    if (!frame || pdfSavedInkRef.current || !paper?.classList.contains('is-pdf-note')) return false
     const sheetW = paintedLayoutRef.current.w
     const sheetH = paintedLayoutRef.current.h
     const measured = measurePdfSheetFrame(paper)
-    if (!measured || !(sheetW > 1) || !(sheetH > 1)) return
+    if (!measured || !(sheetW > 1) || !(sheetH > 1)) return false
     let raw: Partial<DrawingDocument>
     try {
       raw = JSON.parse(documentJson) as Partial<DrawingDocument>
     } catch {
-      return
+      return false
     }
     const savedW = typeof raw.sourceWidth === 'number' && raw.sourceWidth > 0 ? raw.sourceWidth : sheetW
     const savedH = typeof raw.sourceHeight === 'number' && raw.sourceHeight > 0 ? raw.sourceHeight : sheetH
@@ -5197,6 +5219,31 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       if (Math.abs(scale - 1) > 1e-6 && typeof stroke.baseWidth === 'number') stroke.baseWidth *= scale
     }
+    return true
+  }
+
+  // Live co-editing: the page box this board's strokes are 0–1 of, not rounded like the one of a file.
+  livePageFrameRef.current = () => {
+    const frame = {
+      w: paintedStayExtent(sourceWidthRef.current, paintedLayoutRef.current.w),
+      h: paintedStayExtent(sourceHeightRef.current, paintedLayoutRef.current.h),
+      ox: sourceOriginXRef.current,
+      oy: sourceOriginYRef.current,
+    }
+    if (!resolvePaperElement()?.classList.contains('is-pdf-note')) return frame
+    const saved = pdfSavedInkRef.current
+    return pdfFrame(frame, saved ? pdfSheetLayoutOf(saved.ink) : pdfSheetFrameRef.current && pdfSheetLayoutRecord(pdfSheetFrameRef.current, frame.w))
+  }
+  moveLiveInkRef.current = (stroke, from) => {
+    if (!from.pdf) return false
+    const [column, top, gap, border] = from.pdf
+    return movePdfInkIntoFrameRef.current(JSON.stringify({ sourceWidth: from.w, sourceHeight: from.h, pdfLayout: { column, top, gap, border } }), [stroke])
+  }
+  fitLivePageRef.current = () => {
+    const here = livePageFrameRef.current()
+    if (!here) return false
+    const wide = pageAround(here, strokesRef.current)
+    return wide !== here && setPageExtent(wide.h, wide.w, here.pdf ? 0 : wide.ox - here.ox, wide.oy - here.oy)
   }
 
   // 0–1 ink follows the painted sheet: when the sheet grew (a text line, a

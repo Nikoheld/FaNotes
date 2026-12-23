@@ -236,6 +236,14 @@ const run = async () => {
       assert.deepEqual([one.kind, one.added], ['united', 1])
     }
   })
+  await test('a very tall page: a stroke another device wrote a few pixels beside one drawn here is another stroke', () => {
+    const tall = { w: 1154, h: 145_200, ox: 0, oy: 0 }
+    const at = (y, t) => { const { id: _id, ...item } = stroke('', 400, y, tall); return { ...item, points: item.points.map((point, k) => ({ ...point, t: t + k * 8 })) } }
+    const [first, mine, theirs] = [at(9000, 100), at(60_000, 5000), at(60_004, 9000)]
+    const both = uniteArrivedInk(page([first], tall), page([first, theirs], tall), page([first, mine], tall))
+    assert.deepEqual([both.kind, both.added, both.ink?.strokes.length], ['united', 1, 3])
+    assert.equal(uniteArrivedInk(page([first], tall), page([first, at(60_004, 5000)], tall), page([first, mine], tall)).kind, 'same', 'the same moment: the same stroke')
+  })
   await test('nearly every stored stroke would be new and the window drew the same ones elsewhere: a wrong page box, nothing is added', () => {
     const lines = Array.from({ length: 200 }, (_, index) => stroke(`k${index}`, 20 + (index % 20) * 40, 20 + Math.floor(index / 20) * 110))
     // Shifted and stretched: neither the same pixels nor the same fractions.

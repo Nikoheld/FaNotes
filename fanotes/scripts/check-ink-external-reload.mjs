@@ -169,6 +169,9 @@ assert.ok(!board.includes('frameTrustedRef') && !board.includes('scaleEpochRef')
   assert.deepEqual(strokesNotOnBoard([...own.slice(0, 5), other], box(900, 12730), own, box(900, 12730)), [other], 'a new stroke 3.6 px beside another one is new')
   const [tall, taller] = [box(1154, 145_200), box(1154, 145_900)]
   assert.equal(strokesNotOnBoard(moved(own, 1, 1), tall, own.map((item) => ({ points: item.points.map((point) => ({ x: point.x, y: point.y * tall.h / taller.h })) })), taller).length, 0, 'one step of the file is 2.2 px on a very tall page')
+  const drawn = (y, t) => ({ points: [0, 1, 2, 3].map((k) => ({ x: 0.4 + k * 0.001, y: y / tall.h, t: t + k * 8 })) })
+  assert.equal(strokesNotOnBoard([drawn(60_004, 9000)], tall, [drawn(60_000, 5000)], tall).length, 1, 'written at another time: another stroke, however near')
+  assert.equal(strokesNotOnBoard([drawn(60_004, 5000)], tall, [drawn(60_000, 5000)], tall).length, 0, 'the same moment: the same stroke')
   assert.ok(Date.now() - before < 8000, `took ${Date.now() - before} ms`)
 }
 await server.close()
