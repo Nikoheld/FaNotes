@@ -317,8 +317,18 @@ export const createShareId = () => {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-const SHARE_INK_STROKES = 2500
-const SHARE_INK_POINTS = 40_000
+// How much one note of a link may hold: the same numbers as fanotes-site/share-limits.mjs (its test compares them).
+const SHARE_INK_STROKES = 20_000
+const SHARE_INK_POINTS = 240_000
+const SHARE_INK_POINTS_PER_STROKE = 500
+const SHARE_TEXT_FIELDS = 200
+const SHARE_TEXT_FIELD_CHARS = 8000
+/** What a server from before takes (it cuts more without a word), and what an editable link holds for good. */
+const SHARE_INK_STROKES_V1 = 2500
+const SHARE_INK_POINTS_V1 = 40_000
+type ShareInkLimits = { strokes: number; points: number }
+const SHARE_INK_FULL: ShareInkLimits = { strokes: SHARE_INK_STROKES, points: SHARE_INK_POINTS }
+const SHARE_INK_V1: ShareInkLimits = { strokes: SHARE_INK_STROKES_V1, points: SHARE_INK_POINTS_V1 }
 
 const finiteNumber = (value: unknown) => {
   const number = typeof value === 'number' ? value : Number(value)
@@ -347,7 +357,8 @@ const thinPoints = (points: ShareInkPoint[], budget: number) => {
   const next: ShareInkPoint[] = []
   for (let index = 0; index < points.length; index += step) next.push(points[index])
   const last = points[points.length - 1]
-  if (next[next.length - 1] !== last) next.push(last)
+  // The end of a stroke stays, within the budget.
+  if (next[next.length - 1] !== last) next.splice(budget - 1, 1, last)
   return next
 }
 
@@ -414,22 +425,22 @@ const draftStrokes = (value: unknown, onLost?: () => void): ShareStrokeDraft[] =
 const thinnedLength = (length: number, budget: number) => {
   if (length <= budget) return length
   const step = Math.ceil(length / budget)
-  return Math.ceil(length / step) + ((length - 1) % step ? 1 : 0)
+  return Math.min(budget, Math.ceil(length / step) + ((length - 1) % step ? 1 : 0))
 }
 
 /** The most points one stroke may keep so that all strokes of the page go out: a full page gets coarser, no stroke is left off. */
-const pointBudget = (drafts: readonly ShareStrokeDraft[]) => {
-  const fits = (budget: number) => drafts.reduce((sum, stroke) => sum + thinnedLength(stroke.points.length, budget), 0) <= SHARE_INK_POINTS
-  let budget = 500
+const pointBudget = (drafts: readonly { points: readonly unknown[] }[], limits: ShareInkLimits) => {
+  const fits = (budget: number) => drafts.reduce((sum, stroke) => sum + thinnedLength(stroke.points.length, budget), 0) <= limits.points
+  let budget = SHARE_INK_POINTS_PER_STROKE
   while (budget > 2 && !fits(budget)) budget = Math.max(2, Math.floor(budget * 0.9))
   return budget
 }
 
-const publishStrokes = (drafts: readonly ShareStrokeDraft[]): ShareInkStroke[] => {
+const publishStrokes = (drafts: readonly (Omit<ShareStrokeDraft, 'points'> & { points: readonly ShareInkPoint[] })[], limits: ShareInkLimits): ShareInkStroke[] => {
   const strokes: ShareInkStroke[] = []
-  const budget = pointBudget(drafts.slice(0, SHARE_INK_STROKES))
+  const budget = pointBudget(drafts.slice(0, limits.strokes), limits)
   for (const raw of drafts) {
-    if (strokes.length >= SHARE_INK_STROKES) break
+    if (strokes.length >= limits.strokes) break
     const points = raw.points.map((point) => ({ x: roundUnit(point.x), y: roundUnit(point.y) }))
     if (!points.length) continue
     const kept = thinPoints(points, budget)
@@ -585,8 +596,9 @@ const shareInkFromOpen = (
   height: number,
   strokes: readonly ShareStrokeDraft[],
   sections: readonly InkSection<ShareStrokeDraft>[],
+  limits: ShareInkLimits,
 ): ShareInk | undefined => {
-  const published = publishStrokes(strokes)
+  const published = publishStrokes(strokes, limits)
   const bands = publishSections(sections)
   if (!published.length && !bands.length) return undefined
   return {
@@ -599,13 +611,13 @@ const shareInkFromOpen = (
 
 /**
  * Public ink for one note. A vault drawing is opened so collapsed handwriting
- * is on the sheet. A page that was already opened stays as it is.
+ * is on the sheet. A page that was already opened stays as it is. Without `limits` it is for an editable link.
  */
-export const publicShareInk = (value: unknown): ShareInk | undefined => {
+export const publicShareInk = (value: unknown, limits = SHARE_INK_V1): ShareInk | undefined => {
   const record = drawingRecord(value)
   if (!record || (!Array.isArray(record.strokes) && !Array.isArray(record.sections))) return undefined
   const opened = openShareDrawing(record, undefined)
-  return shareInkFromOpen(opened.width, opened.height, opened.strokes, opened.sections)
+  return shareInkFromOpen(opened.width, opened.height, opened.strokes, opened.sections, limits)
 }
 
 /** Ink, text fields, and the text column for one companion, on the open sheet. */
@@ -632,7 +644,7 @@ export const sharePageFromCompanion = (
     height = grown.height
     fields = grown.fields
   }
-  const ink = shareInkFromOpen(opened.width, height, opened.strokes, opened.sections)
+  const ink = shareInkFromOpen(opened.width, height, opened.strokes, opened.sections, SHARE_INK_FULL)
   const textFields = publicShareTextFields(fields)
   return {
     ...(ink ? { ink } : {}),
@@ -642,8 +654,6 @@ export const sharePageFromCompanion = (
   }
 }
 
-const SHARE_TEXT_FIELDS = 200
-const SHARE_TEXT_FIELD_CHARS = 8000
 const fieldText = (field: unknown) => { const text = (field as { text?: unknown } | null)?.text; return typeof text === 'string' && text.trim() ? text : '' }
 /** Whether publicShareTextFields leaves something out. */
 const textFieldsAreCut = (value: unknown) => {
@@ -742,7 +752,7 @@ const shareNoteFrom = (path: string, content: string, entry: ShareEntry): ShareN
   const prepared = entry.textColumn
     ? null
     : sharePageFromCompanion(entry.ink, entry.textFields, content)
-  const ink = prepared ? prepared.ink : publicShareInk(entry.ink)
+  const ink = prepared ? prepared.ink : publicShareInk(entry.ink, SHARE_INK_FULL)
   const textFields = prepared ? prepared.textFields : publicShareTextFields(entry.textFields)
   const textColumn = sanitizeTextColumn(entry.textColumn) ?? prepared?.textColumn
   const extras = shareNoteExtras(entry)
@@ -915,11 +925,19 @@ export const loadShareEntries = async (
   return entries
 }
 
+/** Whether a note of it is above what a server from before takes. */
+const isLargeShare = ({ notes }: Pick<SharePayload, 'notes'>) => notes.some(({ ink }) => ink
+  && (ink.strokes.length > SHARE_INK_STROKES_V1 || ink.strokes.reduce((sum, stroke) => sum + stroke.points.length, 0) > SHARE_INK_POINTS_V1))
+
+/** The server cannot take the notes whole: too large for it, or a server from before, which refuses version 2 (400). */
+const isTooLargeAnswer = (status: number, payload: SharePayload) => status === 413 || (status === 400 && isLargeShare(payload))
+
 export const buildShareUpload = (payload: SharePayload, origin = SHARE_ORIGIN, ownerKey = ''): ShareHttpRequest => ({
   method: 'PUT',
   url: shareApiUrl(payload.id, origin),
   headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-FaNotes-Share': '1', ...(ownerKey ? { 'X-FaNotes-Share-Owner': ownerKey } : {}) },
-  body: JSON.stringify(payload),
+  // A server from before would cut a large note without a word: version 2 makes it refuse it.
+  body: JSON.stringify(isLargeShare(payload) ? { ...payload, schemaVersion: 2 } : payload),
 })
 
 export const buildShareFetch = (id: string, origin = SHARE_ORIGIN): ShareHttpRequest => ({
@@ -943,7 +961,7 @@ export const parseSharePayload = (body: string): SharePayload | null => {
     if (parsed.mode !== 'copy' && parsed.mode !== 'live' && parsed.mode !== 'edit') return null
     const notes = parsed.notes.flatMap((note) => {
       if (!note || typeof note.content !== 'string' || typeof note.path !== 'string') return []
-      const ink = publicShareInk((note as { ink?: unknown }).ink)
+      const ink = publicShareInk((note as { ink?: unknown }).ink, SHARE_INK_FULL)
       const textFields = publicShareTextFields((note as { textFields?: unknown }).textFields)
       const textColumn = sanitizeTextColumn((note as { textColumn?: unknown }).textColumn)
       return [{
@@ -1159,7 +1177,7 @@ export async function publishShare(input: {
   const request = buildShareUpload(payload, origin, ownerKey)
   const response = await input.port.exchange(request)
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`Freigabe wurde nicht angenommen (${response.status}).`)
+    throw isTooLargeAnswer(response.status, payload) ? new ShareIncompleteError('large') : new Error(`Freigabe wurde nicht angenommen (${response.status}).`)
   }
   const upload = input.uploadFiles ?? (shareFileHooks ? (shared: SharePayload, key: string) => shareFileHooks!.upload(shared, key, origin) : null)
   if (upload && payload.notes.some((note) => note.file)) {
@@ -1252,7 +1270,7 @@ export const INCOMPLETE_NOTES_MESSAGE = 'Nicht alle Notizen wurden geteilt: Eini
  * The notes of a share somebody makes by hand. One that cannot be read whole, or is more than a share holds, is not shared: alone
  * it is an error, in a folder it is left out and named (`gone`: moved or deleted since the tree was read).
  */
-export const loadNewShare = async (tree: readonly ShareVaultNode[], rootPath: string, layout: ShareTextLayout): Promise<{ entries: ShareEntry[]; gone: string[]; incomplete: string[] }> => {
+export const loadNewShare = async (tree: readonly ShareVaultNode[], rootPath: string, layout: ShareTextLayout, mode: ShareMode = 'copy'): Promise<{ entries: ShareEntry[]; gone: string[]; incomplete: string[] }> => {
   const gone: string[] = []
   const incomplete: string[] = []
   const nodes = shareScopeNodes(tree, rootPath)
@@ -1262,7 +1280,16 @@ export const loadNewShare = async (tree: readonly ShareVaultNode[], rootPath: st
     else if (alone) throw error instanceof Error ? error : new ShareIncompleteError('unreadable')
     else incomplete.push(path)
   })
-  return { entries, gone, incomplete }
+  if (mode !== 'edit') return { entries, gone, incomplete }
+  // The live document of an editable link holds less than a page to look at.
+  const editable = entries.flatMap((entry) => {
+    if (!entry.ink) return [entry]
+    if (entry.ink.strokes.length <= SHARE_INK_STROKES_V1) return [{ ...entry, ink: { ...entry.ink, strokes: publishStrokes(entry.ink.strokes, SHARE_INK_V1) } }]
+    if (alone) throw new ShareIncompleteError('large')
+    incomplete.push(entry.path)
+    return []
+  })
+  return { entries: editable, gone, incomplete }
 }
 
 // Points between the ends are thinned for a page, by how many there are in all: only the ends stay the same.
@@ -1529,7 +1556,7 @@ type LiveRefresh = {
   approved?: ShareApproval
 }
 
-// What the share server takes (fanotes-site/share-api.mjs); more is refused or cut there.
+// What the share server takes in one upload (fanotes-site/share-api.mjs); more is refused there.
 const SHARE_BODY_BYTES = 8 * 1024 * 1024 - 64 * 1024
 const SHARE_NOTES = 400
 const SHARE_NOTE_CHARS = 500_000
@@ -1682,7 +1709,7 @@ export async function refreshLiveShares(input: LiveRefresh): Promise<void> {
         return
       }
       if (status === 0 || status === 410) continue
-      if (status === 413) {
+      if (isTooLargeAnswer(status, payload)) {
         refusedNotes.set(share.id, await wholePrint(collected))
         note(share, { paused: 'large' })
         continue

@@ -3850,6 +3850,24 @@ private fun PageSurface(
                 { model.spellingDeclined(it) },
                 { model.declineAutocorrectWord(it) },
             )
+            page.configureNoteField(
+                android.graphics.Color.parseColor(ch.fasrv.fanotes.desk.normalizeAccent(model.deskSettings.value["accent"])),
+            ) { spelling ->
+                spelling.configure(
+                    spellOn,
+                    spellWave,
+                    spellInk,
+                    spellPaper,
+                    spellingEpoch,
+                    { model.spellingAcceptedWords() },
+                    {},
+                    { model.learnSpellingWord(it) },
+                    { model.ignoreSpellingWord(it) },
+                    spellOn && model.deskSettings.value["autocorrect"] != "off",
+                    { model.spellingDeclined(it) },
+                    { model.declineAutocorrectWord(it) },
+                )
+            }
             page.onPasteImage = { name, bytes, mime -> model.importBytes(name, bytes, pdf = false, mime = mime) }
             page.onFollowLink = { target, web, anchor -> openFollowedLink(page.context, model, target, web, anchor) }
             page.onStudyBlock = { kind, from, hash -> model.openStudyBlock(kind, from, hash) }
@@ -3943,10 +3961,13 @@ private fun PageSurface(
             page.syncNoteTextField(noteFieldFocus)
             page.onNoteTextFieldText = { id, text -> model.updateNoteTextFieldText(id, text) }
             page.onNoteTextFieldRemove = { model.removeNoteTextField(it) }
+            page.onNoteTextFieldMove = { id, point, sheetAspect -> model.moveNoteTextField(id, point, sheetAspect) }
+            page.onNoteTextFieldWidth = { id, width -> model.widenNoteTextField(id, width) }
             page.onNoteTextFieldClosed = { model.focusNoteTextField(null) }
             page.onNoteTextFieldStyle = { id, size, setColor, color, bold -> model.styleNoteTextField(id, size, setColor, color, bold) }
             page.ink.onToggleNoteTextTask = { id, line -> model.toggleNoteTextFieldTask(id, line) }
-            page.ink.onOpenNoteTextLink = { href -> openFollowedLink(page.context, model, href, true) }
+            page.ink.onOpenNoteTextLink = { link -> openFollowedLink(page.context, model, link.target, link.web, link.anchor) }
+            page.ink.onToggleNoteTextFold = { id, at -> model.toggleNoteTextFieldFold(id, at) }
             page.ink.noteTextFontSize = model.noteTextFieldFontSize()
             val pdfPath = path?.takeIf { model.open.value?.kind == NoteKind.PDF && model.open.value?.path == it }
             page.ink.pdfText.setDocument(pdfPath, model.pdfTextPassword()) { pdfPath?.let(model::pdfBytesForText) }

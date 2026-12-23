@@ -11,12 +11,15 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.share.SHARE_INK_CUT
 import ch.fasrv.fanotes.share.SHARE_TEXT_CUT
+import ch.fasrv.fanotes.share.ShareException
 import ch.fasrv.fanotes.share.ShareLinkRecord
 import ch.fasrv.fanotes.share.ShareMode
 import ch.fasrv.fanotes.share.ShareNote
 import ch.fasrv.fanotes.share.ShareInk
 import ch.fasrv.fanotes.share.ShareInkStroke
 import ch.fasrv.fanotes.share.ShareTextField
+import ch.fasrv.fanotes.share.ShareTransport
+import ch.fasrv.fanotes.share.publishShare
 import ch.fasrv.fanotes.share.shareCutMessages
 import ch.fasrv.fanotes.share.shareNoteFrom
 import ch.fasrv.fanotes.share.shareNoteJson
@@ -90,16 +93,21 @@ class ShareProofTest {
         fun strokes(count: Int, points: Int) = opened.document.copy(
             strokes = (0 until count).map { n -> InkStroke((0 until points).map { StrokePoint(it / 600.0, n / 3000.0, it * 8.0, 0.5, 0.0, 0.0, "pen") }, 2.0, true, "#111111") },
         )
-        assertFalse(shareNoteFrom("E.md", "e\n", strokes(80, 500), null).inkCut, "40,000 points fit")
-        assertTrue(shareNoteFrom("E.md", "e\n", strokes(81, 500), null).inkCut)
-        assertTrue(shareNoteFrom("E.md", "e\n", strokes(2501, 2), null).inkCut)
+        assertFalse(shareNoteFrom("E.md", "e\n", strokes(20_000, 2), null).inkCut, "20,000 strokes fit")
+        assertTrue(shareNoteFrom("E.md", "e\n", strokes(20_001, 2), null).inkCut)
         assertFalse(shareNoteFrom("E.md", "e\n", null, boxes(200)).textCut)
         assertTrue(shareNoteFrom("E.md", "e\n", null, boxes(201)).textCut)
         assertTrue(shareNoteFrom("E.md", "e\n", null, boxes(1, 8001)).textCut)
         // What was left out is this device's to know.
-        val json = shareNoteJson(shareNoteFrom("E.md", "e\n", strokes(2501, 2), boxes(201)))
+        val json = shareNoteJson(shareNoteFrom("E.md", "e\n", strokes(20_001, 2), boxes(201)))
         assertNull(json.fields["inkCut"])
         assertNull(json.fields["textCut"])
+        // Nothing of it goes out.
+        for (cut in listOf(shareNoteFrom("E.md", "e\n", strokes(20_001, 2), null), shareNoteFrom("E.md", "e\n", null, boxes(201)), shareNoteFrom("E.md", "e\n", null, boxes(1, 8001)))) {
+            val refused = assertFailsWith<ShareException> { publishShare(ShareTransport { error("sent") }, "id", ShareMode.LIVE, "E.md", listOf(cut), "now") }
+            assertTrue(refused.tooLarge)
+            assertEquals("„E“ ist für einen Link zu gross.", refused.message)
+        }
         val record = ShareLinkRecord("id", "l", "T", "E.md", ShareMode.LIVE, "note", "2026-12-05T10:00:00.000Z", inkCut = true, textCut = true)
         assertEquals(listOf(SHARE_INK_CUT, SHARE_TEXT_CUT), shareCutMessages(record))
         assertEquals(emptyList(), shareCutMessages(record.copy(inkCut = false, textCut = false)))

@@ -2,15 +2,18 @@
 // The desktop `mergeNoteStrict` (src/lib/sync/autoMerge.ts) is the reference: this script runs it over a list of
 // cases and writes input and result of each to fanotes/scripts/fixtures/merge-golden.json. The Kotlin port
 // (android/core/.../sync/AutoMerge.kt) must give the identical bytes, and must refuse (null) exactly where the desktop
-// refuses. `node scripts/gen-merge-golden.mjs --check` fails when the file is out of date.
+// refuses. The text boxes of an open note have their own cases (lib/text-box-golden.mjs, text-box-merge-golden.json).
+// `node scripts/gen-merge-golden.mjs --check` fails when the file is out of date.
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { textBoxGoldenCases } from './lib/text-box-golden.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const target = fileURLToPath(new URL('./fixtures/merge-golden.json', import.meta.url))
 const archiveTarget = fileURLToPath(new URL('./fixtures/fanote-merge-golden.json', import.meta.url))
+const textBoxTarget = fileURLToPath(new URL('./fixtures/text-box-merge-golden.json', import.meta.url))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const merge = await vite.ssrLoadModule('/src/lib/sync/autoMerge.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
@@ -194,13 +197,15 @@ await archiveCase('archive/page stats only on one side', await fa([a]), await ma
 await archiveCase('archive/preview on one side', await md(mdText), await md(mdText.replace('two', 'TWO'), { 'preview.pdf': enc.encode('%PDF-1.4 local') }, { preview: { source: 'a'.repeat(64) } }), await md(mdText.replace('six', 'SIX')))
 await archiveCase('archive/unknown manifest keys kept', await md(mdText), await md(mdText.replace('two', 'TWO'), {}, { extra: { unknownKeys: { custom: { a: 1 } } } }), await md(mdText.replace('six', 'SIX'), {}, { extra: { unknownKeys: { other: 2 } } }))
 const archiveFile = `${JSON.stringify(archiveCases, null, 1)}\n`
+const textBoxCases = textBoxGoldenCases(await vite.ssrLoadModule('/src/lib/noteTextField.ts'))
+const textBoxFile = `[\n${textBoxCases.map((item) => JSON.stringify(item)).join(',\n')}\n]\n`
 await vite.close()
-const targets = [[target, file], [archiveTarget, archiveFile]]
+const targets = [[target, file], [archiveTarget, archiveFile], [textBoxTarget, textBoxFile]]
 if (process.argv.includes('--check')) {
   for (const [path, content] of targets) if (readFileSync(path, 'utf8') !== content) { console.error(`${path} is out of date: run node scripts/gen-merge-golden.mjs`); process.exit(1) }
   console.log('merge golden files are current')
 } else {
   for (const [path, content] of targets) writeFileSync(path, content)
   const count = (list, test) => list.filter(test).length
-  console.log(`wrote ${results.length} note cases (${count(results, (item) => item.expected !== null)} merge) and ${archiveCases.length} archive cases (${count(archiveCases, (item) => item.expected?.kind === 'merged')} merged, ${count(archiveCases, (item) => item.expected?.kind === 'remote')} remote)`)
+  console.log(`wrote ${results.length} note cases (${count(results, (item) => item.expected !== null)} merge) and ${archiveCases.length} archive cases (${count(archiveCases, (item) => item.expected?.kind === 'merged')} merged, ${count(archiveCases, (item) => item.expected?.kind === 'remote')} remote), ${textBoxCases.length} text box cases`)
 }

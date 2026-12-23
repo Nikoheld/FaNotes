@@ -1155,14 +1155,39 @@ try {
     await vault.draw('S/Ink.md', strokesOf(6))
     const id = await app.shareLive('S/Ink.md')
     ok('handwriting: all strokes are on the page', (await inkOf(id)).length === 6, (await inkOf(id)).length)
-    // 900 strokes, 72,000 points: main hands the points over packed, and it is more than a page holds.
+    // 900 strokes, 72,000 points: main hands the points over packed.
     await vault.draw('S/Ink.md', strokesOf(900, 80))
+    await app.save()
+    ok('handwriting, 72,000 points: all of them are on the page', (await inkOf(id)).every((stroke) => stroke.points.length === 80), (await inkOf(id)).length)
+    // A server from before cuts what it does not hold: it gets nothing it would cut.
+    const { exchange } = port
+    let puts = 0
+    port.exchange = async (request) => {
+      if (request.method !== 'PUT') return exchange(request)
+      puts += 1
+      return JSON.parse(request.body).schemaVersion === 1 ? exchange(request) : { status: 400, body: '{"error":"Ungültige Freigabe."}' }
+    }
+    await vault.draw('S/Ink.md', strokesOf(2501, 3))
+    await app.save()
+    ok('a server from before: a large note is not sent in part, the share says so', (await inkOf(id)).length === 900 && app.record(id).paused === 'large', `${(await inkOf(id)).length} ${app.record(id).paused}`)
+    puts = 0
+    await app.look()
+    ok('a server from before: the same is not sent again by itself', puts === 0, puts)
+    await vault.draw('S/Ink.md', strokesOf(2500, 3))
+    await app.save()
+    ok('a server from before: a note it can hold goes out', (await inkOf(id)).length === 2500 && !app.record(id).paused, `${(await inkOf(id)).length} ${app.record(id).paused}`)
+    port.exchange = exchange
+    await vault.draw('S/Ink.md', strokesOf(20_000, 3))
+    await app.save()
+    ok('handwriting at the limit: every stroke and point is on the page', (await inkOf(id)).length === 20_000 && (await inkOf(id)).every((stroke) => stroke.points.length === 3) && !app.record(id).paused, `${(await inkOf(id)).length} ${app.record(id).paused}`)
+    // 324,000 points are more than a page holds.
+    await vault.draw('S/Ink.md', strokesOf(900, 360))
     await app.save()
     const strokes = await inkOf(id)
     ok('handwriting, a full page: every stroke is on the page, with fewer points', strokes.length === 900 && strokes.every((stroke) => stroke.points.length >= 2) && !app.record(id).paused, `${strokes.length} ${app.record(id).paused}`)
-    ok('handwriting, a full page: each stroke begins and ends where it was drawn', (() => { const { points } = strokes.at(-1) ?? { points: [] }; const last = strokesOf(900, 80).at(-1).points; return points[0]?.x === last[0].x && points.at(-1)?.y === last.at(-1).y })())
+    ok('handwriting, a full page: each stroke begins and ends where it was drawn', (() => { const { points } = strokes.at(-1) ?? { points: [] }; const last = strokesOf(900, 360).at(-1).points; return points[0]?.x === last[0].x && points.at(-1)?.y === last.at(-1).y })())
     // More strokes than a share holds.
-    await vault.draw('S/Ink.md', strokesOf(2600, 3))
+    await vault.draw('S/Ink.md', strokesOf(20_001, 3))
     await app.save()
     ok('handwriting, too much for a share: nothing is sent, the share says so', (await inkOf(id)).length === 900 && app.record(id).paused === 'large', `${(await inkOf(id)).length} ${app.record(id).paused}`)
     await vault.convert()
@@ -1230,6 +1255,29 @@ try {
     vault.mount = new FanoteVault({ userDataDir: path.join(scratch, 'profile-damaged'), appVersion: 'test', deviceName: () => 'Test', timings: { tickMs: 0 } })
     await app.save()
     ok('archive with one damaged byte in the handwriting: nothing is sent, the share says so', (await inkOf(id)).length === 400 && app.record(id).paused === 'unreadable', `${(await inkOf(id)).length} ${app.record(id).paused}`)
+  })
+
+  await scene('handwriting, new links of a dense note', async () => {
+    if (!share.loadNewShare) return
+    const vault = new Vault()
+    await vault.put('S/Dicht.md', '# Dicht\n')
+    await vault.put('S/Klein.md', '# Klein\n')
+    await vault.draw('S/Dicht.md', strokesOf(2501, 3))
+    await vault.draw('S/Klein.md', strokesOf(900, 80))
+    new App(vault)
+    const tree = await window.fanotes.getTree()
+    const made = async (path, mode) => {
+      const { entries, incomplete } = await share.loadNewShare(tree, path, {}, mode)
+      const { payload } = await share.publishShare({ entries, rootPath: path, mode, port, origin, vaultId: null })
+      return { incomplete, notes: await page(payload.id) }
+    }
+    const looked = await made('S/Dicht.md', 'copy')
+    ok('a copy of a dense note: every stroke is on the page', looked.notes[0].ink.strokes.length === 2501, looked.notes[0].ink.strokes.length)
+    ok('an editable link of it is refused: its live document could not take it', await made('S/Dicht.md', 'edit').then(() => false, (error) => error.message.includes('zu groß')))
+    const folder = await made('S', 'edit')
+    ok('an editable folder names the dense note it leaves out', folder.incomplete.join() === 'S/Dicht.md' && folder.notes.map((note) => note.path).join() === 'S/Klein.md', `${folder.incomplete} ${folder.notes.map((note) => note.path)}`)
+    const points = folder.notes[0].ink.strokes.reduce((sum, stroke) => sum + stroke.points.length, 0)
+    ok('an editable link: all strokes, with as many points as before', folder.notes[0].ink.strokes.length === 900 && points > 20_000 && points <= 40_000, points)
   })
 
   await scene('text at a limit', async () => {

@@ -146,6 +146,8 @@ const run = async () => {
   read.dispose()
 
   await handwritingCheck(plain)
+  await orphanCheck()
+  await archiveCheck()
 
   // Saved index: restored without reading any file.
   await index.flush()
@@ -395,6 +397,80 @@ const handwritingCheck = async (plain) => {
   both.dispose()
   fs.utimesSync(path.join(root, 'a/Zeit.md'), at, at)
   fs.rmSync(bothSaved, { force: true })
+}
+
+/** The copy of a page's ink stays in the asset folder when its note is deleted: no hit (one put it into the open note), not listed, not read. */
+const orphanCheck = async () => {
+  const plain = deps()
+  let gone = false
+  const inky = {
+    ...plain,
+    persistPath: null,
+    listFiles: async () => (await plain.listFiles()).filter((file) => !gone || file.relativePath !== 'a/Zeit.md'),
+    listReadings: async () => new Set(),
+    listDrawings: async () => ['abc', 'fremd'].map((id) => ({ id, fingerprint: id })),
+    readDrawing: async (id) => ({ title: `Handschrift ${id}`, dataRelativePath: `.fanotes/assets/${id}.json`, transcript: '0.4000\twaisenwort', inkKey: `ink-${id}`, readKey: null }),
+  }
+  const index = createVaultSearchIndex(inky)
+  const drawings = async () => (await index.search('waisenwort')).map((hit) => [hit.drawingId, hit.notePath])
+  const listed = () => [...index.documents()].filter((doc) => doc.kind === 'drawing').map((doc) => doc.key)
+  const unread = async () => (await index.nextUnread())?.inkKey ?? null
+  assert.deepEqual(await drawings(), [['abc', 'a/Zeit.md']], 'only the drawing that has a note')
+  assert.deepEqual(listed(), ['drawing:abc'])
+  assert.equal(await unread(), 'ink-abc')
+  gone = true
+  index.markDirty()
+  assert.deepEqual(await drawings(), [], 'its note is deleted')
+  assert.deepEqual(listed(), [])
+  assert.equal(await unread(), null)
+  gone = false
+  index.markDirty()
+  assert.deepEqual(await drawings(), [['abc', 'a/Zeit.md']], 'and restored')
+  index.dispose()
+}
+
+/** A note in an archive is always read as one: for the excerpt, after its ink was read, after a restart, and from an index of an earlier version. */
+const archiveCheck = async () => {
+  const zlib = require('node:zlib')
+  const saved = path.join(root, '..', `${path.basename(root)}-archive.json.gz`)
+  const plain = deps()
+  let readings = new Set()
+  const inArchive = {
+    ...plain,
+    persistPath: saved,
+    listFiles: async () => (await plain.listFiles()).map((file) => (file.relativePath === 'a/Zeit.md' ? { ...file, absolutePath: path.join(root, 'a/Zeit.fanote'), fanote: { kind: 'markdown' } } : file)),
+    listReadings: async () => readings,
+    readNote: async (file) => {
+      if (file.relativePath !== 'a/Zeit.md') return plain.readNote(file)
+      if (file.fanote?.kind !== 'markdown') return { content: 'PK zipbytes', inkTranscript: '', ownerIds: [], textFields: [] }
+      return { content: 'Im Archiv steht Quittenbrot', inkTranscript: readings.has('ka') ? '0.4000\tarchivtinte' : '', inkKey: readings.has('ka') ? null : 'ka', readKey: readings.has('ka') ? 'ka' : null, ownerIds: [], textFields: [{ id: 'tf-a', text: 'Archivkasten' }] }
+    },
+  }
+  const whole = async (index, words, when) => {
+    for (const word of words) assert.deepEqual((await index.search(word)).map((hit) => hit.relativePath), ['a/Zeit.md'], `${when}: ${word}`)
+    assert.match((await index.search('quittenbrot'))[0].excerpt, /Quittenbrot/u, `${when}: the words, not the file name`)
+    assert.deepEqual(await index.search('zipbytes'), [], when)
+  }
+  const first = createVaultSearchIndex(inArchive)
+  await whole(first, ['quittenbrot', 'archivkasten'], 'read first')
+  readings = new Set(['ka'])
+  await first.readingSaved('ka')
+  await whole(first, ['quittenbrot', 'archivkasten', 'archivtinte'], 'its ink was read')
+  await first.flush()
+  first.dispose()
+  const again = createVaultSearchIndex(inArchive)
+  await whole(again, ['quittenbrot', 'archivkasten', 'archivtinte'], 'after a restart')
+  again.dispose()
+  // The index of a version that knew no archives here and no text boxes.
+  const [header, ...lines] = zlib.gunzipSync(fs.readFileSync(saved)).toString('utf8').trim().split('\n').map((line) => JSON.parse(line))
+  for (const record of lines) { delete record.file?.fanote; delete record.own; delete record.inkKey; delete record.readKey }
+  fs.writeFileSync(saved, zlib.gzipSync(`${[{ ...header, format: 'fanotes-vault-search-index-v1' }, ...lines].map((line) => JSON.stringify(line)).join('\n')}\n`))
+  const older = createVaultSearchIndex(inArchive)
+  await older.whenReady()
+  await new Promise((resolve) => setTimeout(resolve, 1200))
+  await whole(older, ['quittenbrot', 'archivkasten', 'archivtinte'], 'from an older index')
+  older.dispose()
+  fs.rmSync(saved, { force: true })
 }
 
 const memoryCheck = async () => {

@@ -520,21 +520,30 @@ class ShareIdentityTest {
     }
 
     @Test
-    fun aLinkThatShowsOnlyAPartSaysSo() {
+    fun aNoteThatIsTooLargeIsNeverSentInPart() {
         graph.newNotesAsArchives = { false }
         file("S/Ink.md").writeText("# Ink\n")
         fun draw(strokes: Int) {
             val opened = graph.store.readNote("S/Ink.md")
-            val all = (0 until strokes).map { n -> InkStroke((0 until 500).map { StrokePoint(it / 600.0, n / 100.0, it * 8.0, 0.5, 0.0, 0.0, "pen") }, 2.0, true, "#111111") }
+            val all = (0 until strokes).map { n -> InkStroke((0 until 2).map { StrokePoint(it / 600.0, n / 30_000.0, it * 8.0, 0.5, 0.0, 0.0, "pen") }, 2.0, true, "#111111") }
             graph.store.save(opened, opened.document.copy(strokes = all), "# Ink\n")
         }
-        draw(81)
+        draw(20_001)
+        service.openDialog("S/Ink.md")
+        service.publish(ShareMode.LIVE)
+        settle { service.dialog.value?.error != null }
+        assertEquals("„Ink“ ist für einen Link zu gross.", service.dialog.value?.error)
+        assertTrue(service.shares.value.isEmpty())
+        draw(2)
         publish("S/Ink.md")
-        assertTrue(service.dialog.value?.created?.inkCut == true)
-        assertTrue(record.inkCut && !record.textCut)
+        // It grows: the page keeps its last version, and the link says why.
+        draw(20_001)
+        service.noteSaved("S/Ink.md")
+        settle { record.tooLarge }
+        assertTrue(record.notUpdated && !record.unrecognised)
         draw(2)
         assertEquals(listOf("S/Ink.md=# Ink"), saved("S/Ink.md"))
-        assertTrue(!record.inkCut)
+        assertTrue(!record.tooLarge && !record.notUpdated)
     }
 
     @Test

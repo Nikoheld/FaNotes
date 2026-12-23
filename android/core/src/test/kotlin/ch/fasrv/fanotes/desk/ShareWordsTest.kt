@@ -13,7 +13,7 @@ class ShareWordsTest {
             ch.fasrv.fanotes.share.SHARE_INK_CUT, ch.fasrv.fanotes.share.SHARE_TEXT_CUT,
             ch.fasrv.fanotes.share.SHARE_FOLDER_INK_CUT, ch.fasrv.fanotes.share.SHARE_FOLDER_TEXT_CUT,
             ch.fasrv.fanotes.vault.FANOTE_DAMAGED_COPY_MESSAGE,
-            ch.fasrv.fanotes.share.SHARE_RESUME, ch.fasrv.fanotes.share.SHARE_STANDS_STILL, ch.fasrv.fanotes.share.SHARE_THERE_NOW,
+            ch.fasrv.fanotes.share.SHARE_RESUME, ch.fasrv.fanotes.share.SHARE_STANDS_STILL, ch.fasrv.fanotes.share.SHARE_STANDS_STILL_LARGE, ch.fasrv.fanotes.share.SHARE_TOO_LARGE, ch.fasrv.fanotes.share.SHARE_THERE_NOW,
             ch.fasrv.fanotes.share.SHARE_THERE_NOW_ONE, ch.fasrv.fanotes.share.SHARE_THERE_NOW_MANY,
             ch.fasrv.fanotes.share.SHARE_FIRST_LINE, ch.fasrv.fanotes.share.SHARE_NO_TYPED_TEXT,
             ch.fasrv.fanotes.share.SHARE_QUESTION, ch.fasrv.fanotes.share.SHARE_YES, ch.fasrv.fanotes.share.SHARE_NOTHING_THERE,

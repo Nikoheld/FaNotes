@@ -5,6 +5,11 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.desk.NoteLinkPoint
+import ch.fasrv.fanotes.desk.NoteTextField
+import ch.fasrv.fanotes.desk.NoteTextFieldForm
+import ch.fasrv.fanotes.desk.parseNoteTextFields
+import ch.fasrv.fanotes.desk.writeNoteTextFields
 import ch.fasrv.fanotes.vault.DirectoryVault
 import ch.fasrv.fanotes.vault.NoteStore
 import ch.fasrv.fanotes.vault.VaultEntry
@@ -324,6 +329,85 @@ class ViewModelStartupTest {
         settle("second write") { file("N.md").readText().contains("one two") }
         val copies = graph.defaultRoot.listFiles().orEmpty().map { it.name }.filter { it.contains("Konflikt") }
         assertEquals(emptyList<String>(), copies)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    private fun textBox(id: String, text: String, form: NoteTextFieldForm? = null) =
+        NoteTextField(id = id, page = 1, x = 0.1, y = 0.2, width = 0.4, text = text, fontSize = 16, updatedAt = System.currentTimeMillis() - 60_000, form = form)
+
+    private fun boxesOnDisk(path: String) =
+        parseNoteTextFields(NoteStore(DirectoryVault(graph.defaultRoot.toPath())).readNote(path).payload.array("textFields"))
+
+    private fun conflictCopies() = graph.defaultRoot.listFiles().orEmpty().map { it.name }.filter { it.contains("Konflikt") }
+
+    /** The open note N.md with one saved text box; its next write to N.famd is held. */
+    private fun modelWithASavedBox(text: String): Pair<FaNotesViewModel, GatedVault> {
+        write("N.md", "# N\n")
+        val model = started(expectOpen = "N.md")
+        val gated = gate()
+        model.storePlacedTextField(textBox("a", text))
+        advance(1_500)
+        settle("box saved") { !model.unsaved.value && boxesOnDisk("N.md").map { it.text } == listOf(text) }
+        gated.holdWrite = "N.famd"
+        return model to gated
+    }
+
+    private fun finishSaves(model: FaNotesViewModel, gated: GatedVault) {
+        gated.holdWrite = null
+        gated.release.countDown()
+        awaitReleased(gated)
+        advance(2_000)
+        settle("saved") { !model.unsaved.value }
+        assertEquals(emptyList<String>(), conflictCopies())
+    }
+
+    @Test
+    fun aTextBoxDeletedWhileASaveRunsStaysDeleted() {
+        val (model, gated) = modelWithASavedBox("bleibt")
+        model.storePlacedTextField(textBox("b", "kurz"))
+        advance(1_500)
+        awaitHeld(gated)
+        model.removeNoteTextField("b")
+        finishSaves(model, gated)
+        assertEquals(listOf("bleibt"), boxesOnDisk("N.md").map { it.text })
+        assertEquals(listOf("bleibt"), model.noteTextFields.value.map { it.text })
+    }
+
+    @Test
+    fun aTextTakenBackInABoxWhileASaveRunsStaysTakenBack() {
+        val (model, gated) = modelWithASavedBox("mitte")
+        model.updateNoteTextFieldText("a", "falsch mitte")
+        advance(1_500)
+        awaitHeld(gated)
+        model.updateNoteTextFieldText("a", "mitte richtig")
+        finishSaves(model, gated)
+        assertEquals(listOf("mitte richtig"), boxesOnDisk("N.md").map { it.text })
+        assertEquals(listOf("mitte richtig"), model.noteTextFields.value.map { it.text })
+    }
+
+    @Test
+    fun aBoxMovedAndTypedInHereKeepsWhatTheDesktopChangedInIt() {
+        val form = NoteTextFieldForm("line", 0.1, 0.2, 0.3, 0.02, 11.5, baseline = 0.215)
+        write("N.md", "# N\n")
+        val model = started(expectOpen = "N.md")
+        model.storePlacedTextField(textBox("a", "eins zwei", form))
+        advance(1_500)
+        settle("box saved") { !model.unsaved.value && boxesOnDisk("N.md").size == 1 }
+        // The desktop types at the start and makes the box bold; the tablet still shows the old box.
+        val desktop = NoteStore(DirectoryVault(graph.defaultRoot.toPath()))
+        val there = desktop.readNote("N.md")
+        val theirs = boxesOnDisk("N.md").map { it.copy(text = "DESKTOP eins zwei", bold = true, updatedAt = System.currentTimeMillis()) }
+        desktop.save(there.copy(payload = writeNoteTextFields(there.payload, theirs)), there.document, there.markdown)
+        model.updateNoteTextFieldText("a", "eins zwei TABLET")
+        model.moveNoteTextField("a", NoteLinkPoint(1, 0.3, 0.5), 1.5)
+        advance(1_500)
+        settle("merged") { !model.unsaved.value && boxesOnDisk("N.md").single().text.contains("DESKTOP") }
+        val box = boxesOnDisk("N.md").single()
+        assertEquals("DESKTOP eins zwei TABLET", box.text)
+        assertEquals(listOf<Any?>(0.3, 0.5, 1.5, true), listOf(box.x, box.y, box.aspect, box.bold))
+        assertEquals("the fit to a form field moved along", 0.3, box.form!!.x, 1e-9)
+        assertEquals(box, model.noteTextFields.value.single())
+        assertEquals(emptyList<String>(), conflictCopies())
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
