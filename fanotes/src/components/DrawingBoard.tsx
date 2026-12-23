@@ -68,6 +68,8 @@ import { ConversionAiLine } from './ConversionAiLine'
 import { ConversionLeftOut, type ConversionExtras } from './ConversionLeftOut'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
+import type { InsertedNoteText } from '../lib/insertedText'
+import { isModalOpen } from '../lib/keyboardContext'
 import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
 import { reviveSanitizedStroke } from '../lib/liveInkRevive'
 import { BASE_CATALOG } from '../../../src/data/catalog'
@@ -1142,6 +1144,8 @@ export type DrawingBoardHandle = {
   inkBottom: () => number
   /** How many steps the board can take back and bring back; null while its page is still loading. */
   historyDepth: () => { undo: number; redo: number } | null
+  /** The keyboard's undo or redo reached an inserted conversion with nothing typed since: the board takes that step. False: it is not next. */
+  stepConversion: (direction: 'undo' | 'redo') => boolean
   /** Px of the sheet that the page as it is stored covers now; null while it is still loading. */
   storedPageHeight: () => number | null
 }
@@ -1206,7 +1210,8 @@ export type DrawingBoardProps = {
   inkPending?: boolean
   onSaveDrawing: (payload: DrawingSavePayload) => Promise<DrawingSaveResult>
   /** Returns true only when the Markdown was actually inserted into an open note. */
-  onInsertMarkdown: (markdown: string) => boolean | Promise<boolean>
+  /** Puts text into the note; false when there is none to put it into. */
+  onInsertMarkdown: (markdown: string) => InsertedNoteText | false
   onSettingsChange?: (settings: Partial<AppSettings>) => void
   /** All settings, for the optional AI reading of a line. Without them it is not offered. */
   aiSettings?: AppSettings
@@ -1241,6 +1246,12 @@ export type DrawingBoardProps = {
 }
 
 const EMPTY_LIVE_PEOPLE: readonly import('../lib/collab/liveNotes').LivePerson[] = []
+
+/** One inserted conversion in the undo history: its text, and whether its ink left the page, the transcript of before. */
+type ConversionStep = { text: InsertedNoteText; cleared: boolean; transcript: string; transcriptAt: string | null }
+
+/** The board the pen or the keyboard was in last: it answers undo and redo keys when nothing has the focus. */
+let lastUsedBoard: HTMLElement | null = null
 
 type Notice = { kind: 'success' | 'error' | 'info'; text: string }
 
@@ -2143,6 +2154,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onHistoryStepRef.current = onHistoryStep
   /** Foreign erase step of an undo or redo entry (see ForeignEraseHost). */
   const foreignStepsRef = useRef(new WeakMap<InkStroke[], number>())
+  /** Undo and redo entries that stand for an inserted conversion (the text in the note, the ink it took off the page). */
+  const conversionStepsRef = useRef(new WeakMap<InkStroke[], ConversionStep>())
+  /** Text that has to be in the file before this board may write a page without the ink it was read from. */
+  const textFirstRef = useRef<(() => Promise<boolean>) | null>(null)
   const drawFrameRef = useRef<number | null>(null)
   const activeRenderedPointCountRef = useRef(0)
   const liveCanvasHasInkRef = useRef(false)
@@ -2380,6 +2395,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [wholeFormulaResult, setWholeFormulaResult] = useState(false)
   /** The ink reading behind the current conversion: its lines and strokes become training lines on insert. */
   const inkConversionRef = useRef<{ result: InkRecognitionResult; strokes: Stroke[] } | null>(null)
+  /** The page as the conversion on the card read it, and which of its strokes are in the text (by their place in the list). */
+  const convertedInkRef = useRef<{ page: InkStroke[]; read: Set<number>; whole: boolean } | null>(null)
   /** What the conversion on the card read, when it read the whole page as text; null for a selection, a formula or typed text. */
   const pageConversionRef = useRef<ConversionReading | null>(null)
   /**
@@ -2532,7 +2549,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** The layer list an undo step of ink was taken with, for the steps that change layers (deleting a layer with its strokes). */
   const layerStepsRef = useRef(new WeakMap<InkStroke[], { layers: ConstructionLayer[]; active: string }>())
   const stepMapsRef = useRef<Array<WeakMap<InkStroke[], unknown>>>([])
-  stepMapsRef.current = [resizeStepsRef.current, foreignStepsRef.current, layerStepsRef.current]
+  stepMapsRef.current = [resizeStepsRef.current, foreignStepsRef.current, layerStepsRef.current, conversionStepsRef.current]
   /**
    * Undo and redo of a step that also changed the layers: the layers of that step come back (this device keeps what it
    * shows) and the step on the other stack gets the layers as they are now. Strokes whose layer is not in the list
@@ -9266,12 +9283,64 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    */
   const keepBoardFocus = useCallback(() => {
     const board = boardRef.current
-    if (!board || !board.contains(document.activeElement) || document.activeElement === board) return
+    const from = document.activeElement
+    // The conversion card belongs to the board but stands outside its element; the step empties the card and its button goes.
+    if (!board || !from || from === board || !(board.contains(from) || from.closest('.lw-conversion-panel'))) return
     window.setTimeout(() => {
       const active = document.activeElement
-      if (!active || active === document.body) board.focus({ preventScroll: true })
+      if (!active || active === document.body || !active.isConnected || active.matches(':disabled')) board.focus({ preventScroll: true })
     }, 0)
   }, [])
+
+  // The element with the focus can go at any moment (a button of the card is disabled or replaced when a reading ends).
+  // The keys then reach the page itself, and the board the user last wrote on answers them.
+  useEffect(() => {
+    const board = boardRef.current
+    if (!inputActive || !board) return
+    const used = () => { lastUsedBoard = board }
+    used()
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || (event.target !== document.body && event.target !== document.documentElement)) return
+      if (lastUsedBoard !== board || isModalOpen()) return
+      const key = keyOf(event).toLowerCase()
+      if (key !== 'z' && key !== 'y') return
+      event.preventDefault()
+      if (key === 'y' || event.shiftKey) redoNowRef.current()
+      else undoNowRef.current()
+      board.focus({ preventScroll: true })
+    }
+    board.addEventListener('focusin', used)
+    board.addEventListener('pointerdown', used, true)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      board.removeEventListener('focusin', used)
+      board.removeEventListener('pointerdown', used, true)
+      window.removeEventListener('keydown', onKey)
+      if (lastUsedBoard === board) lastUsedBoard = null
+    }
+  }, [inputActive])
+
+  /** The step an undo (or redo) entry stands for moves to the entry on the other stack; its text leaves the note or comes back. */
+  const stepConversionText = (from: InkStroke[], to: InkStroke[], direction: 'undo' | 'redo') => {
+    const step = conversionStepsRef.current.get(from)
+    if (!step) return
+    conversionStepsRef.current.set(to, step)
+    if (direction === 'undo') {
+      textFirstRef.current = null
+      if (!step.text.undo()) setNotice({ kind: 'info', text: 'Der eingefügte Text wurde inzwischen geändert und bleibt stehen.' })
+      if (!step.cleared) return
+      searchTranscriptRef.current = step.transcript
+      transcriptUpdatedAtRef.current = step.transcriptAt
+      // The ink goes back into the file before the note without the text is written.
+      window.setTimeout(() => { if (mountedRef.current && dirtyRef.current) void saveLatestRef.current() }, 0)
+      return
+    }
+    step.text.redo()
+    if (!step.cleared) return
+    textFirstRef.current = step.text.save
+    void step.text.save().catch(() => false)
+    if (!handwritingStrokes(strokesRef.current).length) searchTranscriptRef.current = ''
+  }
 
   const undo = useCallback(() => {
     keepBoardFocus()
@@ -9313,6 +9382,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     window.clearTimeout(nudgeBurstTimerRef.current)
     strokesRef.current = snapshotStrokes(previous)
     swapLayerStep(previous, redoEntry, strokesRef.current)
+    stepConversionText(previous, redoEntry, 'undo')
     // The step changed the strokes under the selection: its indexes no longer point at the same strokes.
     selectedStrokeIndexesRef.current = []
     selectionOriginRef.current = null
@@ -9361,6 +9431,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     window.clearTimeout(nudgeBurstTimerRef.current)
     strokesRef.current = snapshotStrokes(next)
     swapLayerStep(next, undoEntry, strokesRef.current)
+    stepConversionText(next, undoEntry, 'redo')
     selectedStrokeIndexesRef.current = []
     selectionOriginRef.current = null
     selectionMovedRef.current = false
@@ -9517,7 +9588,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // Section moves and resizes are replayed from an in-memory step that a reopened note does not have: keep
     // only the history after the newest one, so Ctrl+Z never spends a step that moves nothing.
     // An emptied page always stores a step, or Main takes it for a page that never loaded and keeps the old file.
-    const inkHistory = encodePersistedInkHistory(strokesRef.current, undoRef.current, redoRef.current, (entry) => resizeStepsRef.current.has(entry))
+    // A conversion that left the ink on the page changed the text only: reopened, its step would do nothing either.
+    const changesInk = (entry: InkStroke[]) => conversionStepsRef.current.get(entry)?.cleared !== false
+    const inkHistory = encodePersistedInkHistory(strokesRef.current, undoRef.current.filter(changesInk), redoRef.current.filter(changesInk), (entry) => resizeStepsRef.current.has(entry))
     // PDF notes: the page column the ink is placed against. Pages not measured since the load: the ink is still
     // where the loaded page had it, so is its layout.
     const pdfSaved = pdfSavedInkRef.current
@@ -9643,6 +9716,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const stepsOf = (stack: InkStroke[][]) => stack.map((entry) => ({
       resize: resizeStepsRef.current.get(entry),
       foreign: foreignStepsRef.current.get(entry),
+      conversion: conversionStepsRef.current.get(entry),
     }))
     const undoSteps = stepsOf(undoRef.current)
     const redoSteps = stepsOf(redoRef.current)
@@ -9714,6 +9788,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!step) return
         if (step.resize) resizeStepsRef.current.set(entry, step.resize)
         if (step.foreign !== undefined) foreignStepsRef.current.set(entry, step.foreign)
+        if (step.conversion) conversionStepsRef.current.set(entry, step.conversion)
       })
       rekey(saved.undo, undoSteps)
       rekey(saved.redo, redoSteps)
@@ -9896,6 +9971,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return capturePdfNoteMarks(paper, textFieldsRef.current, { strokes: exportStrokes(), smoothing: settings.smoothing })
   }), [exportStrokes, runOpenSheet, settings.smoothing, title])
 
+  /** A page whose ink became text again (redo) is only written once that text is on disk. */
+  const saveTextFirst = useCallback(async () => {
+    const textFirst = textFirstRef.current
+    if (!textFirst) return
+    if (!await textFirst()) throw new Error('Der eingefügte Text ist noch nicht gespeichert.')
+    if (textFirstRef.current === textFirst) textFirstRef.current = null
+  }, [])
+
   const saveDrawing = useCallback((insertAfterSave: boolean, silent = false) => {
     // Every board save comes through here: autosave, unmount, retry, the
     // buttons, and the transcript pass. None may write a page that is still
@@ -9917,6 +10000,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       await waitForCanvasExport()
       const savedRevision = revisionRef.current
       try {
+        await saveTextFirst()
         // Queued behind an earlier write: a new page may have started loading since.
         if (inkLoadBlocksSave()) return
         const payload = drawingPayload(insertAfterSave)
@@ -9936,14 +10020,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (insertAfterSave) {
           const markdown = markdownFromSaveResult(result, title)
           if (!markdown) throw new Error('Die App hat keinen Bildpfad für die gespeicherte Handschrift-Seite zurückgegeben.')
-          const inserted = await onInsertMarkdown(markdown)
+          const inserted = onInsertMarkdown(markdown)
           if (!inserted) {
             throw new Error('Die Seite wurde gespeichert, konnte aber in keine geöffnete Notiz eingefügt werden.')
           }
-          if (!settings.keepDrawingAfterInsert) {
-            clear()
-            setDirty(false)
-          }
+          // The cleared page is dirty: the autosave writes it.
+          if (!settings.keepDrawingAfterInsert && await inserted.save() && mountedRef.current) clear()
           setNotice({ kind: 'success', text: 'Handschrift-Seite gespeichert und in die Notiz eingefügt.' })
         } else if (!silent) {
           setNotice({ kind: 'success', text: 'Handschrift-Seite sicher im Vault gespeichert.' })
@@ -9983,7 +10065,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const queued = saveQueueRef.current.catch(() => {}).then(run)
     saveQueueRef.current = queued
     return queued
-  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, onDirtyChange, onInsertMarkdown, setDirty, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
+  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
 
   useEffect(() => {
     saveLatestRef.current = () => saveDrawing(false, true)
@@ -10004,6 +10086,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (pendingInkPointerRef.current.length > 0) throw new Error('Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.')
       await waitForCanvasExport()
       await saveQueueRef.current.catch(() => {})
+      await saveTextFirst()
       // Strokes drawn while a write is in flight bump the revision; only a
       // write that saw the latest revision may clear the dirty flag.
       for (let attempt = 0; attempt < INK_FLUSH_MAX_ROUNDS; attempt += 1) {
@@ -10079,13 +10162,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     exportPdfNoteMarks,
     finishCanvasExport,
     historyDepth: () => (inkHydratingRef.current || inkLoadPendingRef.current ? null : { undo: undoRef.current.length, redo: redoRef.current.length }),
+    stepConversion: (direction) => {
+      if (inkHydratingRef.current || inkLoadPendingRef.current) return false
+      const entry = (direction === 'undo' ? undoRef.current : redoRef.current).at(-1)
+      if (!entry || !conversionStepsRef.current.get(entry)?.text.isNext(direction)) return false
+      if (direction === 'undo') undoNowRef.current()
+      else redoNowRef.current()
+      return true
+    },
     storedPageHeight: () => {
       const height = resolvePaperElement()?.offsetHeight ?? 0
       if (inkHydratingRef.current || inkLoadPendingRef.current || !height) return null
       return height * frameScaleRef.current.y / (baseScaleRef.current.y || 1)
     },
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
-  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, resolvePaperElement, restoreUnmovedSelection, setDirty, tool, waitForCanvasExport, writeInkPage])
+  }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
   // would change the strokes of a gone board and mark its note dirty again.
@@ -10138,8 +10229,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setNotice({ kind: 'info', text: 'Handschrift zu Text ist experimentell und in den Einstellungen ausgeschaltet.' })
       return
     }
-    const engineStrokes: Stroke[] = snapshotStrokes(handwritingStrokes(scopedStrokes ?? strokesRef.current))
+    const readInk = snapshotStrokes(handwritingStrokes(scopedStrokes ?? strokesRef.current))
+    const engineStrokes: Stroke[] = readInk
     if (!engineStrokes.length) return
+    const readPage = snapshotStrokes(strokesRef.current)
     const wholePage = !recognitionStrokesRef.current && engineStrokes.length === handwritingStrokes(strokesRef.current).length
     let inkWithinLimit = true
     const runId = ++recognitionRunRef.current
@@ -10395,6 +10488,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       inkConversionRef.current = read
       const leftOut = read?.result.leftOut
+      // A drawing between the words is not in the text, so it is not part of what the text replaces.
+      const drawn = new Set(leftOut?.drawing.map((index) => readInk[index]))
+      const inText = new Set(readInk.filter((stroke) => !drawn.has(stroke)))
+      convertedInkRef.current = { page: readPage, read: new Set(readPage.flatMap((stroke, index) => (inText.has(stroke) ? [index] : []))), whole: inkWithinLimit }
       pageConversionRef.current = wholePage && resolvedMode === 'text' && value.trim()
         ? { text: read?.result.text ?? value, whole: !leftOut?.words.length && !leftOut?.drawing.length && inkWithinLimit }
         : null
@@ -11637,17 +11734,68 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [activeMode, mode, onSettingsChange, onTrainingChanged, tokens])
 
+  /**
+   * Takes the ink a conversion read off the page, as part of that conversion's undo step. Everything else stays: drawings,
+   * marks, what was written since. False when the step was taken back meanwhile or nothing of that ink is left.
+   */
+  const removeConvertedInk = useCallback((step: ConversionStep, converted: { page: InkStroke[]; read: Set<number> }) => {
+    const stepAt = undoRef.current.findIndex((entry) => conversionStepsRef.current.get(entry) === step)
+    if (stepAt < 0) return false
+    const { page, read } = converted
+    const entry = undoRef.current[stepAt]
+    // The strokes can be other objects by now (tidied writing, a page put back after an export): then their place counts.
+    const samePage = entry.length === page.length && entry.every((stroke, index) => stroke === page[index] || stroke.points.length === page[index].points.length)
+    const wanted = new Set(page.filter((_stroke, index) => read.has(index)))
+    const gone = new Set(entry.filter((stroke, index) => (samePage ? read.has(index) : wanted.has(stroke))))
+    if (!gone.size) return false
+    const without = (strokes: InkStroke[]) => strokes.filter((stroke) => !gone.has(stroke))
+    step.cleared = true
+    undoRef.current = undoRef.current.map((item, index) => (index > stepAt ? carryStepEntries(item, without(item), stepMapsRef.current) : item))
+    beforeGestureRef.current = without(beforeGestureRef.current)
+    if (pendingSolverTapRef.current) pendingSolverTapRef.current.snapshot = without(pendingSolverTapRef.current.snapshot)
+    strokesRef.current = without(strokesRef.current)
+    selectedStrokeIndexesRef.current = []
+    selectionOriginRef.current = null
+    selectionMovedRef.current = false
+    clearRecognitionScope()
+    closeMathSolverSelection()
+    closeMathCorrectionSession()
+    setTokens([])
+    setCorrection('')
+    setAutomaticResult(null)
+    searchTranscriptRef.current = ''
+    transcriptUpdatedAtRef.current = null
+    bumpInkRevision()
+    setDirty(true)
+    updateHistoryState()
+    fitPageToInk()
+    return true
+  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, setDirty, updateHistoryState])
+
   const insertConversion = useCallback(async () => {
     const cleaned = correction.trim().replace(/^\$+|\$+$/gu, '')
     if (!cleaned) return
     setNotice(null)
     const inkConversion = inkConversionRef.current // of this text: a run may end while it is inserted
     const pageConversion = activeMode === 'text' ? pageConversionRef.current : null
+    const converted = convertedInkRef.current
     try {
-      const inserted = await onInsertMarkdown(activeMode === 'math' ? `$${cleaned}$` : cleaned)
+      const inserted = onInsertMarkdown(activeMode === 'math' ? `$${cleaned}$` : cleaned)
       if (!inserted) {
         throw new Error('Öffne zuerst eine Notiz, damit die Konvertierung eingefügt werden kann.')
       }
+      // The insertion is one step of the pen's history: Ctrl+Z takes the text out and brings its ink back.
+      const step: ConversionStep = { text: inserted, cleared: false, transcript: searchTranscriptRef.current, transcriptAt: transcriptUpdatedAtRef.current }
+      const entry = snapshotStrokes(strokesRef.current)
+      conversionStepsRef.current.set(entry, step)
+      pushInkUndoStep(undoRef.current, entry)
+      redoRef.current = []
+      updateHistoryState()
+      // The card's button gives the keys back to the board.
+      lastUsedBoard = boardRef.current
+      keepBoardKeys()
+      // The ink only goes once its text is in the file.
+      const textSaved = settings.keepDrawingAfterInsert ? null : inserted.save()
 
       const loaded = resourcesRef.current
       if (inkConversion && activeMode === 'text') {
@@ -11691,17 +11839,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
         transcriptNeedsFullRebuildRef.current = false
       }
-      await saveDrawing(false, true)
-      if (!settings.keepDrawingAfterInsert) {
-        clear()
-        setDirty(false)
+      if (textSaved) {
+        const safe = await textSaved.catch(() => false)
+        await waitForCanvasExport()
+        if (!mountedRef.current) return
+        if (!safe) setNotice({ kind: 'error', text: 'Der eingefügte Text konnte nicht gespeichert werden. Die Handschrift bleibt stehen.' })
+        else if (converted && !converted.whole) setNotice({ kind: 'info', text: 'Die Seite wurde nicht ganz gelesen. Die Handschrift bleibt stehen.' })
+        else if (converted) removeConvertedInk(step, converted)
       }
+      await saveDrawing(false, true)
     } catch (error) {
       if (mountedRef.current) {
         setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Konvertierung konnte nicht eingefügt werden.' })
       }
     }
-  }, [activeMode, clear, correction, onInsertMarkdown, onTrainingChanged, recognitionLanguage, saveDrawing, settings.keepDrawingAfterInsert, sourceHeight, sourceWidth, tokens, wholeFormulaResult])
+  }, [activeMode, correction, onInsertMarkdown, onTrainingChanged, recognitionLanguage, removeConvertedInk, saveDrawing, settings.keepDrawingAfterInsert, sourceHeight, sourceWidth, tokens, updateHistoryState, waitForCanvasExport, wholeFormulaResult])
 
   const importTraining = useCallback(async (file: File) => {
     setIsImporting(true)

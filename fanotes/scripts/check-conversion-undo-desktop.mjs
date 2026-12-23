@@ -1,0 +1,212 @@
+// "Als Text einfügen" from the conversion card, in the real app with real mouse, key and pen-button events:
+//   clear    "Zeichnung nach Einfügen behalten" off: the ink leaves the page AND the file, never before its text is in the
+//            file; a restart does not bring it back; a drawing beside the words stays
+//   undo     pen mode, Ctrl+Z: text gone and ink back, then stroke by stroke; Ctrl+Y the other way (setting off)
+//   keep     the same with the setting on, and Ctrl+Z / Ctrl+Y with the keyboard in the text
+//   typed    text typed after the insertion survives the undo; an inserted text that was edited stays, its ink comes back
+//   fails    the note cannot be written: the ink stays on the page and in the file
+//   fanote   clear + undo in a `.fanote` archive
+//   CONVERSION_UNDO_ONLY=clear,undo   runs only these parts (all run side by side, each in its own app)
+// Real Electron under Xvfb, temp profiles, made-up notes. Needs `vite build` (dist/), xvfb-run, playwright-core.
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { connect, createProfile, createReporter, dismissNotices, launch, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { convertFixtureVault } from './lib/fanote-fixture.mjs'
+import { buildConvertPage } from './lib/convert-page-fixture.mjs'
+import { Page } from './lib/recognition-bench-pages.mjs'
+
+const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
+const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : ''
+if (skip) { console.log(`conversion undo: skipped (${skip})`); process.exit(0) }
+
+const require = createRequire(import.meta.url)
+const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
+const store = require('../electron/fanote-store.cjs')
+const { ok, failed, count } = createReporter()
+const AT = '2026-12-01T00:00:00.000Z'
+const WRITERS = JSON.parse(fs.readFileSync(path.join(root, 'scripts/fixtures/recognition-bench-ink.json'), 'utf8')).writers
+const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
+const template = buildConvertPage(60).strokes[0]
+const LINE = 'Schmetterling im Garten'
+const WORD = /Schmetterling/u
+
+/** A handwritten line, and with `drawing` a stroke of the drawing mode beside it. */
+const notePage = (drawing) => {
+  const sheet = new Page(3)
+  sheet.write(WRITERS.tst_UPV_W18, LINE, { x: 100, y: 200, size: 16 })
+  const page = sheet.done('a', 'text', 'de')
+  const strokes = page.strokes.map((stroke, index) => ({ ...template, ...stroke, id: `s${index}`, points: stroke.points.map((point) => ({ ...template.points[0], ...point })) }))
+  if (drawing) strokes.push({ ...strokes[0], id: 'art', purpose: 'art', brush: 'fineliner', points: Array.from({ length: 30 }, (_, k) => ({ ...template.points[0], x: 0.6 + 0.05 * Math.cos(k / 4), y: 0.5 + 0.03 * Math.sin(k / 4), t: k * 8 })) })
+  return { strokes, ink: { schemaVersion: 1, title: 'x', paperStyle: 'plain', sourceWidth: page.width, sourceHeight: page.height, createdAt: AT, updatedAt: AT, strokes } }
+}
+
+const scene = async (name, { keep, drawing = false, fanote = false }, run) => {
+  const profile = createProfile(`conversion-undo-${name}-`, {
+    experimentalHandwritingToText: true, experimentalHandwritingToTextSeenVersion: version, recognitionLanguage: 'de', recognitionMode: 'text',
+    keepDrawingAfterInsert: keep, experimentalFanoteFormat: fanote,
+  })
+  const file = path.join(profile.vault, fanote ? 'Heft.fanote' : 'Heft.famd')
+  const { ink, strokes } = notePage(drawing)
+  const source = serializeFamd('# Heft\n\nAnfang\n', { ...emptyFamdPayload(AT), paperStyle: 'plain', textFields: [], ink })
+  fs.writeFileSync(path.join(profile.vault, 'Start.md'), '# Start\n')
+  fs.writeFileSync(path.join(profile.vault, 'Heft.famd'), source)
+  if (fanote) await convertFixtureVault(profile.vault)
+
+  let app = null
+  let browser = null
+  let page = null
+  const h = {
+    file, profile, own: strokes.length,
+    get page() { return page },
+    ok: (label, pass, detail) => ok(`${name}: ${label}`, pass, detail),
+    disk: async () => {
+      const text = fanote ? Buffer.from(await (await store.readFanoteFile(file)).archive.read('note.famd')).toString('utf8') : fs.readFileSync(file, 'utf8')
+      const { markdown, payload } = parseFamd(text)
+      return { text: markdown, ink: payload?.ink?.strokes?.length ?? 0 }
+    },
+    board: () => page.evaluate(() => (window.__beautifyStrokes?.() ?? []).length),
+    shown: () => page.evaluate(() => [...document.querySelectorAll('.unified-paper .cm-content .cm-line')].map((line) => line.textContent).join('\n')),
+    start: async () => {
+      app = launch(profile)
+      ;({ browser, page } = await connect(app))
+      await dismissNotices(page)
+      await page.evaluate(() => { window.__beautifyTest = true; document.hasFocus = () => true })
+      await openFile(page, 'Heft')
+      await page.locator('.unified-paper .cm-content').first().waitFor({ state: 'visible', timeout: 30_000 })
+      await sleep(1500)
+    },
+    end: async () => { await quit(app, page); await stop(app, browser) },
+    penOn: () => page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'))),
+    pen: async (on) => {
+      for (let tries = 0; tries < 4 && await h.penOn() !== on; tries += 1) { await page.keyboard.press('Control+d'); await sleep(900) }
+      if (await h.penOn() !== on) throw new Error(`pen mode ${on}`)
+    },
+    /** Two short lines with the mouse, far below the writing. */
+    draw: async () => {
+      // The flag that shows the strokes also tidies new handwriting, which is an undo step of its own: off while drawing.
+      await page.evaluate(() => { window.__beautifyTest = false })
+      const box = await page.locator('.unified-note-view').first().boundingBox()
+      for (const row of [0, 1]) {
+        const x = box.x + 330
+        const y = box.y + box.height - 150 + row * 40
+        await page.mouse.move(x, y); await page.mouse.down()
+        for (let step = 1; step <= 12; step += 1) await page.mouse.move(x + step * 6, y + Math.sin(step) * 5)
+        await page.mouse.up(); await sleep(900)
+      }
+      await page.evaluate(() => { window.__beautifyTest = true })
+    },
+    convert: async () => {
+      await page.locator('button[aria-label="Mehr Werkzeuge"]').first().click()
+      await page.locator('[role="menuitem"]:has-text("Seite konvertieren"), button:has-text("Seite konvertieren")').first().click({ timeout: 20_000 })
+      await page.waitForFunction(() => document.querySelector('.lw-conversion-panel textarea')?.value && !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 240_000 })
+    },
+    insert: () => page.locator('.lw-conversion-panel .lw-primary-action').click(),
+    key: async (key) => { await page.keyboard.press(key); await sleep(700) },
+    /** Board and file agree with what is expected, within the autosave. */
+    reaches: async (label, inkCount, text) => {
+      const good = async () => { const disk = await h.disk().catch(() => null); return disk && disk.ink === inkCount && WORD.test(disk.text) === text && await h.board() === inkCount && WORD.test(await h.shown()) === text }
+      const pass = await until(good, label, 15_000, 250).then(() => true, () => false)
+      const disk = await h.disk()
+      return h.ok(label, pass, `want ${inkCount}/${text}; file ${disk.ink}/${WORD.test(disk.text)}, board ${await h.board()}/${WORD.test(await h.shown())}`)
+    },
+  }
+  try {
+    await h.start()
+    await run(h)
+  } catch (error) {
+    h.ok('runs to its end', false, String(error?.stack ?? error).slice(0, 280))
+  } finally {
+    if (process.env.FANOTES_SHOT_DIR) await page?.screenshot({ path: path.join(process.env.FANOTES_SHOT_DIR, `conversion-undo-${name}.png`) }).catch(() => {})
+    await h.end().catch(() => {})
+    profile.dispose()
+  }
+}
+
+/** Pen mode: back through the conversion and the drawn strokes, and forward again. `left`: the ink that stays after the insertion. */
+const undoAndRedo = async (h, total, left) => {
+  await h.key('Control+z'); await h.reaches('Ctrl+Z takes the text out and the ink is there', total, false)
+  await h.key('Control+z'); await h.reaches('the next Ctrl+Z takes back the last stroke', total - 1, false)
+  await h.key('Control+z'); await h.reaches('and the next the one before', total - 2, false)
+  await h.key('Control+y'); await h.key('Control+Shift+z'); await h.reaches('redo brings both strokes back', total, false)
+  await h.key('Control+y'); await h.reaches('and then the text', left, true)
+}
+
+const scenes = {
+  clear: () => scene('clear', { keep: false, drawing: true }, async (h) => {
+    await h.pen(true); await h.convert()
+    // Every state of the file while the insertion is saved.
+    const seen = []
+    let watching = true
+    const watch = (async () => { while (watching) { const disk = await h.disk().catch(() => null); if (disk) seen.push(disk); await sleep(8) } })()
+    await h.insert()
+    await h.reaches('the ink leaves the page and the file, the drawing stays', 1, true)
+    watching = false; await watch
+    h.ok('the file never lacks both the ink and the text', seen.length > 5 && seen.every((disk) => disk.ink === h.own || WORD.test(disk.text)), `${seen.length} looks`)
+    await h.end(); await h.start(); await h.pen(true)
+    await h.reaches('after a restart the ink does not lie over the text', 1, true)
+  }),
+  undo: () => scene('undo', { keep: false }, async (h) => {
+    await h.pen(true); await h.draw(); await h.reaches('two strokes drawn', h.own + 2, false)
+    await h.convert(); await h.insert(); await h.reaches('inserted', 0, true)
+    await undoAndRedo(h, h.own + 2, 0)
+    // The reading for the search runs once the window is left (4 s without input) and saves the page.
+    await h.key('Control+z'); await h.reaches('undone again', h.own + 2, false)
+    await h.page.evaluate(() => { document.hasFocus = () => false; window.dispatchEvent(new Event('blur')) })
+    const readings = path.join(h.profile.userData, 'ink-readings')
+    await until(() => fs.existsSync(readings) && fs.readdirSync(readings).some((entry) => entry.endsWith('.txt')), 'a background reading', 40_000).catch(() => h.ok('a background reading ended', false))
+    await h.page.evaluate(() => { document.hasFocus = () => true; window.dispatchEvent(new Event('focus')) })
+    await h.key('Control+y'); await h.reaches('redo after a background reading', 0, true)
+    await undoAndRedo(h, h.own + 2, 0)
+  }),
+  keep: () => scene('keep', { keep: true }, async (h) => {
+    const total = h.own + 2
+    await h.pen(true); await h.draw(); await h.reaches('two strokes drawn', total, false)
+    await h.convert(); await h.insert(); await h.reaches('inserted, the ink stays', total, true)
+    // A click into nothing: no element has the focus any more.
+    await h.page.evaluate(() => document.activeElement?.blur())
+    await undoAndRedo(h, total, total)
+    await h.pen(false); await h.page.locator('.unified-paper .cm-line', { hasText: 'Anfang' }).first().click()
+    await h.key('Control+z'); await h.reaches('keyboard in the text: Ctrl+Z takes the text out', total, false)
+    await h.key('Control+y'); await h.reaches('and Ctrl+Y brings it back', total, true)
+  }),
+  typed: () => scene('typed', { keep: false }, async (h) => {
+    await h.pen(true); await h.convert(); await h.insert(); await h.reaches('inserted', 0, true)
+    await h.pen(false); await h.page.locator('.unified-paper .cm-line', { hasText: 'Schmetterling' }).first().click()
+    await h.page.keyboard.press('Control+End'); await h.page.keyboard.type('Nachtrag'); await sleep(300)
+    await h.pen(true); await h.key('Control+z')
+    await h.reaches('undo with text typed since: the inserted text goes, the ink is back', h.own, false)
+    h.ok('the typed text stays', /Anfang\n[\s\S]*^Nachtrag$/mu.test((await h.disk()).text), JSON.stringify((await h.disk()).text))
+    await h.key('Control+y'); await h.reaches('redo', 0, true)
+    h.ok('with the typed text', /^Nachtrag$/mu.test((await h.disk()).text), JSON.stringify((await h.disk()).text))
+    await h.pen(false); await h.page.locator('.unified-paper .cm-line', { hasText: 'Schmetterling' }).first().click()
+    await h.page.keyboard.press('End'); await h.page.keyboard.type(' und Wiese'); await sleep(300)
+    await h.pen(true); await h.key('Control+z')
+    await h.reaches('an inserted text that was edited stays, the ink is back', h.own, true)
+    h.ok('with its edit', /und Wiese/u.test((await h.disk()).text), JSON.stringify((await h.disk()).text))
+  }),
+  fails: () => scene('fails', { keep: false }, async (h) => {
+    await h.pen(true); await h.convert()
+    fs.chmodSync(h.profile.vault, 0o500)
+    await h.insert(); await sleep(3500)
+    const disk = await h.disk()
+    h.ok('a note that cannot be written keeps its ink', await h.board() === h.own && disk.ink === h.own && !WORD.test(disk.text), `board ${await h.board()}, file ${disk.ink}/${WORD.test(disk.text)}`)
+    fs.chmodSync(h.profile.vault, 0o700)
+    await h.reaches('writable again: the text is saved, the ink stays', h.own, true)
+  }),
+  fanote: () => scene('fanote', { keep: false, fanote: true }, async (h) => {
+    await h.pen(true); await h.convert(); await h.insert(); await h.reaches('inserted', 0, true)
+    await h.key('Control+z'); await h.reaches('Ctrl+Z', h.own, false)
+    await h.key('Control+y'); await h.reaches('Ctrl+Y', 0, true)
+    await h.end(); await h.start(); await h.pen(true); await h.reaches('after a restart', 0, true)
+  }),
+}
+
+const only = process.env.CONVERSION_UNDO_ONLY?.split(',')
+const names = Object.keys(scenes).filter((name) => !only || only.includes(name))
+// Two apps at a time: each reads handwriting, more of them only wait for the processor.
+const waiting = [...names]
+await Promise.all([0, 1].map(async () => { while (waiting.length) await scenes[waiting.shift()]() }))
+console.log(`conversion undo: ${count() - failed()}/${count()} passed`)
+process.exit(failed() || !count() ? 1 : 0)
