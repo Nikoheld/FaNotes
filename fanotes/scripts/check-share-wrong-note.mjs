@@ -3554,6 +3554,30 @@ try {
     end()
   })
 
+  await scene('person, old share, shared again', async () => {
+    for (const first of ['removed', 'left as it was']) {
+      sceneCount += 1
+      const test = await pair()
+      const { anna, ben, sync, got, problem, end } = test
+      await anna.vault.put('Bio/X.md', SHARED)
+      await anna.vault.convert()
+      await sleep(30)
+      const old = await oldShare(test, 'Bio/X.md')
+      await rewrite(anna.vault, 'Bio/X.fanote', `${SHARED}Ribosom\n`) // so that the old share asks
+      await updated(test, old)
+      if (first === 'removed') await anna.shares.remove(old)
+      const id = await anna.shares.share({ path: 'Bio/X.md', kind: 'note', username: ben.engine.getState().account.username, permission: 'edit', archivePath: 'Bio/X.fanote' })
+      await until(async () => { await ben.shares.refresh(); return ben.shares.getState().shares.some((item) => item.id === id) || ben.shares.getState().pending.some((item) => item.id === id) })
+      if (ben.shares.getState().pending.some((item) => item.id === id)) await ben.shares.respond(id, true)
+      await sync(id)
+      ok(`person, old share ${first}, shared again: the note arrives`, (await got(id)).includes('Ribosom') && !problem(id), `${problem(id)} ${await got(id)}`)
+      await rewrite(anna.vault, 'Bio/X.fanote', `${SHARED}Golgi\n`)
+      await sync(id)
+      ok(`person, old share ${first}, shared again: an edit arrives`, (await got(id)).includes('Golgi') && !problem(id), problem(id))
+      end()
+    }
+  })
+
   await scene('person, old share, not certain', async () => {
     const ways = {
       'saved since': async (vault) => rewrite(vault, 'Bio/X.fanote', `${SHARED}Ribosom\n`),

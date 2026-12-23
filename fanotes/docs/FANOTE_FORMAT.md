@@ -279,6 +279,18 @@ read its contents through the format core.
   - A link that stands still looks again by itself: at once when a note changes or the connection is back, else after 1, 5, 15 and
     then every 60 minutes (`shareLooks.ts`). A page that was read once is not read again for an hour. The notice goes when the note is
     certain and whole again, and what was written meanwhile goes out, as does an edit whose upload found no connection (`unsent`).
+  - **A share with a person made by 2026.12.1 to 2026.12.2-beta.4** (`adoptArchive` in `userShares.ts`): of a converted note those versions put only
+    the plain name into the title, found no file of that name and never sent anything. The archive goes on as the shared note, and is
+    remembered on the device (`ShareLocal.archive`, the title cannot change), when it is in the share already, byte for byte, or when nothing is in the share, this
+    device's own conversion made the archive the tree shows under that name, and neither the archive nor a folder it lies in was touched since the share was made (`restsSince`,
+    `ctime`). Saved, renamed or moved since: another note may have had the name then, and nothing tells. Then the share rests, the owner
+    is told, and "Hier weiterführen" names that archive with their yes. An archive that cannot be read is neither taken nor sent.
+  - **A conversion that was undone** (`revertVault`, `src/lib/sync/shareLoose.ts`): a share with a person keeps its format. The share and the friend keep
+    `X.fanote`; on the owner's device it is read from and written to the note's plain files (`X.md`, `X.famd`, `X.pdf` and its companion, worksheet pictures), so a friend's version
+    does not matter. The plain file is the shared note when the journal says that the undo wrote it for that archive's `created` and it is still that very
+    file (`item.undone`, followed through the app's own saves), or when its content is what the share has. Otherwise nothing is sent, and the share says so.
+    Every write compares with what was read before (`expect`). Missing or unreadable handwriting means the note is not whole: nothing is sent, nothing is removed.
+    Converted again, the archive is sent as before. A link does not follow an undo this way; for it the rules above hold.
 - **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
   text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share
   holds (20,000 strokes, an editable link 2,500, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly
