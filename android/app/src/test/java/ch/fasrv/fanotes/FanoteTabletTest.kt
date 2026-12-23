@@ -341,39 +341,39 @@ class FanoteTabletTest {
      */
     @Test
     fun aNoteBeingOpenedIsNotConvertedBeforeTheEditorShowsIt() {
-        val model = convertWhileRead { it.openPath("Bio/Zelle.md") }
-        settle("open", 30_000) { model.open.value?.path == "Bio/Zelle.md" }
+        val model = convertWhileRead("Editor/Zelle.md") { it.openPath("Editor/Zelle.md") }
+        settle("open", 30_000) { model.open.value?.path == "Editor/Zelle.md" }
         model.updateMarkdown("# Zelle\n\nneu vom Tablet\n")
         model.saveInBackground()
         settle("saved", 30_000) { model.savePhase.value == "saved" && !model.unsaved.value }
-        assertEquals(listOf("Zelle.md"), file("Bio").list()!!.sorted())
-        assertTrue(file("Bio/Zelle.md").readText().contains("neu vom Tablet"))
+        assertEquals(listOf("Zelle.md"), file("Editor").list()!!.sorted())
+        assertTrue(file("Editor/Zelle.md").readText().contains("neu vom Tablet"))
         convert()
-        assertEquals("the editor holds it on", listOf("Zelle.md"), file("Bio").list()!!.sorted())
+        assertEquals("the editor holds it on", listOf("Zelle.md"), file("Editor").list()!!.sorted())
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
     @Test
     fun aNoteBeingOpenedInTheSplitIsNotConvertedBeforeItIsShown() {
-        val model = convertWhileRead { it.loadSplit("Bio/Zelle.md") }
-        settle("open", 30_000) { model.splitPath.value == "Bio/Zelle.md" }
+        val model = convertWhileRead("Spalte/Zelle.md") { it.loadSplit("Spalte/Zelle.md") }
+        settle("open", 30_000) { model.splitPath.value == "Spalte/Zelle.md" }
         model.updateSplitMarkdown("# Zelle\n\nneu vom Tablet\n")
         settle("saved", 30_000) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100)); !model.splitUnsaved.value }
-        assertEquals(listOf("Zelle.md"), file("Bio").list()!!.sorted())
-        assertTrue(file("Bio/Zelle.md").readText().contains("neu vom Tablet"))
+        assertEquals(listOf("Zelle.md"), file("Spalte").list()!!.sorted())
+        assertTrue(file("Spalte/Zelle.md").readText().contains("neu vom Tablet"))
     }
 
     /** The sidebar still names the old file: renaming takes the archive the note is in now. */
     @Test
     fun aNoteConvertedSinceTheListWasReadIsRenamedAndTrashed() {
-        val model = closedNotes("Bio/Zelle.md", "Bio/Andere.md")
+        val model = closedNotes("Liste/Zelle.md", "Liste/Andere.md")
         convert()
-        assertEquals(listOf("Andere.fanote", "Zelle.fanote"), file("Bio").list()!!.sorted())
-        model.rename("Bio/Zelle.md", "Neu")
-        settle("renamed", 30_000) { file("Bio/Neu.fanote").exists() }
-        assertFalse(file("Bio/Zelle.fanote").exists())
-        model.delete("Bio/Andere.md")
-        settle("trashed", 30_000) { !file("Bio/Andere.fanote").exists() }
+        assertEquals(listOf("Andere.fanote", "Zelle.fanote"), file("Liste").list()!!.sorted())
+        model.rename("Liste/Zelle.md", "Neu")
+        settle("renamed", 30_000) { file("Liste/Neu.fanote").exists() }
+        assertFalse(file("Liste/Zelle.fanote").exists())
+        model.delete("Liste/Andere.md")
+        settle("trashed", 30_000) { !file("Liste/Andere.fanote").exists() }
     }
 
     private fun closedNotes(vararg paths: String): FaNotesViewModel {
@@ -381,6 +381,7 @@ class FanoteTabletTest {
         graph.fanoteQuietMs = 0
         flag(true)
         put("Offen.md", "# Offen\n".toByteArray())
+        // Folders of their own: the screen of an earlier test may still hold its notes.
         for (path in paths) put(path, "# Zelle\n\nalt\n".toByteArray())
         val model = FaNotesViewModel(app)
         settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
@@ -391,8 +392,8 @@ class FanoteTabletTest {
     }
 
     /** Runs the conversion after [open] has read the note, and before the main thread goes on with what was read. */
-    private fun convertWhileRead(open: (FaNotesViewModel) -> Unit): FaNotesViewModel {
-        val model = closedNotes("Bio/Zelle.md")
+    private fun convertWhileRead(path: String, open: (FaNotesViewModel) -> Unit): FaNotesViewModel {
+        val model = closedNotes(path)
         idle()
         open(model)
         val end = System.currentTimeMillis() + 10_000
