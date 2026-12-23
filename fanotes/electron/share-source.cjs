@@ -328,23 +328,6 @@ const fileMark = async (target) => {
   const { dev, ino, birthtimeNs, mtimeNs, size } = await fsp.lstat(target, { bigint: true })
   return ino && birthtimeNs ? `${dev}:${ino}:${birthtimeNs}` : `${dev}:${ino}:${size}:${mtimeNs}`
 }
-/**
- * Files that "convert back" wrote, and which archive each was: by the file itself, not by its name, and through the app's own saves
- * since. The journal of the conversion keeps the same mark for a later start (`item.undone`), as the file was then.
- */
-const undoneFiles = new Map()
-const rememberUndone = async (root, logical, target, created) => {
-  const mark = await fileMark(target)
-  undoneFiles.set(`${root}\n${logical}`, { target, mark, created })
-  return { created, mark }
-}
-/** `created` of the archive that this very file was, when the undo is known to have written it; undefined otherwise. */
-const undoneFrom = async (root, logical, target, items) => {
-  const mark = await fileMark(target)
-  const seen = undoneFiles.get(`${root}\n${logical}`)
-  return items.map((item) => item.undone).find((undone) => typeof undone?.created === 'string' && (undone.mark === mark || (seen?.mark === mark && seen.created === undone.created)))?.created
-}
-
 /** The `past` values this very file was seen with. */
 const seenWith = async (root, logical, target, past) => {
   const key = `${root}\n${logical}`
@@ -359,26 +342,23 @@ const seenWith = async (root, logical, target, past) => {
 /** The app saves the note at `logical` with `write`, which may replace the file: it stays the one that was seen. */
 const savingSeenFile = async (root, logical, write) => {
   const key = `${root}\n${logical}`
-  const same = []
-  for (const files of [seenFiles, undoneFiles]) {
-    const seen = files.get(key)
-    if (seen && await fileMark(seen.target).catch(() => null) === seen.mark) same.push([files, seen])
-  }
+  const seen = seenFiles.get(key)
+  const same = seen && await fileMark(seen.target).catch(() => null) === seen.mark
   const result = await write()
-  for (const [files, seen] of same) if (files.get(key) === seen) await fileMark(seen.target).then((mark) => { seen.mark = mark }, () => undefined)
+  if (same && seenFiles.get(key) === seen) await fileMark(seen.target).then((mark) => { seen.mark = mark }, () => undefined)
   return result
 }
 
 /**
  * Since when the archive lies where it is, as the file system tells: a rename changes the `ctime` of what is renamed, and so does
- * every save. Also of the folders it lies in, because one of them can have been renamed with the note in it. Undefined where the vault is
- * linked to another place.
+ * every save. Also of the folders it lies in, up to the vault's own: one of them can have been
+ * renamed with the note in it, and a note that lay beside it can have been deleted. Undefined where the vault is linked to another place.
  */
 const restsSince = async (root, links, archive, target) => {
   if (!links || folderLocations.longestPrefix(links, archive)) return undefined
   const segments = path.relative(root, target).split(path.sep)
   if (!segments[0] || segments[0] === '..' || path.isAbsolute(segments[0])) return undefined
-  const infos = await Promise.all(segments.map((_, index) => fsp.lstat(path.join(root, ...segments.slice(0, index + 1)))))
+  const infos = await Promise.all([fsp.stat(root), ...segments.map((_, index) => fsp.lstat(path.join(root, ...segments.slice(0, index + 1))))])
   return Math.max(...infos.map((info) => info.ctimeMs))
 }
 
@@ -390,8 +370,7 @@ const restsSince = async (root, links, archive, target) => {
  *
  * Returns `{ vaultId, source, ... }`:
  *   'file' | 'folder'  exactly this path;
- *                      (`proven`: the remembered archive was converted back to it; `undone`: `created` of that archive, when the
- *                      file is the very one the undo wrote);
+ *                      (`proven`: the remembered archive was converted back to it);
  *   'archive'          `archive`, `created` (the manifest's: it stays with a note for life and tells two notes of one name
  *                      apart), `readPath` (the path the app reads this note under), `proven` (this device's conversion
  *                      says that a file of the old path became this very archive; an alias never does), then also `restsSince`;
@@ -460,10 +439,8 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
       if (!found) {
         // "Convert back" made it the old file again: the journal says so, the name alone would not.
         const { items = [] } = await readInternal(root, JOURNAL_FILE) ?? {}
-        const reverted = Array.isArray(items) ? items.filter((item) => item?.mainPath === logical && item.target === remembered && item.state === 'reverted') : []
-        if (!reverted.length || !await present(logical)) return none('missing')
-        const undone = await undoneFrom(root, logical, (await locate(logical, 'file')).target, reverted)
-        return answer({ source: 'file', readPath: logical, proven: true, ...(undone ? { undone } : {}), ...await pastOf() })
+        const reverted = Array.isArray(items) && items.some((item) => item?.mainPath === logical && item.target === remembered && item.state === 'reverted')
+        return reverted && await present(logical) ? answer({ source: 'file', readPath: logical, proven: true, ...await pastOf() }) : none('missing')
       }
       if (found.unreadable) return none('unreadable')
       // An old file has the share's path again beside the remembered archive: which of the two is meant is not certain.
@@ -530,4 +507,4 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
   }
 }
 
-module.exports = { HELD_NOTES, lookUpShareSource, placeOf, rememberUndone, savingSeenFile }
+module.exports = { HELD_NOTES, fileMark, lookUpShareSource, placeOf, savingSeenFile }

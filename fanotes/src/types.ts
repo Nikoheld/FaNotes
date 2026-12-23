@@ -914,8 +914,6 @@ export type ShareSourceAnswer = {
   archive?: string
   created?: string
   proven?: boolean
-  /** With a file that "convert back" wrote: `created` of the archive it was, when it is certainly that file. */
-  undone?: string
   /** With a proven archive: since when it lies where it is (ms), as far as the file system tells. */
   restsSince?: number
   rival?: string

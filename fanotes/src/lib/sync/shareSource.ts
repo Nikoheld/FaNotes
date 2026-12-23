@@ -29,9 +29,10 @@ export type ShareCandidate = { archive: string; created: string; print: string }
 /**
  * Why a share stands still. `missing`: nothing there. `other`: something else has the name, or it is not sure. `unreadable`:
  * the note, or a part of it (handwriting that is damaged or not synced yet), cannot be read. `large`: more than a share holds.
- * `unchecked`: only the server could say whether it is the note, and it did not answer yet.
+ * `unchecked`: only the server could say whether it is the note, and it did not answer yet. `reverted`: a share with a person holds
+ * the note's archive, and the conversion was undone here.
  */
-export type SharePause = 'missing' | 'other' | 'unreadable' | 'large' | 'unchecked'
+export type SharePause = 'missing' | 'other' | 'unreadable' | 'large' | 'unchecked' | 'reverted'
 
 /** The note was not read whole, or would not go out whole: it is not sent at all. */
 export class ShareIncompleteError extends Error {
@@ -85,7 +86,7 @@ export const parseShareSource = (value: unknown): ShareSource | undefined => {
  * The share stands still because what lies at its path is not certain to be its note, or because nothing lay there. What is renamed or
  * deleted in a folder of that name then does not change what the share remembers.
  */
-export const isDoubt = (why: SharePause | undefined) => why === 'other' || why === 'unchecked' || why === 'unreadable' || why === 'missing'
+export const isDoubt = (why: SharePause | undefined) => why === 'other' || why === 'unchecked' || why === 'unreadable' || why === 'missing' || why === 'reverted'
 
 export const parseSharePause = (value: unknown): SharePause | undefined => (value === 'missing' || value === 'other' || value === 'unreadable' || value === 'large' || value === 'unchecked' ? value : undefined)
 
@@ -162,8 +163,7 @@ export const judgeShareSource = (known: ShareSource | undefined, answer: ShareSo
   if (!readPath) return stop('unreadable')
   if (known?.archive) {
     // Converted back; the file there now need not be the one that was written then.
-    // It is when the undo is known to have written this very file from the very archive the share remembers.
-    if (answer.source === 'file' && answer.proven) return { go: known.created && answer.undone === known.created ? 'send' : 'ask', readPath, source: looseSource(answer) }
+    if (answer.source === 'file' && answer.proven) return { go: 'ask', readPath, source: looseSource(answer) }
     if (answer.source !== 'archive' || answer.archive !== known.archive) return stop('other')
     if (known.created !== undefined && known.created !== answer.created) return stop('other')
     if (answer.hidden) return stop('other')
@@ -199,16 +199,11 @@ const sameAnswer = (left: ShareSourceAnswer, right: ShareSourceAnswer) => (
 /** How long a page the server gave is good for a proof: any version of it is one the shared note had. */
 export const PAGE_KNOWN_MS = 60 * 60_000
 
-/** `rawArchive`: see readShareSource. Only a share with a person takes the undo's word for a file: a link compares it with its page. */
-const forCaller = (answer: ShareSourceAnswer, rawArchive: boolean | undefined): ShareSourceAnswer => (
-  !rawArchive ? { ...answer, undone: undefined } : answer.source === 'archive' ? { ...answer, hidden: false } : answer
-)
-
 /** One look without reading the note. Null: another vault is open, or the desktop did not answer. */
 export async function lookAtShareSource(input: { path: string; known: ShareSource | undefined; vaultId: string | null; rawArchive?: boolean }) {
   const answer = await shareSourceLookup()?.(input.path, input.known?.archive, input.known?.held).catch(() => null)
   if (!answer || (input.vaultId !== null && answer.vaultId !== input.vaultId)) return null
-  return judgeShareSource(input.known, forCaller(answer, input.rawArchive))
+  return judgeShareSource(input.known, input.rawArchive && answer.source === 'archive' ? { ...answer, hidden: false } : answer)
 }
 
 /** The server says that the page has ended. The share stands still as for another note, but the candidate stays: the page may be back. */
@@ -268,7 +263,7 @@ export async function readShareSource<T>(input: {
   if (!lookUp) return { ok: true, value: await input.read(input.path), source: input.known ?? {}, readPath: input.path }
   const look = async (held: string | undefined = input.known?.held) => {
     const answer = await lookUp(input.path, input.known?.archive, held)
-    return forCaller(answer, input.rawArchive)
+    return input.rawArchive && answer.source === 'archive' ? { ...answer, hidden: false } : answer
   }
   const before = await look().catch(() => null)
   if (!before) return { ok: false, why: 'moved' }
@@ -332,6 +327,8 @@ export const sharePauseLabel = (why: SharePause | 'vault'): string => (
       ? 'Wird nicht aktualisiert: gerade nicht vollständig lesbar. Der letzte Stand bleibt geteilt.'
       : why === 'large'
       ? 'Wird nicht aktualisiert: für eine Freigabe zu groß. Der letzte Stand bleibt geteilt.'
+      : why === 'reverted'
+      ? 'Pausiert: Die Umwandlung dieser Notiz wurde rückgängig gemacht. Nichts ist verloren, der letzte Stand bleibt geteilt. Teile die Notiz neu, damit Änderungen wieder ankommen.'
       : why === 'unchecked'
       ? 'Wird nicht aktualisiert: konnte noch nicht geprüft werden (keine Antwort vom Server). Der letzte Stand bleibt geteilt.'
       : 'Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'

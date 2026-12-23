@@ -282,15 +282,14 @@ read its contents through the format core.
   - **A share with a person made by 2026.12.1 to 2026.12.2-beta.4** (`adoptArchive` in `userShares.ts`): of a converted note those versions put only
     the plain name into the title, found no file of that name and never sent anything. The archive goes on as the shared note, and is
     remembered on the device (`ShareLocal.archive`, the title cannot change), when it is in the share already, byte for byte, or when nothing is in the share, this
-    device's own conversion made the archive the tree shows under that name, and neither the archive nor a folder it lies in was touched since the share was made (`restsSince`,
+    device's own conversion made the archive the tree shows under that name, and neither the archive nor a folder it lies in, the vault's own included, was touched since the share was made (`restsSince`,
     `ctime`). Saved, renamed or moved since: another note may have had the name then, and nothing tells. Then the share rests, the owner
-    is told, and "Hier weiterführen" names that archive with their yes. An archive that cannot be read is neither taken nor sent.
-  - **A conversion that was undone** (`revertVault`, `src/lib/sync/shareLoose.ts`): a share with a person keeps its format. The share and the friend keep
-    `X.fanote`; on the owner's device it is read from and written to the note's plain files (`X.md`, `X.famd`, `X.pdf` and its companion, worksheet pictures), so a friend's version
-    does not matter. The plain file is the shared note when the journal says that the undo wrote it for that archive's `created` and it is still that very
-    file (`item.undone`, followed through the app's own saves), or when its content is what the share has. Otherwise nothing is sent, and the share says so.
-    Every write compares with what was read before (`expect`). Missing or unreadable handwriting means the note is not whole: nothing is sent, nothing is removed.
-    Converted again, the archive is sent as before. A link does not follow an undo this way; for it the rules above hold.
+    is told which file is meant (`UserShareView.unsent`), and "Hier weiterführen" takes that archive with their yes. An archive that cannot be read is neither taken nor sent.
+  - **A conversion that was undone** (`revertVault`): a share with a person that holds the archive keeps its format, so it stands still (`reverted`): nothing is
+    sent, removed or written on either side. The note (`SharePausedBanner`), the share dialog and the list of shares say that the conversion was undone, that the last version stays shared,
+    and to share the note again. The share still remembers its archive. Converted again, the same archive (`created`) goes on by itself: the journal notes which file the undo
+    wrote from which archive (`item.undone`: `created` and the file's mark), and a new conversion of that very file keeps `created`. A file that was replaced since, as every save in the app
+    does, gets a new `created`, and the share goes on standing still. A share made while the note was a plain file goes on with that file, as before.
 - **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
   text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share
   holds (20,000 strokes, an editable link 2,500, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly

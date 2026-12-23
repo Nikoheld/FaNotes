@@ -504,8 +504,8 @@ local one is kept as a "Konflikt" copy.
 
 Limits: 50 MB per shared file, 3000 files and 512 MB per share. A shared note is its `.md` / `.famd` /
 `.pdf` family, or its one `.fanote` archive; a shared folder is everything syncable below it. A share does not follow a rename of the
-shared path on the owner's side. It does follow the note into a conversion to `.fanote` and out of it again; how, and what happens to shares of
-converted notes from before the title named the archive: `docs/FANOTE_FORMAT.md` 2.5.
+shared path on the owner's side. What happens when the note is converted to `.fanote`, when that is undone, and to shares of converted notes from before the title
+named the archive: `docs/FANOTE_FORMAT.md` 2.5.
 
 ## Live co-editing
 

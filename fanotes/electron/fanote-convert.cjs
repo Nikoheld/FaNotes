@@ -20,7 +20,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
-const { rememberUndone } = require('./share-source.cjs')
+const { fileMark } = require('./share-source.cjs')
 const { ALIASES_PATH, UNREADABLE, assertReadable, catchUp, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
@@ -437,6 +437,12 @@ const createConverter = (config = {}) => {
       if (!options.explicit && journal && journal.items.some((other) => (other.state === 'reverted' || (other.state === 'failed' && (other.attempts || 0) >= MAX_ATTEMPTS)) && sameAs(other))) {
         skipped.push({ path: note.main.path, reason: 'held' })
         continue
+      }
+      // The very file the undo wrote: the note keeps its identity (`created`), by which a paused share knows it again.
+      const undone = (journal?.items ?? []).filter((other) => other.state === 'reverted' && other.mainPath === item.mainPath && other.undone)
+      if (undone.length) {
+        const mark = await loc.physical(item.mainPath).then(fileMark).catch(() => null)
+        item.created = undone.findLast((other) => other.undone.mark === mark)?.undone.created ?? item.created
       }
       // Two families of one stem (X.md and X.pdf): the first keeps X.fanote, the others get a numbered name now.
       // A name that exists on disk is decided at write time (equal content is accepted, anything else is renamed).
@@ -1772,10 +1778,11 @@ const createConverter = (config = {}) => {
             item.revertedAs = { mainPath: item.kind === 'story' ? path.posix.dirname(main) : main, legacy: Object.fromEntries(planned.map(({ entry, relative }) => [relative, sha256(all.get(entry))])) }
             cfg.log('fanote undo: the old name holds other content, the note gets another one', { path: item.mainPath, name: item.revertedAs.mainPath })
           }
-          // A share that remembers this archive goes on with the file: which one it was, and the file itself (share-source.cjs).
+          // Which note the file is, and the file itself: converted again untouched, it is the same note (planItems).
           delete item.undone
           if (archive?.manifest.created && !renamed && planned.some((file) => file.relative === item.mainPath)) {
-            item.undone = await rememberUndone(root, item.mainPath, await at(root, item.mainPath, item.target), archive.manifest.created).catch(() => undefined)
+            const mark = await at(root, item.mainPath, item.target).then(fileMark).catch(() => null)
+            if (mark) item.undone = { created: archive.manifest.created, mark }
           }
           if (wasEdited || renamed || !whole || state.unreadable) await moveAside(root, id, item.target)
           else await fsp.unlink(target)

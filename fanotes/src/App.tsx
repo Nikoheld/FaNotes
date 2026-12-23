@@ -94,6 +94,7 @@ import { MoveToDialog } from './components/MoveToDialog'
 import { QuickCaptureDialog } from './components/QuickCaptureDialog'
 import { appendCapture, formatCaptureEntry, moveTargets } from './lib/organise'
 import { ExternalChangeBanner } from './components/ExternalChangeBanner'
+import { SharePausedBanner } from './components/SharePausedBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
 import { FANOTES_DRAG_TYPE, FileTree } from './components/FileTree'
 import { EditorExportControls } from './components/EditorExportControls'
@@ -4246,9 +4247,17 @@ export default function App({ startupBootstrap }: AppProps) {
           }
           return texts
         },
-        onResting: (shares) => syncDepsRef.current.toast(shares.length === 1
-          ? uiFormat('Die Freigabe „{p1}“ ruht: FaNotes weiss nicht sicher, ob sie zu diesem Tresor gehört. Deine Notizen bleiben, wie sie sind.', 'The share “{p1}” is paused: FaNotes is not sure whether it belongs to this vault. Your notes stay as they are.', { p1: shares[0].name })
-          : uiFormat('{p1} Freigaben ruhen: FaNotes weiss nicht sicher, ob sie zu diesem Tresor gehören. Deine Notizen bleiben, wie sie sind.', '{p1} shares are paused: FaNotes is not sure whether they belong to this vault. Your notes stay as they are.', { p1: String(shares.length) }), 'info', { label: uiText('Ansehen', 'View'), run: () => openSharesRef.current() }, 'stay'),
+        onResting: (shares) => {
+          const view = { label: uiText('Ansehen', 'View'), run: () => openSharesRef.current() }
+          // Two different doubts: which vault a share belongs to, and which note was shared.
+          const [notes, vaults] = [shares.filter((share) => share.unsent), shares.filter((share) => !share.unsent)]
+          if (vaults.length) syncDepsRef.current.toast(vaults.length === 1
+            ? uiFormat('Die Freigabe „{p1}“ ruht: FaNotes weiss nicht sicher, ob sie zu diesem Tresor gehört. Deine Notizen bleiben, wie sie sind.', 'The share “{p1}” is paused: FaNotes is not sure whether it belongs to this vault. Your notes stay as they are.', { p1: vaults[0].name })
+            : uiFormat('{p1} Freigaben ruhen: FaNotes weiss nicht sicher, ob sie zu diesem Tresor gehören. Deine Notizen bleiben, wie sie sind.', '{p1} shares are paused: FaNotes is not sure whether they belong to this vault. Your notes stay as they are.', { p1: String(vaults.length) }), 'info', view, 'stay')
+          if (notes.length) syncDepsRef.current.toast(notes.length === 1
+            ? uiFormat('Die Freigabe „{p1}“ ruht: FaNotes weiss nicht sicher, ob „{p2}“ die Notiz ist, die du geteilt hast. Deine Notizen bleiben, wie sie sind.', 'The share “{p1}” is paused: FaNotes is not sure whether “{p2}” is the note you shared. Your notes stay as they are.', { p1: notes[0].name, p2: notes[0].unsent })
+            : uiFormat('{p1} Freigaben ruhen: FaNotes weiss nicht sicher, welche Notizen du geteilt hast. Deine Notizen bleiben, wie sie sind.', '{p1} shares are paused: FaNotes is not sure which notes you shared. Your notes stay as they are.', { p1: String(notes.length) }), 'info', view, 'stay')
+        },
         onIncoming: (share) => {
           const text = share.status === 'accepted'
             ? uiFormat('{p1} hat „{p2}“ mit dir geteilt. Es liegt unter „{p3}“.', '{p1} shared “{p2}” with you. It is under “{p3}”.', { p1: share.peer, p2: share.name, p3: SHARED_INBOX_FOLDER })
@@ -7354,6 +7363,10 @@ export default function App({ startupBootstrap }: AppProps) {
       .catch(() => undefined)
       .finally(() => setSettingsOpen(true))
   }, [loadSecureSettings])
+  const openShareWithUser = (path: string, kind: ShareWithUserTarget['kind']) => {
+    const archivePath = syncPathOfEntry(treeRef.current, path)
+    setShareWithUser({ path, kind, name: fileName(path), ...(archivePath !== path ? { archivePath } : {}) })
+  }
   openSharesRef.current = () => openSettings('sync', 'settings-sync-shares')
 
   const openLmStudio = useCallback(() => {
@@ -10367,7 +10380,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onCopyPath={(path) => { void copyPlainText(path, 'Pfad kopiert.') }}
                 onShowContents={isWeb || !window.fanotes.showFanoteContents ? undefined : (path) => { void window.fanotes.showFanoteContents?.(path).catch((error) => toast(error instanceof Error ? error.message : 'Der Inhalt der Notiz ließ sich nicht anzeigen.', 'error')) }}
                 onShare={shareVaultEntry}
-                onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? (path, kind) => { const archivePath = syncPathOfEntry(treeRef.current, path); setShareWithUser({ path, kind, name: fileName(path), ...(archivePath !== path ? { archivePath } : {}) }) } : undefined}
+                onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? openShareWithUser : undefined}
                 confirmTrash={(message) => requestConfirm(message, { title: 'In den Papierkorb', confirmLabel: 'Verschieben' })}
               />
             </div>
@@ -10785,6 +10798,9 @@ export default function App({ startupBootstrap }: AppProps) {
                 />
               )
             })}
+            {!(glyphenWerkOpen || calendarOpen || kantiOpen || homeworkOpen || studyOpen || overviewOpen || htmlActivePath) && syncApi && syncState.account && [...new Set([activeTab?.path, splitTab?.path])].map((path) => (
+              path ? <SharePausedBanner key={path} path={path} onShareAgain={() => openShareWithUser(path, 'note')} /> : null
+            ))}
             <Suspense fallback={<div className="editor-module-loading"><LoaderCircle className="spin" size={20} /><span>Ansicht wird geladen …</span></div>}>
               {glyphenWerkOpen ? (
               <SafeBoundary name="GlyphenWerk" fallbackTitle="GlyphenWerk ist abgestürzt">

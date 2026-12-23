@@ -122,10 +122,10 @@ class Vault {
     await fsp.writeFile(this.abs(relative), bytes)
   }
   /** The app's own conversion, as it runs in the background. */
-  async convert() {
+  async convert(explicit = false) {
     this.minutes += 1
     const converter = convert.createConverter({ appVersion: 'test', deviceName: 'Test', now: () => T0 + 86_400_000 + this.minutes * 60_000 })
-    for (let run = 0; run < 4; run += 1) if ((await converter.runBatch(this.root, { limit: 50 })).finished !== false) break
+    for (let run = 0; run < 4; run += 1) if ((await converter.runBatch(this.root, { limit: 50, explicit })).finished !== false) break
   }
   /** "Umwandlung rückgängig machen" in the settings. */
   async undoConversion() {
@@ -270,6 +270,7 @@ const { SyncApi, SyncApiError } = await vite.ssrLoadModule('/src/lib/sync/api.ts
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { UserShareManager } = await vite.ssrLoadModule('/src/lib/sync/userShares.ts')
 const shareCrypto = await vite.ssrLoadModule('/src/lib/sync/crypto.ts')
+const restText = await vite.ssrLoadModule('/src/components/shareRestText.ts').then((module) => module.shareRestText, () => null)
 const plainFetch = globalThis.fetch
 globalThis.fetch = (input, init = {}) => {
   const headers = new Headers(init.headers)
@@ -3609,6 +3610,26 @@ try {
       }
       end()
     }
+    // A plain note beside the archive was shared, never sent, and is gone: only the folder it lay in tells, also when that is the vault's own.
+    for (const dir of ['', 'Bio/']) {
+      sceneCount += 1
+      const test = await pair()
+      const { anna, got, end } = test
+      await anna.vault.put(`${dir}Plan.md`, SECRET)
+      await anna.vault.put('Bio/Z.md', 'z\n')
+      await anna.vault.convert()
+      await sleep(30)
+      await anna.vault.put(`${dir}Plan.md`, SHARED, 1)
+      await sleep(20)
+      const id = await oldShare(test, `${dir}Plan.md`)
+      await sleep(20)
+      await fsp.rm(anna.vault.abs(`${dir}Plan.md`))
+      await updated(test, id)
+      ok(`person, old share, a plain note beside the archive was meant, ${dir || 'vault folder'}: nothing is sent, it rests and asks`, await got(id) === '' && vaultOf(test, id) === 'ask', `${vaultOf(test, id)} ${await got(id)}`)
+      const view = anna.shares.getState().shares.find((item) => item.id === id)
+      ok(`person, old share, ${dir || 'vault folder'}: the doubt is about the note, and names its file`, view.unsent === `${dir}Plan.fanote` && Boolean(restText?.(view).includes(`${dir}Plan.fanote`)) && !/Tresor|vault/u.test(restText?.(view)), restText?.(view))
+      end()
+    }
     // The name was another note's when it was shared, and the converted one is back under it.
     for (const what of ['note', 'folder']) {
       sceneCount += 1
@@ -3668,126 +3689,95 @@ try {
   })
 
   /** A converted note with handwriting, shared and then converted back. */
-  const undone = async ({ before, after, ink = true } = {}) => {
+  const undone = async ({ after } = {}) => {
     sceneCount += 1
     const test = await pair()
     const { anna, ben, sync, give } = test
     await anna.vault.put('Bio/X.md', SHARED)
-    if (ink) await anna.vault.draw('Bio/X.md', strokesOf(2))
+    await anna.vault.draw('Bio/X.md', strokesOf(2))
     await anna.vault.convert()
     const id = await give('Bio/X.md', 'Bio/X.fanote')
-    await before?.(test, id)
+    const { archive } = await store.readFanoteFile(anna.vault.abs('Bio/X.fanote'))
     await anna.vault.undoConversion()
     await after?.(test, id)
     await sync(id)
     const root = ben.shares.getState().shares.find((item) => item.id === id).localRoot
-    const theirs = `${root}/X.fanote`
     return {
-      ...test, id, theirs,
-      restart: async () => { anna.shares.dispose(); await anna.start(); await sync(id) },
-      strokes: async () => famd.openFamdFile(new TextDecoder().decode(await (await store.readFanoteFile(ben.vault.abs(theirs))).archive.read('note.famd'))).ink?.strokes.length,
+      ...test, id, theirs: `${root}/X.fanote`, created: archive.manifest.created,
       names: async () => `${await anna.vault.names('Bio')} | ${await ben.vault.names(root)}`,
+      says: () => test.problem(id).startsWith('Pausiert: Die Umwandlung dieser Notiz wurde rückgängig gemacht.') && test.problem(id).includes('Teile die Notiz neu'),
     }
   }
 
   await scene('person, conversion undone', async () => {
     const test = await undone()
-    const { anna, ben, sync, got, problem, id, theirs, names, restart, strokes, end } = test
-    ok('person, conversion undone: the share goes on, nobody gets a new file', !problem(id) && await names() === 'X.famd,X.md | X.fanote', `${problem(id)} ${await names()}`)
-    ok('person, conversion undone: it can be edited together', Boolean(anna.shares.liveInfoFor('Bio/X.md')))
-    for (const when of ['', ', after a restart']) {
-      const now = when ? 'Zweimal ' : ''
-      if (when) await restart()
-      await anna.vault.edit('Bio/X.md', `${await anna.vault.readFile('Bio/X.md')}${now}Ribosom\n`)
-      await sync(id)
-      ok(`person, conversion undone${when}: an edit of the owner arrives`, (await got(id)).includes(`${now}Ribosom`) && !problem(id), `${problem(id)} ${await got(id)}`)
-      await rewrite(ben.vault, theirs, `${await got(id)}${now}Golgi\n`)
-      await ben.shares.syncShare(id)
-      await sync(id)
-      ok(`person, conversion undone${when}: an edit of the friend arrives in the plain file`, (await anna.vault.readFile('Bio/X.md')).includes(`${now}Golgi`) && await names() === 'X.famd,X.md | X.fanote' && !problem(id), `${await names()} ${problem(id)}`)
-    }
-    await anna.vault.draw('Bio/X.md', strokesOf(5))
-    await sync(id)
-    ok('person, conversion undone: new handwriting arrives', await strokes() === 5, await strokes())
-    // Both at once: nobody loses anything.
-    await anna.vault.edit('Bio/X.md', `${await anna.vault.readFile('Bio/X.md')}Nur Anna\n`)
-    await rewrite(ben.vault, theirs, `${await got(id)}Nur Ben\n`)
+    const { anna, ben, sync, got, problem, id, theirs, names, says, created, end } = test
+    ok('person, conversion undone: the share says so and how to go on', says(), problem(id))
+    ok('person, conversion undone: no live session', !anna.shares.liveInfoFor('Bio/X.md'))
+    await rewrite(ben.vault, theirs, `${SHARED}Golgi\n`)
     await ben.shares.syncShare(id)
     await sync(id)
-    const mine = (await anna.vault.names('Bio')).filter((name) => name.endsWith('.md'))
-    const texts = await Promise.all(mine.map((name) => fsp.readFile(anna.vault.abs(`Bio/${name}`), 'utf8')))
-    ok('person, conversion undone, both wrote: both versions are here, the copy as a plain note', texts.some((text) => text.includes('Nur Anna')) && texts.some((text) => text.includes('Nur Ben')) && mine.length === 2, `${mine} ${problem(id)}`)
-    // Converted again: the archive is sent as before.
-    for (const name of await anna.vault.names('Bio')) if (name.includes('Konflikt')) await fsp.rm(anna.vault.abs(`Bio/${name}`))
-    await anna.vault.convert()
+    anna.shares.dispose()
+    await anna.start()
     await sync(id)
-    await rewrite(anna.vault, 'Bio/X.fanote', `${await anna.vault.readFile('Bio/X.md')}Vakuole\n`)
+    ok('person, conversion undone, the friend wrote, after a restart: nothing is lost or made here, the share still says so', says() && (await got(id)).includes('Golgi') && await names() === 'X.famd,X.md | X.fanote' && !(await anna.vault.readFile('Bio/X.md')).includes('Golgi'), `${problem(id)} ${await names()}`)
+    await anna.vault.convert(true)
+    const { archive } = await store.readFanoteFile(anna.vault.abs('Bio/X.fanote'))
+    ok('person, converted again: it is the same archive as before', archive.manifest.created === created, `${created} ${archive.manifest.created}`)
     await sync(id)
-    ok('person, conversion undone and done again: the share goes on', (await got(id)).includes('Vakuole') && !problem(id) && await names() === 'X.fanote | X.fanote', `${problem(id)} ${await names()}`)
+    // (Packed anew the archive has other bytes, so the version from here is kept beside the friend's.)
+    ok('person, converted again: the share goes on by itself, the edit of the friend arrives', !problem(id) && (await anna.vault.readFile('Bio/X.md')).includes('Golgi') && (await names()).endsWith(' | X.fanote'), `${problem(id)} ${await names()}`)
+    await rewrite(anna.vault, 'Bio/X.fanote', `${SHARED}Golgi\nVakuole\n`)
+    await sync(id)
+    ok('person, converted again: an edit arrives', (await got(id)).includes('Vakuole') && !problem(id), problem(id))
     end()
   })
 
-  await scene('person, conversion undone, edits around it', async () => {
-    const early = await undone({ before: async ({ anna }) => rewrite(anna.vault, 'Bio/X.fanote', `${SHARED}Ribosom\n`) })
-    ok('person, edited and undone before the share looked: the edit arrives', (await early.got(early.id)).includes('Ribosom') && !early.problem(early.id), early.problem(early.id))
-    early.end()
-    const typed = await undone({ after: async ({ anna }) => anna.vault.edit('Bio/X.md', `${SHARED}Ribosom\n`) })
-    ok('person, undone and edited in the app before the share looked: the edit arrives', (await typed.got(typed.id)).includes('Ribosom') && !typed.problem(typed.id), typed.problem(typed.id))
-    typed.end()
-    const friend = await undone({ after: async ({ ben }, id) => { const { localRoot } = ben.shares.getState().shares.find((item) => item.id === id); await rewrite(ben.vault, `${localRoot}/X.fanote`, `${SHARED}Golgi\n`); await ben.shares.syncShare(id) } })
-    ok('person, the friend wrote while it was undone: it arrives, without a copy', (await friend.anna.vault.readFile('Bio/X.md')).includes('Golgi') && await friend.names() === 'X.famd,X.md | X.fanote' && !friend.problem(friend.id), `${await friend.names()} ${friend.problem(friend.id)}`)
-    friend.end()
-    // Undone by a version that did not note the file: only what is in the share can prove it.
-    const forget = async ({ anna }) => {
-      const journal = anna.vault.abs('.fanotes/fanote-migration.json')
-      const data = JSON.parse(await fsp.readFile(journal, 'utf8'))
-      for (const item of data.items) delete item.undone
-      await fsp.writeFile(journal, JSON.stringify(data))
-    }
-    const older = await undone({ after: forget })
-    await older.anna.vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
-    await older.sync(older.id)
-    ok('person, undone by an older version: the same text proves it, the share goes on', (await older.got(older.id)).includes('Ribosom') && !older.problem(older.id), older.problem(older.id))
-    older.end()
-    const drifted = await undone({ after: async (test) => { await forget(test); await test.anna.vault.put('Bio/X.md', `${SHARED}Ribosom\n`, 1) } })
-    ok('person, undone by an older version and edited since: nothing is sent, the share says so', !(await drifted.got(drifted.id)).includes('Ribosom') && drifted.problem(drifted.id).startsWith('Wird nicht aktualisiert'), drifted.problem(drifted.id))
-    drifted.end()
+  await scene('person, conversion undone and done again', async () => {
+    const { anna, sync, got, problem, id, names, end } = await undone()
+    await anna.vault.convert(true)
+    await sync(id)
+    ok('person, undone and converted again, nobody wrote: the share goes on without a copy', !problem(id) && await names() === 'X.fanote | X.fanote' && Boolean(anna.shares.liveInfoFor('Bio/X.md')), `${problem(id)} ${await names()}`)
+    await rewrite(anna.vault, 'Bio/X.fanote', `${SHARED}Vakuole\n`)
+    await sync(id)
+    ok('person, undone and converted again, nobody wrote: an edit arrives', (await got(id)).includes('Vakuole'), problem(id))
+    end()
+  })
+
+  await scene('person, conversion undone, shared again', async () => {
+    const { anna, ben, sync, got, problem, says, id, end } = await undone()
+    const again = await anna.shares.share({ path: 'Bio/X.md', kind: 'note', username: ben.engine.getState().account.username, permission: 'edit' })
+    await until(async () => { await ben.shares.refresh(); return [...ben.shares.getState().shares, ...ben.shares.getState().pending].some((item) => item.id === again) })
+    if (ben.shares.getState().pending.some((item) => item.id === again)) await ben.shares.respond(again, true)
+    await anna.vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
+    await sync(again)
+    ok('person, undone and shared again: the note and its edits arrive', (await got(again)).includes('Ribosom') && !problem(again), problem(again))
+    ok('person, undone and shared again: the live session is that of the new share', anna.shares.liveInfoFor('Bio/X.md')?.shareId === again)
+    await sync(id)
+    ok('person, undone and shared again: the old share still says why it stands still', says() && !(await got(id)).includes('Ribosom'), problem(id))
+    end()
   })
 
   await scene('person, conversion undone, not certain', async () => {
-    const replaced = await undone({ after: async ({ anna }) => { await fsp.rm(anna.vault.abs('Bio/X.md')); await anna.vault.put('Bio/X.md', SECRET, 1) } })
-    ok('person, undone and another note at that path: nothing is sent, no live session, the share says so', isSafe(await replaced.got(replaced.id)) && !replaced.anna.shares.liveInfoFor('Bio/X.md') && replaced.problem(replaced.id).startsWith('Wird nicht aktualisiert'), replaced.problem(replaced.id))
-    replaced.end()
-    const later = await undone()
-    await fsp.rm(later.anna.vault.abs('Bio/X.md'))
-    await later.sync(later.id)
-    ok('person, undone and then deleted outside: the friend keeps the note, the share says so', (await later.got(later.id)).includes('Zellkern') && later.problem(later.id).startsWith('Wird nicht aktualisiert'), later.problem(later.id))
-    await later.anna.vault.put('Bio/X.md', SECRET, 1)
-    await later.sync(later.id)
-    ok('person, then another note at that path: nothing is sent, the share says so', isSafe(await later.got(later.id)) && !later.anna.shares.liveInfoFor('Bio/X.md') && later.problem(later.id).startsWith('Wird nicht aktualisiert'), later.problem(later.id))
-    later.end()
+    // What is there is not the archive the share remembers, whatever its name.
+    const edited = await undone({ after: async ({ anna }) => anna.vault.edit('Bio/X.md', `${SHARED}Ribosom\n`) })
+    ok('person, undone and edited: nothing is sent, the share says so', !(await edited.got(edited.id)).includes('Ribosom') && edited.says(), edited.problem(edited.id))
+    await edited.anna.vault.convert(true)
+    await edited.sync(edited.id)
+    ok('person, undone, edited and converted again: not certainly the same archive, nothing is sent, the share stands still', !(await edited.got(edited.id)).includes('Ribosom') && Boolean(edited.problem(edited.id)), edited.problem(edited.id))
+    edited.end()
     const other = await undone()
-    await other.anna.vault.create('Bio/X.fanote', SECRET, '2026-05-01T08:00:00.000Z')
-    await other.anna.vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
+    for (const name of await other.anna.vault.names('Bio')) await fsp.rm(other.anna.vault.abs(`Bio/${name}`))
     await other.sync(other.id)
-    ok('person, undone, another archive takes the old name: nothing of it is sent', isSafe(await other.got(other.id)), `${other.problem(other.id)}`)
+    ok('person, undone and then deleted: the friend keeps the note, the share says that it is gone', (await other.got(other.id)).includes('Zellkern') && other.problem(other.id).includes('nicht mehr gefunden'), other.problem(other.id))
+    await other.anna.vault.put('Bio/X.md', SECRET, 3)
+    await other.sync(other.id)
+    ok('person, undone, another note at that path: nothing is sent, no live session, the share stands still', isSafe(await other.got(other.id)) && !other.anna.shares.liveInfoFor('Bio/X.md') && Boolean(other.problem(other.id)), other.problem(other.id))
+    await other.anna.vault.convert(true)
+    await other.sync(other.id)
+    await other.sync(other.id)
+    ok('person, undone, another note there is converted: nothing is sent, the share stands still', isSafe(await other.got(other.id)) && (await other.got(other.id)).includes('Zellkern') && !other.anna.shares.liveInfoFor('Bio/X.md') && Boolean(other.problem(other.id)), `${await other.anna.vault.names('Bio')} ${other.problem(other.id)}`)
     other.end()
-    // Handwriting that is missing or cannot be read is not "deleted".
-    for (const how of ['missing', 'locked']) {
-      const part = await undone()
-      const ink = part.anna.vault.abs('Bio/X.famd')
-      const bytes = await fsp.readFile(ink)
-      if (how === 'missing') await fsp.rm(ink)
-      else await fsp.chmod(ink, 0)
-      await part.anna.vault.edit('Bio/X.md', `${SHARED}Ribosom\n`)
-      await part.sync(part.id)
-      ok(`person, undone, the handwriting is ${how}: the friend keeps the last whole version, the share says so`, await part.strokes() === 2 && !(await part.got(part.id)).includes('Ribosom') && Boolean(part.problem(part.id)), `${await part.strokes()} ${part.problem(part.id)}`)
-      if (how === 'locked') await fsp.chmod(ink, 0o644)
-      await fsp.writeFile(ink, bytes)
-      await part.sync(part.id)
-      ok(`person, undone, the handwriting was ${how} and is back: goes on`, await part.strokes() === 2 && (await part.got(part.id)).includes('Ribosom') && !part.problem(part.id), part.problem(part.id))
-      part.end()
-    }
   })
 
   await scene('person, an archive that cannot be read', async () => {
