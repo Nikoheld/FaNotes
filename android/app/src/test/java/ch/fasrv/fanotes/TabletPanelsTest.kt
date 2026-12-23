@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import java.io.File
@@ -37,6 +38,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 
 /** The app's own window with real touches and keys: panels over the page, who gets the typing, and renaming in the file list. */
 @RunWith(AndroidJUnit4::class)
@@ -59,7 +61,17 @@ class TabletPanelsTest {
         put("$path.famd", "$markdown\n<!-- fanotes-famd:v1 chars=${json.length} -->\n$json")
     }
 
-    private fun idle(ms: Long = 40) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    /** Lets time pass. Nothing is drawn here, and Compose measures while drawing, so it is asked to. */
+    private fun idle(ms: Long = 40) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        windows().flatMap { under(it).filterIsInstance<RootForTest>().toList() }.forEach { it.measureAndLayoutForTest() }
+    }
+
+    /** Real time for work in the background, where a test looks for something that must not happen. */
+    private fun rest(ms: Long = 700) {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) { idle(10); Thread.sleep(10) }
+    }
 
     private fun settle(what: String, until: () -> Boolean) {
         val end = System.currentTimeMillis() + 10_000
@@ -68,17 +80,30 @@ class TabletPanelsTest {
             if (runCatching(until).getOrDefault(false)) return
             Thread.sleep(5)
         }
-        assertTrue("timed out waiting for $what; message: ${model.message.value}; on screen: ${texts()}", until())
+        assertTrue("timed out waiting for $what; message: ${model.message.value}; window ${activity.window.decorView.run { "$width x $height" }}; on screen: ${texts()}", until())
     }
 
     private fun start(open: String? = null) {
+        // AndroidX keeps one factory with the application of the first test in this process.
+        ViewModelProvider.AndroidViewModelFactory::class.java.getDeclaredField("_instance").apply { isAccessible = true }.set(null, null)
         graph.writeDesk(mapOf("welcomed" to "yes", "ui-language" to "de", "reduce-motion" to "on"))
+        // A finger is in use: without touch mode Android gives the first text field the focus at the start.
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
+        earlier += windows()
         window = Robolectric.buildActivity(MainActivity::class.java).setup()
+        // An open menu waits for the next frame for ever: frames have to cost time.
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         window.windowFocusChanged(true)
         settle("the start") { model.startupFinished && model.tree.value.isNotEmpty() }
+        // Without a real window manager the first field, the file list's search, gets the focus at the start and opens the search.
+        model.showDestination("notes")
+        idle(300)
         if (open != null) {
+            // The start opens a note by itself, perhaps this one: the end of this loading is what counts.
+            val before = model.open.value
             model.openPath(open)
-            settle("$open open") { model.open.value?.path == open && page() != null }
+            settle("$open open") { model.open.value !== before && model.open.value?.path == open && page() != null }
             idle(300)
         }
     }
@@ -91,11 +116,14 @@ class TabletPanelsTest {
 
     // ---- what is on the screen ----
 
+    /** Windows of tests before this one: Robolectric never takes them away. */
+    private val earlier = mutableSetOf<View>()
+
     private fun windows(): List<View> {
         val global = Class.forName("android.view.WindowManagerGlobal")
         val field = global.getDeclaredField("mViews").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
-        return (field.get(global.getMethod("getInstance").invoke(null)) as List<View>).toList()
+        return (field.get(global.getMethod("getInstance").invoke(null)) as List<View>).filter { it !in earlier }
     }
 
     private fun under(view: View): Sequence<View> = sequence {
@@ -117,6 +145,9 @@ class TabletPanelsTest {
 
     private fun Seen.says(): List<String> =
         node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } + node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+
+    /** The view that gets the keys; Robolectric's own Activity.getCurrentFocus does not know it. */
+    private fun focusedView(): View? = activity.window.decorView.findFocus()
 
     private fun texts() = seen().flatMap { it.says() }
 
@@ -164,7 +195,9 @@ class TabletPanelsTest {
     private fun key(code: Int, meta: Int = 0) {
         val now = SystemClock.uptimeMillis()
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            activity.window.decorView.dispatchKeyEvent(KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
+            val event = KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)
+            // The order of Android's own window: first past the soft keyboard, then the usual way.
+            if (!activity.window.decorView.dispatchKeyEventPreIme(event)) activity.window.decorView.dispatchKeyEvent(event)
             idle(20)
         }
     }
@@ -187,12 +220,12 @@ class TabletPanelsTest {
         assertTrue("placing is armed", model.textFieldPlacing.value)
         assertNull("the panel covers the page", model.editorMenu.value)
         assertFalse("Textfeld einfügen" in texts())
-        tap(700f, 500f)
+        tap(700f, 500f, tool = MotionEvent.TOOL_TYPE_STYLUS)
         settle("a new box") { model.noteTextFields.value.size == 2 }
         val id = model.noteTextFieldFocus.value
         assertNotNull("the new box is open", id)
-        assertTrue("the box has the keys", activity.currentFocus is SplitEditorView)
-        val at = IntArray(2).also(activity.currentFocus!!::getLocationInWindow)
+        assertTrue("the box has the keys", focusedView() is SplitEditorView)
+        val at = IntArray(2).also(focusedView()!!::getLocationInWindow)
         assertTrue("the box is where the tap was: ${at.toList()}", at[0] in 500..720 && at[1] in 400..520)
         type("neu")
         assertEquals("neu", model.noteTextFields.value.first { it.id == id }.text)
@@ -209,6 +242,7 @@ class TabletPanelsTest {
         val before = strokes()
         val camera = page()!!.ink.cameraScale()
         fun everyTool(from: Offset, to: Offset, where: String) {
+            val before = strokes()
             drag(from, to, MotionEvent.TOOL_TYPE_STYLUS)
             assertEquals("pen on $where", before, strokes())
             drag(from, to, MotionEvent.TOOL_TYPE_FINGER)
@@ -242,11 +276,17 @@ class TabletPanelsTest {
 
     // ---- 3: who gets the typing ----
 
+    /** Opens the box of [note] as a user does: a tap of the pen on it. */
+    private fun openBox() {
+        tap(700f, 427f, tool = MotionEvent.TOOL_TYPE_STYLUS)
+        settle("the box open: ${model.noteTextFieldFocus.value} ${focusedView()}") { model.noteTextFieldFocus.value == "feld" && focusedView() is SplitEditorView }
+    }
+
     private fun withOpenBox(): String {
         note("Notiz", "Text der Box")
         start("Notiz.md")
-        model.focusNoteTextField("feld")
-        settle("the box open") { activity.currentFocus is SplitEditorView }
+        openBox()
+        key(KeyEvent.KEYCODE_MOVE_END)
         type("x")
         assertEquals("Text der Boxx", boxText())
         return boxText()
@@ -257,8 +297,7 @@ class TabletPanelsTest {
     private fun assertBoxDone(text: String) {
         assertNull("the box is finished", model.noteTextFieldFocus.value)
         assertEquals(text, boxText())
-        settle("saved") { !model.unsaved.value }
-        assertTrue(text in file("Notiz.famd").readText())
+        settle("$text saved") { !model.unsaved.value && text in file("Notiz.famd").readText() }
     }
 
     @Test
@@ -267,11 +306,10 @@ class TabletPanelsTest {
         tap("Suchen")
         type("abc")
         assertEquals("abc", model.searchQuery.value)
-        assertTrue("the search field has the soft keyboard", activity.currentFocus!!.onCheckIsTextEditor())
+        assertTrue("the search field has the soft keyboard", focusedView()!!.onCheckIsTextEditor())
         assertBoxDone(text)
         // A box opened beside the search panel, then the search again: the same, behind the words already there.
-        model.focusNoteTextField("feld")
-        settle("the box open again") { activity.currentFocus is SplitEditorView }
+        openBox()
         tap("Suchen")
         type("d")
         assertEquals("abcd", model.searchQuery.value)
@@ -282,8 +320,7 @@ class TabletPanelsTest {
     fun thePageSearchAndTheTagFieldTakeTheTypingFromAnOpenTextBox() {
         val text = withOpenBox()
         for ((menu, value) in listOf<Pair<String, () -> String?>>("search" to { model.noteSearchQuery.value }, "tags" to { typed(typingField()) })) {
-            model.focusNoteTextField("feld")
-            settle("the box open") { activity.currentFocus is SplitEditorView }
+            if (model.noteTextFieldFocus.value == null) openBox()
             model.openEditorMenu(menu)
             settle("the field of $menu") { typingField() != null }
             type("abc")
@@ -296,16 +333,25 @@ class TabletPanelsTest {
 
     @Test
     fun searchingFromTheNoteTextLeavesTheTextAlone() {
-        put("Text.md", "Erste Zeile\n")
+        put("Text.md", "Erste Zeile\nZweite Zeile\n")
         start("Text.md")
         model.showText.value = true
-        settle("the editor has the keys") { activity.currentFocus is EditText }
+        settle("the editor has the keys") { focusedView() is EditText }
         val before = model.markdown.value
         key(KeyEvent.KEYCODE_F, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
         settle("the find bar") { model.editorMenu.value == "search" && typingField() != null }
+        // Each letter finds something in the text, and Enter goes to the next hit: neither may reach the text.
         type("zeile")
+        key(KeyEvent.KEYCODE_ENTER)
         assertEquals("zeile", model.noteSearchQuery.value)
+        assertEquals(before, model.markdown.value)
+        val editor = under(page()!!).filterIsInstance<EditText>().first { it.text.toString() == before }
+        // The app's mark for other places with the same words is a subclass and does not count.
+        fun marks() = editor.text.getSpans(0, editor.length(), android.text.style.BackgroundColorSpan::class.java).filter { it.javaClass == android.text.style.BackgroundColorSpan::class.java }.map { editor.text.substring(editor.text.getSpanStart(it), editor.text.getSpanEnd(it)) }
+        assertEquals("the hit is marked", listOf("Zeile"), marks())
         model.openEditorMenu(null)
+        idle(200)
+        assertEquals("and only while searching", emptyList<String>(), marks())
         tap("Suchen")
         type("abc")
         assertEquals("abc", model.searchQuery.value)
@@ -323,7 +369,8 @@ class TabletPanelsTest {
     private fun longPress(at: Seen) {
         val down = SystemClock.uptimeMillis()
         touch(at.window, MotionEvent.ACTION_DOWN, at.box.center.x, at.box.center.y, down, MotionEvent.TOOL_TYPE_FINGER, 0.05f)
-        idle(800)
+        // Compose counts a long press in real time; the menu comes when the finger leaves without having moved.
+        rest(1000)
         touch(at.window, MotionEvent.ACTION_UP, at.box.center.x, at.box.center.y, down, MotionEvent.TOOL_TYPE_FINGER, 0.05f)
         idle(300)
     }
@@ -366,7 +413,7 @@ class TabletPanelsTest {
         assertTrue(file("Neu.md").exists() && file("Neu.famd").exists())
         settle("the note is back") { strokes() == ink }
         assertEquals(listOf("bleibt"), model.noteTextFields.value.map { it.text })
-        assertEquals(listOf("Neu.md"), model.openTabs.value)
+        assertTrue("Neu.md" in model.openTabs.value && "Alt.md" !in model.openTabs.value)
 
         renameByMenu("Archiv", "Kiste")
         settle("the archive") { file("Kiste.fanote").exists() && !file("Archiv.fanote").exists() }
@@ -383,12 +430,10 @@ class TabletPanelsTest {
         start("Eins.md")
         showTree()
         tap(treeRow("Zwei").box.center.x, treeRow("Zwei").box.center.y)
-        settle("Zwei open") { model.open.value?.path == "Zwei.md" }
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && !model.showList.value }
         showTree()
-        // The row that was tapped has the list's focus again after one arrow each way.
-        val list = treeRow("Zwei")
-        longPress(list)
-        key(KeyEvent.KEYCODE_ESCAPE)
+        // Opening the row's menu gives the list the keys; Back closes the menu again.
+        longPress(treeRow("Zwei"))
         windows().last().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
         windows().last().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
         idle(300)
@@ -399,8 +444,8 @@ class TabletPanelsTest {
         assertNull("Delete is the field's, not the list's", model.confirmRequest.value)
         assertEquals("wei", typed(typingField()))
         key(KeyEvent.KEYCODE_ESCAPE)
-        idle(200)
-        assertTrue("Escape changes nothing", file("Zwei.md").exists())
+        rest()
+        assertTrue("Escape changes nothing: ${graph.defaultRoot.list()?.toList()}", file("Zwei.md").exists())
         assertNull(typingField())
     }
 
