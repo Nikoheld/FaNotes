@@ -145,6 +145,7 @@ import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
 import { oldNotesImporter, type OldNotesImport } from './lib/fanote/importClient'
 import { importNotice } from './lib/fanote/importNotice'
 import { logicalPathOfArchive, syncPathOfEntry } from './lib/sync/archivePaths'
+import { PlaceChanges } from './lib/placeChanges'
 import { userShares } from './lib/sync/userShares'
 import type { ShareSource } from './lib/sync/shareSource'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
@@ -520,6 +521,8 @@ const PREPARED_INK_TTL_MS = 3_000
 type PreparedNoteInk = { path: string; content: string; at: number; document: DrawingLibraryDocument | null }
 /** How long a renamed/moved path still redirects late editor flushes to the new name. */
 const MOVED_PATH_ALIAS_MS = 30_000
+/** How long a rename or move waits for saves of the note that have begun. */
+const SAVES_END_MS = 5_000
 /** Statistics of the open note reach the disk at least this often (in one-second ticks). */
 /** Width of the split divider track; mirrors `--split-divider` in styles.css. */
 const SPLIT_DIVIDER_PX = 7
@@ -1369,6 +1372,19 @@ export default function App({ startupBootstrap }: AppProps) {
   const closedBatchRef = useRef<string[]>([])
   /** old → new path of renamed/moved entries, so late keystrokes never recreate the old file. */
   const movedPathsRef = useRef<Map<string, { to: string; at: number }>>(new Map())
+  /** Where an entry that was just renamed or moved lies now. */
+  const placeNow = useCallback((rawPath: string) => {
+    let path = rawPath
+    const now = Date.now()
+    for (let hop = 0; hop < 8; hop += 1) {
+      const moved = [...movedPathsRef.current.entries()]
+        .find(([from, move]) => now - move.at < MOVED_PATH_ALIAS_MS && (path === from || path.startsWith(`${from}/`)))
+      if (!moved) break
+      path = `${moved[1].to}${path.slice(moved[0].length)}`
+    }
+    return path
+  }, [])
+  const placeChangesRef = useRef(new PlaceChanges())
   const workspaceRestoredRef = useRef(false)
   // True once the remembered tabs and split are applied; a pagehide flush before that would overwrite them with the startup note alone.
   const workspaceAppliedRef = useRef(false)
@@ -1433,7 +1449,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const saveTimers = useRef(new Map<string, number>())
   /** Consecutive failed saves per note; drives the retry backoff and keeps the error toast to one. */
   const saveFailuresRef = useRef(new Map<string, number>())
-  const saveContentRef = useRef<((path: string, content: string) => Promise<boolean>) | null>(null)
+  const saveContentRef = useRef<((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => Promise<boolean>) | null>(null)
   const pendingWrites = useRef(new Map<string, string>())
   // Tabs whose file was deleted or edited outside FaNotes are paused: nothing is saved over either side until the user decides.
   const { holds: tabHolds, holdsRef: tabHoldsRef, ownWritesRef: tabOwnWritesRef, setHold: setTabHold, noteOwnWrite, moveTabState, pruneTabState } = useTabHolds()
@@ -3505,8 +3521,20 @@ export default function App({ startupBootstrap }: AppProps) {
       return false
     }
   }, [flushPageStats, noteOwnWrite, pushEditableShare, tabHoldsRef, tabOwnWritesRef, toast])
-  const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => trackActivity('save', saveContentUntracked(path, content, options)), [saveContentUntracked])
-  saveContentRef.current = (path, content) => saveContent(path, content)
+  const saveContent = useCallback(async (path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }): Promise<boolean> => {
+    const change = placeChangesRef.current.of(path)
+    if (!change) return placeChangesRef.current.saving(path, trackActivity('save', saveContentUntracked(path, content, options)))
+    const session = vaultSessionGenerationRef.current
+    const waits = options?.untyped || pendingWrites.current.has(path)
+    await change
+    if (session !== vaultSessionGenerationRef.current) return false
+    // What waited to be saved may be written by the rename itself, or be newer by now.
+    const now = placeNow(path)
+    const latest = pendingWrites.current.get(now)
+    if (latest === undefined && waits) return true
+    return saveContentRef.current?.(now, latest ?? content, latest === undefined ? options : undefined) ?? false
+  }, [placeNow, saveContentUntracked])
+  saveContentRef.current = saveContent
 
   /** Writes statistics that moved on without any typing, without touching the save indicator. */
   const persistPageStatsQuietly = useCallback((path: string, minDwellDeltaMs: number) => {
@@ -3775,14 +3803,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const updateContentFor = useCallback((rawPath: string, content: string) => {
     if (!rawPath) return
     // An editor that flushes after its note was renamed or moved books the text under the new name.
-    let path = rawPath
+    const path = placeNow(rawPath)
     const now = Date.now()
-    for (let hop = 0; hop < 8; hop += 1) {
-      const moved = [...movedPathsRef.current.entries()]
-        .find(([from, move]) => now - move.at < MOVED_PATH_ALIAS_MS && (path === from || path.startsWith(`${from}/`)))
-      if (!moved) break
-      path = `${moved[1].to}${path.slice(moved[0].length)}`
-    }
     // Nothing to book it under: the tab is closed, or another vault is open and may have a note of the same name.
     // (tabsRef follows a render later, so a note that was just opened counts too.)
     if (!tabsRef.current.some((tab) => tab.path === path) && (path !== rawPath || (path !== activePathRef.current && path !== splitPathRef.current))) return
@@ -3803,7 +3825,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (existing) window.clearTimeout(existing)
     const timer = window.setTimeout(() => { void saveContent(path, content) }, settings.autosaveDelay)
     saveTimers.current.set(path, timer)
-  }, [saveContent, settings.autosaveDelay, tabHoldsRef])
+  }, [placeNow, saveContent, settings.autosaveDelay, tabHoldsRef])
 
   const updateContent = useCallback((content: string) => {
     if (activePath) updateContentFor(activePath, content)
@@ -6113,7 +6135,9 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const ready = await change.before(syncPath, inside)
       if (!ready) return
-      nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
+      const moved = await placeChangesRef.current.begin(path, SAVES_END_MS)
+      // Ends before the next await: a save that waited goes on after the paths below are changed.
+      try { nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId) } finally { moved() }
       if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
@@ -6245,7 +6269,9 @@ export default function App({ startupBootstrap }: AppProps) {
       releaseShares = await userShares.holdFor({ path, file: syncPath })
       const ready = await change.before(syncPath, inside)
       if (!ready) return
-      const nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId)
+      const moved = await placeChangesRef.current.begin(path, SAVES_END_MS)
+      let nextPath: string
+      try { nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId) } finally { moved() }
       if (nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)

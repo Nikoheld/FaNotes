@@ -64,6 +64,7 @@ check-pdf-rotate-turn.mjs
 check-personalized-recognition-core.mjs
 check-picture-beside-box.mjs
 check-picked-character.mjs
+check-place-changes.mjs
 check-qol-ink.mjs
 check-ink-history-remap.mjs
 check-ink-notice-dismiss.mjs
