@@ -60,11 +60,11 @@ export function ShareSettingsPage({
   useSyncExternalStore(publicShareLive.subscribe, publicShareLive.getState, publicShareLive.getState)
   const [vaultId, setVaultId] = useState<string | null>(null)
   useEffect(() => { void currentShareVaultId().then(setVaultId, () => {}) }, [])
-  /** Why a running link sends nothing right now (an editable one keeps that with its live binding). */
+  /** Why a running link sends nothing right now, or that the server did not take its last state yet (an editable one keeps that with its live binding). */
   const pausedOf = (item: (typeof shares)[number]) => {
     if (item.stopped || item.mode === 'copy') return null
     if (!shareInVault(item, vaultId) && !(item.mode === 'edit' && publicShareLive.hasShare(item.id))) return 'vault' as const
-    return item.mode === 'edit' ? publicShareLive.pausedFor(item.id) : item.paused ?? null
+    return item.mode === 'edit' ? publicShareLive.pausedFor(item.id) : item.paused ?? (item.unsent ? 'unchecked' : null)
   }
   // One link copied at a time shows "Kopiert"; a stop needs a second click within a few seconds (it cannot be undone).
   const [copiedId, setCopiedId] = useState('')

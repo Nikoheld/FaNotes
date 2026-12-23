@@ -135,12 +135,22 @@ export const sheetOf = (ink) => ({
 
 export const leastPart = (column) => clamp(finite(column, PAPER), 200, PAPER) / PAPER
 /**
- * How much of its stored height a note's ink page is shown in. A sheet that holds a picture or a page is at least
- * `column` / 900 of it high (styles.css `.has-worksheet`), and higher when its text, its PDF pages or the window are:
- * `shown` is the px the stored page really covers, when that is known. Every other sheet is drawn in its stored size.
+ * What the documents of a note make of its sheet: 'placed' when a picture was placed freely, 'flow' when all of them
+ * stand below the text, '' without any.
  */
-const drawnPart = (column, body, ink, shown) => {
-  if (!worksheetIdsIn(body).length) return 1
+const sheetKind = (body, worksheets) => {
+  const ids = new Set(worksheetIdsIn(body))
+  if (!ids.size) return ''
+  return worksheets.some((document) => ids.has(document.id) && !isFlowWorksheet(document)) ? 'placed' : 'flow'
+}
+/**
+ * How much of its stored height a note's ink page is shown in. A sheet with a placed picture is at least `column` / 900
+ * of it high (styles.css `[data-sheet-images]`), and higher when its text, its PDF pages or the window are: `shown` is
+ * the px the stored page really covers, when that is known. Every other sheet is drawn in its stored size
+ * (src/lib/inkSheetHeight.ts).
+ */
+const drawnPart = (column, kind, ink, shown) => {
+  if (kind !== 'placed') return 1
   const least = leastPart(column)
   const part = clamp(finite(shown, 0) / sheetOf(ink).height, least, 1)
   return part - least < 0.002 ? least : 1 - part < 0.002 ? 1 : part
@@ -174,9 +184,9 @@ const scaleInkPage = (payload, factor) => {
  * The note as it is stored, from one measured in drawn px. A sheet with a picture or a page gets a page long enough that
  * `needed` px of content fit on it: only then is it shown in the same part whatever is loaded first, text or pages.
  */
-const storeInkPage = (payload, body, { column, pane }, needed, paintedHeight = 0) => {
-  const part = drawnPart(column, body)
-  if (!isRecord(payload?.ink) || !worksheetIdsIn(body).length) return payload
+const storeInkPage = (payload, kind, { column, pane }, needed, paintedHeight = 0) => {
+  const part = drawnPart(column, kind)
+  if (!isRecord(payload?.ink) || !kind) return payload
   const sheet = sheetOf(payload.ink)
   return scaleInkPage(resizeSheet(payload, { width: sheet.width, height: Math.max(sheet.height, Math.ceil(needed)), padX: 0 }, pane, paintedHeight), 1 / part)
 }
@@ -309,7 +319,7 @@ export const isFlowWorksheet = (document) => document.kind !== 'image' || !isRec
  * is wide now, `sheetHeight` the height its content needs when it is shown (contentShown; also for old boxes without a basis).
  */
 export const partFromNote = ({ body, payload: stored, worksheets = [], pane = PAPER, sheetHeight = 0, column = PAPER }) => {
-  const payload = scaleInkPage(stored, drawnPart(column, body, stored?.ink, contentShown(stored?.ink, sheetHeight)))
+  const payload = scaleInkPage(stored, drawnPart(column, sheetKind(body, worksheets), stored?.ink, contentShown(stored?.ink, sheetHeight)))
   const ink = isRecord(payload?.ink) ? payload.ink : null
   const sheet = paintedSheet(payload, pane, sheetHeight)
   const strokes = usableStrokes(ink?.strokes).map((stroke) => mapStroke(stroke, (point) => ({ ...point, x: finite(point.x, 0) * sheet.width - sheet.originX, y: finite(point.y, 0) * sheet.height - sheet.originY })))
@@ -482,7 +492,8 @@ export const textAsBoxes = (blocks, fontSize) => blocks.filter((block) => block.
  */
 export const planNoteInsert = ({ target: stored, part: source, geometry, worksheetIds = new Map(), textBlocks = null, fontSize = 16, flowHeight = 0, textBottom: sourceTextBottom = 0 }) => {
   const column = clamp(finite(geometry.column, PAPER), 200, PAPER)
-  const target = { ...stored, payload: scaleInkPage(stored.payload, drawnPart(column, stored.body, stored.payload?.ink, geometry.shown)) }
+  const kindBefore = sheetKind(stored.body, stored.worksheets)
+  const target = { ...stored, payload: scaleInkPage(stored.payload, drawnPart(column, kindBefore, stored.payload?.ink, geometry.shown)) }
   if (source.missing.length) throw new NoteInsertError('missing-picture')
   if (partIsEmpty(source)) throw new NoteInsertError('empty')
   const body = target.body
@@ -567,6 +578,9 @@ export const planNoteInsert = ({ target: stored, part: source, geometry, workshe
     pane: finite(geometry.pane, PAPER),
     /** Paper px the text column is wide: the unit of placed pictures, and of the ink page (drawnPart). */
     column,
+    /** The sheet without and with the part (sheetKind). */
+    kindBefore,
+    kindAfter: kindBefore === 'placed' || moved.worksheets.some((item) => !item.flow) ? 'placed' : worksheetIdsIn(afterBody).length ? 'flow' : '',
     sheetHeight: finite(geometry.sheetHeight, 0),
     /** Paper px the sheet needs for what stands on it (storeInkPage). */
     needed: Math.max(contentEnd, finite(geometry.room, 0), worksheetIdsIn(body).length ? finite(geometry.sheetHeight, 0) : 0),
@@ -755,8 +769,8 @@ const uniqueName = (name, used) => {
 /** The note with the placed part in it. `now` stamps the boxes, so a sync keeps them over an older delete (a redo). */
 export const applyPlaced = (state, placed, now = Date.now(), shown = 0) => {
   const body = insertBody(state.body, placed)
-  let payload = { ...scaleInkPage(state.payload, drawnPart(placed.column, state.body, state.payload?.ink, shown)) }
-  const drawnAs = drawnPart(placed.column, body)
+  let payload = { ...scaleInkPage(state.payload, drawnPart(placed.column, placed.kindBefore, state.payload?.ink, shown)) }
+  const drawnAs = drawnPart(placed.column, placed.kindAfter)
   const bounds = placedBounds(placed)
   const drawn = placed.strokes.length > 0 || placed.sections.length > 0
   const reaches = drawn || placed.boxes.length > 0 || placed.links.length > 0 || placed.annotations.length > 0
@@ -800,7 +814,7 @@ export const applyPlaced = (state, placed, now = Date.now(), shown = 0) => {
     }
   }
   if (isRecord(payload.ink) && worksheetIdsIn(body).length && placed.needed / drawnAs > LIMITS.sheetHeight) throw new NoteInsertError('sheet-too-long')
-  return { body, payload: storeInkPage(payload, body, placed, placed.needed, had ? 0 : placed.sheetHeight) }
+  return { body, payload: storeInkPage(payload, placed.kindAfter, placed, placed.needed, had ? 0 : placed.sheetHeight) }
 }
 
 export const joinAnnotations = (own, added) => {
@@ -920,7 +934,7 @@ export const inkAfterRemove = (ink, placed, apart) => {
 export const removePlaced = (state, placed, now = Date.now(), sheet = {}) => {
   if (placedTextEdited(state.payload, placed)) throw new NoteInsertError('changed')
   const body = removeBody(state.body, placed)
-  let payload = { ...scaleInkPage(state.payload, drawnPart(placed.column, state.body, state.payload?.ink, sheet.shown)) }
+  let payload = { ...scaleInkPage(state.payload, drawnPart(placed.column, placed.kindAfter, state.payload?.ink, sheet.shown)) }
   const boxes = new Set(placed.boxes.map((box) => box.id))
   if (boxes.size) {
     const gone = boxesOf(payload).filter((box) => boxes.has(box.id))
@@ -944,7 +958,7 @@ export const removePlaced = (state, placed, now = Date.now(), sheet = {}) => {
   const left = worksheetIdsIn(body)
   const before = new Set(worksheetIdsIn(placed.beforeBody))
   const needed = left.every((id) => before.has(id)) ? placed.sheetHeight : Math.max(placed.sheetHeight, finite(sheet.height, 0))
-  return { body, payload: withOwnPlaces(storeInkPage(payload, body, placed, Math.min(needed, LIMITS.sheetHeight * leastPart(placed.column))), placed) }
+  return { body, payload: withOwnPlaces(storeInkPage(payload, placed.kindBefore, placed, Math.min(needed, LIMITS.sheetHeight * leastPart(placed.column))), placed) }
 }
 
 const withoutPlacedInk = (payload, placed) => {
@@ -954,7 +968,7 @@ const withoutPlacedInk = (payload, placed) => {
   const lowestBox = (items) => Math.max(0, ...boxesOf(items).map((box) => box.y * (box.aspect > 0 ? box.aspect * Math.max(sheet.width, placed.pane) : sheet.height)))
   if (!placed.before.hadInk && !strokes.length && !next.sections?.length) {
     // Boxes, links and annotations go back to the sheet as it was before it got an ink page, which then goes.
-    const first = { width: Math.max(PAPER, Math.round(placed.pane)), height: Math.max(1273 * drawnPart(placed.column, placed.afterBody), Math.ceil(lowestBox(payload))), padX: -sheet.originX }
+    const first = { width: Math.max(PAPER, Math.round(placed.pane)), height: Math.max(1273 * drawnPart(placed.column, placed.kindAfter), Math.ceil(lowestBox(payload))), padX: -sheet.originX }
     return { ...resizeSheet({ ...payload, ink: next }, first, placed.pane, placed.sheetHeight), ink: null }
   }
   if (placed.strokes.length && placed.before.hadInk) next.searchTranscript = placed.before.transcript
