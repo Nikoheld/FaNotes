@@ -342,7 +342,7 @@ class GradeHistoryKeptShotTest {
 
     @Test fun everyDisconnectLeavesTheAlertSettingsToBeSentAgain() {
         val model = model()
-        model.graph.disconnectSchool()
+        model.graph.disconnectSchool(serverDropped = true)
         assertTrue(prefs().getBoolean("notify-settings-after-disconnect", false))
         assertFalse(prefs().getBoolean("notify-settings-pending", false))
     }
@@ -458,9 +458,13 @@ class GradeHistorySchoolSwitchTest {
     @Volatile private var linkCode = 200
     @Volatile private var stamp = ""
     @Volatile private var serverHides = false
+    /** The server answers no disconnect and no setting. */
+    @Volatile private var down = false
+    @Volatile private var detachCode = 200
+    @Volatile private var mode = "web"
 
     private fun status() =
-        """{"linked":true,"mode":"web","baseUrl":"$serverSchool","revision":3,"settings":{"guessGrades":$serverHides},"settingsUpdatedAt":"$stamp"}"""
+        """{"linked":true,"mode":"$mode","baseUrl":"$serverSchool","revision":3,"settings":{"guessGrades":$serverHides},"settingsUpdatedAt":"$stamp"}"""
 
     private val fake = Interceptor { chain ->
         val request = chain.request()
@@ -474,6 +478,8 @@ class GradeHistorySchoolSwitchTest {
         val body = when {
             call == "POST /guest" -> """{"accountId":"0123456789abcdef0123456789abcdef","token":"${"g".repeat(43)}"}"""
             call == "POST /adopt" -> """{"adopted":true,"revision":1}"""
+            call == "POST /detach" -> """{"detached":true,"revision":1}""".also { code = detachCode }
+            down && (call == "DELETE /link" || call == "PUT /settings") -> "{}".also { code = 503 }
             call == "GET /status" -> status()
             call == "PUT /link" -> {
                 code = linkCode
@@ -490,14 +496,14 @@ class GradeHistorySchoolSwitchTest {
             .body(body.toResponseBody("application/json".toMediaType())).build()
     }
 
-    /** A phone connected to [here], signed in to FaNotes. */
-    private fun phone(signedIn: Boolean = true): CompanionModel {
+    /** A phone connected to [base], signed in to FaNotes. */
+    private fun phone(signedIn: Boolean = true, base: String = here): CompanionModel {
         AppLanguage.install(app)
         AppLanguage.choose("en")
         if (!androidx.work.WorkManager.isInitialized()) {
             androidx.work.WorkManager.initialize(app, androidx.work.Configuration.Builder().setExecutor(java.util.concurrent.Executors.newSingleThreadExecutor()).build())
         }
-        prefs().edit().putBoolean("school-linked", true).putString("schulnetz-base", here).commit()
+        prefs().edit().putBoolean("school-linked", true).putString("schulnetz-base", base).commit()
         val graph = CompanionGraph(app, SchulnetzClient(OkHttpClient.Builder().addInterceptor(fake).build()))
         graph.commuteRequestsAllowed = false
         if (signedIn) graph.accountAuthOverride = account
@@ -633,7 +639,7 @@ class GradeHistorySchoolSwitchTest {
 
     private fun disconnectAndSignInAgain(model: CompanionModel) {
         serverSchool = here
-        model.graph.disconnectSchool()
+        model.graph.disconnectSchool(serverDropped = true)
         prefs().edit().putBoolean("school-disconnected", false).putBoolean("school-linked", true).commit()
     }
 
@@ -661,5 +667,122 @@ class GradeHistorySchoolSwitchTest {
         model.graph.setNotifySettings(model.graph.notifySettings().copy(guessGrades = true))
         await { model.graph.current().refreshSchulnetz("test") }
         assertTrue("$requests", "PUT /settings" in requests)
+    }
+
+    private fun disconnect(model: CompanionModel) {
+        waitFor("the model to be free") { !model.busy }
+        model.unlink(UnlinkHistory.EARLIER)
+        waitFor("the disconnect") { !model.busy && prefs().getBoolean("school-disconnected", false) }
+    }
+
+    @Test fun aHideChoiceStillUnsentSurvivesADisconnectTheServerNeverHeard() {
+        val model = phone()
+        serverSchool = here
+        stamp = "2026-11-01T08:00:00Z"
+        prefs().edit().putString("notify-settings-server-at", stamp).commit()
+        down = true
+        model.graph.setNotifySettings(model.graph.notifySettings().copy(guessGrades = true))
+        disconnect(model)
+        assertTrue("$requests", "DELETE /link" in requests)
+        assertTrue(prefs().getBoolean("notify-settings-pending", false))
+        assertEquals(stamp, prefs().getString("notify-settings-server-at", ""))
+        // Back online and connected again: the link and its old settings are still there.
+        down = false
+        prefs().edit().putBoolean("school-disconnected", false).putBoolean("school-linked", true).commit()
+        requests.clear()
+        await { model.graph.current().refreshSchulnetz("test") }
+        assertTrue("$requests", "PUT /settings" in requests)
+        assertTrue(model.graph.notifySettings().guessGrades)
+    }
+
+    @Test fun aDisconnectTheServerHeardLeavesTheSettingsForTheNextLink() {
+        val model = phone()
+        serverSchool = here
+        disconnect(model)
+        assertTrue(prefs().getBoolean("notify-settings-after-disconnect", false))
+        assertFalse(prefs().getBoolean("notify-settings-pending", false))
+    }
+
+    /** A TAM connection in the account's slot. */
+    private fun tam() {
+        val (planned, connection) = ConnectionRegistry().add(SchoolProvider.TAM, "", "https://intranet.tam.ch/bmz", "c".repeat(24), "2026-11-01T08:00:00Z")
+        prefs().edit().putString("school-connections", planned.listed(connection).toJson()).commit()
+    }
+
+    @Test fun aTamDisconnectThatDropsNoShareKeepsWhatIsUnsent() {
+        tam()
+        val model = phone(base = "https://intranet.tam.ch/bmz")
+        prefs().edit().putBoolean("notify-settings-pending", true).commit()
+        disconnect(model)
+        assertFalse("$requests", "DELETE /link" in requests)
+        assertTrue(prefs().getBoolean("notify-settings-pending", false))
+    }
+
+    /** The user types [address] and closes the sign-in. */
+    private fun cancelSignInAt(model: CompanionModel, address: String, close: () -> Unit) {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        var shown = false
+        val screen = scope.launch { model.graph.loginRequests.collect { shown = true; close() } }
+        try {
+            waitFor("the model to be free") { !model.busy }
+            model.baseUrl = address
+            model.requestVisibleLogin("connections")
+            waitFor("the closed sign-in") { shown && !model.busy }
+        } finally {
+            screen.cancel()
+        }
+    }
+
+    @Test fun aCancelledSignInKeepsTheOldSchoolAddress() {
+        val old = "https://www.schulnetz-ag.ch/aksa"
+        val model = phone(base = old)
+        prefs().edit().putString("school-link-pending", old).putInt("school-link-pending-tries", 1).commit()
+        cancelSignInAt(model, "https://www.schulnetz-ag.ch/aksb") { model.graph.finishVisibleLogin(null) }
+        assertEquals(old, model.graph.baseUrl())
+        assertEquals(old, model.baseUrl)
+        // A sign-in that waited for the server at the old address still does.
+        assertEquals(old, prefs().getString("school-link-pending", null))
+    }
+
+    @Test fun aCancelledTamSignInKeepsTheOldSchoolAddress() {
+        val old = "https://intranet.tam.ch/bmz"
+        tam()
+        val model = phone(base = old)
+        cancelSignInAt(model, "https://intranet.tam.ch/tbz") { model.graph.finishTamLogin(false) }
+        assertEquals(old, model.graph.baseUrl())
+        assertEquals(old, model.baseUrl)
+    }
+
+    @Test fun aSignInAtANewAddressKeepsIt() {
+        val model = phone()
+        val other = "https://cccc.schulnetz.ch"
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val screen = scope.launch { model.graph.loginRequests.collect { model.graph.finishVisibleLogin(WebSession(other, "p", "1", "2")) } }
+        try {
+            await { model.graph.current().runVisibleLogin("test", other) }
+        } finally {
+            screen.cancel()
+        }
+        assertEquals(other, model.graph.baseUrl())
+        assertEquals(other, serverSchool)
+    }
+
+    @Test fun afterSigningOutThePhonesGuestMovesToThePhonesSchool() {
+        val model = phone()
+        microsoftCookie()
+        val session = model.graph.current()
+        await { session.ensureGuest(); session.detachToGuest(account) }
+        assertTrue("POST /detach" in requests)
+        ownRead(model)
+        assertEquals(1, links())
+        assertEquals(here, serverSchool)
+    }
+
+    @Test fun aSignOutThatCopiedNothingMovesNothing() {
+        val model = phone()
+        detachCode = 500
+        val session = model.graph.current()
+        await { session.ensureGuest(); session.detachToGuest(account) }
+        assertEquals(null, prefs().getString("school-link-pending", null))
     }
 }

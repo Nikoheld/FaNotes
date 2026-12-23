@@ -901,26 +901,26 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (shownProvider == SchoolProvider.TAM) {
             val root = tamSchoolRoot(baseUrl)
             if (root == null) { message = t(R.string.tam_address_unsupported); return }
-            graph.setBaseUrl(root)
             baseUrl = root
             busy = true
             viewModelScope.launch {
-                try { reportFailure({ message = t(R.string.could_not_open_signin) }) { graph.runVisibleLogin(caller, graph.current()) } } finally { busy = false }
+                try { reportFailure({ message = t(R.string.could_not_open_signin) }) { graph.runVisibleLogin(caller, graph.current(), root) } }
+                // The old address again when no sign-in at the typed one followed.
+                finally { baseUrl = graph.baseUrl(); busy = false }
             }
             return
         }
         val base = normalizeSchoolBase(baseUrl)
         if (base == null) { message = t(R.string.school_address_unsupported); return }
         if (!usesWebsiteSession(base)) { message = t(R.string.web_signin_unavailable); return }
-        graph.setBaseUrl(base)
         baseUrl = base
         busy = true
         viewModelScope.launch {
-            try { graph.runVisibleLogin(caller, graph.current()) }
+            try { graph.runVisibleLogin(caller, graph.current(), base) }
             catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 message = t(R.string.could_not_open_signin)
-            } finally { busy = false }
+            } finally { baseUrl = graph.baseUrl(); busy = false }
         }
     }
 
@@ -1001,8 +1001,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (provider == SchoolProvider.TAM) { addConnection(SchoolProvider.TAM, address); return }
         val base = normalizeSchoolBase(address)?.takeIf { usesWebsiteSession(it) }
         if (base == null) { message = t(R.string.school_address_unsupported); return }
-        graph.setBaseUrl(base)
-        baseUrl = graph.baseUrl()
+        baseUrl = base
         requestVisibleLogin("onboarding")
     }
 
@@ -1300,8 +1299,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             try {
                 graph.gate.exclusive("disconnect") {
                     val auth = runCatching { graph.schoolAuth() }.getOrNull()
-                    if (auth != null) runCatching { withContext(Dispatchers.IO) { graph.unlinkOnServer(auth, history) } }
-                    withContext(Dispatchers.IO) { graph.disconnectSchool() }
+                    val dropped = auth != null && runCatching { withContext(Dispatchers.IO) { graph.unlinkOnServer(auth, history) } }.getOrDefault(false)
+                    withContext(Dispatchers.IO) { graph.disconnectSchool(serverDropped = dropped) }
                 }
                 message = t(R.string.schulnetz_disconnected)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
