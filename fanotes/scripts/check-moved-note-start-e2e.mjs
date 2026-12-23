@@ -44,7 +44,7 @@ const kill = async () => {
   await browser?.close().catch(() => {})
   app = null
 }
-const row = (name) => page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: new RegExp(`^\\s*${name}\\s*$`, 'u') })
+const row = (name) => page.locator('.file-tree__row:not([data-kind="folder"])').filter({ has: page.locator('.file-tree__entry-button', { hasText: new RegExp(`^\\s*${name}\\s*$`, 'u') }) })
 const unfold = async () => {
   for (const folder of ['Fach', 'Mathe']) {
     const entry = page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).first()
@@ -113,7 +113,7 @@ try {
   ok('nothing was written at the old place', JSON.stringify(files()) === JSON.stringify(before), files().join(', '))
   await row('Fremd').first().click()
   await sleep(3000)
-  ok('the note opens at its new place', await page.locator('.pdf-note-error').count() === 0 && await page.locator('.pdf-note-page, .pdf-note-view canvas, [class*="pdf-note"] canvas').count() > 0)
+  ok('the note opens at its new place', await page.locator('.pdf-note-error').count() === 0 && await page.locator('.pdf-note-canvas-host canvas').count() > 0)
   await quit(app, page)
   await stop(app, browser)
   app = null
