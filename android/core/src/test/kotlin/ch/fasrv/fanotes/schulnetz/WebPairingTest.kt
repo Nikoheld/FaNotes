@@ -126,4 +126,15 @@ class WebPairingTest {
         assertEquals("Failed\nboom", webPairErrorText("Failed", 0, "boom", false, "offline"))
         assertEquals("Failed", webPairErrorText("Failed", 0, null, false, "offline"))
     }
+
+    @Test fun aSchoolAddressWrittenAnotherWayIsTheSameSchool() {
+        val school = "https://www.schulnetz-ag.ch/aksa"
+        for (other in listOf("$school/", "https://www.schulnetz-ag.ch//AKSA", "$school/index.php")) assertTrue(sameSchool(school, other), other)
+        assertFalse(sameSchool(school, "https://www.schulnetz-ag.ch/aksb"))
+    }
+
+    @Test fun aDeviceLinkSaysThatThisPhoneHidesGrades() {
+        assertTrue(deviceLinkBody("https://intranet.tam.ch/bmz", "0123456789abcdef01234567", "TAM", hideGrades = true).endsWith(",\"guessGrades\":true}"))
+        assertFalse(deviceLinkBody("https://intranet.tam.ch/bmz", "0123456789abcdef01234567", "TAM").contains("guessGrades"))
+    }
 }

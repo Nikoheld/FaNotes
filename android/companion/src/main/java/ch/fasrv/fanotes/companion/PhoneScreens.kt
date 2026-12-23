@@ -250,7 +250,7 @@ fun CompanionRoot(model: CompanionModel) {
                                 Page.ArchivedSubjects -> ArchivedSubjectsScreen(model)
                                 Page.Course -> CourseScreen(model)
                                 Page.Exams, Page.Absences, Page.Updates, Page.Statement -> SchoolRecordScreen(model, current.page)
-                                Page.Settings, Page.Connections, Page.Appearance, Page.Navigation, Page.Planning, Page.Notifications, Page.Diagnostics, Page.Profile, Page.WebAccess -> SettingsScreen(model, current.page)
+                                Page.Settings, Page.Connections, Page.Appearance, Page.Navigation, Page.Planning, Page.Notifications, Page.Diagnostics, Page.Profile, Page.WebAccess, Page.GradeHistory -> SettingsScreen(model, current.page)
                                 Page.Commute, Page.CommuteEdit, Page.CommuteDetail, Page.CommuteTrip -> CommuteScreen(model, current.page)
                                 Page.Mensa -> MensaWeekScreen(model)
                                 Page.Stats -> StatsScreen(model)
