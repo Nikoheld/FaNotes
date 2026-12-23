@@ -4,7 +4,6 @@
 //     every old stroke still has its paper px in the file
 //   - a note written on the desktop: the sheet is as high as its content while it has no ink, and the strokes stay
 //   - writing at the lower edge makes the sheet grow, and the strokes stay
-//   - a page v2026.12.2-beta.4 stored too high after it inserted a note keeps the look it had there
 //   - the second pane shows the whole page too
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). FANOTES_SHEET_PAGE_SHOTS=<folder> keeps screenshots.
 import { spawnSync } from 'node:child_process'
@@ -74,12 +73,12 @@ const PAGE = 1273
 const MARKS = [200, 407, 889]
 const bodyOf = (title, sheet) => `# ${title}\n\nText\n\n<!-- fanotes-worksheet:${sheet} -->\n`
 /** A page as the tablet stores it: points are fractions of 900 x `height`. */
-const companionOf = (body, sheet, height, marks = MARKS) => famd.serializeFamd(body, {
+const companionOf = (body, sheet, height) => famd.serializeFamd(body, {
   updatedAt: NOW,
   worksheets: [sheet],
   ink: {
     schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: height, sourceOriginX: 0, sourceOriginY: 0, searchTranscript: '', createdAt: NOW, updatedAt: NOW,
-    strokes: marks.map((y, index) => ({ id: `s${index}`, color: '#c0392b', baseWidth: 4, tool: 'pen', points: [0, 1, 2, 3].map((k) => ({ x: (120 + 30 * k) / 900, y: y / height, pressure: 0.5, t: k * 12 })) })),
+    strokes: MARKS.map((y, index) => ({ id: `s${index}`, color: '#c0392b', baseWidth: 4, tool: 'pen', points: [0, 1, 2, 3].map((k) => ({ x: (120 + 30 * k) / 900, y: y / height, pressure: 0.5, t: k * 12 })) })),
   },
 })
 const seedNote = (name, sheet, height) => {
@@ -87,12 +86,12 @@ const seedNote = (name, sheet, height) => {
   fs.writeFileSync(inVault(`${name}.md`), body)
   if (height) fs.writeFileSync(inVault(`${name}.famd`), companionOf(body, sheet, height))
 }
-const seedArchive = async (name, sheet, height = PAGE, marks = MARKS) => {
+const seedArchive = async (name, sheet) => {
   const body = `${bodyOf(name, sheet)}<!-- fanotes-ink:${name.toLowerCase()}-ink -->\n`
   const text = (value) => new TextEncoder().encode(value)
   const { bytes } = await store.core.writeFanote({
     kind: 'markdown', title: name, created: NOW, modified: NOW, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'android' },
-    entries: { 'note.md': text(body), 'note.famd': text(companionOf(body, sheet, height, marks)), 'preview.pdf': store.placeholderPreviewPdf() },
+    entries: { 'note.md': text(body), 'note.famd': text(companionOf(body, sheet, PAGE)), 'preview.pdf': store.placeholderPreviewPdf() },
     preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
   })
   fs.writeFileSync(inVault(`${name}.fanote`), bytes)
@@ -103,7 +102,7 @@ const TABLET = [
   { name: 'ArchivPdf', sheet: 'pdf-b', archive: true }, { name: 'ArchivBild', sheet: 'bild-b', archive: true },
 ]
 for (const id of ['pdf-a', 'pdf-b', 'pdf-c']) addSheet(id, 'pdf')
-for (const id of ['bild-a', 'bild-b', 'bild-c', 'bild-d']) addSheet(id, 'image')
+for (const id of ['bild-a', 'bild-b', 'bild-c']) addSheet(id, 'image')
 for (const { name, sheet, archive } of TABLET) archive ? await seedArchive(name, sheet) : seedNote(name, sheet, PAGE)
 seedNote('EigenPdf', 'pdf-c')
 seedNote('EigenBild', 'bild-c')
@@ -210,7 +209,6 @@ try {
     await setWindow(1280, 900)
   }
 
-  let content = 0
   for (const name of ['EigenPdf', 'EigenBild']) {
     await open(name)
     await pen()
@@ -221,8 +219,6 @@ try {
     const wanted = [180, 300]
     await draw(name, wanted[0])
     const after = await paper()
-    // With the hidden line of the handwriting, as every note with ink.
-    content = after.height
     ok(`${name}: the first stroke leaves the sheet as it is`, Math.abs(after.height - blank.height) <= 30, `${blank.height} -> ${after.height}`)
     await open('TabletBild')
     await open(name)
@@ -241,18 +237,6 @@ try {
     ink = await inkOf(name)
     ok(`${name}: and every stroke stays`, same(marksOf(ink), [...wanted, edge, 420]), shown(marksOf(ink)))
   }
-
-  // What the beta's insertion wrote for the same sheet: 900 / 820 of the content's height, here without the hidden line.
-  const stored = (content - 27) * 900 / 820
-  await seedArchive('EinfuegBild', 'bild-d', stored, MARKS.slice(0, 2).map((y) => y * stored / content))
-  await page.locator('.file-tree__row', { hasText: 'EinfuegBild' }).first().waitFor({ timeout: 20_000 })
-  await open('EinfuegBild')
-  await pen()
-  const inserted = await paper()
-  ok('a page the beta stored too high is shown as it was', Math.abs(inserted.height - content) <= 2, `${inserted.height} for ${content}`)
-  await draw('EinfuegBild', 520)
-  const kept = marksOf(await inkOf('EinfuegBild'))
-  ok('and its strokes stay beside their text', same(kept, [...MARKS.slice(0, 2), 520]), shown(kept))
 
   await open('TabletBild')
   await open('EigenBild')

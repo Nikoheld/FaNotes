@@ -146,17 +146,12 @@ const sheetKind = (body, worksheets) => {
 /**
  * How much of its stored height a note's ink page is shown in. A sheet with a placed picture is at least `column` / 900
  * of it high (styles.css `[data-sheet-images]`), and higher when its text, its PDF pages or the window are: `shown` is
- * the px the stored page really covers, when that is known. Every other sheet is drawn in its stored size, but for the
- * pages v2026.12.2-beta.4 stored too high below a document (src/lib/inkSheetHeight.ts).
+ * the px the stored page really covers, when that is known. Every other sheet is drawn in its stored size
+ * (src/lib/inkSheetHeight.ts).
  */
 const drawnPart = (column, kind, ink, shown) => {
-  if (!kind) return 1
+  if (kind !== 'placed') return 1
   const least = leastPart(column)
-  if (kind === 'flow') {
-    const { height } = sheetOf(ink)
-    const over = finite(shown, 0) - height * least
-    return height !== 1273 && over >= -1.5 && over <= 30 ? Math.min(1, finite(shown, 0) / height) : 1
-  }
   const part = clamp(finite(shown, 0) / sheetOf(ink).height, least, 1)
   return part - least < 0.002 ? least : 1 - part < 0.002 ? 1 : part
 }

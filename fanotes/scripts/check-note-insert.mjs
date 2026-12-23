@@ -232,7 +232,6 @@ await check('a note with PDF pages that the app saved: its ink is taken in the p
   near(partFromNote({ ...stored, column, sheetHeight: 3570 }).strokes[0].points[0].y, 162, 'as high as its content: shown 1:1')
   near(partFromNote({ ...stored, column, sheetHeight: 900 }).strokes[0].points[0].y, 162, 'little content: the sheet keeps the height of its ink')
   near(partFromNote({ ...stored, column, sheetHeight: 5000 }).strokes[0].points[0].y, 162, 'content it was never saved with')
-  near(partFromNote({ ...stored, column, sheetHeight: 3570 * least }).strokes[0].points[0].y, 162 * least, 'a page v2026.12.2-beta.4 stored too high')
   const part = partFromNote({ ...stored, column, sheetHeight: 3570 })
   const target = targetNote()
   const geo = geometry({ column, contentBottom: 540 })
