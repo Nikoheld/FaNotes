@@ -8,6 +8,7 @@
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
 //   typing            keyboard mode, undo and redo in quick succession with typing in between, then the pen
+//   boxes             (.md, small) a PDF with a text box goes in while the boxes come to the window 1.5 s late
 // NOTE_INSERT_INK=md,pdf  NOTE_INSERT_INK_CASES=key,slow  NOTE_INSERT_INK_ROUNDS=2 narrow or repeat it.
 // Real Electron under Xvfb, temp profiles, made-up notes. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import fs from 'node:fs'
@@ -32,7 +33,7 @@ const inkOf = (strokes, height = 1273, paperStyle = 'lines') => ({ schemaVersion
 const own = (size) => Array.from({ length: size }, (_u, k) => wave(80 + (k % 5) * 150, 300 + Math.floor(k / 5) * 9, 120, OWN))
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes']
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES)
 const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
@@ -40,17 +41,19 @@ const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => name !== 'boxes' || (format === 'md' && size < 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
-  const write = (name, body, strokes, prose) => {
+  const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
-    fs.writeFileSync(at(`${name}.famd`), serializeFamd(body, { ...emptyFamdPayload(AT), ...(format === 'pdf' && name !== 'Quelle' ? { pdfFrame: 2 } : {}), textFields: [], ...(name === 'Quelle' ? { worksheets: ['pic-1'] } : {}), ink: strokes.length ? inkOf(strokes) : null }, 'v1'))
+    fs.writeFileSync(at(`${name}.famd`), serializeFamd(body, { ...emptyFamdPayload(AT), ...(format === 'pdf' && name !== 'Quelle' ? { pdfFrame: 2 } : {}), textFields, ...(name === 'Quelle' ? { worksheets: ['pic-1'] } : {}), ink: strokes.length ? inkOf(strokes) : null }, 'v1'))
   }
   write('Quelle', SOURCE, [wave(75, 178, 250, PUT), wave(75, 500, 160, PUT)], format !== 'famd')
   fs.mkdirSync(at('.fanotes/worksheets'), { recursive: true })
   fs.writeFileSync(at('.fanotes/worksheets/pic-1.png'), PNG)
   fs.writeFileSync(at('.fanotes/worksheets/pic-1.json'), JSON.stringify({ schemaVersion: 1, id: 'pic-1', title: 'Bild', kind: 'image', mimeType: 'image/png', sourceRelativePath: '.fanotes/worksheets/pic-1.png', dataRelativePath: '.fanotes/worksheets/pic-1.json', createdAt: AT, updatedAt: AT, textBoxes: [], highlights: [], placement: { x: 0.6, y: 0.35, width: 0.2 }, aspect: 1 }))
   fs.writeFileSync(at('Start.md'), '# Start\n')
+  fs.writeFileSync(at('Blatt.pdf'), makePdf(['[0 0 595 842]', '[0 0 595 842]'], 'Blatt'))
+  if (names.some(({ name }) => name === 'boxes')) fs.writeFileSync(at('Blatt.famd'), serializeFamd('', { ...emptyFamdPayload(AT), pdfFrame: 2, textFields: [{ id: 'tf-2', page: 2, x: 0.25, y: 0.4, width: 0.4, text: 'Auf Blatt zwei', fontSize: 16, updatedAt: 1760000000000 }] }, 'v1'))
   for (const { note } of names) {
     if (format === 'pdf') { fs.writeFileSync(at(`${note}.pdf`), makePdf(['[0 0 595 842]', '[0 0 595 842]'], 'Skript')); write(note, '', []) } else write(note, '# Ziel\n\nEigener Text.\n\n<!-- fanotes-ink:'.concat(note.replace(/ /gu, '-').toLowerCase(), ' -->\n'), own(size), format === 'md')
   }
@@ -92,10 +95,10 @@ const run = async (format, size) => {
       for (let step = 1; step <= 10; step += 1) await page.mouse.move(x + step * 7, y + step)
       await page.mouse.up()
     }
-    const insert = async () => {
+    const insert = async (what = 'quelle') => {
       await page.locator('.menu-trigger[aria-label="Weitere Notizaktionen"]').first().click()
       await page.locator('.editor-more-menu button', { hasText: 'Notiz einfügen' }).click({ timeout: 10_000 })
-      await page.locator('.insert-note-dialog input[type="search"]').fill('quelle')
+      await page.locator('.insert-note-dialog input[type="search"]').fill(what)
       await page.locator('.insert-note-dialog input[type="search"]').press('Enter')
       await until(() => page.locator('.insert-note-dialog').count().then((n) => n === 0), 'the dialog closes', 40_000, 20)
     }
@@ -116,6 +119,20 @@ const run = async (format, size) => {
           const good = ok(say(what), came && now === want && !extra.length, `want ${want}; file ${now}${extra.length ? `, ${extra}` : ''}`)
           if (!good) console.log(`     ${JSON.stringify(await page.evaluate(() => window.__inkExternalTrace))} ${app.output().slice(seenLines).split('\n').filter((line) => /handwriting|insert/iu.test(line)).join(' | ').slice(0, 900)}`)
           return good
+        }
+        if (name === 'boxes') {
+          inkWrites({ boxes: 1500 })
+          await insert('blatt')
+          const spot = () => page.evaluate(() => {
+            const sheet = document.querySelectorAll('.worksheet-pdf-page')[1]?.getBoundingClientRect()
+            const field = [...document.querySelectorAll('.note-text-field')].find((node) => node.textContent.includes('Auf Blatt zwei'))?.getBoundingClientRect()
+            return sheet && field ? [(field.left - sheet.left) / sheet.width, (field.top - sheet.top) / sheet.height] : null
+          })
+          const right = (at) => Boolean(at) && Math.abs(at[0] - 0.25) < 0.004 && Math.abs(at[1] - 0.4) < 0.004
+          const came = await until(async () => right(await spot()), 'the box on page 2', 20_000).then(() => true, () => false)
+          await sleep(4000)
+          ok(say('the text box stays on its spot of the PDF page'), came && right(await spot()), JSON.stringify(await spot()))
+          continue
         }
         await insert()
         if (name === 'draw-insert') {

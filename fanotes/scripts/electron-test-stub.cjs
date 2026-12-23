@@ -19,14 +19,15 @@ const path = require('node:path')
 const { app, BrowserWindow, dialog, shell } = require('electron')
 
 // With FANOTES_TEST_INK_WRITES=1, `{ "read": ms }` in `ink-writes.json` (lib/slow-ink-writes.cjs) holds back each page of ink the
-// window asked for: it is read at once and handed over that much later.
+// window asked for: it is read at once and handed over that much later. `{ "boxes": ms }` does it for the note's text boxes.
 if (process.env.FANOTES_TEST_INK_WRITES === '1') {
   const { ipcMain } = require('electron')
+  const HELD = { 'fanotes:read-famd-ink': 'read', 'fanotes:merge-note-text-fields': 'boxes' }
   const handle = ipcMain.handle.bind(ipcMain)
-  ipcMain.handle = (channel, listener) => handle(channel, channel !== 'fanotes:read-famd-ink' ? listener : async (...args) => {
+  ipcMain.handle = (channel, listener) => handle(channel, !HELD[channel] ? listener : async (...args) => {
     const page = await listener(...args)
     let wait = 0
-    try { wait = JSON.parse(fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'ink-writes.json'), 'utf8')).read ?? 0 } catch { /* nothing ordered */ }
+    try { wait = JSON.parse(fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'ink-writes.json'), 'utf8'))[HELD[channel]] ?? 0 } catch { /* nothing ordered */ }
     if (wait) await new Promise((resolve) => { setTimeout(resolve, wait) })
     return page
   })

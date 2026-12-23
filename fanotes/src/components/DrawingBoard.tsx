@@ -10090,7 +10090,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return Promise.resolve()
     }
-    if (handedOverRef.current || !inkPagePersists(strokesRef.current.length, inkRecordExists())) return Promise.resolve()
+    if (handedOverRef.current) return Promise.resolve()
+    if (!inkPagePersists(strokesRef.current.length, inkRecordExists())) return Promise.resolve()
     if (!silent) {
       queuedSaveCountRef.current += 1
       setIsSaving(true)

@@ -107,8 +107,9 @@ for (const write of app.matchAll(/setDrawingSession\(([^\n]*)\n?/g)) {
 assert.match(app, /openDrawing\.path === tab\.path && openDrawing\.document\)[\s\S]{0,400}const nextSession = \{ \.\.\.openDrawing, document: painted \}\s*drawingSessionRef\.current = nextSession\s*setDrawingSession\(nextSession\)/, 'the share refresh writes only the note it checked')
 assert.match(app, /setDrawingSession\(\(current\) => current\.path === notePath \? \{ \.\.\.current, document \} : current\)/, 'a finished save updates only its own note\'s session')
 // The unmount save is what carried the ink over; it stays (a closed board must
-// not lose unsaved strokes), so the mismatched mount is what has to go.
-assert.match(board, /useEffect\(\(\) => \(\) => \{\s*(?:if \(saveRetryTimerRef\.current !== null\) window\.clearTimeout\(saveRetryTimerRef\.current\)\s*)?if \(dirtyRef\.current && inkPagePersists\(strokesRef\.current\.length, inkRecordExists\(\)\)\) void saveLatestRef\.current\(\)\s*\}, \[inkRecordExists\]\)/)
+// not lose unsaved strokes), so the mismatched mount is what has to go. A board
+// whose page the app wrote meanwhile hands its strokes to the next board instead.
+assert.match(board, /useEffect\(\(\) => \(\) => \{\s*(?:if \(saveRetryTimerRef\.current !== null\) window\.clearTimeout\(saveRetryTimerRef\.current\)\s*)?(?:if \(handedOverRef\.current\) \{\s*const carried = carriedInkOf\([^\n]+\)\s*if \(carried\) handedOverRef\.current\(carried\)\s*return\s*\}\s*)?if \(dirtyRef\.current && inkPagePersists\(strokesRef\.current\.length, inkRecordExists\(\)\)\) void saveLatestRef\.current\(\)\s*\}, \[(?:inkFrame, )?inkRecordExists\]\)/)
 
 // 3. One FAMD-first read for every path that opens ink; embedded ink carries the note's marker id.
 const reader = section(app, 'const readNoteInk = async (path: string, content: string)', '\n}\n', 'readNoteInk')

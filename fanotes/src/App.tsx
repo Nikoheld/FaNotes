@@ -1387,6 +1387,8 @@ export default function App({ startupBootstrap }: AppProps) {
   /** A remap (page grow, section edit) that came while the note's boxes were still being read; applied once they are. */
   const pendingTextFieldPlacesRef = useRef<{ path: string; fields: readonly NoteTextField[] } | null>(null)
   const applyPendingTextFieldPlacesRef = useRef<(path: string) => void>(() => undefined)
+  /** The note whose boxes the app is writing itself: until they are read again, a remap of the boxes from before says nothing. */
+  const textFieldsWrittenPathRef = useRef<string | null>(null)
   const textFieldDirtyRef = useRef(false)
   const textFieldSavePathRef = useRef<string | null>(null)
   const textFieldTimerRef = useRef<number | null>(null)
@@ -4995,12 +4997,12 @@ export default function App({ startupBootstrap }: AppProps) {
   flushNoteTextFieldsRef.current = flushNoteTextFields
 
   /** Reads the boxes on disk again, so another window's or device's boxes show up without a local edit. */
-  const refreshNoteTextFields = useCallback(() => {
+  const refreshNoteTextFields = useCallback(async () => {
     const path = textFieldSavePathRef.current
     const api = window.fanotes
     if (!path || path !== activePathRef.current || typeof api.mergeNoteTextFields !== 'function') return
     const session = textFieldSessionRef.current
-    void textFieldQueueRef.current.run(async () => {
+    await textFieldQueueRef.current.run(async () => {
       try {
         if (session !== textFieldSessionRef.current) return true
         const result = await api.mergeNoteTextFields!(path, { upserts: [], deletes: [] })
@@ -5016,10 +5018,10 @@ export default function App({ startupBootstrap }: AppProps) {
       return true
     }, false)
   }, [absorbStoredTextFields])
-  refreshNoteTextFieldsRef.current = refreshNoteTextFields
+  refreshNoteTextFieldsRef.current = () => { void refreshNoteTextFields() }
 
   useEffect(() => {
-    const onWake = () => { if (!document.hidden) refreshNoteTextFields() }
+    const onWake = () => { if (!document.hidden) void refreshNoteTextFields() }
     window.addEventListener('focus', onWake)
     document.addEventListener('visibilitychange', onWake)
     return () => {
@@ -5101,7 +5103,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (isPdfActive) return
     const path = activeTab?.path
     if (!path || fields === noteTextFieldsRef.current) return
-    if (textFieldSavePathRef.current !== path) return
+    if (textFieldSavePathRef.current !== path || textFieldsWrittenPathRef.current === path) return
     // The note's boxes are still being read: the places wait for them (applyPendingTextFieldPlaces) instead of being dropped.
     if (!textFieldBasesRef.current.has(path)) {
       pendingTextFieldPlacesRef.current = { path, fields }
@@ -9350,21 +9352,28 @@ export default function App({ startupBootstrap }: AppProps) {
     save: () => saveCurrentWork(),
     hold: async () => {
       const board = drawingBoardRef.current
+      const release = () => { textFieldsWrittenPathRef.current = null; board?.release() }
       if (!await saveCurrentWork()) return null
-      if (!board || drawingBoardRef.current !== board) return () => undefined
-      try { await board.hold() } catch { return null }
-      // The last ink save can have taken a line out of the text (an undone conversion).
-      if (await flushPendingWrites({ keepHeld: true })) return () => board.release()
-      board.release()
+      if (board && drawingBoardRef.current === board) {
+        try { await board.hold() } catch { return null }
+      }
+      // The last ink save can have taken a line out of the text (an undone conversion), or grown the sheet under the boxes.
+      if (await flushPendingWrites({ keepHeld: true }) && (!textFieldDirtyRef.current || await flushNoteTextFields())) {
+        textFieldsWrittenPathRef.current = activePathRef.current
+        return release
+      }
+      release()
       return null
     },
     text: noteContentFlushed,
     show: async (path, text) => {
       await reloadCleanTab(path, true, text, true)
+      // Before the new board is there: it moves the boxes along with its sheet, and has to start from the written ones.
+      await refreshNoteTextFields()
+      textFieldsWrittenPathRef.current = null
       await showWrittenInk(path, text)
       if (activePathRef.current !== path) return
       setWorksheetReloadToken((token) => token + 1)
-      refreshNoteTextFields()
       const links = await window.fanotes.readNoteLinks?.(path)
       if (!Array.isArray(links) || activePathRef.current !== path) return
       noteLinksRef.current = links
