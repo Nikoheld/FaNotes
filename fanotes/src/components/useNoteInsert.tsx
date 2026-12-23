@@ -232,7 +232,7 @@ export function useNoteInsert(app: NoteInsertApp): {
       const real = anchor ? measureAnchor(paper, anchor) : planned
       // A sheet that became higher than its stored ink page allows for shows the ink in another part than it was planned in.
       const { shown } = sheetNow()
-      const stretched = Boolean(stored && shown && paper.classList.contains('has-worksheet') && Math.abs(shown - stored * leastPart(textColumn(paper))) > 1.5)
+      const stretched = Boolean(stored && shown && paper.classList.contains('has-worksheet') && Math.abs(shown - stored * (paper.dataset.sheetImages ? leastPart(textColumn(paper)) : 1)) > 1.5)
       if (real === null || (Math.abs(real - planned) <= 0.5 && !stretched)) break
       // Saved before, never after: the sheet just grew, and a pen layer that still has that to save would otherwise write
       // its ink from before the correction over the corrected one.

@@ -469,6 +469,7 @@ import {
 import { noteLinksAfterOriginGrow, type NoteLinkRecord } from '../lib/noteLink'
 import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, type NoteTextField } from '../lib/noteTextField'
 import { paperPagesSized } from '../lib/watchPaperPages'
+import { holdInkSheet, watchStretchedInsert } from '../lib/inkSheetHeight'
 import {
   applyVisualGrowCorrection,
   lockPaperViewportEditorScroll,
@@ -2096,6 +2097,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const paintedLayoutRef = useRef({ w: 0, h: 0 })
   const pendingStaleLayoutRef = useRef<PendingStaleLayoutMap | null>(null)
   const inkExtentPaperRef = useRef<HTMLElement | null>(null)
+  /** This page holds or held ink: the sheet below a document keeps the page's height (lib/inkSheetHeight.ts). */
+  const inkHeldRef = useRef(false)
+  const settleBlankSheetRef = useRef(() => {})
   const pendingGrowRemapRef = useRef<{
     prevH: number
     nextH: number
@@ -4385,6 +4389,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // follows (fit to ink, sheet larger than the page) remaps from that
       // box, not from whatever this board measured before the document came.
       paintedLayoutRef.current = { w: sourceWidthRef.current, h: sourceHeightRef.current }
+      inkHeldRef.current = Boolean((Array.isArray(raw.strokes) && raw.strokes.length) || (Array.isArray(raw.sections) && raw.sections.length))
       pendingGrowRemapRef.current = null
       pendingStaleLayoutRef.current = null
       // On a PDF the saved page also names the page column its ink was placed against; the first
@@ -5287,6 +5292,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       resizeDebounceRef.current = window.setTimeout(() => {
         resizeDebounceRef.current = null
         flushPaintedLayoutGrow()
+        settleBlankSheetRef.current()
         // Viewport size changes the slice height; the plan only changes the
         // slice when needed, and the redraw below paints it in the same task.
         planInkWindowNow()
@@ -5395,6 +5401,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     paper.style.setProperty('--ink-width-extent', String(styles.widthExtent))
     paper.style.setProperty('--ink-page-width', `${Math.max(1, Math.round(width))}px`)
     paper.style.setProperty('--ink-page-height', `${Math.max(1, Math.round(height))}px`)
+    if (strokesRef.current.length || sectionsRef.current.length || activeStrokeRef.current) inkHeldRef.current = true
+    holdInkSheet(paper, inkHeldRef.current ? height : null)
     const origin = textOriginCssPx(sourceOriginXRef.current, sourceOriginYRef.current)
     paper.style.setProperty('--text-origin-x', origin.x)
     paper.style.setProperty('--text-origin-y', origin.y)
@@ -6052,7 +6060,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // for one frame before the state catches up.
   useEffect(() => {
     applyInkExtentStyles(sourceHeightRef.current, sourceWidthRef.current)
-  }, [applyInkExtentStyles, sourceHeight, sourceWidth])
+  }, [applyInkExtentStyles, inkCount > 0, sourceHeight, sourceWidth])
 
   const syncPdfOverlaySource = useCallback(() => {
     const paper = resolvePaperElement()
@@ -6078,6 +6086,30 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     syncPdfOverlaySource()
     commitPendingGrowRemap(paper.offsetWidth, paper.offsetHeight)
   }, [absorbPaintedOneCanvas, commitPendingGrowRemap, resolvePaperElement, sourceHeight, sourceWidth, syncPdfOverlaySource])
+
+  // A page without ink is as high as the sheet below its document. Measured before the document came it was higher, and
+  // the first stroke would have stretched to that height.
+  settleBlankSheetRef.current = () => {
+    const paper = resolvePaperElement()
+    if (!paper || paper.classList.contains('is-pdf-note') || !paper.classList.contains('has-worksheet')) return
+    if (inkHeldRef.current || inkLoadBlocksSave() || activeStrokeRef.current || strokesRef.current.length || sectionsRef.current.length) return
+    if (paper.offsetHeight < WRITE_SLACK_HEIGHT || sourceHeightRef.current <= paper.offsetHeight + 1) return
+    sourceHeightRef.current = paper.offsetHeight
+    paintedLayoutRef.current = { w: paper.offsetWidth, h: paper.offsetHeight }
+    setSourceHeight(paper.offsetHeight)
+    applyInkExtentStyles(paper.offsetHeight)
+  }
+
+  useEffect(() => watchStretchedInsert(resolvePaperElement(), () => (
+    inkHeldRef.current && !inkEditedRef.current && !activeStrokeRef.current && !inkLoadBlocksSave() ? sourceHeightRef.current : null
+  ), (height) => {
+    sourceHeightRef.current = height
+    paintedLayoutRef.current = { w: paintedLayoutRef.current.w, h: height }
+    setSourceHeight(height)
+    applyInkExtentStyles(height)
+    committedCanvasDirtyRef.current = true
+    redraw(true)
+  }), [applyInkExtentStyles, inkLoadBlocksSave, redraw, resolvePaperElement])
 
   const fitLoadedPageRef = useRef(() => {})
   fitLoadedPageRef.current = () => {

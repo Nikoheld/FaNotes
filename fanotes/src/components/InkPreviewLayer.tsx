@@ -7,6 +7,7 @@ import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, packedIn
 import { readFunctionGraphStamp } from '../lib/functionGraph'
 import { clampFigureLineWidth, clampFigureParams, figureLineWidthForSize, isMathFigureId, mathFigurePaths } from '../lib/mathFigures'
 import { textOriginCssPx } from '../lib/noteCanvas'
+import { holdInkSheet } from '../lib/inkSheetHeight'
 import type { PackedInk } from '../types'
 import { usePaperViewController } from './PaperView'
 
@@ -183,11 +184,13 @@ export function InkPreviewLayer({ load, smoothing, reloadKey, initial }: {
     paper.classList.add('has-ink-extent')
     paper.style.setProperty('--ink-page-width', `${Math.round(page.width)}px`)
     paper.style.setProperty('--ink-page-height', `${Math.round(page.height)}px`)
+    holdInkSheet(paper, page.strokes.length || page.packedStrokes?.length ? page.height : null)
     paper.style.setProperty('--text-origin-x', origin.x)
     paper.style.setProperty('--text-origin-y', origin.y)
     plane?.style.setProperty('--text-origin-x', origin.x)
     plane?.style.setProperty('--text-origin-y', origin.y)
     return () => {
+      holdInkSheet(paper, null)
       paper.classList.remove('has-ink-extent')
       for (const name of ['--ink-page-width', '--ink-page-height', '--text-origin-x', '--text-origin-y']) paper.style.removeProperty(name)
       plane?.style.removeProperty('--text-origin-x')

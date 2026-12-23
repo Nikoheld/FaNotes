@@ -772,6 +772,7 @@ export const clearInkExtentStyles = (paper: {
   paper.style?.removeProperty('--ink-width-extent')
   paper.style?.removeProperty('--ink-page-width')
   paper.style?.removeProperty('--ink-page-height')
+  paper.style?.removeProperty('--ink-sheet-height')
   paper.style?.removeProperty('--text-origin-x')
   paper.style?.removeProperty('--text-origin-y')
   const plane = paper.closest?.('.paper-sheet-plane')

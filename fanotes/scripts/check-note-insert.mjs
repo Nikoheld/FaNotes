@@ -194,7 +194,7 @@ await check('folded sections keep their hidden ink and point to the new pictures
 })
 
 await check('a sheet with a picture is drawn in the width of its text column: ink stays beside its text, the own ink where it was', () => {
-  // styles.css .has-worksheet: the app draws such a sheet 820 / 900 as high as it is stored, every other one in full.
+  // styles.css [data-sheet-images]: the app draws such a sheet 820 / 900 as high as it is stored, every other one in full.
   const column = 820
   const drawn = (state, index) => pxOf(state.payload.ink, index).map(([x, y]) => [x, y * (worksheetIdsIn(state.body).length ? column / 900 : 1)])
   const withColumn = (target, source, extra) => {
@@ -214,10 +214,11 @@ await check('a sheet with a picture is drawn in the width of its text column: in
   near(undone.payload.ink.sourceHeight, 1273, 'the sheet is as high as before')
   near(pxOf(undone.payload.ink, 0)[1][1], 420, 'and the own ink back in its stored place')
   // A second one onto the sheet that has a picture now, and a note without a picture onto it.
-  const twice = applyPlaced(after, withColumn(after, source, { contentBottom: 1400, textBottom: 1200 }))
+  const withPicture = { ...after, worksheets: [document] }
+  const twice = applyPlaced(after, withColumn(withPicture, source, { contentBottom: 1400, textBottom: 1200 }))
   near(drawn(twice, 1)[0][1], drawn(after, 1)[0][1], 'what is there stays')
   const plain = { body: 'Text\n', payload: payload({ ink: ink([{ px: [[90, 100], [200, 140]] }]) }) }
-  const third = withColumn(after, plain, { contentBottom: 1400, textBottom: 1200 })
+  const third = withColumn(withPicture, plain, { contentBottom: 1400, textBottom: 1200 })
   near(drawn(applyPlaced(after, third), 3)[0][1], 100 + third.dy, 'a source without a picture is shown in full height')
 })
 
@@ -229,19 +230,18 @@ await check('a note with PDF pages that the app saved: its ink is taken in the p
   const body = `Zeile\n<!-- fanotes-worksheet:pdf-1 -->\n`
   const stored = { body, payload: payload({ ink: ink([{ px: [[90, 162], [200, 170]] }], { sourceHeight: 3570 }) }), worksheets: [pdf] }
   near(partFromNote({ ...stored, column, sheetHeight: 3570 }).strokes[0].points[0].y, 162, 'as high as its content: shown 1:1')
-  near(partFromNote({ ...stored, column, sheetHeight: 3400 }).strokes[0].points[0].y, 162 * 3400 / 3570, 'a little less content: in that part')
-  near(partFromNote({ ...stored, column, sheetHeight: 900 }).strokes[0].points[0].y, 162 * least, 'little content: in the width of the column')
-  near(partFromNote({ ...stored, column, sheetHeight: 5000 }).strokes[0].points[0].y, 162 * least, 'content it was never saved with')
+  near(partFromNote({ ...stored, column, sheetHeight: 900 }).strokes[0].points[0].y, 162, 'little content: the sheet keeps the height of its ink')
+  near(partFromNote({ ...stored, column, sheetHeight: 5000 }).strokes[0].points[0].y, 162, 'content it was never saved with')
+  near(partFromNote({ ...stored, column, sheetHeight: 3570 * least }).strokes[0].points[0].y, 162 * least, 'a page v2026.12.2-beta.4 stored too high')
   const part = partFromNote({ ...stored, column, sheetHeight: 3570 })
   const target = targetNote()
   const geo = geometry({ column, contentBottom: 540 })
   const placed = planNoteInsert({ target: { worksheets: [], ...target }, part, geometry: geo, worksheetIds: new Map([['pdf-1', 'new-pdf']]), flowHeight: 2600, textBottom: 190 })
   const after = applyPlaced(target, placed)
-  const height = after.payload.ink.sourceHeight * least
+  const height = after.payload.ink.sourceHeight
   assert.ok(height >= placed.dy + 190 + 34 + 2600 + 24, 'the ink page is long enough for the pages below the text')
-  near(pxOf(after.payload.ink, 0)[1][1] * least, 420, 'the own ink stays')
-  near(pxOf(after.payload.ink, 1)[0][1] * least, 162 + placed.dy, 'the inserted ink stands beside its text')
-  // The open sheet shows its stored page in another part than the width of the column: measured, not assumed.
+  near(pxOf(after.payload.ink, 0)[1][1], 420, 'the own ink stays')
+  near(pxOf(after.payload.ink, 1)[0][1], 162 + placed.dy, 'the inserted ink stands beside its text')
   const outgrown = applyPlaced(after, plan({ ...after, worksheets: [pdf] }, sourceNote(), geometry({ column, contentBottom: 3600, flowBottom: 3626 }), { textBlocks: [{ text: 'x', top: 80, height: 20 }] }), 5, after.payload.ink.sourceHeight)
   near(pxOf(outgrown.payload.ink, 0)[1][1] * least, pxOf(after.payload.ink, 0)[1][1], 'what is there stays where it is shown')
   const undone = removePlaced(after, placed)
