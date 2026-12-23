@@ -6060,7 +6060,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // for one frame before the state catches up.
   useEffect(() => {
     applyInkExtentStyles(sourceHeightRef.current, sourceWidthRef.current)
-  }, [applyInkExtentStyles, inkCount > 0, sourceHeight, sourceWidth])
+  }, [applyInkExtentStyles, sourceHeight, sourceWidth])
+
+  // The page's first ink, however it came, holds the sheet from then on.
+  const pageHasInk = inkCount > 0
+  useEffect(() => {
+    if (pageHasInk) applyInkExtentStyles(sourceHeightRef.current)
+  }, [applyInkExtentStyles, pageHasInk])
 
   const syncPdfOverlaySource = useCallback(() => {
     const paper = resolvePaperElement()

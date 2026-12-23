@@ -142,8 +142,10 @@ try {
     await openFile(page, name)
     await page.waitForFunction((title) => document.querySelector('.unified-paper .cm-content')?.textContent.includes(title), name, { timeout: 20_000 })
     await until(() => page.evaluate(() => {
-      const pages = [...document.querySelectorAll('.unified-paper .worksheet-page')]
-      return pages.length > 0 && !document.querySelector('.worksheet-skeleton') && pages.every((item) => { const image = item.querySelector('img'); return image ? image.complete && image.naturalWidth > 0 : (item.querySelector('canvas')?.width ?? 0) > 0 })
+      const paper = document.querySelector('.unified-paper')
+      const images = [...paper.querySelectorAll('.worksheet-page img')]
+      const pages = [...paper.querySelectorAll('.worksheet-pdf-page')]
+      return !paper.querySelector('.worksheet-skeleton') && (pages.length ? pages.length === 2 && pages.every((item) => item.offsetHeight > 800) : images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0))
     }), `document of ${name}`, 30_000)
     await sleep(500)
   }
