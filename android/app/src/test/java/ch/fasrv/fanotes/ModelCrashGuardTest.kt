@@ -3,6 +3,7 @@ package ch.fasrv.fanotes
 import android.app.ActivityManager
 import android.app.Application
 import android.app.ApplicationExitInfo
+import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import ch.fasrv.fanotes.ModelCrashGuard.End
 import java.io.File
@@ -21,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowActivityManager.ApplicationExitInfoBuilder
+import org.robolectric.util.ReflectionHelpers
 
 /** A crash in the native code of the reading model ends the app at most twice; no other end of the app counts. */
 @RunWith(RobolectricTestRunner::class)
@@ -221,7 +223,20 @@ class ModelCrashGuardTest {
         assertEquals("older than the mark", null, end(30, ApplicationExitInfo.REASON_CRASH_NATIVE, at = 4_000))
     }
 
+    /** The tests have Android 15 only, so the number of the version is what changes here. */
     @Test
-    @Config(sdk = [29])
-    fun android10HasNoWordForIt() = assertEquals(null, SystemProcessEnds(ApplicationProvider.getApplicationContext()).endOf(1, 5_000))
+    fun android10HasNoWordForIt() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app.getSystemService(ActivityManager::class.java)).addApplicationExitInfo(
+            ApplicationExitInfoBuilder.newBuilder().setPid(1).setProcessName(app.packageName).setReason(ApplicationExitInfo.REASON_CRASH_NATIVE).setTimestamp(6_000).build(),
+        )
+        val version = Build.VERSION.SDK_INT
+        try {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 29)
+            assertEquals(null, SystemProcessEnds(app).endOf(1, 5_000))
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", version)
+        }
+        assertEquals(End.NATIVE_CRASH, SystemProcessEnds(app).endOf(1, 5_000))
+    }
 }
