@@ -1159,6 +1159,8 @@ export type DrawingBoardHandle = {
    * was drawn or erased since goes to `carry`. Rejects when the ink could not be saved (nothing is held then).
    */
   hold: () => Promise<void>
+  /** Held right now. The handle itself does not tell one board from the next: a board gives out a new one whenever it changes. */
+  held: () => boolean
   /** Right now a stroke, an erasure or a move is under the pen, or the canvas is being exported. */
   atWork: () => boolean
   release: () => void
@@ -10210,6 +10212,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         throw error
       }
     },
+    held: () => Boolean(heldRef.current),
     release: () => {
       const held = heldRef.current
       if (!held) return
@@ -10367,7 +10370,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   useEffect(() => () => {
     if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
     if (handedOverRef.current) {
-      const carried = carriedInkOf(heldRef.current?.saved ?? strokesRef.current, strokesRef.current, inkFrame())
+      // The pen can be on the sheet while a PDF note is opened again: what it wrote so far comes along.
+      const live = activeStrokeRef.current
+      const now = live && live.points.length > 1 && !strokesRef.current.includes(live) ? [...strokesRef.current, live] : strokesRef.current
+      const carried = carriedInkOf(heldRef.current?.saved ?? strokesRef.current, now, inkFrame())
       if (carried) handedOverRef.current(carried)
       return
     }

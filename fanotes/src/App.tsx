@@ -1742,10 +1742,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const carriedInkRef = useRef<{ path: string; ink: CarriedInk<InkStroke> } | null>(null)
   /** The files of the open note were written by the app: its board gives way; what is drawn on it until it goes is kept for the next one. */
   const handOverBoard = useCallback(async (path: string) => {
-    const board = drawingBoardRef.current
-    if (!board) return
-    for (let waited = 0; board.atWork() && waited < 10_000; waited += 40) await new Promise((resolve) => { window.setTimeout(resolve, 40) })
-    if (activePathRef.current === path && drawingBoardRef.current === board) board.handOver((ink) => { carriedInkRef.current = { path, ink } })
+    for (let waited = 0; drawingBoardRef.current?.atWork() && waited < 10_000; waited += 40) await new Promise((resolve) => { window.setTimeout(resolve, 40) })
+    // Read anew after the wait: a board gives out another handle whenever something on it changed, as by that stroke.
+    if (activePathRef.current === path) drawingBoardRef.current?.handOver((ink) => { carriedInkRef.current = { path, ink } })
   }, [])
   const boardInUse = useCallback(() => drawingDirtyRef.current || handOnSheet() || Boolean(drawingBoardRef.current?.inUse()), [])
   /**
@@ -9356,10 +9355,9 @@ export default function App({ startupBootstrap }: AppProps) {
       // The board there now: that save can have taken long enough for another one to come.
       let board: DrawingBoardHandle | null = null
       const release = () => { textFieldsWrittenPathRef.current = null; board?.release() }
-      while (drawingBoardRef.current !== board) {
-        board?.release()
+      for (let round = 0; round < 4 && drawingBoardRef.current && !drawingBoardRef.current.held(); round += 1) {
         board = drawingBoardRef.current
-        try { await board?.hold() } catch { return null }
+        try { await board.hold() } catch { return null }
       }
       // The last ink save can have taken a line out of the text (an undone conversion), or grown the sheet under the boxes.
       if (await flushPendingWrites({ keepHeld: true }) && (!textFieldDirtyRef.current || await flushNoteTextFields())) {
