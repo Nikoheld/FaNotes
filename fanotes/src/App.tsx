@@ -2672,7 +2672,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (pdfNote) {
       try {
         content = stripFamdPayload(await window.fanotes.readFile(companionNotePath(path, '.famd')))
-      } catch {
+      } catch (error) {
+        // Listed, but the PDF itself is gone: not a note without handwriting. What is written here would make an empty note.
+        if (await window.fanotes.entryMissing(path).catch(() => false)) throw error
         content = ''
       }
     } else {
