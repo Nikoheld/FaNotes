@@ -920,6 +920,8 @@ export type ShareSourceAnswer = {
   archive?: string
   created?: string
   proven?: boolean
+  /** With a proven archive: since when it lies where it is (ms), as far as the file system tells. */
+  restsSince?: number
   rival?: string
   hidden?: boolean
 }

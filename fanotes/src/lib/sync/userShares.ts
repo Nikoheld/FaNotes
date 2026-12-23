@@ -44,6 +44,11 @@ export type UserShareView = {
   sourcePath: string | null
   createdAt: string
   problem: string | null
+  /**
+   * Owner, while `vault` is 'ask': nothing of the share ever arrived, and it is not certain that the note at this path (its file) is
+   * the one that was shared. Otherwise the doubt is about the vault.
+   */
+  unsent?: string
   /** Files of this share that were not taken over because their name is that of one of the person's own notes (a quiet hint, no error). */
   held: number
   /**
@@ -51,6 +56,15 @@ export type UserShareView = {
    * sure). Anything but 'here' rests completely: no pull, push, delete or live joining, whatever lies at the same path here.
    */
   vault: 'here' | 'other' | 'ask'
+}
+
+/** The shared archive was converted back: the share stands still until the note is shared again or converted again. */
+export const isConvertedBack = (share: UserShareView) => share.vault === 'here' && share.problem === sharePauseLabel('reverted')
+
+/** Whether the note stands still for somebody it was shared with because its conversion was undone, and was not shared with them again. */
+export const isConvertedBackAt = (shares: readonly UserShareView[], path: string) => {
+  const own = shares.filter((share) => share.role === 'owner' && share.kind === 'note' && share.sourcePath === path && share.vault === 'here' && (share.status === 'accepted' || share.status === 'pending'))
+  return own.some((share) => isConvertedBack(share) && !own.some((other) => other.peer === share.peer && !isConvertedBack(other)))
 }
 
 /** Whether a share stands still here that would otherwise be in sync (one that was declined, left or not accepted yet does not). */
@@ -89,6 +103,11 @@ type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?:
   kept?: Record<string, { revision: number; localSha: string; path: string }>
   /** Owner: which note this share sends (shareSource.ts). */
   source?: ShareSource
+  /**
+   * Owner: the archive that holds the note of a share made before the title named it (`ShareTitle.archivePath`): 2026.12.1 to
+   * 2026.12.2-beta.4 never sent anything of a converted note. Set once it is certain which note that is (`adoptArchive`, `continueHere`).
+   */
+  archive?: string
   /** The owner said that the share goes on in this vault: `source` is what lay there then, and is looked up anew after the first pull. */
   goesOn?: true
 }
@@ -469,6 +488,9 @@ export class UserShareManager {
   /** Shares found to belong to the open vault since it was opened, with its id and mark: not proven again while a note is being edited. */
   private readonly proven = new Map<string, string>()
 
+  /** `UserShareView.unsent` of the shares looked at last, by share id. */
+  private readonly unsent = new Map<string, string>()
+
   private async loadShareVaults(accountId: string): Promise<ShareVaults> {
     if (this.shareVaults?.accountId === accountId) return this.shareVaults
     const raw = await this.host!.readState(await this.shareVaultsId(accountId))
@@ -512,6 +534,7 @@ export class UserShareManager {
   private async vaultOf(cycle: Cycle, entry: Opened, mark: string): Promise<UserShareView['vault']> {
     const { host, session, vaultId, persisted } = cycle
     const { id, role, status } = entry.view
+    this.unsent.delete(id)
     const noted = (await this.loadShareVaults(session.accountId)).shares[id]
     if (noted && noted.vault !== vaultId) {
       if (!mark || noted.mark !== mark) return 'other'
@@ -532,13 +555,50 @@ export class UserShareManager {
     const local = persisted.shares[id]
     // Received here and nothing of it has arrived yet: there is nothing to recognise and nothing to lose.
     const awaited = role === 'recipient' && noted && !noted.mark && !mark && local && !Object.keys(local.files).length
-    const known = awaited ? true : local
+    const known = awaited || (!noted && await this.adoptArchive(cycle, entry, mark)) ? true : local
       ? await this.holdsKnownFiles(cycle, entry, local, !noted)
       // A received share without any trace on this device is new here (accepted automatically, or on another device).
       : role === 'recipient' || await this.holdsSharedFiles(cycle, entry, null)
     if (!known || !cycle.current()) return 'ask'
     await this.bindToVault(session.accountId, id, vaultId, mark)
     return 'here'
+  }
+
+  /**
+   * A share of a converted note made by 2026.12.1 to 2026.12.2-beta.4: its title names the plain note only, no file of that name was
+   * there, and nothing was ever sent. It goes on as the share of the archive once it is certain which one was shared:
+   * - this very archive is in the share already (another device of the account went on with it), or
+   * - nothing is in the share, this device's own conversion made the archive the tree shows under that name, and neither it nor a folder it
+   *   lies in, up to the vault's own, was touched since the share was made. Saved or renamed since: another note may have had the name when it was shared, and
+   *   nothing tells. Then the share rests, and the owner is asked (`tellResting`, `continueHere`).
+   * Returns whether the share belongs to the archive, and with it to this vault.
+   */
+  private async adoptArchive(cycle: Cycle, entry: Opened, mark: string) {
+    const { host, session, vaultId, persisted } = cycle
+    const { id, role, kind, sourcePath, createdAt } = entry.view
+    const local = persisted.shares[id]
+    // `source`: made or looked at by a version that knows its note.
+    if (role !== 'owner' || kind !== 'note' || !sourcePath || !local || this.archiveOfShare(entry) || local.source || this.picked.has(id) || Object.keys(local.files).length) return false
+    const there = await shareSourceLookup()?.(sourcePath).catch(() => null)
+    if (there?.vaultId !== vaultId) return false
+    const { entries } = await this.api.shareChanges(session, id, 0)
+    // Nothing of the share ever arrived anywhere: the doubt is about the note at its place, not about the vault.
+    const place = there.source === 'file' ? sourcePath : there.source === 'archive' ? there.archive : undefined
+    if (place && !entries.length) this.unsent.set(id, place)
+    if (there.source !== 'archive' || !there.archive || !there.created || there.readPath !== sourcePath || there.hidden || there.stale) return false
+    const made = Date.parse(createdAt)
+    const fileId = await fileIdFor(entry.keys, basename(there.archive))
+    const shared = entries.find((file) => file.id === fileId && !file.deleted)
+    // (Without a mark the drive may not keep the times of its files either.)
+    const certain = shared ? shared.sha256 === await this.hashOf(host, there.archive)
+      : !entries.length && Boolean(mark && there.proven) && there.restsSince !== undefined && there.restsSince <= made && Date.parse(there.created) <= made
+    // Still the same after the server was asked.
+    const now = certain ? await shareSourceLookup()?.(sourcePath).catch(() => null) : null
+    if (!certain || !cycle.current() || now?.vaultId !== vaultId || now.archive !== there.archive || now.created !== there.created || (!shared && now.restsSince !== there.restsSince)) return false
+    local.archive = there.archive
+    local.source = { archive: there.archive, created: there.created }
+    await this.save(cycle)
+    return true
   }
 
   private stateIdOf(vaultId: string) {
@@ -674,7 +734,7 @@ export class UserShareManager {
       const entry = this.opened.get(share.id)
       const root = entry ? this.rootFor({ ...entry, view: { ...share, vault: 'here' } }) : null
       if (!root) return false
-      return root.family ? [...root.family].some((path) => paths.includes(path)) : paths.some((path) => path.startsWith(`${root.dir}/`))
+      return root.family ? [...root.family, ...(root.logical ?? [])].some((path) => paths.includes(path) || replacedByArchive(path, new Set(paths))) : paths.some((path) => path.startsWith(`${root.dir}/`))
     })
     if (!shown.length || !cycle.current()) return
     vaults.told = [...(vaults.told ?? []), ...shown.map((share) => share.id)]
@@ -724,15 +784,29 @@ export class UserShareManager {
     const { session, vaultId, persisted } = cycle
     const mark = await this.markOf(cycle)
     // What lies there now is what the yes is about: that is remembered (shareSource.ts), nothing from before.
-    const source = await this.sourceNow(cycle, entry)
+    const archive = await this.unsentArchive(cycle, entry)
+    const source = archive ?? await this.sourceNow(cycle, entry)
     if (!cycle.current()) return
-    const localRoot = persisted.shares[id]?.localRoot
-    persisted.shares[id] = { cursor: 0, files: {}, ...(localRoot ? { localRoot } : {}), ...(source ? { source, goesOn: true as const } : {}) }
+    const former = persisted.shares[id]
+    const localRoot = former?.localRoot
+    const adopted = archive?.archive ?? former?.archive
+    persisted.shares[id] = { cursor: 0, files: {}, ...(localRoot ? { localRoot } : {}), ...(adopted ? { archive: adopted } : {}), ...(source ? { source, goesOn: true as const } : {}) }
     this.picked.delete(id)
     this.standing.delete(id)
     await this.save(cycle)
     await this.bindToVault(session.accountId, id, vaultId, mark)
     await this.refresh()
+  }
+
+  /** The archive the tree shows under the name of an old share that never held a file (`adoptArchive`): what the owner says yes to. */
+  private async unsentArchive(cycle: Cycle, entry: Opened): Promise<(ShareSource & { archive: string }) | undefined> {
+    const { id, role, kind, sourcePath } = entry.view
+    if (role !== 'owner' || kind !== 'note' || !sourcePath || this.archiveOfShare(entry)) return undefined
+    const there = await shareSourceLookup()?.(sourcePath).catch(() => null)
+    if (there?.vaultId !== cycle.vaultId || there.source !== 'archive' || !there.archive || !there.created || there.readPath !== sourcePath || there.hidden || there.stale) return undefined
+    // With files in it the share keeps its format.
+    if ((await this.api.shareChanges(cycle.session, id, 0)).entries.some((file) => !file.deleted)) return undefined
+    return { archive: there.archive, created: there.created }
   }
 
   private localFor(cycle: Cycle, id: string): ShareLocal {
@@ -927,7 +1001,8 @@ export class UserShareManager {
         const found = this.openable(opened) ? await this.vaultOf(cycle, opened, mark).catch(() => null) : null
         const vault = found ?? 'ask'
         if (generation !== this.generation) return
-        opened.view = { ...opened.view, vault }
+        const unsent = found === 'ask' ? this.unsent.get(opened.view.id) : undefined
+        opened.view = { ...opened.view, vault, ...(unsent ? { unsent } : {}) }
         if (found === 'ask' && isResting(opened.view)) unsure.push(opened.view)
         if (vault !== 'here') {
           this.standing.delete(opened.view.id)
@@ -1061,7 +1136,7 @@ export class UserShareManager {
     if (entry.view.kind === 'folder') return { dir: source, family: null }
     // A converted note is stored as its archive; the tree names it by the logical path. The archive is the note's one file:
     // `X.pdf` or `X.md` next to it can be other notes and are not part of this share.
-    const archive = entry.title?.archivePath
+    const archive = this.archiveOfShare(entry)
     if (archive) return { dir: dirname(archive), family: new Set([archive]), logical: new Set([source]) }
     return { dir: dirname(source), family: noteFamily(source) }
   }
@@ -1106,8 +1181,13 @@ export class UserShareManager {
 
   // ── Which note it is ────────────────────────────────────────────────────
 
+  /** The one file of a shared converted note, as the share names it. */
+  private archiveOfShare(entry: Opened) {
+    return entry.view.kind === 'note' ? entry.title?.archivePath ?? this.persisted?.shares[entry.view.id]?.archive : undefined
+  }
+
   private sourceOf(entry: Opened): ShareSource | undefined {
-    const archive = entry.title?.archivePath
+    const archive = this.archiveOfShare(entry)
     return this.persisted?.shares[entry.view.id]?.source ?? this.picked.get(entry.view.id) ?? (archive ? { archive } : undefined)
   }
 
@@ -1141,6 +1221,13 @@ export class UserShareManager {
       return 'stop' as const
     }
     if (verdict.go === 'wait') return wait(verdict.source)
+    // The archive was converted back to plain files. A share keeps its format, so it stands still, and it still remembers which archive
+    // it was: converted again, the same one (`created`) goes on. (A note shared as a plain file goes on with that file.)
+    if (verdict.go !== 'stop' && verdict.source.file && this.archiveOfShare(entry)) {
+      this.standing.set(id, 'reverted')
+      this.closeLive(id)
+      return 'stop'
+    }
     // Nobody joins its live session while the server is asked.
     if (verdict.go === 'ask' && !this.standing.has(id)) { this.standing.set(id, 'unchecked'); this.closeLive(id) }
     const proven = verdict.go === 'send' ? { ok: true as const, source: verdict.source }
@@ -1155,7 +1242,7 @@ export class UserShareManager {
       local.source = 'files' in proven ? shrunkTo(proven.source) : proven.source
       // The note became an archive after it was shared as a plain file: live editing goes on, its files do not
       // (docs/FANOTE_FORMAT.md 9: a share keeps its format).
-      return !verdict.source.archive || verdict.source.archive === entry.title?.archivePath ? 'send' : 'pull'
+      return !verdict.source.archive || verdict.source.archive === this.archiveOfShare(entry) ? 'send' : 'pull'
     }
     const why = proven.ok ? 'other' : proven.why
     if (!proven.ok && proven.source) local.source = proven.source
@@ -1200,7 +1287,7 @@ export class UserShareManager {
       return proveShareSource(known, source, mine, async () => theirs, tidied && { mine: whole, page: async () => [], tidied: tidied.source })
         .then((proven) => (!proven.ok ? { ...proven, source: known } : proven.tidied ? { ok: true as const, source: proven.source, files: [...certain] } : { ok: true as const, source: proven.source }))
     }
-    const shared = entry.title?.archivePath ?? entry.view.sourcePath!
+    const shared = this.archiveOfShare(entry) ?? entry.view.sourcePath!
     const fileId = await fileIdFor(entry.keys, basename(shared))
     const path = source.archive ?? shared
     const bytes = await host.read(path)
@@ -2290,7 +2377,8 @@ export class UserShareManager {
         if (!sourcePath) return null
         paths.push(sourcePath)
         // A shared note that is a converted one keeps its logical path above and is known by its archive as well.
-        if (opened.title?.archivePath) paths.push(opened.title.archivePath)
+        const archive = this.archiveOfShare(opened)
+        if (archive) paths.push(archive)
       } else {
         // Not stored here yet: it will be under "Mit mir geteilt", which is never imported.
         const localRoot = this.persisted?.shares[raw.id]?.localRoot

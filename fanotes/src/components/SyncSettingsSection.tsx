@@ -5,6 +5,7 @@ import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { shareAgeLabel } from '../lib/sync/shareUx'
 import { failedLabel, formatHeldLabel, syncStatusLabel } from '../lib/sync/status'
 import { isResting, userShares } from '../lib/sync/userShares'
+import { shareRestText } from './shareRestText'
 import { deviceUsernameOf, deviceUsernameProblem, publicProfileNameFor } from '../lib/username'
 import { translateSyncLogText } from '../lib/sync/logText'
 import type { ProfilePort } from '../lib/sync/profile'
@@ -397,8 +398,8 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                   <div className="setting-copy">
                     <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')} · {share.role === 'owner' ? uiFormat('an {p1}', 'to {p1}', { p1: share.peer }) : uiFormat('von {p1}', 'from {p1}', { p1: share.peer })}</span>
                     <small>{share.status === 'pending' ? 'Wartet auf Annahme' : share.status === 'declined' ? 'Hat die Freigabe abgelehnt' : share.status === 'left' ? 'Hat die Freigabe verlassen' : share.permission === 'edit' ? 'Darf bearbeiten' : 'Darf lesen'}{share.problem ? <> · <span>{share.problem}</span></> : ''}{share.held > 0 ? ` · ${share.held === 1 ? uiText('1 Datei heisst wie eine eigene Notiz von dir und wurde nicht übernommen.', '1 file has the name of one of your own notes and was not taken over.') : uiFormat('{p1} Dateien heissen wie eigene Notizen von dir und wurden nicht übernommen.', '{p1} files have the names of your own notes and were not taken over.', { p1: String(share.held) })}` : ''}</small>
-                    {isResting(share) && <small>{share.vault === 'other' ? 'Ruht hier: Die Freigabe gehört zu einem anderen Tresor und geht weiter, sobald er offen ist.' : 'Ruht: FaNotes weiss nicht sicher, ob die Freigabe zu diesem Tresor gehört. Bis du sie weiterführst, wird nichts übertragen.'}</small>}
-                    {continueShare === share.id && <small role="alert">{share.role === 'owner' ? 'Danach wird geteilt, was in diesem Tresor unter demselben Namen liegt. Wo beide Fassungen abweichen, bleibt deine als Konfliktkopie.' : 'Die Dateien der Freigabe liegen danach in diesem Tresor.'}</small>}
+                    {isResting(share) && <small>{shareRestText(share)}</small>}
+                    {continueShare === share.id && <small role="alert">{share.role === 'owner' ? uiFormat('Danach wird geteilt, was in diesem Tresor hier liegt: „{p1}“. Wo beide Fassungen abweichen, bleibt deine als Konfliktkopie.', 'From then on, what is here in this vault is shared: “{p1}”. Where the two versions differ, yours is kept as a conflict copy.', { p1: share.unsent ?? share.sourcePath ?? share.name }) : 'Die Dateien der Freigabe liegen danach in diesem Tresor.'}</small>}
                   </div>
                   <div className="setting-control">
                     {isResting(share) && (continueShare === share.id

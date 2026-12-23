@@ -5,7 +5,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { usernameProblem } from '../lib/sync/crypto'
 import { shareLookupName } from '../lib/username'
 import type { SharePermission } from '../lib/sync/api'
-import { userShares } from '../lib/sync/userShares'
+import { isResting, userShares } from '../lib/sync/userShares'
+import { shareRestText } from './shareRestText'
 
 export type ShareWithUserTarget = { path: string; kind: 'note' | 'folder'; name: string; /** The .fanote archive that holds the note, from the tree entry. */ archivePath?: string }
 
@@ -168,6 +169,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
                     <li key={share.id}>
                       <span data-i18n-ignore>{share.peer}</span>
                       <small>{share.status === 'pending' ? 'wartet auf Annahme' : share.status === 'declined' ? 'hat die Freigabe abgelehnt' : share.status === 'left' ? 'hat die Freigabe verlassen' : share.permission === 'edit' ? 'darf bearbeiten' : 'darf lesen'}</small>
+                      {(share.problem || isResting(share)) && <small className="share-user-list__problem" role="status">{share.problem ?? shareRestText(share)}</small>}
                       {share.status === 'declined' || share.status === 'left'
                         ? (
                           <>

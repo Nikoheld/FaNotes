@@ -279,6 +279,17 @@ read its contents through the format core.
   - A link that stands still looks again by itself: at once when a note changes or the connection is back, else after 1, 5, 15 and
     then every 60 minutes (`shareLooks.ts`). A page that was read once is not read again for an hour. The notice goes when the note is
     certain and whole again, and what was written meanwhile goes out, as does an edit whose upload found no connection (`unsent`).
+  - **A share with a person made by 2026.12.1 to 2026.12.2-beta.4** (`adoptArchive` in `userShares.ts`): of a converted note those versions put only
+    the plain name into the title, found no file of that name and never sent anything. The archive goes on as the shared note, and is
+    remembered on the device (`ShareLocal.archive`, the title cannot change), when it is in the share already, byte for byte, or when nothing is in the share, this
+    device's own conversion made the archive the tree shows under that name, and neither the archive nor a folder it lies in, the vault's own included, was touched since the share was made (`restsSince`,
+    `ctime`). Saved, renamed or moved since: another note may have had the name then, and nothing tells. Then the share rests, the owner
+    is told which file is meant (`UserShareView.unsent`), and "Hier weiterführen" takes that archive with their yes. An archive that cannot be read is neither taken nor sent.
+  - **A conversion that was undone** (`revertVault`): a share with a person that holds the archive keeps its format, so it stands still (`reverted`): nothing is
+    sent, removed or written on either side. The note (`SharePausedBanner`), the share dialog and the list of shares say that the conversion was undone, that the last version stays shared,
+    and to share the note again. The share still remembers its archive. Converted again, the same archive (`created`) goes on by itself: the journal notes which file the undo
+    wrote from which archive (`item.undone`: `created`, the file's mark and the hash of every file of the note), and a new conversion of these very files with this very content keeps `created`. A file that was replaced since gets a new `created`, and the share goes on
+    standing still: every save in the app does that, also the one of an open note when the app quits. The same text is no proof, two notes from one template have it. A share made while the note was a plain file goes on with that file, as before.
 - **Only whole notes** (`readWholeCompanion`, `ShareIncompleteError`): a note whose handwriting is damaged, or named by its
   text (`fanotes-ink:`) but not there yet, is not sent, alone or in a folder link. Neither is one that is more than a share
   holds (20,000 strokes, an editable link 2,500, 80 sections, 200 text boxes, 500,000 characters, 400 notes, 8 MB); many points are thinned evenly
