@@ -139,9 +139,9 @@ const screen = () => page.evaluate(async () => {
   const was = view.scrollTop
   const folds = []
   const rows = new Set()
-  for (let top = 0; ; top += 400) {
+  for (let top = 0; ; top += 650) {
     view.scrollTop = top
-    await new Promise((done) => setTimeout(done, 260))
+    await new Promise((done) => setTimeout(done, 220))
     for (const node of paper.querySelectorAll('.cm-foldPlaceholder')) { const label = node.closest('.cm-line').firstChild.parentElement.textContent.replace(/[^A-Za-z]/gu, ''); if (!folds.includes(label)) folds.push(label) }
     for (const canvas of paper.querySelectorAll('canvas')) {
       if (!canvas.width || !canvas.height || canvas.closest('.worksheet-layer')) continue
