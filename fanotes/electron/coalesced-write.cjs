@@ -5,12 +5,12 @@
 // (the first one right away, later ones at the end of the interval) and not at all when its body did not change.
 // Building (JSON.stringify of a large tree) happens when the write is due, never per request.
 
-function createCoalescedWriter({ minIntervalMs, write, now = Date.now, setTimerFn = setTimeout, clearTimerFn = clearTimeout, onError = () => undefined }) {
+function createCoalescedWriter({ minIntervalMs, write, remove = async () => undefined, now = Date.now, setTimerFn = setTimeout, clearTimerFn = clearTimeout, onError = () => undefined }) {
   const states = new Map()
 
   const stateOf = (key) => {
     let state = states.get(key)
-    if (!state) states.set(key, state = { lastWriteAt: -Infinity, lastBody: null, produce: null, timer: null, running: Promise.resolve() })
+    if (!state) states.set(key, state = { lastWriteAt: -Infinity, lastBody: null, produce: null, timer: null, running: Promise.resolve(), epoch: 0 })
     return state
   }
 
@@ -23,7 +23,10 @@ function createCoalescedWriter({ minIntervalMs, write, now = Date.now, setTimerF
       try {
         const built = produce()
         if (built.body === state.lastBody) return
+        const { epoch } = state
         await write(key, built.text)
+        // Discarded while it was being written: the file has just come back with what it said before.
+        if (epoch !== state.epoch) { await remove(key); return }
         state.lastBody = built.body
         state.lastWriteAt = now()
       } catch (error) {
@@ -34,9 +37,13 @@ function createCoalescedWriter({ minIntervalMs, write, now = Date.now, setTimerF
   }
 
   return {
-    /** `produce()` returns `{ body, text }`: `body` decides whether anything changed, `text` is the file. */
-    request(key, produce) {
+    /**
+     * `produce()` returns `{ body, text }`: `body` decides whether anything changed, `text` is the file. `epoch`: epoch(key)
+     * from before the data was gathered; a discard since then makes it stale, and it is not written.
+     */
+    request(key, produce, epoch) {
       const state = stateOf(key)
+      if (epoch !== undefined && epoch !== state.epoch) return
       state.produce = produce
       if (state.timer !== null) return
       const wait = Math.max(0, state.lastWriteAt + minIntervalMs - now())
@@ -52,10 +59,20 @@ function createCoalescedWriter({ minIntervalMs, write, now = Date.now, setTimerF
       }
       await Promise.allSettled([...states.values()].map((state) => state.running))
     },
-    /** Forgets what is waiting for one key and what was written last, so the next request writes again (the file was removed). */
-    discard(key) {
-      const state = states.get(key)
-      if (!state) return
+    epoch: (key) => stateOf(key).epoch,
+    /** Nothing was written since the last discard, and nothing waits. */
+    isEmpty(key) {
+      const state = stateOf(key)
+      return state.lastBody === null && state.produce === null
+    },
+    /**
+     * Forgets what is waiting for one key and what was written last, so the next request writes again (the caller removes the
+     * file). `soon`: that request does not wait for the interval.
+     */
+    discard(key, { soon = false } = {}) {
+      const state = stateOf(key)
+      state.epoch += 1
+      if (soon) state.lastWriteAt = -Infinity
       if (state.timer !== null) clearTimerFn(state.timer)
       state.timer = null
       state.produce = null
