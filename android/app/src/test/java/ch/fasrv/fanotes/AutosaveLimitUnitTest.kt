@@ -36,7 +36,7 @@ class AutosaveLimitUnitTest {
 
     @Test
     fun aNoteThatIsSlowToWriteIsWrittenLessOften() {
-        assertEquals(listOf(10_000L, 30_500L), savesWhileChanging(every = 500, forMs = 45_000, saveMs = 2_000))
+        assertEquals(listOf(10_000L, 26_500L, 43_000L), savesWhileChanging(every = 500, forMs = 45_000, saveMs = 4_000))
         limit.taken()
         limit.wrote(60_000)
         limit.changed(750)

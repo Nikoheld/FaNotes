@@ -25,14 +25,14 @@ internal class AutosaveLimit(private val now: () -> Long = SystemClock::elapsedR
         waitingSince = null
     }
 
-    /** The last write took [ms]: a note that is slow to write is written less often, so writing stays a small share. */
+    /** The last write took [ms]: a note that is slow to write is written less often, at the latest after the desktop's 20 s. */
     fun wrote(ms: Long) {
         limitMs = (ms * SLOW_SAVE_FACTOR).coerceIn(LIMIT_MS, LONGEST_LIMIT_MS)
     }
 
     companion object {
         const val LIMIT_MS = 10_000L
-        const val LONGEST_LIMIT_MS = 30_000L
-        private const val SLOW_SAVE_FACTOR = 10
+        const val LONGEST_LIMIT_MS = 20_000L
+        private const val SLOW_SAVE_FACTOR = 4
     }
 }
