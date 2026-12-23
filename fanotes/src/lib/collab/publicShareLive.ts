@@ -19,6 +19,21 @@ import { mergeShareText, mergeShareTextWithoutBase, textEdits } from '../sync/sh
 import { notePrint } from '../sync/share'
 import { isSourceAt, lookAtShareSource, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, readShareSource, ShareIncompleteError, shareSourceLookup, type SharePause, type ShareSource } from '../sync/shareSource'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload } from '../famd'
+import { coveringFrame, framesFit, pageAround, pageFrameOf, placeStroke, readSheetTag, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
+
+type PageStroke = { points: Array<{ x: number; y: number }> } & Record<string, unknown>
+
+/** A page for a file that has none yet: as large as the largest one the live strokes were written on. */
+const widestPage = (doc: { getMap: (name: string) => { forEach: (visit: (entry: unknown) => void) => void } }) => {
+  let widest: PageFrame | null = null
+  doc.getMap('strokes').forEach((entry) => {
+    const json = (entry as { get?: (key: string) => unknown }).get?.('j')
+    let frame: PageFrame | null = null
+    try { frame = typeof json === 'string' ? readSheetTag(JSON.parse(json)) : null } catch { /* not a stroke */ }
+    if (frame) widest = widest ? (framesFit(widest, frame) ? coveringFrame(widest, frame) : widest) : frame
+  })
+  return widest as PageFrame | null
+}
 
 export type PublicShareRole = 'owner' | 'editor'
 
@@ -823,9 +838,12 @@ export class PublicShareLive {
       })
       const page = read?.page
       if (!page || session.closed || session.note !== note) return
-      const [{ LiveInk }, { LiveFields }] = await Promise.all([import('./liveInk'), import('./liveFields')])
-      const strokes = Array.isArray(page.drawing?.strokes) ? (page.drawing.strokes as Array<{ points: Array<{ x: number; y: number }> } & Record<string, unknown>>).filter((stroke) => stroke && Array.isArray(stroke.points)) : []
-      const ink = new LiveInk(note.channel.doc, () => undefined)
+      const [{ LiveInk, looseIdOf }, { LiveFields }] = await Promise.all([import('./liveInk'), import('./liveFields')])
+      const strokes = Array.isArray(page.drawing?.strokes) ? (page.drawing.strokes as PageStroke[]).filter((stroke) => stroke && Array.isArray(stroke.points)) : []
+      const meta = note.channel.doc.getMap('meta')
+      // The page of the file: its strokes are fractions of it, those of the document may have been written on another one.
+      const sheet = page.drawing ? pageFrameOf(page.drawing) : widestPage(note.channel.doc)
+      const ink = new LiveInk<PageStroke>(note.channel.doc, () => undefined, undefined, { frame: () => sheet, hints: () => note.pageHints(), readOnly: !note.canWrite })
       const fields = new LiveFields(note.channel.doc, () => undefined)
       try {
         ink.eraseMissing(strokes, new Set(session.binding.inkBasis ?? []))
@@ -837,19 +855,24 @@ export class PublicShareLive {
         if (width > 0 && height > 0 && !note.channel.doc.getMap('meta').has('w')) note.setPage({ w: width, h: height })
         const open = host.isOpen?.(path) === true || session.attached > 0
         const sameStrokes = merged.length === strokes.length && merged.every((stroke, index) => stroke === strokes[index])
+        // Strokes past the edge of this page: it becomes large enough for them. With sections the board does that when the note is opened.
+        const wide = sheet && pageAround(sheet, merged)
+        if (!open && page.drawing && wide !== sheet && Array.isArray(page.drawing.sections) && page.drawing.sections.length) return
+        const placed = sheet && wide && wide !== sheet ? merged.map((stroke) => placeStroke(stroke, sheet, wide)) : merged
         const sameFields = JSON.stringify(mergedFields) === JSON.stringify(page.fields)
         if (!open && (!sameStrokes || !sameFields)) {
-          const meta = note.channel.doc.getMap('meta')
+          const box = wide && (wide !== sheet || !page.drawing) ? { sourceWidth: wide.w, sourceHeight: wide.h, ...(wide.pdf ? {} : { sourceOriginX: wide.ox, sourceOriginY: wide.oy }) } : {}
           const drawing = page.drawing
-            ? { ...page.drawing, strokes: merged, updatedAt: new Date().toISOString() }
+            // The undo steps name strokes by their place in the list: they do not fit another one.
+            ? { ...page.drawing, ...box, inkHistory: undefined, strokes: placed, updatedAt: new Date().toISOString() }
             : merged.length
-              ? { schemaVersion: 1, title: 'Handschrift', sourceWidth: Number(meta.get('w')) || 900, sourceHeight: Number(meta.get('h')) || 1273, strokes: merged, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+              ? { schemaVersion: 1, title: 'Handschrift', sourceWidth: Number(meta.get('w')) || 900, sourceHeight: Number(meta.get('h')) || 1273, ...box, strokes: placed, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
               : undefined
           await host.writePage(path, { ...(!sameStrokes && drawing ? { drawing } : {}), ...(!sameFields ? { fields: mergedFields } : {}) })
           host.onWritten?.(path)
         }
         if (!open || sameStrokes) {
-          session.binding.inkBasis = ink.looseIds()
+          session.binding.inkBasis = placed.map((stroke) => looseIdOf(stroke))
           this.persist()
         }
       } finally {

@@ -13,7 +13,13 @@
 // Strokes in famd files carry no id. Ids are derived from the stroke's content
 // when a note is loaded (so two devices that load the same file agree) and are
 // random for strokes drawn afterwards; the id never reaches the file.
+//
+// A point is a fraction of the page it was written on. A page that grows moves every fraction, on each device at another
+// moment, and no stroke in the document is written again for it. So every stroke says which page it is a fraction of
+// (`liveSheet` in its JSON), and is put on the page of whoever reads it. The strokes of a file and those of the document are
+// told apart by the rule an ink save uses (electron/inkStrokeMatch.mjs), on the page box, not by their fractions.
 import * as Y from 'yjs'
+import { LIVE_SHEET, SAME_PX, framesFit, pageCopies, pairDrawings, pairStrokes, placeStroke, readSheetTag, samePlace, sheetTag, signature, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
 
 export type InkPoint = { x: number; y: number }
 export type InkLike = { points: InkPoint[] } & Record<string, unknown>
@@ -27,6 +33,21 @@ export type InkRemoteChange<S> = {
 }
 
 export const INK_LOCAL = 'live-ink-local'
+
+/** The page the strokes of this device are fractions of. */
+export type LivePage<S> = {
+  /** As the page is now; null when that is not known (its strokes are then compared as they are). */
+  frame: () => PageFrame | null
+  /** Moves a stroke of a page whose PDF pages have another size; false when that cannot be done. */
+  move?: (stroke: S, from: PageFrame) => boolean
+  /** Other sizes the page of a stroke that does not name its page may have had. */
+  hints?: () => Array<{ w: number; h: number }>
+  /** This person may only read the note: nothing is written, not even which page a stroke belongs to. */
+  readOnly?: boolean
+}
+
+/** Positions of pages without a box, in thousandths of the page. */
+const UNIT: PageFrame = { w: 1000, h: 1000, ox: 0, oy: 0 }
 
 const fnv = (text: string) => {
   let hash = 0x811c9dc5
@@ -83,6 +104,24 @@ export const looseIdsAround = (stroke: InkLike) => {
   return [...ids]
 }
 
+const PLACE_CELL = 8
+const placeId = (stroke: InkLike, column: number, row: number) => `p${fnv(`${shapeOf(stroke)}|${column}|${row}`)}`
+const paperSpot = (stroke: InkLike, frame: PageFrame) => {
+  const first = stroke.points?.[0]
+  return { x: (Number(first?.x) || 0) * frame.w - frame.ox, y: (Number(first?.y) || 0) * frame.h - frame.oy }
+}
+/** Like the loose ids, by the place on the paper: a copy in a file whose page has grown since is still found. */
+const placeIdOf = (stroke: InkLike, frame: PageFrame) => {
+  const { x, y } = paperSpot(stroke, frame)
+  return placeId(stroke, Math.floor(x / PLACE_CELL), Math.floor(y / PLACE_CELL))
+}
+const placeIdsAround = (stroke: InkLike, frame: PageFrame) => {
+  const { x, y } = paperSpot(stroke, frame)
+  const ids = new Set<string>()
+  for (const dx of [-1, 1]) for (const dy of [-1, 1]) ids.add(placeId(stroke, Math.floor((x + dx) / PLACE_CELL), Math.floor((y + dy) / PLACE_CELL)))
+  return ids
+}
+
 const randomId = () => {
   const bytes = new Uint8Array(9)
   globalThis.crypto.getRandomValues(bytes)
@@ -103,6 +142,8 @@ const translationOf = (from: InkLike, to: InkLike) => {
 }
 
 type Entry<S> = { id: string; stroke: S }
+/** `framed`: the stroke says which page it was written on, so it lies where it belongs here. */
+type StoredEntry<S> = Entry<S> & { framed: boolean }
 
 export class LiveInk<S extends InkLike> {
   private readonly strokes: Y.Map<Y.Map<unknown>>
@@ -116,8 +157,9 @@ export class LiveInk<S extends InkLike> {
   constructor(
     private readonly doc: Y.Doc,
     private readonly onRemote: (change: InkRemoteChange<S>) => void,
-    /** Turns stored JSON into a stroke the board can use. */
-    private readonly revive: (value: Record<string, unknown>) => S = (value) => value as S,
+    /** Turns stored JSON into a stroke the board can use. `framed`: it is put on the page here afterwards, so it may reach past its own. */
+    private readonly revive: (value: Record<string, unknown>, framed: boolean) => S = (value) => value as S,
+    private readonly page: LivePage<S> | null = null,
   ) {
     this.strokes = doc.getMap('strokes') as Y.Map<Y.Map<unknown>>
     this.dead = doc.getMap('dead') as Y.Map<boolean>
@@ -181,13 +223,140 @@ export class LiveInk<S extends InkLike> {
     if (typeof json !== 'string') return null
     if (cached && (cached as { __j?: string }).__j === json) return cached
     try {
-      const stroke = this.revive(JSON.parse(json) as Record<string, unknown>)
-      this.ids.set(stroke, id)
-      Object.defineProperty(stroke, '__j', { value: json, enumerable: false, configurable: true })
+      const value = JSON.parse(json) as Record<string, unknown>
+      const from = readSheetTag(value)
+      delete value[LIVE_SHEET]
+      const revived = this.revive(value, Boolean(from))
+      const brought = from ? this.brought(revived, from) : null
+      const stroke = brought ?? revived
+      this.remember(stroke, id, json)
+      if (!brought) this.unframed.add(stroke)
       return stroke
     } catch {
       return null
     }
+  }
+
+  /** Strokes of the document whose page is not known: they lie where their fractions fall on the page here. */
+  private readonly unframed = new WeakSet<object>()
+
+  private frame() { return this.page?.frame() ?? null }
+
+  /** The stroke of page `from` on the page here, or null when it cannot be put there. */
+  private brought(stroke: S, from: PageFrame): S | null {
+    const here = this.frame()
+    if (!here) return stroke
+    if (framesFit(here, from)) return placeStroke(stroke, from, here)
+    return this.page?.move?.(stroke, from) ? stroke : null
+  }
+
+  private remember(stroke: S, id: string, json: string) {
+    this.ids.set(stroke, id)
+    Object.defineProperty(stroke, '__j', { value: json, enumerable: false, configurable: true })
+  }
+
+  private encode(stroke: S) {
+    const sheet = sheetTag(stroke, this.frame())
+    return JSON.stringify(sheet ? { ...stroke, [LIVE_SHEET]: sheet } : { ...stroke, [LIVE_SHEET]: undefined })
+  }
+
+  private entries(): Array<StoredEntry<S>> {
+    const list: Array<StoredEntry<S>> = []
+    this.strokes.forEach((entry, id) => {
+      const stroke = this.read(id, entry)
+      if (stroke) list.push({ id, stroke, framed: !this.unframed.has(stroke) })
+    })
+    return list
+  }
+
+  /**
+   * Which stroke of the document each stroke of the file is: one partner each, so a stroke drawn twice stays twice. By its
+   * place on the paper where the document names the page; the others by what was drawn, on the page that explains most of them.
+   * `mine`: the pairs that lie at different places where only the file knows its page, so the file is right.
+   */
+  private pair(local: ReadonlyArray<Entry<S>>, stored: ReadonlyArray<StoredEntry<S>>) {
+    const frame = this.frame() ?? UNIT
+    const partner = new Map<Entry<S>, StoredEntry<S>>()
+    const placed = new Set<Entry<S>>()
+    const mine = new Set<Entry<S>>()
+    const used = new Set<StoredEntry<S>>()
+    const take = (entry: Entry<S>, twin: StoredEntry<S>, inPlace: boolean, byId = false) => {
+      partner.set(entry, twin)
+      used.add(twin)
+      if (inPlace) placed.add(entry)
+      else if (!twin.framed && !byId) mine.add(entry)
+    }
+    const left = () => local.filter((entry) => !partner.has(entry))
+    const right = () => stored.filter((entry) => !used.has(entry))
+    const step = (match: (strokes: S[], others: S[]) => number[], theirs = right()) => {
+      const own = left()
+      if (!own.length || !theirs.length) return
+      match(own.map((entry) => entry.stroke), theirs.map((entry) => entry.stroke)).forEach((at, index) => {
+        if (at >= 0) take(own[index], theirs[at], samePlace(own[index].stroke, frame, theirs[at].stroke, frame, SAME_PX))
+      })
+    }
+    step((own, theirs) => pairStrokes(own, frame, own.map((stroke) => signature(stroke, true)), theirs, frame, theirs.map((stroke) => signature(stroke, true))).pairs, right().filter((entry) => entry.framed))
+    // The id made from what a file held when it was shared: also a stroke that somebody has moved since.
+    const byId = new Map(right().map((entry) => [entry.id, entry]))
+    for (const entry of left()) {
+      const twin = byId.get(entry.id)
+      if (twin && shapeOf(twin.stroke) === shapeOf(entry.stroke)) take(entry, twin, sameStroke(entry.stroke, twin.stroke), true)
+    }
+    step((own, theirs) => {
+      const byName = new Map<string, number>(theirs.flatMap((stroke, index) => (typeof stroke.id === 'string' ? [[`${stroke.id}|${shapeOf(stroke)}`, index] as const] : [])))
+      return own.map((stroke) => {
+        const key = `${String(stroke.id)}|${shapeOf(stroke)}`
+        const at = typeof stroke.id === 'string' ? byName.get(key) : undefined
+        byName.delete(key)
+        return at ?? -1
+      })
+    })
+    step((own, theirs) => pairDrawings(own, theirs, frame, this.page?.hints?.() ?? []))
+    return { partner, placed, mine, rest: right() }
+  }
+
+  /**
+   * Strokes an app from before `liveSheet` put into the document a second time: it knows its own strokes again only while no
+   * page has grown. They carry the id of a file and no page, and lie where a page of another size has a stroke that is
+   * there already. Not taken in here, and taken out of the document (that app then shows each stroke once as well).
+   */
+  private pageTwice(arrived: ReadonlyArray<StoredEntry<S>>, there: Iterable<string>) {
+    const suspects = arrived.filter((entry) => !entry.framed && /^f[\da-z]+(?:-\d+)?$/u.test(entry.id))
+    if (!suspects.length) return new Set<string>()
+    const raw = (id: string) => {
+      try {
+        const value = JSON.parse(String(this.strokes.get(id)?.get('j'))) as S
+        return Array.isArray(value.points) && value.points.length ? [value] : []
+      } catch { return [] }
+    }
+    const { w, h } = this.frame() ?? UNIT
+    const copies = pageCopies(suspects.map((entry) => entry.stroke), [...there].flatMap(raw), { w, h, ox: 0, oy: 0 })
+    return new Set(suspects.filter((_entry, index) => copies.has(index)).map((entry) => entry.id))
+  }
+
+  private dropCopies(ids: ReadonlySet<string>) {
+    if (!ids.size || this.page?.readOnly) return
+    this.doc.transact(() => {
+      for (const id of ids) {
+        this.strokes.delete(id)
+        this.dead.set(id, true)
+        this.known.delete(id)
+      }
+    }, INK_LOCAL)
+  }
+
+  private isCopy(before: S, stroke: S) {
+    if (before === stroke) return true
+    if (before.points.length !== stroke.points.length || JSON.stringify({ ...before, points: 0 }) !== JSON.stringify({ ...stroke, points: 0 })) return false
+    return before.points.every((point, index) => JSON.stringify(point) === JSON.stringify(stroke.points[index]))
+  }
+
+  /** What a copy of an erased stroke in somebody's file is known by (a device that saved it, then went offline). */
+  private bury(id: string, stroke: S) {
+    this.strokes.delete(id)
+    this.dead.set(id, true)
+    const frame = this.frame()
+    for (const loose of [...looseIdsAround(stroke), ...(frame ? placeIdsAround(stroke, frame) : [])]) if (!this.dead.has(loose)) this.dead.set(loose, true)
   }
 
   private assign(strokes: readonly S[], fromFile: boolean) {
@@ -213,54 +382,69 @@ export class LiveInk<S extends InkLike> {
 
   /**
    * First attach: the strokes this device has (from its file) are added unless the document
-   * already knows them or they were erased. Strokes that exist only in the document are returned
-   * so the board can show them.
+   * already knows them or they were erased. Returns the page as it is then: with the strokes that
+   * exist only in the document, and the strokes of `local` themselves wherever nothing changed.
    */
   attach(local: readonly S[]): S[] {
     const entries = this.assign(local, true)
-    const present = new Set(entries.map((entry) => entry.id))
-    // A stroke drawn live has a random id in the document, and the file it was saved into has none (and may hold
-    // its points a little rounded): after a restart its content id differs. It is matched by shape instead, so it
-    // never comes back as a second copy.
-    const pool = new Map<string, Array<{ id: string; stroke: S }>>()
-    this.strokes.forEach((entry, id) => {
-      if (present.has(id)) return
-      const stroke = this.read(id, entry)
-      if (!stroke) return
-      const key = shapeOf(stroke)
-      pool.set(key, [...(pool.get(key) ?? []), { id, stroke }])
-    })
+    const stored = this.entries()
+    // The second copies an older app put in come last: only a file that has them too keeps them.
+    const copies = this.pageTwice(stored, stored.filter((entry) => entry.framed || !entry.id.startsWith('f')).map((entry) => entry.id))
+    const { partner, placed, mine, rest } = this.pair(entries, stored.filter((entry) => !copies.has(entry.id)))
+    if (copies.size) {
+      const second = this.pair(entries.filter((entry) => !partner.has(entry)), stored.filter((entry) => copies.has(entry.id)))
+      second.partner.forEach((twin, entry) => partner.set(entry, twin))
+      second.placed.forEach((entry) => placed.add(entry))
+      second.mine.forEach((entry) => mine.add(entry))
+      rest.push(...second.rest)
+    }
+    const left = new Set(rest.map((entry) => entry.id))
+    const twice = this.pageTwice(rest, stored.filter((entry) => !left.has(entry.id)).map((entry) => entry.id))
+    const frame = this.frame()
+    this.known = new Map(stored.map((entry) => [entry.id, entry.stroke]))
     this.doc.transact(() => {
       for (const entry of entries) {
-        const { id, stroke } = entry
-        if (this.strokes.has(id) || this.dead.has(id)) continue
-        // Erased elsewhere (an erase marks the loose ids of the stroke too).
-        if (this.dead.has(looseIdOf(stroke))) continue
-        const candidates = pool.get(shapeOf(stroke))
-        const index = candidates ? candidates.findIndex((candidate) => sameStroke(candidate.stroke, stroke)) : -1
-        if (candidates && index >= 0) {
-          const [twin] = candidates.splice(index, 1)
+        const { stroke } = entry
+        const twin = partner.get(entry)
+        if (twin) {
           this.ids.set(stroke, twin.id)
-          entry.id = twin.id
+          const held = this.strokes.get(twin.id)
+          // Moved by somebody since this file was saved: the document has the newer place.
+          if (!held || (!placed.has(entry) && !mine.has(entry))) continue
+          let json = held.get('j') as string
+          if (mine.has(entry) && !this.page?.readOnly) {
+            json = this.encode(stroke)
+            held.set('j', json)
+          }
+          this.remember(stroke, twin.id, json)
+          this.known.set(twin.id, stroke)
           continue
         }
-        this.put(id, stroke, this.order += 1)
+        // Erased elsewhere (an erase marks the loose ids and the place of the stroke too).
+        if (this.dead.has(entry.id) || this.dead.has(looseIdOf(stroke)) || (frame && this.dead.has(placeIdOf(stroke, frame)))) continue
+        // The document has one of two equal strokes, the file both.
+        const base = entry.id.replace(/-\d+$/u, '')
+        for (let count = 2; this.strokes.has(entry.id); count += 1) entry.id = `${base}-${count}`
+        if (this.dead.has(entry.id)) continue
+        this.ids.set(stroke, entry.id)
+        this.put(entry.id, stroke, this.order += 1)
+        this.known.set(entry.id, stroke)
       }
     }, INK_LOCAL)
-    const merged = this.current()
-    // Strokes the file had and the document erased are dropped from the board's view as well.
-    const result = merged
-    this.known = new Map(merged.map((stroke) => [this.ids.get(stroke) as string, stroke]))
-    void present
+    this.dropCopies(twice)
+    const result = this.current().filter((stroke) => !twice.has(this.ids.get(stroke) as string))
+    this.known = new Map(result.map((stroke) => [this.ids.get(stroke) as string, stroke]))
     this.lastSnapshot = null
     return result
   }
 
   private put(id: string, stroke: S, order: number) {
     const entry = new Y.Map<unknown>()
-    entry.set('j', JSON.stringify(stroke))
+    const json = this.encode(stroke)
+    entry.set('j', json)
     entry.set('o', order)
     this.strokes.set(id, entry)
+    this.remember(stroke, id, json)
   }
 
   /**
@@ -314,16 +498,15 @@ export class LiveInk<S extends InkLike> {
     }
 
     this.doc.transact(() => {
-      for (const { id, stroke } of removedById.values()) {
-        this.strokes.delete(id)
-        this.dead.set(id, true)
-        // What a copy of this stroke read from a file is known by (a device that saved it, then went offline).
-        for (const loose of looseIdsAround(stroke)) if (!this.dead.has(loose)) this.dead.set(loose, true)
-      }
+      for (const { id, stroke } of removedById.values()) this.bury(id, stroke)
       for (const { id, stroke } of moves) {
         const entry = this.strokes.get(id)
-        const json = JSON.stringify(stroke)
-        if (entry && entry.get('j') !== json) entry.set('j', json)
+        const before = this.known.get(id)
+        // An equal copy the board made of the stroke is no change, also when the page has grown since it was written.
+        if (!entry || (before && this.isCopy(before, stroke))) continue
+        const json = this.encode(stroke)
+        if (entry.get('j') !== json) entry.set('j', json)
+        this.remember(stroke, id, json)
       }
       for (const { id, stroke } of freshAdds) this.put(id, stroke, Date.now() * 1000 + (this.order = (this.order + 1) % 1000))
     }, INK_LOCAL)
@@ -335,7 +518,7 @@ export class LiveInk<S extends InkLike> {
 
   private observe(events: Array<Y.YEvent<any>>, transaction: Y.Transaction) {
     if (transaction.origin === INK_LOCAL) return
-    const added: S[] = []
+    const arrived: Array<StoredEntry<S>> = []
     const removed: S[] = []
     const replaced: Array<{ from: S; to: S }> = []
     const touched = new Set<string>()
@@ -360,10 +543,20 @@ export class LiveInk<S extends InkLike> {
       const before = this.known.get(id)
       const stroke = this.read(id, entry)
       if (!stroke || stroke === before) continue
-      this.known.set(id, stroke)
-      if (before) replaced.push({ from: before, to: stroke })
-      else added.push(stroke)
+      if (before) {
+        this.known.set(id, stroke)
+        replaced.push({ from: before, to: stroke })
+      } else {
+        arrived.push({ id, stroke, framed: !this.unframed.has(stroke) })
+      }
     }
+    const twice = this.pageTwice(arrived, this.known.keys())
+    // Not inside the change that is just being taken in.
+    if (twice.size) globalThis.setTimeout(() => this.dropCopies(twice), 0)
+    const added = arrived.filter((entry) => !twice.has(entry.id)).map((entry) => {
+      this.known.set(entry.id, entry.stroke)
+      return entry.stroke
+    })
     if (added.length || removed.length || replaced.length) this.onRemote({ added, removed, replaced })
   }
 
@@ -378,22 +571,12 @@ export class LiveInk<S extends InkLike> {
    */
   eraseMissing(local: readonly S[], basis: ReadonlySet<string>) {
     if (!basis.size) return 0
-    const byShape = new Map<string, S[]>()
-    for (const stroke of local) byShape.set(shapeOf(stroke), [...(byShape.get(shapeOf(stroke)) ?? []), stroke])
-    const gone: Array<{ id: string; stroke: S }> = []
-    this.strokes.forEach((entry, id) => {
-      const stroke = this.read(id, entry)
-      if (!stroke) return
-      if (!looseIdsAround(stroke).some((loose) => basis.has(loose))) return
-      if ((byShape.get(shapeOf(stroke)) ?? []).some((candidate) => sameStroke(candidate, stroke))) return
-      gone.push({ id, stroke })
-    })
+    const { rest } = this.pair(this.assign(local, true), this.entries())
+    const gone = rest.filter(({ stroke }) => looseIdsAround(stroke).some((loose) => basis.has(loose)))
     if (!gone.length) return 0
     this.doc.transact(() => {
       for (const { id, stroke } of gone) {
-        this.strokes.delete(id)
-        this.dead.set(id, true)
-        for (const loose of looseIdsAround(stroke)) this.dead.set(loose, true)
+        this.bury(id, stroke)
         this.known.delete(id)
       }
     }, INK_LOCAL)

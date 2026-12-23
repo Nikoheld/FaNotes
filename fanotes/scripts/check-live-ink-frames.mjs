@@ -1,0 +1,224 @@
+// The strokes of a live note are fractions of a page, and a page that grows moves every fraction, on each device at another
+// moment. A device that joins again (the app restarted, the note opened again) must know its own strokes in the document:
+// main took them for new ones and every stroke was there twice, on all devices and in all files (2026-12-23).
+// Two devices with a board that moves its points in place when its page grows (as DrawingBoard does), a file that rounds, and
+// an app from before the page was written down. Runs on the older liveInk.ts too, where it shows the fault.
+import assert from 'node:assert/strict'
+import { createServer } from 'vite'
+import * as Y from 'yjs'
+
+globalThis.window = Object.assign(Object.create(null), { setTimeout, clearTimeout, addEventListener: () => undefined, removeEventListener: () => undefined, fanotes: { platform: 'test' }, location: { origin: 'http://127.0.0.1' } })
+const vite = await createServer({ appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+const { LiveInk } = await vite.ssrLoadModule('/src/lib/collab/liveInk.ts')
+const { LiveInk: OldLiveInk } = await vite.ssrLoadModule('/scripts/fixtures/liveInk-2026.12.1.ts')
+const problems = []
+const test = async (name, body) => { try { await body(); console.log(`PASS  ${name}`) } catch (error) { problems.push(name); console.log(`FAIL  ${name}: ${String(error.message).split('\n')[0]}`) } }
+
+let seed = Number(process.env.SEED) || 7
+const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+let clock = 5000
+const page = (h = 1273, w = 1154) => ({ w, h, ox: 0, oy: 0 })
+/** A pen stroke given in px of the paper; `timed: false` as in an old note or an import. */
+const pen = (frame, x, y, { timed = true, points = 18, ...more } = {}) => {
+  const [a, b, c] = [6 + random() * 14, 4 + random() * 10, random() * 6]
+  clock += 300 + Math.round(random() * 500)
+  return { color: '#112233', baseWidth: 3, ...more, points: Array.from({ length: points }, (_, k) => ({ x: (x + frame.ox + k * 1.6 + Math.sin(k / 2 + c) * a / 3) / frame.w, y: (y + frame.oy + Math.cos(k / 3 + c) * a + (k % 4) * b / 5) / frame.h, pressure: 0.4, t: timed ? clock + k * 8.33 : 0 })) }
+}
+const line = (frame, x, y, length = 120) => ({ color: '#112233', baseWidth: 2, points: [{ x: x / frame.w, y: y / frame.h, pressure: 0.5, t: 0 }, { x: (x + length) / frame.w, y: y / frame.h, pressure: 0.5, t: 0 }] })
+
+/** The document of a live note; updates go to every device that is there. */
+class Room {
+  doc = new Y.Doc()
+  devices = new Set()
+}
+class Device {
+  /** `old`: the app of v2026.12.1 and v2026.12.2-beta.4, which does not say which page a stroke belongs to. */
+  constructor(room, frame, { old = false, readOnly = false } = {}) { Object.assign(this, { room, frame: { ...frame }, old, readOnly, strokes: [], file: null, ink: null }) }
+  /** The page grows (at the right, below, or with new paper at the left and the top): the points move in place, nobody is told. */
+  grow({ w = this.frame.w, h = this.frame.h, padX = 0, padY = 0 }) {
+    const before = this.frame
+    this.frame = { w: w + padX, h: h + padY, ox: before.ox + padX, oy: before.oy + padY }
+    for (const stroke of this.strokes) for (const point of stroke.points) {
+      point.x = (point.x * before.w + padX) / this.frame.w
+      point.y = (point.y * before.h + padY) / this.frame.h
+    }
+  }
+  /** What a file keeps: no ids of the document, positions rounded, a whole-pixel page box. */
+  save(change = (strokes) => strokes) {
+    const round = (value) => Math.round(value * 65535) / 65535
+    const { __j: _j, ...box } = { ...this.frame }
+    this.file = { frame: { ...box, w: Math.round(box.w), h: Math.round(box.h) }, strokes: change(this.strokes).map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: round(point.x), y: round(point.y) })) })) }
+  }
+  open(frame = this.file?.frame ?? this.frame) {
+    this.frame = { ...frame }
+    this.strokes = (this.file?.strokes ?? []).map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point })) }))
+    this.doc = new Y.Doc()
+    Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(this.room.doc), 'net')
+    this.send = (update, origin) => { if (origin !== 'net') { Y.applyUpdate(this.room.doc, update); for (const other of this.room.devices) if (other !== this) Y.applyUpdate(other.doc, update, 'net') } }
+    this.doc.on('update', this.send)
+    this.room.devices.add(this)
+    const locate = (list, targets) => this.ink.locate(list, targets)
+    this.ink = new (this.old ? OldLiveInk : LiveInk)(this.doc, (change) => {
+      const [gone, moved] = [locate(this.strokes, change.removed), locate(this.strokes, change.replaced.map((entry) => entry.from))]
+      this.strokes = [...this.strokes.filter((stroke) => !gone.has(stroke)).map((stroke) => (moved.has(stroke) ? change.replaced.find((entry) => entry.from === stroke || this.ink.idOf(entry.from) === this.ink.idOf(stroke)).to : stroke)), ...change.added]
+      this.ink.acknowledge(this.strokes)
+    }, undefined, this.old ? undefined : { frame: () => this.frame, readOnly: this.readOnly })
+    this.strokes = this.ink.attach(this.strokes)
+    this.ink.acknowledge(this.strokes)
+    return this
+  }
+  draw(...strokes) { this.strokes.push(...strokes); this.ink.push(this.strokes); return this }
+  set(strokes) { this.strokes = strokes; this.ink.push(this.strokes) }
+  quit() { this.save(); this.ink.destroy(); this.doc.off('update', this.send); this.room.devices.delete(this) }
+  restart() { this.quit(); return this.open() }
+  /** Where the strokes lie on the paper, px. */
+  spots() { return this.strokes.map(({ points: [first] }) => [first.x * this.frame.w - this.frame.ox, first.y * this.frame.h - this.frame.oy]) }
+}
+const pair = (frames = [page(), page()], options = [{}, {}]) => { const room = new Room(); return [new Device(room, frames[0], options[0]).open(), new Device(room, frames[1], options[1]).open()] }
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
+const count = (label, devices, expected) => assert.deepEqual(devices.map((device) => [device.strokes.length, device.ink.size]), devices.map(() => [expected, expected]), label)
+const near = (device, spots, limit = 1.2) => {
+  const left = device.spots()
+  for (const spot of spots) { const at = left.findIndex((other) => Math.hypot(other[0] - spot[0], other[1] - spot[1]) <= limit); assert.ok(at >= 0, `a stroke at ${spot.map(Math.round)} is not there: ${JSON.stringify(left.map((item) => item.map(Math.round)))}`); left.splice(at, 1) }
+}
+const both = (a, b) => { a.draw(...[0, 1, 2, 3].map((k) => pen(a.frame, 200 + k * 60, 300 + k * 90))); b.draw(...[0, 1, 2].map((k) => pen(b.frame, 700 + k * 40, 340 + k * 120))) }
+
+await test('the page grew after the strokes were written, the owner starts again: every stroke once, at its place', async () => {
+  const [a, b] = pair(); both(a, b)
+  a.grow({ h: 1384 }); b.grow({ h: 1384 })
+  const spots = a.spots()
+  a.restart(); await settle()
+  count('strokes', [a, b], 7); near(a, spots); near(b, spots)
+  b.restart(); a.restart(); await settle()
+  count('strokes after both started again', [a, b], 7); near(b, spots)
+})
+await test('it grew several times, in between more was written', async () => {
+  const [a, b] = pair(); const spots = []
+  for (const h of [1273, 1384, 1500, 1812]) { a.grow({ h }); if (h !== 1500) b.grow({ h }); both(a, b) }
+  spots.push(...a.spots())
+  a.restart(); b.restart(); await settle()
+  count('strokes', [a, b], 28); near(a, spots); near(b, spots)
+})
+await test('it grew at the top and at the side', async () => {
+  const [a, b] = pair(); both(a, b); a.grow({ h: 1300, padX: 80, padY: 120 }); const spots = a.spots()
+  a.draw(pen(a.frame, 20, -60)); spots.push(a.spots().at(-1))
+  a.restart(); await settle(); count('strokes', [a, b], 8); near(a, spots); near(b, spots)
+})
+await test('two windows of another width: a stroke lies at the same place of the paper on both', async () => {
+  const [a, b] = pair([page(1273, 1154), page(1500, 1420)]); both(a, b)
+  near(b, a.spots(), 0.1); a.restart(); b.restart(); await settle(); count('strokes', [a, b], 7); near(a, b.spots())
+})
+await test('a document written by older apps (no page in it): the owner updates and starts again', async () => {
+  const [a, b] = pair(undefined, [{ old: true }, { old: true }]); both(a, b)
+  a.grow({ h: 1384 }); const spots = a.spots()
+  a.quit(); a.old = false; a.open(); await settle()
+  count('strokes', [a, b], 7); near(a, spots)
+  a.restart(); await settle(); count('strokes', [a, b], 7); near(a, spots)
+})
+await test('an old note: no ids, no times, dots and ruler lines too', async () => {
+  const [a, b] = pair(undefined, [{ old: true }, { old: true }])
+  a.draw(...Array.from({ length: 9 }, (_, k) => pen(a.frame, 150 + (k % 3) * 200, 200 + k * 95, { timed: false })), line(a.frame, 200, 400), line(a.frame, 200, 700), pen(a.frame, 500, 500, { timed: false, points: 1 }))
+  a.grow({ h: 1400 }); const spots = a.spots(); a.quit(); a.old = false; a.open(); await settle()
+  count('strokes', [a, b], 12); near(a, spots)
+})
+await test('a file saved squeezed (the page box of another height)', async () => {
+  const [a, b] = pair(); both(a, b); a.quit()
+  a.file.frame.h = 1100
+  a.open(); await settle(); count('strokes', [a, b], 7)
+})
+await test('the tablet saved the file: its page is taller, its strokes have ids', async () => {
+  const [a, b] = pair(); both(a, b); a.quit()
+  const { frame, strokes } = a.file
+  const scale = frame.h / 1700
+  a.file = { frame: { ...frame, h: 1700 }, strokes: [...strokes.map((stroke, index) => ({ ...stroke, id: `tab-${index}`, points: stroke.points.map((point) => ({ ...point, y: point.y * scale })) })), { ...pen(page(1700), 300, 1500), id: 'tab-new' }] }
+  a.open(); await settle(); count('strokes', [a, b], 8); a.restart(); await settle(); count('strokes', [a, b], 8)
+})
+await test('a stroke drawn twice stays twice, also when the page grew', async () => {
+  const [a, b] = pair(); const stroke = pen(a.frame, 300, 400)
+  const copy = (dx, dy) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + dx / a.frame.w, y: point.y + dy / a.frame.h })) })
+  a.draw({ ...stroke, points: stroke.points.map((point) => ({ ...point })) }, copy(0, 0), copy(90, 0), copy(0, 60)); a.grow({ h: 1384 }); const spots = a.spots()
+  a.restart(); await settle(); count('strokes', [a, b], 4); near(a, spots); near(b, spots)
+  // One more copy made while the app was away from the note.
+  a.quit(); const extra = a.file.strokes[0]; a.file.strokes.push({ ...extra, points: extra.points.map((point) => ({ ...point, x: point.x + 0.2 })) })
+  a.open(); await settle(); count('strokes', [a, b], 5)
+  // The document has one of two equal strokes.
+  a.quit(); a.file.strokes.push({ ...extra, points: extra.points.map((point) => ({ ...point })) }); a.open(); await settle(); count('strokes', [a, b], 6)
+})
+await test('erased by the other one while the app was closed, the page has grown there: it stays erased', async () => {
+  const [a, b] = pair(); both(a, b); a.quit(); b.grow({ h: 1500 })
+  b.set(b.strokes.filter((_stroke, index) => index !== 2)); a.open(); await settle()
+  count('strokes', [a, b], 6)
+})
+await test('moved by the other one while the app was closed: the new place counts', async () => {
+  const [a, b] = pair(); both(a, b); a.quit(); b.grow({ h: 1500 })
+  b.set(b.strokes.map((stroke, index) => (index ? stroke : { ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + 0.1 })) }))); const spots = b.spots()
+  a.open(); await settle(); count('strokes', [a, b], 7); near(a, spots)
+})
+await test('written while the app was closed: joins, nothing else does', async () => {
+  const [a, b] = pair(); both(a, b); a.grow({ h: 1384 }); a.quit()
+  a.file.strokes.push(pen(a.file.frame, 100, 1200)); a.open(); await settle(); count('strokes', [a, b], 8)
+})
+await test('a page that only grew writes nothing into the document', async () => {
+  const [a, b] = pair(); both(a, b); let bytes = 0
+  a.grow({ h: 1384 }); a.doc.on('update', (update) => { bytes += update.length })
+  a.set(a.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point })) }))); await settle()
+  assert.equal(bytes, 0); void b
+})
+for (const [name, old] of [['the friend has an older app: the owner starts again', 'owner'], ['the friend has an older app and starts it again: its second copies are not taken in', 'friend']]) {
+  await test(name, async () => {
+    const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); a.grow({ h: 1384 }); b.grow({ h: 1500 }); const spots = a.spots()
+    ;(old === 'owner' ? a : b).restart(); await settle()
+    count('strokes', [a, b], 7); near(a, spots)
+    b.draw(pen(b.frame, 100, 900)); a.draw(pen(a.frame, 120, 960)); await settle(); count('strokes', [a, b], 9)
+    a.restart(); b.restart(); await settle(); count('strokes after both started again', [a, b], 9)
+  })
+}
+await test('the friend with an older app starts while the owner is away', async () => {
+  const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); a.grow({ h: 1384 }); b.grow({ h: 1500 }); const spots = a.spots()
+  a.quit(); b.restart(); a.open(); await settle(); count('strokes', [a, b], 7); near(a, spots)
+})
+await test('a word the friend copied with an older app, away from the note, is not taken for a second page', async () => {
+  const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); b.quit()
+  const word = b.file.strokes.slice(0, 4).map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + 0.12, y: point.y + 0.05 })) }))
+  b.file.strokes.push(...word); b.open(); await settle(); count('strokes', [a, b], 11)
+})
+await test('and a word it copied straight down or across, or a single stroke, neither', async () => {
+  for (const [dx, dy, from, to] of [[0, 0.05, 0, 4], [0.1, 0, 0, 4], [0, 0.03, 4, 7], [0, 0.2, 2, 3]]) {
+    const [a, b] = pair(undefined, [{}, { old: true }]); both(a, b); b.quit()
+    b.file.strokes.push(...b.file.strokes.slice(from, to).map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + dx, y: point.y + dy })) })))
+    b.open(); await settle(); count(`${dx} ${dy}`, [a, b], 7 + to - from); a.restart(); await settle(); count(`${dx} ${dy}, the owner started again`, [a, b], 7 + to - from)
+  }
+})
+await test('two older apps doubled the note before: the updated app neither adds nor removes any', async () => {
+  const [a, b] = pair(undefined, [{ old: true }, { old: true }]); both(a, b); a.grow({ h: 1384 }); b.grow({ h: 1384 })
+  a.restart(); await settle(); assert.equal(a.strokes.length, 14); b.quit(); a.quit(); a.old = false; b.old = false
+  a.open(); b.open(); await settle(); count('strokes', [a, b], 14); a.grow({ h: 1500 }); a.restart(); b.restart(); await settle(); count('strokes', [a, b], 14)
+})
+await test('an older friend starts again and again while the page grows', async () => {
+  const [a, b] = pair(undefined, [{}, { old: true }]); let expected = 0
+  for (const h of [1384, 1500, 1700, 1812]) { both(a, b); expected += 7; b.grow({ h }); if (h !== 1500) a.grow({ h }); b.restart(); await settle(); if (h === 1700) { a.restart(); await settle() } count(`at ${h}`, [a, b], expected) }
+})
+await test('a friend who may only read writes nothing, and has every stroke once', async () => {
+  const [a, b] = pair(undefined, [{ old: true }, { readOnly: true }]); a.draw(...[0, 1, 2, 3, 4].map((k) => pen(a.frame, 200 + k * 90, 300 + k * 90)))
+  b.grow({ h: 1384 }); b.quit(); let bytes = 0; a.doc.on('update', (update) => { bytes += update.length })
+  b.open(); await settle(); assert.equal(bytes, 0); count('strokes', [a, b], 5)
+  b.quit(); a.grow({ h: 1500 }); a.restart(); bytes = 0; a.doc.on('update', (update) => { bytes += update.length }); b.open(); await settle(); assert.equal(bytes, 0); assert.equal(b.strokes.length, 5)
+})
+await test('a PDF note: the sheet gets wider around its pages', async () => {
+  const pdf = (w, h) => ({ w, h, ox: (w - 794) / 2, oy: 0, pdf: [794, 40, 24, 1] })
+  const [a, b] = pair([pdf(1154, 2300), pdf(1400, 2300)]); const at = (device) => device.draw(...[0, 1, 2, 3].map((k) => pen(device.frame, 100 + k * 90, 300 + k * 400)))
+  at(a); at(b); const spots = a.spots(); near(b, spots); a.restart(); b.restart(); await settle(); count('strokes', [a, b], 8); near(a, spots); near(b, spots)
+})
+await test('ruler lines at equal distances, an old note', async () => {
+  const [a, b] = pair(undefined, [{ old: true }, { old: true }]); a.draw(...Array.from({ length: 12 }, (_, k) => line(a.frame, 200, 100 + k * 100, 700)), pen(a.frame, 300, 500, { timed: false }), pen(a.frame, 300, 800, { timed: false }))
+  a.grow({ h: 1400.3 }); const spots = a.spots(); a.quit(); a.old = false; a.open(); await settle(); count('strokes', [a, b], 14); near(a, spots)
+})
+await test('a big note joins quickly', async () => {
+  const [a, b] = pair(undefined, [{ old: true }, {}]); const many = Array.from({ length: 6000 }, (_, k) => pen(a.frame, 60 + (k % 50) * 20, 40 + Math.floor(k / 50) * 10, { timed: k % 3 > 0 }))
+  a.draw(...many); a.grow({ h: 1500 }); a.quit(); b.quit(); a.old = false; const cpu = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000 }; const start = cpu(); a.open(); const took = cpu() - start; b.file = null; b.open(); await settle()
+  count('strokes', [a, b], 6000); assert.ok(took < 9000, `${Math.round(took)} ms`); console.log(`      ${Math.round(took)} ms of work for 6000 strokes`)
+})
+await vite.close()
+if (problems.length) { console.error(`live ink frames: ${problems.length} failed`); process.exit(1) }
+console.log('live ink frames ok')
+process.exit(0)

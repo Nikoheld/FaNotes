@@ -14,138 +14,16 @@
  * one of them, so positions are compared on the page box, in pixels.
  */
 
-const POINT_KEYS = ['pressure', 't', 'tiltX', 'tiltY']
-/** Saving rounds the page box to whole pixels and a position to 1/65535 of the page. */
-const SAME_PX = 0.75
-/** For a stroke that came here on two ways (a note shared live and its file): the numbers can have been rounded twice. */
-const NEAR_PX = 1.5
-const CELL_PX = 4
+const { NEAR_PX, coveringFrame, frameOf, idOf, offPage, pairStrokes, placeStroke, sameFrame, samePlace, signature, stable } = require('./inkStrokeMatch.mjs')
+
 /** The parts of a page that say where its strokes belong. */
 const STRUCTURE = ['sections', 'constructionLayers', 'pdfLayout']
-
-const scratch = new Float64Array(1)
-const words = new Uint32Array(scratch.buffer)
-
-const stable = (value) => {
-  if (Array.isArray(value)) return `[${value.map((item) => stable(item === undefined ? null : item)).join(',')}]`
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).filter((key) => value[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stable(value[key])}`).join(',')}}`
-  }
-  return JSON.stringify(value) ?? 'null'
-}
 
 const isPage = (ink) => Boolean(ink) && typeof ink === 'object' && !Array.isArray(ink)
 const strokesOf = (ink) => (isPage(ink) && Array.isArray(ink.strokes) ? ink.strokes : [])
 const readable = (stroke) => Boolean(stroke) && typeof stroke === 'object' && Array.isArray(stroke.points) && stroke.points.every((point) => point && typeof point === 'object')
 
-/**
- * What a stroke is without its place: number of points, pressure, time and tilt of each, and its other fields. On the board
- * (`drawn`) a stroke has more fields than in the file (defaults filled in): there only the look counts.
- */
-const signature = (stroke, drawn = false) => {
-  let a = 0x811c9dc5
-  let b = 0x01000193
-  for (const point of stroke.points) {
-    for (const key of POINT_KEYS) {
-      const value = point[key]
-      const absent = typeof value !== 'number' || !Number.isFinite(value)
-      scratch[0] = absent ? 0 : value
-      a = Math.imul(a ^ words[0], 0x01000193)
-      a = Math.imul(a ^ words[1], 0x01000193)
-      if (absent) a = Math.imul(a ^ 0x9e3779b1, 0x01000193)
-      b = Math.imul((b + words[0]) ^ (a >>> 7), 0x85ebca6b)
-      b = Math.imul((b + words[1]) ^ (a >>> 11), 0xc2b2ae35)
-    }
-  }
-  const { points: _points, id: _id, ...fields } = stroke
-  const rest = drawn ? { color: stroke.color, brush: stroke.brush, width: stroke.baseWidth ?? stroke.width } : fields
-  return `${stroke.points.length}:${a >>> 0}:${b >>> 0}:${stable(rest)}`
-}
-
-const finite = (value) => typeof value === 'number' && Number.isFinite(value)
-/** The page box, or null when the page does not say it. */
-const frameOf = (ink) => {
-  if (!finite(ink?.sourceWidth) || !finite(ink?.sourceHeight) || !(ink.sourceWidth > 0) || !(ink.sourceHeight > 0)) return null
-  return { w: ink.sourceWidth, h: ink.sourceHeight, ox: finite(ink.sourceOriginX) ? ink.sourceOriginX : 0, oy: finite(ink.sourceOriginY) ? ink.sourceOriginY : 0 }
-}
 const UNIT = { w: 1000, h: 1000, ox: 0, oy: 0 }
-const sameFrame = (left, right) => left.w === right.w && left.h === right.h && left.ox === right.ox && left.oy === right.oy
-
-/** Whether two strokes with the same number of points lie on the same place of the paper. */
-const samePlace = (left, leftFrame, right, rightFrame, tolerance) => {
-  if (left.points.length !== right.points.length) return false
-  for (let index = 0; index < left.points.length; index += 1) {
-    const a = left.points[index]
-    const b = right.points[index]
-    if (!(Math.abs((a.x * leftFrame.w - leftFrame.ox) - (b.x * rightFrame.w - rightFrame.ox)) <= tolerance)) return false
-    if (!(Math.abs((a.y * leftFrame.h - leftFrame.oy) - (b.y * rightFrame.h - rightFrame.oy)) <= tolerance)) return false
-  }
-  return true
-}
-
-/** Numbers a file or a board has rounded. */
-const closeNumber = (a, b) => Math.abs(a - b) <= 2e-3 + 1e-4 * Math.max(Math.abs(a), Math.abs(b))
-const closeValue = (a, b) => (typeof a === 'number' && typeof b === 'number' ? closeNumber(a, b) : stable(a) === stable(b))
-/**
- * The same stroke written by two apps: each rounds, and fills in fields the other leaves out. What both say has to be equal, so a
- * new colour or width is another stroke.
- */
-const sameWriting = (left, right) => {
-  for (const key of Object.keys(left)) {
-    if (key === 'points' || key === 'id' || left[key] == null || right[key] == null) continue
-    if (!closeValue(left[key], right[key])) return false
-  }
-  return left.points.every((point, index) => POINT_KEYS.every((key) => !finite(point[key]) || !finite(right.points[index][key]) || closeNumber(point[key], right.points[index][key])))
-}
-
-const idOf = (stroke) => (typeof stroke.id === 'string' ? stroke.id : null)
-
-/**
- * Pairs the strokes that are the same on both pages: `[index in left] = index in right`, or -1. `moved` counts strokes that
- * are the same but for their place: many of them mean that the page boxes do not say how the pages lie on each other.
- */
-const pairStrokes = (left, leftFrame, leftSignatures, right, rightFrame, rightSignatures) => {
-  const waiting = new Map()
-  rightSignatures.forEach((key, index) => { const list = waiting.get(key); if (list) list.push(index); else waiting.set(key, [index]) })
-  const pairs = new Array(left.length).fill(-1)
-  const open = []
-  let moved = 0
-  let same = 0
-  left.forEach((stroke, index) => {
-    const list = waiting.get(leftSignatures[index])
-    const at = list ? list.findIndex((candidate) => samePlace(stroke, leftFrame, right[candidate], rightFrame, SAME_PX)) : -1
-    if (at < 0) { open.push(index); return }
-    pairs[index] = list[at]
-    list.splice(at, 1)
-    same += 1
-  })
-  if (!open.length) return { pairs, moved, same }
-  // The others by where they begin: one app writes a stroke with other digits and fields than the next.
-  const cell = (stroke, frame) => (stroke.points.length ? [Math.floor((stroke.points[0].x * frame.w - frame.ox) / CELL_PX), Math.floor((stroke.points[0].y * frame.h - frame.oy) / CELL_PX)] : [0, 0])
-  const byStart = new Map()
-  for (const list of waiting.values()) for (const index of list) {
-    const key = `${right[index].points.length}:${cell(right[index], rightFrame)}`
-    const there = byStart.get(key)
-    if (there) there.push(index)
-    else byStart.set(key, [index])
-  }
-  for (const index of open) {
-    const stroke = left[index]
-    const [x, y] = cell(stroke, leftFrame)
-    let found = false
-    for (let near = 0; near < 9 && !found; near += 1) {
-      const there = byStart.get(`${stroke.points.length}:${[x + (near % 3) - 1, y + Math.floor(near / 3) - 1]}`)
-      const at = there ? there.findIndex((candidate) => samePlace(stroke, leftFrame, right[candidate], rightFrame, SAME_PX) && sameWriting(stroke, right[candidate])) : -1
-      if (at < 0) continue
-      pairs[index] = there[at]
-      there.splice(at, 1)
-      same += 1
-      found = true
-    }
-    if (!found && waiting.get(leftSignatures[index])?.length) moved += 1
-  }
-  return { pairs, moved, same }
-}
 
 const conflict = (reason) => ({ kind: 'conflict', reason })
 const SAME = { kind: 'same' }
@@ -188,25 +66,13 @@ const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto
 
   // The other page can reach further (it grew there): then this one grows as well, its own strokes keep their place.
   let frame = frames.ours
-  const place = (stroke, from) => (sameFrame(from, frame) ? stroke : {
-    ...stroke,
-    points: stroke.points.map((point) => ({
-      ...point,
-      x: (point.x * from.w - from.ox + frame.ox) / frame.w,
-      y: (point.y * from.h - from.oy + frame.oy) / frame.h,
-    })),
-  })
-  let placed = fresh.map((stroke) => place(stroke, frames.stored))
-  const outside = (stroke) => stroke.points.some((point) => point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1)
+  let placed = fresh.map((stroke) => placeStroke(stroke, frames.stored, frame))
   let page = kept
-  if (placed.some(outside)) {
+  if (placed.some(offPage)) {
     if (ours.sections?.length) return conflict('page structure')
-    const { ours: here, stored: there } = frames
-    const ox = Math.max(here.ox, there.ox)
-    const oy = Math.max(here.oy, there.oy)
-    frame = { ox, oy, w: ox + Math.max(here.w - here.ox, there.w - there.ox), h: oy + Math.max(here.h - here.oy, there.h - there.oy) }
-    page = kept.map((stroke) => place(stroke, here))
-    placed = fresh.map((stroke) => place(stroke, there))
+    frame = coveringFrame(frames.ours, frames.stored)
+    page = kept.map((stroke) => placeStroke(stroke, frames.ours, frame))
+    placed = fresh.map((stroke) => placeStroke(stroke, frames.stored, frame))
   }
   const ids = new Set(page.map(idOf).filter(Boolean))
   for (const [index, stroke] of placed.entries()) {
