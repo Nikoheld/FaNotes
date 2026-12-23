@@ -171,6 +171,24 @@ const scenes = {
     await h.key('Control+z'); await h.reaches('keyboard in the text: Ctrl+Z takes the text out', total, false)
     await h.key('Control+y'); await h.reaches('and Ctrl+Y brings it back', total, true)
   }),
+  // Another device adds a stroke to the page at the moment of the insertion, and again at the moment of its undo.
+  arrives: () => scene('arrives', { keep: false }, async (h) => {
+    const arrive = (id, y) => {
+      const { markdown, payload } = parseFamd(fs.readFileSync(h.file, 'utf8'))
+      const first = notePage(false).strokes[0]
+      const stroke = { ...first, id, points: first.points.map((point, index) => ({ ...point, x: 0.2 + index * 0.004, y })) }
+      fs.writeFileSync(`${h.file}.new`, serializeFamd(markdown, { ...payload, ink: { ...payload.ink, updatedAt: new Date().toISOString(), strokes: [...payload.ink.strokes, stroke] } }))
+      fs.renameSync(`${h.file}.new`, h.file)
+    }
+    await h.pen(true); await h.convert()
+    const clicked = h.insert(); arrive('other-1', 0.6); await clicked
+    await h.reaches('a stroke of another device comes in while the text is saved: only that stroke is left', 1, true)
+    const pressed = h.page.keyboard.press('Control+z'); arrive('other-2', 0.65); await pressed
+    await h.reaches('one more comes in with the undo: the ink is back, both strokes stay', h.own + 2, false)
+    await h.key('Control+y'); await h.reaches('redo leaves the two strokes', 2, true)
+    await h.end(); await h.start(); await h.pen(true)
+    await h.reaches('and so it is after a restart', 2, true)
+  }),
   typed: () => scene('typed', { keep: false }, async (h) => {
     await h.pen(true); await h.convert(); await h.insert(); await h.reaches('inserted', 0, true)
     await h.pen(false); await h.page.locator('.unified-paper .cm-line', { hasText: 'Schmetterling' }).first().click()

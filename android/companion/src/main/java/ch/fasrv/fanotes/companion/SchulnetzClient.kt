@@ -172,6 +172,18 @@ data class WebBundle(
     val pagesRead: Set<String> = emptySet(),
 )
 
+/** What a disconnect asks the server to keep of the grade history. */
+enum class UnlinkHistory(internal val query: String) {
+    /** Everything goes. */
+    NONE(""),
+
+    /** The changed and deleted grades of this school stay: only after a dialog that said so. */
+    KEEP("keep"),
+
+    /** This connection adds nothing; what the account already kept of earlier schools stays. */
+    EARLIER("earlier"),
+}
+
 data class SchulnetzLinkState(
     val linked: Boolean = false,
     val baseUrl: String = AKSA_SCHULNETZ_BASE,
@@ -193,6 +205,8 @@ data class SchulnetzLinkState(
     val webSessions: Int = 0,
     /** When the server's web sign-in ends (ISO time); blank when unknown or not a web sign-in. */
     val signInExpiresAt: String = "",
+    /** The server can keep a FaNotes account's changed and deleted grades after a disconnect. */
+    val keepsGradeHistory: Boolean = false,
 )
 
 /** The answer of POST /refresh: the server read Schulnetz for this connection now (or its copy was fresh already). */
@@ -311,28 +325,32 @@ class SchulnetzClient(
         )
     }
 
-    fun linkWeb(session: SchoolAuth, baseUrl: String, deviceId: String, userAgent: String, ssoCookies: Map<String, String>, displayName: String): SchulnetzLinkState {
+    fun linkWeb(session: SchoolAuth, baseUrl: String, deviceId: String, userAgent: String, ssoCookies: Map<String, String>, displayName: String, hideGrades: Boolean): SchulnetzLinkState {
         val cookies = ssoCookies.entries.joinToString(",") { (host, value) -> "${escapeJson(host)}:${escapeJson(value)}" }
         val payload = buildString {
             append("{\"mode\":\"web\",\"baseUrl\":").append(escapeJson(baseUrl))
             append(",\"deviceId\":").append(escapeJson(deviceId))
             append(",\"userAgent\":").append(escapeJson(userAgent))
             append(",\"displayName\":").append(escapeJson(displayName))
-            append(",\"ssoCookies\":{").append(cookies).append("}}")
+            append(",\"ssoCookies\":{").append(cookies).append('}')
+            // This phone hides new marks: the server hides them from the first moment of the link.
+            if (hideGrades) append(",\"guessGrades\":true")
+            append('}')
         }
         val (code, body) = fanotes("PUT", "/link", session, payload)
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return parseStatus(body)
     }
 
-    fun uploadSnapshot(session: SchoolAuth, snapshot: SchulnetzSnapshot) {
+    /** [school]: the address the read came from. The server refuses it (409) when the account is linked to another. */
+    fun uploadSnapshot(session: SchoolAuth, snapshot: SchulnetzSnapshot, school: String) {
         // The grade history stays on the phone; the server keeps its own.
         val json = snapshot.toNormalizedJson(withHistory = false)
         // A semester of lessons is several hundred KB of JSON, too big for a plain upload; gzip keeps
         // it small. A server without gzip support answers 400/413/415, then the plain body is sent.
-        var (code, body) = fanotes("PUT", "/snapshot", session, json, gzip = true)
+        var (code, body) = fanotes("PUT", "/snapshot", session, json, gzip = true, school = school)
         if (code == 400 || code == 413 || code == 415) {
-            val plain = fanotes("PUT", "/snapshot", session, json)
+            val plain = fanotes("PUT", "/snapshot", session, json, school = school)
             code = plain.first
             body = plain.second
         }
@@ -1140,7 +1158,7 @@ class SchulnetzClient(
         else -> snapshot
     }
 
-    fun link(session: SchoolAuth, baseUrl: String, deviceId: String, tokens: SchulnetzTokens, displayName: String): SchulnetzLinkState {
+    fun link(session: SchoolAuth, baseUrl: String, deviceId: String, tokens: SchulnetzTokens, displayName: String, hideGrades: Boolean): SchulnetzLinkState {
         val payload = buildString {
             append("{\"baseUrl\":").append(escapeJson(baseUrl))
             append(",\"deviceId\":").append(escapeJson(deviceId))
@@ -1148,6 +1166,7 @@ class SchulnetzClient(
             append(",\"accessToken\":").append(escapeJson(tokens.accessToken))
             append(",\"expiresIn\":").append(tokens.expiresInSeconds ?: 600)
             append(",\"displayName\":").append(escapeJson(displayName))
+            if (hideGrades) append(",\"guessGrades\":true")
             append('}')
         }
         val (code, body) = fanotes("PUT", "/link", session, payload)
@@ -1155,8 +1174,27 @@ class SchulnetzClient(
         return parseStatus(body)
     }
 
-    fun unlink(session: SchoolAuth) {
-        val (code, body) = fanotes("DELETE", "/link", session, null)
+    /**
+     * Disconnects the school on the server. The server keeps grade history only when [history] asks, and only for a
+     * FaNotes account; with [hideGrades] (this phone hides new marks) the hidden grades stay hidden there.
+     */
+    fun unlink(session: SchoolAuth, history: UnlinkHistory, hideGrades: Boolean = false) {
+        val query = if (session.guest || history == UnlinkHistory.NONE) "" else "?history=${history.query}" + if (hideGrades) "&hidden=1" else ""
+        val (code, body) = fanotes("DELETE", "/link$query", session, null)
+        if (code !in 200..299 && code != 404) throw SchulnetzHttpException(code, errorMessage(body, code))
+    }
+
+    /** The changed and deleted grades the FaNotes account holds; none on an older server. */
+    fun keptGrades(session: SchoolAuth): List<ch.fasrv.fanotes.schulnetz.GradeTrack> {
+        val (code, body) = fanotes("GET", "/grade-history", session, null, client = interactiveHttp)
+        if (code == 404) return emptyList()
+        if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
+        return ch.fasrv.fanotes.schulnetz.parseGradeTracks((parseJson(body) as? JsonValue.Obj)?.array("tracks"))
+    }
+
+    /** Deletes the account's grade history on the server, connected or not. */
+    fun deleteGradeHistory(session: SchoolAuth) {
+        val (code, body) = fanotes("DELETE", "/grade-history", session, null, client = interactiveHttp)
         if (code !in 200..299 && code != 404) throw SchulnetzHttpException(code, errorMessage(body, code))
     }
 
@@ -1232,8 +1270,8 @@ class SchulnetzClient(
         ch.fasrv.fanotes.commute.parseTripDetail(commuteGet(session, ch.fasrv.fanotes.commute.tripDetailPath(routeId, tripId, plannedDeparture, back)))
 
     /** Links a connection the phone reads itself (TAM): no school secret, the server never polls it. */
-    fun linkDevice(session: SchoolAuth, baseUrl: String, deviceId: String, displayName: String): SchulnetzLinkState {
-        val (code, body) = fanotes("PUT", "/link", session, deviceLinkBody(baseUrl, deviceId, displayName))
+    fun linkDevice(session: SchoolAuth, baseUrl: String, deviceId: String, displayName: String, hideGrades: Boolean): SchulnetzLinkState {
+        val (code, body) = fanotes("PUT", "/link", session, deviceLinkBody(baseUrl, deviceId, displayName, hideGrades))
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return parseStatus(body)
     }
@@ -1338,15 +1376,16 @@ class SchulnetzClient(
         }
     }
 
-    fun snapshot(session: SchoolAuth): String {
-        val (code, body) = fanotes("GET", "/snapshot", session, null)
+    /** [school]: this phone's school. The server refuses the read (409) when the account is linked to another. */
+    fun snapshot(session: SchoolAuth, school: String = ""): String {
+        val (code, body) = fanotes("GET", "/snapshot", session, null, school = school)
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return body
     }
 
-    fun changes(session: SchoolAuth, since: Long, deviceKey: String = "", quick: Boolean = false): String {
+    fun changes(session: SchoolAuth, since: Long, deviceKey: String = "", quick: Boolean = false, school: String = ""): String {
         val device = if (deviceKey.matches(Regex("^[a-f0-9]{32}$"))) "&device=$deviceKey" else ""
-        val (code, body) = fanotes("GET", "/changes?since=$since$device", session, null, if (quick) quickHttp else http)
+        val (code, body) = fanotes("GET", "/changes?since=$since$device", session, null, if (quick) quickHttp else http, school = school)
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return body
     }
@@ -1414,8 +1453,9 @@ class SchulnetzClient(
         return SchoolAuth(accountId, token, guest = true)
     }
 
-    fun adopt(session: SchoolAuth, guestId: String, guestToken: String): Long {
-        val (code, body) = fanotes("POST", "/adopt", session, "{\"guestAccountId\":${escapeJson(guestId)},\"guestToken\":${escapeJson(guestToken)}}")
+    fun adopt(session: SchoolAuth, guestId: String, guestToken: String, hideGrades: Boolean): Long {
+        val hide = if (hideGrades) ",\"guessGrades\":true" else ""
+        val (code, body) = fanotes("POST", "/adopt", session, "{\"guestAccountId\":${escapeJson(guestId)},\"guestToken\":${escapeJson(guestToken)}$hide}")
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return (parseJson(body) as? JsonValue.Obj)?.double("revision")?.toLong() ?: 0L
     }
@@ -1459,7 +1499,7 @@ class SchulnetzClient(
         return tokens
     }
 
-    private fun fanotes(method: String, path: String, session: SchoolAuth, json: String?, client: OkHttpClient = http, gzip: Boolean = false): Pair<Int, String> =
+    private fun fanotes(method: String, path: String, session: SchoolAuth, json: String?, client: OkHttpClient = http, gzip: Boolean = false, school: String = ""): Pair<Int, String> =
         call(
             method,
             "$SYNC_ORIGIN$SCHULNETZ_API_PATH$path",
@@ -1475,7 +1515,8 @@ class SchulnetzClient(
                 "X-Kanti-Absences" to ch.fasrv.fanotes.schulnetz.ABSENCE_PARSER_VERSION.toString(),
                 // This app shows the grade version history; older apps never see it.
                 "X-Kanti-Grades" to "history",
-            ),
+            // A header holds visible ASCII only; an address with anything else is left out.
+            ) + if (school.isNotEmpty() && school.all { it in '!'..'~' }) mapOf("X-Kanti-School" to school) else emptyMap(),
             json,
             client,
             gzip,
@@ -1565,6 +1606,7 @@ class SchulnetzClient(
             settingsUpdatedAt = obj.string("settingsUpdatedAt").orEmpty(),
             webSessions = obj.double("webSessions")?.toInt() ?: 0,
             signInExpiresAt = obj.string("signInExpiresAt").orEmpty(),
+            keepsGradeHistory = obj.bool("keepsGradeHistory") == true,
         )
     }
 

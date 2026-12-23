@@ -20,6 +20,8 @@ type N =
   | { t: 'acc'; chr: string; e: Nodes }
   | { t: 'bar'; e: Nodes; pos: 'top' | 'bot' }
   | { t: 'group'; e: Nodes }
+  /** A new line outside an environment, or (`cell`) the next column of `cases`. */
+  | { t: 'br'; cell?: boolean }
 
 const esc = (value: string) => value.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;').replace(/"/gu, '&quot;')
 
@@ -118,7 +120,8 @@ class Parser {
     let sup: Nodes | undefined
     for (;;) {
       const next = this.peek()
-      if (next?.k === 'sub' && !sub) { this.pos += 1; sub = this.argument(style) } else if (next?.k === 'sup' && !sup) { this.pos += 1; sup = this.argument(style) } else break
+      if (next?.k === 'sub' && !sub) { this.pos += 1; sub = this.argument(style) } else if (next?.k === 'sup' && !sup) { this.pos += 1; sup = this.argument(style) } else if (next?.k === 'cmd' && (next.v === 'limits' || next.v === 'nolimits')) this.pos += 1 // `\sum\limits_{i=1}^{n}`: they only say where the limits stand.
+      else break
     }
     if (base.length === 1 && first.t === 'nary') {
       first.sub = sub
@@ -211,7 +214,8 @@ class Parser {
         return [{ t: 'group', e: inner }]
       }
       case 'sup': case 'sub': return [{ t: 'ch', s: token.v, sty: 'nor' }]
-      case 'amp': case 'nl': return null
+      case 'amp': return null
+      case 'nl': return [{ t: 'br' }]
       case 'cmd': return this.command(token.v, style)
       default: return null
     }
@@ -270,14 +274,25 @@ class Parser {
       case 'mathcal': case 'mathscr': case 'mathfrak': case 'cal': return [{ t: 'group', e: this.argument(style) }]
       case 'overline': return [{ t: 'bar', e: this.argument(style), pos: 'top' }]
       case 'underline': return [{ t: 'bar', e: this.argument(style), pos: 'bot' }]
-      case 'overbrace': case 'underbrace': case 'overset': case 'underset': case 'stackrel': case 'phantom': case 'vphantom': case 'hphantom': case 'boxed': case 'cancel': case 'color': {
+      case 'overbrace': case 'underbrace': case 'overset': case 'underset': case 'stackrel': case 'boxed': case 'cancel': case 'color': {
         if (name === 'color') { this.raw(); return null }
         if (name === 'overset' || name === 'underset' || name === 'stackrel') this.argument(style)
         return [{ t: 'group', e: this.argument(style) }]
       }
+      // Takes room on the sheet, shows nothing: its content must not turn up in the formula.
+      case 'phantom': case 'vphantom': case 'hphantom': this.argument(style); return name === 'vphantom' ? null : [{ t: 'ch', s: ' ', sty: 'nor' }]
+      case 'textcolor': this.raw(); return [{ t: 'group', e: this.argument(style) }]
+      case 'substack': return [{ t: 'group', e: this.argument(style) }]
+      case 'bmod': return [{ t: 'ch', s: ' mod ', sty: 'nor' }]
+      case 'pmod': return [{ t: 'ch', s: ' (mod ', sty: 'nor' }, ...this.argument(style), { t: 'ch', s: ')', sty: 'nor' }]
       case 'begin': return this.environment(style)
       case 'end': this.raw(); return null
-      case 'not': return [{ t: 'ch', s: '̸', sty: 'nor' }]
+      case 'not': {
+        // The stroke belongs to the sign after it: `\not=` is ≠.
+        const next = this.atom(style)
+        const sign = next?.length === 1 && next[0].t === 'ch' ? next[0].s : ''
+        return sign ? [{ t: 'ch', s: `${sign}̸`.normalize('NFC'), sty: style }] : next
+      }
       default:
         if (ACCENTS[name]) return [{ t: 'acc', chr: ACCENTS[name], e: this.argument(style) }]
         // Unknown command: keep it visible as literal LaTeX instead of dropping it.
@@ -303,17 +318,17 @@ class Parser {
     endCell()
     const filled = rows.filter((row, index) => index < rows.length - 1 || row.some((c) => c.length))
     if (name === 'cases' || name === 'dcases' || name === 'rcases') {
-      const eq: Nodes = [{ t: 'eqarr', rows: filled.map((row) => joinCells(row, ' ')) }]
+      const eq: Nodes = [{ t: 'eqarr', rows: filled.map((row) => joinCells(row, true)) }]
       return name === 'rcases' ? [{ t: 'delim', l: '', r: '}', e: eq }] : [{ t: 'delim', l: '{', r: '', e: eq }]
     }
-    if (ARRAY_LIKE.has(name)) return [{ t: 'eqarr', rows: filled.map((row) => joinCells(row, '')) }]
+    if (ARRAY_LIKE.has(name)) return [{ t: 'eqarr', rows: filled.map((row) => joinCells(row, false)) }]
     const fence = ENVIRONMENTS[name]
     const matrix: N = { t: 'matrix', rows: filled.length ? filled : [[[]]] }
     return fence ? [{ t: 'delim', l: fence[0], r: fence[1], e: [matrix] }] : [matrix]
   }
 }
 
-const joinCells = (cells: Nodes[], gap: string): Nodes => cells.flatMap((cell, index) => (index && gap ? [{ t: 'ch', s: gap, sty: 'nor' } as N, ...cell] : cell))
+const joinCells = (cells: Nodes[], gap: boolean): Nodes => cells.flatMap((cell, index) => (index && gap ? [{ t: 'br', cell: true } as N, ...cell] : cell))
 
 // ── emitter ────────────────────────────────────────────────────────────────────────────────
 
@@ -345,6 +360,7 @@ function emit(nodes: Nodes): string {
     flush()
     switch (node.t) {
       case 'group': out += emit(node.e); break
+      case 'br': out += run(node.cell ? '\u2003' : '\u2003\u2003', 'nor'); break
       case 'frac': out += `<m:f>${node.bar ? '' : '<m:fPr><m:type m:val="noBar"/></m:fPr>'}${wrapArg('num', node.n)}${wrapArg('den', node.d)}</m:f>`; break
       case 'script': {
         const base = wrapArg('e', node.base)
@@ -406,95 +422,188 @@ export const latexToOmmlPara = (latex: string) => `<m:oMathPara><m:oMath>${latex
 /** A formula as plain text runs: what a PDF text box shows where the screen shows KaTeX. */
 export type LinearMath = { text: string; script?: 'sup' | 'sub'; italic?: boolean }
 
+type Script = 'sup' | 'sub' | undefined
+/** A big operator on its own: what it works on follows it like any other factor. */
+type Item = Exclude<N, { t: 'group' } | { t: 'nary' }> | { t: 'op'; chr: string; sub?: Nodes; sup?: Nodes }
+
+/** The nodes in reading order: braces only group in the source, they are not shown. */
+const itemsOf = (nodes: Nodes): Item[] => nodes.flatMap((node): Item[] => {
+  if (node.t === 'group') return itemsOf(node.e)
+  if (node.t === 'nary') return [{ t: 'op', chr: node.chr, sub: node.sub, sup: node.sup }, ...itemsOf(node.e)]
+  return [node]
+})
+
+const isSpace = (item: Item | undefined) => item?.t === 'ch' && !item.s.trim()
+/** `\sin`, `\operatorname{sgn}`: a word that needs room around it (`a sin x`, not `asinx`). */
+const isName = (item: Item | undefined): boolean => item?.t === 'limfn' || (item?.t === 'ch' && item.sty === 'p' && item.s.length > 1)
+  || (item?.t === 'script' && itemsOf(item.base).length === 1 && isName(itemsOf(item.base)[0]))
+/** Characters a fraction or root written in one line would grow together with. */
+const BINDS_BEFORE = /[\p{L}\p{N}\p{So})\]}|‖!%′'°∞∫∬∭∮∑∏∐⋃⋂⋁⋀⨁⨂⨄/:÷]$/u
+const BINDS_AFTER = /^[\p{L}\p{N}(\[{|‖!%′'°∞√∛∜\\/:÷]/u
+const NUMBER = /^\d+(?:[.,]\d+)?$/u
+
+/** The first item after `from` that is no space binds to what stands before it. */
+const bindsNext = (items: readonly Item[], from: number, after: string): boolean => {
+  const next = items.slice(from).find((item) => !isSpace(item))
+  if (!next) return BINDS_AFTER.test(after)
+  if (next.t === 'ch') return BINDS_AFTER.test(next.s)
+  if (next.t === 'script') return bindsNext(itemsOf(next.base), 0, '')
+  return next.t !== 'br'
+}
+
+const plain = (pieces: readonly LinearMath[]) => pieces.map((piece) => piece.text).join('')
+/** One pair of round brackets around everything: `(a+b)`, not `(a)(b)`. */
+const isBracketed = (text: string) => {
+  if (!text.startsWith('(') || !text.endsWith(')')) return false
+  let depth = 0
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '(') depth += 1
+    else if (text[i] === ')') { depth -= 1; if (!depth && i < text.length - 1) return false }
+  }
+  return depth === 0
+}
+
+/** Whether the item stays one value whatever is written beside it. */
+const isAtom = (item: Item): boolean => (item.t === 'ch' ? [...item.s].length === 1 : item.t === 'acc' || item.t === 'matrix' || (item.t === 'delim' && Boolean(item.l) && Boolean(item.r)))
+/** What stands under an exponent or index: a power, a fraction or a sum gets brackets, `cm²` and `x'²` do not. */
+const baseNeedsBrackets = (items: Item[]) => {
+  const shown = items.filter((item) => !isSpace(item))
+  if (shown.length === 1) return !['ch', 'limfn', 'op', 'delim', 'acc', 'bar', 'matrix'].includes(shown[0].t)
+  return shown.some((item) => item.t !== 'ch' || !/^[\p{L}\p{N}'′]+$/u.test(item.s))
+}
+
 /**
  * A LaTeX formula as readable linear text: `\frac{a+1}{2}` → (a+1)/2, `x^{2}` → x with a raised 2, `\sqrt{x}` → √x,
  * Greek letters and operators as Unicode, single Latin letters in italic like KaTeX. Never throws.
+ *
+ * One line has no fraction bar and no root over its content, so brackets say what belongs together wherever the text would
+ * read as another value: `2x\frac{1}{3}` → 2x(1/3), `\sqrt{x}y` → √(x)y. `beside`: the text right before and after it.
  */
-export function latexToLinear(latex: string): LinearMath[] {
-  const out: LinearMath[] = []
-  const add = (text: string, script?: 'sup' | 'sub', italic = false) => {
-    if (!text) return
-    const last = out[out.length - 1]
-    if (last && last.script === script && Boolean(last.italic) === italic) last.text += text
-    else out.push({ text, ...(script ? { script } : {}), ...(italic ? { italic: true } : {}) })
+export function latexToLinear(latex: string, beside: { before?: string; after?: string } = {}): LinearMath[] {
+  const join = (out: LinearMath[], pieces: readonly LinearMath[]) => {
+    for (const { text, script, italic } of pieces) {
+      if (!text) continue
+      const last = out[out.length - 1]
+      if (last && last.script === script && Boolean(last.italic) === Boolean(italic)) last.text += text
+      else out.push({ text, ...(script ? { script } : {}), ...(italic ? { italic: true } : {}) })
+    }
   }
-  const flat = (nodes: Nodes | undefined): string => {
-    const saved = out.length
-    walk(nodes ?? [], undefined)
-    const text = out.splice(saved).map((piece) => (piece.script === 'sup' ? `^${piece.text}` : piece.script === 'sub' ? `_${piece.text}` : piece.text)).join('')
-    return text
+  const bracketed = (pieces: LinearMath[], script: Script): LinearMath[] => (isBracketed(plain(pieces)) ? pieces : [{ text: '(', script }, ...pieces, { text: ')', script }])
+  /** A numerator or denominator. */
+  const part = (nodes: Nodes, script: Script): LinearMath[] => {
+    const items = itemsOf(nodes)
+    const pieces = write(items, script)
+    const power = items.length === 1 && items[0].t === 'script' && !script && itemsOf(items[0].base).length === 1 && isAtom(itemsOf(items[0].base)[0])
+    return (items.length === 1 && isAtom(items[0])) || power || NUMBER.test(plain(pieces)) ? pieces : bracketed(pieces, script)
   }
-  const wrapped = (nodes: Nodes | undefined) => {
-    const text = flat(nodes)
-    return [...text].length > 1 && !/^\(.*\)$/u.test(text) ? `(${text})` : text
+  /** Limits, indices and exponents. Raised and lowered text has no second level: there they are written out (`2^(n+1)`). */
+  const scripts = (sub: Nodes | undefined, sup: Nodes | undefined, script: Script, binds: boolean): LinearMath[] => {
+    if (!script) return [...write(itemsOf(sub ?? []), 'sub'), ...write(itemsOf(sup ?? []), 'sup')]
+    const level = (sign: string, nodes: Nodes | undefined, last: boolean): LinearMath[] => {
+      if (!nodes) return []
+      const pieces = write(itemsOf(nodes), script)
+      return [{ text: sign, script }, ...([...plain(pieces)].length === 1 && !(last && binds) ? pieces : bracketed(pieces, script))]
+    }
+    return [...level('_', sub, !sup), ...level('^', sup, true)]
   }
-  function walk(nodes: Nodes, script: 'sup' | 'sub' | undefined) {
-    for (const node of nodes) {
-      switch (node.t) {
+
+  function write(items: Item[], script: Script, before = '', after = ''): LinearMath[] {
+    const out: LinearMath[] = []
+    const add = (text: string, italic = false) => join(out, [{ text, script, italic }])
+    items.forEach((item, index) => {
+      const written = plain(out)
+      const last = out[out.length - 1]
+      const left = (written.trim() ? written : before).trimEnd().replace(/\p{M}+$/u, '')
+      const bindsBefore = Boolean(last && last.script !== script) || BINDS_BEFORE.test(left) || isName(items.slice(0, index).filter((entry) => !isSpace(entry)).at(-1))
+      const bindsAfter = bindsNext(items, index + 1, after)
+      if (isName(item) && /[\p{L}\p{N})\]]$/u.test(written)) add(' ')
+      switch (item.t) {
         case 'ch': {
           // Relations and binary + − ± × get spaces around them, as KaTeX shows them ("x = 1", not "x=1").
-          const spaced = !script && (/^[=<>≤≥≠≈≡∼≅∝∈∉⊂⊃⊆⊇→←↔⇒⇐⇔↦]$/u.test(node.s) || (/^[+\-−±∓×·÷]$/u.test(node.s) && out.length > 0 && !/[(\[{\s]$/u.test(out[out.length - 1]?.text ?? '')))
-          if (spaced) add(` ${node.s === '-' ? '−' : node.s} `, script)
-          else add(node.s, script, !script && /^[A-Za-z]$/u.test(node.s) && node.sty !== 'p' && node.sty !== 'nor')
+          const spaced = !script && (/^[=<>≤≥≠≈≡∼≅∝∈∉⊂⊃⊆⊇→←↔⇒⇐⇔↦]$/u.test(item.s) || (/^[+\-−±∓×·÷]$/u.test(item.s) && out.length > 0 && !/[(\[{\s]$/u.test(written)))
+          if (spaced) add(` ${item.s === '-' ? '−' : item.s} `)
+          else add(item.s, !script && /^[A-Za-z]$/u.test(item.s) && item.sty !== 'p' && item.sty !== 'nor')
           break
         }
-        case 'group': walk(node.e, script); break
-        case 'frac': add(`${wrapped(node.n)}/${wrapped(node.d)}`, script); break
-        case 'script':
-          walk(node.base, script)
-          if (script) {
-            if (node.sub) add(`_${flat(node.sub)}`, script)
-            if (node.sup) add(`^${flat(node.sup)}`, script)
-          } else {
-            if (node.sub) add(flat(node.sub), 'sub')
-            if (node.sup) add(flat(node.sup), 'sup')
-          }
+        case 'br': add(item.cell ? ', ' : '; '); break
+        case 'frac': {
+          const pieces = [...part(item.n, script), { text: '/', script }, ...part(item.d, script)]
+          // "2 1/3": two and a third, as it is written by hand.
+          if (/\d$/u.test(left) && last?.script === script && !bindsAfter && /^\d+\/\d+$/u.test(plain(pieces))) {
+            if (!/\s$/u.test(written)) add(' ')
+            join(out, pieces)
+          } else join(out, bindsBefore || bindsAfter ? bracketed(pieces, script) : pieces)
           break
+        }
+        case 'script': {
+          const base = itemsOf(item.base)
+          // An index in front of its letter (`2{}^{14}C`) must not land on what stands before it.
+          if (!base.length && out.length && !/\s$/u.test(written)) add(' ')
+          const pieces = write(base, script)
+          join(out, baseNeedsBrackets(base) ? bracketed(pieces, script) : pieces)
+          join(out, scripts(item.sub, item.sup, script, bindsAfter))
+          break
+        }
         case 'rad': {
-          const degree = node.deg ? flat(node.deg) : ''
-          const sign = degree === '3' ? '∛' : degree === '4' ? '∜' : '√'
-          if (degree && sign === '√') add(degree, 'sup')
-          const saved = out.length
-          const inner = flat(node.e)
-          if ([...inner].length === 1) {
-            // One letter under the root keeps its italic: √x.
-            add(sign, script)
-            walk(node.e, script)
+          const inner = write(itemsOf(item.e), script)
+          const degree = item.deg ? plain(write(itemsOf(item.deg), script)) : ''
+          const sign = !degree || degree === '2' ? '√' : degree === '3' ? '∛' : degree === '4' ? '∜' : ''
+          const short = !bindsAfter && ([...plain(inner)].length === 1 || NUMBER.test(plain(inner)))
+          if (sign) {
+            // `7^{7}\sqrt{2}`: the exponent would read as the degree of the root.
+            if (last?.script === 'sup' && !script) add('⋅')
+            add(sign)
+            join(out, short ? inner : bracketed(inner, script))
+          } else if (script) {
+            join(out, bracketed([...([...plain(inner)].length === 1 ? inner : bracketed(inner, script)), { text: `^(1/${NUMBER.test(degree) || [...degree].length === 1 ? degree : `(${degree})`})`, script }], script))
           } else {
-            out.length = saved
-            add(`${sign}${[...inner].length > 1 && !/^\(.*\)$/u.test(inner) ? `(${inner})` : inner}`, script)
+            // The raised degree would read as an exponent of what stands before it.
+            if (bindsBefore) add('⋅')
+            join(out, [...write(itemsOf(item.deg ?? []), 'sup'), { text: '√' }, ...(short ? inner : bracketed(inner, script))])
           }
           break
         }
-        case 'delim': add(`${node.l}${flat(node.e)}${node.r}`, script); break
-        case 'nary':
-          add(node.chr, script)
-          if (node.sub) add(flat(node.sub), script ?? 'sub')
-          if (node.sup) add(flat(node.sup), script ?? 'sup')
-          walk(node.e, script)
+        case 'delim': {
+          const only = itemsOf(item.e)
+          if (only.length === 1 && only[0].t === 'frac' && !only[0].bar) {
+            // n over k has no fraction bar: C(n, k), never n/k.
+            if (/\p{L}$/u.test(written)) add(' ')
+            join(out, [{ text: 'C(', script }, ...write(itemsOf(only[0].n), script), { text: ', ', script }, ...write(itemsOf(only[0].d), script), { text: ')', script }])
+          } else join(out, [{ text: item.l, script }, ...write(only, script), { text: item.r, script }])
           break
-        case 'limfn':
-          add(node.name, script)
-          if (node.sub) add(flat(node.sub), script ?? 'sub')
-          if (node.sup) add(flat(node.sup), script ?? 'sup')
+        }
+        case 'op': add(item.chr); join(out, scripts(item.sub, item.sup, script, bindsAfter)); break
+        case 'limfn': add(item.name); join(out, scripts(item.sub, item.sup, script, bindsAfter)); break
+        case 'matrix': {
+          const rows = item.rows.map((row) => row.map((cell) => write(itemsOf(cell), script)))
+          // A decimal comma in a cell must not look like the next cell.
+          const gap = { text: rows.some((row) => row.some((cell) => plain(cell).includes(','))) ? ' | ' : ', ', script }
+          join(out, [{ text: '[', script }, ...rows.flatMap((row, r) => [...(r ? [{ text: '; ', script }] : []), ...row.flatMap((cell, c) => [...(c ? [gap] : []), ...cell])]), { text: ']', script }])
           break
-        case 'matrix': add(`[${node.rows.map((row) => row.map((cell) => flat(cell)).join(', ')).join('; ')}]`, script); break
-        case 'eqarr': add(node.rows.map((row) => flat(row)).join('; '), script); break
+        }
+        case 'eqarr': join(out, item.rows.flatMap((row, r) => [...(r ? [{ text: '; ', script }] : []), ...write(itemsOf(row), script)])); break
         case 'acc': {
-          const inner = flat(node.e)
-          add([...inner].length === 1 ? `${inner}${node.chr}` : inner, script)
+          const inner = write(itemsOf(item.e), script)
+          join(out, [...([...plain(inner)].length === 1 ? inner.map(({ text }) => ({ text, script })) : bracketed(inner, script))])
+          add(item.chr)
           break
         }
         case 'bar': {
-          const inner = flat(node.e)
-          add(node.pos === 'top' ? [...inner].map((char) => `${char}̅`).join('') : inner, script)
+          const inner = write(itemsOf(item.e), script)
+          join(out, item.pos === 'top' ? inner.map((piece) => ({ ...piece, text: [...piece.text].map((char) => `${char}̅`).join('') })) : inner)
           break
         }
       }
-    }
+      const next = items[index + 1]
+      if (isName(item) && bindsAfter && next && !isSpace(next) && !(next.t === 'ch' && /^[(\[]/u.test(next.s)) && !(next.t === 'delim' && next.l === '(')) add(' ')
+    })
+    return out
   }
   try {
-    walk(new Parser(tokenize(latex)).seq(() => false), undefined)
+    const tokens = tokenize(latex)
+    // `10$^{3}$`: the formula starts with the exponent of the text before it.
+    if (tokens[0]?.k === 'sup' || tokens[0]?.k === 'sub') tokens.unshift({ k: 'open', v: '{' }, { k: 'close', v: '}' })
+    const out = write(itemsOf(new Parser(tokens).seq(() => false)), undefined, beside.before, beside.after)
     if (out.length) return out
   } catch {
     // The source text below.

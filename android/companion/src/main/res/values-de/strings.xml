@@ -2123,4 +2123,16 @@
     <string name="tam_password_none_body">Kein Passwort gespeichert. Wenn du dich mit Benutzername und Passwort anmeldest, fragt Kanti+, ob es das Passwort behalten darf, um dich selbst wieder anzumelden.</string>
     <string name="tam_password_remove">Gespeichertes Passwort entfernen</string>
     <string name="tam_password_remove_failed">Das Passwort konnte gerade nicht entfernt werden. Bitte versuche es nochmals.</string>
+    <string name="grades_stay_in_account">Noten, die eine Lehrperson geändert oder gelöscht hat, bleiben in deinem FaNotes-Konto. Du kannst sie unter Konto und Sync → Notenverlauf löschen.</string>
+    <string name="kept_grades_title">Notenverlauf</string>
+    <string name="kept_grades_row">Geänderte und gelöschte Noten</string>
+    <string name="kept_grades_intro">Noten, die eine Lehrperson geändert oder gelöscht hat. Sie bleiben in deinem FaNotes-Konto, auch nach dem Trennen der Schule, bis du sie hier oder das Konto löschst.</string>
+    <string name="kept_grades_empty">Keine geänderten oder gelöschten Noten</string>
+    <string name="kept_grades_empty_body">Änderungen erscheinen hier, sobald Kanti+ sie gesehen hat.</string>
+    <string name="delete_grade_history">Notenverlauf löschen</string>
+    <string name="delete_grade_history_title">Notenverlauf löschen?</string>
+    <string name="delete_grade_history_body">Alle früheren Stände und gelöschten Noten werden aus deinem FaNotes-Konto entfernt. Das lässt sich nicht rückgängig machen. Deine aktuellen Noten bleiben.</string>
+    <string name="grade_history_deleted">Notenverlauf gelöscht.</string>
+    <string name="could_not_delete_grade_history">Der Notenverlauf konnte nicht gelöscht werden. Versuch es noch einmal.</string>
+    <string name="could_not_load_grade_history">Der Notenverlauf konnte nicht geladen werden.</string>
 </resources>

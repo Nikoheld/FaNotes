@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material3.*
@@ -107,5 +108,88 @@ fun RemovedGradesBlock(
                 }
             }
         }
+    }
+}
+
+/**
+ * The changed and deleted grades the FaNotes account keeps, also while no school is connected, and the button that
+ * deletes them.
+ */
+@Composable
+internal fun KeptGradesScreen(model: CompanionModel) {
+    LaunchedEffect(model.notesAccount) { model.loadKeptGrades() }
+    KeptGradesList(model.keptGrades, model.keptGradesFailed, model.busy, model.hiddenGradeIds(), model.desk.gradeDecimals, model::loadKeptGrades, model::deleteGradeHistory)
+}
+
+/**
+ * [tracks] is null while loading. A hidden grade (guess the grade) shows no mark: one this phone hides, and one the
+ * server marks hidden, for which it sends none after a disconnect.
+ */
+@Composable
+internal fun KeptGradesList(
+    tracks: List<GradeTrack>?,
+    failed: Boolean,
+    busy: Boolean,
+    hiddenIds: Set<String>,
+    decimals: Int,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    var versions by remember { mutableStateOf<GradeTrack?>(null) }
+    val allHidden = hiddenIds + tracks.orEmpty().filter { it.hidden }.flatMap { it.targetIds() }
+    ScreenList {
+        item(key = "intro") {
+            Text(t(R.string.kept_grades_intro), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
+        }
+        when {
+            failed -> item(key = "failed") { InfoBanner(t(R.string.could_not_load_grade_history), "", t(R.string.try_again), true, onAction = onRetry) }
+            tracks == null -> item(key = "loading") { SkeletonRows() }
+            tracks.isEmpty() -> item(key = "empty") { EmptyState(Icons.Outlined.History, t(R.string.kept_grades_empty), t(R.string.kept_grades_empty_body)) }
+            else -> {
+                tracks.groupBy { it.course.ifBlank { it.courseId } }.forEach { (course, own) ->
+                    val changed = own.filter { it.removedAt == null }
+                    val removed = own.filter { it.removedAt != null }.sortedByDescending { it.removedAt }
+                    item(key = "head:$course") { SectionLabel(course) }
+                    if (changed.isNotEmpty()) item(key = "changed:$course") {
+                        Group { changed.forEach { track -> ChangedGradeRow(track, decimals, track.targetIds().any { it in allHidden }) { versions = track } } }
+                    }
+                    if (removed.isNotEmpty()) item(key = "removed:$course") {
+                        if (changed.isNotEmpty()) Spacer(Modifier.height(8.dp))
+                        RemovedGradesBlock(removed, decimals, allHidden, onOpen = { versions = it }, startOpen = true)
+                    }
+                }
+                item(key = "delete") {
+                    SecondaryButton(t(R.string.delete_grade_history), { confirming = true }, Modifier.fillMaxWidth().padding(top = 24.dp), enabled = !busy, icon = Icons.Outlined.DeleteOutline, danger = true)
+                }
+            }
+        }
+    }
+    versions?.let { track -> GradeVersionSheet(track, decimals, track.targetIds().any { it in allHidden }) { versions = null } }
+    if (confirming) {
+        ConfirmDialog(t(R.string.delete_grade_history_title), t(R.string.delete_grade_history_body), t(R.string.delete), { confirming = false }) {
+            confirming = false
+            onDelete()
+        }
+    }
+}
+
+/** A grade whose mark, weight, title or day changed: its newest version, the others behind the history icon. */
+@Composable
+private fun ChangedGradeRow(track: GradeTrack, decimals: Int, hidden: Boolean, onOpen: () -> Unit) {
+    val last = track.latest
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(last.title.ifBlank { t(R.string.school_mark) }, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(t(R.string.grade_seen_on, gradeSeenLabel(last.seenAt)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        GradeHistoryButton(last.title, onOpen)
+        val mark = last.mark
+        Text(
+            if (hidden || mark == null) "?" else uiMark(mark, decimals),
+            style = TimeStyle.copy(fontSize = MaterialTheme.typography.headlineSmall.fontSize),
+            modifier = Modifier.padding(end = 12.dp),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }

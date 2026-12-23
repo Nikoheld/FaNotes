@@ -71,7 +71,7 @@
         <article>
           <p class="kicker">Kanti+ für Android</p>
           <h1>Konto und Daten löschen</h1>
-          <p class="meta">App: Kanti+ (<code>ch.fasrv.kantiplus</code>) und Kanti+ im Browser (<code>schulnetz.fasrv.ch</code>), entwickelt von Fabio (FaNotes) · Stand: 24. November 2026 · <a href="#english">English version</a></p>
+          <p class="meta">App: Kanti+ (<code>ch.fasrv.kantiplus</code>) und Kanti+ im Browser (<code>schulnetz.fasrv.ch</code>), entwickelt von Fabio (FaNotes) · Stand: 22. Dezember 2026 · <a href="#english">English version</a></p>
           <p class="lead">Du kannst deine Kanti+-Daten und dein optionales FaNotes-Konto jederzeit löschen: direkt in der App oder ohne App per E-Mail.</p>
 
           <h2 id="app">In der App</h2>
@@ -88,6 +88,10 @@
           <h3>Nur die Schulverbindung entfernen</h3>
           <p>Einstellungen → Schulnetz bzw. Konto und Sync → <strong>«Schule trennen»</strong>.</p>
           <p>Auf dem Server werden die Schulnetz-Anmeldung, deine Schuldaten, Push-Token und die Änderungsliste gelöscht. Auf dem Gerät bleibt der letzte Stand sichtbar, bis du ihn löschst oder die App entfernst.</p>
+          <p><strong>Ausnahme mit FaNotes-Konto:</strong> Noten, die eine Lehrperson geändert oder gelöscht hat, bleiben in deinem Konto (Notenverlauf). Die App sagt das im Trenn-Dialog; ältere App-Versionen löschen beim Trennen alles.</p>
+
+          <h3>Nur den Notenverlauf löschen (mit FaNotes-Konto)</h3>
+          <p>Einstellungen → Konto und Sync → <strong>«Notenverlauf»</strong> → <strong>«Notenverlauf löschen»</strong>. Das geht auch, wenn keine Schule verbunden ist. Deine übrigen Daten bleiben.</p>
 
           <h3>Kanti+ im Browser</h3>
           <p>Im Browser unter Einstellungen → <strong>«In diesem Browser abmelden»</strong>: Die Browser-Sitzung wird sofort auf dem Server gelöscht. In der App unter Einstellungen → Schule → <strong>Kanti+ im Browser</strong> entfernst du einen Browser für eine Verbindung. Löschst du deine Kanti+-Daten oder dein FaNotes-Konto, verlieren alle Browser den Zugriff sofort.</p>
@@ -115,10 +119,11 @@
               <thead><tr><th>Daten</th><th>Bei Löschung</th></tr></thead>
               <tbody>
                 <tr><td>Schuldaten auf dem Server (Noten, Stundenplan, Prüfungen, Absenzen, Termine, Mitteilungen) und Änderungsliste</td><td>sofort gelöscht</td></tr>
+                <tr><td>Geänderte und gelöschte Noten im FaNotes-Konto (Notenverlauf)</td><td>bleiben beim Trennen der Schule; gelöscht mit «Notenverlauf löschen» oder mit dem Konto</td></tr>
                 <tr><td>Gespeicherte Schulnetz-/Microsoft-Anmeldung</td><td>sofort gelöscht</td></tr>
                 <tr><td>Geräte-ID, Push-Token, Benachrichtigungseinstellungen, verdeckte Noten, anonyme Kennung</td><td>sofort gelöscht</td></tr>
                 <tr><td>Browser-Sitzungen von Kanti+ im Browser, ihre Push-Abonnements (Web Push) und für den Browser hochgeladene TAM-Daten</td><td>sofort gelöscht (sonst 30 Tage nach der letzten Nutzung, höchstens nach 90 Tagen)</td></tr>
-                <tr><td>FaNotes-Konto: E-Mail, Passwort-Hash, Geräte, Sitzungen, verschlüsselte Notizen und Dateien, Kanti+-Schuldaten des Kontos</td><td>sofort gelöscht; andere Geräte werden abgemeldet</td></tr>
+                <tr><td>FaNotes-Konto: E-Mail, Passwort-Hash, Geräte, Sitzungen, verschlüsselte Notizen und Dateien, Kanti+-Schuldaten des Kontos samt Notenverlauf</td><td>sofort gelöscht; andere Geräte werden abgemeldet</td></tr>
                 <tr><td>Daten auf deinem Gerät (Aufgaben, Termine, Notizen, letzter Schulstand)</td><td>bleiben, bis du sie in der App löschst oder die App entfernst</td></tr>
                 <tr><td>Server-Protokolle (keine Schuldaten: Adresse, Zeit, User-Agent, Cloudflare-IP; gekürzte Konto-Kennung, Fehlerart)</td><td>werden nicht einzeln gelöscht; sie laufen nach 14 Tagen (Webserver) bzw. höchstens 90 Tagen (Dienstprotokoll) automatisch ab</td></tr>
                 <tr><td>Deine Daten in Schulnetz selbst</td><td>bleiben unverändert; Kanti+ liest sie nur und kann sie nicht löschen</td></tr>
@@ -131,7 +136,7 @@
           <hr />
           <section id="english" lang="en">
             <h2>Delete your account and data (English)</h2>
-            <p class="meta">App: Kanti+ (<code>ch.fasrv.kantiplus</code>) and Kanti+ in the browser (<code>schulnetz.fasrv.ch</code>), developed by Fabio (FaNotes) · Last updated: 24 November 2026</p>
+            <p class="meta">App: Kanti+ (<code>ch.fasrv.kantiplus</code>) and Kanti+ in the browser (<code>schulnetz.fasrv.ch</code>), developed by Fabio (FaNotes) · Last updated: 22 December 2026</p>
 
             <h3>In the app</h3>
             <ul>
@@ -141,7 +146,8 @@
                   <li>Tasks, appointments and notes on the device stay until you remove the app.</li>
                 </ul>
               </li>
-              <li><strong>Remove only the school connection:</strong> Settings → "Schule trennen". It deletes the Schulnetz sign-in, school data, push tokens and change list from the server.</li>
+              <li><strong>Remove only the school connection:</strong> Settings → "Schule trennen". It deletes the Schulnetz sign-in, school data, push tokens and change list from the server. With a FaNotes account, grades a teacher changed or removed stay in the account (grade history); the app says so in the disconnect dialog, and older app versions delete everything.</li>
+              <li><strong>Delete only the grade history (with a FaNotes account):</strong> Settings → Konto und Sync → "Notenverlauf" → "Notenverlauf löschen". This also works while no school is connected.</li>
               <li><strong>With a FaNotes account:</strong> the next Kanti+ update adds Settings → Konto und Sync → "FaNotes-Konto löschen" (confirmed with your password). Until then, delete the account in the FaNotes web app: sign in at <a href="https://fanotes.fasrv.ch/notes/">fanotes.fasrv.ch/notes</a>, then Settings → Sync → "Konto löschen". This works without the Kanti+ app.</li>
             </ul>
 
@@ -163,12 +169,13 @@
                   <li>the stored Schulnetz/Microsoft sign-in;</li>
                   <li>device ID, push tokens, notification settings, hidden grades and the anonymous identity;</li>
                   <li>browser sessions of Kanti+ in the browser, their Web Push subscriptions and TAM data uploaded for a browser;</li>
-                  <li>for a FaNotes account: email, password hash, devices, sessions, encrypted notes and files, and the account's school data.</li>
+                  <li>for a FaNotes account: email, password hash, devices, sessions, encrypted notes and files, and the account's school data including the grade history.</li>
                 </ul>
               </li>
               <li><strong>Stays:</strong>
                 <ul>
                   <li>data on your device, until you delete it or remove the app;</li>
+                  <li>the grade history of a FaNotes account when you only disconnect the school;</li>
                   <li>server logs without school content, which expire automatically after 14 days (web server) or at most 90 days (service log);</li>
                   <li>your data in Schulnetz itself, which Kanti+ only reads.</li>
                 </ul>

@@ -1113,6 +1113,8 @@ export type DrawingSavePayload = {
   /** Generated only when a Markdown image is explicitly requested. */
   imageData?: string
   drawingJson: string
+  /** The version of the note's page these strokes come from, '' for a board that began without one. */
+  inkBase?: string
   /** What the saved layer contains, for the note's statistics. */
   inkSummary?: InkSummary
 }
@@ -1148,6 +1150,8 @@ export type DrawingBoardHandle = {
   stepConversion: (direction: 'undo' | 'redo') => boolean
   /** Px of the sheet that the page as it is stored covers now; null while it is still loading. */
   storedPageHeight: () => number | null
+  /** A stroke, an erasure, a lasso or a move is being made, or waits to join the page: the board must not be made again now. */
+  inUse: () => boolean
 }
 
 /** See `DrawingBoardProps.foreignErase`. Points and radius are client pixels. */
@@ -1197,6 +1201,8 @@ export type DrawingBoardProps = {
   initialDrawingJson?: string | null
   /** Columns for a heavy page. The drawing JSON then only names each stroke. */
   packedInk?: PackedInk | null
+  /** The version of that page (DrawingLibraryDocument.inkVersion); null without a page. Undefined: this host does not say. */
+  inkVersion?: string | null
   /** Counts the pages that came from a change of the file under the open note (the sync, another program). */
   externalInkSeq?: number
   /** The new page cannot be taken into the open board (a stroke was removed or moved, the page changed): load it again. */
@@ -1834,6 +1840,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   liveNote = null,
   initialDrawingJson,
   packedInk = null,
+  inkVersion,
   externalInkSeq = 0,
   onExternalInkRefused,
   className = '',
@@ -2158,6 +2165,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const conversionStepsRef = useRef(new WeakMap<InkStroke[], ConversionStep>())
   /** Text that has to be in the file before this board may write a page without the ink it was read from. */
   const textFirstRef = useRef<(() => Promise<boolean>) | null>(null)
+  /** Insertions under way: their text is being saved, their ink still has to leave the page. */
+  const insertingRef = useRef(0)
   const drawFrameRef = useRef<number | null>(null)
   const activeRenderedPointCountRef = useRef(0)
   const liveCanvasHasInkRef = useRef(false)
@@ -2259,6 +2268,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const authoredScaleRef = useRef<ModelMap>({ x: 1, y: 1, bx: 0, by: 0 })
   // The base page is what this board saved (the file keeps it with a whole-pixel page box), not a file it read.
   const baseIsOwnSaveRef = useRef(false)
+  // The version of the file this board's strokes come from. It moves with the strokes: a page that arrived counts once it is taken.
+  const inkVersionRef = useRef<string | undefined>(inkVersion === null ? '' : inkVersion)
   /** The undo and redo steps carry entries in these maps (keyed by the step's array); an array made again takes them along. */
   const externalInkSeqRef = useRef(externalInkSeq)
   externalInkSeqRef.current = externalInkSeq
@@ -4255,8 +4266,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // `snapshot`: the strokes the board had when the page was judged, to tell afterwards whether it was edited meanwhile.
         planned = { added, nextPage, baseScale: { ...baseScaleRef.current }, snapshot: [...strokesRef.current], waited: false }
       }
-      if (activeStrokeRef.current || pendingSolverTapRef.current || dirtyRef.current || exportingCanvasRef.current || restoringCanvasRef.current || inkHydratingRef.current || inkPaintJobRef.current) {
-        if (attempt === 0) trace(`waits ${[activeStrokeRef.current && 'stroke', pendingSolverTapRef.current && 'dot', dirtyRef.current && 'dirty', exportingCanvasRef.current && 'export', restoringCanvasRef.current && 'restore', inkHydratingRef.current && 'hydrating', inkPaintJobRef.current && 'paint'].filter(Boolean).join(' ')}`)
+      if (insertingRef.current > 0 || activeStrokeRef.current || pendingSolverTapRef.current || dirtyRef.current || exportingCanvasRef.current || restoringCanvasRef.current || inkHydratingRef.current || inkPaintJobRef.current) {
+        if (attempt === 0) trace(`waits ${[insertingRef.current > 0 && 'insertion', activeStrokeRef.current && 'stroke', pendingSolverTapRef.current && 'dot', dirtyRef.current && 'dirty', exportingCanvasRef.current && 'export', restoringCanvasRef.current && 'restore', inkHydratingRef.current && 'hydrating', inkPaintJobRef.current && 'paint'].filter(Boolean).join(' ')}`)
         planned.waited = true
         const pending = planned
         externalInkTimerRef.current = window.setTimeout(() => applyExternalInk(json, packed, attempt + 1, pending), externalInkRetryDelay(attempt))
@@ -4269,6 +4280,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (added.length && (to.x !== 1 || to.y !== 1 || to.bx !== 0 || to.by !== 0)) for (const stroke of added) for (const point of stroke.points) { point.x = point.x * to.x + to.bx; point.y = point.y * to.y + to.by }
       loadedDrawingJsonRef.current = json
       loadedPackedRef.current = packed ?? null
+      inkVersionRef.current = inkVersion ?? undefined
       baseIsOwnSaveRef.current = false
       baseScaleRef.current = baseScale
       if (!added.length) return
@@ -4314,6 +4326,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       loadedDrawingJsonRef.current = initialDrawingJson
       loadedPackedRef.current = null
+      inkVersionRef.current = inkVersion ?? undefined
       baseScaleRef.current = { ...frameScaleRef.current }
       baseIsOwnSaveRef.current = false
       if (loadedDrawingIdRef.current !== openId) {
@@ -4461,6 +4474,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       updateHistoryState()
       loadedDrawingIdRef.current = sourceId
       loadedPackedRef.current = packedInk ?? null
+      inkVersionRef.current = inkVersion ?? undefined
       frameScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
       baseScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
       authoredScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
@@ -4588,6 +4602,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })()
     return () => { cancelled = true }
   }, [bumpInkRevision, clearRecognitionScope, drawingId, initialDrawingJson, packedInk, setDirty, updateHistoryState])
+  // The file was rewritten with the same ink (a text, statistics): the board's page is that version as well.
+  useEffect(() => {
+    if (inkVersion && initialDrawingJson && loadedDrawingJsonRef.current === initialDrawingJson) inkVersionRef.current = inkVersion
+  }, [initialDrawingJson, inkVersion])
 
   // A board opened for a note switch holds no page until the note's ink is read; the pen waits for it (strokes made
   // meanwhile are kept by the pointer-down and replayed). A read with no ink makes the empty page the note's.
@@ -9627,6 +9645,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       title,
       imageData,
       drawingJson: drawingDocumentJson(drawing),
+      ...(inkVersionRef.current === undefined ? {} : { inkBase: inkVersionRef.current }),
       inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
     }
   }, [activeMode, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
@@ -9649,6 +9668,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       authoredSaveRef.current = { id: result.id, drawingJson: payload.drawingJson }
       drawingIdRef.current = result.id
     }
+    // Only when it is still the page this save was made from: another one can have been taken in meanwhile.
+    if (result && typeof result === 'object' && 'inkVersion' in result && typeof result.inkVersion === 'string' && inkVersionRef.current === payload.inkBase) inkVersionRef.current = result.inkVersion
+    // The file has the strokes of a page that still waits here, beside ours: the host brings that file, so the older page is not taken any more.
+    if (result && typeof result === 'object' && 'arrivedInk' in result && result.arrivedInk) window.clearTimeout(externalInkTimerRef.current)
     return result
   }, [onSaveDrawing])
 
@@ -10025,7 +10048,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             throw new Error('Die Seite wurde gespeichert, konnte aber in keine geöffnete Notiz eingefügt werden.')
           }
           // The cleared page is dirty: the autosave writes it.
-          if (!settings.keepDrawingAfterInsert && await inserted.save() && mountedRef.current) clear()
+          if (!settings.keepDrawingAfterInsert) {
+            insertingRef.current += 1
+            try {
+              if (await inserted.save() && mountedRef.current) clear()
+            } finally { insertingRef.current -= 1 }
+          }
           setNotice({ kind: 'success', text: 'Handschrift-Seite gespeichert und in die Notiz eingefügt.' })
         } else if (!silent) {
           setNotice({ kind: 'success', text: 'Handschrift-Seite sicher im Vault gespeichert.' })
@@ -10176,6 +10204,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return height * frameScaleRef.current.y / (baseScaleRef.current.y || 1)
     },
     inkBottom: () => bottomOfStrokes(strokesRef.current, sourceHeightRef.current) / SOURCE_WIDTH,
+    // An insertion holds the board until its text is saved and its ink is off the page; a page that follows its text, until it is written.
+    inUse: () => Boolean(insertingRef.current > 0 || textFirstRef.current || activePointerRef.current !== null || activeStrokeRef.current || inkDragRef.current || pendingSolverTapRef.current
+      || pendingInkPointerRef.current.length || exportingCanvasRef.current || restoringCanvasRef.current),
   }), [commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, inkLoadBlocksSave, inkMode, inkRecordExists, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
@@ -11779,6 +11810,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const inkConversion = inkConversionRef.current // of this text: a run may end while it is inserted
     const pageConversion = activeMode === 'text' ? pageConversionRef.current : null
     const converted = convertedInkRef.current
+    insertingRef.current += 1
     try {
       const inserted = onInsertMarkdown(activeMode === 'math' ? `$${cleaned}$` : cleaned)
       if (!inserted) {
@@ -11852,6 +11884,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (mountedRef.current) {
         setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Konvertierung konnte nicht eingefügt werden.' })
       }
+    } finally {
+      insertingRef.current -= 1
     }
   }, [activeMode, correction, onInsertMarkdown, onTrainingChanged, recognitionLanguage, removeConvertedInk, saveDrawing, settings.keepDrawingAfterInsert, sourceHeight, sourceWidth, tokens, updateHistoryState, waitForCanvasExport, wholeFormulaResult])
 
