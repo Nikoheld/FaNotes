@@ -88,7 +88,7 @@ const seedNote = (name, sheet, height) => {
   if (height) fs.writeFileSync(inVault(`${name}.famd`), companionOf(body, sheet, height))
 }
 const seedArchive = async (name, sheet, height = PAGE, marks = MARKS) => {
-  const body = bodyOf(name, sheet)
+  const body = `${bodyOf(name, sheet)}<!-- fanotes-ink:${name.toLowerCase()}-ink -->\n`
   const text = (value) => new TextEncoder().encode(value)
   const { bytes } = await store.core.writeFanote({
     kind: 'markdown', title: name, created: NOW, modified: NOW, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'android' },
@@ -208,12 +208,13 @@ try {
     await pen()
     await sleep(600)
     const blank = await paper()
-    content = blank.height
     ok(`${name}: no empty room below the document without ink`, blank.height <= Math.max(blank.room, blank.content + 60) + 1, JSON.stringify(blank))
     ok(`${name}: and nothing is written by opening it`, !(await inkOf(name)))
     const wanted = [180, 300]
     await draw(name, wanted[0])
     const after = await paper()
+    // With the hidden line of the handwriting, as every note with ink.
+    content = after.height
     ok(`${name}: the first stroke leaves the sheet as it is`, Math.abs(after.height - blank.height) <= 30, `${blank.height} -> ${after.height}`)
     await open('TabletBild')
     await open(name)
