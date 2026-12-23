@@ -279,6 +279,9 @@ async function atomicWriteBytes(target, bytes, mtimeMs, base = null, beforeRenam
   }
 }
 
+/** The id a vault has in the sync state, the share list and the live bindings. */
+const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
+
 /**
  * @param {object} deps
  * @param {() => Promise<string>} deps.vaultRoot  resolves the active vault root
@@ -309,13 +312,14 @@ async function atomicWriteBytes(target, bytes, mtimeMs, base = null, beforeRenam
  * @param {(relativePath: string) => Promise<void>} [deps.holdWrite]
  *   app checks only: awaited in the write queue before the compare-and-swap, so a check can type at that very moment
  */
+
 /**
  * The vault paths this device's sync state knows (tracked files and pending deletes), or null when this vault never
  * synced on this device (no sync state). A state that cannot be read counts as synced (an empty set). The .fanote
  * repair moves a leftover into a linked folder only in a vault that never synced (a finished delete leaves no trace).
  */
 async function knownSyncPaths(userDataDirectory, vaultRoot) {
-  const vaultId = crypto.createHash('sha256').update(path.resolve(vaultRoot)).digest('hex').slice(0, 32)
+  const vaultId = vaultIdOf(vaultRoot)
   let parsed
   try {
     parsed = JSON.parse(await fsp.readFile(path.join(userDataDirectory, 'sync', `state-${vaultId}.json`), 'utf8'))
@@ -419,7 +423,6 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
     try { return safeStorage.isEncryptionAvailable() } catch { return false }
   }
 
-  const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
   /** A sync cycle is bound to the vault it started in: once the root changed, nothing may be read or written. */
   const currentRoot = async (expectedVaultId) => {
     const root = await vaultRoot()
@@ -643,4 +646,4 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.writeSecrets, (_event, json, slot) => host.writeSecrets(json, slot))
 }
 
-module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative }
+module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative, vaultIdOf }

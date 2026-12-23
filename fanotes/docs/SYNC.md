@@ -562,8 +562,14 @@ session starts. Shares made by older versions are found in `shareRecent` and joi
 every line of both copies is kept). `shareRecent` is app-wide, so each entry records the vault it was made in
 (`vaultId`, the sync vault id); live uploads and this adoption only use the current vault's entries. Entries
 made before 2026.11.6 belong to the vault where most of the share's notes exist and match its text (from three
-lines on, 80 % of the share's lines); only those notes are bound, and when unsure nothing is. A note moved to
+lines on, 80 % of the share's lines); only those notes are bound, and when unsure nothing is. That finds the vault only: before
+anything is sent each note has to be exactly what the page has. A note moved to
 the trash stops following its share (undo binds it again), so a new note at that path never joins it.
+Which note a link means is in its entry (`rootPath`, `source`, with `paused` and `unsent`, see FANOTE_FORMAT.md). `noteLog` holds
+the ids of the last changes of it: of two copies of the list the one that has the other's last change is newer
+(`electron/share-list.cjs`, `share.ts`), however many changes a window with an old copy made. Changed in both, a rename or deletion
+in the app counts more than what a look found, then an archive with its identity; else the note has to prove itself again. The list is loaded after the start; notes renamed
+or deleted before that wait in `localStorage` (`src/lib/sync/shareMoves.ts`, paths only) and are applied once, also when the app ends in between (their ids are in `noteLog`).
 Handwriting and text boxes of a shared note still go through `POST /edit`.
 
 ### PDFs, handwriting and pictures in link shares

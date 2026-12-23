@@ -72,6 +72,9 @@ function createSecretSettings({ safeStorage, keys, lists = {}, warn = () => {}, 
     /** True while a stored value of this key has not been read this session. */
     sealed: (key) => onDisk.has(key) && !settled.has(key),
 
+    /** True while a list's stored value is not, or not completely, readable: what is handed out is only a part of it. */
+    partial: (key) => onDisk.has(key) && (!settled.has(key) || locked.has(key)),
+
     /** Settings as written to config.json. `preserve: false` writes exactly what is given. */
     forDisk(settings, { preserve = true } = {}) {
       const encoded = { ...settings }

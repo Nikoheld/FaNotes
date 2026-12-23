@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { createMountMemory, folderIdentity, mountPointsBelow, sameFolder } = require('./entry-presence.cjs')
+const { createMountMemory, folderIdentity, isStillFolder, mountPointsBelow, sameFolder } = require('./entry-presence.cjs')
 const { FanoteVault } = require('./fanote-mount.cjs')
 
 const temporary = () => fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-presence-'))
@@ -23,6 +23,22 @@ test('a folder is only itself with the same creation time, where there is one', 
   assert.equal(await folderIdentity('a', info(5n), async () => ['.fanotes']), null)
   assert.equal(sameFolder(null, first), false)
   assert.equal(sameFolder(first, null), false)
+})
+
+test('a folder that was emptied is still itself, the empty one in its place is not', async (context) => {
+  const directory = temporary()
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const place = path.join(directory, 'place')
+  fs.mkdirSync(place)
+  fs.writeFileSync(path.join(place, 'X.md'), '')
+  const seen = await folderIdentity(place)
+  fs.rmSync(path.join(place, 'X.md'))
+  assert.equal(await folderIdentity(place), null)
+  assert.equal(await isStillFolder(seen, place), true)
+  fs.renameSync(place, path.join(directory, 'away'))
+  assert.equal(await isStillFolder(seen, place), false)
+  fs.mkdirSync(place)
+  assert.equal(await isStillFolder(seen, place), false)
 })
 
 test('a drive mounted inside the vault that is away is noticed', async () => {

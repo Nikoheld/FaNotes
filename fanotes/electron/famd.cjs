@@ -412,19 +412,20 @@ function parseFamd(source, options = {}) {
   const headerAt = v2codec.lastHeaderStart(source, 'v1')
   if (headerAt < 0) return { markdown, payload: null }
   const match = FAMD_HEADER_AT.exec(source.slice(headerAt, headerAt + 1024))
-  if (!match) return { markdown, payload: null }
+  // `damaged`: something is stored here, but it cannot be read (not the same as a note without it).
+  if (!match) return { markdown, payload: null, damaged: true }
   const length = Number(match[1])
   if (!Number.isSafeInteger(length) || length < 2 || length > MAX_FAMD_JSON_CHARS) {
-    return { markdown, payload: null }
+    return { markdown, payload: null, damaged: true }
   }
   const start = headerAt + match[0].length
   const json = source.slice(start, start + length)
-  if (json.length !== length) return { markdown, payload: null }
+  if (json.length !== length) return { markdown, payload: null, damaged: true }
   try {
     const payload = payloadFromParsed(JSON.parse(json))
-    return { markdown, payload }
+    return { markdown, payload, ...(payload ? {} : { damaged: true }) }
   } catch {
-    return { markdown, payload: null }
+    return { markdown, payload: null, damaged: true }
   }
 }
 
@@ -443,6 +444,7 @@ function companionFromParsed(parsed) {
   const ink = payload?.ink ?? null
   const inkStyle = ink && isPaperStyle(ink.paperStyle) ? ink.paperStyle : null
   return {
+    ...(parsed.damaged ? { damaged: true } : {}),
     markdown: parsed.markdown,
     updatedAt: payload?.updatedAt ?? null,
     ink,

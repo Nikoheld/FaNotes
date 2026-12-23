@@ -74,13 +74,24 @@ const manifestFromPrefix = (prefix) => {
 
 const peekCache = new Map()
 
+/**
+ * Manifest key of an archive the app wrote although its file was gone, or as a conflict copy: a new random value each time. Its
+ * `created` is still the note's, but that it lies in a folder says nothing about the folder: shared folders know such an archive only
+ * once they remember this very value (share-source.cjs). In the archive itself, so nothing can come between the two, and it goes
+ * along with the sync. Every version keeps keys it does not know.
+ */
+const WRITTEN_BACK = 'writtenBack'
+const writtenBackKey = () => ({ [WRITTEN_BACK]: crypto.randomBytes(8).toString('hex') })
+
 const summaryOf = (manifest, readOnly) => {
   const kind = core.isFanoteKind(manifest.kind) ? manifest.kind : null
   return {
     kind,
     readOnly: readOnly || kind === null || manifest.minReaderVersion > core.FANOTE_READER_VERSION,
     title: manifest.title,
+    created: typeof manifest.created === 'string' ? manifest.created : null,
     legacyExtension: typeof manifest.legacyExtension === 'string' ? manifest.legacyExtension : undefined,
+    writtenBack: typeof manifest[WRITTEN_BACK] === 'string' ? manifest[WRITTEN_BACK] : undefined,
     contentHash: manifest.contentHash,
     previewSource: manifest.preview?.source ?? null,
     modified: manifest.modified,
@@ -141,6 +152,8 @@ const peekFanote = async (absolutePath, knownInfo = null) => {
 
 const forgetPeek = (absolutePath) => { peekCache.delete(absolutePath) }
 
+/** Archives below `roots`, but not in one of `folders`, that were last seen with one of these `created` (a Set). They may be gone or changed since. */
+const knownWithCreated = (createds, folders, roots) => [...peekCache].flatMap(([file, { summary }]) => (createds.has(summary?.created) && !folders.some((folder) => file.startsWith(`${folder}${path.sep}`)) && roots.some((root) => file.startsWith(`${root}${path.sep}`)) ? [{ file, created: summary.created }] : []))
 /** The last summary peeked for a path, even if the file changed or is gone since (for removal events). */
 const lastKnownSummary = (absolutePath) => peekCache.get(absolutePath)?.summary ?? null
 
@@ -295,6 +308,30 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
 }
 
 /**
+ * Copies an archive as a note of its own: everything is the same but `created`, which tells two notes apart for life (shares
+ * remember their note by it). An archive this version cannot rewrite faithfully is copied as it is.
+ */
+const copyFanoteAsNewNote = async (source, target, created) => {
+  let copy = null
+  let entries
+  try {
+    const { archive } = await readFanoteFile(source)
+    entries = await archive.readAll()
+    const { manifest } = archive
+    if (!archive.readOnly && archive.kind && !archive.warnings.length) {
+      copy = await core.writeFanote({
+        kind: archive.kind, title: manifest.title, created, modified: manifest.modified, generator: manifest.generator, entries,
+        ...(manifest.preview ? { preview: { source: manifest.preview.source } } : {}),
+        ...(manifest.legacyExtension ? { legacyExtension: manifest.legacyExtension } : {}),
+        unknownKeys: archive.unknownKeys,
+      })
+    }
+  } catch { /* damaged: copied below, byte for byte */ }
+  if (copy) await writeFanoteFile(target, copy.bytes, { exclusive: true, expectedEntries: entries })
+  else await fsp.copyFile(source, target, fs.constants.COPYFILE_EXCL)
+}
+
+/**
  * The modification stamp path-keyed PDF records (pdf-ocr, page-text) use for a PDF inside an archive: the first
  * 48 bits of its SHA-256 as a number. It is the same on every device and changes only with the PDF's bytes.
  */
@@ -333,11 +370,14 @@ const placeholderPreviewPdf = () => {
 }
 
 module.exports = {
+  writtenBackKey,
+  copyFanoteAsNewNote,
   MAX_ARCHIVE_BYTES,
   PLACEHOLDER_PREVIEW_SOURCE,
   core,
   fileIdentity,
   forgetPeek,
+  knownWithCreated,
   lastKnownSummary,
   generatorFor,
   manifestFromPrefix,

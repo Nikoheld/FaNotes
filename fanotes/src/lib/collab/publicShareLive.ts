@@ -16,6 +16,8 @@ import type { LiveChannel, LivePort, LiveSendBody } from './liveChannel'
 import type { LiveNote } from './liveNotes'
 import type { LiveNoteInfo, LiveOpenOutcome } from '../sync/userShares'
 import { mergeShareText, mergeShareTextWithoutBase, textEdits } from '../sync/shareMerge.mjs'
+import { notePrint } from '../sync/share'
+import { isSourceAt, lookAtShareSource, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, readShareSource, ShareIncompleteError, shareSourceLookup, type SharePause, type ShareSource } from '../sync/shareSource'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload } from '../famd'
 
 export type PublicShareRole = 'owner' | 'editor'
@@ -39,7 +41,14 @@ export type PublicShareBinding = {
    */
   inkBasis?: string[]
   stopped?: boolean
+  /** Which note `vaultPath` was (shareSource.ts): another note of that name never joins the share. */
+  source?: ShareSource
+  /** Why the note does not follow the share right now. The share keeps its last version. */
+  paused?: SharePause
 }
+
+/** The note is not there, or it is not certain to be the shared one: no session. (`unreadable` passes: it is only not sent.) */
+const standsStill = (binding: PublicShareBinding) => binding.paused === 'missing' || binding.paused === 'other' || binding.paused === 'unchecked'
 
 /** The handwriting page and text boxes of a note, as the host reads and writes them (not open in the editor). */
 export type PublicSharePage = {
@@ -61,6 +70,8 @@ export type PublicShareHost = {
   /** The note's file text, or null when it does not exist. */
   readFile(path: string): Promise<string | null>
   writeFile(path: string, text: string): Promise<void>
+  /** Which note the tree shows under this path, for a new binding (share.ts chooseShareSource). */
+  pickSource?(path: string): Promise<ShareSource | undefined>
   origin(): string
   fetch?: typeof fetch
   /** This module wrote the file (a note not open in the editor): open views reload it. */
@@ -112,6 +123,11 @@ const MERGE_ORIGIN = 'public-share-merge'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
 
+/** Whether a binding is the note, or lies in the folder, `path` of the tree (`file`: that entry on disk, its archive). */
+const isBindingAt = (binding: PublicShareBinding, path: string, file?: string) => (
+  file === undefined ? binding.vaultPath === path || binding.vaultPath.startsWith(`${path}/`) : isSourceAt(binding.vaultPath, binding.source, path, file)
+)
+
 const sha256Hex = async (text: string) => {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -134,6 +150,8 @@ const sanitizeBinding = (value: unknown): PublicShareBinding | null => {
   const name = cleanName(raw.name)
   const token = typeof raw.token === 'string' && /^[A-Za-z0-9_-]{32,64}$/u.test(raw.token) ? raw.token : ''
   if (!shareId || !sharePath || !vaultPath || !name || !token) return null
+  const source = parseShareSource(raw.source)
+  const paused = parseSharePause(raw.paused)
   return {
     shareId,
     sharePath,
@@ -144,6 +162,8 @@ const sanitizeBinding = (value: unknown): PublicShareBinding | null => {
     basis: typeof raw.basis === 'string' ? raw.basis : null,
     ...(Array.isArray(raw.inkBasis) ? { inkBasis: raw.inkBasis.filter((id): id is string => typeof id === 'string' && id.length <= 48).slice(0, 40_000) } : {}),
     ...(raw.stopped === true ? { stopped: true } : {}),
+    ...(source ? { source } : {}),
+    ...(paused ? { paused } : {}),
   }
 }
 
@@ -211,6 +231,8 @@ type Pump = {
 export class PublicShareLive {
   private host: PublicShareHost | null = null
   private stateId = ''
+  /** The vault the bindings belong to; a note is only read for them while it is open. */
+  private vaultId: string | null = null
   private bindings: PublicShareBinding[] = []
   private readonly sessions = new Map<string, Session>()
   private readonly pumps = new Map<string, Pump>()
@@ -254,21 +276,25 @@ export class PublicShareLive {
     this.bindings = []
     this.host = null
     this.stateId = ''
+    this.vaultId = null
   }
 
   ready() { return this.loaded }
 
   private async load(host: PublicShareHost) {
     // The state id is set only once this vault's list is read: until then nothing is stored.
-    const stateId = await sha256Hex(`public-share-live:${await host.vaultId()}`)
+    const vaultId = await host.vaultId()
+    const stateId = await sha256Hex(`public-share-live:${vaultId}`)
     const raw = await host.readState(stateId)
     let list: unknown[] = []
     try { list = raw ? (JSON.parse(raw) as { bindings?: unknown[] }).bindings ?? [] : [] } catch { list = [] }
     if (this.host !== host) return
     this.stateId = stateId
+    this.vaultId = vaultId
     this.bindings = list.flatMap((item) => { const binding = sanitizeBinding(item); return binding ? [binding] : [] })
     this.changed()
-    for (const binding of this.bindings) if (!binding.stopped) this.ensureSession(binding)
+    for (const binding of this.bindings) if (!binding.stopped && !standsStill(binding)) this.ensureSession(binding)
+    void this.recheck()
   }
 
   private persist() {
@@ -292,8 +318,19 @@ export class PublicShareLive {
   list(): readonly PublicShareBinding[] { return this.bindings }
 
   bindingFor(path: string) {
-    return this.bindings.find((binding) => binding.vaultPath === path && !binding.stopped) ?? null
+    return this.bindings.find((binding) => binding.vaultPath === path && !binding.stopped && !standsStill(binding)) ?? null
   }
+
+  /** The bindings that follow their share now: not stopped, and their note is known to be the shared one. */
+  following() { return this.bindings.filter((binding) => !binding.stopped && !standsStill(binding)) }
+
+  /** Why the notes of this share stand still, for its line in the settings. */
+  pausedFor(shareId: string): SharePause | null {
+    return this.bindings.find((binding) => binding.shareId === shareId && !binding.stopped && binding.paused)?.paused ?? null
+  }
+
+  /** Whether the note at this path belongs to a share but is not certain to be the shared one. */
+  isPaused(path: string) { return this.bindings.some((binding) => binding.vaultPath === path && !binding.stopped && standsStill(binding)) }
 
   isBound(path: string | null | undefined) { return Boolean(path && this.bindingFor(path)) }
 
@@ -357,20 +394,26 @@ export class PublicShareLive {
     return { token: issued, editors }
   }
 
-  /** Binds a local note to a share note and starts its live session. Replaces an older binding of the same note. */
-  async bind(binding: PublicShareBinding) {
+  /**
+   * Binds a local note to a share note and starts its live session. Replaces an older binding of the same note. `picked`: the
+   * person chose this note just now, so what the tree shows there is the one; otherwise it has to be found by the share's memory.
+   */
+  async bind(binding: PublicShareBinding, picked = true) {
     const host = this.host
     await this.loaded
+    const source = binding.source ?? (picked ? await host?.pickSource?.(binding.vaultPath).catch(() => undefined) : undefined)
+    if (source) binding = { ...binding, source }
     // The vault changed meanwhile: this binding was meant for the previous one.
     if (host && this.host !== host) return
     const clean = sanitizeBinding(binding)
     if (!clean) throw new Error('Ungültige Freigabe.')
     const previous = this.sessions.get(clean.vaultPath)
     if (previous) await this.closeSession(previous)
-    this.bindings = [...this.bindings.filter((item) => item.vaultPath !== clean.vaultPath), clean]
+    // A share whose own note went missing keeps its binding: the note at its old path is another one.
+    this.bindings = [...this.bindings.filter((item) => item.vaultPath !== clean.vaultPath || (standsStill(item) && item.shareId !== clean.shareId)), clean]
     this.changed()
     await this.persistNow()
-    this.ensureSession(clean)
+    if (!clean.stopped && !standsStill(clean)) this.ensureSession(clean)
   }
 
   /** Stops following a share for this note (the note stays as it is). */
@@ -384,11 +427,11 @@ export class PublicShareLive {
 
   /**
    * The note, or a folder of notes, went to the trash: its bindings end (a new note at the same path must not
-   * follow the old share) and are returned, so an undo can restore them with restoreBindings.
+   * follow the old share) and are returned, so an undo can restore them with restoreBindings. `file`: the entry on disk.
    */
-  async unbindUnder(path: string): Promise<PublicShareBinding[]> {
+  async unbindUnder(path: string, file?: string): Promise<PublicShareBinding[]> {
     await this.loaded
-    const gone = this.bindings.filter((binding) => binding.vaultPath === path || binding.vaultPath.startsWith(`${path}/`))
+    const gone = this.bindings.filter((binding) => isBindingAt(binding, path, file))
     if (!gone.length) return []
     for (const binding of gone) {
       const session = this.sessions.get(binding.vaultPath)
@@ -412,21 +455,143 @@ export class PublicShareLive {
         if (clean) this.bindings = [...this.bindings, clean]
         continue
       }
-      await this.bind(binding)
+      await this.bind(binding, false)
     }
     this.changed()
     await this.persistNow()
   }
 
-  /** A bound note, or a folder holding bound notes, was renamed or moved in the vault. */
-  async renamed(from: string, to: string) {
+  /** A bound note, or a folder holding bound notes, was renamed or moved in the vault. `file`: the entry on disk before that. */
+  async renamed(from: string, to: string, file?: string) {
     if (from === to) return
-    const moved = this.bindings.filter((item) => item.vaultPath === from || item.vaultPath.startsWith(`${from}/`))
+    const moved = this.bindings.filter((item) => isBindingAt(item, from, file) && !((item.paused === 'other' || item.paused === 'unchecked') && !item.source?.archive && !item.source?.maybe))
     for (const binding of moved) {
       const session = this.sessions.get(binding.vaultPath)
       if (session) await this.closeSession(session)
       this.bindings = this.bindings.filter((item) => item !== binding)
-      await this.bind({ ...binding, vaultPath: `${to}${binding.vaultPath.slice(from.length)}` })
+      const moved = file === undefined ? { path: `${to}${binding.vaultPath.slice(from.length)}`, source: binding.source } : movedSource(binding.vaultPath, binding.source, { from, file, to })
+      await this.bind({ ...binding, vaultPath: moved.path, source: moved.source, paused: undefined }, false)
+    }
+  }
+
+  // ── Which note it is ────────────────────────────────────────────────────
+
+  private async pause(binding: PublicShareBinding, why: SharePause, source: ShareSource | undefined) {
+    if (!this.bindings.includes(binding)) return
+    if (binding.paused === why && JSON.stringify(binding.source) === JSON.stringify(source)) return
+    binding.paused = why
+    binding.source = source
+    this.persist()
+    const session = this.sessions.get(binding.vaultPath)
+    if (standsStill(binding) && session?.binding === binding) await this.closeSession(session)
+    this.changed()
+  }
+
+  /** Prints of the pages the server gave: any version of a share's page is one its note had, so asking again can wait. */
+  private readonly pages = new Map<string, { at: number; print: string }>()
+
+  /**
+   * The fingerprints that prove the note at `path` (proveShareSource): its text and handwriting against what was last both in the
+   * file and on the server. Only a binding that never knew that has to ask the server.
+   */
+  private proof(binding: PublicShareBinding, path: () => string) {
+    const strokes = binding.inkBasis ?? []
+    return {
+      mine: async () => {
+        const host = this.host
+        const file = await host?.readFile(path())
+        if (!host || typeof file !== 'string') throw new Error('The note cannot be read.')
+        const { looseIdOf } = await import('./liveInk')
+        const drawn = host.readPage ? (await host.readPage(path()))?.drawing?.strokes : undefined
+        const here = Array.isArray(drawn) ? drawn as Array<Parameters<typeof looseIdOf>[0]> : []
+        return [await notePrint({ text: visibleText(file), strokes: here.map((stroke) => looseIdOf(stroke)) })]
+      },
+      page: async () => {
+        if (binding.basis !== null) return [await notePrint({ text: binding.basis, strokes })]
+        const key = `${binding.shareId}\n${binding.sharePath}`
+        const known = this.pages.get(key)
+        if (known && Date.now() - known.at < PAGE_KNOWN_MS) return [known.print]
+        const page = await this.request(this.url(binding.shareId))
+        if (!Array.isArray(page.notes)) throw new Error('The page of the share could not be read.')
+        const note = (page.notes as Array<{ path?: unknown; content?: unknown }>).find((item) => item?.path === binding.sharePath)
+        const print = typeof note?.content === 'string' ? await notePrint({ text: visibleText(note.content), strokes }) : ''
+        this.pages.set(key, { at: Date.now(), print })
+        return [print]
+      },
+    }
+  }
+
+  /** Shares whose note's text can be read but not its handwriting: the text goes on, the page is left alone, the settings say so. */
+  private readonly unreadPages = new Set<string>()
+
+  /**
+   * Reads the bound note for the share, before anything of it is sent and before anything is written into it. Null: it is not
+   * certain to be that note (the binding stands still then), it cannot be read now, or it moved and its session starts anew.
+   */
+  private async readBound<T>(binding: PublicShareBinding, read: (path: string) => Promise<T | null>): Promise<T | null> {
+    if (!shareSourceLookup()) return read(binding.vaultPath)
+    let path = binding.vaultPath
+    const outcome = await readShareSource({
+      path,
+      known: binding.source,
+      vaultId: this.vaultId,
+      read: async (readPath) => {
+        path = readPath
+        const value = await read(readPath)
+        if (value === null) throw new Error('The note cannot be read.')
+        return value
+      },
+      proof: this.proof(binding, () => path),
+    })
+    if (!this.bindings.includes(binding)) return null
+    if (!outcome.ok) {
+      if ('source' in outcome && outcome.why !== 'wait') await this.pause(binding, outcome.why, outcome.source)
+      return null
+    }
+    if (outcome.readPath !== binding.vaultPath && this.bindingFor(outcome.readPath)) return null
+    const paused = this.unreadPages.has(binding.shareId) ? 'unreadable' as const : undefined
+    if (binding.paused !== paused || JSON.stringify(binding.source) !== JSON.stringify(outcome.source)) {
+      const shown = binding.paused !== paused
+      binding.source = outcome.source
+      if (paused) binding.paused = paused
+      else delete binding.paused
+      this.persist()
+      if (shown) this.changed()
+    }
+    if (outcome.readPath === binding.vaultPath) return outcome.value
+    // The converter gave the note another name: its session goes on there.
+    const session = this.sessions.get(binding.vaultPath)
+    if (session?.binding === binding) await this.closeSession(session)
+    this.bindings = this.bindings.filter((item) => item !== binding)
+    await this.bind({ ...binding, vaultPath: outcome.readPath }, false)
+    return null
+  }
+
+  /**
+   * Looks at the bound notes again (the tree changed, a note is about to be opened or reloaded): one that was replaced leaves
+   * its share before its text can get there, one that is back follows it again.
+   */
+  async recheck(paths?: readonly string[]) {
+    await this.loaded
+    if (paths && !this.bindings.some((item) => paths.includes(item.vaultPath))) return
+    if (!shareSourceLookup()) return
+    for (const binding of this.bindings.filter((item) => !item.stopped && (!paths || paths.includes(item.vaultPath)))) {
+      const verdict = await lookAtShareSource({ path: binding.vaultPath, known: binding.source, vaultId: this.vaultId })
+      if (!verdict || !this.bindings.includes(binding)) continue
+      if (verdict.go === 'stop') { await this.pause(binding, verdict.why, verdict.source); continue }
+      const occupied = standsStill(binding) && this.bindingFor(verdict.readPath)
+      if (occupied) continue
+      if (verdict.go === 'send' && !binding.paused && verdict.readPath === binding.vaultPath) continue
+      // Nothing joins the share while the server is asked.
+      if (verdict.go === 'ask' && !standsStill(binding)) await this.pause(binding, 'unchecked', binding.source)
+      const settled = this.readBound(binding, (path) => this.host?.readFile(path) ?? Promise.resolve(null)).then((read) => {
+        if (read === null || this.bindingFor(binding.vaultPath) !== binding) return
+        const session = this.ensureSession(binding)
+        // Its handwriting may be readable again.
+        if (this.unreadPages.has(binding.shareId) && session.inkLive) this.schedulePageWrite(session)
+      }).catch(() => undefined)
+      // Opening a note does not wait for that answer.
+      if (!paths) await settled
     }
   }
 
@@ -536,7 +701,13 @@ export class PublicShareLive {
       if (!session.closed) this.retrySession(session)
     })
     // Edits made while no session ran: the file against the basis.
-    const file = await host.readFile(binding.vaultPath).catch(() => null)
+    const file = await this.readBound(binding, (path) => host.readFile(path)).catch(() => null)
+    if (session.closed) return
+    if (file === null && shareSourceLookup()) {
+      // Not readable or on the move right now (a missing or replaced note closed the session above): it starts again in a while.
+      await note.close().catch(() => undefined)
+      return
+    }
     if (file === null) {
       // The local note is not there (deleted, moved outside FaNotes, or not readable right now): this run
       // leaves it alone. The binding stays, so a note that comes back follows the share on the next start.
@@ -544,6 +715,8 @@ export class PublicShareLive {
       return
     }
     this.mergeLocal(session, visibleText(file))
+    // The file may be edited before the write below: then that edit is merged, not written over.
+    session.lastWritten = visibleText(file)
     if (!session.attached) await this.writeFile(session)
     // Handwriting and text boxes made while no session ran join the share; what others drew comes into the file.
     if (session.inkLive) await this.syncPage(session).catch((error) => console.warn('[share-live] page could not be merged', error instanceof Error ? error.message : error))
@@ -586,8 +759,13 @@ export class PublicShareLive {
     const note = session.note
     if (!host || !note || session.attached) return
     const path = session.binding.vaultPath
-    const file = await host.readFile(path)
-    if (file === null || session.attached) return
+    const file = await this.readBound(session.binding, (target) => host.readFile(target))
+    if (session.attached || session.closed || session.note !== note) return
+    if (file === null) {
+      // Not readable or on the move right now: what the others wrote meanwhile comes into the file later.
+      if (shareSourceLookup() && !session.fileTimer) session.fileTimer = setTimeout(() => { session.fileTimer = null; if (!session.attached) void this.writeFile(session).catch(() => undefined) }, OPEN_RETRY_MS)
+      return
+    }
     let visible = visibleText(file)
     if (session.lastWritten !== null && !sameText(visible, session.lastWritten) && !sameText(visible, note.ytext.toString())) {
       // Somebody wrote the file since (sync from another device, an outside editor): merge that first.
@@ -595,6 +773,8 @@ export class PublicShareLive {
     }
     const text = note.ytext.toString()
     if (!sameText(visible, text)) {
+      // Edited while the note was looked up: merged on the next round, not written over.
+      if (shareSourceLookup() && await host.readFile(path) !== file) { this.scheduleFileWrite(session); return }
       await host.writeFile(path, withVisibleText(file, text))
       visible = text
       host.onWritten?.(path)
@@ -628,7 +808,20 @@ export class PublicShareLive {
       const note = session.note
       if (!host?.readPage || !host.writePage || !note || session.closed) return
       const path = session.binding.vaultPath
-      const page = await host.readPage(path)
+      const { binding } = session
+      const read = await this.readBound(binding, async (target) => {
+        try {
+          const page = await host.readPage!(target)
+          // Handwriting that was there and is not found at all now is not synced yet or damaged; erased handwriting leaves its page.
+          if (page && !page.drawing && binding.inkBasis?.length) throw new ShareIncompleteError('unreadable')
+          this.unreadPages.delete(binding.shareId)
+          return { page }
+        } catch (error) {
+          this.unreadPages.add(binding.shareId)
+          throw error
+        }
+      })
+      const page = read?.page
       if (!page || session.closed || session.note !== note) return
       const [{ LiveInk }, { LiveFields }] = await Promise.all([import('./liveInk'), import('./liveFields')])
       const strokes = Array.isArray(page.drawing?.strokes) ? (page.drawing.strokes as Array<{ points: Array<{ x: number; y: number }> } & Record<string, unknown>>).filter((stroke) => stroke && Array.isArray(stroke.points)) : []
@@ -840,6 +1033,10 @@ export class PublicShareLive {
     if (session.opening) await session.opening
     if (gaveUp()) return aborted
     if (!session.note) return { note: null, reason: 'offline' }
+    // The editor's text joins only while the note is still the shared one.
+    if (shareSourceLookup() && await this.readBound(binding, (target) => this.host?.readFile(target) ?? Promise.resolve(null)).catch(() => null) === null) return binding.paused === 'unreadable' ? { note: null, reason: 'offline' } : aborted
+    if (gaveUp()) return aborted
+    if (!session.note) return { note: null, reason: 'offline' }
     // A view without a text editor (a PDF note: its text is the .famd body with the text marks): the file stays
     // this module's, saves arrive through noteSaved, and the board binds the ink.
     if (options.text === false) { session.note.path = path; return { note: session.note } }
@@ -884,9 +1081,17 @@ export class PublicShareLive {
       return
     }
     // Saved while not bound to the editor (another view of the note): that text joins the live document.
-    this.mergeLocal(session, visibleText(text))
-    session.lastWritten = visibleText(text)
-    this.scheduleFileWrite(session)
+    const join = () => {
+      this.mergeLocal(session, visibleText(text))
+      session.lastWritten = visibleText(text)
+      this.scheduleFileWrite(session)
+    }
+    const host = this.host
+    if (!shareSourceLookup() || !host) { join(); return }
+    const { note } = session
+    void this.readBound(session.binding, (target) => host.readFile(target)).then((file) => {
+      if (file !== null && !session.closed && !session.attached && session.note === note) join()
+    }).catch(() => undefined)
   }
 
   /** Files changed outside the editor (vault watcher). */
@@ -896,6 +1101,7 @@ export class PublicShareLive {
       const session = this.sessions.get(path) ?? (/\.famd$/iu.test(path) ? this.sessions.get(path.replace(/\.famd$/iu, '.pdf')) : undefined)
       if (session?.note && !session.attached) this.scheduleFileWrite(session)
     }
+    void this.recheck()
   }
 
   /** Test hook: the sessions' live notes. */

@@ -230,7 +230,7 @@ for (const [name, content] of [['Doppel.md', '# Der Text\n'], ['Doppel.pdf', awa
   fs.utimesSync(path.join(profile.vault, name), new Date(Date.now() - 5 * 864e5), new Date(Date.now() - 5 * 864e5))
 }
 await createRequire(import.meta.url)('../electron/fanote-convert.cjs').createConverter({ appVersion: 'test', deviceName: 'Test' }).runBatch(profile.vault, { limit: 20 })
-assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile.vault, '.fanotes', 'fanote-aliases.json'), 'utf8')).aliases, { 'Doppel.pdf': 'Doppel (2).fanote' })
+assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile.vault, '.fanotes', 'fanote-aliases.json'), 'utf8')).aliases, { 'Doppel.md': 'Doppel.fanote', 'Doppel.pdf': 'Doppel (2).fanote' })
 fs.writeFileSync(path.join(profile.vault, 'Skript.pdf'), await linkedPdf())
 fs.writeFileSync(path.join(profile.vault, 'Links.md'), [
   '# Links', '',

@@ -824,7 +824,7 @@ await test('everything comes in as a parameter: backup folder elsewhere, readine
   const result = await importer.run(root, { exclude: [] })
   assert.equal(path.dirname(result.backup), elsewhere)
   assert.equal(await fsp.readFile(path.join(result.backup, 'A.md'), 'utf8'), 'a\n')
-  assert.deepEqual(await walkFiles(root), ['A.fanote', 'B.fanote'], 'nothing else is left in the vault')
+  assert.deepEqual(await walkFiles(root), ['.fanotes/fanote-aliases.json', 'A.fanote', 'B.fanote'], 'nothing else is left in the vault')
   assert.deepEqual(notices, [[root, 2]])
   assert.deepEqual(await importer.removedByImport(root, ['A.md']), ['A.md'])
   const loaded = spawnSync(process.execPath, ['-e', `const Module=require('module');const load=Module._load;Module._load=(name,...rest)=>{if(name==='electron')throw new Error('electron');return load(name,...rest)};console.log(typeof require(${JSON.stringify(require.resolve('../electron/fanote-import.cjs'))}).createImporter)`], { encoding: 'utf8' })
