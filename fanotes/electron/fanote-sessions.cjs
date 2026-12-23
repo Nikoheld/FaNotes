@@ -27,6 +27,7 @@ const store = require('./fanote-store.cjs')
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
 const { famdLogicalText } = require('./famd.cjs')
+const { staleNoteError } = require('./note-save-guard.cjs')
 const { judgeEntry, judgeOlderEntry, replacedSince } = require('./fanote-damage.cjs')
 
 const { core } = store
@@ -37,6 +38,8 @@ const SESSION_VERSION = 1
 const REQUIRED_ENTRIES = Object.freeze({ markdown: [ENTRY.noteMd], famd: [ENTRY.noteFamd], pdf: [ENTRY.documentPdf], story: [ENTRY.storyJson] })
 const BASE_MAX_BYTES = 8 * 1024 * 1024
 const LARGE_STORED_BYTES = 32 * 1024 * 1024
+// How often one pack starts again when another program replaces the archive while it is being written.
+const PACK_ATTEMPTS = 3
 
 const DEFAULT_TIMINGS = Object.freeze({
   tickMs: 2_000,
@@ -693,6 +696,16 @@ class FanoteSessions {
     return result
   }
 
+  /** The working copy as it is now as a conflict copy beside the archive, while its entry `name` still has the text `expected`. */
+  keepVersion(archivePath, name, expected) {
+    return this.withLock(archivePath, async () => {
+      const session = this.get(archivePath)
+      const { entries } = session ? await this.readWorkingCopy(session) : { entries: new Map() }
+      if (!entries.has(name) || Buffer.from(entries.get(name)).toString('utf8') !== expected) throw staleNoteError(archivePath)
+      return this.writeConflictCopy(session, entries)
+    })
+  }
+
   /**
    * Removes the entry `name` through `operation`. The removal is written down first: at the next start a file that is
    * missing without it was lost in a power cut and comes back.
@@ -752,9 +765,22 @@ class FanoteSessions {
   /**
    * The archive is read and replaced inside `serializeWrite` (the app's per-path write queue, which the sync uses for
    * its own writes of the archive), so a sync write never lands between our read of the disk and our rename.
+   * A program outside the app (Syncthing, a cloud folder, another computer on a network drive) does not know that queue:
+   * when it replaced the archive meanwhile, its version stays and the pack starts again from it, which merges or keeps both.
    */
   packLocked(archivePath, options = {}) {
-    return this.serializeWrite(archivePath, () => this.packSerialized(archivePath, options))
+    return this.serializeWrite(archivePath, async () => {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await this.packSerialized(archivePath, options)
+        } catch (error) {
+          if (error?.code !== 'fanote-archive-changed') throw error
+          this.log('fanote: the archive was changed by another program while packing', { archivePath, attempt })
+          // The working copy stays as it is, still dirty; the next pack tries again.
+          if (attempt >= PACK_ATTEMPTS) return { written: false, reason: 'archive-changed' }
+        }
+      }
+    })
   }
 
   async packSerialized(archivePath, { preview = null, previewFor = null, force = false, reason = 'idle' } = {}) {
@@ -774,7 +800,7 @@ class FanoteSessions {
         this.log('fanote: preparing entries failed', { archivePath, error: String(error?.message || error) })
       }
     }
-    const { entries: working, state } = await this.readWorkingCopy(session)
+    let { entries: working, state } = await this.readWorkingCopy(session)
     let entries = working
 
     // Did someone else write the archive since we opened or packed it?
@@ -787,7 +813,11 @@ class FanoteSessions {
         return { written: false, reason: 'archive-unreadable' }
       }
     }
-    let remoteTaken = onDisk ? await this.finishPending(session, entries, onDisk) : null
+    let remoteTaken = null
+    if (onDisk && await this.finishPending(session, entries, state, onDisk)) {
+      ({ entries: working, state } = await this.readWorkingCopy(session))
+      entries = working
+    }
     if (onDisk && onDisk.sha256 !== session.archiveSha256) {
       const merged = await this.mergeWithDisk(session, entries, onDisk)
       if (merged.conflict) {
@@ -852,7 +882,7 @@ class FanoteSessions {
     const title = contentChanged ? stem : (diskManifest?.title ?? session.manifest.title ?? stem)
     if (!force && !session.needsRewrite && diskManifest && !contentChanged
       && (diskManifest.preview?.source ?? null) === previewSource && diskManifest.title === title) {
-      await this.afterPack(session, state, onDisk.sha256, diskManifest, entries, remoteTaken)
+      await this.afterPack(session, state, onDisk, diskManifest, entries, remoteTaken)
       return { written: false, contentHash, reason: 'unchanged' }
     }
     const nowIso = new Date(this.now()).toISOString()
@@ -879,6 +909,7 @@ class FanoteSessions {
     const written = await store.writeFanoteFile(archivePath, bytes, {
       exclusive: !onDisk,
       expectedEntries: entries,
+      replaces: onDisk,
       beforeReplace: onDisk && this.snapshotPrevious
         ? async () => {
           try {
@@ -893,30 +924,71 @@ class FanoteSessions {
     })
     session.needsRewrite = false
     session.lastPackAt = this.now()
-    await this.afterPack(session, state, written.sha256, manifest, entries, remoteTaken)
+    await this.afterPack(session, state, written, manifest, entries, remoteTaken)
     this.onPacked({ archivePath, contentHash, previewFresh: previewInput === 'current', contentChanged, reason })
     return { written: true, contentHash, contentChanged }
   }
 
   /**
    * The archive is the one this session was writing when it was interrupted: it becomes the merge base, and entries it
-   * took from the other side go into the working copy unless they were edited here since. Returns those, or null.
+   * took from the other side go into the working copy unless they were edited here since. They are written there before the
+   * base moves on: kept in memory only, a save that then fails or starts again would find the old entry beside the new
+   * base and take it for an edit made here. Returns whether the working copy changed.
    */
-  async finishPending(session, entries, onDisk) {
+  async finishPending(session, entries, state, onDisk) {
     const pending = session.pending
-    if (!pending || onDisk.sha256 === session.archiveSha256 || onDisk.sha256 !== pending.archiveSha256) return null
-    const taken = new Map()
+    if (!pending || onDisk.sha256 === session.archiveSha256 || onDisk.sha256 !== pending.archiveSha256) return false
+    const written = new Set()
     for (const [name, before] of Object.entries(pending.taken)) {
       if ((entries.has(name) ? sha256(entries.get(name)) : null) !== before) continue
       const data = onDisk.archive.has(name) ? await onDisk.archive.read(name) : null
-      taken.set(name, data)
-      if (data) entries.set(name, data)
-      else entries.delete(name)
+      if (await this.writeTaken(session, name, data, state)) written.add(name)
     }
     session.archiveSha256 = pending.archiveSha256
     session.baseEntries = pending.baseEntries
     session.pending = null
-    return taken
+    if (written.size) {
+      const current = await walkFiles(session.entriesDir)
+      this.rememberTaken(session, written, current)
+      const known = asStateMap(session.fileState)
+      for (const name of written) {
+        if (current.has(name)) known.set(name, current.get(name))
+        else known.delete(name)
+      }
+      session.fileState = fileStateObject(known)
+    }
+    await this.persist(session).catch(() => {})
+    return written.size > 0
+  }
+
+  /**
+   * Writes (or, with null, removes) an entry of the other side in the working copy, only while its file still is what was
+   * read (`state`): a file the editor wrote since is newer and stays. Returns whether it was written.
+   */
+  async writeTaken(session, name, data, state) {
+    const target = entryTarget(session.entriesDir, name)
+    const packedState = asStateMap(state)
+    const info = await fsp.lstat(target).then((stat) => (stat.isFile() ? { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino } : null), () => null)
+    if (!sameFileState(new Map(info ? [[name, info]] : []), new Map(packedState.has(name) ? [[name, packedState.get(name)]] : []))) {
+      this.log('fanote: an entry changed while packing; keeping the newer working copy', { archivePath: session.archivePath })
+      return false
+    }
+    if (!data) {
+      await fsp.rm(target, { force: true })
+      return true
+    }
+    await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+    await writeDurable(target, data)
+    return true
+  }
+
+  /** What was taken from the other side is a file nobody saved here, like an unpacked one. */
+  rememberTaken(session, written, current) {
+    session.unpacked = { ...session.unpacked }
+    for (const name of written) {
+      if (current.has(name)) session.unpacked[name] = current.get(name)
+      else delete session.unpacked[name]
+    }
   }
 
   /**
@@ -936,9 +1008,10 @@ class FanoteSessions {
   /**
    * After a pack (or a pack that found nothing to write): entries taken from the other side and a new preview are
    * written into the working copy, the merge base becomes what is on disk now, and the session is clean unless the
-   * working copy changed while packing.
+   * working copy changed while packing. `archive` is the version read or written, with its file information of that
+   * moment: looked up here, the file could already be a newer one of another program, taken for known and never loaded.
    */
-  async afterPack(session, state, archiveSha256, manifest, entries, remoteTaken) {
+  async afterPack(session, state, archive, manifest, entries, remoteTaken) {
     const updates = new Map(remoteTaken ?? [])
     const currentPreview = await fsp.readFile(entryTarget(session.entriesDir, ENTRY.preview)).catch(() => null)
     const packedPreview = entries.get(ENTRY.preview)
@@ -948,25 +1021,16 @@ class FanoteSessions {
     // An entry taken from the other side is only written when the working copy still is what was packed. A file the
     // editor wrote while the archive was being written is newer than the merge: it stays, the session stays dirty and
     // the next pack sees it as a local change on top of the (now merged) base, so it wins.
-    const packedState = asStateMap(state)
     const written = new Set()
     for (const [name, data] of updates) {
-      const target = entryTarget(session.entriesDir, name)
       if (name !== ENTRY.preview) {
-        const info = await fsp.lstat(target).then((stat) => (stat.isFile() ? { size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino } : null), () => null)
-        if (!sameFileState(new Map(info ? [[name, info]] : []), new Map(packedState.has(name) ? [[name, packedState.get(name)]] : []))) {
-          this.log('fanote: an entry changed while packing; keeping the newer working copy', { archivePath: session.archivePath })
-          continue
-        }
+        if (await this.writeTaken(session, name, data, state)) written.add(name)
+        continue
       }
+      const target = entryTarget(session.entriesDir, name)
       written.add(name)
       if (!data) {
         await fsp.rm(target, { force: true })
-        continue
-      }
-      if (name !== ENTRY.preview) {
-        await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
-        await writeDurable(target, data)
         continue
       }
       const temporary = path.join(path.dirname(target), ownTempName())
@@ -974,8 +1038,8 @@ class FanoteSessions {
       await renameWithRetry(temporary, target)
     }
     session.pending = null
-    session.archiveSha256 = archiveSha256
-    session.archiveIdentity = await fsp.lstat(session.archivePath).then((info) => store.fileIdentity(info), () => null)
+    session.archiveSha256 = archive.sha256
+    session.archiveIdentity = store.fileIdentity(archive.info)
     session.manifest = {
       ...session.manifest,
       title: manifest.title,
@@ -999,12 +1063,7 @@ class FanoteSessions {
     const untouched = (map) => new Map([...map].filter(([name]) => !written.has(name)))
     const editedSince = !sameFileState(untouched(current), untouched(state))
     session.fileState = fileStateObject(current)
-    // What was taken from the other side is a file nobody saved here, like an unpacked one.
-    session.unpacked = { ...session.unpacked }
-    for (const name of written) {
-      if (current.has(name)) session.unpacked[name] = current.get(name)
-      else delete session.unpacked[name]
-    }
+    this.rememberTaken(session, written, current)
     session.dirty = editedSince
     session.firstDirtyAt = editedSince ? this.now() : 0
     if (editedSince) session.lastEditAt = this.now()

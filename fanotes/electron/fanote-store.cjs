@@ -12,7 +12,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 const core = require('./fanote-core.bundle.cjs')
-const { renameWithRetry } = require('./fs-retry.cjs')
+const { renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 
 /** Largest archive the desktop opens (the core refuses more than 1 GiB anyway). */
@@ -270,11 +270,25 @@ const syncDirectory = async (directory) => {
 }
 
 /**
- * Atomic, verified archive write (7.4). `exclusive` refuses to replace an existing file (conversion, new notes).
- * `expectedEntries` (name -> bytes) is compared with what was read back from disk. `onReplace(previousPath)` runs
- * before the rename while the previous archive is still in place (history snapshot).
+ * Whether `target` no longer holds the archive that was read (`readFanoteFile`). A file that is gone or cannot be read counts
+ * as changed: the save starts again and finds out what is there, so an archive that is written back is written as such.
  */
-const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedEntries = null, mode = 0o600, beforeReplace = null } = {}) => {
+const archiveReplacedSince = async (target, read) => {
+  const info = await fsp.lstat(target).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+  if (!info) return true
+  if (fileIdentity(info) === fileIdentity(read.info)) return false
+  // Another time or inode with the same bytes (copied back, a network drive that rounds times) is the same archive.
+  return readFanoteFile(target).then((now) => now.sha256 !== read.sha256, () => true)
+}
+
+/**
+ * Atomic, verified archive write (7.4). `exclusive` refuses to replace an existing file (conversion, new notes).
+ * `expectedEntries` (name -> bytes) is compared with what was read back from disk. `beforeReplace()` runs
+ * before the rename while the previous archive is still in place (history snapshot).
+ * `replaces` (what `readFanoteFile` returned) is the version the new one was made from. It is looked at right before every
+ * attempt to rename: when another program put a different one there or removed it, that stays and `fanote-archive-changed` is thrown.
+ */
+const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedEntries = null, mode = 0o600, beforeReplace = null, replaces = null } = {}) => {
   const directory = path.dirname(targetPath)
   const temporaryPath = path.join(directory, `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`)
   let handle
@@ -296,10 +310,17 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
     await verifyArchiveBytes(new Uint8Array(back.buffer, back.byteOffset, back.byteLength), expectedEntries)
     if (beforeReplace) await beforeReplace()
     if (exclusive) await publishNewFile(temporaryPath, targetPath)
-    else await renameWithRetry(temporaryPath, targetPath)
+    else if (replaces) {
+      await retryWhileBusy(async () => {
+        if (await archiveReplacedSince(targetPath, replaces)) throw Object.assign(new Error('the archive was replaced during the save'), { code: 'fanote-archive-changed' })
+        await fsp.rename(temporaryPath, targetPath)
+      })
+    } else await renameWithRetry(temporaryPath, targetPath)
     await syncDirectory(directory)
     forgetPeek(targetPath)
-    return { sha256: sha256(back) }
+    // `info`: the file as written. A rename keeps size, time and inode, so it also names the archive now in place, and
+    // never one that another program puts there next.
+    return { sha256: sha256(back), info }
   } catch (error) {
     if (handle) await handle.close().catch(() => {})
     await fsp.rm(temporaryPath, { force: true }).catch(() => {})

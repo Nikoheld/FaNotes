@@ -30,6 +30,8 @@ on:
       - 'fanotes/src/components/NoteLinkLayer.tsx'
       - 'fanotes/src/components/InkPreviewLayer.tsx'
       - 'fanotes/src/lib/packedInk.ts'
+      - 'fanotes/src/lib/sheetHands.ts'
+      - 'fanotes/scripts/check-ink-pen-down-electron.mjs'
       - 'fanotes/src/lib/inkBitmapCache.ts'
       - 'fanotes/src/lib/inkWindowPlan.ts'
       - 'fanotes/src/lib/inkRepaintJob.ts'
@@ -124,6 +126,9 @@ jobs:
       - name: A section resize or layer change still undoes after strokes arrive
         if: matrix.part == 'open'
         run: npm run check:ink-arrival-steps
+      - name: No board is made again under the pen (handwritten and PDF note)
+        if: matrix.part == 'open'
+        run: npm run check:ink-pen-down
       - name: A very heavy handwriting note saves, or says it cannot
         if: matrix.part == 'open'
         run: npm run check:ink-big-save

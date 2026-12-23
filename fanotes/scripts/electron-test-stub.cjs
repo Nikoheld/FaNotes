@@ -8,6 +8,11 @@
 // With FANOTES_TEST_UPDATER=<file> an update is always staged, and the install it would start is written to that file.
 // With FANOTES_TEST_HOLD_NEW=<path> the first file that is about to get this name (by a link or a rename) is held:
 // `<name>.held` in the folder of FANOTES_TEST_DIALOGS says so, and it goes on once `<name>.go` is there.
+// A file `<FANOTES_TEST_DIALOGS>.hold-pack` with a folder in it holds the next save of a .fanote there: after the app read the
+// archive, before it writes the new one. The file is then called `.held-pack`; the save goes on once that is removed.
+// `.hold-compose` (any text) and `.held-compose` do the same for the next rewrite of a big .famd: read and composed, not written.
+// `.hold-known` (a folder) and `.held-known` do it for a save that is through, or found nothing to write: the app has not yet
+// noted which file it knows.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -60,6 +65,42 @@ if (process.env.FANOTES_TEST_HOLD_NEW) {
       return original(from, target)
     }
   }
+}
+
+if (process.env.FANOTES_TEST_DIALOGS) {
+  const wish = `${process.env.FANOTES_TEST_DIALOGS}.hold-pack`
+  const held = `${process.env.FANOTES_TEST_DIALOGS}.held-pack`
+  const open = fs.promises.open
+  fs.promises.open = async (target, ...rest) => {
+    if (typeof target === 'string' && /^\.fanotes-\d+\.[0-9a-f]+\.tmp$/u.test(path.basename(target)) && fs.existsSync(wish) && fs.readFileSync(wish, 'utf8') === path.dirname(target)) {
+      fs.renameSync(wish, held)
+      while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+    }
+    return open(target, ...rest)
+  }
+  const { FanoteSessions } = require('../electron/fanote-sessions.cjs')
+  const afterPack = FanoteSessions.prototype.afterPack
+  FanoteSessions.prototype.afterPack = async function (session, ...rest) {
+    const [knownWish, knownHeld] = ['hold', 'held'].map((word) => `${process.env.FANOTES_TEST_DIALOGS}.${word}-known`)
+    if (fs.existsSync(knownWish) && fs.readFileSync(knownWish, 'utf8') === path.dirname(session.archivePath)) {
+      fs.renameSync(knownWish, knownHeld)
+      while (fs.existsSync(knownHeld)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+    }
+    return afterPack.call(this, session, ...rest)
+  }
+  // Before the main process loads it: it takes the function out of the module once.
+  const pool = require('../electron/famdOpenPool.cjs')
+  const holdCompose = (compose) => async (...args) => {
+    const composed = await compose(...args)
+    const [composeWish, composeHeld] = ['hold', 'held'].map((word) => `${process.env.FANOTES_TEST_DIALOGS}.${word}-compose`)
+    if (fs.existsSync(composeWish)) {
+      fs.renameSync(composeWish, composeHeld)
+      while (fs.existsSync(composeHeld)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+    }
+    return composed
+  }
+  pool.composeFile = holdCompose(pool.composeFile)
+  if (pool.composeInk) pool.composeInk = holdCompose(pool.composeInk)
 }
 
 const answers = () => {

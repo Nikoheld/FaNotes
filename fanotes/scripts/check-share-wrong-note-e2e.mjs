@@ -166,7 +166,7 @@ try {
   await until(async () => Boolean(await inkOf()), 'the live link of the handwritten note', 20_000)
   for (let count = 0; count < 3; count += 1) { await page.keyboard.press('Escape'); await sleep(150) }
   const full = await inkOf()
-  ok('a full handwritten page (72,000 points) goes out with every stroke', full.strokes === 900 && full.points <= 40_000, JSON.stringify(full))
+  ok('a full handwritten page (72,000 points) goes out with every stroke and point', full.strokes === 900 && full.points === 72_000, JSON.stringify(full))
   const whole = fs.readFileSync(at('Voll.fanote'))
   const damaged = Buffer.from(whole)
   damaged[damaged.indexOf('note.famd') + 400] ^= 0xff
