@@ -82,17 +82,17 @@ const companionOf = (body, sheet, height, marks = MARKS) => famd.serializeFamd(b
     strokes: marks.map((y, index) => ({ id: `s${index}`, color: '#c0392b', baseWidth: 4, tool: 'pen', points: [0, 1, 2, 3].map((k) => ({ x: (120 + 30 * k) / 900, y: y / height, pressure: 0.5, t: k * 12 })) })),
   },
 })
-const seedNote = (name, sheet, height, marks) => {
+const seedNote = (name, sheet, height) => {
   const body = bodyOf(name, sheet)
   fs.writeFileSync(inVault(`${name}.md`), body)
-  if (height) fs.writeFileSync(inVault(`${name}.famd`), companionOf(body, sheet, height, marks))
+  if (height) fs.writeFileSync(inVault(`${name}.famd`), companionOf(body, sheet, height))
 }
-const seedArchive = async (name, sheet) => {
+const seedArchive = async (name, sheet, height = PAGE, marks = MARKS) => {
   const body = bodyOf(name, sheet)
   const text = (value) => new TextEncoder().encode(value)
   const { bytes } = await store.core.writeFanote({
     kind: 'markdown', title: name, created: NOW, modified: NOW, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'android' },
-    entries: { 'note.md': text(body), 'note.famd': text(companionOf(body, sheet, PAGE)), 'preview.pdf': store.placeholderPreviewPdf() },
+    entries: { 'note.md': text(body), 'note.famd': text(companionOf(body, sheet, height, marks)), 'preview.pdf': store.placeholderPreviewPdf() },
     preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
   })
   fs.writeFileSync(inVault(`${name}.fanote`), bytes)
@@ -107,13 +107,15 @@ for (const id of ['bild-a', 'bild-b', 'bild-c', 'bild-d']) addSheet(id, 'image')
 for (const { name, sheet, archive } of TABLET) archive ? await seedArchive(name, sheet) : seedNote(name, sheet, PAGE)
 seedNote('EigenPdf', 'pdf-c')
 seedNote('EigenBild', 'bild-c')
-seedNote('EinfuegBild', 'bild-d')
 
 const fileOf = (name) => (fs.existsSync(inVault(`${name}.fanote`)) ? inVault(`${name}.fanote`) : inVault(`${name}.famd`))
 const inkOf = async (name) => {
   const file = fileOf(name)
   if (!fs.existsSync(file)) return null
-  const text = file.endsWith('.fanote') ? new TextDecoder().decode(await (await store.readFanoteFile(file)).archive.read('note.famd')) : fs.readFileSync(file, 'utf8')
+  if (!file.endsWith('.fanote')) return famd.parseFamd(fs.readFileSync(file, 'utf8')).payload?.ink ?? null
+  const { archive } = await store.readFanoteFile(file)
+  if (!archive.has('note.famd')) return null
+  const text = new TextDecoder().decode(await archive.read('note.famd'))
   return famd.parseFamd(text).payload?.ink ?? null
 }
 /** Paper px of every stroke, from the file. */
@@ -136,7 +138,7 @@ try {
     const layers = [...node.querySelectorAll('.worksheet-layer')]
     const zoom = node.getBoundingClientRect().height / node.offsetHeight
     const top = node.getBoundingClientRect().top
-    return { top, zoom, height: node.offsetHeight, room: node.parentElement.clientHeight - 64, content: Math.max(0, ...layers.map((layer) => (layer.getBoundingClientRect().bottom - top) / zoom)) }
+    return { top, zoom, height: node.offsetHeight, room: document.querySelector('.unified-note-view').clientHeight, content: Math.max(0, ...layers.map((layer) => (layer.getBoundingClientRect().bottom - top) / zoom)) }
   })
   const open = async (name) => {
     await openFile(page, name)
@@ -200,11 +202,13 @@ try {
     await setWindow(1280, 900)
   }
 
+  let content = 0
   for (const name of ['EigenPdf', 'EigenBild']) {
     await open(name)
     await pen()
     await sleep(600)
     const blank = await paper()
+    content = blank.height
     ok(`${name}: no empty room below the document without ink`, blank.height <= Math.max(blank.room, blank.content + 60) + 1, JSON.stringify(blank))
     ok(`${name}: and nothing is written by opening it`, !(await inkOf(name)))
     const wanted = [180, 300]
@@ -230,12 +234,9 @@ try {
   }
 
   // What the beta's insertion wrote: the content's height x 900 / 820 for the same sheet.
-  await open('EinfuegBild')
-  const content = (await paper()).height
-  await open('TabletBild')
   const stretch = 900 / 820
-  const body = bodyOf('EinfuegBild', 'bild-d')
-  fs.writeFileSync(inVault('EinfuegBild.famd'), companionOf(body, 'bild-d', content * stretch, MARKS.slice(0, 2).map((y) => y * stretch)))
+  await seedArchive('EinfuegBild', 'bild-d', content * stretch, MARKS.slice(0, 2).map((y) => y * stretch))
+  await page.locator('.file-tree__row', { hasText: 'EinfuegBild' }).first().waitFor({ timeout: 20_000 })
   await open('EinfuegBild')
   await pen()
   const inserted = await paper()
