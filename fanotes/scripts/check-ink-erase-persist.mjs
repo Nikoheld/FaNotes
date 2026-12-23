@@ -22,7 +22,7 @@ const server = await createServer({
   optimizeDeps: { noDiscovery: true },
   server: { middlewareMode: true },
 })
-const { drawingLoadStep, inkDocumentIsOwnSave, inkPagePersists } = await server.ssrLoadModule('/src/lib/overlayInteract.ts')
+const { drawingLoadStep, inkDocumentIsOwnSave, inkPagePersists, savedPageGoesTo } = await server.ssrLoadModule('/src/lib/overlayInteract.ts')
 await server.close()
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -50,6 +50,13 @@ assert.equal(inkDocumentIsOwnSave({ id: null, drawingJson: snapshot }, 'x1', sna
 assert.equal(inkDocumentIsOwnSave({ id: 'x1', drawingJson: snapshot }, 'x1', other), true, 'same record: the board holds the live strokes')
 assert.equal(inkDocumentIsOwnSave({ id: 'x1', drawingJson: snapshot }, 'x2', other), false, 'a different record with different ink is loaded')
 assert.equal(inkDocumentIsOwnSave({ id: null, drawingJson: snapshot }, 'x2', other), false)
+
+// The note was left and opened again while the save was on its way: the new board looks into the file.
+const openNow = { path: 'Note.famd', key: 7 }
+assert.equal(savedPageGoesTo(openNow, 'Note.famd', 7), 'board')
+assert.equal(savedPageGoesTo(openNow, 'Note.famd', 4), 'file')
+assert.equal(savedPageGoesTo(openNow, 'Note.famd', undefined), 'board', 'a host that does not say which board')
+assert.equal(savedPageGoesTo(openNow, 'Other.famd', 7), 'nobody')
 
 // The reported sequence, replayed against the rule: draw a, b → autosave starts
 // (snapshot ab, no id yet) → erase b while it is in flight → app echoes {x1, ab}.

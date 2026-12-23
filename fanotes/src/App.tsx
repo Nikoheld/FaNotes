@@ -325,6 +325,7 @@ import {
   overlaySessionAfterInkReady,
   overlaySessionAfterNoteSwitch,
   overlaySessionForNote,
+  savedPageGoesTo,
   type NoteOverlaySession,
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
@@ -1788,7 +1789,7 @@ export default function App({ startupBootstrap }: AppProps) {
       await new Promise((resolve) => { window.setTimeout(resolve, remake && !attempt ? 0 : externalInkRetryDelay(attempt)) })
       if (over()) return
       const shown = drawingSessionRef.current
-      if (boardInUse() || shown.path !== path || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
+      if (boardInUse() || shown.path !== path || (shown.pending && !shown.document) || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
       const requestId = ++drawingLoadRequestRef.current
       const tab = tabsRef.current.find((candidate) => candidate.path === path)
       const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '').catch(() => undefined)
@@ -8281,11 +8282,11 @@ export default function App({ startupBootstrap }: AppProps) {
     const notePath = notePathOverride ?? activePath
     // The note's file is gone: saving the strokes would create its handwriting file again as a note of its own.
     if (notePath && tabHoldsRef.current[notePath]?.kind === 'deleted') {
-      const { inkSummary: _summary, ...held } = payload
+      const { inkSummary: _summary, boardKey: _board, ...held } = payload
       heldInkRef.current.set(notePath, { ...held, noteRelativePath: notePath })
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
-    const { inkSummary, ...drawing } = payload
+    const { inkSummary, boardKey, ...drawing } = payload
     // What an earlier save found in the file: this one finds it again, unless the board has it by now.
     if (notePath === activePathRef.current) arrivedInkTurnRef.current += 1
     const asset = await window.fanotes.saveDrawing({
@@ -8345,9 +8346,11 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     if (activePathRef.current !== notePath) return result
-    setDrawingSession((current) => current.path === notePath ? { ...current, document } : current)
+    setDrawingSession((current) => savedPageGoesTo(current, notePath, boardKey) === 'board' ? { ...current, document } : current)
+    if (!notePath) return result
+    if (savedPageGoesTo(drawingSessionRef.current, notePath, boardKey) === 'file') bringInkRef.current(notePath)
     // The file had strokes of another device, and has them beside ours now: the open board takes them in too.
-    if (asset.arrivedInk && notePath && notePath === activePathRef.current) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
+    else if (asset.arrivedInk) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
     return result
   }, [activePath, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
   const saveDrawingAsset = useCallback((payload: DrawingSavePayload, notePathOverride?: string | null) => trackActivity('save', saveDrawingAssetUntracked(payload, notePathOverride)), [saveDrawingAssetUntracked])
@@ -11043,6 +11046,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         packedInk={inkBoard.document?.packedInk}
                         inkVersion={pdfSide.board ? undefined : inkBoard.document ? inkBoard.document.inkVersion : null}
                         externalInkSeq={externalInkSeq}
+                        boardKey={pdfSide.board ? undefined : inkBoard.key}
                         onExternalInkRefused={reloadOpenBoardInk}
                         inkPending={!pdfSide.board && noteDrawingPending}
                         title={`Handschrift · ${activeTab.title}`}

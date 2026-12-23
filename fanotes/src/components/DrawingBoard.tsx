@@ -500,7 +500,7 @@ import {
   growPageAroundLiveMark,
 } from '../lib/paperGrow'
 import { readSavedInkStrokes } from '../lib/inkDocument'
-import { arrivedStrokeScale, boardEditedSince, externalInkRetryDelay, planExternalInk, type ModelMap } from '../lib/inkExternalReload'
+import { arrivedStrokeScale, boardEditedSince, externalInkRetryDelay, planExternalInk, strokesNotOnBoard, type ModelMap } from '../lib/inkExternalReload'
 import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
 import { hasSameCircle } from '../lib/compassCircle'
@@ -1117,6 +1117,8 @@ export type DrawingSavePayload = {
   inkBase?: string
   /** What the saved layer contains, for the note's statistics. */
   inkSummary?: InkSummary
+  /** The board that saves (`boardKey`), for a host that can have made another one for the same note since. */
+  boardKey?: number
 }
 
 export type InkActivity =
@@ -1205,6 +1207,8 @@ export type DrawingBoardProps = {
   inkVersion?: string | null
   /** Counts the pages that came from a change of the file under the open note (the sync, another program). */
   externalInkSeq?: number
+  /** Goes with every save of this board. */
+  boardKey?: number
   /** The new page cannot be taken into the open board (a stroke was removed or moved, the page changed): load it again. */
   onExternalInkRefused?: () => void
   className?: string
@@ -1842,6 +1846,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   packedInk = null,
   inkVersion,
   externalInkSeq = 0,
+  boardKey,
   onExternalInkRefused,
   className = '',
   inline = false,
@@ -4323,7 +4328,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     function mergeRemoteDocument(initialDrawingJson: string, openId: string | null) {
       const merged = strokesAfterRemoteJson(strokesRef.current, loadedDrawingJsonRef.current, initialDrawingJson)
-      const added = merged.slice(strokesRef.current.length)
+      let added = merged.slice(strokesRef.current.length)
+      if (added.length) {
+        const page = JSON.parse(initialDrawingJson) as Partial<DrawingDocument>
+        const here = { w: sourceWidthRef.current, h: sourceHeightRef.current, ox: sourceOriginXRef.current, oy: sourceOriginYRef.current }
+        const from = { w: page.sourceWidth ?? here.w, h: page.sourceHeight ?? here.h, ox: page.sourceOriginX ?? here.ox, oy: page.sourceOriginY ?? here.oy }
+        added = strokesNotOnBoard(added, from, strokesRef.current, here)
+      }
       const normalized = safeInkStrokes(added.map((stroke) => {
         const raw = stroke as { baseWidth?: number; width?: number }
         return { ...stroke, baseWidth: raw.baseWidth ?? raw.width }
@@ -9675,8 +9686,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       drawingJson: drawingDocumentJson(drawing),
       ...(inkVersionRef.current === undefined ? {} : { inkBase: inkVersionRef.current }),
       inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
+      ...(boardKey === undefined ? {} : { boardKey }),
     }
-  }, [activeMode, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
+  }, [activeMode, boardKey, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
 
   /** A record exists once the page was loaded from the note or written by this board. */
   const inkRecordExists = useCallback(() => (

@@ -81,41 +81,46 @@ const run = async (fanote) => {
     const held = `${profile.dialogs}.held-ink-save`
     check(`${name}: the page is open`, await onBoard() === ROWS, String(await onBoard()))
 
-    // One save is held; the sheet grows under the pen; the next save waits behind the first.
-    const first = await sheet()
-    await page.mouse.move(first.left + 400, first.top + 300)
-    for (let step = 0; step < 40 && (await sheet()).end > first.bottom - 120; step += 1) { await page.mouse.wheel(0, 120); await sleep(60) }
-    await sleep(1000)
-    const before = await sheet()
-    const x = before.left + before.width * 0.2
-    fs.writeFileSync(hold, '1')
-    await draw(Array.from({ length: 12 }, (_, k) => ({ x: x + k * 8, y: before.end - 200 + (k % 2) * 4 })))
-    await until(() => fs.existsSync(held), 'the first save is through', 60_000, 50)
-    await draw(Array.from({ length: 60 }, (_, k) => ({ x: x + k * 5, y: before.end - 24 + Math.sin(k / 6) * 8 })))
-    await sleep(400)
-    const grown = await sheet()
-    check(`${name}: the sheet grew while the save was on its way`, grown.height > before.height + 20, `${before.height} -> ${grown.height}`)
-    await sleep(4000)
-    check(`${name}: two strokes more on the board`, await onBoard() === ROWS + 2, String(await onBoard()))
-    fs.rmSync(held)
-    await sleep(6000)
-    check(`${name}: still two strokes more once both saves are through`, await onBoard() === ROWS + 2, String(await onBoard()))
-    const file = await until(async () => { const ink = await saved().catch(() => null); return ink && ink.strokes.length >= ROWS + 2 ? ink : null }, 'the page is in the file', 60_000)
-    check(`${name}: and in the file`, file.strokes.length === ROWS + 2, String(file.strokes.length))
+    // One save is held; the sheet grows under the pen; the next save waits behind the first. The first time the board has its
+    // page from the file (all of it came twice), the second time from a save of its own (only what was drawn since did).
+    let count = ROWS
+    for (const turn of ['the first time', 'again']) {
+      count += 2
+      const first = await sheet()
+      await page.mouse.move(first.left + 400, first.top + 300)
+      for (let step = 0; step < 40 && (await sheet()).end > first.bottom - 120; step += 1) { await page.mouse.wheel(0, 120); await sleep(60) }
+      await sleep(1000)
+      const before = await sheet()
+      const x = before.left + before.width * 0.2
+        fs.writeFileSync(hold, '1')
+      await draw(Array.from({ length: 12 }, (_, k) => ({ x: x + k * 8, y: before.end - 200 + (k % 2) * 4 })))
+      await until(() => fs.existsSync(held), 'the first save is through', 60_000, 50)
+      await draw(Array.from({ length: 60 }, (_, k) => ({ x: x + k * 5, y: before.end - 24 + Math.sin(k / 6) * 8 })))
+      await sleep(400)
+      const grown = await sheet()
+      check(`${name}, ${turn}: the sheet grew while the save was on its way`, grown.height > before.height + 20, `${before.height} -> ${grown.height}`)
+      await sleep(4000)
+      check(`${name}, ${turn}: two strokes more on the board`, await onBoard() === count, String(await onBoard()))
+      fs.rmSync(held)
+      await sleep(6000)
+      check(`${name}, ${turn}: still two strokes more once both saves are through`, await onBoard() === count, String(await onBoard()))
+      const file = await until(async () => { const ink = await saved().catch(() => null); return ink && ink.strokes.length >= count ? ink : null }, 'the page is in the file', 60_000)
+      check(`${name}, ${turn}: and in the file`, file.strokes.length === count, String(file.strokes.length))
+    }
 
     // The same with a stroke taken back meanwhile: it stays away.
     fs.writeFileSync(hold, '1')
     const now = await sheet()
-    await draw(Array.from({ length: 12 }, (_, k) => ({ x: x + 200 + k * 8, y: now.end - 320 + (k % 2) * 4 })))
+    await draw(Array.from({ length: 12 }, (_, k) => ({ x: now.left + now.width * 0.2 + 200 + k * 8, y: now.end - 420 + (k % 2) * 4 })))
     await until(() => fs.existsSync(held), 'the first save is through', 60_000, 50)
     await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus({ preventScroll: true }))
     await page.keyboard.press('Control+z')
     await sleep(4000)
-    check(`${name}: the stroke is taken back`, await onBoard() === ROWS + 2, String(await onBoard()))
+    check(`${name}: the stroke is taken back`, await onBoard() === count, String(await onBoard()))
     fs.rmSync(held)
     await sleep(6000)
-    check(`${name}: and stays away once both saves are through`, await onBoard() === ROWS + 2, String(await onBoard()))
-    const after = await until(async () => { const ink = await saved().catch(() => null); return ink && ink.strokes.length === ROWS + 2 ? ink : null }, 'the taken back stroke is out of the file', 30_000).catch(() => null)
+    check(`${name}: and stays away once both saves are through`, await onBoard() === count, String(await onBoard()))
+    const after = await until(async () => { const ink = await saved().catch(() => null); return ink && ink.strokes.length === count ? ink : null }, 'the taken back stroke is out of the file', 30_000).catch(() => null)
     check(`${name}: in the file as well`, Boolean(after), String((await saved()).strokes.length))
   } finally {
     await stop(app, browser)
