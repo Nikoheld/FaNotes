@@ -186,7 +186,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
-class MainActivity : ComponentActivity() {
+class MainActivity : WatchedActivity() {
     private val model: FaNotesViewModel by viewModels()
     private val openTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -413,6 +413,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 val touchscreen = androidx.compose.ui.platform.LocalContext.current.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
                 CompositionLocalProvider(LocalTouch provides ch.fasrv.fanotes.desk.TouchMetrics(ch.fasrv.fanotes.desk.touchLarge(desk["touch-large"], touchscreen))) {
+                WatchTyping((application as FaNotesApplication).graph.quiet::touched) {
                 FaNotesScreen(
                     model = model,
                     onOpenVault = { openTree.launch(null) },
@@ -462,6 +463,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onDismiss = { sheetDialog = false },
                     )
+                }
                 }
                 }
             }

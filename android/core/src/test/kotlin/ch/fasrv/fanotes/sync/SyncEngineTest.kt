@@ -4595,6 +4595,75 @@ class SyncEngineTest {
         }
     }
 
+    /** For the journal of the device: fixed words and numbers, and the name of a note only in [SyncEvent.path]. */
+    @Test
+    fun aListenerHearsFixedWordsAndNeverASentence() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val heard = java.util.Collections.synchronizedList(mutableListOf<SyncEvent>())
+        val engineA = engine(SyncApi(server), hostA, "Tablet A")
+        val engineB = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet B" }, automatic = { true }, onEvent = { heard += it }))
+        engineB.attach(hostB)
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/Secret plan.md", "Hello from A\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.put("Notes/Secret plan.md", "Hello from A revised\n".encodeToByteArray(), 2_000)
+            hostB.put("Notes/Secret plan.md", "Hello from B\n".encodeToByteArray(), 3_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            server.failTransport = true
+            engineB.syncNow()
+            server.failTransport = false
+
+            val events = heard.toList()
+            val words = events.map { it.word }
+            assertTrue("signed-in" in words, "$words")
+            assertTrue("round" in words, "$words")
+            assertTrue("offline" in words, "$words")
+            val conflict = events.first { it.word == "conflict" }
+            assertEquals("Notes/Secret plan.md", conflict.path)
+            assertEquals("warn", conflict.level)
+            assertTrue(events.any { it.word == "round" && it.numbers["conflicts"] == 1 && it.ms != null }, "$events")
+            for (event in events) {
+                val written = listOfNotNull(event.level, event.word, event.code) + event.numbers.keys
+                assertTrue(written.all { Regex("[A-Za-z0-9_-]{1,64}").matches(it) }, "only words: $written")
+                assertTrue(written.none { it.contains("ada") || it.contains("Secret") || it.contains("Tablet") }, "no name: $written")
+            }
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    /** Kanti+ and every other user of the engine that sets no listener gets the same sync, and a broken one harms nobody. */
+    @Test
+    fun aListenerThatThrowsChangesNothingAboutTheSync() = runBlocking {
+        assertNull(SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }).onEvent)
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet A" }, automatic = { true }, onEvent = { error("the journal is broken") }))
+        engineA.attach(hostA)
+        val engineB = engine(SyncApi(server), hostB, "Tablet B")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notes/Hello.md", "Hello\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            assertEquals(SyncStatus.IDLE, engineA.state.value.status)
+            assertNull(engineA.state.value.error)
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            assertEquals("Hello\n", hostB.read("Notes/Hello.md").decodeToString())
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
     private fun engine(api: SyncApi, host: SyncHost, name: String): SyncEngine {
         val engine = SyncEngine(api, SyncEngineOptions(platform = "android", deviceName = { name }, automatic = { true }))
         engine.attach(host)

@@ -29,6 +29,10 @@ const { createUpdateManager, githubReleaseAssetUrl, stableStringify, WINDOWS_INS
 const { createUpdateLocks, waitForInstallToFinish } = require('../electron/update-lock.cjs')
 const { BACKOFF_BASE_MS, LOG_FILE, MAX_LOG_BYTES, appendLog, backoffDelay, detectMeteredConnection, loopbackFetch, readStatus, readUpdateSettings, runBackgroundUpdate } = require('../electron/background-update.cjs')
 
+// The updater looks the host up to name the cause of a failure. A machine that resolves GitHub to a local address
+// (some CI runners do) would turn every failure here into "the school network catches the name".
+require('node:dns').promises.lookup = async () => ({ address: '140.82.121.6', family: 4 })
+
 const PACKAGE_BYTES = 10 * 1024 * 1024 + 64 * 1024
 const HOUR = 60 * 60 * 1000
 

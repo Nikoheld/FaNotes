@@ -1008,6 +1008,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 }
 .note-text-field.is-selected .note-text-field-resize,
 .note-text-field:hover .note-text-field-resize { display: grid; }
+.note-text-layer.is-read-only :is(.note-text-field-move, .note-text-field-resize) { display: none; }
 .note-text-field-toolbar {
   display: flex;
   align-items: center;

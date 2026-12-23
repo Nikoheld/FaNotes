@@ -569,6 +569,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (vaultUnreachableNotice != null) return
         val notice = VAULT_UNREACHABLE_NOTICE
         vaultUnreachableNotice = notice
+        graph.deviceJournal.vaultUnreachable(error)
         message.value = notice
     }
 
@@ -712,6 +713,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val generation = ++openGeneration
+        val askedAt = android.os.SystemClock.elapsedRealtime()
         openJob = viewModelScope.launch {
             try {
                 if (swappedSplit(open.value?.path, splitPath.value)?.first == path) {
@@ -747,6 +749,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (open.value?.path != path && editorMenu.value?.startsWith("pdf-") == true) editorMenu.value = null
                 session.replace(note.document)
                 open.value = noteOpened(note)
+                recognition.pageOpened()
                 markdown.value = note.markdown
                 spellingLanguage.value = "unknown"
                 foldedHeadings.value = foldsForSections(note.markdown, note.document)
@@ -772,8 +775,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 persistWorkspace()
                 recordBug("note", path)
+                graph.deviceJournal.opened(path, android.os.SystemClock.elapsedRealtime() - askedAt)
                 if (generation == openGeneration && open.value?.path == path) resumeStudyTimer(path)
             } catch (error: Exception) {
+                if (error !is kotlinx.coroutines.CancellationException) graph.deviceJournal.openFailed(path, error)
                 if (generation == openGeneration && fromHistory != null) noteTrail.value = fromHistory
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
             }
@@ -858,6 +863,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         dirty = true
         unsaved.value = true
         editRevision += 1
+        // Text from the on-screen keyboard reaches no event of the activity.
+        graph.quiet.touched()
+        recognition.pauseReading()
         if (refreshCanvas) canvasToken.value += 1
         publishBusy()
         saveJob?.cancel()
@@ -1923,6 +1931,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 boxesNeedSave = false
                 try {
                     val ticket = diskWrites.begin()
+                    val saveBegan = android.os.SystemClock.elapsedRealtime()
                     val saved = try { withContext(Dispatchers.IO) { try {
                         boxes.groupBy { it.worksheetId }.forEach { (id, group) ->
                             if (id.isNotEmpty() && group.isNotEmpty()) writeMovedBoxes(id, group.map { it.box })
@@ -1938,6 +1947,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         val written = graph.store.save(note, document, text, textFieldBase = base, guardDisk = true)
                         written to listNoteHistory(graph.vault, historyPathFor(written))
                     } finally { ticket.end() } } } finally { ticket.end() }
+                    graph.deviceJournal.saved(note.path, android.os.SystemClock.elapsedRealtime() - saveBegan)
                     // A forced open may have replaced the note while this one was written: the file is saved, but the
                     // editor now shows another note and must keep its own state. This check comes before the revision
                     // check, otherwise the loop would continue with the other note's editor state.
@@ -1965,9 +1975,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     recognition.afterSave()
                     return
                 } catch (error: ch.fasrv.fanotes.vault.NoteChangedOnDiskException) {
+                    graph.deviceJournal.savedAside(note.path)
                     noteChangedElsewhere(note.path, error.conflictPath, revision)
                     return
                 } catch (error: Exception) {
+                    if (error !is kotlinx.coroutines.CancellationException) graph.deviceJournal.saveFailed(note.path, error)
                     // A cancelled save is not a failure: the newer save that cancelled it writes the note.
                     savePhase.value = if (error is kotlinx.coroutines.CancellationException) "saving" else "error"
                     // The moved boxes were not written; keep them pending for the retry.
@@ -4595,6 +4607,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     val diagnostics: ch.fasrv.fanotes.desk.DiagnosticsClient get() = graph.diagnostics
 
+    /** For the settings card of the journal on this tablet, whose report also says how the app stands. */
+    internal val journalGraph: AppGraph get() = graph
+
     private var diagnosticsJob: kotlinx.coroutines.Job? = null
 
     /**
@@ -6272,6 +6287,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitPath.value = mainNote.path
         refreshSplitBackdrop(mainNote)
         open.value = noteOpened(savedSplit)
+        recognition.pageOpened()
         markdown.value = savedSplit.markdown
         foldedHeadings.value = foldsForSections(savedSplit.markdown, savedSplit.document)
         rememberTab(savedSplit.path)
@@ -6500,6 +6516,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun scheduleSplitSave() {
+        graph.quiet.touched()
         splitUnsaved.value = true
         splitNote?.let { note ->
             // Sync leaves the split note alone while it holds an unsaved edit (A-12).
@@ -7034,6 +7051,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val next = deskSettings.value + (key to value)
         deskSettings.value = next
         graph.writeDesk(next)
+        graph.deviceJournal.setting(key, value)
         if (key == "diagnostics-usage" || key == "diagnostics-logs") {
             graph.configureDiagnostics(next)
             diagnosticsTick()
