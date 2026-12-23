@@ -3,6 +3,7 @@ package ch.fasrv.fanotes
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
@@ -32,14 +33,27 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** The editor and the table overlay it needs, in one view tree (the overlay cannot live inside an EditText). */
-class SplitEditorHost(context: Context) : FrameLayout(context) {
-    val editor = SplitEditorView(context)
-    internal val tables = TableCellEditor(this, editor)
+class SplitEditorHost(context: Context, barStage: FrameLayout? = null) : FrameLayout(context) {
+    val editor = SplitEditorView(context, embedded = barStage != null)
+    internal val tables = TableCellEditor(this, editor, barStage)
+
+    /** The line of the caret, or the open table cell, in px of this view; null while the text is not laid out. */
+    internal fun caretRect(): RectF? = if (tables.active) tables.cellRect() else editor.caretRect()
+
+    /** The keyboard left the text and every table cell. */
+    var onLeave: () -> Unit = {}
 
     init {
         addView(editor, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         editor.tables = tables
         tables.attach()
+        editor.onFocusLeft = { noteLeave() }
+        tables.onFocusLeft = { noteLeave() }
+    }
+
+    private fun noteLeave() {
+        // A step from the text into a cell, or from cell to cell, is not leaving.
+        post { if (!editor.hasFocus() && !tables.hasFocus()) onLeave() }
     }
 }
 
@@ -50,7 +64,12 @@ class SplitEditorHost(context: Context) : FrameLayout(context) {
  * stays plain Markdown and the editor's own history records each step. The raw pipes are never shown while a cell
  * is edited; "Markdown-Quelltext bearbeiten" drops the caret into the table to show them.
  */
-internal class TableCellEditor(private val host: FrameLayout, private val editor: SplitEditorView) {
+internal class TableCellEditor(
+    private val host: FrameLayout,
+    private val editor: SplitEditorView,
+    /** Where the toolbar lives when the editor is a small box: the page around it, so the box does not cut it off. */
+    private val barStage: FrameLayout? = null,
+) {
     private val context get() = host.context
     private val density = host.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).toInt()
@@ -64,6 +83,35 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
     private var reveal = false
     private var bottomOfTable = 0f
     var active = false
+        private set(value) {
+            if (field == value) return
+            field = value
+            onActive(value)
+        }
+
+    /** A cell opened or closed. */
+    var onActive: (Boolean) -> Unit = {}
+    internal var onFocusLeft: () -> Unit = {}
+
+    /** In a box: a cell was opened and has its place; the page brings it into sight. */
+    var onReveal: () -> Unit = {}
+
+    val barHeight: Int get() = bar.measuredHeight
+
+    /** The open cell in px of the host; null until its table is drawn, which gives the cell its place. */
+    fun cellRect(): RectF? {
+        if (reveal) return null
+        val params = cell.layoutParams
+        return RectF(cell.translationX, cell.translationY, cell.translationX + params.width, cell.translationY + params.height)
+    }
+
+    /** The highest place the toolbar may take on [barStage], below the page's own toolbar. */
+    var barCeiling: () -> Int = { 0 }
+
+    fun hasFocus(): Boolean = cell.hasFocus()
+
+    /** The toolbar is under a finger or the pen. */
+    var barPressed = false
         private set
 
     private val cell = CellEditText(context)
@@ -105,12 +153,16 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
         }
         cell.setOnKeyListener { _, keyCode, event -> onKey(keyCode, event) }
         cell.setOnFocusChangeListener { _, focused ->
-            if (!focused) cell.post { if (active && !cell.hasFocus() && !editor.hasFocus()) close() }
+            if (!focused) cell.post {
+                // In a box the page decides: it closes the box, and the cell with it.
+                if (barStage == null && active && !cell.hasFocus() && !editor.hasFocus()) close()
+            }
+            if (!focused) onFocusLeft()
         }
         host.addView(cell, FrameLayout.LayoutParams(dp(120), dp(36)))
         buildBar()
         bar.visibility = View.GONE
-        host.addView(bar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        (barStage ?: host).addView(bar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
     }
 
     // ---- toolbar ---------------------------------------------------------------------------------------------------
@@ -133,6 +185,13 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
                 setPadding(dp(8), 0, dp(8), 0)
                 minimumWidth = dp(38)
                 setOnClickListener { run() }
+                setOnTouchListener { view, event ->
+                    when (event.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> barPressed = true
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> view.post { barPressed = false }
+                    }
+                    false
+                }
             }
             val image = ImageView(context).apply {
                 setImageDrawable(drawable)
@@ -251,6 +310,14 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
         return false
     }
 
+    /** Opens a cell of the [index]-th table of the text; false when that table is not one the grid can hold. */
+    fun openCell(index: Int, targetRow: Int, targetColumn: Int): Boolean {
+        val found = findPipeTables(editor.text?.toString().orEmpty()).getOrNull(index) ?: return false
+        if (targetRow >= found.table.rowCount || targetColumn >= found.table.columnCount) return false
+        open(found.startLine, targetRow, targetColumn, selectAll = false)
+        return true
+    }
+
     private fun open(line: Int, targetRow: Int, targetColumn: Int, selectAll: Boolean) {
         val found = block(line) ?: return close()
         val table = found.table
@@ -324,8 +391,10 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
         val rect = geometry.cellRect(row, column) ?: return
         val offsetX = editor.totalPaddingLeft - editor.scrollX
         val offsetY = editor.totalPaddingTop - editor.scrollY
-        val height = max(rect.height().toInt(), dp(28))
-        val width = max(rect.width().toInt(), min(dp(150), max(host.width, dp(150))))
+        val stage = barStage
+        // In a box the overlay keeps to the box: the sheet decides how large its rows are.
+        val height = if (stage != null) rect.height().toInt() else max(rect.height().toInt(), dp(28))
+        val width = if (stage != null) max(rect.width().toInt(), min(dp(150), host.width)) else max(rect.width().toInt(), min(dp(150), max(host.width, dp(150))))
         val params = cell.layoutParams as FrameLayout.LayoutParams
         if (params.width != width || params.height != height) {
             params.width = width
@@ -338,25 +407,30 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
         cell.translationY = rect.top + offsetY
         // The toolbar sits above the table, or below it when the table starts at the top of the view.
         bar.measure(
-            View.MeasureSpec.makeMeasureSpec(max(host.width - dp(8), 0), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(max((stage ?: host).width - dp(8), 0), View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
         val barHeight = bar.measuredHeight
         val barWidth = bar.measuredWidth
-        val tableTop = geometry.top + offsetY
-        val tableBottom = geometry.top + geometry.rowHeight * geometry.rows + offsetY
+        val originX = if (stage != null) host.left.toFloat() else 0f
+        val originY = if (stage != null) host.top.toFloat() else 0f
+        val ceiling = if (stage != null) barCeiling().toFloat() else 0f
+        val room = (stage ?: host)
+        val tableTop = originY + geometry.top + offsetY
+        val tableBottom = originY + geometry.top + geometry.rowHeight * geometry.rows + offsetY
         var barTop = tableTop - barHeight - dp(6)
-        if (barTop < 0) barTop = tableBottom + dp(6)
-        barTop = barTop.coerceIn(0f, max(0f, (host.height - barHeight).toFloat()))
+        if (barTop < ceiling) barTop = tableBottom + dp(6)
+        barTop = barTop.coerceIn(0f, max(0f, (room.height - barHeight).toFloat()))
         val barParams = bar.layoutParams as FrameLayout.LayoutParams
         if (barParams.width != barWidth) {
             barParams.width = barWidth
             bar.layoutParams = barParams
         }
-        bar.translationX = (geometry.left + offsetX).coerceIn(0f, max(0f, (host.width - barWidth).toFloat()))
+        bar.translationX = (originX + geometry.left + offsetX).coerceIn(0f, max(0f, (room.width - barWidth).toFloat()))
         bar.translationY = barTop
         if (reveal) {
             reveal = false
+            if (stage != null) return onReveal()
             val viewHeight = editor.height
             if (rect.top + offsetY < dp(56)) {
                 editor.scrollBy(0, (rect.top + offsetY - dp(56)).toInt())
@@ -372,16 +446,27 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
     private fun commitCell() {
         val found = block() ?: return close()
         val next = found.table.withCell(row, column, escapePipeCell(cell.text.toString()))
-        if (next == found.table) return
-        write(found, next)
+        if (next == found.table || write(found, next)) return
+        // The text is full: the cell shows what is stored, never letters that are not.
+        val shown = cell.text.toString()
+        val change = ch.fasrv.fanotes.desk.minimalReplacement(shown, found.table.cell(row, column))
+        suppress = true
+        try {
+            cell.text.replace(change.from, change.to.coerceAtMost(cell.length()), change.insert)
+            cell.setSelection((change.from + change.insert.length).coerceAtMost(cell.length()))
+        } finally {
+            suppress = false
+        }
     }
 
-    private fun write(found: PipeTableBlock, next: PipeTable) {
+    /** False when the text has no room for it; nothing is changed then. */
+    private fun write(found: PipeTableBlock, next: PipeTable): Boolean {
         val text = editor.text?.toString().orEmpty()
         val replaced = text.substring(0, found.from) + next.serialize() + text.substring(found.to)
+        if (replaced == text) return true
         selfEdit = true
         try {
-            editor.applyTableEdit(replaced)
+            return editor.applyTableEdit(replaced)
         } finally {
             selfEdit = false
         }
@@ -390,8 +475,7 @@ internal class TableCellEditor(private val host: FrameLayout, private val editor
     /** A structural edit: rewrites the table and moves the cell editor to [targetRow]/[targetColumn]. */
     private fun change(next: PipeTable, targetRow: Int, targetColumn: Int) {
         val found = block() ?: return close()
-        write(found, next)
-        open(startLine, targetRow, targetColumn, selectAll = true)
+        if (write(found, next)) open(startLine, targetRow, targetColumn, selectAll = true)
     }
 
     private fun align(value: TableAlign) {

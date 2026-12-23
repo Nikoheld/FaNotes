@@ -5,7 +5,7 @@ import ch.fasrv.fanotes.json.jsonNumber
 
 // The sync AutoMerge of one text box that both devices changed since the base: a port of the desktop's
 // `mergeNoteTextFieldParts` (fanotes/electron/noteTextFieldMerge.mjs). It works on the raw JSON of the box, not on the
-// desk package's NoteTextField: that model has no `form`, clamps and defaults its values, and drops fields it does
+// desk package's NoteTextField: that model clamps and defaults its values and drops fields it does
 // not know, which would lose data in a sync merge. The part rules are the same as `combineNoteTextFields` in
 // desk/NoteTextFieldMerge.kt (place, text, size, colour, bold; the newer edit wins a part both changed).
 // merge-golden.json pins the two platforms to the same bytes.

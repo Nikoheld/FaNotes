@@ -39,7 +39,7 @@ export type NoteTextField = {
   /**
    * PDF notes: the box is fitted to a form field of the page ("Formularfelder"): exact font size, baseline, line
    * distance or character boxes. Additive: x, y, width and fontSize still hold a valid box at about the same
-   * place, so a build that does not know `form` (older desktop builds, Android) shows the text there and keeps
+   * place, so a build that does not know `form` (older desktop and Android builds) shows the text there and keeps
    * it; such a build drops the key when it saves, and the box is then an ordinary text box.
    */
   form?: NoteTextFieldForm

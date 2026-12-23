@@ -118,8 +118,8 @@ class NoteTextFieldEditor(payload: JsonValue.Obj) {
     fun saved(sent: List<NoteTextField>, savedPayload: JsonValue.Obj) {
         val stored = parseNoteTextFields(savedPayload.array("textFields"))
         val storedTombstones = parseNoteTextFieldTombstones(savedPayload.array("textFieldTombstones"))
-        base = stored
         val next = if (fields === sent || !noteTextFieldsDiffer(fields, sent)) stored else mergeNoteTextFields(sent, fields, stored)
+        base = noteTextFieldsKnown(sent, next, stored)
         val dead = storedTombstones.map { it.id }.toSet()
         // A box deleted here while the save ran keeps its own tombstone.
         tombstones = (tombstones.filter { it.id !in dead && fields.none { box -> box.id == it.id } } + storedTombstones)
