@@ -291,7 +291,9 @@ const drawingIndex = (rights, byLook) => {
     const at = balanceOf(entry)
     const reach = entry.x.span > MIN_SPAN_PX * 2 ? 3 * SHAPE_PX / entry.x.span : 1
     const shaped = () => between(listOf('b', look), at - reach, at + reach)
-    return entry.timed ? [...between(listOf('t', look), entry.start - 0.5, entry.start + 0.5), ...shaped().filter((index) => !rights[index].timed)] : shaped()
+    if (!entry.timed) return shaped()
+    const then = between(listOf('t', look), entry.start - 0.5, entry.start + 0.5)
+    return then.length ? then : shaped().filter((index) => !rights[index].timed)
   }
 }
 
@@ -393,6 +395,8 @@ export const pairDrawings = (left, right, frame, hints = []) => {
   const maps = hints.filter((hint) => hint && hint.w > 0 && hint.h > 0).map((hint) => ({ x: hint.w / frame.w, y: hint.h / frame.h, bx: 0, by: 0 }))
   const page = pageMapOf(open)
   if (page) maps.push(page)
+  // One shape again and again: every way a few of them can lie on each other, and the counting below decides.
+  if (!open.length) for (const [index, candidate] of [...edges].sort((one, other) => one[2] - other[2]).slice(0, 24)) maps.push(stretchOf(lefts[index], rights[candidate]))
   const single = []
   while (open.length && maps.length + single.length < 40) {
     const map = stretchOf(open[0].left, open[0].right)

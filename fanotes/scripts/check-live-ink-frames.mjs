@@ -15,7 +15,7 @@ const problems = []
 const test = async (name, body) => { try { await body(); console.log(`PASS  ${name}`) } catch (error) { problems.push(name); console.log(`FAIL  ${name}: ${String(error.message).split('\n')[0]}`) } }
 
 let seed = Number(process.env.SEED) || 7
-const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+const random = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
 let clock = 5000
 const page = (h = 1273, w = 1154) => ({ w, h, ox: 0, oy: 0 })
 /** A pen stroke given in px of the paper; `timed: false` as in an old note or an import. */
@@ -76,7 +76,10 @@ class Device {
 }
 const pair = (frames = [page(), page()], options = [{}, {}]) => { const room = new Room(); return [new Device(room, frames[0], options[0]).open(), new Device(room, frames[1], options[1]).open()] }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
-const count = (label, devices, expected) => assert.deepEqual(devices.map((device) => [device.strokes.length, device.ink.size]), devices.map(() => [expected, expected]), label)
+const count = (label, devices, expected) => {
+  const seen = devices.map((device) => [device.strokes.length, device.ink.size])
+  assert.ok(seen.flat().every((value) => value === expected), `${label}: ${expected} expected, on the board and in the document ${JSON.stringify(seen)}`)
+}
 const near = (device, spots, limit = 1.2) => {
   const left = device.spots()
   for (const spot of spots) { const at = left.findIndex((other) => Math.hypot(other[0] - spot[0], other[1] - spot[1]) <= limit); assert.ok(at >= 0, `a stroke at ${spot.map(Math.round)} is not there: ${JSON.stringify(left.map((item) => item.map(Math.round)))}`); left.splice(at, 1) }
@@ -208,6 +211,13 @@ await test('a PDF note: the sheet gets wider around its pages', async () => {
   const pdf = (w, h) => ({ w, h, ox: (w - 794) / 2, oy: 0, pdf: [794, 40, 24, 1] })
   const [a, b] = pair([pdf(1154, 2300), pdf(1400, 2300)]); const at = (device) => device.draw(...[0, 1, 2, 3].map((k) => pen(device.frame, 100 + k * 90, 300 + k * 400)))
   at(a); at(b); const spots = a.spots(); near(b, spots); a.restart(); b.restart(); await settle(); count('strokes', [a, b], 8); near(a, spots); near(b, spots)
+})
+await test('one shape many times, a page of copies', async () => {
+  for (const timed of [true, false]) {
+    const [a, b] = pair(undefined, [{ old: true }, { old: true }]); const stroke = pen(a.frame, 0, 0, { timed })
+    a.draw(...Array.from({ length: 30 }, (_, k) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x + (100 + (k % 5) * 90) / a.frame.w, y: point.y + (90 + Math.floor(k / 5) * 100) / a.frame.h })) })))
+    a.grow({ h: 1450 }); const spots = a.spots(); a.quit(); a.old = false; a.open(); await settle(); count('strokes', [a, b], 30); near(a, spots)
+  }
 })
 await test('ruler lines at equal distances, an old note', async () => {
   const [a, b] = pair(undefined, [{ old: true }, { old: true }]); a.draw(...Array.from({ length: 12 }, (_, k) => line(a.frame, 200, 100 + k * 100, 700)), pen(a.frame, 300, 500, { timed: false }), pen(a.frame, 300, 800, { timed: false }))
