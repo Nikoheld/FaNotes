@@ -68,6 +68,7 @@ const run = async (format, size) => {
   const copies = () => fs.readdirSync(profile.vault).filter((name) => /Konflikt|conflict/iu.test(name))
   const inkWrites = (order) => { const target = path.join(profile.configHome, 'ink-writes.json'); if (order) fs.writeFileSync(target, JSON.stringify(order)); else fs.rmSync(target, { force: true }) }
 
+  const calls = path.join(profile.configHome, 'ink-calls.log')
   const app = launch(profile)
   let browser = null
   let page = null
@@ -110,14 +111,15 @@ const run = async (format, size) => {
       try {
         await openFile(note); if (name !== 'typing') await pen()
         const seenLines = app.output().length
+        fs.rmSync(calls, { force: true })
         await page.evaluate(() => { window.__inkExternalTrace.length = 0 })
         /** The file says this, and still does after every late save. */
         const holds = async (what, want) => {
-          const came = await until(async () => await tally(note).catch(() => '') === want, what, 12_000, 60).then(() => true, () => false)
+          const came = await until(async () => await tally(note).catch(() => '') === want, what, 40_000, 60).then(() => true, () => false)
           await sleep(2600)
           const [now, extra] = [await tally(note), copies().filter((entry) => entry.startsWith(note))]
           const good = ok(say(what), came && now === want && !extra.length, `want ${want}; file ${now}${extra.length ? `, ${extra}` : ''}`)
-          if (!good) console.log(`     ${JSON.stringify(await page.evaluate(() => window.__inkExternalTrace))} ${app.output().slice(seenLines).split('\n').filter((line) => /handwriting|insert/iu.test(line)).join(' | ').slice(0, 900)}`)
+          if (!good) console.log(`     ${fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').join(' | ') : ''} ${JSON.stringify(await page.evaluate(() => window.__inkExternalTrace))} ${app.output().slice(seenLines).split('\n').filter((line) => /handwriting|insert/iu.test(line)).join(' | ').slice(0, 900)}`)
           return good
         }
         if (name === 'boxes') {

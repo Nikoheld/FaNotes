@@ -112,7 +112,7 @@ assert.match(app, /setDrawingSession\(\(current\) => current\.path === notePath 
 assert.match(board, /useEffect\(\(\) => \(\) => \{\s*(?:if \(saveRetryTimerRef\.current !== null\) window\.clearTimeout\(saveRetryTimerRef\.current\)\s*)?(?:if \(handedOverRef\.current\) \{\s*const carried = carriedInkOf\([^\n]+\)\s*if \(carried\) handedOverRef\.current\(carried\)\s*return\s*\}\s*)?if \(dirtyRef\.current && inkPagePersists\(strokesRef\.current\.length, inkRecordExists\(\)\)\) void saveLatestRef\.current\(\)\s*\}, \[(?:inkFrame, )?inkRecordExists\]\)/)
 
 // 3. One FAMD-first read for every path that opens ink; embedded ink carries the note's marker id.
-const reader = section(app, 'const readNoteInk = async (path: string, content: string)', '\n}\n', 'readNoteInk')
+const reader = section(app, 'const readNoteInk = async (path: string, content: string', '\n}\n', 'readNoteInk')
 assert.ok(reader.indexOf('readFamdInk(path)') < reader.indexOf('readDrawing(markerId)'), 'FAMD companion is read before the library record')
 assert.match(reader, /noteInkDocument\(embedded, markerId\)/)
 const openDrawing = section(app, 'const openDrawing = useCallback(() => {', '}, [activeTab, closeMainViews, noteDrawingKey, toast])', 'openDrawing')

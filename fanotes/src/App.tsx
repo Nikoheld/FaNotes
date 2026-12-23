@@ -830,11 +830,12 @@ const attachNoteInk = (content: string, id: string) => {
  * points at. Every path that opens ink for a note goes through this, so the
  * pen never resumes from an older copy of the page.
  */
-const readNoteInk = async (path: string, content: string): Promise<DrawingLibraryDocument | null> => {
+/** `fresh`: the file was just written, so a read that began before does not count. */
+const readNoteInk = async (path: string, content: string, fresh = false): Promise<DrawingLibraryDocument | null> => {
   // A file outside the vault has no ink, whatever its text says.
   if (isExternalNotePath(path)) return null
   const markerId = noteInkId(content)
-  const pending = noteCompanionLoads.get(path)
+  const pending = fresh ? undefined : noteCompanionLoads.get(path)
   if (pending) {
     try {
       const loaded = await pending
@@ -1762,7 +1763,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [boardInUse])
   /** The page the app itself wrote into the open note: always a new board, never one that has the page from before. */
   const showWrittenInk = useCallback(async (path: string, content: string) => {
-    const document = await readNoteInk(path, content)
+    const document = await readNoteInk(path, content, true)
     if (activePathRef.current !== path) return
     await handOverBoard(path)
     if (activePathRef.current !== path) return
@@ -9351,11 +9352,14 @@ export default function App({ startupBootstrap }: AppProps) {
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
     hold: async () => {
-      const board = drawingBoardRef.current
-      const release = () => { textFieldsWrittenPathRef.current = null; board?.release() }
       if (!await saveCurrentWork()) return null
-      if (board && drawingBoardRef.current === board) {
-        try { await board.hold() } catch { return null }
+      // The board there now: that save can have taken long enough for another one to come.
+      let board: DrawingBoardHandle | null = null
+      const release = () => { textFieldsWrittenPathRef.current = null; board?.release() }
+      while (drawingBoardRef.current !== board) {
+        board?.release()
+        board = drawingBoardRef.current
+        try { await board?.hold() } catch { return null }
       }
       // The last ink save can have taken a line out of the text (an undone conversion), or grown the sheet under the boxes.
       if (await flushPendingWrites({ keepHeld: true }) && (!textFieldDirtyRef.current || await flushNoteTextFields())) {
