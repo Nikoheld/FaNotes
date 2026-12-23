@@ -213,6 +213,8 @@ import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/i
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { inkStampExtent, stampFactorRange } from '../lib/inkStamp'
 import { MarginTranscript } from './MarginTranscript'
+import { canReadPages, usePageReading } from './usePageReading'
+import { inkReadingKey } from '../lib/pageReadingKey'
 import { addPersonalWord } from '../lib/spellingSuggest'
 import { replaceTranscriptWord } from '../lib/marginTranscript'
 import {
@@ -221,6 +223,7 @@ import {
   mergeTranscriptRun,
   planTranscriptRun,
   transcriptAfterConversion,
+  type ConversionReading,
   type TranscriptEntry,
 } from '../lib/transcriptUpdate'
 import { detectScribbleErase } from '../lib/scribbleErase'
@@ -2215,6 +2218,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const transcriptUpdatedAtRef = useRef<string | null>(null)
   const indexedStrokeCountRef = useRef(0)
   const transcriptNeedsFullRebuildRef = useRef(false)
+  /** The user changed ink of this page since it was opened: only then may a reading for the search go into the note. */
+  const inkEditedRef = useRef(false)
+  /** Name of the ink as the file holds it (`inkReadingKey`), taken before the layout moves a point. */
+  const openedInkKeyRef = useRef<Promise<string> | null>(null)
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const queuedSaveCountRef = useRef(0)
   const saveRetryTimerRef = useRef<number | null>(null)
@@ -2338,6 +2345,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   ), [])
   const [revision, setRevision] = useState(0)
   const [transcriptRevision, setTranscriptRevision] = useState(0)
+  const [openedRevision, setOpenedRevision] = useState(0)
   const [isDirty, setIsDirty] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isRecognizing, setIsRecognizing] = useState(false)
@@ -2367,9 +2375,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [correction, setCorrection] = useState('')
   const correctionRef = useRef('')
   correctionRef.current = correction
+  // The ink changed or the user emptied the text: what is typed there now is no reading of the page.
+  useEffect(() => { if (!correction) pageConversionRef.current = null }, [correction])
   const [wholeFormulaResult, setWholeFormulaResult] = useState(false)
   /** The ink reading behind the current conversion: its lines and strokes become training lines on insert. */
   const inkConversionRef = useRef<{ result: InkRecognitionResult; strokes: Stroke[] } | null>(null)
+  /** What the conversion on the card read, when it read the whole page as text; null for a selection, a formula or typed text. */
+  const pageConversionRef = useRef<ConversionReading | null>(null)
   /**
    * A line of the text on the card was sent to the AI provider: the card no longer says that everything is local, until a new
    * reading replaces that text. Counts only while the card holds text: a stroke, a selection or another mode empties it before.
@@ -2815,7 +2827,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (options.updateTranscript !== false && !options.appendOnly) transcriptNeedsFullRebuildRef.current = true
     if (options.redrawCommitted !== false) committedCanvasDirtyRef.current = true
     exportCacheRef.current = null
-    if (options.updateTranscript !== false) setTranscriptRevision((current) => current + 1)
+    if (options.updateTranscript !== false) {
+      inkEditedRef.current = true
+      setTranscriptRevision((current) => current + 1)
+    }
     bumpRevision()
   }, [bumpRevision])
 
@@ -4032,14 +4047,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (inline && !inputActive) {
-      setConversionOpen(false)
+      // Also ends a running conversion: its result would come back without the selection it belongs to.
+      closeConversion()
       setTextToHandwritingOpen(false)
       setMathSolverSelection(null)
       setMathCorrectionSession(null)
       setMathCorrectorEnabled(false)
       clearRecognitionScope()
     }
-  }, [clearRecognitionScope, inline, inputActive])
+  }, [clearRecognitionScope, closeConversion, inline, inputActive])
 
   const scheduleRedraw = useCallback(() => {
     if (drawFrameRef.current !== null) return
@@ -4259,6 +4275,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
       indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
+      openedInkKeyRef.current = null
+      setOpenedRevision((current) => current + 1)
       bumpInkRevision({ updateTranscript: false })
       if (edited) setDirty(true)
       updateHistoryState()
@@ -4399,6 +4417,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       transcriptUpdatedAtRef.current = typeof raw.transcriptUpdatedAt === 'string' ? raw.transcriptUpdatedAt : null
       indexedStrokeCountRef.current = handwritingStrokes(strokes).length
       transcriptNeedsFullRebuildRef.current = false
+      inkEditedRef.current = false
+      openedInkKeyRef.current = canReadPages() ? inkReadingKey(strokes) : null
+      setOpenedRevision((current) => current + 1)
       if (raw.detectedRecognitionMode === 'math' || raw.detectedRecognitionMode === 'text') {
         setRecognizedMode(raw.detectedRecognitionMode)
       }
@@ -9870,17 +9891,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
   }, format === 'pdf'), [exportStrokes, paperStyle, runOpenSheet, settings.paperSquareMm, settings.smoothing, title])
 
-  const exportPdfNoteMarks = useCallback(() => runOpenSheet<PdfNoteMarksSnapshot>(title, async ({ paper, cssWidth, cssHeight }) => {
-    const { captureTextFields, capturePdfPageBoxes, withFieldPictures } = await import('../lib/noteExport/sheetCapture')
-    const fields = await withFieldPictures(paper, captureTextFields(paper, textFieldsRef.current))
-    return {
-      paperWidth: cssWidth,
-      paperHeight: cssHeight,
-      strokes: exportStrokes(),
-      smoothing: settings.smoothing,
-      pages: capturePdfPageBoxes(paper),
-      fields: fields.map((field) => ({ id: field.id, page: field.page, side: field.side, left: field.left, top: field.top, width: field.width, fontSize: field.fontSize, color: field.color, bold: field.bold, text: field.text, ...(field.pictures ? { pictures: field.pictures } : {}), ...(field.form ? { form: field.form } : {}) })),
-    }
+  const exportPdfNoteMarks = useCallback(() => runOpenSheet<PdfNoteMarksSnapshot>(title, async ({ paper }) => {
+    const { capturePdfNoteMarks } = await import('../lib/noteExport/sheetCapture')
+    return capturePdfNoteMarks(paper, textFieldsRef.current, { strokes: exportStrokes(), smoothing: settings.smoothing })
   }), [exportStrokes, runOpenSheet, settings.smoothing, title])
 
   const saveDrawing = useCallback((insertAfterSave: boolean, silent = false) => {
@@ -10127,6 +10140,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     const engineStrokes: Stroke[] = snapshotStrokes(handwritingStrokes(scopedStrokes ?? strokesRef.current))
     if (!engineStrokes.length) return
+    const wholePage = !recognitionStrokesRef.current && engineStrokes.length === handwritingStrokes(strokesRef.current).length
+    let inkWithinLimit = true
     const runId = ++recognitionRunRef.current
     setIsRecognizing(true)
     setRecognitionProgress(null)
@@ -10270,10 +10285,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (requestedMode !== 'math' && !qwenVisionUsed) {
         let ink: InkRecognitionResult | null = null
         try {
-          const [{ recognizeInk }, { activateInkPersonalization }] = await Promise.all([
+          const [{ inkReadsWhole, recognizeInk }, { activateInkPersonalization }] = await Promise.all([
             import('../lib/inkRecognition'),
             import('../lib/inkPersonalization'),
           ])
+          inkWithinLimit = inkReadsWhole(engineStrokes)
           await activateInkPersonalization(recognitionLanguage).catch(() => null)
           ink = await recognizeInk(
             engineStrokes,
@@ -10342,7 +10358,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           const image = renderEnhancedMathImage(engineStrokes, sourceWidth, sourceHeight)
           if (image) {
             const enhanced = await window.fanotes.recognizeEnhancedMath(image)
-            if (runId !== recognitionRunRef.current) return
             // The independent MathWriting holdout shows a clear gain for
             // fractions, roots, limits, integrals and scripts. Simple linear
             // expressions remain on the existing recognizer: replacing those
@@ -10362,6 +10377,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         } catch {
           // Optional formula model failed; the classic math result stays.
         }
+        if (runId !== recognitionRunRef.current) return
       }
 
       if (include) {
@@ -10378,6 +10394,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         value = merged
       }
       inkConversionRef.current = read
+      const leftOut = read?.result.leftOut
+      pageConversionRef.current = wholePage && resolvedMode === 'text' && value.trim()
+        ? { text: read?.result.text ?? value, whole: !leftOut?.words.length && !leftOut?.drawing.length && inkWithinLimit }
+        : null
       if (!include) setAiAsked(false) // Left-out ink is added to the text of the card, which may hold an answer.
       const detection = proseDetection ?? automaticDetection
       setAutomaticResult(detection ? {
@@ -11449,8 +11469,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inkRecordExists, revision, saveDrawing])
 
+  // Apps without the line model (the web app) still read the newest pieces of the page with the glyph recognizer.
   useEffect(() => {
-    if (transcriptRevision === 0 || !strokesRef.current.length) return
+    if (transcriptRevision === 0 || !strokesRef.current.length || canReadPages()) return
     let cancelled = false
     let ready = false
     let idleId: number | null = null
@@ -11491,6 +11512,39 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.removeEventListener('blur', handleActivity)
     }
   }, [saveDrawing, transcriptRevision, updateHiddenTranscript])
+
+  /** The formulas the glyph recognizer finds on a page that is no prose, a few strokes at a time. */
+  const readFormulas = useCallback(async (strokes: Stroke[], stop: () => boolean) => {
+    const found: Array<{ y: number; text: string }> = []
+    const [loaded, recognitionEngine] = await Promise.all([resourcesRef.current ?? loadRecognitionResources(), loadRecognitionModule()])
+    if (!loaded.model.length) return found
+    for (const chunk of backgroundRecognitionChunks(strokes as InkStroke[], sourceHeightRef.current)) {
+      await waitForBackgroundIdle()
+      if (stop()) return []
+      const read = recognitionEngine.recognizeAutomaticExpression(chunk, loaded.model, loaded.labels, loaded.layoutExamples, recognitionLanguage, 'math')
+      const text = read.mode === 'math' ? read.value.trim() : ''
+      if (text) found.push({ y: chunk.reduce((sum, stroke) => sum + strokeCenterY(stroke), 0) / chunk.length, text })
+    }
+    return found
+  }, [recognitionLanguage])
+
+  usePageReading(`${openedRevision}:${transcriptRevision}`, inkEditedRef, openedInkKeyRef, {
+    language: recognitionLanguage,
+    strokes: () => snapshotStrokes(handwritingStrokes(strokesRef.current)),
+    page: () => ({ width: sourceWidthRef.current, height: sourceHeightRef.current }),
+    busy: () => exportingCanvasRef.current || isRecognizing || activeStrokeRef.current !== null || inkLoadBlocksSave(),
+    keepInNote: settings.experimentalHandwritingToText,
+    formulas: readFormulas,
+    transcript: () => searchTranscriptRef.current,
+    store: (transcript) => {
+      // A live note this device may only read is never written to.
+      if (liveNoteRef.current && !liveNoteRef.current.canWrite) return
+      searchTranscriptRef.current = transcript
+      setMarginTranscript(transcript)
+      transcriptUpdatedAtRef.current = new Date().toISOString()
+      void saveDrawing(false, true)
+    },
+  })
 
   const changeRecognitionMode = useCallback((nextMode: RecognitionPreference) => {
     if (nextMode === mode) return
@@ -11588,6 +11642,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!cleaned) return
     setNotice(null)
     const inkConversion = inkConversionRef.current // of this text: a run may end while it is inserted
+    const pageConversion = activeMode === 'text' ? pageConversionRef.current : null
     try {
       const inserted = await onInsertMarkdown(activeMode === 'math' ? `$${cleaned}$` : cleaned)
       if (!inserted) {
@@ -11630,9 +11685,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
 
-      searchTranscriptRef.current = transcriptAfterConversion(searchTranscriptRef.current, cleaned, recognitionScope)
+      searchTranscriptRef.current = transcriptAfterConversion(searchTranscriptRef.current, cleaned, pageConversion ? 'page' : 'selection', pageConversion ?? undefined)
       transcriptUpdatedAtRef.current = new Date().toISOString()
-      if (recognitionScope === 'page') {
+      if (pageConversion) {
         indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
         transcriptNeedsFullRebuildRef.current = false
       }
@@ -11646,7 +11701,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Konvertierung konnte nicht eingefügt werden.' })
       }
     }
-  }, [activeMode, clear, correction, onInsertMarkdown, onTrainingChanged, recognitionLanguage, recognitionScope, saveDrawing, settings.keepDrawingAfterInsert, sourceHeight, sourceWidth, tokens, wholeFormulaResult])
+  }, [activeMode, clear, correction, onInsertMarkdown, onTrainingChanged, recognitionLanguage, saveDrawing, settings.keepDrawingAfterInsert, sourceHeight, sourceWidth, tokens, wholeFormulaResult])
 
   const importTraining = useCallback(async (file: File) => {
     setIsImporting(true)
@@ -14429,6 +14484,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             setMarginTranscript(searchTranscriptRef.current)
             addPersonalWord(to)
             setDirty(true)
+            bumpRevision() // the autosave runs per revision: without it the word waited for the next stroke
           }}
         />
       )}

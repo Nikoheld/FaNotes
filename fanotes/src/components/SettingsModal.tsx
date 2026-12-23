@@ -253,8 +253,9 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Persönliche Handschrift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-ink-personal', keywords: 'handschrift stil wortschatz training export import persönliches modell desktop unsichtbarer suchindex zeichnung nach einfügen behalten' },
   { label: 'Randtranskript', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'transkript rand erkennung wort korrigieren handschrift tinte unsichtbar' },
   { label: 'Lokales Kontextlernen', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'kontext lernen wortschatz konvertierung stiftbreite neigung handschrift lokal' },
+  { label: 'Handschrift in der Suche', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'suche suchen finden suchindex handschrift erkennung notizen hintergrund' },
   { label: 'Neues Notizformat (.fanote)', detail: 'Experimentell', section: 'experimental', target: 'settings-experimental', keywords: 'fanote notizformat format umwandeln sicherung rückgängig exportieren archiv' },
-  { label: 'Handschrift zu Text', detail: 'Experimentell', section: 'experimental', target: 'settings-experimental', keywords: 'experimentell ocr konvertieren mathe korrigierer löser suchindex qwen vision handschrift text' },
+  { label: 'Handschrift zu Text', detail: 'Experimentell', section: 'experimental', target: 'settings-experimental', keywords: 'experimentell ocr konvertieren mathe korrigierer löser qwen vision handschrift text' },
   { label: 'Hausaufgaben API', detail: 'Experimentell', section: 'experimental', target: 'settings-homework-api', keywords: 'hausaufgaben api fasrv passwort auth termine liste erledigt patch post delete' },
   { label: 'Remote Support', detail: 'Experimentell', section: 'experimental', target: 'settings-remote-support', keywords: 'remote support sitzung debug test code token fernwartung' },
   { label: 'Notiz-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-note-backup', keywords: 'backup sichern wiederherstellen snapshot notiz experimentell' },
@@ -1381,7 +1382,8 @@ export function SettingsModal({
                   </SettingRow>
                   <SettingRow title="Lokales Kontextlernen" description="Bestätigte Konvertierungen erweitern lokal den Wortschatz. Ab acht Zeilen passt die Desktop-App Stiftbreite, Neigung und Grösse an die eigene Schrift an."><span className="setting-static-pill">Automatisch aktiv</span></SettingRow>
                   {!isWeb && <div id="settings-ink-personal"><InkPersonalizationCard /></div>}
-                  <SettingRow title="Unsichtbarer Suchindex" keys={['experimentalHandwritingToText']} description="Nur aktiv, wenn „Handschrift zu Text“ unter Experimentell eingeschaltet ist. Die Seite bleibt Handschrift; die Vault-Suche nutzt dann im Hintergrund eine lokale Transkription."><span className="setting-static-pill">{settings.experimentalHandwritingToText ? 'Lokal aktiv' : 'Experimentell aus'}</span></SettingRow>
+                  {!isWeb && <SettingRow title="Handschrift in der Suche" description="Die Suche findet handgeschriebene Wörter in allen Notizen. FaNotes liest sie im Hintergrund auf diesem Gerät, während du nichts tust; die Notizen ändern sich dabei nicht."><span className="setting-static-pill">Automatisch aktiv</span></SettingRow>}
+                  {isWeb && <SettingRow title="Unsichtbarer Suchindex" keys={['experimentalHandwritingToText']} description="Nur aktiv, wenn „Handschrift zu Text“ unter Experimentell eingeschaltet ist. Die Seite bleibt Handschrift; die Vault-Suche nutzt dann im Hintergrund eine lokale Transkription."><span className="setting-static-pill">{settings.experimentalHandwritingToText ? 'Lokal aktiv' : 'Experimentell aus'}</span></SettingRow>}
                   <SettingRow title="Zeichnung nach Einfügen behalten" keys={['keepDrawingAfterInsert']} description="Behält die Handschrift, nachdem der erkannte Text eingefügt wurde."><Toggle label="Zeichnung behalten" checked={settings.keepDrawingAfterInsert} onChange={(value) => update('keepDrawingAfterInsert', value)} /></SettingRow>
                   {!isWeb && <div id="settings-enhanced-math">
                     <SettingRow
@@ -1855,8 +1857,8 @@ export function SettingsModal({
                 {!isWeb && window.fanotes.fanoteConvert && <FanoteFormatSettings settings={settings} onToggle={(value) => update('experimentalFanoteFormat', value)} />}
                 <SettingRow
                   title="Handschrift zu Text"
-                  description="Schaltet Konvertieren, Bereichserkennung, Suchindex und Mathe-Werkzeuge ein. Die Erkennung bleibt lokal auf diesem Gerät."
-                  more="Dazu gehören der unsichtbare Suchindex sowie Mathe-Löser und Mathe-Korrigierer. Nach jedem Update bleibt der Schalter aus, bis du ihn hier wieder aktivierst."
+                  description="Schaltet Konvertieren, Bereichserkennung und Mathe-Werkzeuge ein. Die Erkennung bleibt lokal auf diesem Gerät."
+                  more="Dazu gehören Mathe-Löser und Mathe-Korrigierer. Nach jedem Update bleibt der Schalter aus, bis du ihn hier wieder aktivierst."
                 >
                   <Toggle
                     label="Handschrift zu Text"

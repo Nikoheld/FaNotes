@@ -326,6 +326,9 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
+/** Linux: FAT, exFAT and FUSE (USB sticks, cards, some network folders) give a folder another number after a remount. */
+const RENUMBERING_FILE_SYSTEMS = new Set([0x4d44, 0x2011bab0, 0x65735546])
+
 function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeRename = null, beforeScan = async () => undefined, aroundArchiveWrite = (_root, _relativePath, write) => write(), afterWrite = () => undefined, afterRemove = () => undefined, holdWrite = async () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
@@ -429,6 +432,30 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
   return {
     async vaultId() {
       return vaultIdOf(await vaultRoot())
+    },
+    /**
+     * Tells the vault folder itself from another one, wherever it lies: its file number and creation time stay when it is renamed
+     * or moved on its drive; a copy or a new folder at the same path has its own. Empty when the file system knows no
+     * creation time (Node then reports the last change, which every new file moves) or numbers its folders anew at every mount.
+     */
+    async vaultMark(expectedVaultId) {
+      const root = await currentRoot(expectedVaultId)
+      if (RENUMBERING_FILE_SYSTEMS.has((await fsp.statfs(root).catch(() => null))?.type)) return ''
+      const info = await fsp.stat(root, { bigint: true })
+      return info.ino > 0n && info.birthtimeNs > 0n && info.birthtimeNs !== info.ctimeNs ? `${info.ino}:${info.birthtimeNs}` : ''
+    },
+    /** True when a kept state other than `exceptId` has `name` as a key (shares are kept per vault: was this one in another vault?). */
+    async otherStateNames(name, exceptId) {
+      if (typeof name !== 'string' || !/^[\w-]{1,128}$/u.test(name)) return false
+      for (const file of await fsp.readdir(stateDirectory).catch(() => [])) {
+        const id = /^state-([a-f0-9]{64})\.json$/u.exec(file)?.[1]
+        if (!id || id === exceptId) continue
+        const target = statePath(id)
+        const info = await fsp.lstat(target).catch(() => null)
+        if (!info?.isFile() || info.size > MAX_STATE_BYTES) continue
+        if ((await fsp.readFile(target, 'utf8').catch(() => '')).includes(`"${name}":{`)) return true
+      }
+      return false
     },
     async scan(expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
@@ -592,6 +619,8 @@ const SYNC_CHANNELS = Object.freeze({
   remove: 'fanotes:sync-remove',
   unavailable: 'fanotes:sync-unavailable',
   stat: 'fanotes:sync-stat',
+  vaultMark: 'fanotes:sync-vault-mark',
+  otherStateNames: 'fanotes:sync-other-state-names',
   readState: 'fanotes:sync-read-state',
   writeState: 'fanotes:sync-write-state',
   readSecrets: 'fanotes:sync-read-secrets',
@@ -606,6 +635,8 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId, expect) => host.remove(relativePath, expectedVaultId, expect))
   handle(SYNC_CHANNELS.unavailable, (_event, expectedVaultId) => host.unavailable(expectedVaultId))
   handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))
+  handle(SYNC_CHANNELS.vaultMark, (_event, expectedVaultId) => host.vaultMark(expectedVaultId))
+  handle(SYNC_CHANNELS.otherStateNames, (_event, name, exceptId) => host.otherStateNames(name, exceptId))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))
   handle(SYNC_CHANNELS.writeState, (_event, vaultId, json) => host.writeState(vaultId, json))
   handle(SYNC_CHANNELS.readSecrets, (_event, slot) => host.readSecrets(slot))

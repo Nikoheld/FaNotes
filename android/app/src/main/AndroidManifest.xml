@@ -109,6 +109,14 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <!-- For `fanotes-audit tablet` on a computer the owner connected by adb. No app can ask for DUMP; AuditProvider also refuses
+             every caller but the shell, and says only "off" until the owner switches the access on (docs/AUDIT.md). -->
+        <provider
+            android:name=".AuditProvider"
+            android:authorities="${applicationId}.audit"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            android:permission="android.permission.DUMP" />
         <activity
             android:name=".WritingActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|fontScale|density|locale|layoutDirection"

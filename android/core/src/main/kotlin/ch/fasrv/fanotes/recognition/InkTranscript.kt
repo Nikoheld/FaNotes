@@ -43,10 +43,26 @@ private fun body(line: String): String = line.substringAfter('\t', line).replace
 fun mergeTranscript(existing: String, latest: List<TranscriptEntry>, replace: Boolean): String {
     val fresh = latest.filter { it.text.isNotBlank() }.map { formatTranscriptLine(it.y, it.text) }
     val freshBodies = fresh.map(::body).toSet()
-    val kept = if (replace) emptyList() else existing.split('\n').map { it.trim() }.filter { it.isNotEmpty() && body(it) !in freshBodies }
+    // Lines the user corrected stay, whatever replaces the rest.
+    val kept = existing.split('\n').map { it.trim() }.filter { it.isNotEmpty() && body(it) !in freshBodies && (!replace || isCorrectedLine(it)) }
     val seen = HashSet<String>()
     val merged = (kept + fresh).filter { seen.add(body(it)) }
     return merged.takeLast(TRANSCRIPT_MAX_LINES).joinToString("\n")
+}
+
+/**
+ * The transcript after the text of a conversion went into the note (`transcriptAfterConversion` in `transcriptUpdate.ts`).
+ * [pageReading]: what the conversion read, when it read the whole page as text; the new lines replace the old ones then,
+ * and lines the user took out of the text stay findable, since their ink is still on the page. Otherwise lines are only added.
+ */
+fun transcriptAfterConversion(existing: String, converted: List<TranscriptEntry>, pageReading: String?): String {
+    if (pageReading == null) return mergeTranscript(existing, converted, replace = false)
+    fun words(text: String) = Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase(Locale.GERMAN)).map { it.value }.toList()
+    val known = converted.flatMap { words(it.text) }.toHashSet()
+    val y = converted.firstOrNull()?.y ?: 0.0
+    val read = pageReading.split('\n').filter { it.isNotBlank() }
+    val takenOut = if (read.size == converted.size) emptyList() else read.filter { line -> words(line).let { own -> own.count { it !in known } * 2 > own.size } }
+    return mergeTranscript(existing, converted + takenOut.map { TranscriptEntry(y, it.trim(), "text") }, replace = true)
 }
 
 /**

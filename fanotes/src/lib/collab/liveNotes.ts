@@ -52,19 +52,24 @@ export class LiveNote {
     const shared = this.ytext.toString()
     if (base === null || current === base || current === shared) return null
     if (!this.canWrite) return { aside: current }
-    const merged = mergeShareText(base, shared, current)
-    if (merged !== shared) {
-      const edits = textEdits(shared, merged)
-      this.channel.doc.transact(() => {
-        for (let index = edits.length - 1; index >= 0; index -= 1) {
-          const edit = edits[index]
-          if (edit.to > edit.from) this.ytext.delete(edit.from, edit.to - edit.from)
-          if (edit.insert) this.ytext.insert(edit.from, edit.insert)
-        }
-      }, LOCAL_ORIGIN)
-    }
+    this.mergeText(base, current)
     // The editor adopts this text next; what it typed is in it now.
     return { merged: this.ytext.toString() }
+  }
+
+  /** Merges another version of the text into the shared one (three-way, line based: nothing is dropped). `base`: what both began with. */
+  mergeText(base: string, other: string) {
+    const shared = this.ytext.toString()
+    const merged = mergeShareText(base, shared, other)
+    if (merged === shared) return
+    const edits = textEdits(shared, merged)
+    this.channel.doc.transact(() => {
+      for (let index = edits.length - 1; index >= 0; index -= 1) {
+        const edit = edits[index]
+        if (edit.to > edit.from) this.ytext.delete(edit.from, edit.to - edit.from)
+        if (edit.insert) this.ytext.insert(edit.from, edit.insert)
+      }
+    }, LOCAL_ORIGIN)
   }
 
   get status(): LiveStatus { return this.channel.status }
@@ -88,6 +93,9 @@ export class LiveNote {
     this.peopleListeners.add(listener)
     return () => { this.peopleListeners.delete(listener) }
   }
+
+  /** The session is over (or ending): its text goes nowhere any more. */
+  get closed() { return this.closing !== null || this.channel.isClosed }
 
   onClosed(listener: () => void) {
     this.closedListeners.add(listener)

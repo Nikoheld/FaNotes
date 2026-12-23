@@ -203,7 +203,10 @@ const SHORT_WORD = /^(?:am|an|du|es|et|il|im|in|is|it|la|le|on|to|un)(?![\p{L}\p
  * "Der Sinus sin ist" are writing.
  */
 const formulaFunctions = (text: string) => [...text.matchAll(FUNCTION_NAMES)].map((match) => {
-  const after = text.slice(match.index + match[0].length).replace(/^[^\S\n]+/u, '')
+  const rest = text.slice(match.index + match[0].length)
+  const after = rest.replace(/^[^\S\n]+/u, '')
+  // "Max M. und Lea S.", "Max (Klasse 3b)": a name, unless a sign of a formula follows
+  if (/^M(?:ax|in)$/u.test(match[0]) && !/^(?:\(|\s*[=+×÷^_√])/u.test(rest)) return ''
   // `sin 30`, but "max 20 Personen"
   const number = /^\d/u.test(after) && !/^(?:max|min|sec|exp|mod|det)$/iu.test(match[0])
   return number || (FUNCTION_ARGUMENT.test(after) && !SHORT_WORD.test(after)) ? match[0] : ''

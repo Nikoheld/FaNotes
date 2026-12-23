@@ -1,3 +1,4 @@
+import { markCorrectedLine } from './pageReading'
 import { parseTranscriptLine } from './searchInkAnchor'
 
 const MARGIN_LINE_LIMIT = 80
@@ -20,7 +21,7 @@ const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\
 /**
  * Replace a word in the transcript. `lineIndex` is the index of the line in
  * `marginLinesFromTranscript` (the margin the user clicked in); only that line
- * changes, and its stored page position stays. `occurrence` picks which equal
+ * changes; it keeps its page position and is marked as corrected (`isCorrectedLine`). `occurrence` picks which equal
  * word of that line (0 = first). Without `lineIndex` the first match anywhere
  * is replaced.
  */
@@ -51,8 +52,11 @@ export const replaceTranscriptWord = (
     if (!parsed.text) continue
     visible += 1
     if (visible < lineIndex) continue
+    const text = replaceIn(parsed.text, occurrence)
+    if (text === parsed.text) break
     const prefix = parsed.y === null ? '' : trimmed.slice(0, trimmed.indexOf('\t') + 1)
-    lines[at] = `${prefix}${replaceIn(parsed.text, occurrence)}`
+    lines[at] = `${prefix}${text}`
+    lines[at] = markCorrectedLine(lines, at)
     break
   }
   return lines.join('\n')

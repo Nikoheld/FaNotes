@@ -15,6 +15,10 @@ export const formatTranscriptLine = (y: number, text: string) => {
   return `${clamped.toFixed(4)}\t${body}`
 }
 
+/** Every line has four decimals; a fifth one marks words the user corrected. Older versions read both the same way. */
+const CORRECTED_LINE = /^\d+\.\d{5}\t/u
+export const isCorrectedLine = (line: string) => CORRECTED_LINE.test(line.trim())
+
 export const parseTranscriptLine = (line: string): { y: number | null; text: string } => {
   const match = POSITIONED_LINE.exec(line.trim())
   if (!match) return { y: null, text: line.trim() }

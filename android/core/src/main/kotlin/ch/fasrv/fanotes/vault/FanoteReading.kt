@@ -174,13 +174,18 @@ class SharedArchiveNote(
     val identity: String?,
     /** [archiveContentProof] of the same content, when asked for. */
     val proof: String?,
+    /** [folderIdentity] of the same open: what a shared folder knows this archive by. */
+    val folderIdentity: String? = identity,
 )
 
 /** The snapshot, identity and proof of the archive at [path], all from one open of it; null when it cannot be read so. */
 internal fun sharedSnapshot(io: VaultIo, path: String, maxEntryBytes: Long, wantProof: Boolean): SharedArchiveNote? =
     openVaultFanote(io, path)?.use { archive ->
         val note = snapshotOf(partsOf(archive, maxEntryBytes), path, exact = true) ?: return null
-        SharedArchiveNote(note, archive.manifest.created.takeIf(String::isNotEmpty), if (wantProof) runCatching { contentProofOf(archive) }.getOrNull() else null)
+        SharedArchiveNote(
+            note, archive.manifest.created.takeIf(String::isNotEmpty), if (wantProof) runCatching { contentProofOf(archive) }.getOrNull() else null,
+            folderIdentity(archive.manifest.created, archive.manifest.unknownKeys),
+        )
     }
 
 /** The note text of the archive at [path] (prose of note.md, else the Markdown part of note.famd), or null. */

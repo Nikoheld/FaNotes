@@ -103,18 +103,28 @@ try {
       await sleep(700)
     }
   }
+  /**
+   * A resting user's page is read for the search, and a page already read converts in a moment. A key twice a second
+   * keeps that reader away between the conversions, so each of them has the whole page to read.
+   */
+  const busy = (on) => page.evaluate((value) => {
+    clearInterval(window.busyKeys)
+    if (value) window.busyKeys = setInterval(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' })), 500)
+  }, on)
   /** Opens the tools menu (not part of what is measured) and presses "Seite konvertieren". */
   const startConversion = async ({ measure = false } = {}) => {
     await page.locator('button[aria-label="Mehr Werkzeuge"]').first().click()
     const item = page.locator('[role="menuitem"]:has-text("Seite konvertieren"), button:has-text("Seite konvertieren")').first()
     await item.waitFor({ state: 'visible', timeout: 20_000 })
     await sleep(600)
+    await busy(false)
     if (measure) { await resetBlockMonitor(page); report.cpuBefore = snapshotProcesses(app.child.pid); report.t0 = Date.now() }
     await item.click()
   }
   const panelText = () => page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? '')
   const progress = () => page.evaluate(() => document.querySelector('[data-testid="conversion-progress"]')?.textContent ?? null)
   await openNote('Seite')
+  await busy(true)
   report.referenceLoopMs = Math.round(await referenceLoopMs(page) * 10) / 10
   const slowdown = Math.max(1, report.referenceLoopMs / 30)
   const limit = Math.round(limitBase * slowdown)
@@ -136,6 +146,7 @@ try {
   await page.locator('.lw-conversion-progress button').click({ timeout: 20_000 }).catch(() => {})
   const stopped = await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 5_000 }).then(() => true, () => false)
   report.cancelMs = Date.now() - cancelStarted
+  await busy(true)
   check('Abbrechen ends the conversion at once', stopped && report.cancelMs < 2_000, `${report.cancelMs} ms`)
   await sleep(4_000)
   check('a cancelled conversion shows no text', (await panelText()) === '', JSON.stringify((await panelText()).slice(0, 60)))
@@ -149,6 +160,7 @@ try {
   for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
   const during = await progress()
   await page.locator('.lw-conversion-panel button[aria-label="Konvertierung schließen"]').click({ timeout: 20_000 })
+  await busy(true)
   await sleep(300)
   const closed = !(await cardShown())
   // Longer than the whole page takes to read.
@@ -158,11 +170,25 @@ try {
   check('and the ink is unchanged', inkOf() === originalInk)
   if (reopened) await page.locator('.lw-conversion-panel button[aria-label="Konvertierung schließen"]').click()
 
+  // ── 1c. Leaving the pen ends it as well ──
+  await startConversion()
+  for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
+  const beforeLeaving = await progress()
+  await page.keyboard.press('Control+d')
+  await busy(true)
+  await page.waitForFunction(() => !document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+  await sleep(10_000 * slowdown)
+  await page.keyboard.press('Control+d')
+  await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+  await sleep(700)
+  check('no card comes back after typing in between', Boolean(beforeLeaving) && !(await cardShown()), beforeLeaving)
+
   // ── 2. Leaving the note ends the conversion ──
   await startConversion()
   for (let tries = 0; tries < 400 && !(await progress()); tries += 1) await sleep(100)
   check('a new conversion starts right after the card was closed', Boolean(await progress()))
   await page.locator('.file-tree__row', { hasText: 'Zweite' }).first().click()
+  await busy(true)
   await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 10_000 }).catch(() => {})
   await sleep(5_000)
   const otherText = await panelText()

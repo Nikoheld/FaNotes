@@ -4,6 +4,7 @@
 // few tools ask the running app (live-client.cjs).
 //
 //   fanotes-audit <tool> [--option value]… [--json]     fanotes-audit mcp     fanotes-audit status | off | help [tool]
+//   fanotes-audit tablet status | bundle --out <file> | off [--serial <device>]     (tablet.cjs)
 //
 // Whether it may answer is not decided here: the owner switches the access on in the app (access-host.cjs), and
 // permission.cjs says before every call whether that still holds. This program can end the access, never begin it. Every
@@ -148,7 +149,7 @@ function parseOptions(tool, argv) {
 
 const helpText = (name) => {
   const tool = name && toolOf(name.replace(/-/gu, '_'))
-  if (!tool) return ['fanotes-audit <tool> [options] [--json]', '', ...TOOLS.map((item) => `  ${kebab(item.name).padEnd(18)}${item.about.length > 100 ? `${item.about.slice(0, 99)}…` : item.about}`), '', '  mcp               The same tools for an agent, over stdin and stdout.', '  status            Whether the access is on, and until when.', '  off               Ends the access. Only the owner can switch it on, in the app.', '  help <tool>       Its options.'].join('\n')
+  if (!tool) return ['fanotes-audit <tool> [options] [--json]', '', ...TOOLS.map((item) => `  ${kebab(item.name).padEnd(18)}${item.about.length > 100 ? `${item.about.slice(0, 99)}…` : item.about}`), '', '  mcp               The same tools for an agent, over stdin and stdout.', '  status            Whether the access is on, and until when.', '  off               Ends the access. Only the owner can switch it on, in the app.', '  tablet status     The same for a tablet connected by adb. Also: tablet off, tablet bundle --out <file>. [--serial <device>]', '  help <tool>       Its options.'].join('\n')
   return [`fanotes-audit ${kebab(tool.name)}`, tool.about, '', ...Object.entries(tool.params).map(([option, rule]) => `  --${kebab(option)}${rule.type === 'boolean' ? '' : ` <${rule.type === 'enum' ? rule.values.join('|') : rule.type === 'list' ? 'a,b,…' : rule.type === 'integer' ? `${rule.min}-${rule.max}` : 'text'}>`}  ${rule.about}${rule.default !== undefined ? ` Default: ${rule.default}.` : ''}`), '  --json  The answer as JSON.'].join('\n')
 }
 
@@ -214,7 +215,7 @@ const switchOff = (userData) => {
  * Resolves to the exit code: 0 an answer, 1 an error, 2 a wrong command line. `access` and `log` are for tests, and
  * nothing outside this process can set them. `runner`: one to use again, which stays open.
  */
-async function runCli(argv, { userData = defaultUserDataDir(), files = (file) => writeKept(userData, file), access = createPermission({ userData }), log = createAccessLog({ userData }).call, input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS } = {}) {
+async function runCli(argv, { userData = defaultUserDataDir(), files = (file) => writeKept(userData, file), access = createPermission({ userData }), log = createAccessLog({ userData }).call, input = process.stdin, output = process.stdout, budgetMs, runner: given, watchMs = WATCH_MS, lastMs = LAST_MS, adb } = {}) {
   const [command = 'help', ...rest] = argv
   // Whoever reads may be gone (`fanotes-audit help | head -1`): no reason to fail.
   output.on?.('error', () => {})
@@ -229,6 +230,12 @@ async function runCli(argv, { userData = defaultUserDataDir(), files = (file) =>
     try { switchOff(userData) } catch { await print(JSON.stringify(failure('failed', 'The access could not be ended here. Stop it in FaNotes.'))); return 1 }
     await print(JSON.stringify({ ok: true, on: false }))
     return 0
+  }
+  if (command === 'tablet') {
+    const { runTablet } = require('./tablet.cjs')
+    const answer = await runTablet(rest, { run: adb })
+    await print(JSON.stringify(answer))
+    return answer.ok ? 0 : answer.error.code === 'bad-request' ? 2 : 1
   }
   if (command === 'on') { await print(JSON.stringify(failure('refused', 'This program cannot switch the access on.', failure('audit-off').error.do))); return 1 }
   const runner = given ?? createLanes({ userData, laneOf: (name) => toolOf(name)?.lane ?? 'files', budgetMs: budgetMs ?? (command === 'mcp' ? MCP_BUDGET_MS : CLI_BUDGET_MS), budgets: { live: LIVE_BUDGET_MS, follow: LIVE_BUDGET_MS } })

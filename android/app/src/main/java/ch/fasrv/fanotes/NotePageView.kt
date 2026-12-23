@@ -1080,7 +1080,9 @@ class NotePageView(context: Context) : FrameLayout(context) {
         // WindowInsets.Type is API 30; the app supports 29.
         val top = androidx.core.view.ViewCompat.getRootWindowInsets(this)
             ?.getInsetsIgnoringVisibility(androidx.core.view.WindowInsetsCompat.Type.systemBars())?.top ?: 0
-        return at[1] <= top + dp(2)
+        // While a program may look, the app begins below the bar that says so (AuditBar).
+        val app = rootView.findViewById<android.view.ViewGroup>(android.R.id.content)?.getChildAt(0)?.top ?: 0
+        return at[1] <= maxOf(top, app) + dp(2)
     }
 
     /**

@@ -189,14 +189,18 @@ export const decryptBytes = async (keys: SyncKeys, fileId: string, blob: Uint8Ar
   }
 }
 
-export type SyncFileMeta = { path: string; mtimeMs: number; size: number; sha256: string }
+/**
+ * `live` (shares only): where the uploaded text comes from. The live room's id: from the session, and everything in it was sent
+ * there; `~` before it: from the session, but not all of it may have arrived; '': no session. Missing: an older version wrote it.
+ */
+export type SyncFileMeta = { path: string; mtimeMs: number; size: number; sha256: string; live?: string }
 
 export const encryptMeta = async (keys: SyncKeys, fileId: string, meta: SyncFileMeta) => toBase64(await encryptBytes(keys, fileId, new TextEncoder().encode(JSON.stringify(meta))))
 
 export const decryptMeta = async (keys: SyncKeys, fileId: string, encoded: string): Promise<SyncFileMeta> => {
   const parsed = JSON.parse(new TextDecoder().decode(await decryptBytes(keys, fileId, fromBase64(encoded)))) as Partial<SyncFileMeta>
   if (typeof parsed.path !== 'string' || typeof parsed.sha256 !== 'string') throw new Error('Die Metadaten der Datei sind unvollständig.')
-  return { path: parsed.path, mtimeMs: Number(parsed.mtimeMs) || 0, size: Number(parsed.size) || 0, sha256: parsed.sha256 }
+  return { path: parsed.path, mtimeMs: Number(parsed.mtimeMs) || 0, size: Number(parsed.size) || 0, sha256: parsed.sha256, ...(typeof parsed.live === 'string' ? { live: parsed.live } : {}) }
 }
 
 export const passwordProblems = (password: string): string | null => {
