@@ -44,12 +44,14 @@ const kill = async () => {
   await browser?.close().catch(() => {})
   app = null
 }
-const row = (name) => page.locator('.file-tree__row:not([data-kind="folder"])').filter({ has: page.locator('.file-tree__entry-button', { hasText: new RegExp(`^\\s*${name}\\s*$`, 'u') }) })
+const row = (name) => page.locator(`.file-tree__entry-button[data-path$="/${name}.pdf"]`)
+/** Opens both folders; which of their notes are listed shows whether one is open. */
 const unfold = async () => {
   for (const folder of ['Fach', 'Mathe']) {
-    const entry = page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).first()
-    if (await entry.getAttribute('aria-expanded').catch(() => null) === 'false') await entry.click()
-    await sleep(300)
+    const button = page.locator(`.file-tree__entry-button[data-path="${folder}"]`).first()
+    await button.waitFor({ state: 'visible', timeout: 15_000 })
+    if (await page.locator(`.file-tree__entry-button[data-path^="${folder}/"]`).count() === 0) await button.click()
+    await sleep(500)
   }
 }
 const menu = async (name, item) => {
@@ -119,6 +121,7 @@ try {
   app = null
   ok('and after the app was closed there is still nothing at the old place', JSON.stringify(files()) === JSON.stringify(before), files().join(', '))
 } catch (error) {
+  if (process.env.EVID) await page?.screenshot({ path: path.join(process.env.EVID, 'moved-error.png') }).catch(() => {})
   ok('the check ran to its end', false, String(error?.stack ?? error).slice(0, 700))
 } finally {
   if (app) await stop(app, browser).catch(() => {})
