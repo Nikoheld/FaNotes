@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
@@ -184,6 +185,7 @@ import ch.fasrv.fanotes.vault.NoteKind
 import ch.fasrv.fanotes.vault.VaultNode
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : WatchedActivity() {
@@ -357,7 +359,8 @@ class MainActivity : WatchedActivity() {
         )
         paintWindowChrome()
         if (Build.VERSION.SDK_INT >= 30) {
-            val best = display?.supportedModes?.maxByOrNull { it.refreshRate }
+            // A window without a display (a unit test's) throws here instead of answering null.
+            val best = runCatching { display }.getOrNull()?.supportedModes?.maxByOrNull { it.refreshRate }
             if (best != null) window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
         }
         // The notification permission (Android 13+) is asked for where it is needed: Settings -> Bedienung -> Erinnerungen.
@@ -720,6 +723,8 @@ fun FaNotesScreen(
     val editWorksheetBox = { id: String ->
         editingBox = id
     }
+    // The same for the box on a worksheet: a panel or another screen that opens over the note finishes it.
+    LaunchedEffect(destination, editorMenuId) { if (destination != "notes" || editorMenuId != null) editingBox = null }
     var syncOpen by remember { mutableStateOf(false) }
     var createNote by remember { mutableStateOf(false) }
     var createFolder by remember { mutableStateOf(false) }
@@ -1210,8 +1215,12 @@ fun FaNotesScreen(
                     onRename = { path, name -> renaming = path to name },
                     renamingPath = renaming?.first,
                     onCommitRename = { path, name ->
-                        renaming = null
-                        model.rename(path, name)
+                        // Escape and Back end the renaming from outside. The field then loses the focus as it goes, and
+                        // that must not save the half-typed name.
+                        if (renaming != null) {
+                            if (renaming?.first == path) renaming = null
+                            model.rename(path, name)
+                        }
                     },
                     onCancelRename = { renaming = null },
                     onMove = { moving = it },
@@ -2256,6 +2265,8 @@ private fun VaultPane(
                 .focusable()
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // The name field sits inside the list: while it is open, Delete, Enter, Home and the arrows are its own.
+                    if (renamingPath != null) return@onPreviewKeyEvent false
                     if (picked.isNotEmpty() && event.key == Key.Escape) {
                         picked = emptySet()
                         return@onPreviewKeyEvent true
@@ -2264,11 +2275,11 @@ private fun VaultPane(
                         onDeleteMany(ch.fasrv.fanotes.desk.treeSelectionRoots(picked))
                         return@onPreviewKeyEvent true
                     }
-                    if (event.key == Key.Spacebar && renamingPath == null && treeFocus != null) {
+                    if (event.key == Key.Spacebar && treeFocus != null) {
                         treeSelect.toggle(treeFocus!!)
                         return@onPreviewKeyEvent true
                     }
-                    if (renamingPath == null && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && Character.isLetterOrDigit(event.utf16CodePoint)) {
+                    if (!event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && Character.isLetterOrDigit(event.utf16CodePoint)) {
                         // Type-ahead: a letter jumps to the next visible row that starts with it.
                         val hit = ch.fasrv.fanotes.desk.treeTypeAhead(tree.map { it.toTreeKey() }, expanded, treeFocus, event.utf16CodePoint.toChar())
                         if (hit != null) treeFocus = hit
@@ -2350,7 +2361,9 @@ private fun VaultPane(
               }
             }
         }
-        FlowRow(
+        // Over the soft keyboard these two buttons would take the room of the row that is being renamed.
+        val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        if (renamingPath == null || !keyboardUp) FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = ch.fasrv.fanotes.desk.SIDEBAR_HEADER_PAD_X_DP.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2625,14 +2638,23 @@ private fun NoteRow(
         }
         if (renamingPath == node.path) {
             var draft by remember(node.path, node.name) { mutableStateOf(node.name) }
-            var canceling by remember(node.path) { mutableStateOf(false) }
+            // Set once the field is done (saved or cancelled), so the focus it then loses does not save again.
+            val closed = remember(node.path) { booleanArrayOf(false) }
+            // A new field reports "not focused" before it gets the focus: only losing a focus it had ends the renaming.
+            val focused = remember(node.path) { booleanArrayOf(false) }
             val renameFocus = remember(node.path) { FocusRequester() }
+            val window = androidx.compose.ui.platform.LocalWindowInfo.current
             fun finish() {
-                if (canceling) return
+                if (closed[0]) return
+                closed[0] = true
                 val next = ch.fasrv.fanotes.desk.treeRenameCommit(node.name, draft)
                 if (next == null) onCancelRename() else onCommitRename(node.path, next)
             }
-            LaunchedEffect(node.path) { runCatching { renameFocus.requestFocus() } }
+            LaunchedEffect(node.path) {
+                // The row's menu is a window of its own; the keyboard only comes once it has closed.
+                withTimeoutOrNull(500) { androidx.compose.runtime.snapshotFlow { window.isWindowFocused }.first { it } }
+                runCatching { renameFocus.requestFocus() }
+            }
             BasicTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -2646,10 +2668,12 @@ private fun NoteRow(
                     .padding(start = 8.dp)
                     .height(ch.fasrv.fanotes.desk.TREE_RENAME_DP.dp)
                     .focusRequester(renameFocus)
-                    .onFocusChanged { if (!it.isFocused) finish() }
+                    .onFocusChanged {
+                        if (it.isFocused) focused[0] = true else if (focused[0]) finish()
+                    }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
-                            canceling = true
+                            closed[0] = true
                             onCancelRename()
                             true
                         } else false
@@ -2659,6 +2683,7 @@ private fun NoteRow(
                     .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.TREE_RENAME_RADIUS_DP).dp))
                     .background(MaterialTheme.colorScheme.background)
                     .padding(horizontal = ch.fasrv.fanotes.desk.TREE_RENAME_PAD_DP.dp),
+                decorationBox = { inner -> Box(contentAlignment = Alignment.CenterStart) { inner() } },
             )
             Icon(
                 Icons.Filled.Check,
@@ -2670,7 +2695,7 @@ private fun NoteRow(
                 Icons.Filled.Close,
                 contentDescription = ui("Umbenennen abbrechen"),
                 modifier = Modifier.size(ch.fasrv.fanotes.desk.TREE_RENAME_ACTION_DP.dp).clickable {
-                    canceling = true
+                    closed[0] = true
                     onCancelRename()
                 },
                 tint = LocalStatusInk.current.muted,
@@ -3486,6 +3511,7 @@ private fun NotePage(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
+                    .keepsTouches()
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 if (ch.fasrv.fanotes.desk.editorMenuHasHeader(editorMenu, noteKind == NoteKind.PDF)) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3667,6 +3693,9 @@ private fun PageSurface(
         onDeskShortcut: (String) -> Unit,
         modifier: Modifier,
 ) {
+    val pagePanel by model.editorMenu.collectAsStateWithLifecycle()
+    val pageSearchHits by model.noteSearchHits.collectAsStateWithLifecycle()
+    val marksSearchHit = pagePanel == "search" && pageSearchHits.isNotEmpty()
     val deskNow by model.deskSettings.collectAsStateWithLifecycle()
     val spellOn = deskNow["spellcheck"] != "off"
     // Read here, not inside the AndroidView update block, so a change recomposes the page and reaches the view.
@@ -4107,6 +4136,7 @@ private fun PageSurface(
                 model.consumeGotoLine()
             }
             model.takeNoteSearchSelection()?.let { (start, end) -> page.revealSourceRange(start, end) }
+            if (!marksSearchHit) page.clearSearchMark()
             val current = path ?: ""
             if (bound != current) {
                 page.rememberCamera(bound)

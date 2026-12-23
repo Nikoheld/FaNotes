@@ -29,7 +29,7 @@ internal fun FanoteFormatCard(model: FaNotesViewModel, settings: Map<String, Str
     SettingCard("Notizformat", Icons.Filled.Description, modifier) {
         SettingRow(
             "Neues Notizformat (.fanote)",
-            "Jede Notiz wird eine Datei mit Text, Handschrift, PDF und Bildern. Vorher wird alles gesichert; die Umwandlung lässt sich rückgängig machen.",
+            "Jede Notiz wird eine Datei mit Text, Handschrift, PDF und Bildern. Vorher wird alles gesichert. Rückgängig machen lässt sich die Umwandlung nicht auf dem Tablet, sondern nur in der Desktop-App, wenn die Notizen über dein FaNotes-Konto synchronisiert sind; das gilt dann für alle deine Geräte.",
             divider = status == null,
         ) {
             Switch(checked = on, onCheckedChange = { model.setFanoteFormat(it) })

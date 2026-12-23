@@ -1413,6 +1413,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun focusPdfSearch() {
+        val menu = editorMenu.value
+        if (menu != "pdf-search" && menu != "search") openEditorMenu("pdf-search")
         pdfSearchFocus.value += 1
     }
 
@@ -1578,6 +1580,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val next = ch.fasrv.fanotes.desk.searchQueryFromSelection(noteSearchQuery.value, selected)
         if (next != noteSearchQuery.value) updateNoteSearch(next)
         showText.value = true
+        if (editorMenu.value != "search") openEditorMenu("search")
         noteSearchFocus.value += 1
     }
 
@@ -2182,7 +2185,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Renames a note or folder. A name the desktop refuses is refused here with the same words, never quietly changed. */
     fun rename(path: String, title: String) {
+        treeNameRefusal(title)?.let {
+            message.value = it
+            return
+        }
         viewModelScope.launch {
             val next = try {
                 relocating(path) { graph.store.rename(path, title) }
@@ -4828,9 +4836,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         placeLinkRequest.value += 1
     }
 
+    /** The next tap goes on the page: the "Mehr" panel, which covers most of it, closes. The slim find bars stay. */
+    private fun uncoverPage() {
+        if (editorMenu.value == "more") openEditorMenu(null)
+    }
+
     /** Palette and toolbar both arm the ink placement. The note text stays unchanged. */
     private fun armTextFieldPlacement(after: ch.fasrv.fanotes.desk.DeskWork) {
         if (open.value == null) return
+        uncoverPage()
         destination.value = "notes"
         if (linkPlacing.value) {
             linkPlacing.value = false
@@ -4847,6 +4861,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** Worksheet-layer text tool. Separate from a note text field. */
     fun toggleWorksheetText() {
         if (open.value?.worksheets.isNullOrEmpty()) return
+        uncoverPage()
         if (textFieldPlacing.value) {
             textFieldPlacing.value = false
             placeTextFieldRequest.value += 1
@@ -5339,6 +5354,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         settingsOpen.value = false
     }
 
+    /** Counts the requests to type into the vault search; the search panel then takes the focus. */
+    val searchFocus = MutableStateFlow(0)
+
     fun showDestination(id: String) {
         if (id == "history") {
             openHistory()
@@ -5358,12 +5376,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             message.value = null
         }
         destination.value = id
+        // Another screen or the search takes the keys: the open text box is finished, or it would go on taking them.
+        if (id != "notes") focusNoteTextField(null)
         when (id) {
             "tasks" -> loadHomework()
             "calendar" -> loadCalendar()
             "overview", "books" -> loadVaultMeta()
             "study" -> loadStudy()
-            "search" -> graph.docIndex.refresh()
+            "search" -> {
+                searchFocus.value += 1
+                graph.docIndex.refresh()
+            }
         }
     }
 
@@ -7484,6 +7507,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun openEditorMenu(id: String?) {
         if (id == "study-tasks") refreshStudyDetection()
         if (editorMenu.value == "search" && id != "search") clearNoteSearch()
+        // As in [showDestination]: a panel over the page ends typing in a text box.
+        if (id != null) focusNoteTextField(null)
         editorMenu.value = id
     }
 
@@ -7696,4 +7721,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         @androidx.annotation.VisibleForTesting
         internal var vaultIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
     }
+}
+
+private val FORBIDDEN_NAME_CHARACTERS = Regex("""[\\/:*?"<>|\u0000-\u001F\u007F]""")
+private val RESERVED_NAME = Regex("^(?:con|prn|aux|nul|conin\\$|conout\\$|com[0-9¹²³]|lpt[0-9¹²³])$", RegexOption.IGNORE_CASE)
+
+/** Why a note or folder cannot be called [raw], in the words of the desktop's `safeEntryName`; null when it can. */
+internal fun treeNameRefusal(raw: String): String? {
+    val name = raw.trim()
+    if (name.isEmpty()) return "Der Name darf nicht leer sein."
+    if (FORBIDDEN_NAME_CHARACTERS.containsMatchIn(name) || name.all { it == '.' || it == ' ' }) return "Dieser Name ist nicht erlaubt."
+    // The vault keeps 120 characters of a name; a longer one would lose its end.
+    if (name.length > 120) return "Dieser Name ist zu lang."
+    if (name.startsWith(".")) return "Namen dürfen nicht mit einem Punkt beginnen, sonst wären sie unsichtbar."
+    if (RESERVED_NAME.matches(name.substringBefore('.').trim())) return "Dieser Name ist nicht erlaubt."
+    return null
 }
