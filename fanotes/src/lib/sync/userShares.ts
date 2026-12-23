@@ -1495,6 +1495,7 @@ export class UserShareManager {
         if (now === path) continue
         this.liveRevisions.set(`${id}\n${now}`, live)
         this.movedSessions.add(live)
+        live.moved = true
       }
       this.patchView(id, { ...this.placeOf(id), ...(role === 'recipient' ? { localRoot: cycle.persisted.shares[id]?.localRoot ?? null } : {}) })
       changed = true
@@ -2265,7 +2266,10 @@ export class UserShareManager {
     const text = read(path)
     if (text === null) return aborted
     const modified = wasModified || text !== before
-    const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, text, modified, () => gaveUp() || read(path) === null)
+    // After a rename the app's copy may lack what the others typed last. It is no edit then: the session's text is taken, and what
+    // was typed here since is merged in when the editor takes over.
+    const stale = this.liveRevisions.get(`${info.shareId}\n${path}`)?.isStale(before) ?? false
+    const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, stale ? before : text, modified && !stale, () => gaveUp() || read(path) === null)
     if (!outcome.note) return outcome
     const { note } = outcome
     note.path = path

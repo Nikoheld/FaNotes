@@ -3438,8 +3438,10 @@ try {
       await anna.shares.recheck()
       await anna.shares.syncShare(id)
     })
-    // What the editor held; the friend writes on while the old session closes.
+    // The app's copy of the text is a moment behind what the session has; the friend writes on while the old session closes.
     const text = owner.text()
+    const behind = typed
+    await until(() => typed >= behind + 6 && owner.text() !== text)
     const closing = owner.close()
     friend.type('Stroma\n')
     const left = await closing
