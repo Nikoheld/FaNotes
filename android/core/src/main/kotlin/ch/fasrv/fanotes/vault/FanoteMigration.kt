@@ -482,7 +482,7 @@ class FanoteMigration(
                     if (familyEntryProblem(family) != null) continue
                     val legacy = LinkedHashMap<String, String>()
                     for (file in family.files()) legacy[file] = hashOf(file) ?: throw NoAnswer(file)
-                    val held = heldByTwin(family, legacy, taken)
+                    val held = heldAlready(family, legacy, taken)
                     if (held != null) { alreadyHeld.add(held); continue }
                     items.add(
                         MigrationItem(
@@ -513,17 +513,22 @@ class FanoteMigration(
     }
 
     /**
-     * [family] as an item of the archive of its own name when that holds all of it already (FANOTE_FORMAT.md 11.4). Not
-     * for a PDF: the same document put there again may be meant for new notes. Its pictures stay, others may show them.
+     * [family] as an item of the archive that holds all of it already: the one of its own name (FANOTE_FORMAT.md 11.4)
+     * or a numbered copy an earlier run made of it, when the sync brings the same leftover once more. Not for a PDF: the same document put there again may be meant for new notes. Its pictures stay, others may show them.
      */
-    private fun heldByTwin(family: LegacyFamily, legacy: Map<String, String>, taken: Set<String>): MigrationItem? {
-        val twin = fanoteTwinOf(family.main)
-        if (family.kind == FanoteKind.PDF || twin.lowercase() !in taken || !exists(twin)) return null
-        val item = MigrationItem(
-            legacy = LinkedHashMap(legacy), main = family.main, kind = family.kind.id, target = twin,
-            state = MigrationItemState.PLANNED, moved = listOfNotNull(family.markdown, family.famd),
-        )
-        return item.takeIf { heldFiles(it).containsAll(item.moved + family.worksheets) }
+    private fun heldAlready(family: LegacyFamily, legacy: Map<String, String>, taken: Set<String>): MigrationItem? {
+        if (family.kind == FanoteKind.PDF) return null
+        val stem = family.main.substringBeforeLast('.')
+        val archives = sequenceOf(fanoteTwinOf(family.main)) + generateSequence(2) { it + 1 }.map { "$stem ($it)$FANOTE_EXTENSION" }
+        for (archive in archives.takeWhile { it.lowercase() in taken }) {
+            if (!exists(archive)) continue
+            val item = MigrationItem(
+                legacy = LinkedHashMap(legacy), main = family.main, kind = family.kind.id, target = archive,
+                state = MigrationItemState.PLANNED, moved = listOfNotNull(family.markdown, family.famd),
+            )
+            if (heldFiles(item).containsAll(item.moved + family.worksheets)) return item
+        }
+        return null
     }
 
     /**
@@ -539,7 +544,7 @@ class FanoteMigration(
                 for (file in item.moved) {
                     if (hashOf(file) != item.legacy[file]) break
                     backup(migrationId, item, listOf(file))
-                    if (file == item.main) writeAliases(mapOf(file to item.target))
+                    if (file == item.main) writeAliases(mapOf(file to oldNameTarget(item)))
                     hooks.legacyRemoved(file, item.target)
                     // Looked at last, right before the delete: a save or a sync in between would be lost.
                     val problem = try {

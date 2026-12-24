@@ -197,4 +197,24 @@ class LooseInkBesideArchiveTest {
         assertTrue(convert().finished)
         assertEquals(listOf("Skript (2).fanote", "Skript.fanote"), notes())
     }
+
+    @Test
+    fun theSameLeftoverArrivingAgainMakesOneCopyOnly() {
+        archiveOf(written)
+        loose(with(newInkDocument("Heft", "dots", now), 400, 1))
+        val leftover = Files.readAllBytes(root.resolve("Heft.famd"))
+        repeat(3) {
+            Files.write(root.resolve("Heft.famd"), leftover)
+            assertTrue(convert().finished)
+            assertEquals(listOf("Heft (2).fanote", "Heft.fanote"), notes())
+            clock += 60_000
+        }
+        assertEquals(400, strokes("Heft.fanote"))
+        assertEquals(1, strokes("Heft (2).fanote"))
+        // Another stroke since: that is not in any archive yet.
+        loose(with(newInkDocument("Heft", "dots", now), 400, 2))
+        assertTrue(convert().finished)
+        assertEquals(listOf("Heft (2).fanote", "Heft (3).fanote", "Heft.fanote"), notes())
+        assertEquals(2, strokes("Heft (3).fanote"))
+    }
 }
