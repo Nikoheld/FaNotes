@@ -237,14 +237,14 @@ class InkSession(document: InkDocument) {
 
     /**
      * Adds a sample in the current 0–1 space. Returns false when the sample
-     * is a corridor leap and was dropped.
+     * is a corridor leap and was dropped. [onSheet]: see [growDocument]; asked only when the page would grow.
      */
-    fun addSample(point: StrokePoint): Boolean {
+    fun addSample(point: StrokePoint, onSheet: ((Double, Double) -> Boolean)? = null): Boolean {
         val prevWidth = document.sourceWidth
         val prevHeight = document.sourceHeight
         val pageX = point.x * prevWidth
         val pageY = point.y * prevHeight
-        val grown = if (fixedSheet) GrownInk(document, 0.0, 0.0) else growDocument(document, pageX, pageY)
+        val grown = if (fixedSheet) GrownInk(document, 0.0, 0.0) else growDocument(document, pageX, pageY, onSheet)
         if (grown.document !== document) {
             frameLog += FrameOp(prevWidth, grown.document.sourceWidth, grown.padX, prevHeight, grown.document.sourceHeight, grown.padY)
             liveBuffer = liveBuffer.mapTo(ArrayList(liveBuffer.size + 64)) { sample ->
