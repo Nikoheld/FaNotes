@@ -3276,6 +3276,9 @@ private fun SplitPane(
                     view.refresh()
                 }
                 view.onToggleSection = { model.toggleSplitSection(it) }
+                view.onHistoryRequest = { redo -> if (redo) model.redoSplit() else model.undoSplit() }
+                // Drawing here takes the keys from the page beside it, so Ctrl+Z undoes this ink. A text field keeps them.
+                view.onPageFocus = { if (view.rootView.findFocus()?.onCheckIsTextEditor() != true) view.requestFocus() }
                 view.onFingerTap = { tap ->
                     when (tap) {
                         ch.fasrv.fanotes.input.FingerTapAction.UNDO -> model.undoSplit()

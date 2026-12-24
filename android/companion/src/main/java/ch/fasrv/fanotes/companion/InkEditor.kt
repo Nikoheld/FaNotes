@@ -63,6 +63,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     private var sectionPan = false
     /** Called right after the pen finished a stroke (not for an erase or a cancel), with that stroke. */
     var onPenStroke: ((InkStroke) -> Unit)? = null
+    /** True while the pen or the eraser is on the sheet. */
+    var onPenDown: ((Boolean) -> Unit)? = null
     private var syncedDocument: InkDocument? = null
     // The geometry of the visible bands, recomputed only when one of these changes.
     private var geoBands: List<SectionBand>? = null
@@ -630,6 +632,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (event.actionIndex != index) return true
                 drawing = true
+                onPenDown?.invoke(true)
                 penPointer = if (stylus) event.getPointerId(index) else -1
                 erasing = eraser || event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
                     (stylus && event.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY) != 0)
@@ -670,6 +673,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                 onChange()
                 // Only a finished pen stroke can make room in a section body (an erase may split strokes too).
                 finished?.let { onPenStroke?.invoke(it) }
+                onPenDown?.invoke(false)
                 performClick()
             }
             MotionEvent.ACTION_CANCEL -> cancelInk()
@@ -891,6 +895,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         clipBlocked = false
         pieceOpen = false
         live.clear()
+        onPenDown?.invoke(false)
     }
 
     private fun scheduleSettle() {
