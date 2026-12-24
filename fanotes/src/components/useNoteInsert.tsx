@@ -9,7 +9,7 @@ import { measureAnchor, textColumn } from '../lib/noteInsert/measure'
 import { holdLive } from '../lib/noteInsert/liveGate'
 import { NoteInsertProblem, noteInsertMessage } from '../lib/noteInsert/messages'
 import type { InsertPosition, InsertResult, InsertRun } from '../lib/noteInsert/run'
-import { nextInsertStep, withNewStep, type InsertStep, type NoteDepths } from '../lib/noteInsert/steps'
+import { endRedo, nextInsertStep, setStepState, withNewStep, type InsertStep, type NoteDepths } from '../lib/noteInsert/steps'
 import type { AppSettings, VaultEntry } from '../types'
 import type { InsertNoteChoice } from './InsertNoteDialog'
 import type { DrawingBoardHandle } from './DrawingBoard'
@@ -102,6 +102,8 @@ export function useNoteInsert(app: NoteInsertApp): {
   /** A `.fanote` dropped on the page of the open note; false when there is no note to insert it into. */
   drop: (file: File) => boolean
   historyStep: (direction: 'undo' | 'redo') => boolean
+  /** The user wrote, drew or erased something in the note (no undo, no redo). */
+  newWork: (path: string) => void
   /** Settled once the running step is through, with what was drawn meanwhile on the new board. Null: no step. */
   step: () => Promise<void> | null
   element: ReactNode
@@ -276,7 +278,7 @@ export function useNoteInsert(app: NoteInsertApp): {
         current.toast(noteInsertMessage(answer.code), 'info')
         return
       }
-      step.state = direction === 'undo' ? 'out' : 'in'
+      setStepState(step, direction === 'undo' ? 'out' : 'in')
       setUnmeasured(step.path, step.id, isPdfNotePath(step.path) ? null : answer.value.sheet)
       if (appRef.current.path !== step.path) {
         // Its tab still has the text from before: opened with that, the sheet would be laid out for it and keep that height.
@@ -487,5 +489,6 @@ export function useNoteInsert(app: NoteInsertApp): {
     </Suspense>
   )
   const step = useCallback(() => steppingRef.current?.done ?? null, [])
-  return { start, drop, historyStep, step, element }
+  const newWork = useCallback((path: string) => endRedo(stepsRef.current, path), [])
+  return { start, drop, historyStep, newWork, step, element }
 }

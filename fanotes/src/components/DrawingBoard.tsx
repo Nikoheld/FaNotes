@@ -71,7 +71,7 @@ import type { LiveNote } from '../lib/collab/liveNotes'
 import type { InsertedNoteText } from '../lib/insertedText'
 import { isModalOpen } from '../lib/keyboardContext'
 import type { InkRemoteChange, LiveInk } from '../lib/collab/liveInk'
-import { offPage, pageAround, pdfFrame, type PageFrame } from '../../electron/inkStrokeMatch.mjs'
+import { offPage, pageAround, pageFrameOf, pairStrokes, pdfFrame, placeStroke, signature, type PageFrame } from '../../electron/inkStrokeMatch.mjs'
 import { reviveSanitizedStroke } from '../lib/liveInkRevive'
 import { BASE_CATALOG } from '../../../src/data/catalog'
 import type {
@@ -1173,6 +1173,14 @@ export type DrawingBoardHandle = {
   atWork: (butPen?: boolean) => boolean
   release: () => void
   handOver: (carry: (ink: CarriedInk<InkStroke>) => void) => void
+  /** The strokes on the page now, by their id in the live document. Null: the page is not in one (yet), or something is still being drawn. */
+  liveStrokes: () => ReadonlySet<string> | null
+  /**
+   * An older version of the handwriting takes the place of `seen` (`liveStrokes` of the page that was saved), as one step that
+   * can be undone and goes to the others like any change. A stroke that is not in `seen` came later and stays. 'sections': one
+   * of the two pages has a folded section, whose strokes would get lost. Nothing is changed unless it answers 'done'.
+   */
+  replaceLiveInk: (ink: Record<string, unknown>, seen: ReadonlySet<string>) => 'done' | 'busy' | 'sections' | 'unreadable'
   /** The undo and redo steps the page came with, without anything done on this board; null while it is loading. */
   loadedDepth: () => { undo: number; redo: number } | null
 }
@@ -1259,6 +1267,8 @@ export type DrawingBoardProps = {
   foreignErase?: ForeignEraseHost
   /** Asked before the board's own undo or redo; true when the step was one of the whole note (an inserted note). */
   onHistoryStep?: (direction: 'undo' | 'redo') => boolean
+  /** A new step of the pen (no undo, no redo): nothing that was taken back before can come back. */
+  onNewStep?: () => void
   onOpenGlyphenWerk?: () => void
   onClose?: () => void
   pagePaperStyle?: PaperStyle
@@ -1885,6 +1895,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onTrainingChanged,
   foreignErase,
   onHistoryStep,
+  onNewStep,
   onOpenGlyphenWerk,
   onClose,
   pagePaperStyle,
@@ -2191,6 +2202,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   foreignEraseRef.current = foreignErase
   const onHistoryStepRef = useRef(onHistoryStep)
   onHistoryStepRef.current = onHistoryStep
+  const onNewStepRef = useRef(onNewStep)
+  onNewStepRef.current = onNewStep
+  const endInkRedo = useCallback(() => {
+    redoRef.current = []
+    onNewStepRef.current?.()
+  }, [])
   /** Foreign erase step of an undo or redo entry (see ForeignEraseHost). */
   const foreignStepsRef = useRef(new WeakMap<InkStroke[], number>())
   /** Undo and redo entries that stand for an inserted conversion (the text in the note, the ink it took off the page). */
@@ -6719,7 +6736,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     window.clearTimeout(pending.timer)
     pendingSolverTapRef.current = null
     pushInkUndoStep(undoRef.current, pending.snapshot)
-    redoRef.current = []
+    endInkRedo()
     strokesRef.current.push(pending.stroke)
     carryStroke(pending.stroke)
     commitStrokeToCanvas(pending.stroke)
@@ -7247,7 +7264,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const entry = snapshotStrokes(strokesRef.current)
     resizeStepsRef.current.set(entry, { ...step, deltaPx: -applied })
     pushInkUndoStep(undoRef.current, entry)
-    redoRef.current = []
+    endInkRedo()
     updateHistoryState()
     return true
   }, [applySectionShift, updateHistoryState])
@@ -7758,7 +7775,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       commitStrokeToCanvas(stroke)
     }
     pushInkUndoStep(undoRef.current, snapshot)
-    redoRef.current = []
+    endInkRedo()
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
@@ -7811,7 +7828,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     strokesRef.current.push(stroke)
     commitStrokeToCanvas(stroke)
     pushInkUndoStep(undoRef.current, snapshot)
-    redoRef.current = []
+    endInkRedo()
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
@@ -8343,7 +8360,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const before = snapshotStrokes(strokesRef.current)
     const final = before.map((stroke) => replacement.get(stroke) ?? stroke)
     pushInkUndoStep(undoRef.current, before)
-    redoRef.current = []
+    endInkRedo()
     const apply = (next: InkStroke[]) => {
       strokesRef.current = next
       bumpInkRevision({ updateTranscript: false })
@@ -8666,7 +8683,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       tidiedRawRef.current = null
       const foreignStep = gestureToolRef.current === 'eraser' ? foreignEraseRef.current?.commit() ?? null : null
       if (foreignStep !== null) foreignStepsRef.current.set(beforeGestureRef.current, foreignStep)
-      redoRef.current = []
+      endInkRedo()
       setTokens([])
       setCorrection('')
       setAutomaticResult(null)
@@ -8791,7 +8808,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         return
       }
       pushInkUndoStep(undoRef.current, beforeGestureRef.current)
-      redoRef.current = []
+      endInkRedo()
       for (const stroke of ready) {
         strokesRef.current.push(stroke)
         carryStroke(stroke)
@@ -9715,7 +9732,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSections([])
     setSectionPlacing(null)
     pushInkUndoStep(undoRef.current, snapshotStrokes(strokesRef.current))
-    redoRef.current = []
+    endInkRedo()
     strokesRef.current = []
     setTokens([])
     setCorrection('')
@@ -9762,7 +9779,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     clearRecognitionScope()
     pushInkUndoStep(undoRef.current, snapshotStrokes(strokesRef.current))
-    redoRef.current = []
+    endInkRedo()
     strokesRef.current = [
       ...strokesRef.current,
       ...generatedStrokes.map(stroke => ({ ...stroke, points: stroke.points.map(point => ({ ...point, x: point.x * result.pageWidth / nextWidth, y: point.y * result.pageHeight / nextHeight })) })),
@@ -9807,7 +9824,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     settleLoadedPdfInkRef.current()
     const { strokes, steps } = withCarriedInk(strokesRef.current, carried, inkFrame(), Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')))
     for (const step of steps) pushInkUndoStep(undoRef.current, step)
-    redoRef.current = []
+    endInkRedo()
     strokesRef.current = strokes
     indexedStrokeCountRef.current = Math.min(indexedStrokeCountRef.current, handwritingStrokes(strokes).length)
     bumpInkRevision()
@@ -10370,6 +10387,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     saveLatestRef.current = () => saveDrawing(false, true)
   }, [saveDrawing])
 
+  const liveStrokes = useCallback((): ReadonlySet<string> | null => {
+    const live = liveInkRef.current
+    if (!live || !liveAttachedRef.current || !liveNoteRef.current?.canWrite || inkHydratingRef.current || inkLoadPendingRef.current || inkLoadFailedRef.current) return null
+    if (heldRef.current || insertingRef.current > 0 || textFirstRef.current || textAfterRef.current.length || pendingSolverTapRef.current || handAtWork() || exportingCanvasRef.current || restoringCanvasRef.current) return null
+    return new Set(strokesRef.current.flatMap((stroke) => live.idOf(stroke) ?? []))
+  }, [handAtWork])
+
   useImperativeHandle(forwardedRef, () => ({
     hold: async () => {
       // A page still being read has nothing of the user's yet; its saves are blocked until it is in.
@@ -10536,6 +10560,42 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     exportInkDocument,
     exportPdfNoteMarks,
     finishCanvasExport,
+    liveStrokes,
+    replaceLiveInk: (ink, seen) => {
+      const live = liveInkRef.current
+      if (!live || !liveStrokes()) return 'busy'
+      const folded = (list: unknown) => Array.isArray(list) && list.some((section) => (section as { collapsed?: unknown } | null)?.collapsed === true)
+      if (folded(sectionsRef.current) || folded(ink.sections)) return 'sections'
+      const [from, to] = [pageFrameOf(ink), livePageFrameRef.current()]
+      const old = safeInkStrokes(ink.strokes, initialColorRef.current)
+      if (!from || !to || from.pdf || to.pdf || !Array.isArray(ink.strokes) || old.length !== ink.strokes.length) return 'unreadable'
+      const now = strokesRef.current
+      const { pairs } = pairStrokes(old, from, old.map((stroke) => signature(stroke, true)), now, to, now.map((stroke) => signature(stroke, true)))
+      const used = new Set(pairs)
+      clearRecognitionScope()
+      closeMathSolverSelection()
+      closeMathCorrectionSession()
+      pushInkUndoStep(undoRef.current, snapshotStrokes(now))
+      endInkRedo()
+      // A stroke that is on both pages stays the same one, so nothing is sent for it.
+      strokesRef.current = [
+        ...old.map((stroke, index) => (pairs[index] >= 0 ? now[pairs[index]] : placeStroke(stroke, from, to))),
+        ...now.filter((stroke, index) => !used.has(index) && !seen.has(live.idOf(stroke) ?? '')),
+      ]
+      selectedStrokeIndexesRef.current = []
+      selectionOriginRef.current = null
+      selectionMovedRef.current = false
+      setSelectionRect(null)
+      setTokens([])
+      setCorrection('')
+      setAutomaticResult(null)
+      // The old page can have reached further than this one.
+      fitLivePageRef.current()
+      bumpInkRevision()
+      setDirty(true)
+      updateHistoryState()
+      return 'done'
+    },
     historyDepth: () => (inkHydratingRef.current || inkLoadPendingRef.current ? null : { undo: undoRef.current.length, redo: redoRef.current.length }),
     stepConversion: (direction) => {
       if (inkHydratingRef.current || inkLoadPendingRef.current) return false
@@ -10555,7 +10615,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // An insertion holds the board until its text is saved and its ink is off the page; an undo or redo of one, until ink and text are in place.
     inUse: () => Boolean(heldRef.current || insertingRef.current > 0 || textFirstRef.current || textAfterRef.current.length || activePointerRef.current !== null || activeStrokeRef.current || inkDragRef.current || pendingSolverTapRef.current
       || pendingInkPointerRef.current.length || exportingCanvasRef.current || restoringCanvasRef.current),
-  }), [bumpInkRevision, commitPendingSolverTap, drawingPayload, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, handAtWork, inkFrame, inkLoadBlocksSave, inkMode, inkRecordExists, keepStepInk, mayWriteInk, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, takeTextOut, tool, waitForCanvasExport, writeInkPage])
+  }), [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, drawingPayload, endInkRedo, liveStrokes, updateHistoryState, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, handAtWork, inkFrame, inkLoadBlocksSave, inkMode, inkRecordExists, keepStepInk, mayWriteInk, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, takeTextOut, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
   // would change the strokes of a gone board and mark its note dirty again.
@@ -10573,7 +10633,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     window.clearTimeout(tap.timer)
     pendingSolverTapRef.current = null
     pushInkUndoStep(undoRef.current, tap.snapshot)
-    redoRef.current = []
+    endInkRedo()
     strokesRef.current.push(tap.stroke)
     carryStroke(tap.stroke)
     dirtyRef.current = true
@@ -11314,7 +11374,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     pushInkUndoStep(undoRef.current, selectionOriginRef.current && !selectionMovedRef.current
       ? selectionOriginRef.current
       : inkEditUndoSnapshot(strokesRef.current))
-    redoRef.current = []
+    endInkRedo()
   }, [])
 
   const copySelectedInk = useCallback(() => {
@@ -11518,7 +11578,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       commitLayers(layers, { scope: 'note' })
       setConstructionView({ layers: layers.map((entry) => ({ id: entry.id, visible: entry.visible, color: entry.color })) })
     }
-    redoRef.current = []
+    endInkRedo()
     committedCanvasDirtyRef.current = true
     bumpInkRevision({ updateTranscript: false })
     setDirty(true)
@@ -12190,7 +12250,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const entry = snapshotStrokes(strokesRef.current)
       conversionStepsRef.current.set(entry, step)
       pushInkUndoStep(undoRef.current, entry)
-      redoRef.current = []
+      endInkRedo()
       updateHistoryState()
       // The card's button gives the keys back to the board.
       lastUsedBoard = boardRef.current
@@ -12412,7 +12472,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
 
       pushInkUndoStep(undoRef.current, snapshotStrokes(strokesRef.current))
-      redoRef.current = []
+      endInkRedo()
       strokesRef.current = [...strokesRef.current, ...synthesis.generated.strokes]
       const transcript = [result.normalizedInput, ...result.steps.map((step) => step.display)].join(' ')
       searchTranscriptRef.current = [searchTranscriptRef.current, transcript].filter(Boolean).join('\n')
@@ -12697,7 +12757,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closeMathCorrectionSession()
     strokesRef.current = insertFillStroke(strokesRef.current, fillStroke)
     pushInkUndoStep(undoRef.current, snapshot)
-    redoRef.current = []
+    endInkRedo()
     setNotice(null)
     setTokens([])
     setCorrection('')
@@ -12743,7 +12803,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       commitStrokeToCanvas(mark)
     }
     pushInkUndoStep(undoRef.current, snapshot)
-    redoRef.current = []
+    endInkRedo()
     midpointCentresRef.current = [...midpointCentresRef.current.slice(-31), centre]
     midpointARef.current = null
     setMidpointA(null)

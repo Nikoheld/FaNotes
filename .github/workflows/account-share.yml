@@ -11,6 +11,7 @@ on:
       - 'fanotes/electron/inkStrokeMatch.mjs'
       - 'fanotes/scripts/check-share-ink-restart-e2e.mjs'
       - 'fanotes/scripts/check-note-insert-live-e2e.mjs'
+      - 'fanotes/scripts/check-version-restore-live-e2e.mjs'
       - 'fanotes/scripts/lib/share-device.mjs'
       - 'fanotes/src/components/useLiveNote.ts'
       - 'fanotes/src/components/useNoteInsert.tsx'
@@ -45,7 +46,7 @@ concurrency:
 jobs:
   accounts-and-shares:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: fanotes
@@ -79,5 +80,7 @@ jobs:
         run: npm run check:share-ink-restart
       - name: Undo of an inserted note while the note is open together (both note formats)
         run: npm run check:note-insert-live
+      - name: Restoring an older version of a shared note (read-only and edit, both note formats, started without a connection)
+        run: npm run check:version-restore-live
       - name: Account with a password on two profiles, "Sync attachments"
         run: npm run check:desktop-flows:account
