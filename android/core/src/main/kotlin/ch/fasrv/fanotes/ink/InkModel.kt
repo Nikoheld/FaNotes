@@ -633,12 +633,20 @@ fun newInkDocument(title: String, paperStyle: String, now: String) = InkDocument
  * Grows the page around a sample in current page pixels. A mark inside the
  * left or top margin inserts origin paper; a mark inside the right or bottom
  * margin extends that edge. Existing strokes keep their page-pixel position.
+ *
+ * [onSheet] says whether page px lie on a sheet or picture of the note. There only the bottom grows: the print is laid
+ * out from the page's width and corner, so any other growth moves it under the ink. Null: the page grows everywhere.
  */
-fun growDocument(document: InkDocument, pageX: Double, pageY: Double): GrownInk {
+fun growDocument(document: InkDocument, pageX: Double, pageY: Double, onSheet: ((Double, Double) -> Boolean)? = null): GrownInk {
     val width = document.sourceWidth
     val height = document.sourceHeight
     if (width < 1.0 || height < 1.0 || !pageX.isFinite() || !pageY.isFinite()) return GrownInk(document, 0.0, 0.0)
-    val grown = growPageFromMark(width, height, document.originX, document.originY, pageX / width, pageY / height)
+    var grown = growPageFromMark(width, height, document.originX, document.originY, pageX / width, pageY / height)
+    val movesPrint = grown.width != width || grown.padX != 0.0 || grown.padY != 0.0
+    if (movesPrint && onSheet != null && onSheet(pageX, pageY)) {
+        val bottom = growWriteExtent(pageY / height, height, WRITE_MARGIN_Y, GROW_STEP_Y)
+        grown = GrownPage(width, max(height, min(WRITE_CAP_HEIGHT, bottom)), 0.0, 0.0)
+    }
     if (grown.padX == 0.0 && grown.padY == 0.0 && grown.width == width && grown.height == height) {
         return GrownInk(document, 0.0, 0.0)
     }

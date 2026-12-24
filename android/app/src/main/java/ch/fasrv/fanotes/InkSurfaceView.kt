@@ -3629,7 +3629,7 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun addGrownSample(current: InkSession, sample: StrokePoint): Boolean {
         val before = current.document
-        val accepted = current.addSample(sample)
+        val accepted = current.addSample(sample) { x, y -> ch.fasrv.fanotes.desk.onWorksheet(currentPlacements(pixelsPerPageUnit()), x, y) }
         settleGrownPage(before)
         return accepted
     }

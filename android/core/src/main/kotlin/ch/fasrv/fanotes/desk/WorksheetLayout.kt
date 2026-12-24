@@ -43,6 +43,12 @@ fun layoutWorksheetColumn(
     aspects.map { (id, aspect) -> WorksheetPageSpec(id, 1, aspect) },
 )
 
+/** True on a sheet of [placed], its caption, or the gap up to the next one (page px). */
+fun onWorksheet(placed: List<WorksheetPlacement>, x: Double, y: Double): Boolean = placed.any { sheet ->
+    val top = if (sheet.captionTop >= 0.0) sheet.captionTop else sheet.top
+    x >= sheet.left && x <= sheet.left + sheet.width && y >= top && y <= sheet.top + sheet.height + WORKSHEET_PAGE_GAP
+}
+
 /**
  * Same column as [layoutWorksheetColumn]. Later pages of one worksheet sit under
  * the first page with only the 24px gap, the way a desktop PDF worksheet does.
