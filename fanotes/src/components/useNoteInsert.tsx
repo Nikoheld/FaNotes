@@ -1,10 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import { uiText } from '../i18n'
 import { isModalOpen, isTextEntryTarget } from '../lib/keyboardContext'
 import { isPdfNotePath } from '../lib/famd'
-import { leastPart } from '../../electron/note-insert/core.mjs'
+import { leastPart, strokeRhythm } from '../../electron/note-insert/core.mjs'
 import { insertStep, lastPenStroke } from '../lib/carriedInk'
 import { measureAnchor, textColumn } from '../lib/noteInsert/measure'
+import { holdLive } from '../lib/noteInsert/liveGate'
 import { NoteInsertProblem, noteInsertMessage } from '../lib/noteInsert/messages'
 import type { InsertPosition, InsertResult, InsertRun } from '../lib/noteInsert/run'
 import { nextInsertStep, withNewStep, type InsertStep, type NoteDepths } from '../lib/noteInsert/steps'
@@ -25,6 +27,12 @@ export type NoteInsertApp = {
   title: string
   /** A file outside the vault, a paused or locked note, a note open together with others. */
   locked: 'held' | 'live' | null
+  /** The open note's live document is there (`locked` is 'live' already while it is being joined). */
+  joined: boolean
+  /** The same for any note, also one that was only just left. */
+  isLive: (path: string) => boolean
+  /** Shared for editing, by a link or with a person, also while the other one has not accepted yet. */
+  isShared: (path: string) => boolean
   tree: readonly VaultEntry[]
   settings: AppSettings
   square: number
@@ -44,6 +52,8 @@ export type NoteInsertApp = {
   text: (path: string) => string
   /** The note was rewritten on disk: text, ink, text boxes, links and pictures are read again. */
   show: (path: string, text: string) => Promise<void>
+  /** The same for a note in a tab that is not the open one: only its text is held. */
+  refreshTab: (path: string, text: string) => Promise<unknown>
   /** A PDF note whose PDF changed is closed and opened again at `page`. */
   reopenPdf: (path: string, page: number) => Promise<void>
   /** The step is written and the sheet stands still: strokes drawn meanwhile join the new board. */
@@ -108,10 +118,30 @@ export function useNoteInsert(app: NoteInsertApp): {
   const steppingRef = useRef<{ done: Promise<void>; end: () => void } | null>(null)
   /** Undo and redo keys pressed while a step was still being written; they follow it in order. */
   const waitingRef = useRef<Array<{ direction: 'undo' | 'redo'; path: string; at: number }>>([])
+  /** The notes whose page an undo or redo wrote and that were not yet measured on their sheet, by path. */
+  const unmeasuredRef = useRef(new Map<string, { stepId: string; stored: number; release: () => void }>())
+  const setUnmeasured = useCallback((path: string, stepId: string, stored: number | null) => {
+    const release = unmeasuredRef.current.get(path)?.release
+    if (stored) unmeasuredRef.current.set(path, { stepId, stored, release: release ?? holdLive(path) })
+    else { unmeasuredRef.current.delete(path); release?.() }
+    insertStep.unmeasured = unmeasuredRef.current.size > 0
+  }, [])
+  /**
+   * While the note is shared for editing an insertion is neither taken back nor brought back: the files would be written
+   * behind the live document. That one need not be open here: the other person can have made it while another note was open,
+   * and it stays until the share ends. A join that begins during a step waits for it (liveGate.ts).
+   */
+  const isTogether = useCallback((step: InsertStep) => {
+    const { path, locked, isLive, isShared } = appRef.current
+    return (path === step.path && locked === 'live') || isLive(step.path) || isShared(step.path)
+  }, [])
+
   const beginStep = useCallback(() => {
+    if (!unmeasuredRef.current.size) insertStep.drawn.clear()
     let end = () => {}
     const done = new Promise<void>((resolve) => { end = resolve })
-    steppingRef.current = { done, end }
+    const letJoin = holdLive()
+    steppingRef.current = { done, end: () => { letJoin(); end() } }
     insertStep.running = true
   }, [])
 
@@ -123,7 +153,10 @@ export function useNoteInsert(app: NoteInsertApp): {
   const depthsAfterStep = useCallback((): NoteDepths => ({ ...depths(), ink: appRef.current.boardRef.current?.loadedDepth() ?? null }), [depths])
 
   /** The open sheet now: how much of it the stored ink page covers (0: unknown), and its height. */
-  const sheetNow = useCallback(() => ({ shown: appRef.current.boardRef.current?.storedPageHeight() ?? 0, height: appRef.current.paperRef.current?.offsetHeight ?? 0 }), [])
+  const sheetNow = useCallback(() => {
+    const { boardRef: { current: board }, paperRef: { current: paper } } = appRef.current
+    return { shown: board?.storedPageHeight() ?? 0, height: paper?.offsetHeight ?? 0, column: paper ? textColumn(paper) : 0 }
+  }, [])
 
   /** Waits until the sheet stands still: text, pictures and ink of the note as it is on disk are laid out. */
   const settled = useCallback(async () => {
@@ -139,6 +172,51 @@ export function useNoteInsert(app: NoteInsertApp): {
       return calm >= 6
     }, 6_000)
   }, [])
+
+  /** A sheet that became higher than its stored ink page allows for shows the ink in another part than it was planned in. */
+  const isStretched = useCallback((paper: HTMLElement, stored: number | null) => {
+    const { shown } = sheetNow()
+    return Boolean(stored && shown && paper.classList.contains('has-worksheet') && Math.abs(shown - stored * (paper.dataset.sheetImages ? leastPart(textColumn(paper)) : 1)) > 1.5)
+  }, [sheetNow])
+
+  /** The correction in the main process, and its result on the page. Null: not now. */
+  const adjust = useCallback(async (path: string, stepId: string, dy: number) => {
+    // Saved before, never after: the sheet just grew, and a pen layer that still has that to save would otherwise write
+    // its ink from before the correction over the corrected one.
+    const release = await appRef.current.hold()
+    if (!release) return null
+    try {
+      const answer = await window.fanotes.noteInsert!.adjust(stepId, dy, { ...sheetNow(), drawn: [...insertStep.drawn].filter(({ points }) => points.length).map(strokeRhythm) })
+      if (!answer.ok) return null
+      await appRef.current.show(path, answer.value.text)
+      return answer.value
+    } finally { release() }
+  }, [sheetNow])
+
+  /**
+   * The text is laid out anew after an undo or redo and can come out a little higher than its ink page: nothing may be
+   * drawn, moved or taken back while the page is shown stretched. What cannot be measured now (the note was left, its page
+   * could not be saved) is when the note is laid out next; until then its ink stays as it was written.
+   */
+  const measureStep = useCallback(async () => {
+    for (let round = 0; round < 4; round += 1) {
+      const { paperRef: { current: paper }, path, locked, joined } = appRef.current
+      const wanted = path ? unmeasuredRef.current.get(path) : null
+      if (!path || !wanted || !paper || locked === 'held' || joined) return
+      if (paper.classList.contains('has-worksheet')) {
+        if (!sheetNow().shown) return
+        if (isStretched(paper, wanted.stored)) {
+          const value = round < 3 ? await adjust(path, wanted.stepId, 0) : null
+          if (!value) return
+          setUnmeasured(path, wanted.stepId, value.sheet ?? wanted.stored)
+          await settled()
+          continue
+        }
+      }
+      setUnmeasured(path, wanted.stepId, null)
+      return
+    }
+  }, [adjust, isStretched, setUnmeasured, settled, sheetNow])
 
   const begin = useCallback(async (dropped: File | null) => {
     if (runRef.current) return
@@ -185,6 +263,7 @@ export function useNoteInsert(app: NoteInsertApp): {
   const change = useCallback(async (step: InsertStep, direction: 'undo' | 'redo') => {
     const api = window.fanotes.noteInsert
     if (!api || steppingRef.current) return
+    if (isTogether(step)) { appRef.current.toast(noteInsertMessage('live'), 'info'); return }
     beginStep()
     let release: (() => void) | null = null
     try {
@@ -198,15 +277,43 @@ export function useNoteInsert(app: NoteInsertApp): {
         return
       }
       step.state = direction === 'undo' ? 'out' : 'in'
-      if (!open) return
+      setUnmeasured(step.path, step.id, isPdfNotePath(step.path) ? null : answer.value.sheet)
+      if (appRef.current.path !== step.path) {
+        // Its tab still has the text from before: opened with that, the sheet would be laid out for it and keep that height.
+        if (!isPdfNotePath(step.path)) await appRef.current.refreshTab(step.path, answer.value.text)
+        return
+      }
       if (isPdfNotePath(step.path)) await appRef.current.reopenPdf(step.path, shownPage(appRef.current.paperRef.current))
       else await appRef.current.show(step.path, answer.value.text)
+      release?.()
+      release = null
       await settled()
-      step.depths = depthsAfterStep()
+      const { ink } = depthsAfterStep()
+      await measureStep()
+      if (appRef.current.path === step.path) step.depths = { ...depths(), ink }
     } catch (problem) {
       appRef.current.toast(noteInsertMessage(problem instanceof NoteInsertProblem ? problem.code : 'failed'), 'error')
     } finally { release?.(); finishStep() }
-  }, [beginStep, depthsAfterStep, finishStep, settled, sheetNow])
+  }, [beginStep, depths, depthsAfterStep, finishStep, isTogether, measureStep, setUnmeasured, settled, sheetNow])
+
+  // Taken out by the message's button while another note was open, or left before it was measured.
+  useEffect(() => {
+    let tries = 0
+    let timer = 0
+    const measure = async () => {
+      if (!app.path || !unmeasuredRef.current.has(app.path) || app.locked === 'held' || app.joined || runRef.current) return
+      if (steppingRef.current) { if ((tries += 1) < 20) timer = window.setTimeout(() => { void measure() }, 500); return }
+      beginStep()
+      try {
+        await settled()
+        await measureStep()
+      } finally { finishStep() }
+    }
+    const again = () => { window.clearTimeout(timer); timer = window.setTimeout(() => { void measure() }, 300) }
+    void measure()
+    window.addEventListener('resize', again)
+    return () => { window.clearTimeout(timer); window.removeEventListener('resize', again) }
+  }, [app.inkOpen, app.joined, app.locked, app.path, beginStep, finishStep, measureStep, settled])
 
   const historyStep = useCallback((direction: 'undo' | 'redo') => {
     const path = appRef.current.path
@@ -216,7 +323,10 @@ export function useNoteInsert(app: NoteInsertApp): {
       return true
     }
     if (!path || !stepsRef.current.length) return false
-    const step = nextInsertStep(stepsRef.current, path, direction, depths())
+    const now = depths()
+    const step = nextInsertStep(stepsRef.current, path, direction, now)
+    const log = (window as unknown as { __noteInsertTrace?: unknown }).__noteInsertTrace // test-only
+    if (Array.isArray(log)) log.push(`${direction}: ${step ? 'taken' : 'not next'}; now ${JSON.stringify(now)}; steps ${JSON.stringify(stepsRef.current.map(({ path: of, state, depths: known }) => [of, state, known]))}`)
     if (!step) return false
     void change(step, direction)
     return true
@@ -260,26 +370,16 @@ export function useNoteInsert(app: NoteInsertApp): {
       const paper = appRef.current.paperRef.current
       if (!paper || appRef.current.path !== target.path) break
       const real = anchor ? measureAnchor(paper, anchor) : planned
-      // A sheet that became higher than its stored ink page allows for shows the ink in another part than it was planned in.
-      const { shown } = sheetNow()
-      const stretched = Boolean(stored && shown && paper.classList.contains('has-worksheet') && Math.abs(shown - stored * (paper.dataset.sheetImages ? leastPart(textColumn(paper)) : 1)) > 1.5)
-      if (real === null || (Math.abs(real - planned) <= 0.5 && !stretched)) break
-      // Saved before, never after: the sheet just grew, and a pen layer that still has that to save would otherwise write
-      // its ink from before the correction over the corrected one.
-      const release = await appRef.current.hold()
-      if (!release) break
-      try {
-        const answer = await window.fanotes.noteInsert!.adjust(result.stepId, real - planned, sheetNow())
-        if (!answer.ok) break
-        stored = answer.value.sheet
-        planned = real
-        await appRef.current.show(target.path, answer.value.text)
-      } finally { release() }
+      if (real === null || (Math.abs(real - planned) <= 0.5 && !isStretched(paper, stored))) break
+      const value = await adjust(target.path, result.stepId, real - planned)
+      if (!value) break
+      stored = value.sheet
+      planned = real
       await settled()
     }
     if (anchor?.kind === 'text' && !appRef.current.inkOpen) appRef.current.editorRef.current?.showLine(result.text.slice(0, anchor.offset).split('\n').length)
     return ink
-  }, [depthsAfterStep, settled, sheetNow])
+  }, [adjust, depthsAfterStep, isStretched, settled])
 
   const insert = useCallback(async (source: InsertRun['source'], position: InsertPosition) => {
     if (!request || runRef.current) return
@@ -290,8 +390,11 @@ export function useNoteInsert(app: NoteInsertApp): {
     setProgress(0.02)
     const target = { path: request.path, pdf: isPdfNotePath(request.path) }
     const held = { release: () => {} }
+    const letJoin = holdLive()
     try {
       if (appRef.current.path !== target.path) throw new NoteInsertProblem('switched')
+      // Opened by the other person while the dialog was there.
+      if (appRef.current.locked === 'live') throw new NoteInsertProblem('live')
       const { runNoteInsert } = await import('../lib/noteInsert/run')
       const result = await runNoteInsert({
         source, target, position,
@@ -327,9 +430,10 @@ export function useNoteInsert(app: NoteInsertApp): {
       const next = withNewStep(stepsRef.current, step)
       stepsRef.current = next.steps
       if (next.dropped.length) void window.fanotes.noteInsert?.forget(next.dropped)
-      setRequest(null)
+      // In one go: a Ctrl+Z between the dialog and the end of the step would wait for it, and the next stroke would drop it.
+      flushSync(() => setRequest(null))
+      finishStep()
       appRef.current.toast(uiText('Notiz eingefügt.', 'Note inserted.'), 'success', { label: 'Rückgängig', run: () => { if (step.state === 'in') void change(step, 'undo') } })
-      window.requestAnimationFrame(() => window.requestAnimationFrame(finishStep))
     } catch (problem) {
       const code = problem instanceof NoteInsertProblem ? problem.code : 'failed'
       if (!(problem instanceof NoteInsertProblem)) console.warn('FaNotes: note insert:', problem)
@@ -337,6 +441,7 @@ export function useNoteInsert(app: NoteInsertApp): {
       else setError(noteInsertMessage(code))
     } finally {
       held.release()
+      letJoin()
       if (run.sessionId) void window.fanotes.noteInsert?.close(run.sessionId)
       runRef.current = null
       setJob(null)

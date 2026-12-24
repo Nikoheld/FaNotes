@@ -145,6 +145,13 @@ try {
       await sleep(150)
     }
   }
+  // Resolves once the new page is there: the old one still answers for a moment after Page.reload, and a button found
+  // on it is gone again when it is clicked.
+  const reload = async () => {
+    await evaluate('window.__beforeReload = true')
+    await call('Page.reload', { ignoreCache: false })
+    await waitFor('!window.__beforeReload', 60_000)
+  }
   const rectOf = (selector) => evaluate(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })()`)
   const mouse = (type, x, y, extra = {}) => call('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' && !extra.buttons ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1, ...extra })
   const click = async (selector) => {
@@ -277,7 +284,7 @@ try {
     await setContentWidth(contentWidth)
     await viewport(width)
     await evaluate(`(sessionStorage.setItem('__dataWrites', '[]'), true)`)
-    await call('Page.reload', { ignoreCache: false })
+    await reload()
     await waitFor(`Boolean(document.querySelector('.unified-paper.is-pdf-note'))`, 60_000)
     await settle()
     await sleep(2500)
@@ -289,7 +296,7 @@ try {
     writeFileSync(pdf, buildPdf(3))
     await setContentWidth(contentWidth)
     await viewport(width)
-    await call('Page.reload', { ignoreCache: false })
+    await reload()
     await waitFor(`Boolean(document.querySelector('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]'))`, 60_000)
     await sleep(800)
     nextFile.push(pdf)

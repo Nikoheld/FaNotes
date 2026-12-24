@@ -4,10 +4,9 @@
 //   formats  md (`.md` + `.famd`), famd, fanote, pdf      pages  small, full (400 strokes)
 //   key / button      Ctrl+Z, or "Rückgängig" in the message, right after the insertion or 4 s later (…-late)
 //   draw-undo         a stroke right after Ctrl+Z, while the files are being written
-//                     (a PDF note is opened again for it: the pen may be held off for that moment, but never writes in
-//                     the note of the next tab)
+//                     (a PDF note is opened again for it: the stroke is kept until then, and never goes to the note of the next tab)
 //                     (it stands on the pixel where it was drawn, though the sheet gets lower meanwhile)
-//   draw-waiting      (no PDF: it holds the pen off) Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
+//   draw-waiting      (no PDF: its strokes wait too) Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
 //   erase, lasso      (small, no PDF) an eraser path, or a drag of the selected ink, right after Ctrl+Z does nothing at all
 //   draw-quit         a stroke right after Ctrl+Z, then the app is closed at once: the stroke is in the file
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
@@ -15,11 +14,25 @@
 //                     (NOTE_INSERT_INK_CPU): each is in the file once, whole, and where the sheet was under it at the press
 //   press-ready       (full, no PDF) one stroke while the new page still loads, which is kept, and the next in the very moment
 //                     the page is ready, before the kept one is on it: both are there, whole and in their place
+//   place, place-text (no PDF) every own stroke against its place before the insertion, after one and after four times
+//                     Ctrl+Z and its redo; the inserted note has a placed picture, or only text and ink
+//   place-drawn       the same with a stroke drawn on the inserted part, which stays when the message's button takes that out
+//   place-recoloured, place-cut, place-erased, place-two, place-two-first, place-away, place-narrow, place-friend
+//                     (no PDF) the insertion is undone and redone once, then: own strokes get another colour; are cut with the
+//                     area eraser; are erased, the insertion is taken out and Ctrl+Z brings them back; a second insertion
+//                     comes, and both go, last or first one first; the insertion is taken out while another note is open; the
+//                     window gets narrower during the redo; a stroke of another device arrives during the redo (not .fanote).
+//                     Afterwards every own stroke, and what is left of it, stands where it stood before the insertion
+//   draw-slow-frames         (no PDF) the same as draw-quit on a machine whose frames come 300 ms late
+//   draw-switch, draw-switch-tab  (PDF) a stroke while the note is closed and opened again, and another note is chosen at once, in
+//                     the tree or by its tab: the stroke is in its own note, once, and nowhere else
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
 //   typing            keyboard mode, undo and redo in quick succession with typing in between, then the pen
 //   boxes             (.md, small) a PDF with a text box goes in while the boxes come to the window 1.5 s late
 // NOTE_INSERT_INK=md,pdf  NOTE_INSERT_INK_CASES=key,slow  NOTE_INSERT_INK_ROUNDS=2 narrow or repeat it.
+// NOTE_INSERT_INK_PART=2/4 runs the second of four parts of the cases: desktop-flows.json has every part of every format (check-note-insert.mjs
+// looks after that), as one run of all of them takes longer than a CI job may.
 // Real Electron under Xvfb, temp profiles, made-up notes. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -40,25 +53,34 @@ const OWN = '#111827'
 const PUT = '#c0392b'
 const wave = (x, y, width, color, height = 1273) => ({ color, baseWidth: 3.5, pressureEnabled: false, brush: 'fineliner', points: Array.from({ length: 30 }, (_u, k) => ({ x: (x + (width * k) / 29) / 900, y: (y + Math.sin(k / 3) * 2) / height, t: k * 8, pressure: 0.5 })) })
 const inkOf = (strokes, height = 1273, paperStyle = 'lines') => ({ schemaVersion: 1, title: 'Handschrift', paperStyle, sourceWidth: 900, sourceHeight: height, createdAt: AT, updatedAt: AT, strokes })
-const own = (size) => Array.from({ length: size }, (_u, k) => wave(80 + (k % 5) * 150, 300 + Math.floor(k / 5) * 9, 120, OWN))
+/** `known`: each stroke is told by its pressure, whatever becomes of it. */
+const own = (size, known = false) => Array.from({ length: size }, (_u, k) => { const stroke = wave(80 + (k % 5) * 150, 300 + Math.floor(k / 5) * 9, 120, OWN); return known ? { ...stroke, points: stroke.points.map((point) => ({ ...point, pressure: pressureOf(k) })) } : stroke })
+const pressureOf = (k) => Math.round((0.2007 + k * 0.0015) * 1e4) / 1e4
+const numberOf = ({ points }, size) => { const k = Math.round((points[0].pressure - 0.2007) / 0.0015); return k >= 0 && k < size && points.every(({ pressure }) => Math.abs(pressure - pressureOf(k)) < 3e-4) ? k : -1 }
+const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready']
+const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab']
+const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
-const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES)
+const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
+if (!(part >= 1 && part <= parts)) throw new Error('NOTE_INSERT_INK_PART is k/n')
+const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES).filter((_name, index) => index % parts === part - 1)
 const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
 const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(name === 'draw-waiting' && format === 'pdf') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
     fs.writeFileSync(at(`${name}.famd`), serializeFamd(body, { ...emptyFamdPayload(AT), ...(format === 'pdf' && name !== 'Quelle' ? { pdfFrame: 2 } : {}), textFields, ...(name === 'Quelle' ? { worksheets: ['pic-1'] } : {}), ink: strokes.length ? inkOf(strokes) : null }, 'v1'))
   }
   write('Quelle', SOURCE, [wave(75, 178, 250, PUT), wave(75, 500, 160, PUT)], format !== 'famd')
+  write('Worte', WORDS, [wave(75, 178, 250, PUT), wave(75, 500, 160, PUT)], format !== 'famd')
   fs.mkdirSync(at('.fanotes/worksheets'), { recursive: true })
   fs.writeFileSync(at('.fanotes/worksheets/pic-1.png'), PNG)
   fs.writeFileSync(at('.fanotes/worksheets/pic-1.json'), JSON.stringify({ schemaVersion: 1, id: 'pic-1', title: 'Bild', kind: 'image', mimeType: 'image/png', sourceRelativePath: '.fanotes/worksheets/pic-1.png', dataRelativePath: '.fanotes/worksheets/pic-1.json', createdAt: AT, updatedAt: AT, textBoxes: [], highlights: [], placement: { x: 0.6, y: 0.35, width: 0.2 }, aspect: 1 }))
@@ -66,7 +88,7 @@ const run = async (format, size) => {
   fs.writeFileSync(at('Blatt.pdf'), makePdf(['[0 0 595 842]', '[0 0 595 842]'], 'Blatt'))
   if (names.some(({ name }) => name === 'boxes')) fs.writeFileSync(at('Blatt.famd'), serializeFamd('', { ...emptyFamdPayload(AT), pdfFrame: 2, textFields: [{ id: 'tf-2', page: 2, x: 0.25, y: 0.4, width: 0.4, text: 'Auf Blatt zwei', fontSize: 16, updatedAt: 1760000000000 }] }, 'v1'))
   for (const { note } of names) {
-    if (format === 'pdf') { fs.writeFileSync(at(`${note}.pdf`), makePdf(['[0 0 595 842]', '[0 0 595 842]'], 'Skript')); write(note, '', []) } else write(note, '# Ziel\n\nEigener Text.\n\n<!-- fanotes-ink:'.concat(note.replace(/ /gu, '-').toLowerCase(), ' -->\n'), own(size), format === 'md')
+    if (format === 'pdf') { fs.writeFileSync(at(`${note}.pdf`), makePdf(['[0 0 595 842]', '[0 0 595 842]'], 'Skript')); write(note, '', []) } else write(note, '# Ziel\n\nEigener Text.\n\n<!-- fanotes-ink:'.concat(note.replace(/ /gu, '-').toLowerCase(), ' -->\n'), own(size, CHANGED.some((name) => note.startsWith(`Ziel ${name} `))), format === 'md')
   }
   if (format === 'fanote') await convertFixtureVault(profile.vault)
   const file = (note) => at(`${note}.${format === 'fanote' ? 'fanote' : 'famd'}`)
@@ -75,8 +97,16 @@ const run = async (format, size) => {
     return parseFamd(text).payload?.ink ?? null
   }
   const strokes = async (note) => (await inkFile(note))?.strokes ?? []
+  const inserted = async (note) => (await strokes(note).catch(() => [])).filter(({ color }) => color === PUT).length
   /** own/inserted/drawn */
   const tally = async (note) => { const list = await strokes(note); const n = (color) => list.filter((stroke) => stroke.color === color).length; return `${n(OWN)}/${n(PUT)}/${list.length - n(OWN) - n(PUT)}` }
+  /**
+   * The file has the strokes `want`. A `.fanote` is packed 10 s after the last change of its note, however fast the app was: a
+   * wait of 15 s was too short on a slow machine. With what the app knew of its steps when the file never came.
+   */
+  const untilTally = (note, want, what) => until(async () => await tally(note).catch(() => '') === want, what, 40_000).catch(async (error) => {
+    throw new Error(`${error.message}; want ${want}, file ${await tally(note).catch(() => '?')}; ${JSON.stringify(await page.evaluate(() => window.__noteInsertTrace?.slice(-4)).catch(() => null))}`)
+  })
   const copies = () => fs.readdirSync(profile.vault).filter((name) => /Konflikt|conflict/iu.test(name))
   const inkWrites = (order) => { const target = path.join(profile.configHome, 'ink-writes.json'); if (order) fs.writeFileSync(target, JSON.stringify(order)); else fs.rmSync(target, { force: true }) }
 
@@ -89,7 +119,7 @@ const run = async (format, size) => {
     app = launch(profile);
     ({ browser, page } = await connect(app))
     await dismissNotices(page)
-    await page.evaluate(() => { document.hasFocus = () => true; window.__inkExternalTrace = []; window.__presses = 0; document.addEventListener('pointerdown', (event) => { if (event.target.closest?.('.lw-canvas-surface')) window.__presses += 1 }, true) })
+    await page.evaluate(() => { document.hasFocus = () => true; window.__inkExternalTrace = []; window.__noteInsertTrace = []; window.__presses = 0; document.addEventListener('pointerdown', (event) => { if (event.target.closest?.('.lw-canvas-surface')) window.__presses += 1 }, true) })
   }
   try {
     await start()
@@ -113,7 +143,7 @@ const run = async (format, size) => {
       for (const point of points.slice(1)) await page.mouse.move(...point)
       await page.mouse.up()
     }
-    /** The last press did not reach the pen layer (a PDF note being opened again, the next tab's shows): nothing was drawn. */
+    /** The last press did not reach the pen layer (a PDF note being opened again): it is drawn there afterwards. */
     let heldOff = false
     /** A short line where the pen layer is what the mouse meets. */
     const draw = async () => {
@@ -125,7 +155,7 @@ const run = async (format, size) => {
       await drag(Array.from({ length: 11 }, (_u, step) => [x + step * 7, y + step]))
       heldOff = await page.evaluate(() => window.__presses) === presses
       // A PDF note opened again scrolls to its page: a stroke drawn while it does has no one place to compare with.
-      return format === 'pdf' && Math.abs((await sheet().catch(() => ({}))).top - top) > 1 ? null : [x - left, y - top]
+      return format === 'pdf' && (heldOff || Math.abs((await sheet().catch(() => ({}))).top - top) > 1) ? null : [x - left, y - top]
     }
     /** Where the drawn stroke of the file stands on the sheet, against where it was drawn. */
     const place = async (note, drawnAt) => {
@@ -135,7 +165,9 @@ const run = async (format, size) => {
       const stroke = ink?.strokes.find(({ color }) => color !== OWN && color !== PUT)
       // A PDF note stores its ink at the width of the pages, not of the sheet.
       const scale = format === 'pdf' ? (await sheet()).width / ink.sourceWidth : 1
-      const now = stroke && [(stroke.points[0].x * ink.sourceWidth - (ink.sourceOriginX ?? 0)) * scale, (stroke.points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)) * scale]
+      // Every other page is drawn as a share of its sheet, which can be lower than the stored page.
+      const down = format === 'pdf' ? scale : (await sheet()).height / ink.sourceHeight
+      const now = stroke && [(stroke.points[0].x * ink.sourceWidth - (ink.sourceOriginX ?? 0)) * scale, (stroke.points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0)) * down]
       // Drawn on an inserted PDF page that is gone: it stands at the end of what is left.
       const end = await page.locator('.pdf-note-page').last().evaluate((node, top) => node.getBoundingClientRect().bottom - top, (await sheet()).top).catch(() => Infinity)
       const right = Boolean(now) && Math.abs(now[0] - x) <= 1 && (format === 'pdf' && y > end - 12 ? now[1] <= y && now[1] >= end - 40 : Math.abs(now[1] - y) <= 1)
@@ -151,6 +183,86 @@ const run = async (format, size) => {
     const undoByButton = () => page.locator('.toast button:has-text("Rückgängig"), [class*="toast"] button:has-text("Rückgängig")').last().click({ timeout: 10_000 })
     const history = (key) => page.keyboard.press(key)
     const mine = format === 'pdf' ? 0 : size
+    const untilPut = (note, want, what) => until(async () => await inserted(note) === want, what, 40_000, 60)
+    /** "Rückgängig" of the last insertion, also when its message is long gone. */
+    const keepButton = () => page.evaluate(() => { const button = [...document.querySelectorAll('[class*="toast"] button')].filter((node) => node.textContent.includes('Rückgängig')).at(-1); return (window.__takeOut ??= []).push(button[Object.keys(button).find((key) => key.startsWith('__reactProps'))].onClick) - 1 })
+    const pressKept = (k) => page.evaluate((index) => { void window.__takeOut[index]({ stopPropagation() {}, preventDefault() {} }) }, k)
+    /** Own strokes are changed, more is put in, or the note is not even open between the insertion and its undo. */
+    const changed = async ({ name, note, say, before }) => {
+      const first = await keepButton()
+      await untilPut(note, 2, 'inserted'); await sleep(1500)
+      await history('Control+z'); await untilPut(note, 0, 'undone'); await sleep(1500)
+      const cdp = await page.context().newCDPSession(page)
+      if (name === 'place-friend') inkWrites({ read: 2500 })
+      await history('Control+Shift+Z')
+      if (name === 'place-narrow') { await sleep(60); const { width, height } = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); await cdp.send('Emulation.setDeviceMetricsOverride', { width: Math.round(width * 0.62), height, deviceScaleFactor: 0, mobile: false }) }
+      await untilPut(note, 2, 'redone')
+      let friend = null
+      const friendAt = async () => { const ink = await inkFile(note); const stroke = ink.strokes.find(({ color }) => color === FRIEND); return stroke ? stroke.points[0].y * ink.sourceHeight : NaN }
+      if (name === 'place-friend') {
+        // Between the write of the redo and the moment its page is measured on the sheet.
+        await sleep(300)
+        const { markdown, payload } = parseFamd(fs.readFileSync(file(note), 'utf8'))
+        payload.ink.strokes.push(wave(500, 900, 100, FRIEND, payload.ink.sourceHeight))
+        fs.writeFileSync(at('.friend.tmp'), serializeFamd(markdown, { ...payload, updatedAt: new Date().toISOString() }, 'v1')); fs.renameSync(at('.friend.tmp'), file(note))
+        friend = await friendAt()
+        await sleep(5000); inkWrites(null)
+        ok(say('the stroke of the other device stays where it was drawn there'), Math.abs(await friendAt() - friend) < 0.5, `${friend} -> ${await friendAt()}`)
+      }
+      await sleep(1800)
+      const page0 = await inkFile(note)
+      const shown = (await sheet()).height
+      // The insertion comes below the own ink, which does not move on the screen.
+      const moved = Math.max(...page0.strokes.map((stroke) => [numberOf(stroke, size), stroke]).filter(([k]) => k >= 0).map(([k, stroke]) => Math.abs(stroke.points[0].y * shown - before.at[k][0][1])))
+      if (name !== 'place-narrow') ok(say('redone, the own ink is shown where it was'), moved < 1.2, `most off ${moved.toFixed(1)}; page ${page0.sourceHeight}, sheet ${shown}`)
+      const [left, top, long] = await (async () => { const box = await sheet(); const stroke = page0.strokes.find((item) => numberOf(item, size) === 0); return [box.left + stroke.points[0].x * page0.sourceWidth, box.top + stroke.points[0].y * box.height, (stroke.points.at(-1).x - stroke.points[0].x) * page0.sourceWidth] })()
+      const rubber = async (label) => { await tool('Radierer'); const mode = page.locator('.lw-eraser-modes button', { hasText: label }).first(); if (!await mode.isVisible().catch(() => false)) await tool('Radierer'); await mode.click({ timeout: 5000 }); await sleep(300); await drag(Array.from({ length: 7 }, (_u, k) => [left + long / 2, top - 3 + k])); await sleep(1500) }
+      const count = async () => (await strokes(note)).filter((stroke) => numberOf(stroke, size) >= 0).length
+      if (name === 'place-recoloured') {
+        const colours = page.locator('.lw-colors button[aria-label^="Farbe"]')
+        for (let k = 0; k < await colours.count(); k += 1) if (await colours.nth(k).isVisible() && !/111827|000000/u.test(await colours.nth(k).getAttribute('aria-label'))) { await colours.nth(k).click(); break }
+        await tool('Lasso')
+        await drag([[left - 14, top - 12], [left + long / 2, top - 13], [left + long + 10, top - 12], [left + long + 10, top + 6], [left + long / 2, top + 6], [left - 14, top + 6], [left - 14, top - 12]])
+        await until(() => page.locator('.lw-selection-actions').count(), 'the strokes are selected', 5000)
+        await page.locator('.lw-selection-actions button[aria-label="Färben"]').click(); await page.keyboard.press('Escape')
+        await until(async () => (await strokes(note)).some((stroke) => numberOf(stroke, size) >= 0 && stroke.color !== OWN), 'the new colour is in the file', 20_000)
+      }
+      if (name === 'place-cut') { await rubber('Bereichsradierer'); await until(async () => await count() > size, 'cut in two', 20_000) }
+      if (name === 'place-erased') { await rubber('Linienradierer'); await until(async () => await count() < size, 'erased', 20_000) }
+      let second = -1
+      if (name.startsWith('place-two')) { await sleep(500); await insert(); await until(() => page.locator('[class*="toast"] button:has-text("Rückgängig")').count(), 'the message'); second = await keepButton(); await untilPut(note, 4, 'inserted twice'); await sleep(2000) }
+      if (name === 'place-away') { await openFile('Start'); await pressKept(first); await untilPut(note, 0, 'undone'); await sleep(500); await openFile(note); await sleep(1500) }
+      else if (name === 'place-two-first') { await pressKept(first); await untilPut(note, 2, 'the first is out'); await sleep(2000); await pressKept(second) }
+      else if (name === 'place-two') { await history('Control+z'); await untilPut(note, 2, 'the second is out'); await sleep(2000); await history('Control+z') }
+      else await pressKept(first)
+      await untilPut(note, 0, 'undone'); await sleep(3000)
+      if (name === 'place-erased') { await pen(); await history('Control+z'); await until(async () => await count() === size, 'the erased strokes are back', 20_000); await sleep(1500) }
+      if (name === 'place-narrow') { await cdp.send('Emulation.clearDeviceMetricsOverride'); await sleep(2500) }
+      const stand = async (what) => {
+        const ink = await inkFile(note)
+        const seen = new Set()
+        let off = 0
+        for (const stroke of ink.strokes) {
+          const k = numberOf(stroke, size)
+          if (k < 0) continue
+          seen.add(k)
+          for (const point of stroke.points) {
+            const [x, y] = [point.x * ink.sourceWidth - (ink.sourceOriginX ?? 0), point.y * ink.sourceHeight - (ink.sourceOriginY ?? 0)]
+            const line = before.at[k]
+            const next = Math.max(1, line.findIndex(([right]) => right >= x - 0.01))
+            const [[x0, y0], [x1, y1]] = [line[next - 1], line[next]]
+            off = Math.max(off, Math.abs(y - y0 - (y1 - y0) * (x - x0) / (x1 - x0)), line[0][0] - x, x - line.at(-1)[0])
+          }
+        }
+        const high = (await sheet()).height
+        ok(say(`${what}, every own stroke stands where it stood before the insertion`), seen.size === size && off < 0.5 && !copies().some((entry) => entry.startsWith(note)), `${seen.size} of ${size} there; most off ${off.toFixed(1)}; ${copies()}`)
+        ok(say(`${what}, page and sheet are as high as before`), Math.abs(ink.sourceHeight - before.page[1]) < 1 && Math.abs(high - before.shown) < 1.5, `page ${before.page[1]} -> ${ink.sourceHeight}, sheet ${before.shown} -> ${high}`)
+      }
+      await stand('undone')
+      if (friend !== null) ok(say('the stroke of the other device is still there'), Number.isFinite(await friendAt()), '')
+      await openFile('Start'); await openFile(note); await sleep(1500); await stand('opened again')
+      if (name === 'place-away') { await pen(); await place(note, await (async () => { const at = await draw(); await until(async () => (await strokes(note)).length === size + 1, 'the stroke is saved', 20_000); return at })()) }
+    }
     for (const { name, note } of names) {
       const say = (text) => `${label}, ${note.slice(5)}: ${text}`
       try {
@@ -184,9 +296,47 @@ const run = async (format, size) => {
         // The first own stroke on the sheet, in px from its corner.
         const { left, top, width, height } = await sheet()
         const target = [left + 80 / 900 * width, top + (await strokes(note))[0]?.points[0].y * height, 120 / 900 * width]
-        await insert()
+        /** Every own stroke in px from the corner of the sheet, and the size of the stored page. */
+        const ownPlaces = async () => {
+          const ink = await inkFile(note)
+          return { page: [ink.sourceWidth, ink.sourceHeight], shown: (await sheet()).height, at: ink.strokes.filter(({ color }) => color === OWN).map(({ points }) => points.map((point) => [point.x * ink.sourceWidth - (ink.sourceOriginX ?? 0), point.y * ink.sourceHeight - (ink.sourceOriginY ?? 0)])) }
+        }
+        const placesBefore = name.startsWith('place') ? await ownPlaces() : null
+        // As on a busy machine: Ctrl+Z comes before the first frame after the dialog.
+        if (name === 'draw-slow-frames') await page.evaluate(() => { const frame = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (done) => setTimeout(() => frame(done), document.querySelector('.insert-note-dialog') ? 0 : 300) })
+        await insert(name === 'place-text' ? 'worte' : 'quelle')
+        if (CHANGED.includes(name)) {
+          await changed({ name, note, say, before: placesBefore })
+          await pen()
+          continue
+        }
+        if (name.startsWith('place')) {
+          // Not waiting for the file with a stroke: a `.fanote` is written later than the message with the button stays.
+          if (name === 'place-drawn') await until(() => page.locator('[class*="toast"] button:has-text("Rückgängig")').count(), 'the message')
+          else { await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1500) }
+          const drawnAt = name === 'place-drawn' ? await draw() : null
+          const put = drawnAt ? 1 : 0
+          const same = async (what) => {
+            const now = await ownPlaces()
+            const off = now.at.map((points, k) => Math.max(...points.map(([x, y], n) => Math.hypot(x - placesBefore.at[k]?.[n]?.[0], y - placesBefore.at[k]?.[n]?.[1]))))
+            const edge = ({ at }) => [at[0], at.at(-1)].map((points) => points?.[0][1].toFixed(1)).join(' / ')
+            ok(say(`${what}, every own stroke stands where it stood before the insertion`), now.at.length === mine && off.every((value) => value < 0.5), `first / last ${edge(placesBefore)} -> ${edge(now)}; most off ${Math.max(...off).toFixed(1)}; page ${placesBefore.page} -> ${now.page}; sheet ${placesBefore.shown} -> ${now.shown}`)
+            if (put) await place(note, drawnAt)
+          }
+          if (put) { await sleep(600); await undoByButton() } else await history('Control+z')
+          await holds('undone', `${mine}/0/${put}`); await same('undone once')
+          for (let step = 1; step < 4; step += 1) {
+            await history('Control+Shift+Z'); await untilTally(note, `${mine}/2/${put}`, 'redone'); await sleep(1500)
+            if (process.env.NOTE_INSERT_INK_TRACE) { const now = await ownPlaces(); console.log(`     redone ${step}: ${now.at[0][0][1].toFixed(1)} / ${now.at.at(-1)[0][1].toFixed(1)}; page ${now.page}; sheet ${now.shown}`) }
+            await history('Control+z'); await untilTally(note, `${mine}/0/${put}`, 'undone'); await sleep(1500)
+          }
+          await holds('undone four times', `${mine}/0/${put}`); await same('undone four times')
+          await openFile('Start'); await openFile(note); await sleep(1500); await same('opened again')
+          if (process.env.NOTE_INSERT_INK_TRACE) console.log(app.output().slice(seenLines).split('\n').filter((line) => /TRACE/u.test(line)).join('\n'))
+          continue
+        }
         if (name === 'erase' || name === 'lasso') {
-          await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
           const [x, y, w] = target
           const path = name === 'erase' ? Array.from({ length: 14 }, (_u, k) => [x - 8 + k * (w + 16) / 13, y]) : Array.from({ length: 10 }, (_u, k) => [x + w / 2 + k * 5, y + k * 12])
           const rows = async () => { const [ink, { height }] = [await inkFile(note), await sheet()]; return JSON.stringify(ink.strokes.filter(({ color }) => color === OWN).map(({ points }) => [points.length, Math.round(points[0].x * ink.sourceWidth), Math.round(points[0].y * height)])) }
@@ -203,6 +353,9 @@ const run = async (format, size) => {
         /** The strokes drawn since `watchLines` against the file: each one there, as long as it was drawn, where the sheet was under it. */
         const compare = async (put, longOf) => {
           const lines = await page.evaluate(() => window.__lines)
+          // One made while the note was closed is drawn where the pen was on the screen.
+          const standing = await sheet()
+          for (const line of lines) if (line.held && format === 'pdf') Object.assign(line, { left: line.x - standing.left, top: line.y - standing.top })
           await holds(`${lines.length} lines written on are there`, `${mine}/${put}/${lines.length}`)
           const ink = await inkFile(note)
           const scale = format === 'pdf' ? (await sheet()).width / ink.sourceWidth : 1
@@ -223,19 +376,21 @@ const run = async (format, size) => {
             if (format === 'pdf' && line.top > end && stroke.top <= end) off[1] = 0
             return off.some((value) => Math.abs(value) > 1.5) ? [`${long} px: drawn at ${line.top.toFixed(0)}, off by ${off.map((value) => value.toFixed(1))} (sheet ${line.width} x ${line.high} at ${line.edge})`] : []
           })
-          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, left, top }) => [Math.round(long), Math.round(left), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).width.toFixed(0)} x ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
+          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; ${lines.filter(({ held }) => held).length} made while the note was closed; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, left, top }) => [Math.round(long), Math.round(left), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).width.toFixed(0)} x ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
         }
         const watchLines = () => page.evaluate(() => {
           window.__inkDropTrace = []; window.__lines = []
           const seen = (event) => {
-            if (!event.target.closest?.('.lw-canvas-surface')) return
-            const sheet = document.querySelector('.unified-paper').getBoundingClientRect()
-            window.__lines.push({ x: event.clientX, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: Math.round(sheet.width), high: Math.round(sheet.height), edge: Math.round(sheet.left) })
+            const sheet = document.querySelector('.unified-paper')?.getBoundingClientRect() ?? { left: 0, top: 0, width: 0, height: 0 }
+            window.__lines.push({ x: event.clientX, y: event.clientY, held: true, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: Math.round(sheet.width), high: Math.round(sheet.height), edge: Math.round(sheet.left) })
           }
-          window.__seenLines?.(); document.addEventListener('pointerdown', seen, true); window.__seenLines = () => document.removeEventListener('pointerdown', seen, true)
+          // A PDF note being opened again keeps the press for itself (`held`): it never comes this far.
+          const reached = (event) => { if (event.target.closest?.('.lw-canvas-surface')) window.__lines.at(-1).held = false }
+          window.__seenLines?.(); window.addEventListener('pointerdown', seen, true); document.addEventListener('pointerdown', reached, true)
+          window.__seenLines = () => { window.removeEventListener('pointerdown', seen, true); document.removeEventListener('pointerdown', reached, true) }
         })
         if (name === 'press-ready') {
-          await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
           await watchLines()
           const view = await page.locator('.unified-note-view').first().boundingBox()
           const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
@@ -263,8 +418,8 @@ const run = async (format, size) => {
         }
         if (name === 'write-on' || name === 'write-redo') {
           const put = name === 'write-on' ? 0 : 2
-          await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1200)
-          if (put) { await history('Control+z'); await until(async () => await tally(note).catch(() => '') === `${mine}/0/0`, 'undone'); await sleep(1200) }
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          if (put) { await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await sleep(1200) }
           const cdp = await page.context().newCDPSession(page)
           await watchLines()
           const view = await page.locator('.unified-note-view').first().boundingBox()
@@ -294,26 +449,54 @@ const run = async (format, size) => {
           continue
         }
         if (name.endsWith('-late')) await sleep(4000)
-        if (name === 'slow') { await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); inkWrites({ delay: 700 }) }
-        if (name === 'slow-read') { await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(800); inkWrites({ read: 2500 }) }
+        if (name === 'slow') { await untilTally(note, `${mine}/2/0`, 'inserted'); inkWrites({ delay: 700 }) }
+        if (name === 'slow-read') { await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(800); inkWrites({ read: 2500 }) }
+        if (name.startsWith('draw-switch')) {
+          await untilTally(note, '0/2/0', 'inserted'); await sleep(1500)
+          // The view of the open note goes for a moment only: the pen comes down exactly then.
+          await page.evaluate((note) => {
+            window.__switched = false
+            const { left, top, width } = document.querySelector('.unified-note-view').getBoundingClientRect()
+            const send = (type, step) => { const [x, y] = [left + width / 2 - 60 + step * 8, top + 200 + step]; document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.5, clientX: x, clientY: y })) }
+            const observer = new MutationObserver(() => {
+              // Its tab is gone; the next one, or none, is the open one.
+              if (document.querySelector('.note-tab.active')?.getAttribute('title')?.startsWith(note)) return
+              observer.disconnect(); send('pointerdown', 0)
+              for (let step = 1; step < 9; step += 1) send('pointermove', step)
+              send('pointerup', 8); window.__switched = true
+            })
+            observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] })
+          }, note)
+        }
         if (name.startsWith('button')) await undoByButton(); else await history('Control+z')
+        if (name.startsWith('draw-switch')) {
+          await until(() => page.evaluate(() => window.__switched), 'a stroke while the note is closed', 15_000, 20)
+          if (name === 'draw-switch') await page.locator('.file-tree__entry-button', { hasText: 'Start' }).first().click()
+          else await page.locator('.note-tab', { hasText: 'Start' }).first().click()
+          await sleep(7000)
+          const [now, start] = [await tally(note), fs.existsSync(at('Start.famd'))]
+          ok(say('the stroke is in its own note once, and in no other'), now === '0/0/1' && !start && !copies().length, `file ${now}; Start has ink ${start}; ${await page.locator('.note-tab.active').getAttribute('title')} is open`)
+          await openFile(note); await sleep(2500)
+          ok(say('and still once when it is opened again'), await tally(note) === '0/0/1', await tally(note))
+          continue
+        }
         if (name === 'draw-undo' && format === 'pdf') {
           const others = async () => JSON.stringify([fs.existsSync(at('Start.famd')), ...await Promise.all(names.filter((item) => item.note !== note).map((item) => tally(item.note)))])
           const apart = await others()
           await sleep(120); const drawnAt = await draw(); await sleep(6000)
           const [now, near] = [await tally(note), await others()]
-          ok(say('undone, and no other note got the stroke drawn meanwhile'), now === `0/0/${heldOff ? 0 : 1}` && near === apart && !copies().length, `file ${now}; the others ${apart} -> ${near}`)
+          ok(say('undone, and no other note got the stroke drawn meanwhile'), now === '0/0/1' && near === apart && !copies().length, `file ${now}; the others ${apart} -> ${near}`)
           if (now.endsWith('1')) await place(note, drawnAt)
         } else if (name === 'draw-undo') {
           await sleep(120); const drawnAt = await draw(); await holds('undone, the stroke drawn meanwhile is there', `${mine}/0/1`)
           await place(note, drawnAt)
         } else if (name === 'draw-waiting') {
           await history('Control+z'); await draw(); await holds('the key that waited did not take the stroke', `${mine}/0/1`)
-        } else if (name === 'draw-quit') {
-          // Straight away: a PDF note holds the pen off while it is opened again.
+        } else if (name === 'draw-quit' || name === 'draw-slow-frames') {
+          // Straight away: a PDF note keeps the stroke while it is opened again.
           const drawnAt = await draw()
           await quit(app, page); await stop(app, browser)
-          ok(say(heldOff ? 'closed right after a press that was held off: nothing drawn, nothing written' : 'closed right after the stroke: it is in the file'), await tally(note) === `${mine}/0/${heldOff ? 0 : 1}` && !copies().some((entry) => entry.startsWith(note)), await tally(note))
+          ok(say('closed right after the stroke: it is in the file'), await tally(note) === `${mine}/0/1` && !copies().some((entry) => entry.startsWith(note)), await tally(note))
           await start(); await openFile(note); await pen(); await sleep(1500)
           if (!heldOff) await place(note, drawnAt)
         } else {

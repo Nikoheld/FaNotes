@@ -502,7 +502,7 @@ import {
   growPageAroundLiveMark,
 } from '../lib/paperGrow'
 import { readSavedInkStrokes } from '../lib/inkDocument'
-import { carriedStroke, insertStep, lastPenStroke, withCarriedInk, type CarriedInk, type InkFrame } from '../lib/carriedInk'
+import { carriedStroke, insertStep, keepGesture, lastPenStroke, withCarriedInk, type CarriedInk, type InkFrame, type KeptGesture } from '../lib/carriedInk'
 import { arrivedStrokeScale, boardEditedSince, externalInkRetryDelay, planExternalInk, strokesNotOnBoard, type ModelMap } from '../lib/inkExternalReload'
 import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
@@ -1167,6 +1167,8 @@ export type DrawingBoardHandle = {
   held: () => boolean
   /** The sheet stands still: strokes carried from the board before this one join the page (a page still loading takes them itself). */
   joinCarried: () => void
+  /** Strokes made while no board was there: drawn now, where the pen was on the screen. */
+  replay: (gestures: KeptGesture[]) => void
   /** Right now a stroke, an erasure or a move is under the pen, or the canvas is being exported. `butPen`: leaves pen strokes out. */
   atWork: (butPen?: boolean) => boolean
   release: () => void
@@ -2028,7 +2030,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    */
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
-  const pendingInkPointerRef = useRef<{ pointerId: number; target: HTMLElement; events: { event: PointerEvent; coalesced: PointerEvent[] }[]; stop: () => void; ended: boolean }[]>([])
+  const pendingInkPointerRef = useRef<Array<KeptGesture & { target: HTMLElement }>>([])
   const markInkReadyRef = useRef<() => void>(() => {})
   const flushPendingInkRef = useRef<() => void>(() => {})
   const replayPointerRef = useRef<{ down: (event: ReactPointerEvent<HTMLElement>) => void; move: (event: ReactPointerEvent<HTMLElement>) => void; up: (event: ReactPointerEvent<HTMLElement> | PointerEvent) => void }>({ down: () => {}, move: () => {}, up: () => {} })
@@ -2047,7 +2049,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
       return
     }
-    // A browser empties an event's coalesced samples once it was dispatched: the ones kept at press time are served.
+    // The coalesced samples kept at press time are served (keepGesture).
     const replay = ({ event: native, coalesced }: { event: PointerEvent; coalesced: PointerEvent[] }, pending: { target: HTMLElement }) => {
       const nativeProxy: PointerEvent = new Proxy(native, {
         get: (event, key) => {
@@ -4887,9 +4889,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * higher or lower without a rescale. What is drawn meanwhile belongs where the pen was. True when a stroke was moved.
    */
   const keepStepInk = useCallback(() => {
+    if (!stepInkRef.current.size) return false
     const paper = resolvePaperElement()
     let moved = false
-    if (!stepInkRef.current.size || !paper?.offsetHeight || paper.classList.contains('is-pdf-note')) return false
+    if (!paper?.offsetHeight || paper.classList.contains('is-pdf-note')) return false
     const [w, h] = [paper.offsetWidth, paper.offsetHeight]
     for (const [stroke, box] of stepInkRef.current) {
       const [scaleX, scaleY] = [box.w / w, box.h / h]
@@ -4903,11 +4906,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** A pen stroke joined the page while the app writes it: kept for the next board, where it stands now. */
   const carryStroke = useCallback((stroke: InkStroke) => {
+    if (!heldRef.current) return
     const now = inkFrame()
     // Its points are fractions of the sheet they were last put on. That one can have changed its height since the last sample.
     const box = resolvePaperElement()?.classList.contains('is-pdf-note') ? null : stepInkRef.current.get(stroke)
     const frame = box ? { w: box.w, h: box.h, ox: now.ox * box.w / now.w, oy: now.oy * box.h / now.h } : now
-    heldRef.current?.carried.push(carriedStroke(stroke, frame))
+    heldRef.current.carried.push(carriedStroke(stroke, frame))
   }, [inkFrame, resolvePaperElement])
 
   /**
@@ -7839,19 +7843,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const pointerType = event.pointerType
       const kept = pendingInkPointerRef.current
       if ((pointerType === 'pen' || pointerType === 'mouse') && !kept.some((gesture) => !gesture.ended) && kept.length < 500 && (pointerType === 'pen' || event.button === 0)) {
-        const pointerId = event.pointerId
-        const snapshot = (native: PointerEvent) => ({ event: native, coalesced: [...(native.getCoalescedEvents?.() ?? [])] })
-        const events = [snapshot(event.nativeEvent)]
-        const keep = (native: PointerEvent) => {
-          if (gesture.ended || native.pointerId !== pointerId) return
-          events.push(snapshot(native))
-          if (native.type !== 'pointermove') gesture.ended = true
-        }
-        const types = ['pointermove', 'pointerup', 'pointercancel'] as const
-        for (const type of types) window.addEventListener(type, keep, true)
-        const stop = () => { for (const type of types) window.removeEventListener(type, keep, true) }
-        const gesture = { pointerId, target: event.currentTarget, events, stop, ended: false }
-        kept.push(gesture)
+        kept.push(Object.assign(keepGesture(event.nativeEvent), { target: event.currentTarget }))
         if (tool === 'pen') lastPenStroke.at = event.timeStamp
         // The host guards note switches and the window close with its dirty flag: a buffered stroke is unsaved ink.
         onDirtyChangeRef.current?.(true)
@@ -8191,6 +8183,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (draftingSettingsRef.current.constructionMode) {
         activeStrokeRef.current = { ...activeStrokeRef.current, ...constructionStrokeFields() }
       }
+      if (insertStep.running || insertStep.unmeasured) insertStep.drawn.add(activeStrokeRef.current)
       if (!insertStep.running) stepInkRef.current.clear()
       else if (originEl) stepInkRef.current.set(activeStrokeRef.current, { w: originEl.offsetWidth, h: originEl.offsetHeight })
       // The live slice has to sit under the visible sheet before the first
@@ -10388,6 +10381,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       heldRef.current = held
       // The sheet changes its height under a stroke that began before the step, too.
       const paper = resolvePaperElement()
+      if (activeStrokeRef.current) insertStep.drawn.add(activeStrokeRef.current)
       if (activeStrokeRef.current && paper?.offsetHeight) stepInkRef.current.set(activeStrokeRef.current, { w: paper.offsetWidth, h: paper.offsetHeight })
       try {
         // An erasure, a lasso or a move under way is let finish: its result belongs to the page that is saved here.
@@ -10439,6 +10433,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       stepInkRef.current.clear()
       if (!inkHydratingRef.current && !inkLoadPendingRef.current) joinCarriedInkRef.current()
+    },
+    replay: (gestures) => {
+      const target = surfaceRef.current
+      if (!target || !gestures.length) { for (const gesture of gestures) gesture.stop(); return }
+      pendingInkPointerRef.current.push(...gestures.map((gesture) => Object.assign(gesture, { target })))
+      onDirtyChangeRef.current?.(true)
+      // Not ready yet: when its page is (`markInkReadyRef`).
+      flushPendingInkRef.current()
     },
     atWork: (butPen) => Boolean(handAtWork(butPen) || exportingCanvasRef.current || restoringCanvasRef.current),
     flush: async () => {
