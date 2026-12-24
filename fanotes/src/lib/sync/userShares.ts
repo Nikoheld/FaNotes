@@ -2322,12 +2322,13 @@ export class UserShareManager {
     await this.refresh()
   }
 
-  /** First note file of an accepted share that was already downloaded, for opening a shared note from the sidebar. */
+  /** First note file of an accepted share that was already downloaded, for opening a shared note from the sidebar. A conflict copy only when nothing else is there. */
   firstNotePath(id: string): string | null {
     if (this.opened.get(id)?.view.vault !== 'here') return null
     const local = this.persisted?.shares[id]
     if (!local?.localRoot) return null
-    const rels = Object.values(local.files).map((base) => base.rel).filter((rel) => /\.(md|markdown|famd|fanote)$/iu.test(rel)).sort((a, b) => Number(/\.famd$/iu.test(a)) - Number(/\.famd$/iu.test(b)) || a.localeCompare(b))
+    const isCopy = (rel: string) => Number(/ \(Konflikt [^/]*\)\.[^./]+$/u.test(rel))
+    const rels = Object.values(local.files).map((base) => base.rel).filter((rel) => /\.(md|markdown|famd|fanote)$/iu.test(rel)).sort((a, b) => isCopy(a) - isCopy(b) || Number(/\.famd$/iu.test(a)) - Number(/\.famd$/iu.test(b)) || a.localeCompare(b))
     return rels.length ? this.pathFor(local.localRoot, rels[0]) : null
   }
 

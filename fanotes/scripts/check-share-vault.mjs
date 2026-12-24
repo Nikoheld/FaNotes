@@ -667,6 +667,8 @@ const scenes = {
       assert.equal(ben.share(id).vault, 'here', `${name}: both wrote`)
       assert.equal(ben.host.text('/a', there), page(...first, ...pen(2, 3), ...pen(3, 4), ...pen(5, 30)))
       assert.ok([...ben.host.vaults.get('/a').values()].some((file) => decoder.decode(file.bytes) === own), `${name}: the friend's version is kept`)
+      await ben.settle()
+      assert.equal(ben.shares.firstNotePath(id), wrap ? there.replace('.famd', '.md') : there, `${name}: the sidebar opens the note, not the copy`)
       // And the next strokes of the friend arrive.
       const next = page(...first, ...pen(2, 3), ...pen(3, 4), ...pen(5, 30), ...pen(6, 1))
       ben.host.put('/a', there, next)
@@ -674,6 +676,16 @@ const scenes = {
       await anna.settle()
       assert.equal(anna.host.text('/a', 'Heft.famd'), next)
     }
+  },
+  async 'an update with one vault: handwriting converted to an archive and written in since goes on'(app) {
+    const first = pen(1, 20)
+    const { anna, id } = await setup(app, { a: { 'Heft.famd': app.inkPage('# Heft\n', first) }, b: {}, path: 'Heft.famd' })
+    const archive = async (strokes) => (await app.writeFanote({ kind: 'famd', title: 'Heft', created: '2026-12-01T10:00:00.123Z', modified: '2026-12-02T10:00:00.000Z', generator: { app: 'test', version: '1', platform: 'test' }, entries: new Map([['note.famd', encoder.encode(app.inkPage('# Heft\n', strokes))]]) })).bytes
+    anna.host.vaults.get('/a').delete('Heft.famd')
+    await closedEdit(anna, 'Heft.fanote', await archive(pen(2, 20)))
+    assert.equal(anna.share(id).vault, 'ask', 'other strokes')
+    await closedEdit(anna, 'Heft.fanote', await archive([...first, ...pen(2, 3)]))
+    assert.equal(anna.share(id).vault, 'here')
   },
   async 'an update with one vault: handwriting that moved down on a longer page is the same, a changed one is not'(app) {
     const first = pen(1, 20)
