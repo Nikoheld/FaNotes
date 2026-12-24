@@ -289,6 +289,29 @@ class NoteIntegrityTest {
     }
 
     @Test
+    fun everyOpeningHasARecoveryFileOfItsOwn() {
+        val dir = Files.createTempDirectory("fanotes-recovery").toFile()
+        val recovery = NoteRecovery(dir)
+        val session = InkSession(newInkDocument("Notiz", "dots", now))
+        stroke(session, 0.2, 0.2)
+        val old = recovery.write("Schule/Notiz.md", "alt", session.document, now)
+        val before = old.readText()
+        val payload = parseJson("""{"schema":"fanotes-famd-v1","ink":{"strokes":[]},"textFields":[{"id":"tf-1","text":"Feld"}]}""") as JsonValue.Obj
+        val own = recovery.newFile("Schule/Notiz.md")
+        assertTrue(own != recovery.newFile("Schule/Notiz.md"))
+        assertFalse(own.exists())
+        recovery.write("Schule/Notiz.md", "neu", session.document, now, payload, own)
+        assertEquals(before, old.readText())
+        assertTrue(own.readText().startsWith("{\"format\":\"${NoteRecovery.FORMAT}\",\"path\":\"Schule/Notiz.md\",\"savedAt\":\"$now\","))
+        val parsed = parseJson(own.readText()) as JsonValue.Obj
+        assertEquals(1, parsed.obj("ink")!!.array("strokes")!!.items.size)
+        assertEquals(1, parsed.obj("payload")!!.array("textFields")!!.items.size)
+        assertEquals(null, parsed.obj("payload")!!.fields["ink"])
+        assertTrue(payload.fields.containsKey("ink"))
+        assertEquals(2, dir.listFiles()!!.size)
+    }
+
+    @Test
     fun anInkAssetTheDesktopWouldRefuseIsNotWrittenButTheNoteIs() {
         val root = Files.createTempDirectory("fanotes-asset")
         val store = NoteStore(DirectoryVault(root))
