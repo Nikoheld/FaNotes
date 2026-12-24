@@ -10,3 +10,4 @@ export declare const FLOW_TOP: { afterText: number; alone: number }
 export declare const flowBlocksHeight: (blocks: readonly number[][], pane: number) => number
 /** The least part of its stored height an ink page is shown in on a sheet with a picture or a page (`column` px of text). */
 export declare const leastPart: (column: number) => number
+export declare const strokeRhythm: (stroke: { points: ReadonlyArray<{ pressure?: number; t?: number }> }) => string

@@ -4,6 +4,8 @@
 //   1. uniteArrivedInk: the two pages are put together against the page the window started from
 //   2. composeInkSave, here and in the famd worker: what ends up in the file, and its text
 //   3. the versions the boards come from (ink-versions.cjs)
+//      and a window's page that belongs to another file than the one that is written now (2026-12-24: a loose `X.famd` arrived beside
+//      the open `X.fanote`; the next stroke was written over it, and what it held was gone)
 //   4. rewriteAsRead with a drive that reports another inode at every look
 // Run: node scripts/check-ink-arrival.cjs
 const assert = require('node:assert/strict')
@@ -163,6 +165,8 @@ const run = async () => {
       const next = await pool.composeInk(file, null, 'plain', 40 * 1024 * 1024, JSON.stringify(page([B, O])), known)
       assert.deepEqual([inkOf(next.text), inkOf(next.seen)], [['b', 'o', 't'], ['b', 'o']])
       assert.match(stripFamdPayload(next.text), /Vom Tablet/u)
+      const apart = await pool.composeInk(file, '# N\n\nVom Tablet.\n', 'plain', 40 * 1024 * 1024, JSON.stringify(page([A, B, C, O])), famd('# N\n', page([A, B, C])), true)
+      assert.deepEqual(inkOf(apart.text), ['a', 'b', 'c', 'o', 't'], 'from another file nothing counts as erased')
       assert.deepEqual(inkOf((await pool.composeInk(path.join(folder, 'Neu.famd'), '# Neu\n', 'plain', 40 * 1024 * 1024, JSON.stringify(page([O])), '')).text), ['o'])
     })
     await test('the worker refuses a text save on a version the window has not seen, at the first attempt as well', async () => {
@@ -181,7 +185,7 @@ const run = async () => {
     const at = (mtimeMs) => ({ ino: 1, size: 5, mtimeMs })
     const name = versions.add('/n.famd', at(1), 'eins')
     assert.equal(versions.find('/n.famd', at(1)), name)
-    assert.equal(versions.get(name, '/other.famd'), undefined)
+    assert.deepEqual(versions.get(name, '/other.famd'), { source: 'eins', identity: null, apart: true }, 'the page is known, that file is not')
     versions.sameInk('/n.famd', at(1), at(2))
     assert.deepEqual(versions.get(name, '/n.famd'), { source: 'eins', identity: at(2) })
     // The note was left and opened again while the first save ran: two boards have the same page. Each goes on from its own.
@@ -195,8 +199,65 @@ const run = async () => {
     assert.equal(versions.saved(undefined, '/n.famd', at(4), 'x'), undefined)
     versions.add('/x.famd', at(1), 'x')
     versions.add('/y.famd', at(1), 'y')
-    assert.equal(versions.get(own, '/n.famd'), undefined, 'the oldest goes')
+    assert.deepEqual(versions.get(own, '/n.famd'), { source: '', identity: at(3), apart: true }, 'the oldest page goes, not that there was one, nor which file it was')
+    assert.deepEqual(versions.get(own, '/other.famd'), { source: '', identity: null, apart: true })
+    assert.equal(versions.find('/n.famd', at(1)), null, 'a page that is gone is not given to a board')
+    assert.deepEqual(versions.get('never heard of', '/n.famd'), { source: '', identity: null, apart: true })
+    assert.equal(versions.get(undefined, '/n.famd'), undefined, 'a window that says nothing')
     assert.equal(typeof versions.saved(name, '/n.famd', at(5), 'drei'), 'string')
+  })
+
+  // ── The file that is written is another one than the window's page came from ──
+  const NOTE = '# N\n\nAlt.\n'
+  /** One save as main.cjs does it: `file` is what lies at `target` now. */
+  const save = (versions, name, target, file, ink, mtimeMs) => {
+    const version = versions.get(name, target)
+    const next = composeInkSave({ existing: file, markdown: NOTE, ink, paperStyle: 'plain', ...(version ? { known: version.source, apart: version.apart } : {}) })
+    return { ...next, name: versions.saved(name, target, next.seen === undefined ? { ino: 9, size: 5, mtimeMs } : null, next.seen ?? next.text) }
+  }
+  await test('a loose file that arrives beside the open archive: its stroke stays, and nothing of the page counts as erased', () => {
+    const versions = createInkVersions()
+    const many = Array.from({ length: 40 }, (_, index) => stroke(`m${index}`, 20 + (index % 8) * 100, 20 + Math.floor(index / 8) * 90))
+    const name = versions.add('/work/note.famd', { ino: 1, size: 5, mtimeMs: 1 }, famd(NOTE, page(many)))
+    const loose = famd(NOTE, page([T]))
+    let last = save(versions, name, '/vault/N.famd', loose, page([...many, O]), 2)
+    assert.deepEqual(inkOf(last.text).sort(), [...ids(page(many)), 'o', 't'].sort())
+    assert.equal(last.theirs, undefined)
+    // The sync brings the same file again and again, and the window writes on: always all of it, never a copy.
+    const drawn = [O]
+    for (let round = 0; round < 4; round += 1) {
+      drawn.push(stroke(`d${round}`, 150 + round * 90, 1000))
+      last = save(versions, last.name, '/vault/N.famd', loose, page([...many, ...drawn]), 3 + round)
+      assert.deepEqual([inkOf(last.text).sort(), last.theirs], [[...ids(page([...many, ...drawn])), 't'].sort(), undefined], `round ${round}`)
+    }
+    // The importer took the loose file into the archive: the page is written there again, with a stroke that only the archive has.
+    last = save(versions, last.name, '/work/note.famd', famd(NOTE, page([...many, ...drawn, T, C])), page([...many.slice(1), ...drawn]), 9)
+    assert.deepEqual(inkOf(last.text).sort(), [...ids(page([...many.slice(1), ...drawn])), 'c', 't'].sort(), 'the stroke erased on the board meanwhile stays erased')
+  })
+  await test('the note was renamed while it is open: the same page under another name is written as the window has it', () => {
+    const versions = createInkVersions()
+    const file = famd(NOTE, page([A, B]))
+    const next = save(versions, versions.add('/Alt.famd', { ino: 1, size: 5, mtimeMs: 1 }, file), '/Neu.famd', file, page([B, O]), 2)
+    assert.deepEqual([inkOf(next.text), next.seen, next.theirs], [['b', 'o'], undefined, undefined])
+  })
+  await test('a page that is known no more: what is in the file stays, unless it is the very file the window wrote', () => {
+    const versions = createInkVersions({ maxCount: 1 })
+    const name = versions.add('/n.famd', { ino: 1, size: 5, mtimeMs: 1 }, famd(NOTE, page([A, B])))
+    versions.add('/x.famd', { ino: 2, size: 5, mtimeMs: 1 }, 'x')
+    assert.deepEqual(versions.get(name, '/n.famd').identity, { ino: 1, size: 5, mtimeMs: 1 })
+    assert.deepEqual(inkOf(save(versions, name, '/n.famd', famd(NOTE, page([A, B, T])), page([A, B, O]), 2).text), ['a', 'b', 'o', 't'])
+  })
+  await test('another file that is not certainly the same note is kept beside, never united by a guess', () => {
+    const versions = createInkVersions()
+    const name = versions.add('/work/note.famd', { ino: 1, size: 5, mtimeMs: 1 }, famd(NOTE, page([A, B, C])))
+    const other = famd('# Ganz anders\n', page([T]))
+    const text = save(versions, name, '/vault/N.famd', other, page([A, B, C, O]), 2)
+    assert.deepEqual([text.theirs === other, text.reason, inkOf(text.text)], [true, 'another text', ['a', 'b', 'c', 'o']])
+    const shifted = famd(NOTE, page([A, B, { ...C, points: C.points.map((point) => ({ ...point, y: point.y + 0.1 })) }]))
+    const moved = save(versions, name, '/vault/N.famd', shifted, page([A, B, C, O]), 2)
+    assert.deepEqual([moved.theirs === shifted, moved.reason, inkOf(moved.text)], [true, 'moved stroke', ['a', 'b', 'c', 'o']])
+    // Line ends and the lines around it are no other text; a file without any text says nothing about it.
+    for (const same of ['# N\r\n\r\nAlt.\r\n\r\n', '']) assert.deepEqual(inkOf(save(versions, name, '/vault/N.famd', famd(same, page([T])), page([A, B, C, O]), 2).text), ['a', 'b', 'c', 'o', 't'])
   })
 
   // ── The window names no page, but its board has one ──

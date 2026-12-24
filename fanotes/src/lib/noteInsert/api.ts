@@ -36,8 +36,8 @@ export type NoteInsertGeometry = {
   room?: number
 }
 
-/** The open sheet when an insertion is corrected, taken back or brought again. */
-export type NoteInsertSheetState = { shown: number; height: number }
+/** The open sheet when an insertion is corrected, taken back or brought again. `drawn` (a correction): the strokes made on it since. */
+export type NoteInsertSheetState = { shown: number; height: number; column?: number; drawn?: string[] }
 
 export type NoteInsertSourceBlock = { kind: string; ratio: number | null; bytes: Uint8Array | ArrayBuffer | null }
 
@@ -90,8 +90,8 @@ export type NoteInsertApi = {
   sourceBlocks: (sessionId: string) => Promise<NoteInsertAnswer<NoteInsertSourceBlock[]>>
   apply: (request: { sessionId: string; notePath: string; text: string; options: NoteInsertOptions; pdf?: { bytes: Uint8Array; expectedSha256: string }; maxBytes?: number }) => Promise<NoteInsertAnswer<{ stepId: string; text: string; info: NoteInsertInfo }>>
   adjust: (stepId: string, dy: number, sheet?: NoteInsertSheetState) => Promise<NoteInsertAnswer<{ stepId: string; text: string; sheet: number | null }>>
-  undo: (stepId: string, sheet?: NoteInsertSheetState) => Promise<NoteInsertAnswer<{ stepId: string; text: string }>>
-  redo: (stepId: string, sheet?: NoteInsertSheetState) => Promise<NoteInsertAnswer<{ stepId: string; text: string }>>
+  undo: (stepId: string, sheet?: NoteInsertSheetState) => Promise<NoteInsertAnswer<{ stepId: string; text: string; sheet: number | null }>>
+  redo: (stepId: string, sheet?: NoteInsertSheetState) => Promise<NoteInsertAnswer<{ stepId: string; text: string; sheet: number | null }>>
   close: (sessionId: string) => Promise<NoteInsertAnswer<boolean>>
   forget: (stepIds: string[]) => Promise<NoteInsertAnswer<boolean>>
   onProgress: (callback: (progress: { sessionId: string; value: number }) => void) => () => void
