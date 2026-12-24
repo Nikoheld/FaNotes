@@ -1020,6 +1020,9 @@ const collectFolderPaths = (entries: VaultEntry[], out: string[] = []): string[]
   return out
 }
 
+/** Shared by a link for editing or with a person: there can be a live document of the note, whoever has it open now. */
+const isSharedNote = (path: string) => publicShareLive.isBound(path) || publicShareLive.isPaused(path) || userShares.isShared(path)
+
 export default function App({ startupBootstrap }: AppProps) {
   const isWeb = window.fanotes?.platform === 'web'
   /** The real desktop shell (not the web build or the browser preview): sidebar quick access and multi-select live here. */
@@ -2282,6 +2285,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (activePathRef.current === joinPath) editorRef.current?.flushChanges()
     return latestNoteContent(joinPath)
   } })
+  /** The open note is open together with others, or just being joined. */
+  const openTogetherRef = useRef(false)
+  openTogetherRef.current = live.connecting || Boolean(live.note)
   const textFieldsReadOnly = live.canWrite === false
   const textFieldsReadOnlyRef = useRef(false)
   /** The note one was last known to have the right to edit. */
@@ -5397,6 +5403,13 @@ export default function App({ startupBootstrap }: AppProps) {
       // Let the opened tab settle before its text is replaced.
       await new Promise<void>((resolve) => { window.setTimeout(resolve, 60) })
     }
+    // Its handwriting would go to a new board behind the live document: that brings back what was drawn since, and adds strokes
+    // it cannot find again a second time. Without a connection the restored version would be gone as soon as the note is joined.
+    // Asked again before anything is replaced: the note can be shared or opened by others meanwhile.
+    const refuseTogether = () => {
+      if (kind === 'version' && (openTogetherRef.current || isSharedNote(path))) throw new Error('Diese Notiz ist geteilt. Beende zuerst die Freigabe. Es wurde nichts überschrieben.')
+    }
+    refuseTogether()
     editorRef.current?.flushChanges()
     const disk = await readDiskNoteText(path)
     const tab = tabsRef.current.find((candidate) => candidate.path === path)
@@ -5440,6 +5453,7 @@ export default function App({ startupBootstrap }: AppProps) {
         throw new Error('Handschrift lässt sich hier nicht aus dem Verlauf wiederherstellen, weil der aktuelle Stand nicht gesichert werden kann. Es wurde nichts überschrieben.')
       }
     }
+    refuseTogether()
     // The states being replaced are stored first; if that fails nothing is replaced.
     let { list } = createNoteBackup(stored, { notePath: path, content: disk, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
     if (tabDiffers && tabText !== '') {
@@ -5450,6 +5464,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const fresh = (await readStoredBackups(path)).filter((item) => !known.has(item.id) && !list.some((item2) => item2.id === item.id))
     if (fresh.length) list = capNoteBackups([...list, ...fresh].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)))
     await writeStoredBackups(path, list)
+    refuseTogether()
     let restored = backupText
     if (kind === 'backup') updateContentFor(path, backupText)
     else restored = await applyHistoryVersion(path, id)
@@ -9414,7 +9429,7 @@ export default function App({ startupBootstrap }: AppProps) {
     locked: activeEntryMutating || activeHeld ? 'held' : live.connecting || live.note ? 'live' : null,
     joined: Boolean(live.note),
     isLive: (path) => publicShareLive.isLive(path) || userShares.isLive(path),
-    isShared: (path) => publicShareLive.isBound(path) || publicShareLive.isPaused(path) || userShares.isShared(path),
+    isShared: isSharedNote,
     tree, settings, toast,
     square: clampPaperSquareMm(settings.paperSquareMm) > 0 ? paperSquarePx(900, clampPaperSquareMm(settings.paperSquareMm)) : 0,
     maxBytes: syncState.info?.usage?.maxFileBytes,
