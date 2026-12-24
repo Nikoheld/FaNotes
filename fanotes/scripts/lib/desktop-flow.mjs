@@ -178,9 +178,9 @@ export const captureDownload = async (page, profile, trigger) => {
   return target
 }
 
-/** Clicks a file row in the tree, expanding `folder` first when the row is hidden. */
+/** Clicks the row of the file shown as exactly `name` in the tree ("Text" never opens "ArchivText"), expanding `folder` first when it is hidden. */
 export const openFile = async (page, name, folder = null) => {
-  const row = page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: name }).first()
+  const row = page.locator('.file-tree__row:not([data-kind="folder"])', { has: page.getByText(name, { exact: true }).and(page.locator('.file-tree__name')) }).first()
   // Give a tree that is re-rendering a moment before treating the row as hidden: a click on an expanded folder would collapse it.
   let shown = await row.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)
   for (let attempt = 0; attempt < 2 && folder && !shown; attempt += 1) {

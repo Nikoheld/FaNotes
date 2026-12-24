@@ -17,7 +17,8 @@ import { createServer } from 'vite'
 const require = createRequire(import.meta.url)
 const { Readable } = require('node:stream')
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
-const { createSyncHost, knownSyncPaths } = require('../electron/sync.cjs')
+const { createSyncHost, knownSyncPaths, vaultHasSyncHistory } = require('../electron/sync.cjs')
+const { storedStateShowsSync } = require('../electron/syncHistory.mjs')
 const convert = require('../electron/fanote-convert.cjs')
 const { createImporter, importCandidateFolders, registerFanoteImportIpc, scanImportCandidates, IMPORT_CHANNELS } = require('../electron/fanote-import.cjs')
 const { createVaultWatcher, isIgnoredImportWatchPath } = require('../electron/vault-watch.cjs')
@@ -99,6 +100,7 @@ const createDevice = (name, { sharedRoots = async () => [], flag = true, vaultSy
     vaultRoot: async () => open, isCurrentVault: (vault) => vault === open, isEnabled: () => flag, chooseDirectory: async () => null, appVersion: 'test', deviceName: name, settleMs: 0,
     // As in main.cjs: what the sync's own state on disk says, whatever the renderer believes.
     knownSyncPaths: (vault) => knownSyncPaths(userData, vault),
+    vaultHasSyncHistory: (vault) => vaultHasSyncHistory(userData, vault),
   } })
   registerFanoteImportIpc({ handle, host: converter.host })
   const C = convert.CONVERT_CHANNELS
@@ -418,6 +420,210 @@ await test('signed in with the sync off, in a vault that never synced: a shared 
   assert.equal((await A.importer.run()).imported, 1)
   assert.deepEqual(notes(A.root), ['X.md', 'X.pdf', 'Y.fanote'])
   assert.equal(fs.readFileSync(path.join(A.root, 'X.md'), 'utf8'), 'geteilt\n')
+})
+
+await test('signed in with the sync off, and a note was renamed or deleted: the vault still never synced, so its old notes are imported, now and later', async () => {
+  const device = createDevice('Umbenannt', { vaultSync: false, sharedRoots: async () => [] })
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  device.settings.vaultSync = false
+  device.engine.vaultSyncChanged()
+  device.engine.markDeleted('Alt.md') // what a rename or delete tells the sync
+  await until(() => device.engine.getState().vaultId && fs.existsSync(path.join(temporary, 'userdata-Umbenannt', 'sync', `state-${device.engine.getState().vaultId}.json`)), 'the sync state is on disk')
+  put(device.root, 'Neu.md', '# Neu\n')
+  assert.equal((await device.importer.run()).imported, 1)
+  // The import marks the old file as deleted as well.
+  put(device.root, 'Später.md', '# Später\n')
+  assert.equal((await device.importer.run()).imported, 1)
+  assert.deepEqual(notes(device.root), ['Neu.fanote', 'Später.fanote'])
+})
+
+/** The state a renamed or deleted note leaves in a vault that never synced. */
+const NEVER = { version: 1, accountId: 'a', cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: ['Alt.md'], skipped: [] }
+const without = (field) => { const { [field]: _gone, ...rest } = NEVER; return rest }
+const BASE = { id: 'i', revision: 1, sha256: 'x', size: 1, mtimeMs: 1 }
+const ONLY_RENAMED = [NEVER, { ...NEVER, pendingDeletes: [] }, { ...NEVER, ctimes: {}, pendingRenames: [], uploads: {}, unsupported: [], excluded: ['Privat'], withoutAttachments: true }]
+const SHOWS_SYNC = {
+  'synced: cursor': { ...NEVER, cursor: 3 }, 'synced: time': { ...NEVER, lastSyncAt: '2026-12-01T10:00:00.000Z' }, 'synced: files': { ...NEVER, files: { 'A.md': BASE } },
+  'syncedBefore': { ...NEVER, syncedBefore: true }, 'syncedBefore not true': { ...NEVER, syncedBefore: 1 }, 'syncedBefore false': { ...NEVER, syncedBefore: false },
+  'signed out from another account': { ...NEVER, signedOutFrom: { accountId: 'b', label: '' } }, 'signedOutFrom without an account': { ...NEVER, signedOutFrom: {} }, 'signedOutFrom null': { ...NEVER, signedOutFrom: null },
+  'foreignVault': { ...NEVER, foreignVault: 'b' }, 'foreignVault empty': { ...NEVER, foreignVault: '' }, 'foreignVault null': { ...NEVER, foreignVault: null },
+  'cursor missing': without('cursor'), 'cursor null': { ...NEVER, cursor: null }, 'cursor text': { ...NEVER, cursor: '0' }, 'cursor -1': { ...NEVER, cursor: -1 },
+  'time a number': { ...NEVER, lastSyncAt: 1 }, 'time missing': without('lastSyncAt'),
+  'files a list': { ...NEVER, files: [] }, 'files missing': without('files'), 'only damaged files': { ...NEVER, files: { 'A.md': null, 'B.md': { id: 1 } } }, 'only files that do not sync': { ...NEVER, files: { '.fanotes/cache/x': BASE } },
+  'upload open': { ...NEVER, uploads: { 'Heft.pdf': { uploadId: 'u' } } }, 'uploads null': { ...NEVER, uploads: null }, 'rename open': { ...NEVER, pendingRenames: [{ from: 'A.md', to: 'B.md' }] }, 'rename damaged': { ...NEVER, pendingRenames: [null] },
+  'only skipped': { ...NEVER, skipped: [{ id: 'i', revision: 1 }] }, 'only unsupported': { ...NEVER, unsupported: [{ id: 'i', path: 'a:b' }] }, 'only conflicts': { ...NEVER, conflicts: [{ path: 'A.md', copyPath: 'B.md' }] },
+  'unknown version': { ...NEVER, version: 2 }, 'unknown version and field': { ...NEVER, version: 2, neu: 1 }, 'unknown field': { ...NEVER, neu: 1 }, 'version missing': without('version'),
+  'deletes damaged': { ...NEVER, pendingDeletes: [1] }, 'null': null, 'a list': [], 'a text': 'x',
+}
+const UNREADABLE = { 'empty file': '', 'half written': '{"version":1,"files":{', 'rubbish at the end': `${JSON.stringify(NEVER)}{` }
+
+await test('sync off, but the vault synced before (once, with another account, or nobody can tell): window and main refuse, not a byte changes', async () => {
+  const files = { 'Alt.md': '# Alt\n', 'Heft.pdf': PDF }
+  const stateOf = (device) => path.join(temporary, `userdata-${device.name}`, 'sync', `state-${device.engine.getState().vaultId}.json`)
+  const refused = async (device, label) => {
+    const before = bytesOf(device.root)
+    assert.equal((await oldNotesMayBeImported(device.engine)).allowed, false, `${label}: the window`)
+    assert.equal((await device.importer.run()).waiting, 'not-allowed', label)
+    assert.equal((await device.ipc.run({ exclude: [], synced: false, vault: device.engine.getState().vaultId })).error?.code, 'sync-history', `${label}: main`)
+    assert.deepEqual(bytesOf(device.root), before, label)
+  }
+  const signIn = async (device, email) => {
+    device.settings.vaultSync = false
+    await device.engine.register(email, PASSWORD)
+    device.settings.vaultSync = false
+    device.engine.vaultSyncChanged()
+  }
+
+  const once = createDevice('einmal-synchron')
+  await once.engine.start()
+  await once.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  once.engine.vaultSyncChanged()
+  await syncOk(once, 'synced once')
+  once.settings.vaultSync = false
+  once.engine.vaultSyncChanged()
+  for (const [name, bytes] of Object.entries(files)) put(once.root, name, bytes)
+  await refused(once, 'synced once, then switched off')
+  await once.engine.logout()
+  await refused(once, 'signed out after a sync')
+  await signIn(once, `import-${accounts += 1}@example.com`)
+  await refused(once, 'signed in with another account')
+  once.engine.markDeleted('Weg.md')
+  await until(() => fs.readFileSync(stateOf(once), 'utf8').includes('Weg.md'), 'the mark is on disk')
+  await refused(once, 'another account, and its state was written')
+
+  // Only `foreignVault` names the sync (an older app); cloud sync is switched on without reaching the server, then off.
+  const foreign = createDevice('fremder-Tresor')
+  await foreign.engine.start()
+  await signIn(foreign, `import-${accounts += 1}@example.com`)
+  for (const [name, bytes] of Object.entries(files)) put(foreign.root, name, bytes)
+  fs.mkdirSync(path.dirname(stateOf(foreign)), { recursive: true })
+  fs.writeFileSync(stateOf(foreign), JSON.stringify({ ...NEVER, accountId: foreign.engine.getSession().accountId, foreignVault: 'a', foreignAccountId: 'x' }))
+  await foreign.engine.switchVault()
+  const changes = foreign.engine.api.changes
+  foreign.engine.api.changes = async () => { throw new Error('offline') }
+  foreign.settings.vaultSync = true
+  foreign.engine.vaultSyncChanged()
+  await until(() => !fs.readFileSync(stateOf(foreign), 'utf8').includes('foreignVault'), 'the notes belong to this account now')
+  foreign.settings.vaultSync = false
+  foreign.engine.vaultSyncChanged()
+  await refused(foreign, 'foreignVault taken away')
+  foreign.engine.api.changes = changes
+})
+
+await test('the stored sync state: only the one a rename or delete leaves says "never synced"; any other stays "synced" when it is loaded and written again', async () => {
+  const { loadPersistedSyncState } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+  assert.equal(storedStateShowsSync(null), false)
+  const again = (raw, account = 'a') => JSON.stringify(loadPersistedSyncState(raw, account))
+  for (const state of ONLY_RENAMED) for (const raw of [JSON.stringify(state)]) assert.deepEqual([raw, again(raw), again(again(raw)), again(raw, 'b')].map(storedStateShowsSync), [false, false, false, false], raw)
+  const cases = { ...Object.fromEntries(Object.entries(SHOWS_SYNC).map(([label, state]) => [label, JSON.stringify(state)])), ...UNREADABLE }
+  for (const [label, raw] of Object.entries(cases)) assert.deepEqual([raw, again(raw), again(again(raw)), again(raw, 'b')].map(storedStateShowsSync), [true, true, true, true], label)
+  // The sign-out mark of the account that signs in again is no sync; with anything else in the state it is one.
+  const out = { signedOutFrom: { accountId: 'a', label: '' } }
+  assert.equal(storedStateShowsSync(again(JSON.stringify({ ...NEVER, ...out }))), false)
+  for (const [label, state] of Object.entries(SHOWS_SYNC)) if (state && typeof state === 'object' && !Array.isArray(state) && !('signedOutFrom' in state)) assert.equal(storedStateShowsSync(again(JSON.stringify({ ...state, ...out }))), true, `${label}, signed out`)
+})
+
+await test('each of these states in the app: window and main refuse, also after a rename wrote it again', async () => {
+  const device = createDevice('Zustaende')
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  device.settings.vaultSync = false
+  device.engine.vaultSyncChanged()
+  put(device.root, 'Alt.md', '# Alt\n')
+  const before = bytesOf(device.root)
+  const file = path.join(temporary, 'userdata-Zustaende', 'sync', `state-${device.engine.getState().vaultId}.json`)
+  const accountId = device.engine.getSession().accountId
+  const refused = async (label) => {
+    assert.equal((await oldNotesMayBeImported(device.engine)).allowed, false, `${label}: the window`)
+    assert.equal((await device.ipc.run({ exclude: [], synced: false, vault: device.engine.getState().vaultId })).error?.code, 'sync-history', `${label}: main`)
+    assert.deepEqual(bytesOf(device.root), before, label)
+  }
+  const cases = Object.entries({ ...Object.fromEntries(Object.entries(SHOWS_SYNC).map(([label, state]) => [label, JSON.stringify(state?.accountId ? { ...state, accountId } : state)])), ...UNREADABLE })
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  for (const [label, put] of [...cases.map(([label, raw]) => [label, () => fs.writeFileSync(file, raw)]), ['over the size limit', () => { fs.writeFileSync(file, ''); fs.truncateSync(file, 64 * 1024 * 1024 + 1) }]]) {
+    put()
+    await device.engine.switchVault() // reads the state again, as a start does
+    await refused(label)
+    device.engine.markDeleted('Weg.md')
+    await until(() => fs.statSync(file).size < 1_000_000 && fs.readFileSync(file, 'utf8').includes('Weg.md'), `${label}: written again`)
+    await refused(`${label}, written again`)
+  }
+  fs.rmSync(file)
+  fs.mkdirSync(file)
+  await device.engine.switchVault()
+  await refused('a folder in its place')
+})
+
+await test('never synced, signed out and in again with the same account: the notes are converted', async () => {
+  const device = createDevice('nur-abgemeldet')
+  const email = `import-${accounts += 1}@example.com`
+  await device.engine.start()
+  await device.engine.register(email, PASSWORD)
+  device.settings.vaultSync = false
+  device.engine.vaultSyncChanged()
+  device.engine.markDeleted('Weg.md')
+  await device.engine.logout()
+  await device.engine.login(email, PASSWORD)
+  device.settings.vaultSync = false
+  device.engine.vaultSyncChanged()
+  put(device.root, 'Alt.md', '# Alt\n')
+  await runImport(device, 'signed in again')
+  assert.deepEqual(notes(device.root), ['Alt.fanote'])
+})
+
+await test('the disk is full in the first sync: nothing is sent before the vault is marked', async () => {
+  const device = createDevice('Platte-voll')
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  put(device.root, 'Alt.md', '# Alt\n')
+  const { host, api } = device.engine
+  const { writeState } = host
+  const upload = api.upload
+  let sent = 0
+  api.upload = async (...args) => { sent += 1; return upload.apply(api, args) }
+  host.writeState = async () => { throw new Error('ENOSPC') }
+  device.settings.vaultSync = true
+  device.engine.vaultSyncChanged()
+  for (let attempt = 0; attempt < 3; attempt += 1) await device.engine.syncNow('manual').catch(() => undefined)
+  assert.deepEqual([sent, device.engine.getState().status], [0, 'error'])
+  host.writeState = writeState
+  await syncOk(device, 'there is room again')
+  assert.ok(sent > 0)
+})
+
+await test('killed in the very first sync, right after the first note reached the server: the vault has synced', async () => {
+  const device = createDevice('erster-Sync')
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  device.settings.vaultSync = false
+  put(device.root, 'Alt.md', '# Alt\n')
+  const file = path.join(temporary, 'userdata-erster-Sync', 'sync', `state-${device.engine.getState().vaultId}.json`)
+  assert.deepEqual([await device.engine.vaultHasSyncHistory(), storedStateShowsSync(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)], [false, false], 'signed in, never synced')
+  const api = device.engine.api
+  const upload = api.upload
+  const onDisk = []
+  api.upload = async (...args) => { const revision = await upload.apply(api, args); onDisk.push(storedStateShowsSync(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)); return revision }
+  device.settings.vaultSync = true
+  device.engine.vaultSyncChanged()
+  await syncOk(device, 'first sync')
+  assert.ok(onDisk.length > 0)
+  assert.ok(onDisk.every(Boolean), 'what a kill would leave on disk after each upload')
+})
+
+await test('Settings: refused or waiting old notes are not called converted, and once they are the sentence is right', async () => {
+  let roots = null
+  const device = createDevice('Satz', { vaultSync: false, sharedRoots: async () => roots })
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  put(device.root, 'Alt.md', '# Alt\n')
+  await device.controller.maybeStart()
+  assert.deepEqual([device.controller.getState().phase, device.controller.getState().deferred], ['finished', true])
+  assert.deepEqual(notes(device.root), ['Alt.md'])
+  roots = []
+  await until(() => notes(device.root).includes('Alt.fanote') && !device.controller.getState().deferred, 'converted, and said so')
+  const source = fs.readFileSync(new URL('../src/components/FanoteFormatSettings.tsx', import.meta.url), 'utf8')
+  assert.match(source, /state\.phase === 'finished' && !state\.deferred && \(left\.length/u)
 })
 
 await test('a share list that is not loaded yet at the start: the import tries again by itself', async () => {

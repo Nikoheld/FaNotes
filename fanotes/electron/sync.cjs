@@ -17,6 +17,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const { openWithRetry, renameWithRetry } = require('./fs-retry.cjs')
 const { isWindowsUnsafePath } = require('./entry-names.cjs')
+const { storedStateShowsSync } = require('./syncHistory.mjs')
 
 const INTERNAL_DIRECTORY = '.fanotes'
 // Local only: caches, and the .fanote conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1).
@@ -330,6 +331,15 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
+/** Whether this vault ever synced on this device (syncHistory.mjs). A state that cannot be read counts as synced. */
+async function vaultHasSyncHistory(userDataDirectory, vaultRoot) {
+  try {
+    return storedStateShowsSync(await fsp.readFile(path.join(userDataDirectory, 'sync', `state-${vaultIdOf(vaultRoot)}.json`), 'utf8'))
+  } catch (error) {
+    return error?.code !== 'ENOENT'
+  }
+}
+
 /** Linux: FAT, exFAT and FUSE (USB sticks, cards, some network folders) give a folder another number after a remount. */
 const RENUMBERING_FILE_SYSTEMS = new Set([0x4d44, 0x2011bab0, 0x65735546])
 
@@ -553,7 +563,8 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
     async readState(vaultId) {
       try {
         const info = await fsp.lstat(statePath(vaultId))
-        if (!info.isFile() || info.size > MAX_STATE_BYTES) return null
+        // Something is there that is no state: '' (unreadable), not null (none). See syncHistory.mjs.
+        if (!info.isFile() || info.size > MAX_STATE_BYTES) return ''
         return await fsp.readFile(statePath(vaultId), 'utf8')
       } catch (error) {
         if (error?.code === 'ENOENT') return null
@@ -646,4 +657,4 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.writeSecrets, (_event, json, slot) => host.writeSecrets(json, slot))
 }
 
-module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative, vaultIdOf }
+module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative, vaultHasSyncHistory, vaultIdOf }
