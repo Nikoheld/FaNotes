@@ -1,0 +1,252 @@
+package ch.fasrv.fanotes
+
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.desk.NoteTextField
+import ch.fasrv.fanotes.desk.parseNoteTextFields
+import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.ink.InkSession
+import ch.fasrv.fanotes.ink.StrokePoint
+import ch.fasrv.fanotes.ink.StrokeStyle
+import ch.fasrv.fanotes.vault.NoteStore
+import ch.fasrv.fanotes.vault.newMarkdownFanote
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * A note is opened (again) and work goes on before its file has been read. The state read earlier never replaces newer
+ * strokes, text or boxes, and no "Konflikt" copy of the user's own work appears.
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34], application = TestFaNotesApplication::class)
+class ReopenShownNoteTest {
+    private val graph get() = ApplicationProvider.getApplicationContext<FaNotesApplication>().graph
+    private lateinit var model: FaNotesViewModel
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun settle(what: String, until: () -> Boolean) {
+        val end = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < end) {
+            // The clock runs too: autosaves and waits of the view model end.
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+            if (until()) return
+            Thread.sleep(5)
+        }
+        assertTrue("timed out waiting for $what", until())
+    }
+
+    private fun begin(session: InkSession, y: Double) {
+        session.beginStroke()
+        for (i in 0..2) session.addSample(StrokePoint(0.3 + i * 0.01, y, i * 9.0, 0.5, 0.0, 0.0, "pen"))
+    }
+    private fun end(session: InkSession) = session.endStroke(StrokeStyle(color = "#112233"), "2026-12-22T00:00:00.000Z")
+    private fun write(y: Double) { begin(model.session, y); end(model.session); model.inkEdited() }
+    private fun writeSplit(y: Double) { begin(model.splitSession, y); end(model.splitSession); model.splitChanged() }
+    private fun box(text: String) = model.storePlacedTextField(NoteTextField(id = "tf-$text", text = text, x = 0.2, y = 0.3, page = 1, width = 0.3, fontSize = 18))
+    private fun type(line: String) = model.updateMarkdown(model.markdown.value.trimEnd() + "\n$line\n")
+
+    private fun put(name: String) {
+        graph.defaultRoot.mkdirs()
+        val text = "# ${name.first()}\n"
+        if (name.endsWith(".fanote")) File(graph.defaultRoot, name).writeBytes(newMarkdownFanote(name.removeSuffix(".fanote"), text.toByteArray(), FanoteGenerator("FaNotes", "2026.12.3", "linux"), "2026-11-02T08:00:00.000Z"))
+        else File(graph.defaultRoot, name).writeText(text)
+    }
+
+    private fun started(ending: String) {
+        put("A.$ending")
+        put("B.$ending")
+        graph.writeDesk(graph.readDesk() + mapOf("last-open" to "A.$ending", "fanote-format" to if (ending == "fanote") "on" else "off"))
+        model = FaNotesViewModel(ApplicationProvider.getApplicationContext())
+        settle("the start") { model.open.value?.path == "A.$ending" && model.startupFinished && opened() }
+    }
+
+    private fun opened() = model.openJob?.isCompleted != false
+    private fun saved() {
+        model.saveInBackground()
+        settle("the save") { !model.unsaved.value && !model.splitUnsaved.value && opened() }
+        repeat(20) { idle(); Thread.sleep(5) }
+        graph.packFanotes()
+    }
+    private fun notes() = graph.defaultRoot.list()!!.filter { it.endsWith(".md") || it.endsWith(".fanote") }.sorted()
+    private fun disk(name: String) = NoteStore(graph.vault).peekNote(name)
+    private fun ys(strokes: List<ch.fasrv.fanotes.ink.InkStroke>) = strokes.map { Math.round(it.points.first().y * 10) / 10.0 }
+
+    private fun again(ending: String, waitForSave: Boolean = false) {
+        started(ending)
+        val name = "A.$ending"
+        model.openPath(name)
+        // Nothing of the reading arrives before the main thread is free again: this is the time while the file is read.
+        write(0.2)
+        type("Eins")
+        box("Feld")
+        settle("opened again") { opened() }
+        assertEquals("the stroke stays on the page", 1, model.session.document.strokes.size)
+        assertTrue("the text stays", "Eins" in model.markdown.value)
+        assertEquals("the box stays", listOf("Feld"), model.noteTextFields.value.map { it.text })
+        write(0.4)
+        type("Zwei")
+        saved()
+        assertEquals(2, model.session.document.strokes.size)
+        assertEquals("no second copy", listOf("A.$ending", "B.$ending"), notes())
+        val note = disk(name)
+        assertEquals(2, note.document.strokes.size)
+        assertTrue(note.markdown, "Eins" in note.markdown && "Zwei" in note.markdown)
+        assertEquals(listOf("Feld"), parseNoteTextFields(note.payload.array("textFields")).map { it.text })
+    }
+
+    @Test fun workDoneWhileTheOpenNoteIsReadAgainStaysMd() = again("md")
+    @Test fun workDoneWhileTheOpenNoteIsReadAgainStaysFanote() = again("fanote")
+
+    /** The start shows the remembered note while the user taps it too. */
+    @Test
+    fun tappedTwiceInARow() {
+        started("md")
+        model.openPath("A.md", force = true, restoring = true)
+        model.openPath("A.md")
+        write(0.2)
+        settle("opened") { opened() }
+        model.openPath("A.md")
+        write(0.4)
+        settle("opened") { opened() }
+        saved()
+        assertEquals(2, model.session.document.strokes.size)
+        assertEquals(listOf("A.md", "B.md"), notes())
+        assertEquals(2, disk("A.md").document.strokes.size)
+    }
+
+    /** The pen is down when the reading ends. */
+    @Test
+    fun aStrokeUnderThePenIsFinishedInTheReopenedNote() {
+        started("md")
+        model.openPath("A.md")
+        begin(model.session, 0.2)
+        settle("read") { opened() }
+        end(model.session)
+        model.inkEdited()
+        saved()
+        assertEquals(listOf(0.2), ys(model.session.document.strokes))
+        assertEquals(listOf(0.2), ys(disk("A.md").document.strokes))
+    }
+
+    /** B is asked for and A is still shown: a very quick reading can be over at once, then it is tried again. */
+    private fun leaveWhileReading() {
+        repeat(50) {
+            model.openPath("B.md")
+            if (model.open.value?.path == "A.md") return
+            model.openPath("A.md")
+            settle("back") { model.open.value?.path == "A.md" && opened() }
+        }
+        error("the reading was always over at once")
+    }
+
+    @Test
+    fun aStrokeUnderThePenBelongsToTheNoteThatIsLeft() {
+        started("md")
+        leaveWhileReading()
+        begin(model.session, 0.2)
+        repeat(30) { idle(); Thread.sleep(5) }
+        end(model.session)
+        model.inkEdited()
+        settle("the other note") { model.open.value?.path == "B.md" && opened() }
+        saved()
+        assertEquals(listOf(0.2), ys(disk("A.md").document.strokes))
+        assertEquals(emptyList<Double>(), ys(disk("B.md").document.strokes))
+        assertEquals(listOf("A.md", "B.md"), notes())
+    }
+
+    /** The pen never comes up (a lost event): opening goes on after a while, and the stroke is in the note it was drawn on. */
+    @Test
+    fun aStrokeThatNeverEndsIsKeptInItsNote() {
+        started("md")
+        leaveWhileReading()
+        begin(model.session, 0.2)
+        settle("the other note") { model.open.value?.path == "B.md" && opened() }
+        saved()
+        assertEquals(listOf(0.2), ys(disk("A.md").document.strokes))
+        assertEquals(emptyList<Double>(), ys(disk("B.md").document.strokes))
+        assertEquals(emptyList<Double>(), ys(model.session.document.strokes))
+    }
+
+    private fun changedElsewhere() {
+        File(graph.defaultRoot, "A.md").writeText("# A\n\nVon anderswo\n")
+        val listeners = synchronized(graph.remoteListeners) { graph.remoteListeners.toList() }
+        for (listener in listeners) listener(listOf("A.md"), emptyList())
+        // The reload is under way, the file not shown yet.
+        settle("the reload") { !opened() || "anderswo" in model.markdown.value }
+    }
+
+    /** Another device really changed the note: nothing of it is hidden, and this tablet's stroke is in a copy. */
+    @Test
+    fun aRealChangeFromAnotherDeviceStillMakesACopy() {
+        started("md")
+        changedElsewhere()
+        write(0.2)
+        saved()
+        settle("the file is shown") { "Von anderswo" in model.markdown.value && opened() }
+        val copy = notes().single { it !in setOf("A.md", "B.md") }
+        assertTrue(copy, "Konflikt" in copy)
+        assertEquals(listOf(0.2), ys(disk(copy).document.strokes))
+        assertTrue("Von anderswo" in disk("A.md").markdown)
+    }
+
+    /** A pen touch that leaves nothing behind does not hide what the sync brought. */
+    @Test
+    fun aCancelledStrokeDoesNotHideTheChange() {
+        started("md")
+        changedElsewhere()
+        begin(model.session, 0.2)
+        repeat(20) { idle(); Thread.sleep(5) }
+        model.session.cancelStroke()
+        settle("the file is shown") { "Von anderswo" in model.markdown.value && opened() }
+        assertEquals(listOf("A.md", "B.md"), notes())
+    }
+
+    private fun split() {
+        started("md")
+        model.loadSplit("B.md")
+        settle("the split") { model.splitPath.value == "B.md" }
+        repeat(20) { idle(); Thread.sleep(5) }
+    }
+
+    @Test
+    fun aStrokeUnderThePenStaysWhenTheSplitIsReadAgain() {
+        split()
+        model.loadSplit("B.md", reload = true)
+        begin(model.splitSession, 0.2)
+        repeat(40) { idle(); Thread.sleep(5) }
+        end(model.splitSession)
+        model.splitChanged()
+        saved()
+        assertEquals(listOf(0.2), ys(model.splitSession.document.strokes))
+        assertEquals(listOf(0.2), ys(disk("B.md").document.strokes))
+    }
+
+    /** Both panes are written on while the swap saves them. */
+    @Test
+    fun strokesWrittenWhileThePanesSwapStayInTheirNotes() {
+        split()
+        write(0.2)
+        writeSplit(0.3)
+        model.swapSplit()
+        write(0.4)
+        // Now the other pane is being saved, or still is the first one: a stroke in each after every step.
+        var n = 0
+        while (n < 6 && !opened()) {
+            if (model.open.value?.path == "A.md") { write(0.5); writeSplit(0.6); n += 1 }
+            Thread.sleep(3)
+            idle()
+        }
+        settle("the swap") { opened() }
+        saved()
+        assertEquals(listOf("A.md", "B.md"), notes())
+        assertEquals(listOf(0.2, 0.4) + List(n) { 0.5 }, ys(disk("A.md").document.strokes))
+        assertEquals(listOf(0.3) + List(n) { 0.6 }, ys(disk("B.md").document.strokes))
+    }
+}

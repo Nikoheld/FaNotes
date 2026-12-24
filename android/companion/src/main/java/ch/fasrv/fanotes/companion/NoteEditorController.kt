@@ -94,6 +94,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private var protected = setOf(path, companionPath(path, ".famd"), companionPath(path, ".md"))
     /** This editor's own entry in the busy paths: other owners (the planner hold, another editor) never clear it. */
     private val busyOwner = "editor:" + java.util.UUID.randomUUID()
+    /** Set once the screen is done with this editor (see [close]): it never loads or marks its note busy again. */
+    private var closed = false
     /** When the edit was last stored as a recovery copy after the vault refused it (see [keepRecovery]). */
     private var recoveryRevision = -1L
     private var recoveryAtMs = 0L
@@ -124,6 +126,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     // Every field load() touches must be declared above this line: the load may run before the constructor ends.
     init { load() }
     fun load() {
+        if (closed) return
         graph.busy.add(busyOwner, protected)
         loading = true; error = null
         sheetGone()
@@ -144,6 +147,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                         graph.schulnetzLog.info("notes open id=${shortHash(file)} bytes=$bytes limit=$limit tooLarge=${it.inkTooLarge} ${heapSummary()}")
                     }
                 }
+                // Replaced while it was read: nothing is shown or held any more.
+                if (closed) return@launch
                 if (loaded.path != path && ch.fasrv.fanotes.vault.isFanotePath(loaded.path)) {
                     path = loaded.path
                     protected = setOf(path, companionPath(path, ".famd"), companionPath(path, ".md"))
@@ -727,14 +732,22 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private fun noteBlank(text: String, document: InkDocument, fields: List<NoteTextField>): Boolean =
         ch.fasrv.fanotes.sync.noteIsBlank(text, document, fields)
 
-    suspend fun close(): Boolean {
+    /**
+     * Saves and lets the note go; false keeps the editor. [replaced]: another note takes its place, so a load that still
+     * runs is given up (there is nothing to save yet).
+     */
+    suspend fun close(replaced: Boolean = false): Boolean {
         debounce.cancel()
-        if (loading) return false
-        selectTextField(null)
-        // A refused edit is kept in app storage even when it changed less than 30 seconds ago.
-        recoveryAtMs = 0L
-        // Repeat if input changed while the IO save was in flight.
-        do { if (!save()) return false } while (dirty && !readOnly)
+        if (loading) {
+            if (dirty || !(replaced || closed)) return false
+        } else {
+            selectTextField(null)
+            // A refused edit is kept in app storage even when it changed less than 30 seconds ago.
+            recoveryAtMs = 0L
+            // Repeat if input changed while the IO save was in flight.
+            do { if (!save()) return false } while (dirty && !readOnly)
+        }
+        closed = true
         graph.busy.clear(busyOwner)
         return true
     }

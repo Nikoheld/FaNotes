@@ -205,6 +205,12 @@ private const val VAULT_UNREACHABLE_NOTICE =
 private const val EDITOR_BUSY_OWNER = "editor"
 private const val SPLIT_BUSY_OWNER = "split"
 
+/** How long opening another note waits for the stroke under the pen to end. */
+private const val PEN_UP_WAIT_MS = 10_000L
+private const val PEN_UP_STEP_MS = 20L
+/** How often work that arrives while a note is saved is saved again before the note is left; then the page stays. */
+private const val SAVE_ROUNDS = 20
+
 /** A Statistik run that finished this recently is shown as it is when the page opens again. */
 private const val STATS_FRESH_MS = 60_000L
 /** The account statistics book the open note's time and write the device's file this often while the app is in front. */
@@ -739,15 +745,27 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     openPath(note.path, force, fromHistory, headingAnchor, replacesChangedFile, restoring)
                     return@launch
                 }
+                awaitPenUp(session, ::inkEdited)
+                if (generation != openGeneration) return@launch
+                if (leaving == note.path && open.value?.path == leaving && (dirty || editRevision != revision)) {
+                    // The shown note was opened again and worked on while it was read: the page is newer than what was
+                    // read, also when an autosave has written that work since. It stays. Had another device changed the file,
+                    // the save finds that out, puts this work into a conflict copy and shows the file.
+                    jumpToHeading(markdown.value, headingAnchor)
+                    showList.value = false
+                    rememberLastOpen(path)
+                    return@launch
+                }
                 // Ink or text that arrived while the note was read belongs to the note still shown (A-9, A-10).
-                if (dirty && open.value?.path == leaving && (!saves || editRevision != revision)) {
-                    if (!saves) {
-                        // A reload of a changed file (sync, a move): the new edit stays in the editor, and its save goes to
-                        // a conflict copy or the moved path instead of being replaced by the file just read.
-                        return@launch
-                    }
+                var rounds = 0
+                while (dirty && leaving != null && open.value?.path == leaving) {
+                    if (++rounds > SAVE_ROUNDS) return@launch
+                    // A reload of a changed file (sync, a move): the new edit stays in the editor, and its save goes to
+                    // a conflict copy or the moved path instead of being replaced by the file just read.
+                    if (!saves) return@launch
                     saveNow()
-                    if (generation != openGeneration || dirty) return@launch
+                    awaitPenUp(session, ::inkEdited)
+                    if (generation != openGeneration) return@launch
                 }
                 noteTextFieldBase = path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
                 // PDF panels (outline, pages, search) belong to their PDF: another note starts without them.
@@ -792,6 +810,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 hold.release()
             }
         }
+    }
+
+    /**
+     * The stroke under the pen belongs to the note that is shown: another one waits for its end. After a long time the
+     * stroke is ended as it is and kept ([edited] marks its note as changed).
+     */
+    private suspend fun awaitPenUp(ink: ch.fasrv.fanotes.ink.InkSession, edited: () -> Unit) {
+        var waited = 0L
+        while (ink.livePoints.isNotEmpty() && waited < PEN_UP_WAIT_MS) {
+            kotlinx.coroutines.delay(PEN_UP_STEP_MS)
+            waited += PEN_UP_STEP_MS
+        }
+        if (ink.livePoints.isNotEmpty() && ink.endStroke(style.value, isoNow()) != null) edited()
     }
 
     fun pageGrew(prevWidth: Double, prevHeight: Double, nextWidth: Double, nextHeight: Double, padX: Double, padY: Double) {
@@ -2494,11 +2525,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun flushSplitNow() {
         splitSaveJob?.cancel()
         splitSaveGeneration += 1
-        val note = splitNote ?: return
-        if (!splitUnsaved.value) return
-        val generation = splitSaveGeneration
-        writeSplit(note, splitMarkdown.value, splitSession.document)
-        if (generation == splitSaveGeneration) splitUnsaved.value = false
+        var rounds = 0
+        while (splitUnsaved.value) {
+            val note = splitNote ?: return
+            // Whoever asked for the flush leaves or moves the note next: that does not happen while work is unsaved.
+            if (++rounds > SAVE_ROUNDS) throw IllegalStateException(SAVE_FAILED_NOTICE)
+            val generation = splitSaveGeneration
+            writeSplit(note, splitMarkdown.value, splitSession.document)
+            // Work done during the write is in the next round.
+            if (generation == splitSaveGeneration) splitUnsaved.value = false
+        }
+        splitSaveJob?.cancel()
     }
 
     private val splitSaveMutex = Mutex()
@@ -2541,7 +2578,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     message.value = "„${note.title}“ wurde inzwischen anderswo geändert. Deine Version liegt in „${error.conflictPath.substringAfterLast('/')}“."
                     refreshTree()
                     // The edit is safe in the copy: the split shows the note as it is on disk, unless newer typing waits.
-                    if (splitPath.value == note.path && splitMarkdown.value == text) {
+                    if (splitPath.value == note.path && splitMarkdown.value == text && splitSession.document === document) {
                         splitSaveGeneration += 1
                         splitUnsaved.value = false
                         // A switch to another split note goes on by itself: a reload here would cancel it.
@@ -6409,30 +6446,26 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val split = splitNote ?: return
         val main = open.value ?: return
         if (swappedSplit(main.path, split.path) == null) return
-        saveNow()
-        // Only an edited split is written, and never over a newer file (A-13): a clean one is shown as it was read.
-        var savedSplit = split.copy(document = splitSession.document)
-        if (splitUnsaved.value) {
-            splitSaveJob?.cancel()
-            splitSaveGeneration += 1
-            val text = splitMarkdown.value
+        // Both panes are written first, never over a newer file (A-13). Work done meanwhile, in either of them, is in the
+        // next round; somebody who writes on without a break gets the swap later.
+        var rounds = 0
+        while (true) {
+            awaitPenUp(session, ::inkEdited)
+            awaitPenUp(splitSession, ::splitChanged)
+            saveNow()
             val loads = splitGeneration
             try {
-                writeSplit(split, text, splitSession.document)
+                flushSplitNow()
             } catch (error: Exception) {
                 scheduleSplitSave()
                 throw error
             }
-            // A conflict reloads the split from disk, and typing during the write is not in the file yet: swap later.
-            if (loads != splitGeneration || splitMarkdown.value != text) {
-                if (splitMarkdown.value != text) scheduleSplitSave()
-                return
-            }
-            splitUnsaved.value = false
-            savedSplit = splitNote?.takeIf { it.path == split.path } ?: savedSplit
+            // A conflict reloads the split from disk, and a pane may show another note by now: nothing is left to swap.
+            if (loads != splitGeneration || open.value?.path != main.path || splitNote?.path != split.path) return
+            if (!dirty && !splitUnsaved.value && session.livePoints.isEmpty() && splitSession.livePoints.isEmpty()) break
+            if (++rounds >= SAVE_ROUNDS) return
         }
-        // The main pane may have switched notes during the two saves; then there is nothing left to swap.
-        if (open.value?.path != main.path) return
+        val savedSplit = (splitNote ?: split).copy(document = splitSession.document)
         val mainDocument = session.document
         val mainMarkdown = markdown.value
         val mainNote = open.value ?: main
@@ -6568,6 +6601,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitFolded.value = emptySet()
         val generation = ++splitGeneration
         val hold = graph.noteGate.hold(editorFiles(path))
+        val saves = splitSaveGeneration
         viewModelScope.launch {
             val note = try {
                 sheetsStay(withContext(Dispatchers.IO) { hold.take(); graph.store.readNote(path) })
@@ -6576,11 +6610,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             if (generation != splitGeneration) return@launch
-            // An edit typed while a reload read the file stays (its save goes to a conflict copy).
-            if (reload && splitUnsaved.value) return@launch
+            // Work done while a reload read the file stays, saved meanwhile or not: the page is newer than what was read.
+            if (reload && (splitUnsaved.value || saves != splitSaveGeneration || splitSession.livePoints.isNotEmpty())) return@launch
+            awaitPenUp(splitSession, ::splitChanged)
+            if (generation != splitGeneration) return@launch
             // Text typed into the old split note while this one was read is written to its note first, not replaced.
-            val leaving = splitNote
-            if (splitUnsaved.value && leaving != null) {
+            var rounds = 0
+            while (splitUnsaved.value) {
+                val leaving = splitNote ?: break
+                if (++rounds > SAVE_ROUNDS) return@launch
+                val generationBefore = splitSaveGeneration + 1
                 splitSaveJob?.cancel()
                 splitSaveGeneration += 1
                 val text = splitMarkdown.value
@@ -6591,6 +6630,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) { runCatching { graph.noteRecovery.write(leaving.path, text, splitSession.document, isoNow()) } }
                 }
                 if (generation != splitGeneration) return@launch
+                // Work done during the write is in the next round.
+                if (splitSaveGeneration == generationBefore) splitUnsaved.value = false
+                awaitPenUp(splitSession, ::splitChanged)
             }
             replaceSplitInk(note.document)
             splitNote = note
@@ -6964,7 +7006,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             // What is on the page now is saved first (so it stays in the history), and a failed read must not end the app.
             val file = try {
                 saveNow()
-                withContext(Dispatchers.IO) { readNoteHistory(graph.vault, historyPathFor(note), snapshotId) }
+                val old = withContext(Dispatchers.IO) { readNoteHistory(graph.vault, historyPathFor(note), snapshotId) }
+                // Work done while the old version was read is saved too, before that version takes its place.
+                awaitPenUp(session, ::inkEdited)
+                saveNow()
+                old
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
