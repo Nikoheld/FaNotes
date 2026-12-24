@@ -2,7 +2,8 @@
 export type Depth = { undo: number; redo: number } | null
 export type NoteDepths = { text: Depth; ink: Depth }
 
-export type InsertStep = { id: string; path: string; state: 'in' | 'out'; depths: NoteDepths }
+/** `ended`: written on after it was taken back, so it can no longer come back. */
+export type InsertStep = { id: string; path: string; state: 'in' | 'out'; depths: NoteDepths; ended?: boolean }
 
 const at = (known: Depth, now: Depth, direction: 'undo' | 'redo') => (
   // No text editor (a PDF note) or no board yet (no ink): nothing was done there either.
@@ -18,8 +19,22 @@ const at = (known: Depth, now: Depth, direction: 'undo' | 'redo') => (
  */
 export const nextInsertStep = (steps: readonly InsertStep[], path: string, direction: 'undo' | 'redo', now: NoteDepths): InsertStep | null => {
   const own = steps.filter((step) => step.path === path)
-  const step = direction === 'undo' ? own.filter((item) => item.state === 'in').at(-1) : own.find((item) => item.state === 'out')
+  const step = direction === 'undo' ? own.filter((item) => item.state === 'in').at(-1) : own.find((item) => item.state === 'out' && !item.ended)
   return step && at(step.depths.text, now.text, direction) && at(step.depths.ink, now.ink, direction) ? step : null
+}
+
+/**
+ * Something new was written, drawn or erased in a note: what was taken back there before can no longer come back. The
+ * depths alone do not show it: a stroke that is drawn and undone leaves as many steps to redo as an older one did.
+ */
+export const endRedo = (steps: readonly InsertStep[], path: string): void => {
+  for (const step of steps) if (step.path === path && step.state === 'out') step.ended = true
+}
+
+/** A step was taken back or brought back: from here on it counts anew. */
+export const setStepState = (step: InsertStep, state: InsertStep['state']): void => {
+  step.state = state
+  step.ended = false
 }
 
 /** A new insertion: one that was taken back before it can no longer come back, like the redo of any editor. */

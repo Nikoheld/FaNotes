@@ -267,6 +267,8 @@ export type MarkdownEditorProps = {
   }
   /** Asked before the editor's own undo or redo; true when the step was one of the whole note (an inserted note). */
   onHistoryStep?: (direction: 'undo' | 'redo') => boolean
+  /** Something was typed, pasted or formatted (no undo, no redo, no text from outside). */
+  onNewStep?: () => void
 }
 
 export type MarkdownFormatAction =
@@ -2026,6 +2028,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   onOpenLink,
   embedded,
   onHistoryStep,
+  onNewStep,
 }: MarkdownEditorProps, forwardedRef) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -2042,6 +2045,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   embeddedRef.current = embedded
   const onHistoryStepRef = useRef(onHistoryStep)
   onHistoryStepRef.current = onHistoryStep
+  const onNewStepRef = useRef(onNewStep)
+  onNewStepRef.current = onNewStep
   const changeSchedulerRef = useRef<TrailingValueScheduler<() => string> | null>(null)
   /** The text the app has of this note: what this editor last reported, or last took over from it. */
   const appTextRef = useRef(content)
@@ -2487,6 +2492,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           blur: () => { tabEscape = false },
         }),
         EditorView.updateListener.of((update) => {
+          if (update.transactions.some((transaction) => transaction.docChanged && transaction.annotation(Transaction.addToHistory) !== false && !transaction.isUserEvent('undo') && !transaction.isUserEvent('redo'))) onNewStepRef.current?.()
           if (update.selectionSet && caretKey) {
             // The caret is remembered per note on this device (not in the note file, no edit).
             const { anchor, head } = update.state.selection.main
