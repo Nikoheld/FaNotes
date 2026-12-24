@@ -64,15 +64,16 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
       {(settings.experimentalFanoteFormat || converted || busy || state.phase === 'error') && (
         <div className="fanote-format-status" role="status" aria-live="polite">
           {busy && <LoaderCircle className="spin" size={14} />}
-          {!busy && state.phase === 'finished' && <FileArchive size={14} />}
+          {!busy && state.phase === 'finished' && !state.deferred && <FileArchive size={14} />}
           {state.phase === 'error' && <TriangleAlert size={14} />}
           <span>
             {state.phase === 'checking' && 'Prüfe, ob die Umwandlung starten kann …'}
             {state.phase === 'converting' && 'Notizen werden umgewandelt'}
             {state.phase === 'reverting' && 'Umwandlung wird rückgängig gemacht'}
             {state.phase === 'waiting-devices' && 'Die Umwandlung wartet auf andere Geräte.'}
-            {state.phase === 'finished' && (left.length ? 'Die übrigen Notizen sind im neuen Format.' : 'Alle Notizen sind im neuen Format.')}
+            {state.phase === 'finished' && !state.deferred && (left.length ? 'Die übrigen Notizen sind im neuen Format.' : 'Alle Notizen sind im neuen Format.')}
             {state.phase === 'error' && (state.message || 'Die Umwandlung ist fehlgeschlagen.')}
+            {state.phase === 'finished' && state.deferred && 'Bereit. Die Umwandlung startet automatisch.'}
             {(state.phase === 'idle' || state.phase === 'off') && (state.message || (converted ? 'Die Notizen sind im neuen Format.' : 'Bereit. Die Umwandlung startet automatisch.'))}
           </span>
           {state.progress && busy && <strong>{state.progress.done} / {state.progress.total}</strong>}

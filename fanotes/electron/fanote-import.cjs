@@ -897,7 +897,7 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *   onImported(root, result)      after a run that imported something or left something
  *   backupFolder(root)            -> absolute folder of the originals (default `.fanotes/legacy-backup` in the vault)
  *   folderLocations(root)         -> { logicalFolder: [absolute] }; throws when the links cannot be read: no import
- *   knownSyncPaths(root)          -> Set, or null when this vault never synced on this device
+ *   vaultHasSyncHistory(root)     -> whether this vault ever synced on this device: then only an account that is ready imports
  *   renderPreview(family)         -> PDF bytes or null (a placeholder the app replaces when the note is opened)
  *   freeBytes(root), log(message, data), now()
  *   quietMs (15 s)                a file modified more recently than that waits
@@ -921,7 +921,7 @@ const createImporter = (config = {}) => {
       return Number(info.blocks) > 0 ? Number(info.bavail) * Number(info.bsize) : Infinity
     }),
     folderLocations: config.folderLocations || (() => ({})),
-    knownSyncPaths: config.knownSyncPaths || null,
+    vaultHasSyncHistory: config.vaultHasSyncHistory || (async () => false),
     accountReady: config.accountReady || null,
     isCurrentVault: config.isCurrentVault || (() => true),
     onWriting: config.onWriting || (() => {}),
@@ -2156,7 +2156,7 @@ const createImporter = (config = {}) => {
   const run = async (root, options = {}) => {
     const prefixes = prefixesOf(options)
     if (cfg.accountReady && await cfg.accountReady(root) !== true) return { waiting: 'account-not-ready' }
-    if (!options.synced && !cfg.accountReady && cfg.knownSyncPaths && await cfg.knownSyncPaths(root) !== null) throw errorOf('sync-history', 'This vault has synced with an account.')
+    if (!options.synced && !cfg.accountReady && await cfg.vaultHasSyncHistory(root)) throw errorOf('sync-history', 'This vault has synced with an account.')
     if (vaultsInUse.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     vaultsInUse.add(root)
     passes += 1
