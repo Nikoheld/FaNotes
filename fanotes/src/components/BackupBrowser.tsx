@@ -37,6 +37,8 @@ export type BackupBrowserProps = {
   /** `shown` is the text the dialog compared against (what the user saw as "current"). */
   onRestore: (path: string, kind: 'backup' | 'version', id: string, shown: string | null) => Promise<void>
   onDeleteBackup: (path: string, id: string) => Promise<void>
+  /** The note is shared with somebody who accepted: restoring a version of it changes it for them too. */
+  isShared: (path: string) => boolean
   /** Save the text as a new note next to `path`. Throws a readable error on failure. */
   onCopyAsNote: (path: string, name: string, content: string) => Promise<void>
 }
@@ -77,7 +79,7 @@ const summaryOf = (path: string, backups: NoteBackupSnapshot[]): NoteBackupSumma
     : null
 )
 
-export function BackupBrowser({ notePaths, activePath: openPath, initialFilter = 'all', onClose, readCurrent, onSnapshotActive, onRestore, onDeleteBackup, onCopyAsNote }: BackupBrowserProps) {
+export function BackupBrowser({ notePaths, activePath: openPath, initialFilter = 'all', onClose, readCurrent, onSnapshotActive, onRestore, onDeleteBackup, onCopyAsNote, isShared }: BackupBrowserProps) {
   const [summaries, setSummaries] = useState<Map<string, NoteBackupSummary>>(() => new Map())
   const [scanning, setScanning] = useState(true)
   const [query, setQuery] = useState('')
@@ -444,6 +446,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
                 {confirm === 'restore' && (
                   <div className="backup-inline-confirm" role="group" aria-label="Wiederherstellen bestätigen">
                     <span data-i18n-ignore="">{uiFormat('Den aktuellen Stand von „{p1}“ ersetzen? Der aktuelle Stand wird vorher als Backup „Vor Wiederherstellung“ gesichert.', 'Replace the current version of “{p1}”? The current version is saved first as a backup “Before restore”.', { p1: title })}</span>
+                    {selected?.kind === 'version' && selectedPath && isShared(selectedPath) && <span>Die Notiz ist geteilt: Alle sehen danach diese Version. Was seitdem dazugekommen ist, bleibt im Versionsverlauf.</span>}
                     <button type="button" className="secondary-button" disabled={busy} onClick={() => setConfirm(null)}>Abbrechen</button>
                     <button
                       type="button"

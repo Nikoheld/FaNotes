@@ -103,6 +103,8 @@ type ShareLocal = { cursor: number; files: Record<string, FileBase>; localRoot?:
   kept?: Record<string, { revision: number; localSha: string; path: string }>
   /** Owner: which note this share sends (shareSource.ts). */
   source?: ShareSource
+  /** Owner: what an accepted share holds, when the server listed it last: used until it lists the shares again (a start without a connection). */
+  own?: { path: string; folder: boolean }
   /**
    * Owner: the archive that holds the note of a share made before the title named it (`ShareTitle.archivePath`): 2026.12.1 to
    * 2026.12.2-beta.4 never sent anything of a converted note. Set once it is certain which note that is (`adoptArchive`, `continueHere`).
@@ -1020,6 +1022,10 @@ export class UserShareManager {
           opened.view.localRoot = local.localRoot
         } else if (opened.view.role === 'recipient') {
           opened.view.localRoot = this.persisted?.shares[opened.view.id]?.localRoot ?? null
+        } else if (opened.view.status === 'accepted' && opened.view.sourcePath) {
+          this.localFor(cycle, opened.view.id).own = { path: opened.view.sourcePath, folder: opened.view.kind === 'folder' }
+        } else {
+          delete cycle.persisted.shares[opened.view.id]?.own
         }
         next.set(raw.id, opened)
       }
@@ -1979,7 +1985,15 @@ export class UserShareManager {
 
   /** Whether the note is in a share that is open, or offered: the other person can have accepted before this device hears of it. */
   isShared(path: string) {
-    return this.canWriteAt(path) !== null || [...this.opened.values()].some((entry) => entry.view.role === 'owner' && entry.view.status === 'pending' && this.noteRootFor(entry, path) !== null)
+    return this.isAccepted(path) || [...this.opened.values()].some((entry) => entry.view.role === 'owner' && entry.view.status === 'pending' && this.noteRootFor(entry, path) !== null)
+  }
+
+  /** Whether the note is in a share that somebody accepted: as the server listed it, before that as it was listed last. */
+  isAccepted(path: string) {
+    if (this.canWriteAt(path) !== null) return true
+    const account = this.engine.getSession()?.accountId
+    if (this.listed || !account || this.persisted?.accountId !== account) return false
+    return Object.values(this.persisted.shares).some(({ own }) => own && (own.folder ? path.startsWith(`${own.path}/`) : own.path === path || noteFamily(own.path).has(path)))
   }
 
   /** Whether the note is open together in any share, being joined, or not yet closed again. */
