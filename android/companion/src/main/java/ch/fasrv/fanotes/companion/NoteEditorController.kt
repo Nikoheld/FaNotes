@@ -207,8 +207,17 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         }
     }
 
-    /** The ink view went away, maybe in the middle of a gesture. */
-    fun sheetGone() { penOnSheet = false; reloadAfterPen = false }
+    /** The ink view on screen; [close] ends a stroke that is still being drawn on it. */
+    var sheet: CompanionInkView? = null
+
+    /** The ink view [view] went away, maybe in the middle of a gesture. A newer one may be there already. */
+    fun releaseSheet(view: CompanionInkView) {
+        if (sheet === view) sheet = null
+        sheetGone()
+    }
+
+    /** The sheet is gone or about to be read anew: no pen is on it. */
+    private fun sheetGone() { penOnSheet = false; reloadAfterPen = false }
 
     /** A PDF note has no text of its own to edit: only its ink and text boxes are written. */
     fun editText(value: String) { if (isPdf) return; markdown = value; changed() }
@@ -741,6 +750,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (loading) {
             if (dirty || !(replaced || closed)) return false
         } else {
+            // The pen may still be down (a notification tapped, a new note arriving): what it drew belongs to this note.
+            sheet?.finishStroke()
             selectTextField(null)
             // A refused edit is kept in app storage even when it changed less than 30 seconds ago.
             recoveryAtMs = 0L

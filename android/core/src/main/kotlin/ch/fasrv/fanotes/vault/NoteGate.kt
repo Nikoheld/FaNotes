@@ -21,8 +21,11 @@ class NoteGate {
     private val holds = HashSet<Hold>()
     private var converting: Set<String> = emptySet()
 
-    /** [paths]: the files of a note, or a folder with everything in it. Take it off the main thread, release it always. */
-    inner class Hold internal constructor(private val paths: Set<String>) {
+    /**
+     * [paths]: the files of a note, or a folder with everything in it; null: every note there is. Take it off the main
+     * thread, release it always.
+     */
+    inner class Hold internal constructor(private val paths: Set<String>?) {
         /** Waits while one of the notes is just being replaced; from then on none is, until [release]. */
         fun take() = synchronized(lock) {
             while (converting.any(::covers)) lock.wait()
@@ -36,7 +39,7 @@ class NoteGate {
             Unit
         }
 
-        internal fun covers(path: String) = path in paths || paths.any { path.startsWith("$it/") }
+        internal fun covers(path: String) = paths == null || path in paths || paths.any { path.startsWith("$it/") }
     }
 
     fun hold(paths: Set<String>) = Hold(paths)
@@ -64,8 +67,13 @@ class NoteGate {
         return archive.takeIf { io.exists(it) && archiveIdentity(io, it) == identity }
     }
 
-    fun <T> holding(path: String, action: () -> T): T {
-        val hold = hold(setOf(path, companionPath(path, ".md"), companionPath(path, ".famd")))
+    fun <T> holding(path: String, action: () -> T): T =
+        with(hold(setOf(path, companionPath(path, ".md"), companionPath(path, ".famd"))), action)
+
+    /** For a change whose files are not known beforehand (a restore may give the note a new name): no note is replaced. */
+    fun <T> holdingAll(action: () -> T): T = with(Hold(null), action)
+
+    private fun <T> with(hold: Hold, action: () -> T): T {
         try {
             hold.take()
             return action()
