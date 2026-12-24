@@ -148,10 +148,14 @@ const run = async (format, part) => {
       await friend.type('\n')
       const types = (async () => { while (writing) { typed += 1; await friend.page.keyboard.type(`wort${typed}x `, { delay: 15 }) } })()
       const again = await restoreOldest()
-      await sleep(1500); writing = false; await types; await sleep(6000)
+      await sleep(1500); writing = false; await types
       ok('restored while the other person types', !again, again)
-      const bodies = await Promise.all([owner, friend].map(async (device) => stripFamdPayload((await device.file()).text ?? '')))
-      ok('both have the same text', bodies[0] === bodies[1], `${bodies[0].length} and ${bodies[1].length} characters`)
+      const inFiles = () => Promise.all([owner, friend].map(async (device) => stripFamdPayload((await device.file()).text ?? '')))
+      // An archive is packed 10 s after the last change of its note.
+      const last = `wort${typed}x`
+      await until(async () => { const [left, right] = await inFiles(); return left === right && left.includes(last) }, 'both files have the same text', 40_000).catch(() => undefined)
+      const bodies = await inFiles()
+      ok('both have the same text, up to the last word', bodies[0] === bodies[1] && bodies[0].includes(last), `${bodies[0].length} and ${bodies[1].length} characters`)
       const texts = [...bodies, ...(await Promise.all((await shown()).map(read))), ...(await page.evaluate(() => window.fanotes.readNoteBackups('Fach/Heft.famd').catch(() => window.fanotes.readNoteBackups('Fach/Heft.md')))).map((entry) => entry.content)]
       const lost = Array.from({ length: typed }, (_, index) => `wort${index + 1}x`).filter((word) => !texts.some((text) => text.includes(word)))
       ok('every word typed meanwhile is in the note or in what was kept', !lost.length, `${typed} typed, lost: ${lost.slice(0, 6).join(' ') || 'none'}`)
