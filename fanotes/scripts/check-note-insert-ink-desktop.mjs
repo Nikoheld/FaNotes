@@ -462,7 +462,7 @@ const run = async (format, size) => {
           continue
         }
         if (name.startsWith('library') || name === 'nothing-left') {
-          const board = () => page.evaluate(([mineIs, putIs]) => { window.__beautifyTest = true; const list = window.__beautifyStrokes?.() ?? []; const n = (color) => list.filter((stroke) => stroke.color === color).length; return `${n(mineIs)}/${n(putIs)}/${list.length - n(mineIs) - n(putIs)}` }, [OWN, PUT])
+          const board = () => page.evaluate(([mineIs, putIs]) => { window.__beautifyTest = true; const list = window.__beautifyStrokes?.() ?? []; window.__beautifyTest = false; const n = (color) => list.filter((stroke) => stroke.color === color).length; return `${n(mineIs)}/${n(putIs)}/${list.length - n(mineIs) - n(putIs)}` }, [OWN, PUT])
           const both = async (what, want) => { await holds(what, want); const shown = await board(); ok(say(`${what}, on the screen too`), shown === want, `board ${shown}; want ${want}`) }
           const own = name.startsWith('library') ? size : 0
           if (own) {
