@@ -414,8 +414,9 @@ fun NoteEditorScreen(model: CompanionModel) {
             if (!editor.readOnly) ActionIcon(Icons.Outlined.Done, t(R.string.save_note), enabled = editor.note != null) { editor.flush() }
         }
         if (editor.loading) { LoadingState(t(R.string.opening_note)); return }
-        if (editor.error != null) {
-            Box(Modifier.padding(Space.md)) { InfoBanner(t(R.string.note_needs_attention), shownText(editor.error), if (editor.note == null) t(R.string.try_again) else t(R.string.save_again), true, onAction = { if (editor.note == null) editor.load() else editor.flush() }) }
+        val bannerError = editor.bannerError
+        if (bannerError != null) {
+            Box(Modifier.padding(Space.md)) { InfoBanner(t(R.string.note_needs_attention), shownText(bannerError), if (editor.note == null) t(R.string.try_again) else t(R.string.save_again), true, onAction = { if (editor.note == null) editor.load() else editor.flush() }) }
         }
         if (editor.note == null) return
         if (editor.note?.inkTooLarge == true) {

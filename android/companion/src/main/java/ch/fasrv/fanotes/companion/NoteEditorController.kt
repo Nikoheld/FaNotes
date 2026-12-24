@@ -54,6 +54,13 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     var zoomResets by mutableIntStateOf(0); private set
     fun resetInkZoom() { zoomResets++ }
     var error by mutableStateOf<String?>(null); private set
+    /** The pen or the eraser is on the sheet (see [penDown]). */
+    private var penOnSheet by mutableStateOf(false)
+    private var errorAtPenDown by mutableStateOf<String?>(null)
+    /** A save found the note changed elsewhere while the pen was down: it is read again once the pen is up. */
+    private var reloadAfterPen = false
+    /** What the banner above the sheet shows: while the pen is down it neither comes nor goes, or the sheet would move under the pen. */
+    val bannerError: String? get() = if (penOnSheet) errorAtPenDown else error
     var saving by mutableStateOf(false); private set
     var dirty by mutableStateOf(false); private set
     var canUndo by mutableStateOf(false); private set
@@ -82,7 +89,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private var sheetOriginY = 0.0
     private var revision = 0L
     private var savedRevision = 0L
-    private val debounce = DebouncedSave(scope) { save() }
+    private val debounce = DebouncedSave(scope, now = android.os.SystemClock::elapsedRealtime) { save() }
     private val mutex = Mutex()
     private var protected = setOf(path, companionPath(path, ".famd"), companionPath(path, ".md"))
     /** This editor's own entry in the busy paths: other owners (the planner hold, another editor) never clear it. */
@@ -119,6 +126,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun load() {
         graph.busy.add(busyOwner, protected)
         loading = true; error = null
+        sheetGone()
         resetSections()
         // Held from before the read until [busy] covers the note: the conversion does not replace its files in between.
         val hold = graph.noteGate.hold(protected)
@@ -182,6 +190,21 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             }
         }
     }
+    /** The ink view reports the pen or eraser going down and up; a save may run in between. */
+    fun penDown(down: Boolean) {
+        if (down == penOnSheet) return
+        if (down) errorAtPenDown = error
+        penOnSheet = down
+        if (!down && reloadAfterPen) {
+            reloadAfterPen = false
+            // A stroke that just ended is an edit: its own save keeps it in one more copy and then reads the note again.
+            if (!dirty) load()
+        }
+    }
+
+    /** The ink view went away, maybe in the middle of a gesture. */
+    fun sheetGone() { penOnSheet = false; reloadAfterPen = false }
+
     /** A PDF note has no text of its own to edit: only its ink and text boxes are written. */
     fun editText(value: String) { if (isPdf) return; markdown = value; changed() }
     fun inkChanged() = inkChanged(drawn = true)
@@ -623,11 +646,13 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         try {
             // guardDisk: a version written meanwhile by another device is never overwritten (see NoteStore.save).
             val places = LinkedHashMap(pendingPlacements)
-            val saved = withContext(Dispatchers.IO) {
-                graph.store.save(opened, ink, stored, textFieldBase = base, guardDisk = true, payloadPatch = patch).also {
-                    // The ink is on disk: now the pictures it moved.
-                    if (places.isNotEmpty()) writePendingPlacements(places)
-                    graph.engine.notifyLocalChange()
+            val saved = debounce.write {
+                withContext(Dispatchers.IO) {
+                    graph.store.save(opened, ink, stored, textFieldBase = base, guardDisk = true, payloadPatch = patch).also {
+                        // The ink is on disk: now the pictures it moved.
+                        if (places.isNotEmpty()) writePendingPlacements(places)
+                        graph.engine.notifyLocalChange()
+                    }
                 }
             }
             for (id in places.keys) if (pendingPlacements[id] === places[id]) pendingPlacements.remove(id)
@@ -660,7 +685,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             if (revision == target) {
                 savedRevision = revision
                 dirty = false
-                load()
+                // Reading again rebuilds the sheet: a stroke under the pen would be gone.
+                if (penOnSheet) reloadAfterPen = true else load()
             }
             false
         }
