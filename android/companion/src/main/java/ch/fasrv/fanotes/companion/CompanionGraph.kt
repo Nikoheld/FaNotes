@@ -164,6 +164,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -793,11 +794,61 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val session = sessionFor(connection.slot)
         gate.exclusive("remove-connection") { session.forgetEverything(history) }
         saveRegistry(connections.value.remove(id))
+        scheduleDisconnectResend()
         // The original slot keeps a session; it becomes the unlisted Schulnetz placeholder again.
         if (connection.slot != PRIMARY_SLOT) sessions.remove(connection.slot) else sessions[PRIMARY_SLOT]?.connection = placeholderConnection(PRIMARY_SLOT)
         mirrorShown()
         rearmSchoolDelivery()
         NextLessonWidget.update(context)
+    }
+
+    /*
+     * Disconnects the server has not confirmed. They are kept per slot, also of a connection removed since, and sent
+     * again at every refresh, in the foreground and by DisconnectWorker.
+     */
+
+    private fun slotsWith(key: String): List<String> = globalPrefs.all.keys.filter { it == key || it.startsWith("$key@") }.map { it.removePrefix(key).removePrefix("@") }
+
+    private fun waitingSessions(): List<SchoolSession> = slotsWith(DISCONNECT_WAITING_PREF).map(::sessionFor)
+
+    /** A push of a connection the user disconnected or removed: its notices are not shown and nothing is done for it. */
+    private fun disconnectedRoute(route: String?): Boolean = !route.isNullOrBlank() && waitingSessions().any { session -> session.waitingDisconnects().any { it.route == route } }
+
+    private val disconnectState = MutableStateFlow(DisconnectNotice.NONE)
+    val disconnectNotice: StateFlow<DisconnectNotice> get() = disconnectState
+
+    suspend fun updateDisconnectNotice() {
+        val waiting = waitingSessions()
+        disconnectState.value = when {
+            waiting.any { it.canSendDisconnect() } -> DisconnectNotice.WAITING
+            waiting.isNotEmpty() -> DisconnectNotice.NEEDS_ACCOUNT
+            slotsWith(CONNECTED_AGAIN_PREF).isNotEmpty() -> DisconnectNotice.CONNECTED_AGAIN
+            else -> DisconnectNotice.NONE
+        }
+    }
+
+    /** A disconnect still waits: for the server, or for its FaNotes account. */
+    fun disconnectWaits(): Boolean = slotsWith(DISCONNECT_WAITING_PREF).isNotEmpty()
+
+    /** True when something is still waiting that only the network or the server holds up: it is then sent again. */
+    private suspend fun scheduleDisconnectResend(): Boolean {
+        updateDisconnectNotice()
+        val retry = disconnectState.value == DisconnectNotice.WAITING
+        if (retry) enqueueDisconnectResend(context)
+        return retry
+    }
+
+    /** Sends the waiting disconnects. False when one still waits for the server. */
+    suspend fun sendWaitingDisconnects(): Boolean {
+        if (demoActive() || slotsWith(DISCONNECT_WAITING_PREF).isEmpty()) return true
+        awaitBoot()
+        withContext(Dispatchers.IO) {
+            gate.exclusive("disconnect-resend") {
+                for (session in waitingSessions()) runCatching { session.sendDisconnects(fresh = false) }.onFailure { schulnetzLog.error(it) }
+            }
+        }
+        updateDisconnectNotice()
+        return disconnectState.value != DisconnectNotice.WAITING
     }
 
     /*
@@ -879,7 +930,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun debugHtml(): String = current().debugHtml()
     fun schoolDisconnected(): Boolean = current().schoolDisconnected()
     fun disconnectSchool(serverDropped: Boolean = false) = current().disconnectSchool(serverDropped)
-    fun unlinkOnServer(auth: SchoolAuth, history: UnlinkHistory) = current().unlinkOnServer(auth, history)
+    /** The user's disconnect of the shown connection (see [SchoolSession.disconnectOnServer]). */
+    suspend fun disconnectOnServer(history: UnlinkHistory): Boolean = current().disconnectOnServer(history, remove = false)
     /**
      * What disconnecting the shown connection, or removing the connection [id], asks the server to keep. A dialog
      * takes it once, when it opens, and passes it on: a status read in between changes neither the text nor the request.
@@ -959,6 +1011,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     suspend fun refreshSchulnetz(caller: String = "unspecified") {
         val all = sessions().ifEmpty { listOf(current()) }
         for (session in all) session.refreshSchulnetz(caller)
+        // After the reads: a server that does not answer must not hold them up.
+        sendWaitingDisconnects()
     }
 
     /**
@@ -967,6 +1021,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
      */
     suspend fun healServerSignOut(route: String?) {
         awaitBoot()
+        if (disconnectedRoute(route)) { sendWaitingDisconnects(); return }
         val target = sessions().firstOrNull { !route.isNullOrBlank() && it.routeKey() == route } ?: current()
         target.healAfterServerSignOut("reauth-push")
     }
@@ -989,11 +1044,14 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
      * one (older server, fallback check) every server-linked connection is asked.
      */
     suspend fun pullChangeDelta(route: String? = null): Boolean {
+        if (disconnectedRoute(route)) { sendWaitingDisconnects(); return true }
         val all = sessions().ifEmpty { listOf(current()) }.filter { it.connection.provider == SchoolProvider.SCHULNETZ }
         val targets = if (route.isNullOrBlank()) all else all.filter { it.routeKey() == route }.ifEmpty { all }
         var ok = true
         for (session in targets) if (!session.pullChangeDelta()) ok = false
         if (ok && targets.isNotEmpty()) markSynced()
+        // After the pulls: a server that does not answer must not hold up a grade.
+        sendWaitingDisconnects()
         return ok
     }
 
@@ -1026,6 +1084,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
 
     private suspend fun pushTarget(route: String?): SchoolSession? {
+        if (disconnectedRoute(route)) return null
         val all = sessions().ifEmpty { listOf(current()) }.filter { it.connection.provider == SchoolProvider.SCHULNETZ }
         return all.singleOrNull() ?: all.firstOrNull { !route.isNullOrBlank() && it.routeKey() == route }
     }
@@ -1064,6 +1123,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 if (!session.syncForeground(caller, ownRead = force && shows(session))) ok = false
             }
             if (ok) markSynced()
+            // On its own: the spinner does not wait for it.
+            scope.launch { sendWaitingDisconnects() }
             return ok
         } finally {
             syncing.value = false
@@ -1177,6 +1238,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 snapshotReady.value = true
             }
         }
+        // Once the account is loaded: what still waits from an earlier run is sent again.
+        scope.launch { awaitBoot(); scheduleDisconnectResend() }
     }
 
     /*
@@ -1662,6 +1725,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             "change-cursor", "last-check", "last-check-error", SILENT_AT, SILENT_FAILURES, SILENT_ANSWERED, SILENT_FIRST_ANSWERED_AT, SILENT_PROMPTS, RELINK_AT, SERVER_NEEDS_REAUTH_PREF, SERVER_LAST_ERROR_PREF, SEEN_CHANGES_PREF, UNREVEALED_PREF, CHANGE_HISTORY_PREF,
             "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF, TAM_SETUP_PREF, TAM_LAST_OK_PREF, TAM_LAST_FULL_PREF, TAM_LOGIN_METHOD_PREF, TAM_LOGIN_HOSTS_PREF, TAM_PASSWORD_UNCLEAR_PREF,
             SETTINGS_DIRTY_PREF, SETTINGS_AT_PREF, SETTINGS_RESEND_PREF, LINK_PENDING_PREF, LINK_PENDING_TRIES_PREF, REVEALED_PENDING_PREF, REVEALS_SYNCED_PREF, TAM_DEVICE_LINK_PREF, TAM_DEVICE_LINK_AT_PREF,
+            SIGNED_IN_AT_PREF, SIGNED_IN_UPTIME_PREF, CONNECTED_AGAIN_PREF,
         )
         /** Set after the first hidden-grade sync with the server. */
         const val REVEALS_SYNCED_PREF = "reveals-synced"
@@ -1673,6 +1737,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val LINK_PENDING_PREF = "school-link-pending"
         /** The PUT /link sent for [LINK_PENDING_PREF]. */
         const val LINK_PENDING_TRIES_PREF = "school-link-pending-tries"
+        /** When the user last signed in here (or took the school along at a FaNotes sign-in or sign-out): [UserAction]. */
+        const val SIGNED_IN_AT_PREF = "school-signed-in-at"
+        const val SIGNED_IN_UPTIME_PREF = "school-signed-in-uptime"
+        /** Disconnects the server has not confirmed ([WaitingDisconnect]). Not a SLOT_KEY: it outlives a removed connection. */
+        const val DISCONNECT_WAITING_PREF = "school-disconnect-waiting"
+        /** A disconnect sent late found the school connected again since, on another device. */
+        const val CONNECTED_AGAIN_PREF = "school-connected-again"
         /** The server's settingsUpdatedAt the stored alert settings last matched. */
         const val SETTINGS_AT_PREF = "notify-settings-server-at"
         /** Grades revealed on this phone that the server ledger does not list as revealed yet. */
@@ -1685,6 +1756,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** A fresh share waits this long for the browser to claim it before an unread share ends. */
         const val TAM_SHARE_GRACE_MS = 60 * 60 * 1000L
     }
+
+    /** What a disconnect sent to the server came to. */
+    private enum class Sent { DROPPED, NOTHING, CONNECTED_AGAIN, WAITING }
 
     /**
      * One school connection: its session, sync state, caches, notification settings, widget data and
@@ -1778,6 +1852,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
         /** Deletes everything this slot stores on the device. The original slot keeps app-wide files. */
         internal fun wipeStorage() {
+            // A disconnect the server has not confirmed outlives the connection: the note, and the identity that sends it.
+            val waiting = waitingDisconnects()
+            val identity = if (waiting.any { it.account.isEmpty() }) readGuestFile() else null
             clearSchoolCache()
             deleteGuestFile()
             secrets.clear()
@@ -1792,24 +1869,127 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             slotDir(context, slot)?.deleteRecursively()
             slotFile(context, slot, "schulnetz-debug.html").delete()
             SchoolCookies.forget(slot)
+            identity?.let(::writeGuestFile)
+            saveWaiting(waiting)
             if (slot != PRIMARY_SLOT) browsers.remove(slot)?.close()
             snapshot.value = SchulnetzSnapshot()
             link.value = SchulnetzLinkState(baseUrl = baseUrl())
         }
 
-        /** Removes this connection: server identity and data first (best effort), then the device copy. */
+        /**
+         * Removes this connection: its server identity and data, then the device copy. A server that cannot be reached
+         * gets the removal later ([sendDisconnects]); only what that takes stays on the device.
+         */
         internal suspend fun forgetEverything(history: UnlinkHistory) {
-            // A TAM connection has server data only when it was shared with a browser.
-            if (connection.provider == SchoolProvider.SCHULNETZ || prefs.getBoolean(TAM_DEVICE_LINK_PREF, false) || readGuestFile() != null) {
-                val auth = runCatching { if (slot == PRIMARY_SLOT && (accountAuthOverride != null || engine.currentSession() != null)) schoolAuth() else readGuestFile() }.getOrNull()
-                if (auth != null) withContext(Dispatchers.IO) {
-                    runCatching { unlinkOnServer(auth, history) }.onFailure { schulnetzLog.error(it) }
-                    if (auth.guest) runCatching { client.deleteGuest(auth) }.onFailure { schulnetzLog.error(it) }
-                }
-            }
+            disconnectOnServer(history, remove = true)
             CompanionAlerts.forgetAll(alerts, context)
             wipeStorage()
         }
+
+        fun waitingDisconnects(): List<WaitingDisconnect> = parseWaitingDisconnects(prefs.getString(DISCONNECT_WAITING_PREF, null))
+
+        /** On disk before anything else happens: a note that is lost leaves the server reading. */
+        private fun saveWaiting(list: List<WaitingDisconnect>) {
+            prefs.edit().run { if (list.isEmpty()) remove(DISCONNECT_WAITING_PREF) else putString(DISCONNECT_WAITING_PREF, waitingDisconnectsJson(list)) }.commit()
+        }
+
+        private fun userActionNow() = UserAction(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
+
+        /** The FaNotes account this connection belongs to, or blank. */
+        private suspend fun ownAccount(): String = if (slot != PRIMARY_SLOT) "" else (accountAuthOverride?.accountId ?: engine.currentSession()?.accountId).orEmpty()
+
+        private suspend fun accountAuth(): SchoolAuth? = if (slot != PRIMARY_SLOT) null else accountAuthOverride ?: engine.currentSession()?.let { SchoolAuth(it.accountId, it.token, false) }
+
+        /**
+         * The user's disconnect or removal. It is noted before it is sent, so a server that cannot be reached, or a
+         * process that dies, does not lose it. True when the server dropped a link (and the alert settings with it).
+         */
+        internal suspend fun disconnectOnServer(history: UnlinkHistory, remove: Boolean): Boolean {
+            if (demoActive()) return false
+            val tam = connection.provider == SchoolProvider.TAM
+            val shared = prefs.getBoolean(TAM_DEVICE_LINK_PREF, false)
+            // A TAM connection has server data only when it was shared with a browser, or has an identity of its own to remove.
+            if (tam && !shared && !(remove && readGuestFile() != null)) return false
+            // A school still waiting on the phone's own identity goes to the account first, its history with it.
+            if (ownAccount().isNotBlank() && readGuestFile() != null) runCatching { schoolAuth() }.onFailure { schulnetzLog.error(it) }
+            val account = ownAccount()
+            val guest = readGuestFile()
+            val made = userActionNow()
+            val hides = notifySettings().guessGrades
+            fun note(who: String, id: String) = WaitingDisconnect(who, made, if (who.isEmpty()) UnlinkHistory.NONE else history, hides, tam, remove, ch.fasrv.fanotes.schulnetz.connectionRouteKey(id))
+            val notes = listOfNotNull(account.takeIf { it.isNotBlank() }?.let { note(it, it) }, guest?.let { note("", it.accountId) })
+            saveWaiting(waitingDisconnects().filter { old -> notes.none { it.account == old.account } } + notes)
+            prefs.edit().remove(CONNECTED_AGAIN_PREF).apply()
+            val dropped = withContext(Dispatchers.IO) { sendDisconnects(fresh = true) }
+            if (!remove) scheduleDisconnectResend()
+            return dropped
+        }
+
+        /**
+         * Sends what the server has not confirmed. [fresh]: the user did it just now. Sent later, a disconnect says how
+         * long ago it was made, and only to a server that then leaves newer connections alone. True when the server
+         * dropped a link.
+         */
+        internal suspend fun sendDisconnects(fresh: Boolean): Boolean {
+            var dropped = false
+            for (waiting in waitingDisconnects()) {
+                val auth = (if (waiting.account.isEmpty()) readGuestFile() else accountAuth()?.takeIf { it.accountId == waiting.account }) ?: continue
+                val result = runCatching { sendDisconnect(auth, waiting, fresh) }.onFailure {
+                    // An identity the server no longer knows has nothing left to disconnect.
+                    if (auth.guest && (it as? SchulnetzHttpException)?.status == 401) return@onFailure
+                    schulnetzLog.error(it)
+                }
+                val gone = auth.guest && (result.exceptionOrNull() as? SchulnetzHttpException)?.status == 401
+                val sent = result.getOrNull()
+                if (!gone && (sent == null || sent == Sent.WAITING)) continue
+                if (sent == Sent.DROPPED) dropped = true
+                if (sent == Sent.CONNECTED_AGAIN) prefs.edit().putBoolean(CONNECTED_AGAIN_PREF, true).apply()
+                saveWaiting(waitingDisconnects().filter { it != waiting })
+                // The server dropped the alert settings with the link, as at a disconnect it confirmed at once.
+                if (sent == Sent.DROPPED && !fresh && schoolDisconnected()) prefs.edit().resendSettings().apply()
+                // The server deleted this identity (or no longer knows it): it must not be used again.
+                if (gone || (waiting.remove && auth.guest && sent != Sent.CONNECTED_AGAIN)) deleteGuestFile()
+                if (waiting.tam && sent == Sent.DROPPED && !fresh) prefs.edit().remove(TAM_DEVICE_LINK_PREF).remove(TAM_DEVICE_LINK_AT_PREF).apply()
+                // Nothing of a removed connection stays once its server side is gone.
+                if (!fresh && waiting.remove && waitingDisconnects().isEmpty() && connections.value.bySlot(slot) == null && !pending.containsKey(slot)) slotDir(context, slot)?.deleteRecursively()
+            }
+            return dropped
+        }
+
+        /** True when a disconnect of this connection can be sent now: its FaNotes account is signed in, or its own identity is there. */
+        suspend fun canSendDisconnect(): Boolean = waitingDisconnects().any { if (it.account.isEmpty()) readGuestFile() != null else accountAuth()?.accountId == it.account }
+
+        private fun sendDisconnect(auth: SchoolAuth, waiting: WaitingDisconnect, fresh: Boolean): Sent {
+            var sent = Sent.DROPPED
+            if (fresh) {
+                if (!unlinkOnServer(auth, waiting.history)) sent = Sent.NOTHING
+            } else {
+                val remote = client.status(auth)
+                if (!remote.reachable) return Sent.WAITING
+                if (!remote.lateDisconnect) {
+                    // An older server would end whatever is linked now: wait until it can tell what came after.
+                    if (remote.linked) return Sent.WAITING
+                    sent = Sent.NOTHING
+                } else {
+                    // Marks hidden here stay hidden in what the account keeps. Only hiding is sent: it is safe for any school.
+                    if (!auth.guest && waiting.hides && waiting.history == UnlinkHistory.KEEP && remote.linked) client.saveReveals(auth, unrevealedGradeIds(), emptySet())
+                    val newer = client.unlink(auth, waiting.history, hideGrades = waiting.hides, age = userActionAge(waiting.made, userActionNow()), deviceOnly = waiting.tam)
+                    sent = if (newer) Sent.CONNECTED_AGAIN else if (remote.linked) Sent.DROPPED else Sent.NOTHING
+                }
+            }
+            if (waiting.remove && auth.guest && sent != Sent.CONNECTED_AGAIN) client.deleteGuest(auth)
+            return sent
+        }
+
+        /** The user signed in to this connection's school: that is newer than any disconnect still waiting for this identity. */
+        private suspend fun userSignedIn() {
+            val account = ownAccount()
+            saveWaiting(waitingDisconnects().filter { it.account != account })
+            val now = userActionNow()
+            prefs.edit().putLong(SIGNED_IN_AT_PREF, now.at).putLong(SIGNED_IN_UPTIME_PREF, now.uptime).remove(CONNECTED_AGAIN_PREF).commit()
+        }
+
+        private fun signInAge(): Long = userActionAge(UserAction(prefs.getLong(SIGNED_IN_AT_PREF, 0L), prefs.getLong(SIGNED_IN_UPTIME_PREF, 0L)), userActionNow())
 
         /**
          * Disconnects this connection on the server, telling it first what this phone hides and has revealed. True when
@@ -2009,7 +2189,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private fun signInPending(): Boolean = prefs.getString(LINK_PENDING_PREF, null)?.let { sameSchool(it, baseUrl()) } == true
 
         private fun noteSignInPending() {
-            prefs.edit().putString(LINK_PENDING_PREF, baseUrl()).putInt(LINK_PENDING_TRIES_PREF, 0).commit()
+            val now = userActionNow()
+            prefs.edit().putString(LINK_PENDING_PREF, baseUrl()).putInt(LINK_PENDING_TRIES_PREF, 0).putLong(SIGNED_IN_AT_PREF, now.at).putLong(SIGNED_IN_UPTIME_PREF, now.uptime).commit()
         }
 
         private fun clearSignInPending() = prefs.edit().remove(LINK_PENDING_PREF).remove(LINK_PENDING_TRIES_PREF).apply()
@@ -2050,11 +2231,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** PUT /link with the phone's Microsoft cookies, as the visible sign-in sends it. */
         private fun sendSignIn(auth: SchoolAuth): Result<SchulnetzLinkState> {
             prefs.edit().putLong(RELINK_AT, System.currentTimeMillis()).putInt(LINK_PENDING_TRIES_PREF, prefs.getInt(LINK_PENDING_TRIES_PREF, 0) + 1).apply()
-            return runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+", notifySettings().guessGrades) }
+            return runCatching { client.linkWeb(auth, baseUrl(), deviceId(), ch.fasrv.fanotes.schulnetz.SCHULNETZ_USER_AGENT, exportSsoCookies(slot), "Kanti+", notifySettings().guessGrades, signInAge()) }
                 .onSuccess {
                     refusedOtherSchool = false
                     clearSignInPending()
                 }
+                // The user disconnected the school, or chose another one, after this sign-in: it is not sent again.
+                .onFailure { if ((it as? SchulnetzHttpException)?.status == 410) clearSignInPending() }
         }
 
         /**
@@ -2810,6 +2993,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             schulnetzLog.info("visible login queued caller=$caller lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()}")
             gate.exclusive("visible-login:$caller") {
                 loginSession = this
+                val stillLeaving = schoolDisconnected() && waitingDisconnects().isNotEmpty()
                 prefs.edit().putBoolean("school-disconnected", false).apply()
                 val before = AddressBefore()
                 address?.let(::setBaseUrl)
@@ -2842,6 +3026,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                                 schulnetzLog.info("visible login not shown caller=$caller reason=no-subscriber")
                             } else if (withTimeoutOrNull(300_000) { done.await() } == true) {
                                 signedIn = true
+                                userSignedIn()
                                 // The connection is listed once its first sign-in worked.
                                 registerConnection(this)
                                 withContext(Dispatchers.IO) {
@@ -2871,6 +3056,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 } finally {
                     // Cancelled or never shown: otherwise every read from now on would ask for another school.
                     if (!signedIn && address != null && baseUrl() != before.base) before.restore()
+                    // No new sign-in: the disconnect the server has not heard yet still stands.
+                    if (!signedIn && stillLeaving) prefs.edit().putBoolean("school-disconnected", true).apply()
+                    if (signedIn) updateDisconnectNotice()
                 }
             }
         }
@@ -3503,6 +3691,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
         internal suspend fun adoptGuest(account: SchoolAuth) {
             if (readGuestFile() == null) return
+            // A school disconnected on this identity must not move to the account: that is sent first.
+            if (waitingDisconnects().any { it.account.isEmpty() }) {
+                withContext(Dispatchers.IO) { sendDisconnects(fresh = false) }
+                if (waitingDisconnects().any { it.account.isEmpty() } || readGuestFile() == null) return
+            }
             guestLock.withLock {
                 val guest = readGuestFile() ?: return@withLock
                 runCatching { withContext(Dispatchers.IO) { client.adopt(account, guest.accountId, guest.token, notifySettings().guessGrades) } }
@@ -3539,6 +3732,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
 
         internal suspend fun detachToGuest(account: SchoolAuth) {
+            // A school the user disconnected must not be copied along while the server has not heard it.
+            if (waitingDisconnects().any { it.account == account.accountId }) {
+                withContext(Dispatchers.IO) { sendDisconnects(fresh = false) }
+                if (waitingDisconnects().any { it.account == account.accountId }) return
+            }
             val guest = ensureGuest()
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -3556,6 +3754,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val auth = readGuestFile() ?: ensureGuest()
             if (auth.guest) withContext(Dispatchers.IO) { client.deleteGuest(auth) }
             deleteGuestFile()
+            saveWaiting(waitingDisconnects().filter { it.account.isNotEmpty() })
             clearSchoolCache()
             ensureGuest()
         }
@@ -3587,6 +3786,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** After the FaNotes account was deleted on the server, its school data there is gone too: drop the local copy. */
         fun forgetSchoolOfDeletedAccount() {
             if (tamPasswordSaved()) forgetTamPassword("account-deleted")
+            // The deletion took the account's school data with it.
+            saveWaiting(waitingDisconnects().filter { it.account.isEmpty() })
             clearSchoolCache()
         }
 

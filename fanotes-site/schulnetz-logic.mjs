@@ -3712,8 +3712,8 @@ export const GRADES_HEADER = 'x-kanti-grades'
 export const TIMETABLE_WEEKS_HEADER = 'x-kanti-timetable'
 /** The school a snapshot upload was read from. Newer apps send it; the server refuses another school than the linked one. */
 export const SCHOOL_HEADER = 'x-kanti-school'
-/** Stored school addresses, compared only: double and trailing slashes, index.php and letter case do not count. */
-const schoolKey = (address) => String(address || '').toLowerCase().replace(/(?<!:)\/{2,}/gu, '/').replace(/\/index\.php(?=\/|$)/u, '').replace(/\/+$/u, '')
+/** Stored school addresses, compared only: a leading www., double and trailing slashes, index.php and letter case do not count. */
+const schoolKey = (address) => String(address || '').toLowerCase().replace(/^(https?:\/\/)www\./u, '$1').replace(/(?<!:)\/{2,}/gu, '/').replace(/\/index\.php(?=\/|$)/u, '').replace(/\/+$/u, '')
 export const sameSchool = (a, b) => schoolKey(a) === schoolKey(b)
 
 /**
