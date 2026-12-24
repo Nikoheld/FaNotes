@@ -26,6 +26,9 @@ for (const item of shared.cases) {
       history = updateGradeHistory(history, step.previous, step.next, { at: step.at, trusted: step.trusted })
     }
     if (item.expect) assert.deepEqual(history, item.expect)
+    if (item.expectState) {
+      assert.deepEqual(history.map((track) => ({ title: track.title, marks: track.versions.map((version) => version.mark), removed: Boolean(track.removedAt) })), item.expectState)
+    }
     if (item.expectVersions) {
       for (const [id, want] of Object.entries(item.expectVersions)) {
         const versions = history.find((track) => track.id === id).versions
