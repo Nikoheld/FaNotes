@@ -2,6 +2,11 @@ package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.companionPath
 
+/** The entry a list showed is gone, and nothing says for sure where it went: nothing was changed. */
+class ShownEntryGone : IllegalStateException(SHOWN_ENTRY_GONE)
+
+const val SHOWN_ENTRY_GONE = "Der Eintrag ist nicht mehr so da, wie er angezeigt wurde. Die Liste ist neu geladen, bitte versuche es noch einmal."
+
 /**
  * One lock between whoever opens, moves or changes a note and the `.fanote` conversion (or its undo) that replaces the
  * note's files. The conversion asks "is it open?" and takes the note in one step ([convert]); whoever wants the note
@@ -35,6 +40,29 @@ class NoteGate {
     }
 
     fun hold(paths: Set<String>) = Hold(paths)
+
+    /** Old file -> the archive this process made from it, and that archive's identity. */
+    private val made = HashMap<String, Pair<String, String>>()
+
+    /** The conversion made [archive] from [file], which is gone now. */
+    internal fun replaced(file: String, archive: String, identity: String) = synchronized(lock) {
+        made[file] = archive to identity
+        Unit
+    }
+
+    /**
+     * LOOKUP FOR CHANGING (delete, rename, move, duplicate): where the entry [shown] of a list is now. The entry itself
+     * while it is there; else the archive that was made from it since this app started, as long as it is still that one.
+     * An archive that only has the name or stands in the alias list (see [convertedPathOf]) can be another note and
+     * never counts: null, and nothing may be changed. Ask with a taken [Hold].
+     */
+    fun placeOf(io: VaultIo, shown: String): String? {
+        val clean = shown.trim('/')
+        if (clean.isEmpty()) return null
+        if (io.exists(clean)) return shown
+        val (archive, identity) = synchronized(lock) { made[clean] } ?: return null
+        return archive.takeIf { io.exists(it) && archiveIdentity(io, it) == identity }
+    }
 
     fun <T> holding(path: String, action: () -> T): T {
         val hold = hold(setOf(path, companionPath(path, ".md"), companionPath(path, ".famd")))
