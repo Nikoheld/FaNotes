@@ -91,7 +91,7 @@ class PenHistoryKeysTest {
         assertEquals(listOf("undo", "redo", "redo"), steps)
     }
 
-    @Test fun aKeyDuringAStrokeWaitsForNothingAndChangesNothing() {
+    @Test fun aKeyDuringAStrokeChangesNothing() {
         val ink = InkSurfaceView(activity)
         val session = InkSession(newInkDocument("T", "plain", isoNow()))
         ink.session = session

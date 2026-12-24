@@ -1390,6 +1390,23 @@ class InkSurfaceView @JvmOverloads constructor(
         return true
     }
 
+    /**
+     * Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z of a hardware keyboard. True when [event] is one of them; while a stroke is under
+     * way it is taken but does nothing, so the ink never changes below the pen.
+     */
+    fun historyKey(event: android.view.KeyEvent, step: (redo: Boolean) -> Unit = ::onHistoryStep): Boolean {
+        val key = when (event.keyCode) {
+            android.view.KeyEvent.KEYCODE_Z -> "z"
+            android.view.KeyEvent.KEYCODE_Y -> "y"
+            else -> return false
+        }
+        val command = ch.fasrv.fanotes.desk.editorHistoryCommand(event.isCtrlPressed, event.isShiftPressed, event.isAltPressed, event.isMetaPressed, key) ?: return false
+        if (inkPointer == MotionEvent.INVALID_POINTER_ID) step(command == "redo")
+        return true
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean = historyKey(event) || super.onKeyDown(keyCode, event)
+
     private fun onHistoryStep(redo: Boolean) {
         val route = onHistoryRequest
         if (route != null) {
