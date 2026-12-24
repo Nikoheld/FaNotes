@@ -114,6 +114,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /** Placed pictures of this handwriting note; a section edit moves them like ink. Valid once [sheetsReady]. */
     private var sheets: List<ch.fasrv.fanotes.desk.PlacedSheet> = emptyList()
     private var sheetsReady = false
+    /** A sheet the text names has no record here yet: where it lies is unknown, so no section edit may move ink. */
+    private var sheetMissing = false
     private var sheetsJob: Job? = null
     /** Picture places moved by section edits, written to their records only after the ink is saved; later moves win. */
     private val pendingPlacements = LinkedHashMap<String, Pair<ch.fasrv.fanotes.desk.SheetImagePlacement, Double?>>()
@@ -342,7 +344,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 
     private fun resetSections() {
         sheetsJob?.cancel()
-        sheets = emptyList(); sheetsReady = false
+        sheets = emptyList(); sheetsReady = false; sheetMissing = false
         pendingPlacements.clear()
         sectionPlacing = null; sectionMergePicks = null; sectionMenu = null; sectionTitleEdit = null
     }
@@ -351,17 +353,20 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 
     /** Reads the note's placed pictures (worksheet records with a placement) off the main thread. */
     private fun loadSectionSheets(opened: OpenNote) {
-        if (opened.kind == NoteKind.PDF || opened.worksheets.isEmpty()) { sheets = emptyList(); sheetsReady = true; return }
+        if (opened.kind == NoteKind.PDF || opened.worksheets.isEmpty()) { sheets = emptyList(); sheetsReady = true; sheetMissing = false; return }
         sheetsReady = false
         sheetsJob = scope.launch {
+            var missing = false
             val read = withContext(Dispatchers.IO) {
                 opened.worksheets.mapNotNull { id ->
-                    val record = runCatching { graph.vault.read(".fanotes/worksheets/$id.json")?.decodeToString()?.let { ch.fasrv.fanotes.json.parseJson(it) } as? JsonValue.Obj }.getOrNull() ?: return@mapNotNull null
+                    val record = runCatching { graph.vault.read(".fanotes/worksheets/$id.json")?.decodeToString()?.let { ch.fasrv.fanotes.json.parseJson(it) } as? JsonValue.Obj }.getOrNull()
+                    if (record == null) { missing = true; return@mapNotNull null }
                     val placement = ch.fasrv.fanotes.desk.readSheetPlacement(record) ?: return@mapNotNull null
                     ch.fasrv.fanotes.desk.PlacedSheet(id, placement, ch.fasrv.fanotes.desk.readSheetAspect(record))
                 }
             }
             sheets = read.distinctBy { it.id }
+            sheetMissing = missing
             sheetsReady = true
         }
     }
@@ -369,9 +374,19 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /** The session an edit may run on, or null (with a notice when the pictures are still loading). */
     private fun sectionSession(): InkSession? {
         if (!sectionsEnabled) return null
-        if (!sheetsReady) { sectionSay(t(R.string.section_pictures_loading)); return null }
+        if (!sheetsReady || sheetMissing) {
+            // Looked for again: it may have arrived meanwhile, and the next try then goes through.
+            if (sheetsReady) note?.let(::loadSectionSheets)
+            sectionSay(t(R.string.section_pictures_loading)); return null
+        }
         return session
     }
+
+    /**
+     * A worksheet or a placed picture lies on this free page, also one whose file has not arrived yet. It keeps its place
+     * from the page's corner, so the page must not grow at its top or its sides while ink is written.
+     */
+    fun hasSheet(): Boolean = !isPdf && (note?.worksheets?.isNotEmpty() == true || ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(markdown).isNotEmpty())
 
     /**
      * Puts a section edit in place. With placed pictures it replaces the page (no undo step: the pictures live in their
@@ -543,7 +558,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
      * stroke: an erase that splits strokes, an undo or a redo never makes room.
      */
     fun penStrokeDone(stroke: ch.fasrv.fanotes.ink.InkStroke) {
-        if (!sectionsEnabled || !sheetsReady) return
+        if (!sectionsEnabled || !sheetsReady || sheetMissing) return
         val ink = session ?: return
         if (ink.document.extras["sections"] == null) return
         val index = ink.document.strokes.indexOfLast { it === stroke }
