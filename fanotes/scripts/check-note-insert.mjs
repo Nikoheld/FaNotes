@@ -1,6 +1,7 @@
 // "Insert a note into this note": the pure rules (electron/note-insert/core.mjs): places, new ids, limits, undo/redo.
 // The real window is checked by scripts/check-note-insert-desktop.mjs.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import {
   LIMITS, NoteInsertError, applyPlaced, beforeAgain, checkCounts, fitOf, fitPlaced, insertionOffset, linkTargetsIn, movePlacedPart, partFromNote, partIsEmpty,
   placedWorksheets, planNoteInsert, removePlaced, resizeSheet, retargetLinks, sheetOf, strokeBounds, strokeRhythm, withoutOther, worksheetIdsIn,
@@ -626,6 +627,15 @@ await check('a redo goes back to the note as it was before the redo, not before 
   const again = beforeAgain({ ...back, worksheets: [] }, placed, { height: 2546 })
   const redone = { ...applyPlaced(back, again), worksheets: state.worksheets }
   near(removePlaced(redone, again).payload.ink.sourceHeight, 2546, 'the page that grew in between')
+})
+
+await check('CI runs every part of the ink check, in every format', () => {
+  const runs = JSON.parse(fs.readFileSync(new URL('./desktop-flows.json', import.meta.url), 'utf8')).filter(({ run }) => run.includes('check:note-insert-ink-desktop'))
+  for (const format of ['md', 'famd', 'fanote', 'pdf']) {
+    const found = runs.map(({ run }) => run).filter((run) => run.startsWith(`NOTE_INSERT_INK=${format} `)).map((run) => /NOTE_INSERT_INK_PART=(\d+\/\d+) /u.exec(run)?.[1] ?? '1/1').sort()
+    const parts = Number(found[0]?.split('/')[1])
+    assert.deepEqual(found, Array.from({ length: parts }, (_unused, index) => `${index + 1}/${parts}`), format)
+  }
 })
 
 console.log(`note insert ok: ${count} checks`)

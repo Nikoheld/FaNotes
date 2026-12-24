@@ -12,6 +12,7 @@
 // the others wrote meanwhile (three-way, line based: neither side's lines are dropped) and sent as live
 // edits. A binding without a basis (a share made by a version that did not record one) keeps every
 // line of both copies.
+import { liveMayJoin } from '../noteInsert/liveGate'
 import type { LiveChannel, LivePort, LiveSendBody } from './liveChannel'
 import type { LiveNote } from './liveNotes'
 import type { LiveNoteInfo, LiveOpenOutcome } from '../sync/userShares'
@@ -664,6 +665,7 @@ export class PublicShareLive {
   }
 
   private async openSession(session: Session) {
+    await liveMayJoin(session.binding.vaultPath)
     const host = this.host
     if (!host || session.closed) return
     const [{ LiveChannel }, { LiveNote }, { liveUserFor }] = await Promise.all([
@@ -1126,6 +1128,9 @@ export class PublicShareLive {
     }
     void this.recheck()
   }
+
+  /** Whether the note's live document is open here, with or without its editor. */
+  isLive(path: string) { return Boolean(this.sessions.get(path)?.note) }
 
   /** Test hook: the sessions' live notes. */
   _noteFor(path: string) { return this.sessions.get(path)?.note ?? null }

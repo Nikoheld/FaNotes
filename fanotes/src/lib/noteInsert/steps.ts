@@ -2,7 +2,7 @@
 export type Depth = { undo: number; redo: number } | null
 export type NoteDepths = { text: Depth; ink: Depth }
 
-export type InsertStep = { id: string; path: string; state: 'in' | 'out'; depths: NoteDepths }
+export type InsertStep = { id: string; path: string; state: 'in' | 'out'; depths: NoteDepths; /** The note was open together with others since: their live document holds the page as it is with the step. */ live?: boolean }
 
 const at = (known: Depth, now: Depth, direction: 'undo' | 'redo') => (
   // No text editor (a PDF note) or no board yet (no ink): nothing was done there either.

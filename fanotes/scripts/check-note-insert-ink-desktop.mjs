@@ -30,6 +30,8 @@
 //   typing            keyboard mode, undo and redo in quick succession with typing in between, then the pen
 //   boxes             (.md, small) a PDF with a text box goes in while the boxes come to the window 1.5 s late
 // NOTE_INSERT_INK=md,pdf  NOTE_INSERT_INK_CASES=key,slow  NOTE_INSERT_INK_ROUNDS=2 narrow or repeat it.
+// NOTE_INSERT_INK_PART=2/4 runs the second of four parts of the cases: desktop-flows.json has every part of every format (check-note-insert.mjs
+// looks after that), as one run of all of them takes longer than a CI job may.
 // Real Electron under Xvfb, temp profiles, made-up notes. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -61,7 +63,9 @@ const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('
 const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
-const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES)
+const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
+if (!(part >= 1 && part <= parts)) throw new Error('NOTE_INSERT_INK_PART is k/n')
+const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES).filter((_name, index) => index % parts === part - 1)
 const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
 const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 

@@ -1977,6 +1977,9 @@ export class UserShareManager {
     }
   }
 
+  /** Whether the note is open together in any share, being joined, or not yet closed again. */
+  isLive(path: string) { return [...this.opened.keys()].some((shareId) => this.isLiveOrJoining(shareId, path)) }
+
   private isLiveOrJoining(shareId: string, path: string) {
     const key = `${shareId}\n${path}`
     return this.livePaths.has(key) || this.joiningPaths.has(key)
