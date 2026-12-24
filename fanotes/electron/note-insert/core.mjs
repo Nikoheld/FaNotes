@@ -143,6 +143,11 @@ const sheetKind = (body, worksheets) => {
   if (!ids.size) return ''
   return worksheets.some((document) => ids.has(document.id) && !isFlowWorksheet(document)) ? 'placed' : 'flow'
 }
+/** The same for the note as it is now: another insertion may have come or gone since. `planned` while a document is not at hand. */
+const kindNow = (state, body, planned) => {
+  const known = new Set((state.worksheets ?? []).map((document) => document.id))
+  return worksheetIdsIn(body).every((id) => known.has(id)) ? sheetKind(body, state.worksheets ?? []) : planned
+}
 /**
  * How much of its stored height a note's ink page is shown in. A sheet with a placed picture is at least `column` / 900
  * of it high (styles.css `[data-sheet-images]`), and higher when its text, its PDF pages or the window are: `shown` is
@@ -212,12 +217,16 @@ export const strokeBounds = (strokes) => {
   return box
 }
 
-/** Everything of a stroke but its place: the same on every sheet size, so an inserted stroke is found again. */
-const strokeSignature = (stroke) => {
+/** How a stroke was drawn, without its place and look. */
+export const strokeRhythm = (stroke) => {
   let hash = 0x811c9dc5
   const feed = (value) => { hash = Math.imul(hash ^ (Math.round((Number(value) || 0) * 1000) | 0), 0x01000193) >>> 0 }
   for (const point of stroke.points) { feed(point.pressure || 0.5); feed(point.t) }
-  return `${stroke.points.length}:${hash}:${stroke.color ?? ''}:${stroke.layerId ?? ''}:${stroke.symbolId ?? stroke.figureId ?? ''}`
+  return `${stroke.points.length}:${hash}`
+}
+/** Everything of a stroke but its place: the same on every sheet size, so an inserted stroke is found again. */
+const strokeSignature = (stroke) => {
+  return `${strokeRhythm(stroke)}:${stroke.color ?? ''}:${stroke.layerId ?? ''}:${stroke.symbolId ?? stroke.figureId ?? ''}`
 }
 
 const inkFields = (ink) => {
@@ -585,11 +594,12 @@ export const planNoteInsert = ({ target: stored, part: source, geometry, workshe
     /** Paper px the sheet needs for what stands on it (storeInkPage). */
     needed: Math.max(contentEnd, finite(geometry.room, 0), worksheetIdsIn(body).length ? finite(geometry.sheetHeight, 0) : 0),
     termsBefore: annotationsOf(target.payload).find((item) => item.kind === 'terms')?.list ?? [],
-    before: target.payload?.ink ? { ...sheetOf(target.payload.ink), hadInk: true, transcript: target.payload.ink.searchTranscript ?? '' } : { hadInk: false },
+    before: beforeOf(target.payload),
     ownPlaces: ownPlaces(target.payload),
   }
 }
 
+const beforeOf = (payload) => (payload?.ink ? { ...sheetOf(payload.ink), hadInk: true, transcript: payload.ink.searchTranscript ?? '' } : { hadInk: false })
 /** Where the note's own boxes, links and annotations stand before the insertion, as they are stored: an undo gives exactly that back. */
 const ownPlaces = (payload) => ({
   items: Object.fromEntries([...boxesOf(payload), ...linksOf(payload)].filter((item) => item.id).map(({ id, x, y, width, aspect }) => [id, { x, y, width, aspect }])),
@@ -775,31 +785,67 @@ const ownInkKey = (signature, x, y) => `${signature}@${Math.round(x)}:${Math.rou
  */
 const ownInkOf = (ink, placed) => {
   const own = usableStrokes(ink?.strokes)
+  return inkKeys(ink, [...own.slice(0, own.length - placed.strokes.length), ...usableStrokes(ink?.inkHistory?.extras)])
+}
+const inkKeys = (ink, strokes = [...usableStrokes(ink?.strokes), ...usableStrokes(ink?.inkHistory?.extras)]) => {
   const sheet = sheetOf(ink)
-  return own.slice(0, own.length - placed.strokes.length).map((stroke) => ownInkKey(strokeSignature(stroke), ...storedPoint(stroke, sheet)))
+  return strokes.map((stroke) => ownInkKey(strokeRhythm(stroke), ...storedPoint(stroke, sheet)))
+}
+/** Whether a stroke of `ink` stands where `keys` has it (inkKeys). */
+const standsIn = (keys, ink) => {
+  const known = new Set(keys)
+  const sheet = sheetOf(ink)
+  return (stroke) => {
+    const rhythm = strokeRhythm(stroke)
+    const [x, y] = storedPoint(stroke, sheet)
+    return [0, -0.1, 0.1].some((dx) => [0, -0.1, 0.1].some((dy) => known.has(ownInkKey(rhythm, x + dx, y + dy))))
+  }
+}
+/** The strokes of the page, and those its drawing history keeps, times `factor` in height where `which` says so. */
+const stretchStrokes = (ink, factor, which) => {
+  const each = (list) => usableStrokes(list).map((stroke) => (which(stroke) ? mapStroke(stroke, (point) => ({ ...point, y: point.y * factor })) : stroke))
+  return { ...ink, strokes: each(ink.strokes), ...(Array.isArray(ink.inkHistory?.extras) ? { inkHistory: { ...ink.inkHistory, extras: each(ink.inkHistory.extras) } } : {}) }
 }
 /**
  * The note measured in drawn px, for taking the part out. What was written or moved since stands where the sheet showed
  * it; the strokes that stand as the insertion stored them go back to where they were before it.
  */
-const drawnInkPage = (payload, placed, shown) => {
+const drawnInkPage = (payload, placed, { shown, drawn } = {}) => {
   const factor = drawnPart(placed.column, placed.kindAfter, payload?.ink, shown)
   const scaled = scaleInkPage(payload, factor)
   const back = drawnPart(placed.column, placed.kindAfter) / factor
   if (!placed.ownInk?.length || !isRecord(payload?.ink) || Math.abs(back - 1) < 1e-9) return scaled
-  const own = new Set(placed.ownInk)
-  const sheet = sheetOf(payload.ink)
-  const untouched = (stroke) => {
-    const signature = strokeSignature(stroke)
-    const [x, y] = storedPoint(stroke, sheet)
-    return [0, -0.1, 0.1].some((dx) => [0, -0.1, 0.1].some((dy) => own.has(ownInkKey(signature, x + dx, y + dy))))
+  const untouched = standsIn(placed.ownInk, payload.ink)
+  return { ...scaled, ink: stretchStrokes(scaled.ink, back, (stroke) => untouched(stroke) || Boolean(drawn && !drawn.includes(strokeRhythm(stroke)))) }
+}
+
+/** What `fitPlaced` needs to know of a page this module just wrote; null without ink. */
+export const fitOf = (payload, placed) => (isRecord(payload?.ink) ? { column: placed.column, pane: placed.pane, ink: inkKeys(payload.ink) } : null)
+/**
+ * The note as an undo or a redo just wrote it (`fit`, see fitOf), on a sheet that turned out higher than its page: the
+ * page gets that height, so that nothing is shown stretched any longer. All that is stored stands where it was meant to,
+ * what came from another device too; only what was drawn in this window since (`shown.drawn`) is measured on the sheet as
+ * it was shown. `shown.column`: the window can have been resized since the insertion.
+ */
+export const fitPlaced = (state, fit, shown) => {
+  const kind = kindNow(state, state.body, '')
+  const column = shown.column > 0 ? shown.column : fit.column
+  const least = drawnPart(column, kind)
+  if (!kind || !isRecord(state.payload?.ink) || !(shown.height > 0) || shown.height / least > LIMITS.sheetHeight) return null
+  const factor = drawnPart(column, kind, state.payload.ink, shown.shown) / least
+  const payload = scaleInkPage(state.payload, least)
+  if (Math.abs(factor - 1) > 1e-9 && shown.drawn?.length) {
+    const written = standsIn(fit.ink, state.payload.ink)
+    payload.ink = stretchStrokes(payload.ink, factor, (stroke) => shown.drawn.includes(strokeRhythm(stroke)) && !written(stroke))
   }
-  return { ...scaled, ink: { ...scaled.ink, strokes: usableStrokes(scaled.ink.strokes).map((stroke) => (untouched(stroke) ? mapStroke(stroke, (point) => ({ ...point, y: point.y * back })) : stroke)) } }
+  return { body: state.body, payload: storeInkPage(payload, kind, { ...fit, column }, shown.height) }
 }
 
 /** The note with the placed part in it; `placed` keeps how its own ink is stored now (ownInkOf). `now` stamps the boxes, so a sync keeps them over an older delete (a redo). */
 export const applyPlaced = (state, placed, now = Date.now(), shown = 0) => {
   const body = insertBody(state.body, placed)
+  placed.kindBefore = kindNow(state, state.body, placed.kindBefore)
+  placed.kindAfter = placed.kindBefore === 'placed' || placed.worksheets.some((item) => !item.flow) ? 'placed' : worksheetIdsIn(body).length ? 'flow' : ''
   let payload = { ...scaleInkPage(state.payload, drawnPart(placed.column, placed.kindBefore, state.payload?.ink, shown)) }
   const drawnAs = drawnPart(placed.column, placed.kindAfter)
   const bounds = placedBounds(placed)
@@ -847,7 +893,31 @@ export const applyPlaced = (state, placed, now = Date.now(), shown = 0) => {
   if (isRecord(payload.ink) && worksheetIdsIn(body).length && placed.needed / drawnAs > LIMITS.sheetHeight) throw new NoteInsertError('sheet-too-long')
   const stored = storeInkPage(payload, placed.kindAfter, placed, placed.needed, had ? 0 : placed.sheetHeight)
   placed.ownInk = had && placed.kindAfter === 'placed' ? ownInkOf(stored.ink, placed) : []
+  placed.after = stored.ink ? { ...sheetOf(stored.ink), height: sheetOf(stored.ink).height * drawnAs } : null
   return { body, payload: stored }
+}
+
+/** The sheet a placed part is about to be put on again: what an undo goes back to. `height` of the open sheet, when known. */
+export const beforeAgain = (state, placed, sheet = {}) => {
+  const payload = scaleInkPage(state.payload, drawnPart(placed.column, kindNow(state, state.body, placed.kindBefore), state.payload?.ink, sheet.shown))
+  return { ...placed, before: beforeOf(payload), ownPlaces: ownPlaces(payload), sheetHeight: sheet.height > 0 ? sheet.height : placed.sheetHeight }
+}
+
+/**
+ * `later`, put on the sheet while the part `other` was on it, now that `other` is gone (or, `back`, there again): the sheet
+ * its own undo goes back to is another one. What was added to the sheet in between stays added.
+ */
+export const withoutOther = (later, other, back = false) => {
+  if (!other.after || !later.before.hadInk) return later
+  const base = other.before.hadInk ? other.before : null
+  if (!base) return back ? later : { ...later, before: other.before, ownPlaces: other.ownPlaces, sheetHeight: Math.min(later.sheetHeight, other.sheetHeight || later.sheetHeight) }
+  const [from, to] = back ? [base, other.after] : [other.after, base]
+  const move = (sheet) => (sheet ? { ...sheet, ...Object.fromEntries(['width', 'height', 'originX', 'originY'].map((side) => {
+    const more = sheet[side] - from[side]
+    return [side, to[side] + (more > from[side] * 0.01 ? more : 0)]
+  })) } : sheet)
+  const high = (value) => { const more = value - from.height; return to.height + (more > from.height * 0.01 ? more : 0) }
+  return { ...later, before: { ...move(later.before), transcript: back ? later.before.transcript : base.transcript }, after: move(later.after), sheetHeight: back ? later.sheetHeight : Math.min(later.sheetHeight, high(later.sheetHeight)), ...(back ? {} : { ownPlaces: other.ownPlaces }) }
 }
 
 export const joinAnnotations = (own, added) => {
@@ -964,10 +1034,11 @@ export const inkAfterRemove = (ink, placed, apart) => {
 }
 
 /** The note without the placed part. What was written since stays; `changed` when the inserted text itself was edited. `sheet`: the open sheet now. */
-export const removePlaced = (state, placed, now = Date.now(), sheet = {}) => {
-  if (placedTextEdited(state.payload, placed)) throw new NoteInsertError('changed')
-  const body = removeBody(state.body, placed)
-  let payload = { ...drawnInkPage(state.payload, placed, sheet.shown) }
+export const removePlaced = (state, step, now = Date.now(), sheet = {}) => {
+  if (placedTextEdited(state.payload, step)) throw new NoteInsertError('changed')
+  const body = removeBody(state.body, step)
+  const placed = { ...step, kindBefore: kindNow(state, body, step.kindBefore), kindAfter: kindNow(state, state.body, step.kindAfter) }
+  let payload = { ...drawnInkPage(state.payload, placed, sheet) }
   const boxes = new Set(placed.boxes.map((box) => box.id))
   if (boxes.size) {
     const gone = boxesOf(payload).filter((box) => boxes.has(box.id))

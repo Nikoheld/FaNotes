@@ -8193,6 +8193,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (draftingSettingsRef.current.constructionMode) {
         activeStrokeRef.current = { ...activeStrokeRef.current, ...constructionStrokeFields() }
       }
+      if (insertStep.running || insertStep.unmeasured) insertStep.drawn.add(activeStrokeRef.current)
       if (!insertStep.running) stepInkRef.current.clear()
       else if (originEl) stepInkRef.current.set(activeStrokeRef.current, { w: originEl.offsetWidth, h: originEl.offsetHeight })
       // The live slice has to sit under the visible sheet before the first
@@ -10390,6 +10391,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       heldRef.current = held
       // The sheet changes its height under a stroke that began before the step, too.
       const paper = resolvePaperElement()
+      if (activeStrokeRef.current) insertStep.drawn.add(activeStrokeRef.current)
       if (activeStrokeRef.current && paper?.offsetHeight) stepInkRef.current.set(activeStrokeRef.current, { w: paper.offsetWidth, h: paper.offsetHeight })
       try {
         // An erasure, a lasso or a move under way is let finish: its result belongs to the page that is saved here.

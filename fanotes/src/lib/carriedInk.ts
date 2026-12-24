@@ -11,8 +11,12 @@ export type CarriedInk<S extends Stroke = Stroke> = Array<{ stroke: S; frame: In
 /** When the last pen stroke began (`event.timeStamp`), on whichever board. An undo pressed before it must not take it back. */
 export const lastPenStroke = { at: 0 }
 
-/** A step of an inserted note is being written and laid out: the sheet changes its height, once or more, under what is drawn. */
-export const insertStep = { running: false, lasso: false }
+/**
+ * A step of an inserted note is being written and laid out: the sheet changes its height, once or more, under what is drawn.
+ * `drawn`: the strokes made since it began, and until its page is measured. A page still too low for its sheet is shown
+ * stretched: these stand where they were seen, all others where they are stored.
+ */
+export const insertStep = { running: false, unmeasured: false, lasso: false, drawn: new Set<{ points: Array<{ t?: number; pressure?: number }> }>() }
 
 /** The stroke as it stands now, with the sheet it stands on: both can change before the board goes. */
 export const carriedStroke = <S extends Stroke>(stroke: S, frame: InkFrame): CarriedInk<S>[number] => ({

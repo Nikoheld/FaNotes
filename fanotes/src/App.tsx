@@ -9445,6 +9445,7 @@ export default function App({ startupBootstrap }: AppProps) {
       noteLinksPathRef.current = path
       setNoteLinks(links)
     },
+    refreshTab: (path, text) => reloadCleanTab(path, true, text, true),
     reopenPdf: async (path, page) => {
       await handOverBoard(path)
       // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
