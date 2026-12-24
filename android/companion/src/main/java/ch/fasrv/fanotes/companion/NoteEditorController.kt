@@ -207,17 +207,17 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         }
     }
 
-    /** The ink view on screen; [close] ends a stroke that is still being drawn on it. */
-    var sheet: CompanionInkView? = null
+    /** The ink view went away, maybe in the middle of a gesture. */
+    fun sheetGone() { penOnSheet = false; reloadAfterPen = false }
 
-    /** The ink view [view] went away, maybe in the middle of a gesture. A newer one may be there already. */
-    fun releaseSheet(view: CompanionInkView) {
-        if (sheet === view) sheet = null
-        sheetGone()
-    }
-
-    /** The sheet is gone or about to be read anew: no pen is on it. */
-    private fun sheetGone() { penOnSheet = false; reloadAfterPen = false }
+    /**
+     * The ink view on screen; [close] ends a stroke that is still being drawn on it. Held weakly: a view that went away
+     * had its gesture cancelled and draws nothing any more.
+     */
+    var sheet: CompanionInkView?
+        get() = sheetView?.get()
+        set(value) { if (sheetView?.get() !== value) sheetView = value?.let { java.lang.ref.WeakReference(it) } }
+    private var sheetView: java.lang.ref.WeakReference<CompanionInkView>? = null
 
     /** A PDF note has no text of its own to edit: only its ink and text boxes are written. */
     fun editText(value: String) { if (isPdf) return; markdown = value; changed() }
