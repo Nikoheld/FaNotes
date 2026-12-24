@@ -21,6 +21,7 @@ import { fanoteBaseParts } from './fanoteMerge'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
+import { stateShowsSync, storedStateShowsSync } from '../../../electron/syncHistory.mjs'
 
 /** True when the `.fanote` stores the original `document.pdf` (a PDF note). */
 const fanoteHoldsPdf = (bytes: Uint8Array) => {
@@ -154,7 +155,7 @@ type LocalBase = { id: string; revision: number; sha256: string; size: number; m
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** This state replaced one of a vault that had synced, or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -453,10 +454,11 @@ const WINDOWS_NAME_REASON = 'Der Name ist unter Windows nicht erlaubt; die Datei
 const PERSISTED_SYNC_PATHS: SyncPathOptions = { includeRecognitionModel: true, includeHistory: true, includeAttachments: true }
 
 export const loadPersistedSyncState = (raw: string | null, accountId: string): PersistedState => {
-  if (!raw) return emptyState(accountId)
+  if (raw === null) return emptyState(accountId)
+  const startAgain = () => ({ ...emptyState(accountId), ...(storedStateShowsSync(raw) ? { syncedBefore: true as const } : {}) })
   try {
     const parsed = JSON.parse(raw) as Partial<PersistedState>
-    if (parsed.version !== 1 || parsed.accountId !== accountId || typeof parsed.files !== 'object' || !parsed.files) return emptyState(accountId)
+    if (parsed.version !== 1 || parsed.accountId !== accountId || typeof parsed.files !== 'object' || !parsed.files) return startAgain()
     const files: Record<string, LocalBase> = {}
     for (const [path, base] of Object.entries(parsed.files)) {
       if (!isSyncablePath(path, PERSISTED_SYNC_PATHS) || !base || typeof base !== 'object') continue
@@ -491,10 +493,11 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       ...(Array.isArray(parsed.unsupported) ? { unsupported: parsed.unsupported.filter((item): item is UnsupportedRemote => Boolean(item) && typeof item.id === 'string' && typeof item.path === 'string' && item.path.length > 0 && item.path.length <= 1024).map(({ id, path }) => ({ id, path })).slice(-MAX_UNSUPPORTED) } : {}),
       ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
       ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
+      ...(parsed.syncedBefore === true ? { syncedBefore: true as const } : {}),
       ...parsePendingUploads(parsed.uploads),
     }
   } catch {
-    return emptyState(accountId)
+    return startAgain()
   }
 }
 
@@ -1514,7 +1517,8 @@ export class SyncEngine {
    *  - a state that did not change is not written again. `lastSyncAt` (a display) and `cursor` (how far the change
    *    list was read; a pull from an older cursor finds the same changes again and applies none of them twice) alone
    *    do not count as a change: they are written when something else changed and at most every LAST_SYNC_WRITE_MS
-   *    otherwise (a crash loses at most that, and the next pull repeats a few already-applied changes);
+   *    otherwise (a crash loses at most that, and the next pull repeats a few already-applied changes). The first sync of
+   *    a vault is written at once: the main process reads from the file whether the vault ever synced;
    *  - writes go through one chain, so an older state can never land after a newer one.
    */
   private async persistState() {
@@ -1523,7 +1527,7 @@ export class SyncEngine {
     const state = this.state
     const vaultId = this.vaultId
     const { cursor: _cursor, lastSyncAt: _lastSyncAt, ...rest } = state
-    const body = JSON.stringify(rest)
+    const body = `${stateShowsSync(state)}${JSON.stringify(rest)}`
     const last = this.persisted
     const unchanged = last !== null && last.state === state && last.vaultId === vaultId && last.body === body && Date.now() - last.at < LAST_SYNC_WRITE_MS
     if (!unchanged) {
@@ -1926,6 +1930,10 @@ export class SyncEngine {
       }
       await this.persistSecrets(secrets)
       await this.adoptSecrets(secrets)
+      if (!resume && this.state && storedStateShowsSync(rawState)) {
+        this.state.syncedBefore = true
+        await this.persistState()
+      }
       if (former && former.accountId !== secrets.accountId && await this.vaultHoldsFiles()) {
         // Notes that synced with another account: nothing goes up (and nothing comes down into them) until the user
         // says they belong to this account. Same hold as for a new account, plus the reason.
@@ -2133,14 +2141,11 @@ export class SyncEngine {
    * not make it look local. Unknown counts as yes.
    */
   async vaultHasSyncHistory(): Promise<boolean> {
-    if (this.state && (this.state.lastSyncAt || this.state.cursor > 0 || Object.keys(this.state.files).length > 0)) return true
+    if (this.state && stateShowsSync(this.state)) return true
     if (!this.host) return true
     try {
       const id = this.vaultId ?? await this.host.vaultId()
-      const raw = await this.host.readState(id)
-      if (!raw) return false
-      const parsed = JSON.parse(raw) as Partial<PersistedState>
-      return Boolean(parsed.signedOutFrom || parsed.lastSyncAt || (typeof parsed.cursor === 'number' && parsed.cursor > 0) || (parsed.files && Object.keys(parsed.files).length > 0))
+      return storedStateShowsSync(await this.host.readState(id))
     } catch {
       return true
     }

@@ -24,6 +24,8 @@ export type FanoteMigrationUiState = {
   /** Devices that stop the conversion (409 not-ready): "Aktualisieren oder abmelden". */
   blocking: FanoteBlockingDevice[]
   message: string | null
+  /** `finished`, but old notes were refused or have to wait: they are tried again. */
+  deferred: boolean
   /** Notes the finished undo left out because their folder was not there. */
   leftOut: number
   status: FanoteConvertStatus | null
@@ -101,7 +103,7 @@ export const foldersAwayMessage = (all: string[]) => {
 }
 
 export class FanoteMigrationController {
-  private state: FanoteMigrationUiState = { phase: 'off', local: true, progress: null, blocking: [], message: null, leftOut: 0, status: null, server: null, backups: [] }
+  private state: FanoteMigrationUiState = { phase: 'off', local: true, progress: null, blocking: [], message: null, deferred: false, leftOut: 0, status: null, server: null, backups: [] }
   private readonly listeners = new Set<() => void>()
   private host: FanoteConvertHostApi | null = null
   private engine: FanoteMigrationEngine | null = null
@@ -316,6 +318,7 @@ export class FanoteMigrationController {
       const result = await this.stragglers(host).catch(() => ({ converted: 0, retry: true }))
       if (!this.attachmentCurrent(attachment)) return 0
       retry = result.retry
+      this.set({ deferred: retry })
       if (!retry) this.stragglerRetries = 0
       // Keep the current hint while it runs. Only the newest generation may be cleared by this pass; a bare sweep
       // with no hint must not manufacture one merely because the importer refused transiently.
@@ -529,6 +532,7 @@ export class FanoteMigrationController {
       // A real active attempt may retain recovery after a transient importer outcome, even without an earlier hint.
       retry = mode === 'local' ? (await this.convertLocal(host, attachment)) === true : (await this.convertSynced(host, attachment)) === true
       if (!this.attachmentCurrent(attachment)) return
+      this.set({ deferred: retry })
       this.lastFailureAt = 0
       if (this.explicit === this.explicitServed) this.explicit = null // a newer request stays open for the handoff
     } catch (error) {

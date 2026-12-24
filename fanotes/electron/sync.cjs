@@ -17,6 +17,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const { openWithRetry, renameWithRetry } = require('./fs-retry.cjs')
 const { isWindowsUnsafePath } = require('./entry-names.cjs')
+const { storedStateShowsSync } = require('./syncHistory.mjs')
 
 const INTERNAL_DIRECTORY = '.fanotes'
 // Local only: caches, and the .fanote conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1).
@@ -330,15 +331,10 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
-/**
- * Whether this vault ever synced on this device, as the window asks it (`SyncEngine.vaultHasSyncHistory`). Somebody who is
- * signed in with the sync off has a sync state too as soon as a note was renamed or deleted, and nothing synced yet.
- * A state that cannot be read counts as synced.
- */
+/** Whether this vault ever synced on this device (syncHistory.mjs). A state that cannot be read counts as synced. */
 async function vaultHasSyncHistory(userDataDirectory, vaultRoot) {
   try {
-    const state = JSON.parse(await fsp.readFile(path.join(userDataDirectory, 'sync', `state-${vaultIdOf(vaultRoot)}.json`), 'utf8'))
-    return Boolean(state.signedOutFrom || state.lastSyncAt || (typeof state.cursor === 'number' && state.cursor > 0) || (state.files && Object.keys(state.files).length > 0))
+    return storedStateShowsSync(await fsp.readFile(path.join(userDataDirectory, 'sync', `state-${vaultIdOf(vaultRoot)}.json`), 'utf8'))
   } catch (error) {
     return error?.code !== 'ENOENT'
   }
