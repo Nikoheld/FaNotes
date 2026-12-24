@@ -330,6 +330,20 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
+/**
+ * Whether this vault ever synced on this device, as the window asks it (`SyncEngine.vaultHasSyncHistory`). Somebody who is
+ * signed in with the sync off has a sync state too as soon as a note was renamed or deleted, and nothing synced yet.
+ * A state that cannot be read counts as synced.
+ */
+async function vaultHasSyncHistory(userDataDirectory, vaultRoot) {
+  try {
+    const state = JSON.parse(await fsp.readFile(path.join(userDataDirectory, 'sync', `state-${vaultIdOf(vaultRoot)}.json`), 'utf8'))
+    return Boolean(state.signedOutFrom || state.lastSyncAt || (typeof state.cursor === 'number' && state.cursor > 0) || (state.files && Object.keys(state.files).length > 0))
+  } catch (error) {
+    return error?.code !== 'ENOENT'
+  }
+}
+
 /** Linux: FAT, exFAT and FUSE (USB sticks, cards, some network folders) give a folder another number after a remount. */
 const RENUMBERING_FILE_SYSTEMS = new Set([0x4d44, 0x2011bab0, 0x65735546])
 
@@ -646,4 +660,4 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.writeSecrets, (_event, json, slot) => host.writeSecrets(json, slot))
 }
 
-module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative, vaultIdOf }
+module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative, vaultHasSyncHistory, vaultIdOf }

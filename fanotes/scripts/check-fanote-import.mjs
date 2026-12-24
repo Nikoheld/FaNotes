@@ -510,9 +510,9 @@ await test('a note whose picture or side pages the sync could not bring yet wait
 
 await test('a vault with sync history is refused unless the caller says its account is ready', async () => {
   const root = await empty({ 'A.md': 'a\n' })
-  for (const known of [new Set(), new Set(['A.md'])]) await assert.rejects(importAll(root, { knownSyncPaths: async () => known }), (error) => error.code === 'sync-history')
+  await assert.rejects(importAll(root, { vaultHasSyncHistory: async () => true }), (error) => error.code === 'sync-history')
   assert.deepEqual(await walkFiles(root), ['A.md'])
-  assert.equal((await importAll(root, { knownSyncPaths: async () => new Set(['A.md']) }, { synced: true })).imported, 1)
+  assert.equal((await importAll(root, { vaultHasSyncHistory: async () => true }, { synced: true })).imported, 1)
 })
 
 await test('a note written in the last 15 s or reported busy waits', async () => {

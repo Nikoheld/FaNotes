@@ -17,7 +17,7 @@ import { createServer } from 'vite'
 const require = createRequire(import.meta.url)
 const { Readable } = require('node:stream')
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
-const { createSyncHost, knownSyncPaths } = require('../electron/sync.cjs')
+const { createSyncHost, knownSyncPaths, vaultHasSyncHistory } = require('../electron/sync.cjs')
 const convert = require('../electron/fanote-convert.cjs')
 const { createImporter, importCandidateFolders, registerFanoteImportIpc, scanImportCandidates, IMPORT_CHANNELS } = require('../electron/fanote-import.cjs')
 const { createVaultWatcher, isIgnoredImportWatchPath } = require('../electron/vault-watch.cjs')
@@ -99,6 +99,7 @@ const createDevice = (name, { sharedRoots = async () => [], flag = true, vaultSy
     vaultRoot: async () => open, isCurrentVault: (vault) => vault === open, isEnabled: () => flag, chooseDirectory: async () => null, appVersion: 'test', deviceName: name, settleMs: 0,
     // As in main.cjs: what the sync's own state on disk says, whatever the renderer believes.
     knownSyncPaths: (vault) => knownSyncPaths(userData, vault),
+    vaultHasSyncHistory: (vault) => vaultHasSyncHistory(userData, vault),
   } })
   registerFanoteImportIpc({ handle, host: converter.host })
   const C = convert.CONVERT_CHANNELS
@@ -418,6 +419,22 @@ await test('signed in with the sync off, in a vault that never synced: a shared 
   assert.equal((await A.importer.run()).imported, 1)
   assert.deepEqual(notes(A.root), ['X.md', 'X.pdf', 'Y.fanote'])
   assert.equal(fs.readFileSync(path.join(A.root, 'X.md'), 'utf8'), 'geteilt\n')
+})
+
+await test('signed in with the sync off, and a note was renamed or deleted: the vault still never synced, so its old notes are imported, now and later', async () => {
+  const device = createDevice('Umbenannt', { vaultSync: false, sharedRoots: async () => [] })
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  device.settings.vaultSync = false
+  device.engine.vaultSyncChanged()
+  device.engine.markDeleted('Alt.md') // what a rename or delete tells the sync
+  await until(() => device.engine.getState().vaultId && fs.existsSync(path.join(temporary, 'userdata-Umbenannt', 'sync', `state-${device.engine.getState().vaultId}.json`)), 'the sync state is on disk')
+  put(device.root, 'Neu.md', '# Neu\n')
+  assert.equal((await device.importer.run()).imported, 1)
+  // The import marks the old file as deleted as well.
+  put(device.root, 'Später.md', '# Später\n')
+  assert.equal((await device.importer.run()).imported, 1)
+  assert.deepEqual(notes(device.root), ['Neu.fanote', 'Später.fanote'])
 })
 
 await test('a share list that is not loaded yet at the start: the import tries again by itself', async () => {
