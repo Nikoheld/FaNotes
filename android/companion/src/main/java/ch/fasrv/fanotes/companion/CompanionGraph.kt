@@ -1886,7 +1886,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             wipeStorage()
         }
 
-        fun waitingDisconnects(): List<WaitingDisconnect> = parseWaitingDisconnects(prefs.getString(DISCONNECT_WAITING_PREF, null))
+        internal fun waitingDisconnects(): List<WaitingDisconnect> = parseWaitingDisconnects(prefs.getString(DISCONNECT_WAITING_PREF, null))
 
         /** On disk before anything else happens: a note that is lost leaves the server reading. */
         private fun saveWaiting(list: List<WaitingDisconnect>) {
