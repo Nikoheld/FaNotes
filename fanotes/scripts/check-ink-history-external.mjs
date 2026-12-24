@@ -165,10 +165,10 @@ try {
   }
   const reopen = async () => {
     await openFile(page, 'Andere Notiz', 'Handschrift'); await sleep(1500)
-    await openFile(page, 'Heft', 'Handschrift'); await sleep(2500)
+    await openFile(page, 'Heft gross', 'Handschrift'); await sleep(2500)
   }
 
-  await openFile(page, 'Heft', 'Handschrift')
+  await openFile(page, 'Heft gross', 'Handschrift')
   await page.locator('button[aria-label="Stift"]').first().waitFor({ timeout: 60_000 })
   await waitIds('the page on the board', (ids) => ids.length === model.strokes.length, 120_000)
   await sleep(3000)
