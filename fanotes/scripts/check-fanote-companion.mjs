@@ -39,7 +39,8 @@ const at = (root, relative) => path.join(root, ...relative.split('/'))
 const EARLY = '2026-02-01T10:00:00.000Z'
 const LATE = '2026-02-02T10:00:00.000Z'
 const TEXT = '# Bio\n\nZellen\n\n<!-- fanotes-ink:ink-bio -->\n'
-const stroke = (id) => ({ id, tool: 'pen', color: '#111111', width: 2, points: [{ x: 0.1, y: 0.2, pressure: 0.5 }, { x: 0.3, y: 0.1 + id.length / 100, pressure: 0.5 }] })
+const placeOf = (id) => (id.codePointAt(0) - 90) / 50
+const stroke = (id) => ({ id, tool: 'pen', color: '#111111', width: 2, points: [{ x: 0.1, y: placeOf(id), pressure: 0.5, t: 1000 * placeOf(id) }, { x: 0.3, y: 0.1 + placeOf(id), pressure: 0.5, t: 1000 * placeOf(id) + 90 }] })
 const box = (id, text, updatedAt = 1000) => ({ id, page: 0, x: 0.1, y: 0.1, width: 0.3, height: 0.1, text, updatedAt })
 const handwriting = (strokes, updatedAt, { text = TEXT, inkId = 'ink-bio', ...payload } = {}) => utf8(famd.serializeFamd(text, { updatedAt, ink: strokes ? { id: inkId, updatedAt, strokes: strokes.map(stroke) } : null, ...payload }, 'v2'))
 const archive = async (entries, { kind = 'markdown', legacyExtension } = {}) => Buffer.from((await core.writeFanote({
@@ -185,25 +186,89 @@ await test('the tablet drew on in the archive: its strokes stay and the older lo
   assert.deepEqual([note.strokes, note.boxes], [['a', 'b'], ['Lose']])
 })
 
-await test('two drawings, the loose one newer: it is the note, the archive as it was stays as a conflict copy', async () => {
-  const root = await typed(handwriting(['a'], EARLY), handwriting(['b'], LATE))
-  const before = await snapshot(root)
-  const result = await importAll(root)
-  const [copy, ...others] = await conflictsOf(root)
-  assert.deepEqual(others, [])
-  assert.deepEqual(await visible(root), [copy, 'Fach/Bio.fanote'].sort())
-  assert.equal((await snapshot(root))[copy], before['Fach/Bio.fanote'], 'byte for byte')
-  assert.deepEqual([(await opened(root, 'Fach/Bio.fanote')).strokes, (await opened(root, copy)).strokes], [['b'], ['a']])
-  assert.equal(result.conflicts, 1)
+await test('each case of the list for desktop and tablet: once, with the same loose file again, and on a second device', async () => {
+  const { markdown, cases } = JSON.parse(await fsp.readFile(new URL('./fixtures/fanote-companion-cases.json', import.meta.url), 'utf8'))
+  const failed = []
+  for (const { name, held, loose, looseText = markdown, expect } of cases) {
+    try {
+      const looseFile = utf8(famd.serializeFamd(looseText, loose, 'v2'))
+      const start = async () => vaultOf({ 'Bio.fanote': await archive({ 'note.md': utf8(markdown), 'note.famd': utf8(famd.serializeFamd(markdown, held, 'v1')) }), 'Bio.famd': looseFile })
+      const read = async (root, file) => {
+        const { payload, text, boxes } = await opened(root, file)
+        return { text, boxes, strokes: (payload.ink?.strokes ?? []).map((item) => Math.round(item.points[0].t / 1000)), ink: payload.ink }
+      }
+      const root = await start()
+      const before = await snapshot(root)
+      await importAll(root)
+      const note = await read(root, 'Bio.fanote')
+      const copies = await conflictsOf(root)
+      assert.deepEqual([note.text, note.strokes, note.boxes, copies.length], [markdown, expect.strokes, expect.boxes, expect.copy ? 1 : 0])
+      assert.equal((await visible(root)).length, 1 + copies.length, 'the loose file went')
+      if (expect.unchanged) assert.equal((await snapshot(root))['Bio.fanote'], before['Bio.fanote'], 'the archive is not written')
+      if (expect.paper) assert.equal(note.ink.paperStyle, expect.paper)
+      if (expect.height) assert.equal(note.ink.sourceHeight, expect.height)
+      if (expect.copy) {
+        const source = expect.copy === 'held' ? held : loose
+        assert.deepEqual((await read(root, copies[0])).strokes, source.ink.strokes.map((item) => Math.round(item.points[0].t / 1000)), 'the copy')
+      }
+      // Every stroke is where it was on the paper.
+      const at = (item, ink) => [item.points[0].x * (ink.sourceWidth ?? 900), item.points[0].y * (ink.sourceHeight ?? 1273)]
+      const seen = [note, ...await Promise.all(copies.map((file) => read(root, file)))].flatMap(({ ink }) => (ink?.strokes ?? []).map((item) => [item, at(item, ink)]))
+      for (const side of [held, loose]) for (const item of side.ink?.strokes ?? []) {
+        const [x, y] = at(item, side.ink)
+        assert.ok(seen.some(([other, [ox, oy]]) => other.color === item.color && other.points.length === item.points.length && Math.abs(ox - x) < 0.5 && Math.abs(oy - y) < 0.5), `stroke ${item.points[0].t / 1000} is lost or elsewhere`)
+      }
+      const settled = await snapshot(root)
+      for (let again = 0; again < 2; again += 1) {
+        await write(root, 'Bio.famd', looseFile, 3)
+        await importAll(root)
+        assert.deepEqual(await snapshot(root), settled, 'the same loose file again changes nothing')
+      }
+      const other = await start()
+      await importAll(other, { deviceName: 'Tablet', now: () => NOW + 4e9 })
+      assert.deepEqual(await snapshot(other), settled, 'a second device writes the same')
+    } catch (error) { failed.push(`${name}: ${String(error.message).split('\n').slice(0, 14).join(' ')}`) }
+  }
+  assert.deepEqual(failed, [])
 })
 
-await test('two drawings, the archive newer: it stays, the loose one is a conflict copy', async () => {
-  const root = await typed(handwriting(['a'], LATE), handwriting(['b'], EARLY))
-  const before = await snapshot(root)
-  await importAll(root)
-  const [copy] = await conflictsOf(root)
-  assert.equal((await snapshot(root))['Fach/Bio.fanote'], before['Fach/Bio.fanote'])
-  assert.deepEqual((await opened(root, copy)).strokes, ['b'])
+await test('an old desktop goes on writing the loose file while this one joins it: it settles, without copies', async () => {
+  const root = await typed(handwriting(['a', 'b', 'c'], EARLY), null)
+  // Its empty sheet, drawn on; a stroke erased there; the same file brought once more; begun anew.
+  const rounds = [['k'], ['k', 'l'], ['k', 'l', 'm'], ['l', 'm'], ['l', 'm'], [], ['n']]
+  const all = ['a', 'b', 'c']
+  for (const [round, strokes] of rounds.entries()) {
+    await write(root, 'Fach/Bio.famd', handwriting(strokes, `2026-02-${String(3 + round).padStart(2, '0')}T10:00:00.000Z`), 3)
+    await importAll(root, { now: () => Date.now() + 86_400_000 })
+    all.push(...strokes.filter((id) => !all.includes(id)))
+    assert.deepEqual(await visible(root), ['Fach/Bio.fanote'], `round ${round + 1}`)
+    assert.deepEqual((await opened(root, 'Fach/Bio.fanote')).strokes, all, `round ${round + 1}`)
+  }
+})
+
+await test('a damaged or empty loose file never wins and makes no copy: it stays as it is, and the archive too', async () => {
+  const whole = handwriting(['b'], LATE)
+  for (const loose of [whole.subarray(0, -40), Buffer.alloc(0), Buffer.concat([whole, Buffer.from([0])])]) {
+    const root = await typed(handwriting(['a'], EARLY), loose)
+    const before = await snapshot(root)
+    for (let run = 0; run < 3; run += 1) await importAll(root)
+    assert.deepEqual(await snapshot(root), before)
+  }
+})
+
+await test('two drawings that cannot be put together: the archive keeps its name, whichever is newer', async () => {
+  const other = { text: `${TEXT}\nAlt\n` }
+  for (const [held, loose] of [[EARLY, LATE], [LATE, EARLY]]) {
+    const root = await typed(handwriting(['a'], held), handwriting(['b'], loose, other))
+    const before = await snapshot(root)
+    const result = await importAll(root)
+    const [copy, ...others] = await conflictsOf(root)
+    assert.deepEqual(others, [])
+    assert.deepEqual(await visible(root), [copy, 'Fach/Bio.fanote'].sort())
+    assert.equal((await snapshot(root))['Fach/Bio.fanote'], before['Fach/Bio.fanote'], 'byte for byte')
+    assert.deepEqual((await opened(root, copy)).strokes, ['b'])
+    assert.equal(result.conflicts, 1)
+  }
 })
 
 await test('one side has all of the other: it is the note, whatever the times say', async () => {

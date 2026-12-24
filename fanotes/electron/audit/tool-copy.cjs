@@ -16,7 +16,7 @@ const TOOL_FILES = Object.freeze([
   'audit/reader.cjs', 'audit/readonly.cjs', 'audit/redact.cjs', 'audit/report-tools.cjs', 'audit/rules.bundle.cjs', 'audit/runner.cjs', 'audit/session.cjs', 'audit/settings-classes.cjs', 'audit/tablet.cjs', 'audit/tools.cjs', 'audit/vault-audit.cjs',
   'audit/readers/conversions.cjs', 'audit/readers/journal.cjs', 'audit/readers/profile.cjs', 'audit/readers/vault.cjs',
   'diagnostics.cjs', 'entry-names.cjs', 'exclusion-list.cjs', 'exclusive-publish.cjs', 'famd.cjs', 'famdPack.mjs', 'famdV2.mjs', 'fanote-aliases.cjs', 'fanote-companion.cjs', 'fanote-core.bundle.cjs', 'fanote-import.cjs', 'fanote-layout.cjs', 'fanote-store.cjs',
-  'folder-locations.cjs', 'fs-retry.cjs', 'german-search.cjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'main-lag.cjs', 'note-companions.cjs', 'note-history.cjs', 'noteAnnotation.mjs', 'noteHistoryPolicy.mjs',
+  'folder-locations.cjs', 'fs-retry.cjs', 'german-search.cjs', 'ink-arrival.cjs', 'inkStrokeMatch.mjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'main-lag.cjs', 'note-companions.cjs', 'note-history.cjs', 'noteAnnotation.mjs', 'noteHistoryPolicy.mjs',
   'officeSource.mjs', 'pen-bindings.cjs', 'settings-sanitize.cjs', 'tablet-buttons.cjs',
 ])
 
