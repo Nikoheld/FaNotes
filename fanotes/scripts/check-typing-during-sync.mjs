@@ -141,6 +141,69 @@ const run = async (kind) => {
       // eslint-disable-next-line no-new-func
       return view ? new Function('view', 'given', body)(view, given) : null
     }, [work, pane, value])
+    /** Records what the window does with the keys, so that a word that goes wrong once in a while explains itself. */
+    const record = () => page.evaluate(() => {
+      if (window.__typingLog) return
+      const log = window.__typingLog = []
+      const note = (what, ...rest) => { log.push([Math.round(performance.now()), what, ...rest]); if (log.length > 400) log.shift() }
+      const views = new WeakMap()
+      let made = 0
+      const nameOf = (view) => { if (!views.has(view)) views.set(view, `editor ${made += 1}`); return views.get(view) }
+      const name = (node) => (node instanceof Element ? `${node.tagName.toLowerCase()}.${String(node.getAttribute('class') ?? '').slice(0, 50)}${node.isContentEditable ? '' : ' (not editable)'}` : String(node))
+      for (const type of ['keydown', 'beforeinput', 'input', 'focusin', 'focusout', 'compositionstart']) document.addEventListener(type, (event) => note(type, event.key ?? event.data ?? '', name(event.target)), true)
+      for (const type of ['blur', 'focus']) window.addEventListener(type, (event) => { if (event.target === window) note(`window ${type}`) })
+      document.addEventListener('keydown', (event) => { if (event.defaultPrevented) note('key taken', event.key) })
+      const editors = () => { for (const node of document.querySelectorAll('.cm-content')) { const view = (node.cmView ?? node.cmTile)?.view; if (view) nameOf(view) } return made }
+      editors()
+      const content = document.querySelector('.cm-content')
+      const editor = Object.getPrototypeOf((content.cmView ?? content.cmTile).view)
+      const update = editor.update
+      editor.update = function (transactions) {
+        const before = this.state.readOnly
+        for (const change of transactions) {
+          if (!change.docChanged) continue
+          const parts = []
+          change.changes.iterChanges((from, to, _from, _to, insert) => parts.push([from, to, insert.toString().slice(0, 60)]))
+          note('change', nameOf(this), change.isUserEvent('input') ? 'typed' : change.isUserEvent('undo') || change.isUserEvent('redo') ? 'undo/redo' : 'from outside', JSON.stringify(parts))
+        }
+        const result = update.call(this, transactions)
+        if (this.state.readOnly !== before) note('read-only', nameOf(this), this.state.readOnly)
+        return result
+      }
+      new MutationObserver((list) => {
+        for (const item of list) {
+          if (item.type === 'attributes') { if (item.target.classList.contains('cm-content')) note('contenteditable', item.target.getAttribute('contenteditable')) }
+          else for (const [what, nodes] of [['editor added', item.addedNodes], ['editor removed', item.removedNodes]]) for (const node of nodes) if (node instanceof Element && (node.matches('.cm-editor') || node.querySelector('.cm-editor'))) { editors(); note(what, name(node)) }
+        }
+      }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['contenteditable'] })
+    })
+    /** Where the text differs from what was typed, and what the window did meanwhile. */
+    const explain = async (expected, head, now, sent) => {
+      let from = 0
+      while (from < expected.length && expected[from] === now.text[from]) from += 1
+      let end = 0
+      while (end < Math.min(expected.length, now.text.length) - from && expected[expected.length - 1 - end] === now.text[now.text.length - 1 - end]) end += 1
+      const cut = (text) => JSON.stringify(text.slice(Math.max(0, from - 30), text.length - end + 10).slice(0, 300))
+      console.log(now.text === expected ? '  the text is right' : `  the text differs at ${from} (length ${now.text.length} instead of ${expected.length}): expected ${cut(expected)}, in the note ${cut(now.text)}`)
+      console.log(`  caret at ${now.head}, expected at ${head}`)
+      const seen = await page.evaluate((since) => {
+        const node = document.activeElement
+        const content = [...document.querySelectorAll('.cm-content')]
+        return {
+          focus: `${node?.tagName}.${String(node?.getAttribute('class') ?? '').slice(0, 80)}`,
+          windowHasFocus: document.hasFocus(),
+          editors: content.map((item) => ({ editable: item.isContentEditable, readOnly: (item.cmView ?? item.cmTile)?.view?.state.readOnly })),
+          messages: [...document.querySelectorAll('[role=dialog], [role=alert], [role=status]')].map((item) => item.textContent.trim().slice(0, 100)).filter(Boolean),
+          log: (window.__typingLog ?? []).filter(([at]) => at >= since),
+        }
+      }, sent - 1000)
+      const { log, ...rest } = seen
+      console.log(`  ${JSON.stringify(rest)}`)
+      console.log(`  first key sent at ${sent}; the window recorded:\n${log.map((entry) => `    ${entry.join(' ')}`).join('\n')}`)
+      await sleep(3000)
+      const later = await state()
+      console.log(`  3 s later: ${later.text === expected ? 'the text is right' : later.text === now.text ? 'unchanged' : `changed again, length ${later.text.length}`}`)
+    }
     const state = () => inEditor('const { anchor, head } = view.state.selection.main; return { text: view.state.doc.toString(), anchor, head }')
     /** The paper's scroll position is the text's: where the caret's line is in the window. */
     const caretTop = () => inEditor('return view.coordsAtPos(view.state.selection.main.head)?.top ?? null')
@@ -215,9 +278,11 @@ const run = async (kind) => {
         if (longest) freeze()
       }, LOAD)
       const drawing = (async () => { for (let turn = 1; running; turn += 1) { await tabletDraws(turn); await sleep(1200) } })()
+      await record()
       let wrong = 0
       let { text: expected, head } = await state()
       for (let round = 1; round <= ROUNDS; round += 1) {
+        const sent = await page.evaluate(() => Math.round(performance.now()))
         const word = ` ${Array.from({ length: 9 }, () => 'bcdfghklmnprstvw'[Math.floor(Math.random() * 16)]).join('')}`
         for (const letter of word) { await page.keyboard.press(letter === ' ' ? 'Space' : letter); await sleep(30 + Math.random() * 180) }
         await sleep(600)
@@ -226,7 +291,8 @@ const run = async (kind) => {
         const now = await state()
         if (now.text !== expected || now.head !== head) {
           wrong += 1
-          console.log(`${kind} word ${round}: typed ${JSON.stringify(word)}, in the note ${JSON.stringify(now.text.slice(head - 20, head + 2))}, caret ${now.head - head}`)
+          console.log(`${kind} word ${round}: typed ${JSON.stringify(word)}`)
+          await explain(expected, head, now, sent)
           await toCaretLine()
           ;({ text: expected, head } = await state())
         }
