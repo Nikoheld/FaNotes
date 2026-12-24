@@ -885,6 +885,7 @@
     <string name="no_school_page_saved">Es wurde noch keine Schulseite gespeichert.</string>
     <string name="not_yet_achieved">Noch nicht erreicht</string>
     <string name="note_gone">Diese Notiz ist nicht mehr in der Bibliothek.</string>
+    <string name="note_changed_meanwhile">Diese Notiz hat sich inzwischen geändert. Bitte versuch es noch einmal.</string>
     <string name="note_image">Notizbild</string>
     <string name="notifications_off_settings">Benachrichtigungen sind aus. Erlaube sie in den Benachrichtigungseinstellungen.</string>
     <string name="open_schedule">Stundenplan öffnen</string>
