@@ -37,10 +37,12 @@ import kotlinx.coroutines.sync.withLock
  * (on a Markdown sheet or on the pages of a PDF) and its text boxes. Every save goes through
  * [ch.fasrv.fanotes.vault.NoteStore.save] with the disk guard; the PDF file itself is never written.
  */
-class NoteEditorController(private val graph: CompanionGraph, private val scope: CoroutineScope, val path: String,
+class NoteEditorController(private val graph: CompanionGraph, private val scope: CoroutineScope, openedPath: String,
     /** Runs before a note is parsed: frees the list caches so the parse has the most heap. */
     private val beforeParse: () -> Unit = {},
 ) : TextBoxHost, SectionHost {
+    /** The note's file: [openedPath], or the archive a conversion has put it in since. */
+    var path by mutableStateOf(openedPath); private set
     var note by mutableStateOf<OpenNote?>(null); private set
     var markdown by mutableStateOf(""); private set
     /** Counts finished loads: a reload replaces [markdown], so views holding their own copy of the text must resync. */
@@ -118,16 +120,26 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         graph.busy.add(busyOwner, protected)
         loading = true; error = null
         resetSections()
+        // Held from before the read until [busy] covers the note: the conversion does not replace its files in between.
+        val hold = graph.noteGate.hold(protected)
         scope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) {
-                    check(graph.vault.exists(path)) { t(R.string.note_gone) }
+                    hold.take()
+                    // Converted while this waited, or since the list was read: the note has a new name.
+                    val file = ch.fasrv.fanotes.vault.convertedPathOf(graph.vault, path) ?: path
+                    check(graph.vault.exists(file)) { t(R.string.note_gone) }
                     beforeParse()
-                    val bytes = graph.store.inkFileBytes(path)
+                    val bytes = graph.store.inkFileBytes(file)
                     val limit = graph.store.readLimit()
-                    graph.store.readNote(path, limit).also {
-                        graph.schulnetzLog.info("notes open id=${shortHash(path)} bytes=$bytes limit=$limit tooLarge=${it.inkTooLarge} ${heapSummary()}")
+                    graph.store.readNote(file, limit).also {
+                        graph.schulnetzLog.info("notes open id=${shortHash(file)} bytes=$bytes limit=$limit tooLarge=${it.inkTooLarge} ${heapSummary()}")
                     }
+                }
+                if (loaded.path != path && ch.fasrv.fanotes.vault.isFanotePath(loaded.path)) {
+                    path = loaded.path
+                    protected = setOf(path, companionPath(path, ".famd"), companionPath(path, ".md"))
+                    graph.busy.set(busyOwner, protected)
                 }
                 note = loaded
                 // Remove only the ink marker, preserving worksheet markers and surrounding prose.
@@ -148,7 +160,11 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 if (loaded.kind != NoteKind.PDF) protected = protected + loaded.worksheets.map { ".fanotes/worksheets/$it.json" }
                 // Nothing is edited while the handwriting is missing or too large, so sync may replace the files meanwhile.
                 if (loaded.inkPending || loaded.inkTooLarge) graph.busy.clear(busyOwner) else graph.busy.set(busyOwner, protected)
-            } catch (cancelled: CancellationException) { throw cancelled }
+            } catch (cancelled: CancellationException) {
+                // Nothing was opened.
+                graph.busy.clear(busyOwner)
+                throw cancelled
+            }
             catch (_: OutOfMemoryError) {
                 // A huge file must not take the app down: say so and leave the note unchanged.
                 graph.schulnetzLog.info("notes open out of memory id=${shortHash(path)} ${heapSummary()}")
@@ -160,7 +176,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 graph.busy.clear(busyOwner)
                 error = failure.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_open_note)
             }
-            finally { loading = false }
+            finally {
+                hold.release()
+                loading = false
+            }
         }
     }
     /** A PDF note has no text of its own to edit: only its ink and text boxes are written. */
