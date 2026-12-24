@@ -42,6 +42,8 @@ on:
       - 'fanotes/src/lib/pdfOpenCamera.ts'
       - 'fanotes/src/styles.css'
       - 'fanotes/electron/famd*'
+      - 'fanotes/electron/ink-*.cjs'
+      - 'fanotes/scripts/check-ink-loose-arrival-electron.mjs'
       - 'fanotes/src/components/FormattingToolbar.tsx'
       - 'fanotes/src/components/NoteTextFieldMarkdown.tsx'
       - 'fanotes/src/lib/noteTextCaret.ts'
@@ -127,6 +129,9 @@ jobs:
       - name: A section resize or layer change still undoes after strokes arrive
         if: matrix.part == 'open'
         run: npm run check:ink-arrival-steps
+      - name: A loose file that arrives beside the open note loses no stroke
+        if: matrix.part == 'open'
+        run: npm run check:ink-loose-arrival
       - name: A slow save of a big page never doubles its strokes
         if: matrix.part == 'open'
         run: npm run check:ink-save-echo
