@@ -2192,8 +2192,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Where the entry [path] of the shown tree is: a note converted since the tree was read has a new name. */
-    private fun placeNow(path: String): String = ch.fasrv.fanotes.vault.convertedPathOf(graph.vault, path) ?: path
+    /** Where the entry [path] of the shown tree is: a note converted since the tree was read has a new name (see NoteGate.placeOf). */
+    private fun placeNow(path: String): String = graph.noteGate.placeOf(graph.vault, path) ?: throw ch.fasrv.fanotes.vault.ShownEntryGone()
+
+    /** Says why an entry was not changed. One that is gone from its place also needs a new list. */
+    private suspend fun entryNotChanged(error: Exception, fallback: String) {
+        if (error is ch.fasrv.fanotes.vault.ShownEntryGone) loadTree()
+        message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, fallback)
+    }
 
     private suspend fun relocatingHeld(path: String, move: () -> String): String {
         if (open.value?.path?.let { isSelfOrInside(it, path) } == true) saveNow()
@@ -2231,7 +2237,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val (path, next) = try {
                 relocating(asked) { graph.store.rename(it, title) }
             } catch (error: Exception) {
-                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Umbenennen ist fehlgeschlagen.")
+                entryNotChanged(error, "Umbenennen ist fehlgeschlagen.")
                 return@launch
             }
             if (next != path) {
@@ -2333,7 +2339,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val (path, next) = try {
             relocating(asked) { graph.store.moveEntry(it, destFolder) }
         } catch (error: Exception) {
-            message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Verschieben ist fehlgeschlagen.")
+            entryNotChanged(error, "Verschieben ist fehlgeschlagen.")
             return false
         }
         if (next != path) {
@@ -2360,7 +2366,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         persistExpandedFolders()
                     }
                 }
-                message.value = ch.fasrv.fanotes.desk.bulkMoveNotice(moved)
+                // One that did not move has said why.
+                if (moved == roots.size) message.value = ch.fasrv.fanotes.desk.bulkMoveNotice(moved)
             }
         }
     }
@@ -2373,7 +2380,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun trashNow(asked: String, announce: Boolean): Boolean {
         val hold = graph.noteGate.hold(setOf(asked) + editorFiles(asked))
         try {
-            return trashHeld(withContext(Dispatchers.IO) { hold.take(); placeNow(asked) }, announce)
+            val path = try {
+                withContext(Dispatchers.IO) { hold.take(); placeNow(asked) }
+            } catch (error: Exception) {
+                undoTrash.value = null
+                entryNotChanged(error, "Der Eintrag konnte nicht in den Papierkorb verschoben werden.")
+                return false
+            }
+            return trashHeld(path, announce)
         } finally {
             hold.release()
         }
@@ -2437,7 +2451,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             for (path in roots) if (trashNow(path, announce = false)) done += 1 else break
             if (done > 0) {
                 undoTrash.value = null
-                message.value = ch.fasrv.fanotes.desk.bulkTrashNotice(done)
+                if (done == roots.size) message.value = ch.fasrv.fanotes.desk.bulkTrashNotice(done)
             }
         }
     }
@@ -2631,7 +2645,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val created = try {
                 withContext(Dispatchers.IO) { graph.noteGate.holding(path) { graph.store.duplicateNote(placeNow(path)) } }
             } catch (error: Exception) {
-                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Kopie konnte nicht erstellt werden.")
+                entryNotChanged(error, "Die Kopie konnte nicht erstellt werden.")
                 return@launch
             }
             loadTree()
