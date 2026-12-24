@@ -709,6 +709,9 @@ fun FaNotesScreen(
     val desk = ch.fasrv.fanotes.desk.deskWithCustomCss(rawDesk, css)
     val chrome = ch.fasrv.fanotes.desk.parseCustomChrome(css)
     val split by model.splitPath.collectAsStateWithLifecycle()
+    val unloaded by model.unloaded.collectAsStateWithLifecycle()
+    // The note in the main view, also one that is shown without its handwriting.
+    val shownPath = open?.path ?: unloaded?.path
     val unsaved by model.unsaved.collectAsStateWithLifecycle()
     val savePhase by model.savePhase.collectAsStateWithLifecycle()
     val splitUnsaved by model.splitUnsaved.collectAsStateWithLifecycle()
@@ -756,7 +759,7 @@ fun FaNotesScreen(
     val widthClass = ch.fasrv.fanotes.desk.widthClass(windowConfig.screenWidthDp)
     val focus = desk["focus"] == "on"
     // The file sidebar is a permanent column only on the browse screen; with a note open it is a drawer.
-    val wide = ch.fasrv.fanotes.desk.sidebarPermanent(widthClass, open?.path != null, destination, focus)
+    val wide = ch.fasrv.fanotes.desk.sidebarPermanent(widthClass, shownPath != null, destination, focus)
     val touch = LocalTouch.current
     var tabsOpen by remember { mutableStateOf(false) }
     var statusOpen by remember { mutableStateOf(false) }
@@ -1085,7 +1088,7 @@ fun FaNotesScreen(
         val tabsContent: @Composable () -> Unit = {
                 NoteTabs(
                     tabs,
-                    open?.path,
+                    shownPath,
                     pinned,
                     canGoBack(trail),
                     canGoForward(trail),
@@ -1096,7 +1099,7 @@ fun FaNotesScreen(
                     { model.openInSplit(it) },
                     split,
                     buildSet {
-                        val active = open?.path
+                        val active = shownPath
                         val right = split
                         tabs.forEach { path ->
                             if (ch.fasrv.fanotes.desk.tabShowsUnsaved(path, active, right, unsaved, splitUnsaved)) add(path)
@@ -1129,7 +1132,7 @@ fun FaNotesScreen(
                     },
                 )
         }
-        val crumbs = if (ch.fasrv.fanotes.desk.statusShowsPath(destination) && open?.path != null) breadcrumbsFor(open?.path.orEmpty()) else emptyList()
+        val crumbs = if (ch.fasrv.fanotes.desk.statusShowsPath(destination) && shownPath != null) breadcrumbsFor(shownPath) else emptyList()
         val barTitle = when {
             destination == "notes" || destination == "search" -> crumbs.lastOrNull { it.isNote }?.label ?: "FaNotes"
             else -> ch.fasrv.fanotes.desk.ChromeText.ui(
@@ -1226,7 +1229,7 @@ fun FaNotesScreen(
                     onSearchQuery = { model.searchVaultText(it) },
                     onOpenSearch = { model.showDestination("search") },
                     searchOpen = destination == "search",
-                    selected = open?.path,
+                    selected = shownPath,
                     splitPath = split,
                     vaultLabel = vaultLabel,
                     syncLabel = syncText,
@@ -1530,7 +1533,7 @@ fun FaNotesScreen(
                     ),
                 ),
                 worksheets = ch.fasrv.fanotes.desk.statusWorksheetLabel(sheetCount)?.let { ch.fasrv.fanotes.desk.ChromeText.ui(it) },
-                crumbs = if (ch.fasrv.fanotes.desk.statusShowsPath(destination) && open?.path != null) breadcrumbsFor(open?.path.orEmpty()) else emptyList(),
+                crumbs = if (ch.fasrv.fanotes.desk.statusShowsPath(destination) && shownPath != null) breadcrumbsFor(shownPath) else emptyList(),
                 onCrumb = {
                     model.showList.value = true
                     model.sidebarOpen.value = true
@@ -1568,7 +1571,7 @@ fun FaNotesScreen(
                 onDismiss = { model.paletteOpen.value = false },
                 reduceMotion = ch.fasrv.fanotes.desk.reduceMotion(desk["reduce-motion"]),
                 notesOnly = paletteNotes,
-                activePath = open?.path,
+                activePath = shownPath,
                 rankNotes = { query, limit -> model.rankNotes(query, limit) },
                 onOpenNote = { model.openPath(it); model.showDestination("notes") },
                 onOpenNoteInSplit = { model.openInSplit(it); model.showDestination("notes") },
@@ -1808,7 +1811,7 @@ private fun shareLatex(context: android.content.Context, export: ch.fasrv.fanote
     runCatching { context.startActivity(Intent.createChooser(send, export.name)) }
 }
 
-private fun openFollowedLink(
+internal fun openFollowedLink(
     context: android.content.Context,
     model: FaNotesViewModel,
     target: String,
@@ -3182,7 +3185,7 @@ private fun SplitDivider(
 }
 
 @Composable
-private fun SplitPane(
+internal fun SplitPane(
     model: FaNotesViewModel,
     tool: InkTool,
     style: ch.fasrv.fanotes.ink.StrokeStyle,
@@ -3200,7 +3203,9 @@ private fun SplitPane(
     val spellInk = MaterialTheme.colorScheme.onSurface.toArgb()
     val spellPaper = MaterialTheme.colorScheme.surface.toArgb()
     val title = path?.let { ch.fasrv.fanotes.vault.titleOf(it) }.orEmpty()
-    var typing by remember(path) { mutableStateOf(false) }
+    val editable by model.splitEditable.collectAsStateWithLifecycle()
+    val unloaded = model.splitUnloaded.collectAsStateWithLifecycle().value?.takeIf { it.path == path }
+    var typing by remember(path, editable) { mutableStateOf(false) }
     val splitHistory = remember(path) { ch.fasrv.fanotes.desk.EditorHistory() }
     var splitEditor by remember(path) { mutableStateOf<SplitEditorView?>(null) }
     val splitImages by model.splitPaperImages.collectAsStateWithLifecycle()
@@ -3223,7 +3228,7 @@ private fun SplitPane(
             }
             // Narrow panes: the title keeps a readable minimum and the actions scroll instead of squeezing it.
             Row(Modifier.weight(2f, fill = false).horizontalScroll(androidx.compose.foundation.rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                if (!isPdf) TextButton(onClick = { typing = !typing }) { Text(ui(if (typing) "Stift" else "Text")) }
+                if (!isPdf && editable) TextButton(onClick = { typing = !typing }) { Text(ui(if (typing) "Stift" else "Text")) }
                 if (typing && !isPdf) TextButton(onClick = { splitEditor?.selectNext() }) { Text(ui("Nächstes")) }
                 TextButton(onClick = { model.swapSplit() }) { Text(ui("Tauschen")) }
                 TextButton(onClick = { model.toggleSplitOrientation() }) { Text(ui("Drehen")) }
@@ -3231,6 +3236,7 @@ private fun SplitPane(
                 TextButton(onClick = { model.closeSplit() }) { Text(ui("Schließen")) }
             }
         }
+        if (unloaded != null) UnloadedBanner(unloaded, model::loadSplitAgain)
         Box(Modifier.weight(1f).fillMaxWidth()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -3243,6 +3249,7 @@ private fun SplitPane(
             },
             update = { view ->
                 view.session = model.splitSession
+                view.readOnly = !editable
                 // The pane may have drawn itself before its note was read (a restored split): its picture of the page is old then.
                 if (drawnInk[0] != inkToken) {
                     drawnInk[0] = inkToken
@@ -3294,7 +3301,7 @@ private fun SplitPane(
                 view.onTogglePaperTask = { line ->
                     val shown = view.markdown
                     val next = ch.fasrv.fanotes.desk.toggleTask(shown, line)
-                    if (next != shown) model.updateSplitVisible(shown, next)
+                    if (next != shown && editable) model.updateSplitVisible(shown, next)
                 }
                 view.onFollowMarkdown = { target, web, anchor ->
                     openFollowedLink(view.context, model, target, web, anchor)
@@ -3318,6 +3325,11 @@ private fun SplitPane(
                 if (view.tag != path) {
                     view.tag = path
                     val entry = path?.let { model.recallPaperCamera(it) }
+                    // Another note starts at its own place, not where the last one was moved to. The start is no place to remember.
+                    val remember = view.onCamera
+                    view.onCamera = { _, _, _ -> }
+                    view.reload()
+                    view.onCamera = remember
                     if (entry != null) {
                         view.restoreCamera(
                             entry.zoom,
@@ -3522,8 +3534,11 @@ private fun NotePage(
     val showGoto by model.showGotoLine.collectAsStateWithLifecycle()
     val editorMenu by model.editorMenu.collectAsStateWithLifecycle()
     val focus = model.deskSettings.collectAsStateWithLifecycle().value["focus"] == "on"
+    val unloaded = model.unloaded.collectAsStateWithLifecycle().value
     Box(modifier) {
-        if (path == null) {
+        if (path == null && unloaded != null) {
+            UnloadedPage(model, unloaded, markdown, backdrop, token, Modifier.fillMaxSize())
+        } else if (path == null) {
             EmptyEditor(
                 onCreateNote,
                 onImportPdf,

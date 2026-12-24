@@ -146,6 +146,8 @@ class InkSurfaceView @JvmOverloads constructor(
     var inkTool: InkTool = InkTool.PEN
     var style: StrokeStyle = StrokeStyle()
     var fingerDraws: Boolean = false
+    /** The page is shown to read: a pen moves it like a finger, and no tool changes anything on it. */
+    var readOnly: Boolean = false
     /** What the host handed over, including pictures folded away in a collapsed section. */
     var backdropSource: List<BackdropSlice> = emptyList()
         private set
@@ -1203,7 +1205,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     else -> "unknown"
                 }
                 val rejectInk = identity == null && shouldRejectNonPenInk(pointerType, penOnly)
-                if (!rejectInk && (isPenTool(tool) || tool == PointerTool.MOUSE || (tool == PointerTool.FINGER && fingerDraws))) {
+                if (!rejectInk && !readOnly && (isPenTool(tool) || tool == PointerTool.MOUSE || (tool == PointerTool.FINGER && fingerDraws))) {
                     if (shouldRejectFinger(tool, palm, now, fingerDraws)) return true
                     if (inkPointer != MotionEvent.INVALID_POINTER_ID) return true
                     inkPointer = id
@@ -3392,6 +3394,7 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     private fun toolOf(event: MotionEvent, index: Int): PointerTool {
+        if (readOnly) return PointerTool.FINGER
         return when (event.getToolType(index)) {
             MotionEvent.TOOL_TYPE_ERASER -> PointerTool.ERASER
             MotionEvent.TOOL_TYPE_STYLUS -> PointerTool.STYLUS
