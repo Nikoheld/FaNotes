@@ -50,21 +50,20 @@ const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-account-share-'))
 process.env.FANOTES_SYNC_DIR = dataDirectory
 process.env.FANOTES_MCP_DIR = join(dataDirectory, 'mcp')
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
-// A free port: the scenes of a join run next to this one.
-const PORT = await new Promise((resolve) => {
-  const probe = createHttpServer()
-  probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) })
-})
-const ORIGIN = `http://127.0.0.1:${PORT}`
-process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
-const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
+// The scenes of a join run next to this one, so the server takes its port from the system and keeps it: a port that was only
+// looked up and let go again could be taken by another scene while the server's code was still loading.
+let handleSyncRequest = null
 const httpServer = createHttpServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost')
   if (await handleSyncRequest(request, response, url)) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
+await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(0, '127.0.0.1', resolve) })
+const ORIGIN = `http://127.0.0.1:${httpServer.address().port}`
+// Read by the server's code when it loads.
+process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
+;({ handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs'))
 
 const vite = await createServer({ root: appRoot, cacheDir: join(dataDirectory, 'vite'), appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false } })
 const crypto = await vite.ssrLoadModule('/src/lib/sync/crypto.ts')

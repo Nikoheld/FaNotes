@@ -69,18 +69,19 @@ export class Device {
   async shoot(name) { if (shots) await this.page?.screenshot({ path: path.join(shots, name) }).catch(() => undefined) }
 }
 
-/** `owner` shares "Heft" (open, in the folder Fach) for editing; `friend` accepts it. */
-export const shareToEdit = async (owner, name) => {
+/** `owner` shares "Heft" (open, in the folder Fach), to read or to edit; `friend` accepts it. */
+export const shareWith = async (owner, name, mayEdit) => {
   const { page } = owner
   await page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Heft' }).first().click({ button: 'right' })
   await page.locator('.file-tree__disclosure', { hasText: 'Teilen' }).first().click()
   await page.locator('.file-tree__share-choice', { hasText: 'Mit FaNotes-Benutzer teilen' }).click()
   await page.locator('.share-user-dialog input[type=text]').fill(name)
   await sleep(1800)
-  await page.locator('.share-user-permission label', { hasText: 'Bearbeiten' }).click()
+  if (mayEdit) await page.locator('.share-user-permission label', { hasText: 'Bearbeiten' }).click()
   await page.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
   await sleep(2500); await page.keyboard.press('Escape')
 }
+export const shareToEdit = (owner, name) => shareWith(owner, name, true)
 export const acceptShare = async (friend) => {
   const request = friend.page.locator('.shared-with-me__request .primary-button')
   await until(async () => await request.count() > 0 || (await friend.page.locator('.shared-with-me__head[aria-expanded="false"]').click({ timeout: 500 }).catch(() => undefined), false), 'the share at the friend', 90_000)
